@@ -126,6 +126,37 @@ public:
     return ret;
   }
 
+  int seed_initial_databases(ObMultiVersionSchemaService &versions, int64_t collation) const
+  {
+    int ret = OB_SUCCESS;
+    ObSEArray<int64_t, 16> revisions;
+    const size_t count = table_access::initial_database_revision_count();
+    for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+      int64_t revision = OB_INVALID_VERSION;
+      if (OB_FAIL(versions.gen_new_schema_version(revision))) {
+      } else if (OB_FAIL(revisions.push_back(revision))) {
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = with_catalog_statement(tx_, deadline_, [&](table_access::EngineStatement &statement) {
+        return table_access::seed_initial_databases(statement, collation,
+            {revisions.get_data(), static_cast<size_t>(revisions.count())});
+      });
+    }
+    return ret;
+  }
+
+  int seed_initial_administrator(ObMultiVersionSchemaService &versions) const
+  {
+    int64_t revision = OB_INVALID_VERSION;
+    const int ret = versions.gen_new_schema_version(revision);
+    return ret == OB_SUCCESS
+        ? with_catalog_statement(tx_, deadline_, [&](table_access::EngineStatement &statement) {
+            return table_access::seed_initial_administrator(statement, revision);
+          })
+        : ret;
+  }
+
 private:
   DdlJournalVersions journal_;
   const ObIArray<ObTableSchema> &schemas_;
@@ -618,9 +649,9 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         runtime_schema.set_schema_version(schema_version);
         runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
         if (OB_FAIL(insert_bootstrap_system_variables(variables, schema_version, catalog))) {
-        } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
+        } else if (OB_FAIL(catalog.seed_initial_databases(*schema_service_, runtime_schema.get_collation_type()))) {
         } else if (OB_FAIL(init_runtime_optimizer_stats(catalog))) {
-        } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
+        } else if (OB_FAIL(catalog.seed_initial_administrator(*schema_service_))) {
         } else if (OB_FAIL(insert_initial_freeze(catalog))) {
         } else if (OB_FAIL(insert_initial_srs(catalog))) {
         } else if (OB_FAIL(insert_initial_sys_stats(catalog))) {

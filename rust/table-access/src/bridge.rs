@@ -1029,6 +1029,13 @@ pub(crate) mod ffi {
             index_version: i64,
             row: &JournalEntry,
         ) -> i32;
+        fn initial_database_revision_count() -> usize;
+        fn seed_initial_databases(
+            engine: Pin<&mut EngineStatement>,
+            collation: i64,
+            revisions: &[i64],
+        ) -> i32;
+        fn seed_initial_administrator(engine: Pin<&mut EngineStatement>, revision: i64) -> i32;
         fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
         fn append_ddl_operations_in(
             engine: Pin<&mut EngineStatement>,
@@ -2180,6 +2187,26 @@ fn append_runtime_operation(
     .append_in(&mut crate::Statement { engine }, row.into())
     .err()
     .map_or(0, Error::code)
+}
+
+fn initial_database_revision_count() -> usize {
+    crate::catalog_bootstrap::identity::DATABASE_REVISION_COUNT
+}
+
+fn seed_initial_databases(
+    engine: Pin<&mut ffi::EngineStatement>,
+    collation: i64,
+    revisions: &[i64],
+) -> i32 {
+    crate::catalog_bootstrap::identity::seed_databases(&mut crate::Statement { engine }, collation, revisions)
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn seed_initial_administrator(engine: Pin<&mut ffi::EngineStatement>, revision: i64) -> i32 {
+    crate::catalog_bootstrap::identity::seed_administrator(&mut crate::Statement { engine }, revision)
+        .err()
+        .map_or(0, Error::code)
 }
 
 fn append_committed_ddl_operations(deadline: i64, rows: &[ffi::JournalEntry<'_>]) -> i32 {

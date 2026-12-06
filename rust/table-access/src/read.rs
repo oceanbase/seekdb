@@ -38,9 +38,12 @@ pub enum CatalogTable {
     ConstraintDefinitions = 111,
     ConstraintHistory = 112,
     TriggerHistory = 114,
+    Users = 1000,
     UserHistory = 1001,
+    Databases = 1002,
     DatabaseHistory = 1003,
     TablePrivilegeHistory = 1007,
+    DatabasePrivileges = 1008,
     DatabasePrivilegeHistory = 1009,
     SystemStatistics = 1011,
     OutlineHistory = 1019,
@@ -71,6 +74,9 @@ pub enum CatalogTable {
     MysqlObjectPrivilegeHistory = 1134,
     DdlOperationsByType = 100006,
     TableHistoryByDataTable = 100012,
+    UsersByName = 102001,
+    DatabasesByName = 102002,
+    DatabasePrivilegesByName = 102034,
 }
 
 /// Complete primary keys for physical point lookups.

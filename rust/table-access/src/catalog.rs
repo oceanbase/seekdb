@@ -478,7 +478,7 @@ pub struct DdlOperation<'a> {
     pub sql: &'a [u8],
 }
 
-fn timestamp_micros() -> Result<i64> {
+pub(crate) fn timestamp_micros() -> Result<i64> {
     use std::time::{SystemTime, UNIX_EPOCH};
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -494,6 +494,16 @@ pub struct JournalLayout {
 }
 
 impl JournalLayout {
+    pub(crate) fn read(statement: &ReadStatement<'_>) -> Result<Self> {
+        Ok(Self {
+            data_version: crate::tables::live_table_version(statement, CatalogTable::DdlOperations)?,
+            index_version: crate::tables::live_table_version(
+                statement,
+                CatalogTable::DdlOperationsByType,
+            )?,
+        })
+    }
+
     fn insert(
         self,
         statement: &mut crate::Statement<'_>,
@@ -569,14 +579,7 @@ pub fn append_ddl_operations<'entry>(
     statement: &mut crate::Statement<'_>,
     rows: impl IntoIterator<Item = DdlOperation<'entry>>,
 ) -> Result<()> {
-    let reader = statement.reader();
-    let layout = JournalLayout {
-        data_version: crate::tables::live_table_version(&reader, CatalogTable::DdlOperations)?,
-        index_version: crate::tables::live_table_version(
-            &reader,
-            CatalogTable::DdlOperationsByType,
-        )?,
-    };
+    let layout = JournalLayout::read(&statement.reader())?;
     let now = timestamp_micros()?;
     for row in rows {
         layout.insert(statement, row, now)?;

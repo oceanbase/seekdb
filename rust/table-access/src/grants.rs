@@ -74,6 +74,10 @@ const PRIVILEGE_BITS: [u32; 11] = [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const TABLE_EXTRAS: &[(u32, u32)] = &[(6, 22), (9, 37)];
 const DATABASE_EXTRAS: &[(u32, u32)] = &[(0, 23), (1, 30), (2, 31), (10, 38)];
 
+pub(crate) fn all_database_privilege_extras() -> i64 {
+    TABLE_EXTRAS.iter().chain(DATABASE_EXTRAS).fold(0, |mask, &(disk, _)| mask | (1 << disk))
+}
+
 fn privileges(row: &ProjectedRow<'_>, scope: Scope) -> Result<i64> {
     let mut mask = 0;
     for (column, bit) in PRIVILEGE_BITS.into_iter().enumerate() {
