@@ -31,6 +31,8 @@
 #include "rootserver/ob_root_minor_freeze.h"
 #include "rootserver/ob_system_admin_util.h"
 #include "share/ob_structured_event_logger.h"
+
+namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 #include "rootserver/ob_snapshot_info_manager.h"
 #include "rootserver/ob_objpriv_mysql_ddl_service.h"
 #include "query/command/ob_root_command_service.h"
@@ -122,7 +124,7 @@ public:
     local_command_service_ = &service;
   }
 
-  int execute_bootstrap();
+  int execute_bootstrap(const table_access::RuntimeVariableInputs &variables);
 
   int check_ddl_allowed();
 

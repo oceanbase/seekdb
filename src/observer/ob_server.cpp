@@ -56,6 +56,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/ob_server_options.h"
 #include "share/system_variable/ob_system_variable_init.h"
+#include "rust/table_access.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -174,11 +175,6 @@ public:
       LOG_WARN("failed to submit schema refresh", KR(ret), K(schema_version));
     }
     return ret;
-  }
-
-  int bootstrap_primary() override
-  {
-    return server_.ob_service_.bootstrap();
   }
 
   int report_bootstrap_telemetry() override
@@ -1002,7 +998,7 @@ int ObServer::recover_storage()
   return ret;
 }
 
-int ObServer::complete_catalog_bootstrap()
+int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
   int ret = OB_SUCCESS;
   if (FAILEDx(local_management_service_.start_service())) {
@@ -1011,7 +1007,8 @@ int ObServer::complete_catalog_bootstrap()
     FLOG_INFO("success to start local management services");
   }
   const bool need_commit_bootstrap = need_bootstrap_;
-  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_))) {
+  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_,
+      [&] { return ob_service_.bootstrap(variables); }))) {
     LOG_ERROR("fail to prepare server service start", KR(ret));
   } else if (need_commit_bootstrap) {
     if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
@@ -2078,12 +2075,27 @@ int32_t EngineRuntime::recover() noexcept
   return ret;
 }
 
-int32_t EngineRuntime::publish_catalog() noexcept
+int32_t EngineRuntime::publish_catalog(const StartupVariables &variables) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
     return OB_STATE_NOT_MATCH;
   }
-  const int ret = state_->engine.complete_catalog_bootstrap();
+  table_access::RuntimeVariableInputs inputs{};
+  if (state_->empty_storage) {
+    const auto copy_values = [](const rust::Vec<StartupVariable> &variables,
+                                rust::Vec<table_access::StartupVariableValue> &output) {
+      output.reserve(variables.size());
+      for (const auto &variable : variables) {
+        output.push_back({variable.name, variable.value});
+      }
+    };
+    inputs.collation = variables.collation;
+    inputs.min_cpu = static_cast<int64_t>(common::get_server_default_min_cpu());
+    inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
+    copy_values(variables.defaults, inputs.defaults);
+    copy_values(variables.overrides, inputs.overrides);
+  }
+  const int ret = state_->engine.complete_catalog_bootstrap(inputs);
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Published;
   }

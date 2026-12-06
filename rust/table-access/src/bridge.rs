@@ -431,7 +431,7 @@ pub(crate) mod ffi {
     }
 
     struct StartupVariableValue {
-        name: Vec<u8>,
+        name: String,
         value: Vec<u8>,
     }
 
@@ -439,7 +439,8 @@ pub(crate) mod ffi {
         collation: i64,
         min_cpu: i64,
         workers_per_cpu: i64,
-        values: Vec<StartupVariableValue>,
+        defaults: Vec<StartupVariableValue>,
+        overrides: Vec<StartupVariableValue>,
     }
 
     struct BootstrapVariableRow {
@@ -732,7 +733,6 @@ pub(crate) mod ffi {
         fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn load_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
-        fn runtime_variable_inputs(self: &CatalogBootstrap) -> RuntimeVariableInputs;
         fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
         fn refresh_system_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
         type IndexProbe;
@@ -851,6 +851,7 @@ pub(crate) mod ffi {
         fn minimum_storage_snapshot() -> i64;
         fn bootstrap_system_catalog(
             storage: Pin<&mut CatalogBootstrap>, initial_version: i64, timeout_us: i64,
+            variables: &RuntimeVariableInputs,
         ) -> i32;
         fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
         fn seek_index_position(

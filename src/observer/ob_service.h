@@ -31,6 +31,8 @@
 #include "query/command/ob_local_command_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 
+namespace oceanbase::table_access { struct RuntimeVariableInputs; }
+
 namespace oceanbase
 {
 namespace share
@@ -87,7 +89,7 @@ public:
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
-  int bootstrap();
+  int bootstrap(const table_access::RuntimeVariableInputs &variables);
   int report_bootstrap_telemetry();
   int start();
   void set_stop();

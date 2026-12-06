@@ -128,17 +128,6 @@ ObExprUuid::~ObExprUuid()
 {
 }
 
-int ObExprUuid::init()
-{
-  int ret = OB_SUCCESS;
-  const auto code = uuid_generator::init();
-  if (code != uuid_generator::Code::Ok) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("initialize UUID generator failed", K(ret), "code", static_cast<int>(code));
-  }
-  return ret;
-}
-
 int ObExprUuid::calc(unsigned char *scratch)
 {
   int ret = OB_SUCCESS;

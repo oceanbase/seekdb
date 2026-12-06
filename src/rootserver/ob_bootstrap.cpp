@@ -42,7 +42,6 @@
 #include "rootserver/ob_partition_creator.h"
 #include "share/ob_version.h" // for get_package_and_svn
 #include "share/ob_server_struct.h" // GCTX
-#include "share/system_variable/ob_system_variable_init.h"
 
 namespace oceanbase
 {
@@ -175,14 +174,15 @@ ObBootstrap::ObBootstrap(
 {
 }
 
-int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions)
+int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions,
+    const table_access::RuntimeVariableInputs &variables)
 {
   begin_ts_ = ObTimeUtility::current_time();
   BOOTSTRAP_LOG(INFO, "start do execute_bootstrap");
   table_access::CatalogBootstrap storage(*this, operation_versions);
   int ret = storage.valid()
       ? table_access::bootstrap_system_catalog(
-          storage, OB_CORE_SCHEMA_VERSION, config::internal_sql_execute_timeout())
+          storage, OB_CORE_SCHEMA_VERSION, config::internal_sql_execute_timeout(), variables)
       : OB_ALLOCATE_MEMORY_FAILED;
   if (OB_SUCC(ret)) {
     MANAGEMENT_EVENT_ADD("bootstrap", "bootstrap_succeed");
@@ -717,30 +717,6 @@ int32_t CatalogBootstrap::join_system_tablets() noexcept
   int result = OB_SUCCESS;
   const int ret = state_->tablets.wait_task_completion(result);
   return ret == OB_SUCCESS ? result : ret;
-}
-
-RuntimeVariableInputs CatalogBootstrap::runtime_variable_inputs() const noexcept
-{
-  RuntimeVariableInputs inputs;
-  inputs.collation = ObCharset::get_default_collation(ObCharset::get_default_charset());
-  inputs.min_cpu = static_cast<int64_t>(common::get_server_default_min_cpu());
-  inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
-  const auto copy_bytes = [](const ObString &text) {
-    rust::Vec<uint8_t> bytes;
-    bytes.reserve(text.length());
-    for (int32_t i = 0; i < text.length(); ++i) {
-      bytes.push_back(static_cast<uint8_t>(text.ptr()[i]));
-    }
-    return bytes;
-  };
-  // Transitional input for options and process-specific values still prepared
-  // for the host's ObObj defaults. Catalog definitions and policy are Rust-owned.
-  inputs.values.reserve(share::ObSysVariables::get_amount());
-  for (int64_t i = 0; i < share::ObSysVariables::get_amount(); ++i) {
-    inputs.values.push_back({copy_bytes(share::ObSysVariables::get_name(i)),
-                             copy_bytes(share::ObSysVariables::get_value(i))});
-  }
-  return inputs;
 }
 
 int32_t CatalogBootstrap::seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept

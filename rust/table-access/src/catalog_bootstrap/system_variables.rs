@@ -23,7 +23,7 @@ use crate::{Error, Result};
 const DECLARATIONS: &[u8] =
     include_bytes!("../../../../src/share/system_variable/ob_system_variable_init.json");
 
-pub(super) fn initial_rows(inputs: RuntimeVariableInputs) -> Result<Vec<BootstrapVariableRow>> {
+pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<BootstrapVariableRow>> {
     let declarations = json::parse(
         DECLARATIONS,
         ParseOptions {
@@ -35,10 +35,11 @@ pub(super) fn initial_rows(inputs: RuntimeVariableInputs) -> Result<Vec<Bootstra
     let Document::Object(declarations) = declarations else {
         return Err(Error::InvalidData);
     };
-    let mut startup_values = inputs
-        .values
-        .into_iter()
-        .map(|value| (value.name, value.value))
+    let startup_values = inputs
+        .overrides
+        .iter()
+        .chain(&inputs.defaults)
+        .map(|value| (value.name.as_bytes(), value.value.as_slice()))
         .collect::<BTreeMap<_, _>>();
     let mut rows = Vec::new();
     rows.try_reserve(declarations.len())
@@ -60,7 +61,7 @@ pub(super) fn initial_rows(inputs: RuntimeVariableInputs) -> Result<Vec<Bootstra
         if text(&fields, "name")? != name {
             return Err(Error::InvalidData);
         }
-        let prepared_value = startup_values.remove(name.as_bytes());
+        let prepared_value = startup_values.get(name.as_bytes());
         let value = match name.as_str() {
             "read_only" => b"0".to_vec(),
             "parallel_servers_target" => parallel_target.as_bytes().to_vec(),
@@ -71,7 +72,7 @@ pub(super) fn initial_rows(inputs: RuntimeVariableInputs) -> Result<Vec<Bootstra
             "lower_case_table_names" => b"1".to_vec(),
             "ob_tcp_invited_nodes" => b"%".to_vec(),
             _ => match prepared_value {
-                Some(value) => value,
+                Some(value) => value.to_vec(),
                 None => text(&fields, "default_value")?.as_bytes().to_vec(),
             },
         };
@@ -97,7 +98,7 @@ pub(super) fn initial_rows(inputs: RuntimeVariableInputs) -> Result<Vec<Bootstra
             flags: flags(text(&fields, "flags")?)?,
         });
     }
-    if !startup_values.is_empty() || rows.is_empty() {
+    if rows.is_empty() {
         return Err(Error::InvalidData);
     }
     Ok(rows)

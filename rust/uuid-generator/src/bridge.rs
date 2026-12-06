@@ -22,15 +22,7 @@ pub mod ffi {
         Invalid,
     }
     extern "Rust" {
-        fn init() -> Code;
         fn generate(output: &mut [u8]) -> Code;
-    }
-}
-
-pub(crate) fn init() -> ffi::Code {
-    match crate::generator() {
-        Ok(_) => ffi::Code::Ok,
-        Err(code) => code,
     }
 }
 

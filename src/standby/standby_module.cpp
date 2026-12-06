@@ -47,7 +47,7 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
-  int prepare_service_start(const bool need_bootstrap);
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int wait_metadata_ready();
@@ -274,7 +274,7 @@ int StandbyModule::Impl::prepare_storage_replay()
   return ret;
 }
 
-int StandbyModule::Impl::prepare_service_start(const bool need_bootstrap)
+int StandbyModule::Impl::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
@@ -290,7 +290,7 @@ int StandbyModule::Impl::prepare_service_start(const bool need_bootstrap)
     LOG_WARN("failed to bootstrap standby server", KR(ret));
   } else if (need_bootstrap
              && !standby_profile_
-             && OB_FAIL(host_->bootstrap_primary())) {
+             && OB_FAIL(bootstrap_primary())) {
     LOG_WARN("failed to bootstrap primary server", KR(ret));
   } else {
     const int tmp_ret = host_->report_bootstrap_telemetry();

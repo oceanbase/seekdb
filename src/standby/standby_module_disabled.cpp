@@ -73,7 +73,7 @@ public:
     return ret;
   }
 
-  int prepare_service_start(const bool need_bootstrap)
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
   {
     int ret = OB_SUCCESS;
     if (!is_inited_) {
@@ -83,7 +83,7 @@ public:
       LOG_ERROR("standby role requires a standby-enabled binary", KR(ret), K_(boot_role));
     } else if (need_bootstrap && OB_FAIL(state_store_.initialize())) {
       LOG_WARN("failed to initialize primary server role", KR(ret));
-    } else if (need_bootstrap && OB_FAIL(host_->bootstrap_primary())) {
+    } else if (need_bootstrap && OB_FAIL(bootstrap_primary())) {
       LOG_WARN("failed to bootstrap primary server", KR(ret));
     } else {
       const int tmp_ret = host_->report_bootstrap_telemetry();

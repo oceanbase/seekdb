@@ -292,7 +292,7 @@ private:
   int initialize_storage_services(const common::ObString &role, bool need_initialize,
       const storage_io::StartupVariables &variables);
   int recover_storage();
-  int complete_catalog_bootstrap();
+  int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int wait_for_storage();
   int init_interrupt();
   int init_server_runtime();

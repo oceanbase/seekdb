@@ -641,7 +641,7 @@ int ObService::check_ddl_tablet_merge_status(
   return ret;
 }
 
-int ObService::bootstrap()
+int ObService::bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
   int ret = OB_SUCCESS;
 
@@ -666,7 +666,7 @@ int ObService::bootstrap()
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(
                    share::server_service<rootserver::ObLocalManagementService>()
-                       ->execute_bootstrap())) {
+                       ->execute_bootstrap(variables))) {
     } else {
       BOOTSTRAP_LOG(INFO, "succeed to do_boot_strap", K(master_rs));
     }

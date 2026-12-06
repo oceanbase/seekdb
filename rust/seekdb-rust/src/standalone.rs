@@ -159,7 +159,7 @@ fn serve(
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
-        storage.pin_mut().publish_catalog(),
+        storage.pin_mut().publish_catalog(&variables),
     )?;
     engine_status(
         "wait for storage replay",
@@ -291,6 +291,7 @@ fn startup_variables(
     );
     Ok(StartupVariables {
         version: format!("5.7.25-OceanBase seekdb-v{VERSION}"),
+        collation: i64::from(CHARSET_UTF8MB4_GENERAL_CI),
         defaults: defaults
             .into_iter()
             .map(|(name, value)| StartupVariable {

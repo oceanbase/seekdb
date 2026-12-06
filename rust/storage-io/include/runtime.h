@@ -34,7 +34,7 @@ public:
   int32_t configure(const EngineOptions &options) noexcept;
   int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
-  int32_t publish_catalog() noexcept;
+  int32_t publish_catalog(const StartupVariables &variables) noexcept;
   int32_t wait_for_replay() noexcept;
   int32_t listen_for_replication() noexcept;
   int32_t close() noexcept;

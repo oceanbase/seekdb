@@ -21,7 +21,6 @@
 #include "engine/ob_physical_plan.h"
 #include "sql/engine/expr/ob_sql_expression.h"
 #include "sql/engine/expr/ob_expr_operator.h"
-#include "sql/engine/expr/ob_expr_uuid.h"
 #include "sql/engine/expr/ob_expr_res_type_map.h"
 #include "sql/engine/expr/ob_expr_extra_info_factory.h"
 #include "sql/plan_cache/ob_plan_cache_value.h"
@@ -50,8 +49,7 @@ inline int init_sql_expr_static_var()
 {
   int ret = common::OB_SUCCESS;
   static ObArenaAllocator allocator("init_sql");
-  if (OB_FAIL(ObExprUuid::init())) {
-  } else if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
+  if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
   } else if (OB_FAIL(ObCharset::init_charset())) {
   } else if (OB_FAIL(wide::ObDecimalIntConstValue::init_const_values(allocator))) {
   }

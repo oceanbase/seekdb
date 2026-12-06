@@ -26,10 +26,7 @@
 #include "share/ob_timezone_mgr.h"
 #include "sql/engine/expr/ob_expr_plsql_variable.h"
 #include "lib/locale/ob_locale_type.h"
-#include "lib/utility/ob_platform_io.h"
 #include <inttypes.h>
-
-#include <string>
 
 
 using namespace oceanbase::common;

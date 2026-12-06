@@ -17,21 +17,23 @@ mod system_variables;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use crate::bridge::ffi::{prepare_next_transaction_id, CatalogBootstrap};
+use crate::bridge::ffi::{prepare_next_transaction_id, CatalogBootstrap, RuntimeVariableInputs};
 use crate::{checked, Error, Result};
 
 pub(crate) fn bootstrap_system_catalog(
     storage: Pin<&mut CatalogBootstrap>,
     initial_version: i64,
     timeout_us: i64,
+    variables: &RuntimeVariableInputs,
 ) -> i32 {
-    initialize(storage, initial_version, timeout_us).map_or_else(Error::code, |()| 0)
+    initialize(storage, initial_version, timeout_us, variables).map_or_else(Error::code, |()| 0)
 }
 
 fn initialize(
     mut storage: Pin<&mut CatalogBootstrap>,
     initial_version: i64,
     timeout_us: i64,
+    variables: &RuntimeVariableInputs,
 ) -> Result<()> {
     const ALREADY_INITIALIZED: i32 = -4005;
     let mut version = 0;
@@ -40,7 +42,7 @@ fn initialize(
         return Err(Error::Engine(ALREADY_INITIALIZED));
     }
 
-    let variables = system_variables::initial_rows(storage.runtime_variable_inputs())?;
+    let variables = system_variables::initial_rows(variables)?;
     wait_for_transaction_id(timeout_us)?;
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;

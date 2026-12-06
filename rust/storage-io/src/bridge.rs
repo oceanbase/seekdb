@@ -55,6 +55,7 @@ pub mod ffi {
 
     struct StartupVariables {
         version: String,
+        collation: i64,
         defaults: Vec<StartupVariable>,
         overrides: Vec<StartupVariable>,
     }
@@ -284,7 +285,7 @@ pub mod ffi {
         fn configure(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
-        fn publish_catalog(self: Pin<&mut EngineRuntime>) -> i32;
+        fn publish_catalog(self: Pin<&mut EngineRuntime>, variables: &StartupVariables) -> i32;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn listen_for_replication(self: Pin<&mut EngineRuntime>) -> i32;
         fn close(self: Pin<&mut EngineRuntime>) -> i32;

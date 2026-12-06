@@ -60,9 +60,9 @@ int StandbyModule::prepare_storage_replay()
   return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_storage_replay();
 }
 
-int StandbyModule::prepare_service_start(const bool need_bootstrap)
+int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
 {
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap);
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap, bootstrap_primary);
 }
 
 int StandbyModule::wait_metadata_ready()

@@ -36,7 +36,7 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
-  int prepare_service_start(const bool need_bootstrap);
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int wait_metadata_ready();

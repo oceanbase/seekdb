@@ -50,7 +50,6 @@ public:
   virtual ~ObExprUuid();
   virtual int calc_result_type0(ObExprResType &type,
                                 common::ObExprTypeCtx &type_ctx) const;
-  static int init();
   static int eval_uuid(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum);
   //used to generate uuid for server_uuid system variable.
   static int gen_server_uuid(char *server_uuid, const int64_t uuid_len);

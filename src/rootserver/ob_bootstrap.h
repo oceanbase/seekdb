@@ -25,7 +25,11 @@
 #include "rust/cxx.h"
 
 namespace oceanbase::share { struct DdlJournalVersions; }
-namespace oceanbase::table_access { class CatalogBootstrap; struct BootstrapVariableRow; }
+namespace oceanbase::table_access {
+class CatalogBootstrap;
+struct BootstrapVariableRow;
+struct RuntimeVariableInputs;
+}
 
 namespace oceanbase
 {
@@ -112,7 +116,8 @@ private:
                        ObRuntimeDDLService &runtime_ddl_service);
 
   virtual ~ObBootstrap() {}
-  virtual int execute_bootstrap(share::DdlJournalVersions &operation_versions);
+  virtual int execute_bootstrap(share::DdlJournalVersions &operation_versions,
+      const table_access::RuntimeVariableInputs &variables);
   int load_all_schema(
       common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   int construct_all_schema(

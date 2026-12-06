@@ -329,7 +329,7 @@ int ObLocalManagementService::submit_ddl_local_build_task(ObAsyncTask &task)
 }
 
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::execute_bootstrap()
+int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
   int ret = OB_SUCCESS;
   BOOTSTRAP_LOG(INFO, "STEP_1.1:execute_bootstrap start to executor.");
@@ -347,7 +347,7 @@ int ObLocalManagementService::execute_bootstrap()
     FLOG_INFO("success to get local-service lock in execute_bootstrap");
     ObBootstrap bootstrap(ddl_service_, runtime_ddl_service_);
     share::DdlJournalVersions operation_versions;
-    if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions))) {
+    if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions, variables))) {
     }
 
     BOOTSTRAP_LOG(INFO, "start local services");
