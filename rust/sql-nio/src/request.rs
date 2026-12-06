@@ -517,7 +517,7 @@ pub unsafe fn nio_commit_request(connection_handle: *mut NioConnectionHandle, ge
         None => return,
         Some(_) => return,
     };
-    let (committed, released_body, released_mid_body, released_login) = {
+    let (committed, released_body, released_mid_body) = {
         let mut g = conn.mu.lock().unwrap();
         if !valid_request_generation(&conn, generation) {
             return;
@@ -529,7 +529,6 @@ pub unsafe fn nio_commit_request(connection_handle: *mut NioConnectionHandle, ge
                         .map(|active| recycle_initial_request_body_locked(&conn, &mut g, active));
                 let released_mid_body =
                     take_mid_request_body_for_generation_locked(&mut g, continuation.generation);
-                let released_login = g.login.take();
                 g.final_response = FinalResponseState::Committed(continuation);
 
                 let completed = take_final_completion_locked(&mut g);
@@ -539,19 +538,17 @@ pub unsafe fn nio_commit_request(connection_handle: *mut NioConnectionHandle, ge
                     Some((completed, finished)),
                     released_body,
                     released_mid_body,
-                    released_login,
                 )
             }
             FinalResponseState::Idle
             | FinalResponseState::Staged { .. }
             | FinalResponseState::Prepared(_)
             | FinalResponseState::Committed(_)
-            | FinalResponseState::CompletionQueued(_) => (None, None, None, None),
+            | FinalResponseState::CompletionQueued(_) => (None, None, None),
         }
     };
     drop(released_body);
     drop(released_mid_body);
-    drop(released_login);
     let (completed, finished) = match committed {
         Some(committed) => committed,
         None => return,

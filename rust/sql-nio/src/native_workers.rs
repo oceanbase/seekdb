@@ -15,7 +15,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -25,11 +24,12 @@ use sql_binding::native_client::{
     NativeConnectionCode, NativeConnectionResult,
 };
 
-use crate::bridge::ffi::{NativeCommandAction, NativeStackBounds, ResponseStatus};
-use crate::platform_stack::stack_bounds;
+use crate::bridge::ffi::ResponseStatus;
 use crate::native_dispatch::{
     dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
+    NativeCommandAction,
 };
+use crate::platform_stack::{stack_bounds, NativeStackBounds};
 use crate::{
     begin_worker_request, mark_connection_error, nio_commit_request, nio_prepare_commit,
     nio_response_flush, request_close, Conn, DecodedPacket, NioConnectionHandle,
@@ -297,15 +297,7 @@ fn process(
             let action = if session.closed.load(Ordering::Acquire) {
                 NativeCommandAction::Close
             } else if let Some((_, connection)) = sessions.get_mut(&session.id) {
-                unsafe {
-                    dispatch_native_command(
-                        Pin::new(connection),
-                        std::ptr::from_ref(&handle).cast_mut(),
-                        generation,
-                        &job.body,
-                        stack,
-                    )
-                }
+                dispatch_native_command(connection, &handle, generation, &job.body, stack)
             } else {
                 NativeCommandAction::TransportError
             };

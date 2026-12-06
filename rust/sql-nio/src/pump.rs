@@ -14,8 +14,6 @@
 
 use crate::*;
 
-use crate::capability::session_client_capabilities;
-
 pub(crate) struct DecodedPacket {
     pub(crate) consumed: usize,
     pub(crate) seq: u8,
@@ -182,54 +180,6 @@ pub(crate) fn pump(conn: &Arc<Conn>) -> bool {
     };
     discharge_tls_arm(conn);
     handled
-}
-
-/// # Safety
-/// `out` points to writable storage for one `NioLoginView`.
-pub unsafe fn nio_get_login_view(
-    sess: *mut ObSqlSockSession,
-    generation: u64,
-    out: *mut NioLoginView,
-) -> c_int {
-    let conn = match conn_of(sess) {
-        Some(c) => c,
-        None => return -1,
-    };
-    let g = conn.mu.lock().unwrap();
-    if !valid_request_generation(&conn, generation)
-        || !g.response.is_active(generation)
-        || g.active_request_body
-            .as_ref()
-            .is_none_or(|body| body.generation != generation)
-    {
-        return -1;
-    }
-    let login = match g.login.as_ref() {
-        Some(login) => login,
-        None => return -1,
-    };
-    let attr_count = match i32::try_from(login.attrs.len()) {
-        Ok(count) => count,
-        Err(_) => return -1,
-    };
-    unsafe {
-        *out = NioLoginView {
-            capabilities: session_client_capabilities(login.raw_caps),
-            charset: login.charset,
-            reserved: [0; 3],
-            username: login.user.into(),
-            auth_response: login.auth.into(),
-            database: login.db.into(),
-            auth_plugin_name: login.plugin.into(),
-            attr_count,
-            attrs: if login.attrs.is_empty() {
-                std::ptr::null()
-            } else {
-                login.attrs.as_ptr()
-            },
-        };
-    }
-    0
 }
 
 /// # Safety

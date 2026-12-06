@@ -18,7 +18,6 @@
 #define OCEANBASE_OBSERVER_MYSQL_OBSM_STRUCT_H_
 
 #include <atomic>
-#include <memory>
 #include <stdint.h>
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "rpc/ob_packet.h"
@@ -29,7 +28,6 @@ namespace oceanbase
 namespace sql
 {
 class ObSQLSessionInfo;
-namespace binding { struct ConnectionId; struct NativeConnection; }
 }
 namespace omt
 {
@@ -88,12 +86,6 @@ public:
   inline bool is_logined() const { return logined_; }
   inline void set_logined(bool logined) { logined_ = logined; }
 public:
-  using ConnectionIdOwner = std::unique_ptr<
-      sql::binding::ConnectionId, void (*)(sql::binding::ConnectionId *)>;
-  ConnectionIdOwner greeting_id_{nullptr, nullptr};
-  using NativeConnectionOwner = std::unique_ptr<
-      sql::binding::NativeConnection, void (*)(sql::binding::NativeConnection *)>;
-  NativeConnectionOwner native_connection_{nullptr, nullptr};
   obmysql::ObMySQLCapabilityFlags cap_flags_;
   int64_t autocommit_snapshot_; // global value advertised by the initial handshake
   bool is_runtime_locked_;
@@ -103,8 +95,6 @@ public:
   uint32_t version_;
   int64_t sess_create_time_; // client connection creation time
 
-  // Errors may occur during the ObSMHandler::on_connect stage, and these error messages need to be returned to the client;
-  // And in on_connect, accurate error information cannot be returned to the client, therefore it is recorded here, and processed in ObMPConnect::Process
   int ret_;
   omt::ObServerRuntime *runtime_;
   int64_t connect_in_bytes_;

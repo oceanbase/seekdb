@@ -178,7 +178,6 @@ pub(crate) struct ConnInner {
     pub(crate) initial_body_spare: Vec<u8>,
     pub(crate) req_compressed: bool,
     pub(crate) next_comp_seq: u8,
-    pub(crate) login: Option<ParsedLogin>,
 }
 
 impl ConnInner {

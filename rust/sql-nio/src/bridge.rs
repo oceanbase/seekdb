@@ -20,11 +20,9 @@ use crate::conn::{nio_bind_sql_session, nio_release_sql_session, nio_set_shutdow
 use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
 };
-use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
-use crate::native_dispatch::dispatch_native_command;
+use crate::pump::nio_get_tls_session_info;
 #[cfg(feature = "native-network")]
 use crate::native_listener::{native_listener_port, reload_native_listener};
-use crate::wire_diagnostics::native_result_code;
 use crate::registry::{nio_connection_handle_acquire, nio_connection_handle_release};
 use crate::request::{
     nio_commit_request, nio_interrupt_read, nio_prepare_commit, nio_release_read_packet,
@@ -88,18 +86,6 @@ pub mod ffi {
         ConnectionClosed = -2,
         AllocationFailed = -3,
         LimitExceeded = -4,
-    }
-
-    enum NativeCommandAction {
-        Sent,
-        NoResponse,
-        Close,
-        TransportError,
-    }
-
-    struct NativeStackBounds {
-        low: usize,
-        high: usize,
     }
 
     #[repr(i32)]
@@ -197,24 +183,6 @@ pub mod ffi {
         reserved: [u8; 6],
     }
 
-    #[derive(Clone, Copy)]
-    struct NioLoginField {
-        off: i32,
-        len: i32,
-    }
-
-    struct NioLoginView {
-        capabilities: u32,
-        charset: u8,
-        reserved: [u8; 3],
-        username: NioLoginField,
-        auth_response: NioLoginField,
-        database: NioLoginField,
-        auth_plugin_name: NioLoginField,
-        attr_count: i32,
-        attrs: *const NioLoginAttr,
-    }
-
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct NioMysqlCommandField {
         off: i32,
@@ -304,14 +272,6 @@ pub mod ffi {
         reserved: u32,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    struct NioLoginAttr {
-        key_off: i32,
-        key_len: i32,
-        value_off: i32,
-        value_len: i32,
-    }
-
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     struct NioMysqlExecuteParamMeta {
         mysql_type: u16,
@@ -345,13 +305,6 @@ pub mod ffi {
         reserved: [u8; 7],
     }
 
-    #[namespace = "oceanbase::sql::binding"]
-    unsafe extern "C++" {
-        include!("rust/native_sql.h");
-        type NativeConnection = sql_binding::native_client::NativeConnection;
-        type NativeConnectionResult = sql_binding::native_client::NativeConnectionResult;
-    }
-
     #[namespace = "oceanbase::obmysql"]
     unsafe extern "C++" {
         include!("rust/sql-nio/include/callbacks.h");
@@ -367,12 +320,6 @@ pub mod ffi {
         fn native_listener_port() -> u16;
         #[cfg(feature = "native-network")]
         fn reload_native_listener() -> bool;
-
-        unsafe fn dispatch_native_command(
-            connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,
-            generation: u64, body: &[u8], stack: &NativeStackBounds,
-        ) -> NativeCommandAction;
-        fn native_result_code(result: &NativeConnectionResult) -> i32;
 
         #[cfg(feature = "memory-transport")]
         type MemoryClient;
@@ -394,12 +341,6 @@ pub mod ffi {
         #[cfg(feature = "memory-transport")]
         unsafe fn memory_close(client: *mut MemoryClient);
 
-        #[cxx_name = "get_login_view"]
-        unsafe fn nio_get_login_view(
-            sess: *mut ObSqlSockSession,
-            generation: u64,
-            out: *mut NioLoginView,
-        ) -> i32;
         #[cxx_name = "get_tls_session_info"]
         unsafe fn nio_get_tls_session_info(
             sess: *mut ObSqlSockSession,
@@ -650,12 +591,6 @@ impl ffi::NioGreetingInfo {
             status_flags: 0,
             reserved: [0; 6],
         }
-    }
-}
-
-impl From<(i32, i32)> for ffi::NioLoginField {
-    fn from((off, len): (i32, i32)) -> Self {
-        Self { off, len }
     }
 }
 

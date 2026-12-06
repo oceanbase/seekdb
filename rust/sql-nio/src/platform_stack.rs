@@ -14,7 +14,10 @@
 
 use std::io;
 
-use crate::bridge::ffi::NativeStackBounds;
+pub(crate) struct NativeStackBounds {
+    pub low: usize,
+    pub high: usize,
+}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::mem::MaybeUninit;

@@ -547,7 +547,6 @@ cc_library(
     hdrs = [
         "rpc/obmysql/ob_i_cs_mem_pool.h",
         "rpc/obmysql/ob_i_sm_conn_callback.h",
-        "rpc/obmysql/ob_login_info.h",
         "rpc/obmysql/ob_mysql_field.h",
         "rpc/obmysql/ob_mysql_packet.h",
         "rpc/obmysql/ob_mysql_row.h",

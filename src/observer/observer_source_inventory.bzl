@@ -49,9 +49,6 @@ OBSERVER_UNITY_GROUPS = [
         srcs = [
             "src/observer/mysql/ob_mysql_end_trans_cb.cpp",
             "src/observer/mysql/ob_mysql_result_set.cpp",
-            "src/observer/mysql/obmp_base.cpp",
-            "src/observer/mysql/obmp_connect.cpp",
-            "src/observer/mysql/obmp_native.cpp",
             "src/observer/mysql/obmp_packet_sender.cpp",
         ],
     ),

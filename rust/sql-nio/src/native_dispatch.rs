@@ -13,7 +13,6 @@
 // limitations under the License.
 //! Native MySQL command dispatch and reply metadata.
 
-use std::pin::Pin;
 use std::ptr;
 
 use sql_binding::native_client::{
@@ -23,14 +22,15 @@ use sql_binding::native_client::{
 };
 
 use crate::bridge::ffi::{
-    CellKind, ExecuteKind, NativeCommandAction, NativeStackBounds, NioByteView,
-    NioMysqlExecuteParamMeta, NioMysqlFieldView, NioMysqlOkView, ResponseStatus, RowProtocol,
+    CellKind, ExecuteKind, NioByteView, NioMysqlExecuteParamMeta, NioMysqlFieldView, NioMysqlOkView,
+    ResponseStatus, RowProtocol,
 };
 use crate::capability::{CLIENT_DEPRECATE_EOF, CLIENT_FOUND_ROWS};
 use crate::command::{
     self, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_CLOSE, COM_STMT_EXECUTE,
     COM_STMT_PREPARE,
 };
+use crate::platform_stack::NativeStackBounds;
 use crate::response_api::{
     nio_response_append_eof, nio_response_append_error, nio_response_append_field,
     nio_response_append_ok, nio_response_append_prepare_ok, nio_response_append_result_header,
@@ -56,6 +56,13 @@ const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
 const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
+
+pub(crate) enum NativeCommandAction {
+    Sent,
+    NoResponse,
+    Close,
+    TransportError,
+}
 
 enum CommandError {
     Sql(Reply),
@@ -136,18 +143,14 @@ pub(crate) fn reject_busy(handle: &NioConnectionHandle, generation: u64) -> Nati
     })
 }
 
-/// The compatibility caller retains the generation and owns the response flush.
-/// The handle must remain live for the duration of the call.
-pub(crate) unsafe fn dispatch_native_command(
-    mut connection: Pin<&mut NativeConnection>,
-    handle: *mut NioConnectionHandle,
+/// The session worker owns the request generation and flushes the response.
+pub(crate) fn dispatch_native_command(
+    connection: &mut NativeConnection,
+    handle: &NioConnectionHandle,
     generation: u64,
     body: &[u8],
     stack: &NativeStackBounds,
 ) -> NativeCommandAction {
-    let Some(handle) = (unsafe { handle.as_ref() }) else {
-        return NativeCommandAction::TransportError;
-    };
     let initial_sequence = {
         let mut guard = handle.conn.mu.lock().unwrap();
         if !guard.response.is_active(generation) || !guard.response.batch.is_empty() {
@@ -166,7 +169,7 @@ pub(crate) unsafe fn dispatch_native_command(
         caps,
         status: 0,
     };
-    match dispatch(connection.as_mut().get_mut(), body, stack, &mut writer) {
+    match dispatch(connection, body, stack, &mut writer) {
         Ok(action) => action,
         Err(CommandError::Sql(reply)) => writer.error(&reply),
         Err(CommandError::ResultTooLarge) => {

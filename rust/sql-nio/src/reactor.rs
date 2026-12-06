@@ -375,7 +375,6 @@ impl EventLoop {
                 initial_body_spare: Vec::new(),
                 req_compressed: false,
                 next_comp_seq: 0,
-                login: None,
             }),
             write_done: Condvar::new(),
             mid_read_signal: Mutex::new(MidReadSignal::default()),

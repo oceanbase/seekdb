@@ -52,7 +52,3 @@ pub(crate) const fn server_capabilities(tls_enabled: bool) -> u32 {
 pub(crate) const fn negotiate_client_capabilities(client: u32, server: u32) -> u32 {
     client & server
 }
-
-pub(crate) const fn session_client_capabilities(client: u32) -> u32 {
-    client | CLIENT_MULTI_STATEMENTS
-}

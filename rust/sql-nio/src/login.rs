@@ -18,7 +18,6 @@ use crate::capability::{
     CLIENT_SECURE_CONNECTION,
 };
 use crate::codec::read_lenenc;
-use crate::NioLoginAttr;
 
 pub(crate) const MAX_LOGIN_BODY_LEN: usize = 1024 * 1024;
 
@@ -58,7 +57,6 @@ pub struct ParsedLogin {
     pub auth: (i32, i32),
     pub db: (i32, i32),
     pub plugin: (i32, i32),
-    pub attrs: Vec<NioLoginAttr>,
 }
 
 pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
@@ -99,7 +97,6 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
         (0, -1)
     };
 
-    let mut attrs = Vec::new();
     if raw_caps & CLIENT_CONNECT_ATTRS != 0 {
         let (total, inc) = read_lenenc(b, p)?;
         p = p.checked_add(inc)?;
@@ -112,24 +109,18 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
             return None;
         }
 
-        let reserve = (total / 2).min(MAX_CONNECT_ATTR_COUNT);
-        attrs.try_reserve_exact(reserve).ok()?;
+        let mut attr_count = 0;
         while p < attrs_end {
-            if attrs.len() == MAX_CONNECT_ATTR_COUNT {
+            if attr_count == MAX_CONNECT_ATTR_COUNT {
                 return None;
             }
             let (key_len, key_inc) = read_lenenc(&b[..attrs_end], p)?;
             p = p.checked_add(key_inc)?;
-            let key = take_field(&b[..attrs_end], &mut p, usize::try_from(key_len).ok()?)?;
+            take_field(&b[..attrs_end], &mut p, usize::try_from(key_len).ok()?)?;
             let (val_len, val_inc) = read_lenenc(&b[..attrs_end], p)?;
             p = p.checked_add(val_inc)?;
-            let val = take_field(&b[..attrs_end], &mut p, usize::try_from(val_len).ok()?)?;
-            attrs.push(NioLoginAttr {
-                key_off: key.0,
-                key_len: key.1,
-                value_off: val.0,
-                value_len: val.1,
-            });
+            take_field(&b[..attrs_end], &mut p, usize::try_from(val_len).ok()?)?;
+            attr_count += 1;
         }
     }
 
@@ -143,6 +134,5 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
         auth,
         db,
         plugin,
-        attrs,
     })
 }

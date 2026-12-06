@@ -102,7 +102,7 @@ use crate::packet::{
 
 pub(crate) use crate::bridge::ffi::{
     NioGreetingInfo,
-    NioLoginAttr, NioLoginView, NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
+    NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
     NioMysqlFieldView, NioMysqlKvView, NioMysqlOkView, NioMysqlRowView,
     NioTlsSessionInfo, NioTlsStringView, ObSqlSockSession,
 };
