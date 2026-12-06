@@ -37,7 +37,7 @@ public:
     return nullptr == reactor_ ? 0 : static_cast<int64_t>(oceanbase::nio::get_bound_tcp_port(reactor_));
   }
   int start(int port, rpc::frame::ObReqDeliver* deliver, int n_thread,
-            bool use_tls, const char *min_tls_version);
+            bool use_tls, const char *min_tls_version, rust::Slice<const uint8_t> invited_common_names);
   int set_thread_count(const int thread_num);
   void stop();
   void wait();

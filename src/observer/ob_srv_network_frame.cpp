@@ -107,10 +107,13 @@ int ObSrvNetworkFrame::start()
       }
     }
     rust::String tls_version = config::sql_protocol_min_tls_version();
+    const rust::String invited_names = config::ob_ssl_invited_common_names();
     if (OB_FAIL(obmysql::global_sql_nio_server->start(
             mysql_port, &deliver_, sql_net_thread_count,
             config::ssl_client_authentication(),
-            tls_version.c_str()))) {
+            tls_version.c_str(),
+            rust::Slice<const uint8_t>(
+                reinterpret_cast<const uint8_t *>(invited_names.data()), invited_names.size())))) {
       LOG_ERROR("failed to start SQL listener", K(ret), K(mysql_port), K(sql_net_thread_count));
     } else {
       if (OB_FAIL(reload_config())) {
