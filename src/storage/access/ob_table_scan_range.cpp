@@ -31,7 +31,8 @@ ObTableScanRange::ObTableScanRange()
     status_(EMPTY),
     enable_new_false_range_(false),
     is_inited_(false),
-    owns_rowkey_datums_(true)
+    owns_rowkey_datums_(true),
+    owns_range_datums_(true)
 {
   rowkeys_.set_attr(ObMemAttr("TScanRowkeys"));
   ranges_.set_attr(ObMemAttr("TScanRanges"));
@@ -53,7 +54,9 @@ do {                                                                            
 } while(0)                                                                           \
 
   if (nullptr != allocator_) {
-    RESET_SCAN_RANGES(ranges_);
+    if (owns_range_datums_) {
+      RESET_SCAN_RANGES(ranges_);
+    }
 
     for (int64_t i = 0; i < rowkeys_.count(); i++) {
       if (owns_rowkey_datums_ && !rowkeys_.at(i).is_static_rowkey()) {
@@ -68,6 +71,7 @@ do {                                                                            
   enable_new_false_range_ = false;
   is_inited_ = false;
   owns_rowkey_datums_ = true;
+  owns_range_datums_ = true;
 }
 
 int ObTableScanRange::init(ObTableScanParam &scan_param)
@@ -91,6 +95,8 @@ int ObTableScanRange::init(ObTableScanParam &scan_param)
     } else if (nullptr != scan_param.datum_lookup_keys_) {
       if (OB_FAIL(init_datum_rowkeys(*scan_param.datum_lookup_keys_, scan_param.scan_flag_, *datum_utils))) {
       }
+    } else if (nullptr != scan_param.datum_scan_range_) {
+      ret = init_datum_range(*scan_param.datum_scan_range_, scan_param.index_id_);
     } else if (scan_param.is_get_) {
       if (OB_FAIL(init_rowkeys(scan_param.key_ranges_, scan_param.scan_flag_, datum_utils))) {
       }
@@ -217,6 +223,18 @@ int ObTableScanRange::init_datum_rowkeys(
     }
   }
   return ret;
+}
+
+int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint64_t table_id)
+{
+  owns_range_datums_ = false;
+  ObDatumRange range;
+  range.table_id_ = table_id;
+  range.start_key_ = ObDatumRowkey(source.start_, source.count_);
+  range.end_key_ = ObDatumRowkey(source.end_, source.count_);
+  range.set_left_closed();
+  range.set_right_closed();
+  return ranges_.push_back(range);
 }
 
 int ObTableScanRange::init_ranges(

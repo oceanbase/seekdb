@@ -19,8 +19,54 @@ use sql_types::{
 };
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativeRowLayout, NativeScanRow, NativeStorageColumn,
+    scan_native_rows, NativeBoundCell, NativeBoundCellKind, NativeColumnType, NativeRowLayout,
+    NativeScanKind, NativeScanRequest, NativeScanRow, NativeStorageColumn,
 };
+use cxx::UniquePtr;
+use table_access::physical::{IndexKey, KeyPart, Scan, ScanRequest};
+use table_access::{point_adapter, SavepointStatement};
+
+pub(super) fn open_scan(
+    statement: &mut SavepointStatement<'_>,
+    request: &ScanRequest<'_>,
+    layout: &NativeRowLayout,
+    code: &mut i32,
+) -> UniquePtr<NativeScanRow> {
+    let bounds;
+    let (kind, integer, start, end) = match &request.scan {
+        Scan::All => (NativeScanKind::Full, 0, &[][..], &[][..]),
+        Scan::Point(key) => (NativeScanKind::IntegerPoint, *key, &[][..], &[][..]),
+        Scan::Index(range) => {
+            bounds = (range.start().map(bound_cell), range.end().map(bound_cell));
+            (NativeScanKind::Range, 0, &bounds.0[..], &bounds.1[..])
+        }
+    };
+    let request = NativeScanRequest {
+        table_id: request.table_id,
+        tablet_id: request.tablet_id,
+        catalog_version: request.catalog_version,
+        table_version: request.table_version,
+        kind,
+        integer,
+        start,
+        end,
+    };
+    scan_native_rows(point_adapter::statement(statement), &request, layout, code)
+}
+
+fn bound_cell(part: KeyPart<'_>) -> NativeBoundCell<'_> {
+    let (kind, integer, bytes) = match part {
+        KeyPart::Minimum => (NativeBoundCellKind::Minimum, 0, &[][..]),
+        KeyPart::Maximum => (NativeBoundCellKind::Maximum, 0, &[][..]),
+        KeyPart::Value(IndexKey::Signed(value)) => (NativeBoundCellKind::Signed, value, &[][..]),
+        KeyPart::Value(IndexKey::Bytes(bytes)) => (NativeBoundCellKind::Bytes, 0, bytes),
+    };
+    NativeBoundCell {
+        kind,
+        integer,
+        bytes,
+    }
+}
 
 /// A borrowed row in the cursor's projection order. The visitor must return
 /// before the cursor advances, so neither the row nor its slices can escape.

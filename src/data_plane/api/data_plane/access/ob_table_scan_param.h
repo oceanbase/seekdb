@@ -57,6 +57,16 @@ struct DatumLookupKey
   TO_STRING_KV(K_(count), K_(group_id), KP_(datums));
 };
 
+// Synchronous cursor creation attaches ordered range endpoints already in
+// storage representation. The scan producer owns the cells and their bytes.
+struct DatumScanRange
+{
+  blocksstable::ObStorageDatum *start_ = nullptr;
+  blocksstable::ObStorageDatum *end_ = nullptr;
+  int64_t count_ = 0;
+  bool is_valid() const { return nullptr != start_ && nullptr != end_ && count_ > 0; }
+};
+
 // Broad transitional scan request shared by DAS and the data plane.  Its
 // public placement stops implementation-header fan-out; field reduction can
 // proceed independently after the boundary is enforced.
@@ -81,7 +91,8 @@ public:
       mds_collector_(nullptr),
       row_scan_cnt_(nullptr),
       enable_new_false_range_(false),
-      datum_lookup_keys_(nullptr)
+      datum_lookup_keys_(nullptr),
+      datum_scan_range_(nullptr)
   {}
   virtual ~ObTableScanParam() {}
 
@@ -99,11 +110,13 @@ public:
   {
     return snapshot_.valid_ && ObVTableScanParam::is_valid()
         && (!is_mds_query_ || nullptr != mds_collector_)
-        && (nullptr == datum_lookup_keys_ || (is_get_ && key_ranges_.empty()));
+        && (nullptr == datum_lookup_keys_ || (is_get_ && key_ranges_.empty()))
+        && (nullptr == datum_scan_range_ || (!is_get_ && key_ranges_.empty() && datum_scan_range_->is_valid()));
   }
   void destroy() override
   {
     datum_lookup_keys_ = nullptr;
+    datum_scan_range_ = nullptr;
     ObVTableScanParam::destroy();
   }
 
@@ -117,6 +130,7 @@ public:
   // Local point lookups use exactly one representation, never both this and
   // key_ranges_. Null retains the existing range/virtual-table interface.
   const common::ObIArray<DatumLookupKey> *datum_lookup_keys_;
+  const DatumScanRange *datum_scan_range_;
 
   DECLARE_VIRTUAL_TO_STRING;
 private:

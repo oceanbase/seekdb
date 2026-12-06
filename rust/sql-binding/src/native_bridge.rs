@@ -150,8 +150,20 @@ pub(crate) mod ffi {
     enum NativeScanKind {
         Full,
         IntegerPoint,
-        IntegerPrefix,
-        BytesPrefix,
+        Range,
+    }
+
+    enum NativeBoundCellKind {
+        Signed,
+        Bytes,
+        Minimum,
+        Maximum,
+    }
+
+    struct NativeBoundCell<'a> {
+        kind: NativeBoundCellKind,
+        integer: i64,
+        bytes: &'a [u8],
     }
 
     struct NativeScanRequest<'a> {
@@ -161,7 +173,8 @@ pub(crate) mod ffi {
         table_version: i64,
         kind: NativeScanKind,
         integer: i64,
-        bytes: &'a [u8],
+        start: &'a [NativeBoundCell<'a>],
+        end: &'a [NativeBoundCell<'a>],
     }
 
     enum NativeMutation {

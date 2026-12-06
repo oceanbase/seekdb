@@ -18,7 +18,6 @@
 #include <charconv>
 #include <cstring>
 #include <new>
-#include "common/ob_range.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -51,8 +50,9 @@ struct NativeScanRow::State
   storage::ObTableScanParam scan;
   ObStorageDatum key_value;
   ObSEArray<storage::DatumLookupKey, 1> keys;
-  ObSEArray<ObObj, 4> range_start;
-  ObSEArray<ObObj, 4> range_end;
+  ObStorageDatum range_start[2];
+  ObStorageDatum range_end[2];
+  storage::DatumScanRange datum_range;
   ObITabletScan *service = nullptr;
   ObNewRowIterator *iterator = nullptr;
   const ObDatumRow *row = nullptr;
@@ -236,30 +236,36 @@ int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint
   return OB_SUCCESS == ret ? service->table_scan(scan, iterator) : ret;
 }
 
-int encode_prefix(const NativeScanRequest &request, const NativeStorageColumn &column,
-    ObIAllocator &arena, ObObj &key)
+int encode_bound_cell(const NativeBoundCell &cell, ObIAllocator &arena, ObStorageDatum &key)
 {
-  if (request.kind == NativeScanKind::IntegerPrefix) {
-    return encode_native_integer(column.data_type, request.integer, key);
-  } else if (request.kind == NativeScanKind::BytesPrefix) {
-    if (request.bytes.size() > INT32_MAX || (column.data_type != NativeColumnType::Varbinary
-        && column.data_type != NativeColumnType::Utf8mb4GeneralCi)) {
-      return OB_INVALID_ARGUMENT;
-    }
-    const char *bytes = reinterpret_cast<const char *>(&EMPTY_PAYLOAD);
-    if (!request.bytes.empty()) {
-      auto *buffer = static_cast<char *>(arena.alloc(request.bytes.size()));
-      if (nullptr == buffer) {
-        return OB_ALLOCATE_MEMORY_FAILED;
+  switch (cell.kind) {
+    case NativeBoundCellKind::Signed:
+      key.set_int(cell.integer);
+      break;
+    case NativeBoundCellKind::Minimum:
+      key.set_min();
+      break;
+    case NativeBoundCellKind::Maximum:
+      key.set_max();
+      break;
+    case NativeBoundCellKind::Bytes: {
+      if (cell.bytes.size() > INT32_MAX) {
+        return OB_INVALID_ARGUMENT;
       }
-      std::memcpy(buffer, request.bytes.data(), request.bytes.size());
-      bytes = buffer;
+      const char *bytes = reinterpret_cast<const char *>(&EMPTY_PAYLOAD);
+      if (!cell.bytes.empty()) {
+        auto *buffer = static_cast<char *>(arena.alloc(cell.bytes.size()));
+        if (nullptr == buffer) {
+          return OB_ALLOCATE_MEMORY_FAILED;
+        }
+        std::memcpy(buffer, cell.bytes.data(), cell.bytes.size());
+        bytes = buffer;
+      }
+      key.set_string(bytes, cell.bytes.size());
+      break;
     }
-    key.set_varchar(bytes, request.bytes.size());
-    key.set_collation_type(column.data_type == NativeColumnType::Varbinary
-        ? CS_TYPE_BINARY : CS_TYPE_UTF8MB4_GENERAL_CI);
-  } else {
-    return OB_INVALID_ARGUMENT;
+    default:
+      return OB_INVALID_ARGUMENT;
   }
   return OB_SUCCESS;
 }
@@ -452,30 +458,20 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
       ret = state->keys.push_back({&state->key_value, 1, 0});
       scan.datum_lookup_keys_ = &state->keys;
     }
-  } else {
-    ObNewRange range;
-    range.table_id_ = request.table_id;
-    range.set_whole_range();
-    if (request.kind != NativeScanKind::Full) {
-      auto &first = state->range_start;
-      auto &last = state->range_end;
-      if (OB_FAIL(first.prepare_allocate(layout.key_columns))) {
-      } else if (OB_FAIL(last.prepare_allocate(layout.key_columns))) {
-      } else if (OB_FAIL(encode_prefix(request, layout.columns[0], state->arena, first.at(0)))) {
-      } else {
-        last.at(0) = first.at(0);
-        for (uint32_t i = 1; i < layout.key_columns; ++i) {
-          first.at(i).set_min_value();
-          last.at(i).set_max_value();
+  } else if (request.kind == NativeScanKind::Range) {
+    if (layout.key_columns != ARRAYSIZEOF(state->range_start)
+        || request.start.size() != layout.key_columns || request.end.size() != layout.key_columns) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      for (uint32_t i = 0; OB_SUCC(ret) && i < layout.key_columns; ++i) {
+        if (OB_FAIL(encode_bound_cell(request.start[i], state->arena, state->range_start[i]))) {
+        } else if (OB_FAIL(encode_bound_cell(request.end[i], state->arena, state->range_end[i]))) {
         }
-        range.start_key_.assign(first.get_data(), layout.key_columns);
-        range.end_key_.assign(last.get_data(), layout.key_columns);
-        range.border_flag_.set_inclusive_start();
-        range.border_flag_.set_inclusive_end();
       }
-    }
-    if (OB_SUCC(ret)) {
-      ret = scan.key_ranges_.push_back(range);
+      if (OB_SUCC(ret)) {
+        state->datum_range = {state->range_start, state->range_end, layout.key_columns};
+        scan.datum_scan_range_ = &state->datum_range;
+      }
     }
   }
   if (OB_SUCC(ret)) {

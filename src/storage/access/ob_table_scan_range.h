@@ -28,6 +28,7 @@ namespace storage
 {
 class ObTableScanParam;
 struct DatumLookupKey;
+struct DatumScanRange;
 
 struct ObTableScanRange
 {
@@ -57,6 +58,7 @@ private:
       const common::ObIArray<DatumLookupKey> &keys,
       const common::ObQueryFlag &scan_flag,
       const blocksstable::ObStorageDatumUtils &datum_utils);
+  int init_datum_range(const DatumScanRange &range, uint64_t table_id);
   int init_ranges(
       const common::ObIArray<common::ObNewRange> &ranges,
       const common::ObQueryFlag &scan_flag,
@@ -79,6 +81,7 @@ private:
   bool enable_new_false_range_;
   bool is_inited_;
   bool owns_rowkey_datums_;
+  bool owns_range_datums_;
   DISALLOW_COPY_AND_ASSIGN(ObTableScanRange);
 };
 

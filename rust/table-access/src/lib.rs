@@ -23,6 +23,7 @@ pub mod grants;
 pub mod layout;
 pub mod lock_catalog;
 pub mod partitions;
+pub mod physical;
 mod read;
 pub mod relations;
 pub mod schema_versions;

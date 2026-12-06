@@ -18,12 +18,13 @@ use std::{ops::ControlFlow, time::Duration};
 
 use cxx::UniquePtr;
 use sql_scalar::{CollationCoercibility, Row as ScalarRow, RowLayout, TextCollation, TextType, Value, ValueRef};
+use table_access::physical::{Cell, IndexKey, IndexRange, Scan, ScanRequest};
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateTable, NativeIndexFact, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
-    NativeScanKind, NativeScanRequest, NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
-    insert_native_point, scan_native_rows, update_native_point, write_native_row,
+    NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
+    insert_native_point, update_native_point, write_native_row,
 };
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns, storage_column};
 
@@ -269,19 +270,21 @@ impl Statement<'_, '_> {
         &mut self, storage: &StorageTable, index: &IndexStorage, value: &Value,
         mut consume: impl FnMut(i64) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let (kind, integer, bytes) = match value {
+        let key = match value {
             Value::Signed(integer) => {
                 if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
                     return Ok(());
                 }
-                (NativeScanKind::IntegerPrefix, *integer, &[][..])
+                IndexKey::Signed(*integer)
             }
-            Value::Text(bytes, _) | Value::Binary(bytes) => (NativeScanKind::BytesPrefix, 0, bytes.as_ref()),
+            Value::Text(bytes, _) | Value::Binary(bytes)
+                if matches!(index.layout.columns[0].data_type,
+                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi) => IndexKey::Bytes(bytes),
             _ => return Err(ExecutionError::InvalidHandle),
         };
-        let request = NativeScanRequest {
+        let request = ScanRequest {
             table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
-            table_version: index.fact.version, kind, integer, bytes,
+            table_version: index.fact.version, scan: Scan::Index(IndexRange::prefix(key)),
         };
         let result = self.visit_rows(&request, &index.layout, &index.row_layout, |row| {
             let ValueRef::Signed(key) = row.value(1).map_err(|_| INVALID_PHYSICAL_ROW)? else {
@@ -346,15 +349,15 @@ impl Statement<'_, '_> {
         &mut self, storage: &StorageTable, selection: RowSelection,
         consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let (kind, integer) = match selection {
-            RowSelection::Full => (NativeScanKind::Full, 0),
+        let scan = match selection {
+            RowSelection::Full => Scan::All,
             RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
-                (NativeScanKind::IntegerPoint, key_value),
+                Scan::Point(key_value),
             RowSelection::PrimaryKey(_) => return Ok(()),
         };
-        let request = NativeScanRequest {
+        let request = ScanRequest {
             table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
-            table_version: storage.table_version, kind, integer, bytes: &[],
+            table_version: storage.table_version, scan,
         };
         self.visit_rows(&request, &storage.layout, &storage.row_layout, consume)
     }
@@ -406,11 +409,11 @@ impl Statement<'_, '_> {
     }
 
     fn visit_rows(
-        &mut self, request: &NativeScanRequest<'_>, layout: &NativeRowLayout, row_layout: &RowLayout,
+        &mut self, request: &ScanRequest<'_>, layout: &NativeRowLayout, row_layout: &RowLayout,
         mut consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut code = 0;
-        let mut cursor = scan_native_rows(point_adapter::statement(&mut self.inner), request, layout, &mut code);
+        let mut cursor = storage::open_scan(&mut self.inner, request, layout, &mut code);
         check_code(code)?;
         if cursor.is_null() {
             return Err(ExecutionError::InvalidHandle);
@@ -423,10 +426,10 @@ impl Statement<'_, '_> {
             }
             let raw = cursor.as_ref().ok_or(ExecutionError::InvalidHandle)?;
             let row = RowRef::new(raw, layout, row_layout);
-            if request.kind == NativeScanKind::IntegerPoint
-                && row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(request.integer)
-            {
-                return Err(INVALID_PHYSICAL_ROW);
+            if let Scan::Point(key) = request.scan {
+                if row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(key) {
+                    return Err(INVALID_PHYSICAL_ROW);
+                }
             }
             if consume(row)?.is_break() {
                 return Ok(());
@@ -526,24 +529,28 @@ impl Row<'_> {
 fn decode_point<'row>(
     key: NativePointCell<'_>, payload: NativePointCell<'row>, expected_key: i64,
 ) -> Result<(i64, Option<&'row [u8]>), ExecutionError> {
-    if key.kind != NativePointCellKind::Bytes {
+    let Cell::Signed(key) = physical_cell(key, true)? else {
         return Err(INVALID_PHYSICAL_ROW);
-    }
-    let key = decode_signed(key.bytes)?;
+    };
     if key != expected_key {
         return Err(INVALID_PHYSICAL_ROW);
     }
-    let payload = match payload.kind {
-        NativePointCellKind::Null => None,
-        NativePointCellKind::Bytes => Some(payload.bytes),
+    let payload = match physical_cell(payload, false)? {
+        Cell::Null => None,
+        Cell::Bytes(bytes) => Some(bytes),
         _ => return Err(INVALID_PHYSICAL_ROW),
     };
     Ok((key, payload))
 }
 
-fn decode_signed(bytes: &[u8]) -> Result<i64, ExecutionError> {
-    // The engine uses an in-memory i64 for all signed integer widths.
-    bytes.try_into().map(i64::from_ne_bytes).map_err(|_| INVALID_PHYSICAL_ROW)
+fn physical_cell(cell: NativePointCell<'_>, signed: bool) -> Result<Cell<'_>, ExecutionError> {
+    match cell.kind {
+        NativePointCellKind::Null => Ok(Cell::Null),
+        NativePointCellKind::Bytes if signed => table_access::physical::decode_signed(cell.bytes)
+            .map(Cell::Signed).ok_or(INVALID_PHYSICAL_ROW),
+        NativePointCellKind::Bytes => Ok(Cell::Bytes(cell.bytes)),
+        _ => Err(INVALID_PHYSICAL_ROW),
+    }
 }
 
 fn is_signed_type(data_type: NativeColumnType) -> bool {
@@ -565,13 +572,13 @@ pub(crate) fn backfill_native_index(
     let layout = &definition.index_base_layout;
     let slot = definition.index_key_slot;
     let index = NativeRowLayout { columns: vec![layout.columns[slot].clone(), layout.columns[0].clone()], key_columns: 2 };
-    let scan = NativeScanRequest {
+    let scan = ScanRequest {
         table_id: definition.index_base_id, tablet_id: definition.index_base_tablet,
         catalog_version: definition.catalog_version, table_version: definition.index_base_version,
-        kind: NativeScanKind::Full, integer: 0, bytes: &[],
+        scan: Scan::All,
     };
     let mut code = 0;
-    let mut cursor = scan_native_rows(point_adapter::statement(statement), &scan, layout, &mut code);
+    let mut cursor = storage::open_scan(statement, &scan, layout, &mut code);
     check(code)?;
     loop {
         let mut found = false;
@@ -582,8 +589,8 @@ pub(crate) fn backfill_native_index(
         let raw = cursor.as_ref().ok_or(table_access::Error::Unexpected)?;
         let field = |slot: usize| {
             let column = &layout.columns[slot];
-            decode_value(raw.cell(slot), column.data_type, column.nullable_for_read)
-                .and_then(write_cell_ref).map_err(|_| table_access::Error::InvalidData)
+            read_field(raw.cell(slot), column.data_type, column.nullable_for_read)
+                .map(to_write_cell).map_err(|_| table_access::Error::InvalidData)
         };
         let cells = [field(slot)?, field(0)?];
         let request = NativeRowWrite {
@@ -596,44 +603,48 @@ pub(crate) fn backfill_native_index(
 }
 
 fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
-    write_cell_ref(value.as_ref())
-}
-
-fn write_cell_ref(value: ValueRef<'_>) -> Result<NativeWriteCell<'_>, ExecutionError> {
-    let (kind, integer, bytes) = match value {
-        ValueRef::Null => (NativeWriteCellKind::Null, 0, &[][..]),
-        ValueRef::Signed(integer) => (NativeWriteCellKind::Signed, integer, &[][..]),
-        ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) => (NativeWriteCellKind::Bytes, 0, bytes),
+    let cell = match value.as_ref() {
+        ValueRef::Null => Cell::Null,
+        ValueRef::Signed(integer) => Cell::Signed(integer),
+        ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) => Cell::Bytes(bytes),
         _ => return Err(ExecutionError::InvalidHandle),
     };
-    Ok(NativeWriteCell { kind, integer, bytes })
+    Ok(to_write_cell(cell))
+}
+
+fn to_write_cell(cell: Cell<'_>) -> NativeWriteCell<'_> {
+    let (kind, integer, bytes) = match cell {
+        Cell::Null => (NativeWriteCellKind::Null, 0, &[][..]),
+        Cell::Signed(integer) => (NativeWriteCellKind::Signed, integer, &[][..]),
+        Cell::Bytes(bytes) => (NativeWriteCellKind::Bytes, 0, bytes),
+    };
+    NativeWriteCell { kind, integer, bytes }
+}
+
+fn read_field(
+    cell: NativePointCell<'_>, data_type: NativeColumnType, nullable: bool,
+) -> Result<Cell<'_>, ExecutionError> {
+    let cell = physical_cell(cell, is_signed_type(data_type))?;
+    match (cell, data_type) {
+        (Cell::Null, _) if nullable => Ok(cell),
+        (Cell::Signed(value), ty) if signed_value_fits(ty, value) => Ok(cell),
+        (Cell::Bytes(_), NativeColumnType::Varbinary) => Ok(cell),
+        (Cell::Bytes(bytes), NativeColumnType::Utf8mb4GeneralCi) =>
+            std::str::from_utf8(bytes).map(|_| cell).map_err(|_| INVALID_PHYSICAL_ROW),
+        _ => Err(INVALID_PHYSICAL_ROW),
+    }
 }
 
 fn decode_value(
     cell: NativePointCell<'_>, data_type: NativeColumnType, nullable: bool,
 ) -> Result<ValueRef<'_>, ExecutionError> {
-    match cell.kind {
-        NativePointCellKind::Null if nullable => return Ok(ValueRef::Null),
-        NativePointCellKind::Bytes => {}
-        _ => return Err(INVALID_PHYSICAL_ROW),
-    }
-    match data_type {
-        NativeColumnType::Varbinary => Ok(ValueRef::Binary(cell.bytes)),
-        NativeColumnType::Utf8mb4GeneralCi => {
-            std::str::from_utf8(cell.bytes).map_err(|_| INVALID_PHYSICAL_ROW)?;
-            Ok(ValueRef::Text(
-                cell.bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit),
-            ))
-        }
-        data_type if is_signed_type(data_type) => {
-            let value = decode_signed(cell.bytes)?;
-            if !signed_value_fits(data_type, value) {
-                return Err(INVALID_PHYSICAL_ROW);
-            }
-            Ok(ValueRef::Signed(value))
-        }
-        _ => Err(INVALID_PHYSICAL_ROW),
-    }
+    Ok(match read_field(cell, data_type, nullable)? {
+        Cell::Null => ValueRef::Null,
+        Cell::Signed(value) => ValueRef::Signed(value),
+        Cell::Bytes(bytes) if data_type == NativeColumnType::Utf8mb4GeneralCi =>
+            ValueRef::Text(bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit)),
+        Cell::Bytes(bytes) => ValueRef::Binary(bytes),
+    })
 }
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {
