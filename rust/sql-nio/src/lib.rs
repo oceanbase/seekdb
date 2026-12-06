@@ -62,7 +62,7 @@ pub use native_dispatch::CHARSET_UTF8MB4_GENERAL_CI;
 #[cfg(feature = "native-network")]
 mod native_listener;
 #[cfg(feature = "native-network")]
-pub use native_listener::{start_native_listener, stop_native_listener};
+pub use native_listener::{reload_native_listener, start_native_listener, stop_native_listener};
 #[cfg(all(unix, feature = "native-network"))]
 pub use native_listener::native_socket_path;
 mod native_workers;

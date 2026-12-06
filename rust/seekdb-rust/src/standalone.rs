@@ -31,7 +31,8 @@ use sql_nio::platform_process::{
     wait_for_shutdown_signal, InstanceLease,
 };
 use sql_nio::{
-    native_socket_path, start_native_listener, stop_native_listener, CHARSET_UTF8MB4_GENERAL_CI,
+    native_socket_path, reload_native_listener, start_native_listener, stop_native_listener,
+    CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
@@ -318,7 +319,7 @@ fn apply_bootstrap_configuration(mut configuration: Pin<&mut RuntimeConfiguratio
         let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
         update_parameter(store, name, Some(value)).map_err(configuration_error)?;
         load_active(store, false).map_err(configuration_error)?;
-        let status = configuration.as_mut().reload_engine();
+        let status = reload_engine_configuration(configuration.as_mut());
         if status != 0 {
             return Err(invalid_configuration(format_args!(
                 "{name} was saved but could not be applied (storage error {status})"
@@ -326,6 +327,50 @@ fn apply_bootstrap_configuration(mut configuration: Pin<&mut RuntimeConfiguratio
         }
     }
     Ok(())
+}
+
+fn reload_engine_configuration(mut configuration: Pin<&mut RuntimeConfiguration>) -> i32 {
+    use config::config as values;
+
+    let reload_logger = || {
+        logger::reload_instance_output(
+            &values::syslog_level(),
+            values::max_syslog_file_count(),
+            values::enable_async_syslog(),
+        );
+    };
+    let initialized = configuration.as_ref().get_ref().engine_initialized();
+    if initialized {
+        reload_logger();
+        let _ = configuration.as_mut().reload_storage_role();
+        if !reload_native_listener() {
+            eprintln!("seekdb: invalid TCP keepalive parameters");
+        }
+    }
+
+    configuration.as_mut().reload_memory_and_temporary_storage();
+    logger::set_option(logger::INFO_AS_WDIAG, 0);
+    reload_logger();
+    let io_status = configuration.as_ref().get_ref().validate_io_threads();
+    if io_status != 0 {
+        eprintln!("seekdb: changing I/O worker counts requires a restart (storage error {io_status})");
+    }
+    configuration.as_mut().set_engine_diagnostics(
+        values::enable_perf_event(),
+        values::enable_record_trace_log(),
+    );
+    configuration.as_mut().reload_storage_maintenance();
+    configuration.as_mut().reload_storage_cache(values::_cache_wash_interval());
+    let _ = configuration.as_mut().resize_data_file();
+    configuration.as_mut().set_backtrace_enabled(values::_enable_backtrace_function());
+
+    // The physical resource refresh remains the readiness gate. Earlier
+    // reload stages preserve their best-effort behavior.
+    if initialized {
+        configuration.refresh_runtime_resources()
+    } else {
+        -4014 // OB_INNER_STAT_ERROR
+    }
 }
 
 fn start_service(
@@ -336,7 +381,10 @@ fn start_service(
 ) -> Result<(), String> {
     engine_status(
         "start storage replay wait",
-        storage.as_mut().start_replay_wait(reload_configuration_snapshot),
+        storage.as_mut().start_replay_wait(
+            reload_engine_configuration,
+            reload_configuration_snapshot,
+        ),
     )?;
     if !wait_until_ready(|| storage.runtime_synced())
         .map_err(|error| format!("wait for storage runtime: {error}"))?

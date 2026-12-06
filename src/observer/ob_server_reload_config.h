@@ -21,6 +21,8 @@
 #include "share/config/ob_server_config.h"
 #include "share/ob_server_struct.h"
 
+namespace oceanbase::storage_io { class RuntimeConfiguration; }
+
 namespace oceanbase
 {
 namespace observer
@@ -35,6 +37,7 @@ public:
 
   int operator()();
 private:
+  friend class storage_io::RuntimeConfiguration;
   void reload_scheduler_config_();
   void reload_memstore_freezer_config_();
 private:

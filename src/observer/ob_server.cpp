@@ -1878,11 +1878,6 @@ int32_t RuntimeConfiguration::prepare_engine() noexcept
   return ret;
 }
 
-int32_t RuntimeConfiguration::reload_engine() noexcept
-{
-  return engine_.reload_config_();
-}
-
 namespace
 {
 table_access::RuntimeVariableInputs runtime_variable_inputs(
@@ -2061,15 +2056,17 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
   return ret;
 }
 
-int32_t EngineRuntime::start_replay_wait(rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept
+int32_t EngineRuntime::start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
+    rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Published) {
     return OB_STATE_NOT_MATCH;
   }
   auto &engine = state_->engine;
+  RuntimeConfiguration configuration(engine);
   if (OB_FAIL(engine.standby_module_->start())) {
-  } else if (OB_FAIL(engine.reload_config_())) {
+  } else if (OB_FAIL(reload_engine(configuration))) {
   } else {
     engine.stop_ = false;
     engine.has_stopped_ = false;

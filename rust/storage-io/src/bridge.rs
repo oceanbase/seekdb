@@ -300,7 +300,16 @@ pub mod ffi {
         fn store(self: &RuntimeConfiguration) -> &Store;
         fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
         fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
-        fn reload_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn engine_initialized(self: &RuntimeConfiguration) -> bool;
+        fn reload_storage_role(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn reload_memory_and_temporary_storage(self: Pin<&mut RuntimeConfiguration>);
+        fn validate_io_threads(self: &RuntimeConfiguration) -> i32;
+        fn set_engine_diagnostics(self: Pin<&mut RuntimeConfiguration>, statistics: bool, trace_log: bool);
+        fn reload_storage_maintenance(self: Pin<&mut RuntimeConfiguration>);
+        fn reload_storage_cache(self: Pin<&mut RuntimeConfiguration>, wash_interval: i64);
+        fn resize_data_file(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn set_backtrace_enabled(self: Pin<&mut RuntimeConfiguration>, enabled: bool);
+        fn refresh_runtime_resources(self: Pin<&mut RuntimeConfiguration>) -> i32;
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(
@@ -323,7 +332,11 @@ pub mod ffi {
         fn refresh_catalog(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
         fn reload_baseline_cache(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
         fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
-        fn start_replay_wait(self: Pin<&mut EngineRuntime>, reload_snapshot: fn(&Store) -> i32) -> i32;
+        fn start_replay_wait(
+            self: Pin<&mut EngineRuntime>,
+            reload_engine: fn(Pin<&mut RuntimeConfiguration>) -> i32,
+            reload_snapshot: fn(&Store) -> i32,
+        ) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;

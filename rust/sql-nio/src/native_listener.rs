@@ -136,7 +136,7 @@ fn configured_keepalive() -> Option<TcpKeepaliveConfig> {
     })
 }
 
-pub(crate) fn reload_native_listener() -> bool {
+pub fn reload_native_listener() -> bool {
     let Some(keepalive) = configured_keepalive() else {
         return false;
     };

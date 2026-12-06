@@ -545,46 +545,60 @@ pub unsafe fn parse_settings(
     if check != 0 {
         return validate_settings_text(text, map.is_null(), &mut *valid).err().unwrap_or(0);
     }
-    if map.is_null() && version > 0 && version <= VERSION.load(Ordering::Relaxed) {
+    if map.is_null() {
+        return apply_instance_settings(text, version, &mut *valid);
+    }
+    let changes = match parse(text, &mut *valid) {
+        Ok(changes) => changes,
+        Err(error) => return error,
+    };
+    for (p, s, level) in changes {
+        let result = map_set(map, p, s, level as i32);
+        if result != 0 {
+            return result;
+        }
+    }
+    0
+}
+
+pub(crate) fn set_instance_settings(text: &str) -> i32 {
+    let _config = CONFIG.lock().unwrap();
+    apply_instance_settings(text, 0, &mut 0)
+}
+
+// The caller holds CONFIG for the entire parse and publication.
+fn apply_instance_settings(text: &str, version: i64, valid: &mut i32) -> i32 {
+    if version > 0 && version <= VERSION.load(Ordering::Relaxed) {
         return 0;
     }
-    if map.is_null() && text.eq_ignore_ascii_case("PERF") {
-        valid.write(len);
+    if text.eq_ignore_ascii_case("PERF") {
+        *valid = text.len() as i32;
         set_option(PERF, 1);
         if version > 0 {
             VERSION.store(version, Ordering::Relaxed);
         }
         return 0;
     }
-    let changes = match parse(text, &mut *valid) {
+    let changes = match parse(text, valid) {
         Ok(changes) => changes,
         Err(error) => return error,
     };
-    if map.is_null() {
-        for (p, s, level) in changes {
-            if p < 0 {
-                for slot in &LEVELS {
-                    slot.store(level, Ordering::Relaxed);
-                }
-            } else if s < 0 {
-                for slot in &LEVELS[p as usize * WIDTH..(p as usize + 1) * WIDTH] {
-                    slot.store(level, Ordering::Relaxed);
-                }
-            } else {
-                LEVELS[index(p, s).unwrap()].store(level, Ordering::Relaxed);
+    for (p, s, level) in changes {
+        if p < 0 {
+            for slot in &LEVELS {
+                slot.store(level, Ordering::Relaxed);
             }
-        }
-        set_option(PERF, 0);
-        if version > 0 {
-            VERSION.store(version, Ordering::Relaxed);
-        }
-    } else {
-        for (p, s, level) in changes {
-            let result = map_set(map, p, s, level as i32);
-            if result != 0 {
-                return result;
+        } else if s < 0 {
+            for slot in &LEVELS[p as usize * WIDTH..(p as usize + 1) * WIDTH] {
+                slot.store(level, Ordering::Relaxed);
             }
+        } else {
+            LEVELS[index(p, s).unwrap()].store(level, Ordering::Relaxed);
         }
+    }
+    set_option(PERF, 0);
+    if version > 0 {
+        VERSION.store(version, Ordering::Relaxed);
     }
     0
 }

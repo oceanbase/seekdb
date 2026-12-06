@@ -39,7 +39,16 @@ public:
   const local::Store &store() const noexcept;
   bool check_engine_parameter(rust::Str name, rust::Str value) const noexcept;
   int32_t prepare_engine() noexcept;
-  int32_t reload_engine() noexcept;
+  bool engine_initialized() const noexcept;
+  int32_t reload_storage_role() noexcept;
+  void reload_memory_and_temporary_storage() noexcept;
+  int32_t validate_io_threads() const noexcept;
+  void set_engine_diagnostics(bool statistics, bool trace_log) noexcept;
+  void reload_storage_maintenance() noexcept;
+  void reload_storage_cache(int64_t wash_interval) noexcept;
+  int32_t resize_data_file() noexcept;
+  void set_backtrace_enabled(bool enabled) noexcept;
+  int32_t refresh_runtime_resources() noexcept;
 
 private:
   friend class EngineRuntime;
@@ -96,7 +105,8 @@ public:
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
       rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept;
-  int32_t start_replay_wait(rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
+  int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
+      rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;
   bool in_recovery() const noexcept;

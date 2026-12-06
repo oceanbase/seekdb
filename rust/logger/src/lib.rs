@@ -437,6 +437,19 @@ pub unsafe fn set_new_file_info(info: *const c_char) -> i32 {
 pub fn check_files() -> i32 {
     with_router(check_files_unlocked)
 }
+
+/// Apply the instance log levels, file retention and asynchronous output, in order.
+pub fn reload_instance_output(levels: &str, max_files: i64, asynchronous: bool) {
+    const MAX_LOG_FILES: i64 = 10 * 1024;
+    if policy::set_instance_settings(levels) != OK || !(0..=MAX_LOG_FILES).contains(&max_files) {
+        return;
+    }
+    file_limit(1, max_files as u64, 1);
+    if check_files() == OK {
+        policy::set_option(policy::ASYNC, i64::from(asynchronous));
+    }
+}
+
 fn check_files_unlocked(router: &Router) -> i32 {
     let mut files = router.files.lock().unwrap();
     for output in &mut files.outputs {
