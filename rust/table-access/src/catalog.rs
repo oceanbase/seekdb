@@ -21,15 +21,20 @@ use crate::{
 
 use std::collections::HashMap;
 
+const GLOBAL_STAT: &str = "__all_global_stat";
+const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
+
 /// Read the version published in the same transaction as its catalog changes.
 pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
     statement
         .find_first(
             CatalogTable::CoreCells,
-            Some(b"__all_global_stat"),
+            Some(GLOBAL_STAT.as_bytes()),
             &["row_id", "column_name", "column_value"],
             |row| {
-                if row.integer(0)? != Some(1) || !row.text_equals(1, b"normal_schema_version")? {
+                if row.integer(0)? != Some(1)
+                    || !row.text_equals(1, NORMAL_SCHEMA_VERSION.as_bytes())?
+                {
                     return Ok(None);
                 }
                 let value = row.bytes(2)?.ok_or(Error::NullValue)?;
@@ -603,11 +608,14 @@ pub fn record_bootstrap_completion(
         kind: FINISH_BOOTSTRAP,
         ..Default::default()
     };
-    JournalLayout {
+    let layout = JournalLayout {
         data_version,
         index_version,
-    }
-    .append_batch(std::iter::once(entry), 1)
+    };
+    write_transaction(|statement| {
+        layout.append_in(statement, entry)?;
+        statement.advance_integer(GLOBAL_STAT, 1, NORMAL_SCHEMA_VERSION, version)
+    })
 }
 
 /// Each version becomes durable before the following one is attempted.
@@ -615,13 +623,13 @@ pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
     for (name, version) in [
         ("core_schema_version", core),
         ("sys_schema_version", system),
-        ("normal_schema_version", system),
+        (NORMAL_SCHEMA_VERSION, system),
     ] {
         if version <= 0 {
             return Err(Error::InvalidArgument);
         }
         write_transaction(|statement| {
-            statement.advance_integer("__all_global_stat", 1, name, version)
+            statement.advance_integer(GLOBAL_STAT, 1, name, version)
         })?;
     }
     Ok(())
