@@ -296,7 +296,6 @@ private:
   int wait_for_storage();
   int init_interrupt();
   int init_server_runtime();
-  int init_sql_proxy();
   int init_io();
   int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);
   int init_autoincrement_service();

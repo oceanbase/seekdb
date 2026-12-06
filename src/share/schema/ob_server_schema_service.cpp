@@ -120,9 +120,7 @@ int ObServerSchemaService::init(ObMySQLProxy *sql_proxy,
 {
   int ret = OB_SUCCESS;
   auto attr = lib::ObMemAttr(ObModIds::OB_SCHEMA_ID_VERSIONS, ObCtxIds::SCHEMA_SERVICE);
-  if (OB_ISNULL(sql_proxy)
-     || NULL != schema_service_
-     || !sql_proxy->is_inited()) {
+  if (OB_ISNULL(sql_proxy) || NULL != schema_service_) {
     ret = OB_INIT_FAIL;
   } else if (OB_FAIL(ObSysTableChecker::instance().init())) {
   } else if (FALSE_IT(schema_service_ = &schema_backend)) {

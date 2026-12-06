@@ -646,8 +646,6 @@ int ObServer::initialize_storage_services(const ObString &role, bool need_initia
       LOG_ERROR("init global context failed", KR(ret));
     } else if (OB_FAIL(parse_role(role))) {
       LOG_ERROR("parse role failed", KR(ret));
-    } else if (OB_FAIL(init_sql_proxy())) {
-      LOG_ERROR("init sql connection pool failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_io())) {
@@ -1180,11 +1178,6 @@ int ObServer::stop()
     server_gtimer_.stop();
     FLOG_INFO("timer stopped");
 
-    FLOG_INFO("begin to stop inner sql proxy");
-    sql_proxy_.stop();
-    ddl_sql_proxy_.stop();
-    FLOG_INFO("inner sql proxy stopped");
-
     FLOG_INFO("begin to stop local management service");
     if (OB_FAIL(local_management_service_.stop())) {
       FLOG_WARN("fail to stop local management service", KR(ret));
@@ -1450,15 +1443,6 @@ int ObServer::init_pre_setting()
   }
   if (OB_SUCC(ret) && config::use_ipv6()) {
     enable_use_ipv6();
-  }
-  return ret;
-}
-
-int ObServer::init_sql_proxy()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(sql_proxy_.init(false /* is_ddl */))) {
-  } else if (OB_FAIL(ddl_sql_proxy_.init(true /* is_ddl */))) {
   }
   return ret;
 }

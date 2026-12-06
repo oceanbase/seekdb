@@ -339,7 +339,7 @@ int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVaria
                   "cluster bootstrap begin.");
   if (!inited_) {
     ret = OB_NOT_INIT;
-  } else if (!sql_proxy_.is_inited() || !service_started_) {
+  } else if (!service_started_) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     FLOG_INFO("try to get local-service lock in execute_bootstrap");
