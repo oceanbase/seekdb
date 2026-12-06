@@ -15,9 +15,9 @@
 use crate::connection_id::ConnectionId;
 use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
-use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
+use crate::native_auth::authenticate;
+use crate::native_connection::{NativeConnection, new_native_connection};
 use crate::native_ddl::persist_native_table;
-use crate::native_catalog::{native_login_candidates, native_login_credential, native_login_policy};
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
     Box::new(RuntimeSettingsHistory::new(upper))
@@ -82,6 +82,7 @@ impl CoreSchemaHistory {
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 pub(crate) mod ffi {
+    #[derive(Debug)]
     enum NativeConnectionCode {
         Ok,
         AccessDenied,
@@ -93,6 +94,9 @@ pub(crate) mod ffi {
         UnknownTable,
         UnknownColumn,
         TableAccessDenied,
+        LoginDenied,
+        AccountLocked,
+        PeerDenied,
         PasswordExpired,
         OutOfRange,
         NullKey,
@@ -343,13 +347,8 @@ pub(crate) mod ffi {
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
 
-        fn native_login_credential(id: u64, version: i64, out: &mut LoginCredential) -> NativeConnectionResult;
-        fn native_login_candidates(version: i64, name: &[u8],
-            candidates: &mut Vec<NativeLoginKey>) -> NativeConnectionResult;
-        fn native_login_policy(source: &NativeCatalog, version: i64,
-            policy: &mut NativeLoginPolicy) -> NativeConnectionResult;
-        fn complete_native_login(source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
-            password_changed_at: i64, now: i64, roles: &mut Vec<u64>) -> NativeConnectionResult;
+        fn authenticate(source: &NativeCatalog, version: i64, request: &LoginRequest<'_>,
+            account: &mut AuthenticatedAccount) -> NativeConnectionResult;
 
         type ConnectionId;
         fn acquire_connection_id() -> Box<ConnectionId>;
@@ -464,21 +463,30 @@ pub(crate) mod ffi {
         privileges: u8,
     }
 
-    struct LoginCredential {
-        host: Vec<u8>,
-        verifier: Vec<u8>,
-        cipher: Vec<u8>,
-        issuer: Vec<u8>,
-        subject: Vec<u8>,
-        changed_at: i64,
-        tls_type: i64,
-        locked: bool,
-        role: bool,
+    struct LoginRequest<'a> {
+        username: &'a [u8],
+        peer: &'a [u8],
+        response: &'a [u8],
+        scramble: &'a [u8],
+        auth_plugin: &'a [u8],
+        cipher: &'a [u8],
+        issuer: &'a [u8],
+        subject: &'a [u8],
+        common_name: &'a [u8],
+        invited_common_names: &'a [u8],
+        now_us: i64,
+        collation: u16,
+        default_autocommit: bool,
+        starting: bool,
+        tls: bool,
+        peer_certificate: bool,
+        verified_certificate: bool,
+        certificate_details_valid: bool,
     }
 
-    struct NativeLoginKey {
-        id: u64,
-        version: i64,
+    struct AuthenticatedAccount {
+        user_id: u64,
+        roles: Vec<u64>,
     }
 
     #[repr(u8)]
@@ -489,13 +497,6 @@ pub(crate) mod ffi {
         version: i64,
         deleted: bool,
         value: Vec<u8>,
-    }
-
-    struct NativeLoginPolicy {
-        invited_nodes: Vec<u8>,
-        activate_all_roles: bool,
-        requires_init_connect: bool,
-        password_lifetime_days: u16,
     }
 
     struct NativeRoleRevision {

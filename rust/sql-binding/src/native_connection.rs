@@ -20,12 +20,12 @@ use std::time::Duration;
 use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
 
 use crate::native_bridge::ffi::{
-    NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
+    NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextResult,
     publish_native_table,
 };
 use crate::connection_id::ConnectionId;
-use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
+use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
 use crate::native_ddl;
 use crate::native_mutation;
 use crate::native_program::ProgramError;
@@ -307,7 +307,7 @@ impl NativeConnection {
     }
 }
 
-fn reply(code: Code) -> Reply {
+pub(crate) fn reply(code: Code) -> Reply {
     Reply { code, engine_error: 0, statement_id: 0, count: 0, affected_rows: 0, matched_rows: 0 }
 }
 
@@ -341,32 +341,7 @@ fn execution_error(error: ExecutionError) -> Reply {
     }
 }
 
-pub(crate) fn complete_native_login(
-    source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
-    password_changed_at: i64, now: i64, out: &mut Vec<u64>,
-) -> Reply {
-    let roles = match login_roles(source, version, user, policy.activate_all_roles) {
-        Ok(roles) => roles,
-        Err(error) => return query_catalog_error(error),
-    };
-    if policy.requires_init_connect {
-        return reply(Code::Unsupported);
-    }
-    const MICROS_PER_DAY: i64 = 86_400_000_000;
-    if policy.password_lifetime_days != 0 && password_changed_at >= 0
-        && now.saturating_sub(password_changed_at) > i64::from(policy.password_lifetime_days) * MICROS_PER_DAY
-    {
-        return reply(Code::PasswordExpired);
-    }
-    *out = roles;
-    reply(Code::Ok)
-}
-
-pub(crate) fn catalog_reply(result: Result<(), CatalogError>) -> Reply {
-    result.map_or_else(query_catalog_error, |_| reply(Code::Ok))
-}
-
-fn query_catalog_error(error: CatalogError) -> Reply {
+pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
     match error {
         CatalogError::NoDatabase => reply(Code::NoDatabase),
         CatalogError::UnknownDatabase => reply(Code::UnknownDatabase),

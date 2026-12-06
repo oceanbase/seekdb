@@ -26,8 +26,6 @@ namespace observer
 {
 struct ObSMConnection;
 
-ObString extract_user_name(const ObString &in);
-
 class ObMPConnect
     : public ObMPBase
 {
@@ -41,13 +39,11 @@ protected:
 
 private:
   int check_client_property(ObSMConnection &conn);
-  int verify_connection(common::ObString invited_nodes) const;
   int process_native_login(ObSMConnection &conn);
   int set_client_version(ObSMConnection &conn);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObMPConnect);
   obmysql::ObHandshakeResponse hsr_;
-  common::ObString user_name_;
   common::ObString client_ip_;
   common::ObString db_name_;
   char client_ip_buf_[common::MAX_IP_ADDR_LENGTH + 1];

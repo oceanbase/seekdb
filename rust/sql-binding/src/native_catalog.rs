@@ -22,7 +22,7 @@ use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    LoginSetting, NativeConnectionResult, NativeIndexFact, NativeLoginKey, NativeLoginPolicy, NativePrincipal,
+    LoginSetting, NativeIndexFact, NativePrincipal,
     NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
@@ -592,34 +592,7 @@ impl SnapshotSource for EngineSnapshot {
     }
 }
 
-pub(crate) fn native_login_credential(
-    id: u64, version: i64, out: &mut crate::native_bridge::ffi::LoginCredential,
-) -> NativeConnectionResult {
-    use crate::native_bridge::ffi::LoginCredential;
-    let record = table_access::read_transaction(|statement| {
-        table_access::catalog::with_credential(statement, id, version, |record| LoginCredential {
-            host: record.host.to_vec(),
-            verifier: record.verifier.to_vec(),
-            locked: record.locked,
-            role: record.role,
-            tls_type: record.tls_type,
-            cipher: record.cipher.to_vec(),
-            issuer: record.issuer.to_vec(),
-            subject: record.subject.to_vec(),
-            changed_at: record.changed_at.unwrap_or(-1),
-        })
-    });
-    crate::native_connection::catalog_reply(record.map_err(|e| CatalogError::Engine(e.code()))
-        .and_then(|row| row.ok_or(CatalogError::StaleCatalog)).map(|row| *out = row))
-}
-
-pub(crate) fn native_login_candidates(
-    version: i64, name: &[u8], out: &mut Vec<NativeLoginKey>,
-) -> NativeConnectionResult {
-    crate::native_connection::catalog_reply(login_candidates(version, name).map(|keys| *out = keys))
-}
-
-fn login_candidates(version: i64, name: &[u8]) -> Result<Vec<NativeLoginKey>, CatalogError> {
+pub(crate) fn login_candidates(version: i64, name: &[u8]) -> Result<Vec<(u64, i64)>, CatalogError> {
     use table_access::{read_transaction, CatalogTable, Error};
     let history = read_transaction(|statement| {
         let mut revisions = Vec::new();
@@ -634,17 +607,18 @@ fn login_candidates(version: i64, name: &[u8]) -> Result<Vec<NativeLoginKey>, Ca
         Ok(revisions)
     }).map_err(|e| CatalogError::Engine(e.code()))?;
     Ok(latest_catalog_rows(version, history, |&(id, revision, _)| (id, revision))?.into_values()
-        .filter_map(|(id, version, matches)| matches.then_some(NativeLoginKey { id: id as u64, version }))
+        .filter_map(|(id, version, matches)| matches.then_some((id as u64, version)))
         .collect())
 }
 
-pub(crate) fn native_login_policy(
-    source: &NativeCatalog, version: i64, out: &mut NativeLoginPolicy,
-) -> NativeConnectionResult {
-    crate::native_connection::catalog_reply(login_policy(source, version).map(|policy| *out = policy))
+pub(crate) struct LoginPolicy {
+    pub invited_nodes: Vec<u8>,
+    pub activate_all_roles: bool,
+    pub requires_init_connect: bool,
+    pub password_lifetime_days: u16,
 }
 
-fn login_policy(source: &NativeCatalog, version: i64) -> Result<NativeLoginPolicy, CatalogError> {
+pub(crate) fn login_policy(source: &NativeCatalog, version: i64) -> Result<LoginPolicy, CatalogError> {
     let mut settings = Vec::new();
     check_code(source.login_settings(&mut settings))?;
     let visible = latest_catalog_rows(version, settings, |s| (i64::from(s.setting.repr), s.version))?;
@@ -658,7 +632,7 @@ fn login_policy(source: &NativeCatalog, version: i64) -> Result<NativeLoginPolic
     let init_connect = !value(LoginSetting::InitConnect)?.is_empty();
     let password_lifetime_days = std::str::from_utf8(value(LoginSetting::PasswordLifetime)?).ok()
         .and_then(|s| s.parse::<u16>().ok()).ok_or(CatalogError::InvalidSnapshot)?;
-    Ok(NativeLoginPolicy {
+    Ok(LoginPolicy {
         invited_nodes: value(LoginSetting::InvitedNodes)?.to_vec(), activate_all_roles: activate_all,
         requires_init_connect: init_connect, password_lifetime_days,
     })

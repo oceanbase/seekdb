@@ -1851,10 +1851,12 @@ dependencies = [
  "cxx",
  "json",
  "logger",
+ "ring",
  "sql-decimal",
  "sql-parser",
  "sql-scalar",
  "sql-types",
+ "subtle",
  "table-access",
 ]
 

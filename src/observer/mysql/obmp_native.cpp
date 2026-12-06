@@ -115,6 +115,9 @@ int native_connection_error(const NativeConnectionResult &result)
     case NativeConnectionCode::NoDatabase: return OB_ERR_NO_DB_SELECTED;
     case NativeConnectionCode::UnknownTable: return OB_TABLE_NOT_EXIST;
     case NativeConnectionCode::UnknownColumn: return OB_ERR_BAD_FIELD_ERROR;
+    case NativeConnectionCode::LoginDenied: return OB_PASSWORD_WRONG;
+    case NativeConnectionCode::AccountLocked: return OB_ERR_USER_IS_LOCKED;
+    case NativeConnectionCode::PeerDenied: return OB_ERR_NO_PRIVILEGE;
     case NativeConnectionCode::PasswordExpired: return OB_ERR_MUST_CHANGE_PASSWORD;
     case NativeConnectionCode::TableAccessDenied: return OB_ERR_NO_TABLE_PRIVILEGE;
     case NativeConnectionCode::OutOfRange: return OB_DATA_OUT_OF_RANGE;

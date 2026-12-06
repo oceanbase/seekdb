@@ -13,3 +13,7 @@ sql-decimal = { path = "../sql-decimal" }
 sql-scalar = { path = "../sql-scalar" }
 sql-types = { path = "../sql-types" }
 table-access = { path = "../table-access" }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ring = "0.17"
+subtle = "2.6"
