@@ -141,7 +141,7 @@ impl NativeConnection {
             }));
         }
         if root.kind() == NodeKind::CreateTable {
-            let request = match native_ddl::bind_create(&self.session, root) {
+            let request = match native_ddl::bind_create(&self.session, root, sql) {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
             };
@@ -150,6 +150,7 @@ impl NativeConnection {
                     return execution_error(error);
                 }
             }
+            let Some(request) = request else { return reply(Code::Ok); };
             let code = publish_native_table(&request);
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };

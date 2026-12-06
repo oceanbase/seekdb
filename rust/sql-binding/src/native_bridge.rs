@@ -16,6 +16,7 @@ use crate::connection_id::ConnectionId;
 use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
+use crate::native_ddl::persist_native_table;
 use crate::native_catalog::{native_login_candidates, native_login_credential, native_login_policy};
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
@@ -266,7 +267,7 @@ pub(crate) mod ffi {
         database_version: i64,
         database: Vec<u8>,
         table: Vec<u8>,
-        if_not_exists: bool,
+        sql: Vec<u8>,
         columns: Vec<NativeCreateColumn>,
     }
 
@@ -334,6 +335,7 @@ pub(crate) mod ffi {
         fn value(self: &ConnectionId) -> u32;
 
         type NativeConnection;
+        fn persist_native_table(request: &NativeCreateTable) -> i32;
         fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
@@ -509,6 +511,7 @@ pub(crate) mod ffi {
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
         fn publish_native_table(request: &NativeCreateTable) -> i32;
+        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable) -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,

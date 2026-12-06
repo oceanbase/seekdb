@@ -21,6 +21,11 @@
 #include "rootserver/ob_runtime_ddl_service.h"
 
 #include "rootserver/ob_ddl_sql_generator.h"
+#include "rootserver/ob_ddl_service.h"
+#include "rootserver/ob_local_management_service.h"
+#include "rootserver/ob_table_creator.h"
+#include "rootserver/freeze/ob_major_freeze_helper.h"
+#include "rust/native_sql.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_core_table_cells.h"
 #include "storage/tx/ob_trans_service.h"
@@ -28,6 +33,7 @@
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
 #include "share/schema/ob_database_sql_service.h"
+#include "share/schema/ob_table_sql_service.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_utils.h"
 #include "share/schema/ob_priv_sql_service.h"
@@ -470,6 +476,142 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
 
 }
 
+int stage_native_create_table(table_access::EngineStatement &statement,
+    const sql::binding::NativeCreateTable &request, ObLocalManagementService &management)
+{
+  using sql::binding::NativeColumnType;
+  auto &versions = management.get_schema_service();
+  auto *schema_service = versions.get_schema_service();
+  if (schema_service == nullptr) {
+    return OB_NOT_INIT;
+  }
+  int ret = OB_SUCCESS;
+  uint64_t object_id = OB_INVALID_ID;
+  int64_t version = OB_INVALID_VERSION;
+  ObArenaAllocator arena("NativeCreate");
+  ObTableSchema schema(&arena);
+  ObSchemaGetterGuard guard;
+  const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
+    return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
+  };
+  const ObDatabaseSchema *database = nullptr;
+  if (OB_FAIL(versions.get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(guard.get_database_schema(request.database_id, database))) {
+  } else if (database == nullptr || database->get_schema_version() != request.database_version) {
+    ret = OB_SCHEMA_EAGAIN;
+  } else if (OB_FAIL(schema_service->fetch_new_table_id(object_id))) {
+  } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
+  } else {
+    schema.set_table_id(object_id);
+    schema.set_schema_version(version);
+    schema.set_database_id(request.database_id);
+    schema.set_define_user_id(request.user_id);
+    schema.set_name_case_mode(static_cast<ObNameCaseMode>(request.case_mode));
+    schema.set_table_type(USER_TABLE);
+    schema.set_table_organization_mode(TOM_INDEX_ORGANIZED);
+    schema.set_rowkey_column_num(1);
+    schema.set_charset_type(CHARSET_UTF8MB4);
+    schema.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
+    schema.set_store_format(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT);
+    schema.set_row_store_type(ObStoreFormat::get_row_store_type(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT));
+    schema.set_block_size(OB_DEFAULT_SSTABLE_BLOCK_SIZE);
+    schema.set_tablet_size(OB_DEFAULT_TABLET_SIZE);
+    schema.set_pctfree(OB_DEFAULT_PCTFREE);
+    schema.set_progressive_merge_round(1);
+    if (OB_FAIL(schema.set_table_name(as_string(request.table)))) {
+    } else if (OB_FAIL(schema.set_compress_func_name(ObString(OB_DEFAULT_COMPRESS_FUNC_NAME)))) {
+    }
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < request.columns.size(); ++i) {
+    const auto &definition = request.columns[i];
+    ObColumnSchemaV2 column;
+    ObObjMeta type;
+    column.set_table_id(object_id);
+    column.set_schema_version(version);
+    column.set_column_id(OB_APP_MIN_COLUMN_ID + i);
+    column.set_rowkey_position(definition.key ? 1 : 0);
+    column.set_order_in_rowkey(ASC);
+    column.set_nullable(definition.nullable);
+    column.set_data_length(static_cast<int32_t>(definition.size));
+    if (OB_FAIL(sql::binding::native_storage_meta(definition.kind, type))) {
+    } else if (OB_FAIL(column.set_column_name(as_string(definition.name)))) {
+    } else {
+      column.set_meta_type(type);
+      column.set_charset_type(definition.kind == NativeColumnType::Utf8mb4GeneralCi
+          ? CHARSET_UTF8MB4 : CHARSET_BINARY);
+      ret = schema.add_column(column);
+    }
+  }
+  auto &ddl = management.get_ddl_service();
+  if (OB_SUCC(ret) && OB_FAIL(ddl.generate_tablet_id(schema, nullptr))) {
+  } else if (OB_SUCC(ret) && OB_FAIL(schema.check_valid(true))) {
+  }
+  ObSEArray<ObTableSchema, 8> catalog_schemas;
+  const uint64_t ids[] = {
+    OB_ALL_TABLE_TID, OB_ALL_TABLE_HISTORY_TID, OB_ALL_COLUMN_TID, OB_ALL_COLUMN_HISTORY_TID,
+    OB_ALL_ORI_SCHEMA_VERSION_TID, OB_ALL_DDL_OPERATION_TID, OB_ALL_DDL_OPERATION_IDX_DDL_TYPE_TID,
+  };
+  for (uint64_t id : ids) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const ObTableSchema *definition = nullptr;
+    if (OB_FAIL(guard.get_table_schema(id, definition))) {
+    } else if (definition == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ret = catalog_schemas.push_back(*definition);
+    }
+  }
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  statement.mark_storage_written();
+  auto &tx = statement.descriptor();
+  const int64_t deadline = statement.deadline_micros();
+  const RuntimeBootstrapCatalog catalog(catalog_schemas, tx, deadline);
+  BootstrapCatalogFields fields(arena);
+  if (OB_FAIL(ObTableSqlService::gen_bootstrap_table_fields(schema, fields))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_TABLE_TID, fields))) {
+  } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_TABLE_HISTORY_TID, fields))) {
+  }
+  for (auto column = schema.column_begin(); OB_SUCC(ret) && column != schema.column_end(); ++column) {
+    fields.reset();
+    if (OB_FAIL(ObTableSqlService::gen_bootstrap_column_fields(**column, fields))) {
+    } else if (OB_FAIL(catalog.insert(OB_ALL_COLUMN_TID, fields))) {
+    } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+    } else if (OB_FAIL(catalog.insert(OB_ALL_COLUMN_HISTORY_TID, fields))) {
+    }
+  }
+  ObSchemaOperation operation;
+  operation.user_id_ = request.user_id;
+  operation.database_id_ = request.database_id;
+  operation.table_id_ = object_id;
+  operation.table_name_ = schema.get_table_name_str();
+  operation.ddl_stmt_str_ = as_string(request.sql);
+  operation.op_type_ = OB_DDL_CREATE_TABLE;
+  operation.schema_version_ = version;
+  fields.reset();
+  SCN frozen;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(catalog.append_operation(operation))) {
+  } else if (OB_FAIL(fields.add_pk_column("table_id", object_id))) {
+  } else if (OB_FAIL(fields.add_column("ori_schema_version", version))) {
+  } else if (OB_FAIL(fields.add_gmt_create()) || OB_FAIL(fields.add_gmt_modified())) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_ORI_SCHEMA_VERSION_TID, fields))) {
+  } else if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen))) {
+  } else {
+    ObTableCreator creator(frozen);
+    if (OB_FAIL(creator.init(true))) {
+    } else if (OB_FAIL(creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true))) {
+    } else if (OB_FAIL(creator.execute_native(statement))) {
+    } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
+    }
+  }
+  return ret;
+}
+
 int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
     const ObIArray<ObTableSchema> &table_schemas)
 {
@@ -649,3 +791,13 @@ int ObRuntimeDDLService::update_special_runtime_sys_var(
 
 }
 }
+
+namespace oceanbase::sql::binding
+{
+int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request) noexcept
+{
+  auto *management = share::server_service<rootserver::ObLocalManagementService>();
+  return management == nullptr ? common::OB_NOT_INIT
+      : rootserver::stage_native_create_table(statement, request, *management);
+}
+} // namespace oceanbase::sql::binding

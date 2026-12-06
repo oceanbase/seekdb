@@ -38,6 +38,7 @@ enum class NativeColumnType : uint8_t;
 
 int native_storage_meta(NativeColumnType kind, common::ObObjMeta &type) noexcept;
 int32_t publish_native_table(const NativeCreateTable &request) noexcept;
+int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request) noexcept;
 
 class NativeScanRow
 {

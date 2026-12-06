@@ -2609,69 +2609,24 @@ namespace oceanbase::sql::binding
 int32_t publish_native_table(const NativeCreateTable &request) noexcept
 {
   using namespace common;
-  using namespace share::schema;
   auto *service = share::server_service<rootserver::ObLocalManagementService>();
   if (service == nullptr) {
     return OB_NOT_INIT;
   }
-  const auto string = [](const rust::Vec<uint8_t> &bytes) {
-    return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
-  };
-  obcall::ObCreateTableArg arg;
-  auto &schema = arg.schema_;
-  arg.db_name_ = string(request.database);
-  arg.if_not_exist_ = request.if_not_exists;
-  schema.set_database_id(request.database_id);
-  schema.set_define_user_id(request.user_id);
-  schema.set_name_case_mode(static_cast<ObNameCaseMode>(request.case_mode));
-  schema.set_table_type(USER_TABLE);
-  schema.set_table_organization_mode(TOM_INDEX_ORGANIZED);
-  schema.set_rowkey_column_num(1);
-  schema.set_charset_type(CHARSET_UTF8MB4);
-  schema.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-  schema.set_store_format(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT);
-  schema.set_row_store_type(ObStoreFormat::get_row_store_type(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT));
-  schema.set_block_size(OB_DEFAULT_SSTABLE_BLOCK_SIZE);
-  schema.set_tablet_size(OB_DEFAULT_TABLET_SIZE);
-  schema.set_pctfree(OB_DEFAULT_PCTFREE);
-  schema.set_progressive_merge_round(1);
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(schema.set_table_name(string(request.table)))) {
-  } else if (OB_FAIL(schema.set_compress_func_name(ObString(OB_DEFAULT_COMPRESS_FUNC_NAME)))) {
-  } else if (OB_FAIL(arg.based_schema_object_infos_.push_back(
-      ObBasedSchemaObjectInfo(request.database_id, DATABASE_SCHEMA, request.database_version)))) {
-  }
-  for (size_t i = 0; OB_SUCC(ret) && i < request.columns.size(); ++i) {
-    const auto &definition = request.columns[i];
-    ObColumnSchemaV2 column;
-    ObObjMeta type;
-    column.set_column_id(OB_APP_MIN_COLUMN_ID + i);
-    column.set_rowkey_position(definition.key ? 1 : 0);
-    column.set_order_in_rowkey(ASC);
-    column.set_nullable(definition.nullable);
-    column.set_data_length(static_cast<int32_t>(definition.size));
-    if (OB_FAIL(native_storage_meta(definition.kind, type))) {
-    } else if (OB_FAIL(column.set_column_name(string(definition.name)))) {
-    } else {
-      column.set_meta_type(type);
-      column.set_charset_type(definition.kind == NativeColumnType::Utf8mb4GeneralCi
-          ? CHARSET_UTF8MB4 : CHARSET_BINARY);
-      ret = schema.add_column(column);
+  return share::local_ddl_serial_call([&] {
+    NativeCatalogStamp stamp{};
+    int code = native_catalog_stamp(stamp);
+    if (code != OB_SUCCESS) {
+      return code;
+    } else if (stamp.tenant_id != request.tenant_id || stamp.version != request.catalog_version) {
+      return OB_SCHEMA_EAGAIN;
     }
-  }
-  if (OB_SUCC(ret)) {
-    obcall::ObCreateTableRes result;
-    ret = share::local_ddl_serial_call([&] {
-      NativeCatalogStamp stamp{};
-      const int code = native_catalog_stamp(stamp);
-      if (code != OB_SUCCESS) {
-        return code;
-      } else if (stamp.tenant_id != request.tenant_id || stamp.version != request.catalog_version) {
-        return OB_SCHEMA_EAGAIN;
-      }
-      return service->create_table(arg, result);
-    });
-  }
-  return ret;
+    code = persist_native_table(request);
+    if (code == OB_SUCCESS) {
+      int64_t version = OB_INVALID_VERSION;
+      code = service->get_ddl_service().publish_schema_and_get_schema_version(version);
+    }
+    return code;
+  });
 }
 } // namespace oceanbase::sql::binding

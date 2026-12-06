@@ -20,6 +20,7 @@
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "storage/tx/ob_trans_service.h"
 #include "share/rc/ob_server_runtime.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -90,6 +91,29 @@ int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
     ret = tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
       return service->register_mds_into_tx(tx, type, data, size);
     });
+  }
+  return ret;
+}
+
+int ObTableCreator::execute_native(table_access::EngineStatement &statement)
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<transaction::ObTransService>();
+  if (trans_ != nullptr || service == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+  statement.mark_storage_written();
+  if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
+        return service->register_mds_into_tx(statement.descriptor(), type, data, size);
+      }))) {
+  } else if (!tablet_infos_.empty()) {
+    rust::Vec<table_access::TabletMapping> mappings;
+    mappings.reserve(tablet_infos_.count());
+    for (int64_t slot = 0; slot < tablet_infos_.count(); ++slot) {
+      const auto &item = tablet_infos_.at(slot);
+      mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
+    }
+    ret = table_access::upsert_tablet_mappings(statement, {mappings.data(), mappings.size()});
   }
   return ret;
 }

@@ -17,22 +17,39 @@
 use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
 
-use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable};
-use crate::native_catalog::{Session, name_matches};
+use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable, stage_native_table};
+use crate::native_catalog::{CatalogError, Session, name_matches};
 use crate::native_query::QueryError;
 
-pub(crate) fn bind_create(session: &Session, node: &Node) -> Result<NativeCreateTable, QueryError> {
+pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
     let ddl = node.create_table().ok_or(QueryError::Unsupported)?;
     validate_table_options(&ddl)?;
     let mut catalog = session.catalog()?;
-    let (database, table) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
+    let (database, table, occupied) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
     let columns = bind_columns(ddl.elements)?;
-    Ok(NativeCreateTable {
+    if occupied {
+        return if ddl.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5020).into()) };
+    }
+    Ok(Some(NativeCreateTable {
         tenant_id, user_id, case_mode, catalog_version: catalog.version(),
         database_id: database.id, database_version: database.version, database: database.name,
-        table, if_not_exists: ddl.if_not_exists, columns,
-    })
+        table, sql: sql.to_vec(), columns,
+    }))
+}
+
+pub(crate) fn persist_native_table(request: &NativeCreateTable) -> i32 {
+    let work = || {
+        let mut transaction = table_access::WriteTransaction::begin(0)?;
+        let mut statement = transaction.savepoint_statement()?;
+        let code = stage_native_table(table_access::point_adapter::statement(&mut statement), request);
+        statement.finish(code == 0)?;
+        if code != 0 {
+            return Err(table_access::Error::Engine(code));
+        }
+        transaction.commit()
+    };
+    work().err().map_or(0, table_access::Error::code)
 }
 
 fn validate_table_options(ddl: &sql_parser::CreateTableSyntax<'_>) -> Result<(), QueryError> {

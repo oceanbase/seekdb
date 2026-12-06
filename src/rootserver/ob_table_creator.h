@@ -31,6 +31,7 @@ namespace share
 class SCN;
 }
 namespace transaction { class ObTxDesc; }
+namespace table_access { class EngineStatement; }
 namespace rootserver
 {
 class ObTableCreator
@@ -57,6 +58,7 @@ public:
       const bool need_tablet_cnt_check);
   int execute();
   int execute_system(transaction::ObTxDesc &tx);
+  int execute_native(table_access::EngineStatement &statement);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
   //

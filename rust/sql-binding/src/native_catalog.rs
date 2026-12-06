@@ -219,7 +219,7 @@ impl Table {
 impl Catalog<'_, EngineSnapshot> {
     pub(crate) fn create_target(
         &mut self, database: Option<&[u8]>, name: &[u8],
-    ) -> Result<(DatabaseDefinition, Vec<u8>), CatalogError> {
+    ) -> Result<(DatabaseDefinition, Vec<u8>, bool), CatalogError> {
         if !valid_identifier(name) {
             return Err(CatalogError::InvalidIdentifier);
         }
@@ -229,8 +229,12 @@ impl Catalog<'_, EngineSnapshot> {
         if self.permissions(&database.name, Some(&name))? & mask != mask {
             return Err(CatalogError::AccessDenied);
         }
+        let occupied = self.snapshot.tables(database.id)?.into_iter().any(|table| {
+            !table.hidden && !table.recycled && !table.index
+                && name_matches(self.stamp.case_sensitive, &name, &table.name)
+        });
         self.ensure_current()?;
-        Ok((database, name))
+        Ok((database, name, occupied))
     }
 
     pub(crate) fn ddl_identity(&self) -> (u64, u64, i32) {
