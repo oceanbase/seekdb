@@ -4,7 +4,16 @@ load("//rust/sql-nio:features.bzl", "FEATURES")
 load("//rust/storage-io:features.bzl", IO_FEATURES = "FEATURES")
 
 MODULES = {
-    "table-access": {"bridge": "src/bridge.rs", "headers": ["include/ddl_task.h", "include/engine.h", "include/timezone.h", "include/vector_task.h"]},
+    "table-access": {
+        "bridge": "src/bridge.rs",
+        "headers": [
+            "include/catalog_bootstrap.h",
+            "include/ddl_task.h",
+            "include/engine.h",
+            "include/timezone.h",
+            "include/vector_task.h",
+        ],
+    },
     "file-io": {"bridge": "src/bridge.rs", "features": IO_FEATURES},
     "storage-io": {
         "bridge": "src/bridge.rs",

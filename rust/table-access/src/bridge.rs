@@ -18,6 +18,7 @@ use crate::read::RowVisitor;
 use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
+use crate::catalog_bootstrap::bootstrap_system_catalog;
 use std::pin::Pin;
 use std::cmp::Ordering;
 
@@ -697,6 +698,19 @@ pub(crate) mod ffi {
         fn consume(self: &TimeZoneSink, record: &TimeZoneTransition) -> i32;
 
         include!("rust/table-access/include/engine.h");
+        include!("rust/table-access/include/catalog_bootstrap.h");
+        type CatalogBootstrap;
+        fn read_catalog_version(self: Pin<&mut CatalogBootstrap>, version: &mut i64) -> i32;
+        fn create_core_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn enter_catalog_bootstrap(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn seed_global_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn prepare_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn publish_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn load_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn refresh_system_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
         type IndexProbe;
         unsafe fn read_index_cell<'a>(
             self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
@@ -806,6 +820,7 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        fn bootstrap_system_catalog(storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> i32;
         fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
         fn seek_index_position(
             probe: &IndexProbe, key: &[PhysicalIndexCell], start: i64, end: i64, upper: bool, position: &mut i64,

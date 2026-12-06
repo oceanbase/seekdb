@@ -16,6 +16,7 @@
 
 mod bridge;
 pub mod catalog;
+mod catalog_bootstrap;
 pub mod catalog_insert;
 mod ddl_tasks;
 pub mod definitions;

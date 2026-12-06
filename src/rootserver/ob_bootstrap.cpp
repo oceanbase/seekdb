@@ -20,6 +20,7 @@
 #include "common/ob_timeout_ctx.h"
 #endif
 #include "lib/stat/ob_diagnostic_info_guard.h"
+#include <new>
 #include "rust/config.h"
 #include "rust/table_access.h"
 #include "share/ob_share_util.h"
@@ -174,81 +175,15 @@ ObBootstrap::ObBootstrap(
 
 int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions)
 {
-  int ret = OB_SUCCESS;
-  bool already_bootstrap = true;
-  ObArenaAllocator arena_allocator("InnerTableSchem", OB_MALLOC_MIDDLE_BLOCK_SIZE);
-  ObSArray<ObTableSchema> table_schemas;
   begin_ts_ = ObTimeUtility::current_time();
-  ObPartitionCreator partition_creator;
-
   BOOTSTRAP_LOG(INFO, "start do execute_bootstrap");
-
-  if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(check_is_already_bootstrap(already_bootstrap))) {
-  } else if (already_bootstrap) {
-    ret = OB_INIT_TWICE;
-    LOG_WARN("ob system is already bootstrap, cannot bootstrap again", K(ret));
-  } else if (OB_FAIL(create_core_related_partitions())) {
-  } else if (OB_FAIL(set_in_bootstrap())) {
-  } else if (OB_FAIL(init_global_stat())) {
-  } else if (OB_FAIL(construct_all_schema(table_schemas, arena_allocator))) {
-  } else {
-    // The finisher writes both tablets after local services start. Retain the
-    // physical layout versions from the same catalog used to create them.
-    for (const auto &table : table_schemas) {
-      operation_versions.observe(table);
-    }
-    if (!operation_versions.valid()) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(publish_sys_schema(table_schemas))) {
-  } else if (OB_FAIL(partition_creator.init(this, &table_schemas))) {
-  } else if (OB_FAIL(partition_creator.submit_create_partitions_task())) {
-  } else {
-    LOG_INFO("succeed to submit partition creator task", K(ret));
-  }
-
+  table_access::CatalogBootstrap storage(*this, operation_versions);
+  int ret = storage.valid()
+      ? table_access::bootstrap_system_catalog(storage, OB_CORE_SCHEMA_VERSION)
+      : OB_ALLOCATE_MEMORY_FAILED;
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(load_all_schema(table_schemas))) {
-    } else {
-      BOOTSTRAP_CHECK_SUCCESS_V2("load_all_schema");
-    }
+    MANAGEMENT_EVENT_ADD("bootstrap", "bootstrap_succeed");
   }
-
-  // wait partition creator to create sys table partitions
-  if (OB_SUCC(ret)) {
-    int task_ret = OB_SUCCESS;
-    if (OB_FAIL(partition_creator.wait_task_completion(task_ret))) {
-    } else {
-      LOG_INFO("succeed to wait partition creator task completion", KR(task_ret));
-      ret = task_ret;
-    }
-  }
-
-  if (FAILEDx(init_system_data(table_schemas))) {
-  } else {
-    LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_BEGIN,
-                    DBA_STEP_INC_INFO(bootstrap),
-                    "bootstrap refresh all schema begin.");
-  }
-  if (FAILEDx(ddl_service_.refresh_schema(true, nullptr, &table_schemas))) {
-    LOG_DBA_ERROR_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_FAIL, ret,
-                     DBA_STEP_INC_INFO(bootstrap),
-                     "bootstrap refresh all schema fail. [suggestion] you can: "
-                     "1. Search previous error logs that may indicate the cause of this failure. "
-                     "2. Check if other nodes are accessible via ssh. "
-                     "2. Check whether other nodes can establish connections through sql client. "
-                     "3. Check the alert.log on others node to see if there are other error logs.");
-  } else {
-    LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_SUCCESS,
-                    DBA_STEP_INC_INFO(bootstrap),
-                    "bootstrap refresh all schema success.");
-  }
-  BOOTSTRAP_CHECK_SUCCESS_V2("refresh_schema");
-
-  MANAGEMENT_EVENT_ADD("bootstrap", "bootstrap_succeed");
   BOOTSTRAP_CHECK_SUCCESS();
   return ret;
 }
@@ -596,24 +531,14 @@ int ObBootstrap::publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas
   return ret;
 }
 
-int ObBootstrap::check_is_already_bootstrap(bool &is_bootstrap)
+int ObBootstrap::read_catalog_version(int64_t &schema_version)
 {
   int ret = OB_SUCCESS;
-  int64_t schema_version = OB_INVALID_VERSION;
-  is_bootstrap = true;
   ObMultiVersionSchemaService &schema_service = ddl_service_.get_schema_service();
   ObSchemaGetterGuard guard;
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(schema_service.get_runtime_schema_guard(guard))) {
   } else if (OB_FAIL(guard.get_schema_version(schema_version))) {
-  } else if (OB_CORE_SCHEMA_VERSION == schema_version) {
-    is_bootstrap = false;
-  } else {
-    // don't need to set ret
-    //LOG_WARN("observer is bootstrap already", "schema_table_count", guard->get_table_count());
-    LOG_WARN("observer is already bootstrap");
-    //const bool is_verbose = false;
-    //guard->print_info(is_verbose);
   }
   BOOTSTRAP_CHECK_SUCCESS();
   return ret;
@@ -698,3 +623,116 @@ int ObBootstrap::set_in_bootstrap()
 
 } // end namespace rootserver
 } // end namespace oceanbase
+
+namespace oceanbase::table_access
+{
+
+struct CatalogBootstrap::State
+{
+  State(rootserver::ObBootstrap &service, share::DdlJournalVersions &versions)
+    : bootstrap(service), journal(versions),
+      arena("InnerTableSchem", OB_MALLOC_MIDDLE_BLOCK_SIZE)
+  {}
+
+  rootserver::ObBootstrap &bootstrap;
+  share::DdlJournalVersions &journal;
+  common::ObArenaAllocator arena;
+  common::ObSArray<share::schema::ObTableSchema> schemas;
+  rootserver::ObPartitionCreator tablets;
+};
+
+CatalogBootstrap::CatalogBootstrap(rootserver::ObBootstrap &bootstrap,
+                                   share::DdlJournalVersions &journal) noexcept
+  : state_(new (std::nothrow) State(bootstrap, journal))
+{}
+
+CatalogBootstrap::~CatalogBootstrap() = default;
+
+bool CatalogBootstrap::valid() const noexcept
+{
+  return state_ != nullptr;
+}
+
+int32_t CatalogBootstrap::read_catalog_version(int64_t &version) noexcept
+{
+  return state_->bootstrap.read_catalog_version(version);
+}
+
+int32_t CatalogBootstrap::create_core_tablets() noexcept
+{
+  return state_->bootstrap.create_core_related_partitions();
+}
+
+int32_t CatalogBootstrap::enter_catalog_bootstrap() noexcept
+{
+  return state_->bootstrap.set_in_bootstrap();
+}
+
+int32_t CatalogBootstrap::seed_global_catalog() noexcept
+{
+  return state_->bootstrap.init_global_stat();
+}
+
+int32_t CatalogBootstrap::prepare_system_definitions() noexcept
+{
+  int ret = state_->bootstrap.construct_all_schema(state_->schemas, state_->arena);
+  if (OB_SUCC(ret)) {
+    // Finishing bootstrap writes the journal using the original tablet versions.
+    for (const auto &schema : state_->schemas) {
+      state_->journal.observe(schema);
+    }
+    if (!state_->journal.valid()) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  return ret;
+}
+
+int32_t CatalogBootstrap::publish_system_definitions() noexcept
+{
+  return state_->bootstrap.publish_sys_schema(state_->schemas);
+}
+
+int32_t CatalogBootstrap::start_system_tablets() noexcept
+{
+  int ret = state_->tablets.init(&state_->bootstrap, &state_->schemas);
+  if (OB_SUCC(ret)) {
+    ret = state_->tablets.submit_create_partitions_task();
+  }
+  return ret;
+}
+
+int32_t CatalogBootstrap::load_system_definitions() noexcept
+{
+  return state_->bootstrap.load_all_schema(state_->schemas);
+}
+
+int32_t CatalogBootstrap::join_system_tablets() noexcept
+{
+  int result = OB_SUCCESS;
+  const int ret = state_->tablets.wait_task_completion(result);
+  return ret == OB_SUCCESS ? result : ret;
+}
+
+int32_t CatalogBootstrap::seed_runtime_catalog() noexcept
+{
+  return state_->bootstrap.init_system_data(state_->schemas);
+}
+
+int32_t CatalogBootstrap::refresh_system_catalog() noexcept
+{
+  LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_BEGIN,
+                  DBA_STEP_INC_INFO(bootstrap),
+                  "bootstrap refresh all schema begin.");
+  const int ret = state_->bootstrap.ddl_service_.refresh_schema(true, nullptr, &state_->schemas);
+  if (OB_SUCC(ret)) {
+    LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_SUCCESS,
+                    DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema success.");
+  } else {
+    LOG_DBA_ERROR_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_FAIL, ret,
+                     DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema fail.");
+  }
+  return ret;
+}
+
+} // namespace oceanbase::table_access
