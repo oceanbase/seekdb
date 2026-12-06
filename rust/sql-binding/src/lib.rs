@@ -28,6 +28,7 @@ mod native_auth;
 mod native_principal;
 mod native_bridge;
 pub mod native_catalog;
+mod native_columns;
 mod native_connection;
 mod native_session_variables;
 mod native_ddl;

@@ -16,13 +16,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cxx::UniquePtr;
 use sql_parser::Node;
 use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
-    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    native_catalog_stamp, open_native_catalog,
+    NativeCatalogStamp, NativeColumnDefinition, NativeColumnType, native_catalog_stamp,
 };
 
 /// Authenticated identity supplied by the trusted connection boundary.
@@ -358,22 +356,10 @@ impl Catalog<'_, EngineSnapshot> {
         &self, id: u64, version: i64,
     ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
         self.ensure_current()?;
-        let mut history = Vec::new();
-        let source = self.snapshot.handle.as_ref().ok_or(CatalogError::InvalidSnapshot)?;
-        check_code(source.column_history(id, &mut history))?;
+        let columns = crate::native_columns::columns(id, version)?;
         self.ensure_current()?;
-        select_column_history(version, history)
+        Ok(columns)
     }
-}
-
-fn select_column_history(
-    version: i64, history: Vec<NativeColumnHistory>,
-) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
-    let latest = latest_catalog_rows(version, history, |row| (row.column.id, row.version))?;
-    if latest.is_empty() {
-        return Err(CatalogError::StaleCatalog);
-    }
-    Ok(latest.into_values().filter_map(|row| (!row.deleted).then_some(row.column)).collect())
 }
 
 pub(crate) fn latest_catalog_rows<T>(
@@ -568,7 +554,6 @@ fn one_match<T>(mut matches: impl Iterator<Item = T>, missing: CatalogError) -> 
 }
 
 pub struct EngineSnapshot {
-    handle: UniquePtr<NativeCatalog>,
     stamp: SnapshotStamp,
     case_mode: i32,
 }
@@ -576,14 +561,9 @@ pub struct EngineSnapshot {
 impl EngineSnapshot {
     fn open() -> Result<Self, CatalogError> {
         let mut stamp = empty_stamp();
-        let mut code = 0;
-        let handle = open_native_catalog(&mut stamp, &mut code);
-        check_code(code)?;
-        if handle.is_null() {
-            return Err(CatalogError::InvalidSnapshot);
-        }
+        check_code(native_catalog_stamp(&mut stamp))?;
         let case_mode = stamp.case_mode;
-        Ok(Self { handle, stamp: decode_stamp(stamp)?, case_mode })
+        Ok(Self { stamp: decode_stamp(stamp)?, case_mode })
     }
 }
 

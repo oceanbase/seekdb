@@ -400,12 +400,6 @@ pub(crate) mod ffi {
         storage: NativeStorageColumn,
     }
 
-    struct NativeColumnHistory {
-        version: i64,
-        deleted: bool,
-        column: NativeColumnDefinition,
-    }
-
     struct LoginRequest<'a> {
         username: &'a [u8],
         peer: &'a [u8],
@@ -435,14 +429,7 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("rust/sql-binding/include/native_catalog.h");
 
-        type NativeCatalog;
         fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
-        fn open_native_catalog(stamp: &mut NativeCatalogStamp, code: &mut i32) -> UniquePtr<NativeCatalog>;
-        fn column_history(
-            self: &NativeCatalog,
-            table_id: u64,
-            out: &mut Vec<NativeColumnHistory>,
-        ) -> i32;
     }
 
     unsafe extern "C++" {

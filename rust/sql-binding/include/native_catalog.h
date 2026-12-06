@@ -14,29 +14,13 @@
 
 #pragma once
 
-#include <memory>
-#include "rust/cxx.h"
+#include <cstdint>
 
 namespace oceanbase::sql::binding
 {
+
 struct NativeCatalogStamp;
-struct NativeColumnHistory;
-
-class NativeCatalog
-{
-public:
-  ~NativeCatalog();
-  int32_t column_history(uint64_t table_id, rust::Vec<NativeColumnHistory> &out) const noexcept;
-
-private:
-  struct State;
-  explicit NativeCatalog(std::unique_ptr<State> state) noexcept;
-  std::unique_ptr<State> state_;
-
-  friend std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &, int32_t &) noexcept;
-};
-
-int32_t read_greeting_autocommit(bool &enabled) noexcept;
 int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept;
-std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, int32_t &code) noexcept;
+int32_t read_greeting_autocommit(bool &enabled) noexcept;
+
 } // namespace oceanbase::sql::binding
