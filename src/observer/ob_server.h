@@ -54,6 +54,7 @@
 #include "query/virtual_table/ob_virtual_table_factory_provider.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_publish_signal.h"
+#include "share/ob_schema_status_proxy.h"
 
 
 #include "observer/ob_signal_handle.h"
