@@ -22,7 +22,7 @@ use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    NativeIndexFact, NativePrincipal,
+    NativeIndexFact,
     NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
@@ -328,7 +328,7 @@ fn select_column_history(
     Ok(latest.into_values().filter_map(|row| (!row.deleted).then_some(row.column)).collect())
 }
 
-fn latest_catalog_rows<T>(
+pub(crate) fn latest_catalog_rows<T>(
     version: i64, history: Vec<T>, identity: impl Fn(&T) -> (i64, i64),
 ) -> Result<BTreeMap<i64, T>, CatalogError> {
     let mut latest = BTreeMap::new();
@@ -574,21 +574,7 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError> {
-        let mut row = NativePrincipal { accounts: Vec::new(), roles: Vec::new(), grants: Vec::new() };
-        check_code(self.handle.principal(id, &mut row))?;
-        if row.accounts.iter().any(|account| u64::try_from(account.id) != Ok(id)) {
-            return Err(CatalogError::InvalidSnapshot);
-        }
-        let accounts = latest_catalog_rows(self.stamp.version, row.accounts, |a| (a.id, a.version))?;
-        let Some(account) = accounts.into_values().find(|a| !a.deleted) else { return Ok(None) };
-        let roles = latest_catalog_rows(self.stamp.version, row.roles, |r| (r.id, r.version))?;
-        Ok(Some(Principal {
-            locked: account.locked, is_role: account.is_role, privileges: account.privileges,
-            roles: roles.into_values().filter(|r| !r.deleted).map(|r| r.id as u64).collect(),
-            grants: crate::catalog_grants::visible(self.stamp.version, row.grants.into_iter().map(|row| {
-                (Grant { database: row.database, table: row.table, privileges: row.privileges }, row.version, row.deleted)
-            })).ok_or(CatalogError::InvalidSnapshot)?,
-        }))
+        crate::native_principal::principal(self.stamp.version, id)
     }
 }
 
@@ -678,27 +664,13 @@ pub(crate) fn login_policy(version: i64) -> Result<LoginPolicy, CatalogError> {
     })
 }
 
-pub(crate) fn login_roles(source: &NativeCatalog, version: i64, user: u64, activate_all: bool) -> Result<Vec<u64>, CatalogError> {
-    let mut edges = Vec::new();
-    check_code(source.role_history(user, &mut edges))?;
-    let mut roles = Vec::new();
-    for edge in latest_catalog_rows(version, edges, |r| (r.id, r.version))?.into_values().filter(|r| !r.deleted) {
-        let mut accounts = Vec::new();
-        check_code(source.account_history(edge.id as u64, &mut accounts))?;
-        let visible = latest_catalog_rows(version, accounts, |r| (r.id, r.version))?;
-        if !visible.get(&edge.id).is_some_and(|r| !r.deleted && r.is_role) {
-            return Err(CatalogError::InvalidSnapshot);
-        }
-        if activate_all || !edge.disabled {
-            roles.push(edge.id as u64);
-        }
-    }
+pub(crate) fn ensure_login_version(version: i64) -> Result<(), CatalogError> {
     let mut current = empty_stamp();
     check_code(native_catalog_stamp(&mut current))?;
     if current.version != version {
         return Err(CatalogError::StaleCatalog);
     }
-    Ok(roles)
+    Ok(())
 }
 
 fn empty_stamp() -> NativeCatalogStamp {

@@ -349,7 +349,7 @@ pub(crate) mod ffi {
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
 
-        fn authenticate(source: &NativeCatalog, version: i64, request: &LoginRequest<'_>,
+        fn authenticate(version: i64, request: &LoginRequest<'_>,
             account: &mut AuthenticatedAccount) -> NativeConnectionResult;
 
         type ConnectionId;
@@ -434,23 +434,6 @@ pub(crate) mod ffi {
         partitioned: bool,
     }
 
-    struct NativeGrantRevision {
-        version: i64,
-        deleted: bool,
-        database: Vec<u8>,
-        table: Vec<u8>,
-        privileges: u8,
-    }
-
-    struct NativeAccountRevision {
-        id: i64,
-        version: i64,
-        deleted: bool,
-        locked: bool,
-        is_role: bool,
-        privileges: u8,
-    }
-
     struct LoginRequest<'a> {
         username: &'a [u8],
         peer: &'a [u8],
@@ -477,19 +460,6 @@ pub(crate) mod ffi {
         roles: Vec<u64>,
     }
 
-    struct NativeRoleRevision {
-        id: i64,
-        version: i64,
-        deleted: bool,
-        disabled: bool,
-    }
-
-    struct NativePrincipal {
-        accounts: Vec<NativeAccountRevision>,
-        roles: Vec<NativeRoleRevision>,
-        grants: Vec<NativeGrantRevision>,
-    }
-
     unsafe extern "C++" {
         include!("rust/sql-binding/include/native_catalog.h");
 
@@ -512,9 +482,6 @@ pub(crate) mod ffi {
             out: &mut NativeTableStorageFacts,
         ) -> i32;
         fn index_facts(self: Pin<&mut NativeCatalog>, table_id: u64, out: &mut Vec<NativeIndexFact>) -> i32;
-        fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
-        fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;
-        fn principal(self: &NativeCatalog, id: u64, out: &mut NativePrincipal) -> i32;
     }
 
     unsafe extern "C++" {

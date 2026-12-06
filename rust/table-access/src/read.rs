@@ -48,6 +48,7 @@ pub enum CatalogTable {
     RoutineHistory = 1027,
     PackageHistory = 1031,
     OriginalTableVersion = 1033,
+    RoleGranteeHistory = 1041,
     SystemPrivilegeHistory = 1044,
     ObjectPrivilegeHistory = 1046,
     TimeZoneNames = 1049,
@@ -241,7 +242,8 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
-    pub(crate) fn scan_integer_prefix(
+    /// Scan the physical rows with the specified leading integer key.
+    pub fn scan_integer_prefix(
         &self,
         table: CatalogTable,
         id: i64,

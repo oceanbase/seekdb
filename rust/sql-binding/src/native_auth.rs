@@ -18,17 +18,18 @@ use std::net::IpAddr;
 use table_access::catalog::{Credential, with_credential};
 
 use crate::native_bridge::ffi::{
-    AuthenticatedAccount, LoginRequest, NativeCatalog, NativeConnectionCode as Code,
+    AuthenticatedAccount, LoginRequest, NativeConnectionCode as Code,
     NativeConnectionResult as Reply,
 };
-use crate::native_catalog::{CatalogError, login_candidates, login_policy, login_roles};
+use crate::native_catalog::{CatalogError, ensure_login_version, login_candidates, login_policy};
 use crate::native_connection::{query_catalog_error, reply};
+use crate::native_principal::login_roles;
 
 pub(crate) fn authenticate(
-    catalog: &NativeCatalog, version: i64, request: &LoginRequest<'_>,
+    version: i64, request: &LoginRequest<'_>,
     out: &mut AuthenticatedAccount,
 ) -> Reply {
-    match login(catalog, version, request) {
+    match login(version, request) {
         Ok(account) => {
             *out = account;
             reply(Code::Ok)
@@ -37,9 +38,7 @@ pub(crate) fn authenticate(
     }
 }
 
-fn login(
-    catalog: &NativeCatalog, version: i64, request: &LoginRequest<'_>,
-) -> Result<AuthenticatedAccount, Reply> {
+fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccount, Reply> {
     let name = account_name(request.username);
     let policy = login_policy(version).map_err(query_catalog_error)?;
     if !peer_allowed(name, request.peer, request.starting, &policy.invited_nodes) {
@@ -61,7 +60,8 @@ fn login(
         .ok_or_else(|| query_catalog_error(CatalogError::StaleCatalog))?;
         let Some(changed_at) = check else { continue };
         let changed_at = changed_at.map_err(reply)?;
-        let roles = login_roles(catalog, version, id, policy.activate_all_roles).map_err(query_catalog_error)?;
+        let roles = login_roles(version, id, policy.activate_all_roles).map_err(query_catalog_error)?;
+        ensure_login_version(version).map_err(query_catalog_error)?;
         if policy.requires_init_connect {
             return Err(reply(Code::Unsupported));
         }
@@ -94,17 +94,15 @@ pub fn open_authenticated_connection(
     request: &LoginRequest<'_>,
     database: &[u8],
 ) -> Result<Box<crate::native_connection::NativeConnection>, Reply> {
-    use crate::native_bridge::ffi::{NativeCatalogStamp, open_native_catalog};
+    use crate::native_bridge::ffi::{NativeCatalogStamp, native_catalog_stamp};
     use crate::native_connection::new_native_connection;
 
     let mut stamp = NativeCatalogStamp { tenant_id: 0, version: 0, case_mode: 0 };
-    let mut code = 0;
-    let source = open_native_catalog(&mut stamp, &mut code);
+    let code = native_catalog_stamp(&mut stamp);
     if code != 0 {
         return Err(query_catalog_error(CatalogError::Engine(code)));
     }
-    let source = source.as_ref().ok_or_else(|| reply(Code::Internal))?;
-    let account = login(source, stamp.version, request)?;
+    let account = login(stamp.version, request)?;
     let mut connection = new_native_connection(stamp.tenant_id, connection, account.user_id, &account.roles);
     if !database.is_empty() {
         let result = connection.native_use_database(database);

@@ -132,12 +132,10 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
 {
   int ret = OB_SUCCESS;
   sql::binding::NativeCatalogStamp stamp{};
-  std::unique_ptr<sql::binding::NativeCatalog> catalog;
   sql::binding::AuthenticatedAccount account{OB_INVALID_ID, {}};
   ObSqlTlsInfo tls;
-  catalog = sql::binding::open_native_catalog(stamp, ret);
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(catalog.get()) || !conn.greeting_id_) {
+  if (OB_FAIL(sql::binding::native_catalog_stamp(stamp))) {
+  } else if (!conn.greeting_id_) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(SQL_REQ_OP.get_sql_tls_info(req_, tls))) {
   } else {
@@ -162,7 +160,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
         tls.peer_cert_verified_,
         tls.peer_cert_info_valid_,
     };
-    ret = native_connection_error(sql::binding::authenticate(*catalog, stamp.version, login, account));
+    ret = native_connection_error(sql::binding::authenticate(stamp.version, login, account));
   }
   if (OB_SUCC(ret)) {
     auto connection = sql::binding::new_native_connection(
