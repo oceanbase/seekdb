@@ -1767,10 +1767,12 @@ int32_t EngineStatement::insert_catalog_fields(rust::Slice<const CatalogLayout> 
     }
   }
   const BootstrapCatalogRow row{values.get_data(), values.count()};
-  const int64_t ordinal = 0;
   const ObArrayWrap<BootstrapCatalogRow> rows(&row, 1);
-  const ObArrayWrap<int64_t> selection(&ordinal, 1);
-  return submit_catalog_rows(this, {definitions, definitions.at(0), rows, selection, 1});
+  ObSEArray<int64_t, 1> selection;
+  const int ret = selection.push_back(0);
+  return ret == OB_SUCCESS
+      ? submit_catalog_rows(this, {definitions, definitions.at(0), rows, selection, 1})
+      : ret;
 }
 
 int32_t EngineStatement::register_catalog_change() noexcept
