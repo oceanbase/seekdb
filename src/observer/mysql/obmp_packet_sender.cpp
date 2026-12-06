@@ -22,6 +22,7 @@
 #include "observer/mysql/ob_mysql_result_set.h"
 #include "query/protocol/ob_mysql_rust_row.h"
 #include "observer/mysql/obmp_utils.h"
+#include "rpc/ob_request.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "rpc/obmysql/packet/ompk_auth_switch.h"
 #include "share/rc/ob_server_runtime.h"
