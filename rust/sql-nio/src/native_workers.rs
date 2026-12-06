@@ -52,7 +52,7 @@ pub(crate) struct NativeWorkers {
 
 pub(crate) struct SessionSlot {
     id: u32,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
 }
 
 pub(crate) struct PendingLogin {
@@ -338,11 +338,11 @@ fn process(
         }
         JobKind::Login(parsed) => {
             let (accepted, auth) = match authenticate(&job.conn, parsed, &job.body) {
-                Ok(connection) => {
+                Ok(mut connection) => {
                     let id = connection.connection_id();
                     let session = Arc::new(SessionSlot {
                         id,
-                        closed: AtomicBool::new(false),
+                        closed: Arc::new(AtomicBool::new(false)),
                     });
                     if job.conn.native_session.set(Arc::clone(&session)).is_err() {
                         complete(
@@ -353,6 +353,7 @@ fn process(
                         );
                         return;
                     }
+                    connection.attach_close_signal(Arc::clone(&session.closed));
                     let status = status_flags(&connection);
                     sessions.insert(id, (session, *connection));
                     job.conn

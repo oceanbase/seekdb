@@ -15,6 +15,7 @@
 //! Logical state for an authenticated native SQL connection.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 
 use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
@@ -48,6 +49,7 @@ pub struct NativeConnection {
     transaction: Option<ActiveTransaction>,
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
+    closed: Option<Arc<AtomicBool>>,
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
 }
@@ -63,6 +65,7 @@ pub fn new_native_connection(
         transaction: None,
         prepared: BTreeMap::new(),
         next_statement: 1,
+        closed: None,
         _connection_id: connection,
     })
 }
@@ -70,6 +73,11 @@ pub fn new_native_connection(
 impl NativeConnection {
     pub fn connection_id(&self) -> u32 {
         self._connection_id.value()
+    }
+
+    /// Share the transport's close signal before accepting SQL commands.
+    pub fn attach_close_signal(&mut self, closed: Arc<AtomicBool>) {
+        self.closed = Some(closed);
     }
 
     pub fn native_autocommit(&self) -> bool {
@@ -102,7 +110,7 @@ impl NativeConnection {
         match sql_parser::transaction_command(transaction) {
             TransactionCommand::Begin => {
                 if let Some(transaction) = self.transaction.take() {
-                    if let Err(error) = transaction.commit() {
+                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
                         return execution_error(error);
                     }
                 }
@@ -115,7 +123,7 @@ impl NativeConnection {
                 }
             }
             TransactionCommand::Commit => match self.transaction.take() {
-                Some(transaction) => finish(transaction.commit()),
+                Some(transaction) => finish(commit_open_connection(transaction, self.closed.as_deref())),
                 None => reply(Code::Ok),
             },
             TransactionCommand::Rollback => match self.transaction.take() {
@@ -152,7 +160,7 @@ impl NativeConnection {
             };
             if !self.variables.autocommit && next.autocommit {
                 if let Some(transaction) = self.transaction.take() {
-                    if let Err(error) = transaction.commit() {
+                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
                         return execution_error(error);
                     }
                 }
@@ -179,7 +187,8 @@ impl NativeConnection {
                 plan.explain(out);
                 return reply(Code::Ok);
             }
-            return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout, |transaction| {
+            return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout,
+                self.closed.as_deref(), |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
                 let result = plan.execute(&mut statement, response_budget, out);
                 result.and(statement.finish())
@@ -193,7 +202,7 @@ impl NativeConnection {
                 Err(error) => return query_error(error),
             };
             if let Some(transaction) = self.transaction.take() {
-                if let Err(error) = transaction.commit() {
+                if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
                     return execution_error(error);
                 }
             }
@@ -206,7 +215,8 @@ impl NativeConnection {
             Ok(plan) => plan,
             Err(error) => return query_error(error),
         };
-        let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout, |transaction| {
+        let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
+            timeout, self.closed.as_deref(), |transaction| {
             let mut statement = transaction.statement(&self.session)?;
             let result = plan.execute(&mut statement);
             let finish = statement.finish();
@@ -288,7 +298,7 @@ impl NativeConnection {
         let key = key.filter(|value| plan.layout.columns[0].data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
             let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
-                self.variables.timeout(60_000_000),
+                self.variables.timeout(60_000_000), self.closed.as_deref(),
                 |transaction| point_read(&self.session, transaction, plan, key, row));
             if let Err(error) = result {
                 return execution_error(error);
@@ -382,6 +392,7 @@ fn point_read(
 
 fn with_transaction<T>(
     session: &Session, active: &mut Option<ActiveTransaction>, autocommit: bool, timeout: Duration,
+    closed: Option<&AtomicBool>,
     operation: impl FnOnce(&mut ActiveTransaction) -> Result<T, ExecutionError>,
 ) -> Result<T, ExecutionError> {
     if let Some(transaction) = active {
@@ -392,6 +403,16 @@ fn with_transaction<T>(
         return operation(active.insert(transaction));
     }
     let result = operation(&mut transaction)?;
-    transaction.commit()?;
+    commit_open_connection(transaction, closed)?;
     Ok(result)
+}
+
+fn commit_open_connection(
+    transaction: ActiveTransaction, closed: Option<&AtomicBool>,
+) -> Result<(), ExecutionError> {
+    if closed.is_some_and(|closed| closed.load(Ordering::Acquire)) {
+        transaction.rollback()?;
+        return Err(ExecutionError::Engine(-5065)); // OB_ERR_QUERY_INTERRUPTED
+    }
+    transaction.commit()
 }
