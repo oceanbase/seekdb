@@ -582,6 +582,11 @@ int ObServer::create_virtual_table_factory(
     common::ObIAllocator &allocator,
     sql::ObIVirtualTableIteratorFactory *&factory)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  UNUSED(allocator);
+  factory = nullptr;
+  return OB_NOT_SUPPORTED;
+#else
   int ret = OB_SUCCESS;
   factory = nullptr;
   void *buf = allocator.alloc(sizeof(ObVirtualTableIteratorFactory));
@@ -592,15 +597,20 @@ int ObServer::create_virtual_table_factory(
         vt_data_service_.get_vt_iter_factory().get_vt_iter_creator());
   }
   return ret;
+#endif
 }
 
 void ObServer::destroy_virtual_table_factory(
     sql::ObIVirtualTableIteratorFactory *factory)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  UNUSED(factory);
+#else
   if (OB_NOT_NULL(factory)) {
     static_cast<ObVirtualTableIteratorFactory *>(factory)->
         ~ObVirtualTableIteratorFactory();
   }
+#endif
 }
 
 ObServer::ObServer()
@@ -627,7 +637,10 @@ ObServer::ObServer()
     standby_module_(nullptr),
     ob_service_(gctx_, *this, local_store_),
     debug_sync_broadcaster_(ob_service_),
-    server_runtime_controller_(), vt_data_service_(local_management_service_, self_addr_),
+    server_runtime_controller_(),
+#if !defined(__linux__) || defined(__ANDROID__)
+    vt_data_service_(local_management_service_, self_addr_),
+#endif
     start_time_(ObTimeUtility::current_time()),
     warm_up_start_time_(0),
     scramble_rand_(),

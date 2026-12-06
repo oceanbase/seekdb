@@ -1084,7 +1084,9 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_new(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_data_access_service_))) { SERVER_LOG(WARN, "mods_data_access_service_ fail", KR(ret)); }
+#endif
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_schema_runtime_service_))) { SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_memstore_freezer_))) { SERVER_LOG(WARN, "mods_memstore_freezer_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_check_point_service_))) { SERVER_LOG(WARN, "mods_check_point_service_ fail", KR(ret)); }
@@ -1122,10 +1124,12 @@ int ObServer::obs_construct_modules()
     ::oceanbase::share::bind_server_service<sql::ObSQLSessionMgr>(&session_mgr_);
     ::oceanbase::share::bind_server_service<omt::ObServerRuntimeController>(
         &server_runtime_controller_);
+#if !defined(__linux__) || defined(__ANDROID__)
     ::oceanbase::share::bind_server_service<observer::ObVTIterCreator>(
         &vt_data_service_.get_vt_iter_factory().get_vt_iter_creator());
     ::oceanbase::share::bind_server_service<common::ObIVirtualTableScan>(
         &vt_data_service_);
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
     ::oceanbase::share::bind_server_service<observer::ObSrvNetworkFrame>(&net_frame_);
 #endif
@@ -1172,7 +1176,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(change_stream_mgr, share::ObChangeStreamMgr);
     BIND_SERVICE(change_stream_service, query::ObIChangeStreamService);
     BIND_SERVICE(vector_index_service, query::ObIVectorIndexService);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(data_access_service, sql::ObDataAccessService);
+#endif
     BIND_SERVICE(dag_warning_history_manager, share::ObDagWarningHistoryManager);
     BIND_SERVICE(dml_service, data_plane::ObIDmlService);
     BIND_SERVICE(compaction_progress_mgr, compaction::ObCompactionProgressMgr);
@@ -1515,7 +1521,9 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_check_point_service_);
   server_module_destroy_default(mods_memstore_freezer_);
   server_module_destroy_default(mods_schema_runtime_service_);
+#if !defined(__linux__) || defined(__ANDROID__)
   ObDataAccessService::server_module_destroy(mods_data_access_service_);
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
   ObPxPools::server_module_destroy(mods_px_pools_);
   ObDfc::server_module_destroy(mods_dfc_);
@@ -1570,7 +1578,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(observer::ObService);
   UNBIND_SERVICE(sql::ObSQLSessionMgr);
   UNBIND_SERVICE(omt::ObServerRuntimeController);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(observer::ObVTIterCreator);
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(observer::ObSrvNetworkFrame);
 #endif
@@ -1613,7 +1623,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(share::ObChangeStreamMgr);
   UNBIND_SERVICE(query::ObIChangeStreamService);
   UNBIND_SERVICE(query::ObIVectorIndexService);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(sql::ObDataAccessService);
+#endif
   UNBIND_SERVICE(share::ObDagWarningHistoryManager);
   UNBIND_SERVICE(data_plane::ObIDmlService);
   UNBIND_SERVICE(compaction::ObCompactionProgressMgr);
@@ -1645,7 +1657,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(storage::checkpoint::ObCheckPointService);
   UNBIND_SERVICE(transaction::ObTimestampAccess);
   UNBIND_SERVICE(common::ObITabletScan);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(common::ObIVirtualTableScan);
+#endif
   UNBIND_SERVICE(storage::ObTabletMemtableMgrPool);
   UNBIND_SERVICE(data_plane::ObIStorageEstimator);
   UNBIND_SERVICE(rootserver::ObRestoreMajorFreezeService);

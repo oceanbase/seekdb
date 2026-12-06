@@ -58,7 +58,9 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_publish_signal.h"
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/virtual_table/ob_virtual_data_access_service.h"
+#endif
 
 #include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
@@ -430,8 +432,10 @@ private:
 
   omt::ObServerRuntimeController server_runtime_controller_;
 
+#if !defined(__linux__) || defined(__ANDROID__)
   // virtual table related
   ObVirtualDataAccessService vt_data_service_;
+#endif
   // Weakly Consistent Read Service
   //observer start time
   int64_t start_time_;
@@ -522,7 +526,9 @@ public:
   sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
   omt::ObPxPools * px_pools() { return mods_px_pools_; }
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
+#endif
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
   storage::checkpoint::ObCheckPointService * check_point_service() { return mods_check_point_service_; }
@@ -683,7 +689,9 @@ private:
   sql::dtl::ObDfc * mods_dfc_ = nullptr;
   omt::ObPxPools * mods_px_pools_ = nullptr;
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObDataAccessService * mods_data_access_service_ = nullptr;
+#endif
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;
   storage::checkpoint::ObCheckPointService * mods_check_point_service_ = nullptr;
