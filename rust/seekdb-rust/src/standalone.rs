@@ -34,7 +34,8 @@ use sql_nio::{
     native_socket_path, start_native_listener, stop_native_listener, CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, EngineOptions, EngineRuntime, EngineSetting, StartupVariable, StartupVariables,
+    new_engine_runtime, EngineOptions, EngineRuntime, EngineSetting, PrimaryCatalogBootstrap,
+    StartupVariable, StartupVariables,
 };
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -164,13 +165,28 @@ fn serve(
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
-        storage.pin_mut().publish_catalog(&variables),
+        storage.pin_mut().publish_catalog(&variables, initialize_primary_catalog),
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
+}
+
+fn initialize_primary_catalog(
+    empty_redo: bool,
+    mut bootstrap: Pin<&mut PrimaryCatalogBootstrap>,
+) -> i32 {
+    const BOOTSTRAP_ON_INITIALIZED_STORAGE: i32 = -4015; // OB_ERR_SYS
+    if !empty_redo {
+        return BOOTSTRAP_ON_INITIALIZED_STORAGE;
+    }
+    let status = bootstrap.as_mut().create_log_stream();
+    if status != 0 {
+        return status;
+    }
+    bootstrap.seed_catalog()
 }
 
 fn start_service(

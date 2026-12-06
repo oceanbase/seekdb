@@ -280,11 +280,18 @@ pub mod ffi {
         include!("rust/storage-io/include/runtime.h");
 
         type EngineRuntime;
+        type PrimaryCatalogBootstrap;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
         fn configure(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
-        fn publish_catalog(self: Pin<&mut EngineRuntime>, variables: &StartupVariables) -> i32;
+        fn publish_catalog(
+            self: Pin<&mut EngineRuntime>,
+            variables: &StartupVariables,
+            initialize_primary: fn(bool, Pin<&mut PrimaryCatalogBootstrap>) -> i32,
+        ) -> i32;
+        fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
+        fn seed_catalog(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
         fn start_replay_wait(self: Pin<&mut EngineRuntime>) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;

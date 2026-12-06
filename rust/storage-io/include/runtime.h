@@ -20,10 +20,28 @@
 #include <memory>
 #include "rust/cxx.h"
 
+namespace oceanbase::observer { class ObServer; }
+namespace oceanbase::table_access { struct RuntimeVariableInputs; }
+
 namespace oceanbase::storage_io
 {
 struct EngineOptions;
 struct StartupVariables;
+
+// Borrowed only for the synchronous primary bootstrap callback on the startup thread.
+class PrimaryCatalogBootstrap
+{
+public:
+  int32_t create_log_stream() noexcept;
+  int32_t seed_catalog() noexcept;
+
+private:
+  friend class EngineRuntime;
+  PrimaryCatalogBootstrap(observer::ObServer &engine,
+      const table_access::RuntimeVariableInputs &variables) noexcept;
+  observer::ObServer &engine_;
+  const table_access::RuntimeVariableInputs &variables_;
+};
 
 // A process owns one physical runtime. Keep and use this handle on its startup
 // thread, where the engine attaches its thread-local worker.
@@ -34,7 +52,8 @@ public:
   int32_t configure(const EngineOptions &options) noexcept;
   int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
-  int32_t publish_catalog(const StartupVariables &variables) noexcept;
+  int32_t publish_catalog(const StartupVariables &variables,
+      rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept;
   int32_t start_replay_wait() noexcept;
   bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;

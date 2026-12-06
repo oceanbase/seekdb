@@ -72,6 +72,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "storage/blocksstable/ob_block_manager.h"
 #include "storage/ob_tablet_autoincrement_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
+#include "storage/tx_storage/ob_ls_service.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
 #include "storage/multi_data_source/ob_mds_event_buffer.h"
 #include "storage/meta_store/storage_meta_service.h"
@@ -937,6 +938,11 @@ int ObServer::recover_storage()
 
 int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
+  return complete_catalog_bootstrap([&] { return ob_service_.bootstrap(variables); });
+}
+
+int ObServer::complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary)
+{
   int ret = OB_SUCCESS;
   if (FAILEDx(local_management_service_.start_service())) {
     LOG_ERROR("fail to start local management services", KR(ret));
@@ -944,8 +950,7 @@ int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInpu
     FLOG_INFO("success to start local management services");
   }
   const bool need_commit_bootstrap = need_bootstrap_;
-  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_,
-      [&] { return ob_service_.bootstrap(variables); }))) {
+  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_, bootstrap_primary))) {
     LOG_ERROR("fail to prepare server service start", KR(ret));
   } else if (need_commit_bootstrap) {
     if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
@@ -1900,7 +1905,29 @@ int32_t EngineRuntime::recover() noexcept
   return ret;
 }
 
-int32_t EngineRuntime::publish_catalog(const StartupVariables &variables) noexcept
+PrimaryCatalogBootstrap::PrimaryCatalogBootstrap(observer::ObServer &engine,
+    const table_access::RuntimeVariableInputs &variables) noexcept
+    : engine_(engine), variables_(variables)
+{
+}
+
+int32_t PrimaryCatalogBootstrap::create_log_stream() noexcept
+{
+  auto *service = engine_.ls_service();
+  if (service == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  engine_.gctx_.in_bootstrap_ = true;
+  return service->create_ls();
+}
+
+int32_t PrimaryCatalogBootstrap::seed_catalog() noexcept
+{
+  return engine_.local_management_service_.execute_bootstrap(variables_);
+}
+
+int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
+    rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
     return OB_STATE_NOT_MATCH;
@@ -1911,7 +1938,11 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables) noexce
     inputs.min_cpu = static_cast<int64_t>(common::get_server_default_min_cpu());
     inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
   }
-  const int ret = state_->engine.complete_catalog_bootstrap(inputs);
+  auto &engine = state_->engine;
+  const int ret = engine.complete_catalog_bootstrap([&] {
+    PrimaryCatalogBootstrap bootstrap(engine, inputs);
+    return initialize_primary(engine.is_log_dir_empty(), bootstrap);
+  });
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Published;
   }

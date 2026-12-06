@@ -17,6 +17,8 @@
 #ifndef _OCEABASE_OBSERVER_OB_SERVER_H_
 #define _OCEABASE_OBSERVER_OB_SERVER_H_
 
+#include <functional>
+
 #ifndef _WIN32
 #include <sys/statvfs.h>
 #endif
@@ -274,6 +276,7 @@ public:
   int64_t get_start_time() const { return start_time_; }
 private:
   friend class storage_io::EngineRuntime;
+  friend class storage_io::PrimaryCatalogBootstrap;
   void set_stop();
   int stop();
 
@@ -293,6 +296,7 @@ private:
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
+  int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary);
   int init_server_runtime();
   int init_io();
   int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);
