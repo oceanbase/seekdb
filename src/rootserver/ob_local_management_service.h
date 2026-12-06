@@ -38,6 +38,10 @@ namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 #include "query/command/ob_root_command_service.h"
 
 namespace oceanbase::share { struct DdlJournalVersions; }
+namespace oceanbase::storage_io {
+class LockedPrimaryCatalog;
+class PrimaryCatalogBootstrap;
+}
 
 namespace oceanbase
 {
@@ -257,6 +261,8 @@ public:
   int purge_recyclebin_objects(int64_t purge_each_time);
   int recompile_all_views_batch(const obcall::ObRecompileAllViewsBatchArg &arg);
 private:
+  friend class storage_io::LockedPrimaryCatalog;
+  friend class storage_io::PrimaryCatalogBootstrap;
   int check_based_schema_objects(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);
@@ -276,6 +282,7 @@ private:
                        const share::schema::ObTableSchema *&table_schema);
   int update_baseline_schema_version();
   int finish_bootstrap(const share::DdlJournalVersions &operation_versions);
+  int record_bootstrap_success();
   int set_config_after_bootstrap_();
 
 

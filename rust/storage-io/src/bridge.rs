@@ -42,6 +42,11 @@ pub mod ffi {
         value: String,
     }
 
+    struct CatalogJournalVersions {
+        data_version: i64,
+        index_version: i64,
+    }
+
     struct EngineOptions {
         base_dir: Vec<u8>,
         data_dir: Vec<u8>,
@@ -281,6 +286,7 @@ pub mod ffi {
 
         type EngineRuntime;
         type PrimaryCatalogBootstrap;
+        type LockedPrimaryCatalog;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
         fn configure(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
@@ -291,7 +297,20 @@ pub mod ffi {
             initialize_primary: fn(bool, Pin<&mut PrimaryCatalogBootstrap>) -> i32,
         ) -> i32;
         fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
-        fn seed_catalog(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
+        fn with_catalog_lock(
+            self: Pin<&mut PrimaryCatalogBootstrap>,
+            publish: fn(Pin<&mut LockedPrimaryCatalog>) -> i32,
+        ) -> i32;
+        fn seed_catalog(
+            self: Pin<&mut LockedPrimaryCatalog>,
+            journal: &mut CatalogJournalVersions,
+        ) -> i32;
+        fn start_local_services(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
+        fn ddl_available(self: &LockedPrimaryCatalog) -> bool;
+        fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
+        fn refresh_catalog(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
+        fn reload_baseline_cache(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
+        fn apply_startup_configuration(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
         fn start_replay_wait(self: Pin<&mut EngineRuntime>) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;

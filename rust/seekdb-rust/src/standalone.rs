@@ -34,8 +34,8 @@ use sql_nio::{
     native_socket_path, start_native_listener, stop_native_listener, CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, EngineOptions, EngineRuntime, EngineSetting, PrimaryCatalogBootstrap,
-    StartupVariable, StartupVariables,
+    new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
+    LockedPrimaryCatalog, PrimaryCatalogBootstrap, StartupVariable, StartupVariables,
 };
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -186,7 +186,42 @@ fn initialize_primary_catalog(
     if status != 0 {
         return status;
     }
-    bootstrap.seed_catalog()
+    bootstrap.with_catalog_lock(|catalog| {
+        publish_primary_catalog(catalog).map_or_else(table_access::Error::code, |()| 0)
+    })
+}
+
+fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<()> {
+    use table_access::catalog::{advance_bootstrap_baseline, record_bootstrap_completion};
+    use table_access::Error;
+
+    let check = |code| {
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(Error::Engine(code))
+        }
+    };
+    let mut journal = CatalogJournalVersions {
+        data_version: 0,
+        index_version: 0,
+    };
+    check(catalog.as_mut().seed_catalog(&mut journal))?;
+    check(catalog.as_mut().start_local_services())?;
+    if !catalog.as_ref().ddl_available() {
+        return Err(Error::Engine(-4109)); // OB_STATE_NOT_MATCH
+    }
+    let mut revision = 0;
+    check(catalog.as_mut().allocate_revision(&mut revision))?;
+    if revision <= 0 {
+        return Err(Error::Unexpected);
+    }
+    record_bootstrap_completion(revision, journal.data_version, journal.index_version)?;
+    let mut refreshed = 0;
+    check(catalog.as_mut().refresh_catalog(&mut refreshed))?;
+    advance_bootstrap_baseline(refreshed)?;
+    check(catalog.as_mut().reload_baseline_cache())?;
+    check(catalog.apply_startup_configuration())
 }
 
 fn start_service(

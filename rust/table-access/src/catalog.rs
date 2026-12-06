@@ -783,6 +783,13 @@ pub fn record_bootstrap_completion(
     })
 }
 
+/// Publish the baseline after the completed catalog has been refreshed.
+pub fn advance_bootstrap_baseline(refreshed: i64) -> Result<()> {
+    write_transaction(|statement| {
+        statement.advance_integer(GLOBAL_STAT, 1, "baseline_schema_version", refreshed)
+    })
+}
+
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
     for (name, version) in [

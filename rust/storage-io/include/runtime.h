@@ -21,19 +21,41 @@
 #include "rust/cxx.h"
 
 namespace oceanbase::observer { class ObServer; }
+namespace oceanbase::rootserver { class ObLocalManagementService; }
 namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
 namespace oceanbase::storage_io
 {
 struct EngineOptions;
 struct StartupVariables;
+struct CatalogJournalVersions;
+
+// Valid only while the caller holds the engine's bootstrap latch.
+class LockedPrimaryCatalog
+{
+public:
+  int32_t seed_catalog(CatalogJournalVersions &journal) noexcept;
+  int32_t start_local_services() noexcept;
+  bool ddl_available() const noexcept;
+  int32_t allocate_revision(int64_t &revision) noexcept;
+  int32_t refresh_catalog(int64_t &refreshed) noexcept;
+  int32_t reload_baseline_cache() noexcept;
+  int32_t apply_startup_configuration() noexcept;
+
+private:
+  friend class PrimaryCatalogBootstrap;
+  LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
+      const table_access::RuntimeVariableInputs &variables) noexcept;
+  rootserver::ObLocalManagementService &service_;
+  const table_access::RuntimeVariableInputs &variables_;
+};
 
 // Borrowed only for the synchronous primary bootstrap callback on the startup thread.
 class PrimaryCatalogBootstrap
 {
 public:
   int32_t create_log_stream() noexcept;
-  int32_t seed_catalog() noexcept;
+  int32_t with_catalog_lock(rust::Fn<int32_t(LockedPrimaryCatalog &)> publish) noexcept;
 
 private:
   friend class EngineRuntime;

@@ -362,19 +362,7 @@ int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVaria
     } else if (OB_FAIL(set_config_after_bootstrap_())) {
     }
     if (OB_SUCC(ret)) {
-      char data_format_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
-      const uint64_t current_data_version = DATA_CURRENT_VERSION;
-      char build_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
-      if (OB_INVALID_INDEX == ObVersionParser::print_version_str(
-          data_format_version, OB_SERVER_VERSION_LENGTH, current_data_version)) {
-         ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(local_command_service_->get_build_version(
-                     build_version, sizeof(build_version)))) {
-      } else {
-        MANAGEMENT_EVENT_ADD("BOOTSTRAP", "BOOTSTRAP_SUCCESS",
-                               "data_format_version", data_format_version,
-                               "build_version", build_version);
-      }
+      ret = record_bootstrap_success();
     }
 
     //clear bootstrap flag, regardless failure or success
@@ -393,6 +381,22 @@ int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVaria
     LOG_DBA_INFO_V2(OB_BOOTSTRAP_SUCCESS,
                     DBA_STEP_INC_INFO(bootstrap),
                     "cluster bootstrap success.");
+  }
+  return ret;
+}
+
+int ObLocalManagementService::record_bootstrap_success()
+{
+  int ret = OB_SUCCESS;
+  char data_format_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
+  char build_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
+  if (OB_INVALID_INDEX == ObVersionParser::print_version_str(
+      data_format_version, OB_SERVER_VERSION_LENGTH, DATA_CURRENT_VERSION)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(local_command_service_->get_build_version(build_version, sizeof(build_version)))) {
+  } else {
+    MANAGEMENT_EVENT_ADD("BOOTSTRAP", "BOOTSTRAP_SUCCESS",
+                        "data_format_version", data_format_version, "build_version", build_version);
   }
   return ret;
 }
