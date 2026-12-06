@@ -1090,7 +1090,7 @@ void ObServer::destroy()
   }
 }
 
-int ObServer::start()
+int ObServer::start(bool serve_clients)
 {
   int ret = OB_SUCCESS;
   gctx_.status_ = SS_STARTING;
@@ -1246,7 +1246,7 @@ int ObServer::start()
     }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-    if (OB_SUCC(ret)) {
+    if (OB_SUCC(ret) && serve_clients) {
       const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), get_cpu_count());
       if (!error.empty()) {
         ret = OB_ERR_UNEXPECTED;
@@ -1264,7 +1264,7 @@ int ObServer::start()
     }
 #endif
 
-    if (OB_SUCC(ret) && OB_FAIL(standby_module_->start_listener())) {
+    if (OB_SUCC(ret) && serve_clients && OB_FAIL(standby_module_->start_listener())) {
       LOG_ERROR("fail to start standby gRPC service", KR(ret));
     }
 

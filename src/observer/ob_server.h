@@ -256,7 +256,7 @@ public:
 
   // Start OceanBase server, this function is blocked after invoking
   // until the server itself stops it.
-  int start();
+  int start(bool serve_clients = true);
   int wait();
   void prepare_stop();
   void set_stop();

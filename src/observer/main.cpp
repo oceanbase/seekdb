@@ -772,7 +772,11 @@ int inner_main(int argc, char *argv[])
       }
       OB_DELETE(ObServerOptions, mem_attr, opts);
       if (OB_FAIL(ret)) {
+#if defined(__linux__) && !defined(__ANDROID__)
+      } else if (OB_FAIL(observer.start(!initialize))) {
+#else
       } else if (OB_FAIL(observer.start())) {
+#endif
       }
 #if defined(__linux__) && !defined(__ANDROID__)
       if (OB_SUCC(ret) && !initialize && !observer.is_stopped()) {
@@ -781,10 +785,22 @@ int inner_main(int argc, char *argv[])
 #endif
       if (initialize) {
         LOG_INFO("seekdb starts in initialize mode, exit now", K(initialize));
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (OB_FAIL(ret)) {
+          _exit(1);
+        }
+        observer.set_stop();
+        if (OB_FAIL(observer.wait())) {
+          _exit(1);
+        }
+        observer.destroy();
+        return 0;
+#else
         if (auto *tmp_files = observer.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {
           tmp_files->shutdown();
         }
         _exit(OB_SUCC(ret) ? 0 : 1);
+#endif
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(observer.wait())) {
