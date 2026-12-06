@@ -514,7 +514,9 @@ public:
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
   transaction::ObTransIDService * trans_id_service() { return mods_trans_id_service_; }
   transaction::ObUniqueIDService * unique_id_service() { return mods_unique_id_service_; }
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPsCache * ps_cache() { return mods_ps_cache_; }
+#endif
   sql::ObPlanCache * plan_cache() { return mods_plan_cache_; }
   sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
   omt::ObPxPools * px_pools() { return mods_px_pools_; }
@@ -671,7 +673,9 @@ private:
   transaction::ObTimestampAccess * mods_timestamp_access_ = nullptr;
   transaction::ObTransIDService * mods_trans_id_service_ = nullptr;
   transaction::ObUniqueIDService * mods_unique_id_service_ = nullptr;
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPsCache * mods_ps_cache_ = nullptr;
+#endif
   sql::ObPlanCache * mods_plan_cache_ = nullptr;
   sql::dtl::ObDfc * mods_dfc_ = nullptr;
   omt::ObPxPools * mods_px_pools_ = nullptr;

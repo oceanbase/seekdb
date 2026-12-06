@@ -263,8 +263,7 @@ int ObSQLSessionMgr::create_session(ObSQLSessionInfo *&session_info)
   ObSQLSessionInfo *tmp_sess = NULL;
   auto id = ObSQLSessionInfo::reserve_connection_id();
   const uint32_t sessid = id->value();
-  if (OB_ISNULL(ps_cache_)
-      || OB_ISNULL(debug_sync_broadcaster_)
+  if (OB_ISNULL(debug_sync_broadcaster_)
       || OB_ISNULL(connect_resource_manager_)) {
     ret = OB_NOT_INIT;
   } else if (sessid == 0) {
@@ -309,12 +308,12 @@ int ObSQLSessionMgr::free_session(const ObFreeSessionCtx &ctx)
   ObSQLSessionInfo *sess_info = NULL;
   sessinfo_map_.get(Key(sessid), sess_info);
   if (NULL != sess_info) {
-    if (OB_ISNULL(ps_cache_)) {
-      LOG_ERROR("PS cache is not bound while freeing SQL session", K(sessid));
-    } else {
+    if (OB_NOT_NULL(ps_cache_)) {
       const int close_ret = sess_info->close_all_ps_stmt(*ps_cache_);
       if (OB_UNLIKELY(OB_SUCCESS != close_ret)) {
       }
+    } else if (sess_info->get_ps_session_info_size() != 0) {
+      LOG_ERROR("SQL session owns prepared statements without a host PS cache", K(sessid));
     }
     if (OB_UNLIKELY(OB_SUCCESS != sess_info->on_user_disconnect())) {
     }

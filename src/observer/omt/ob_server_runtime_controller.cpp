@@ -1066,7 +1066,9 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_timestamp_access_))) { SERVER_LOG(WARN, "mods_timestamp_access_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_trans_id_service_))) { SERVER_LOG(WARN, "mods_trans_id_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_unique_id_service_))) { SERVER_LOG(WARN, "mods_unique_id_service_ fail", KR(ret)); }
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_ps_cache_))) { SERVER_LOG(WARN, "mods_ps_cache_ fail", KR(ret)); }
+#endif
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_plan_cache_))) { SERVER_LOG(WARN, "mods_plan_cache_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_new(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
@@ -1177,7 +1179,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(tablet_autoincrement_service, share::ObITabletAutoincrementService);
     BIND_SERVICE(server_compaction_event_history, compaction::ObServerCompactionEventHistory);
     BIND_SERVICE(resource_limit_calculator, share::ObResourceLimitCalculator);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(ps_cache, sql::ObPsCache);
+#endif
     BIND_SERVICE(multi_version_garbage_collector, concurrency_control::ObMultiVersionGarbageCollector);
     BIND_SERVICE(medium_checker, compaction::ObMediumChecker);
     BIND_SERVICE(ls_runtime_adapter, storage::ObILSRuntimeAdapter);
@@ -1264,7 +1268,9 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObTimestampAccess::server_module_init(mods_timestamp_access_))) { SERVER_LOG(WARN, "mods_timestamp_access_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObTransIDService::server_module_init(mods_trans_id_service_))) { SERVER_LOG(WARN, "mods_trans_id_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObUniqueIDService::server_module_init(mods_unique_id_service_))) { SERVER_LOG(WARN, "mods_unique_id_service_ fail", KR(ret)); }
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(ObPsCache::server_module_init(mods_ps_cache_))) { SERVER_LOG(WARN, "mods_ps_cache_ fail", KR(ret)); }
+#endif
   if (OB_SUCC(ret) &&
       OB_FAIL(ObPlanCache::server_module_init(mods_plan_cache_, OBSERVER))) {
     SERVER_LOG(WARN, "mods_plan_cache_ fail", KR(ret));
@@ -1329,7 +1335,11 @@ int ObServer::obs_init_modules()
   }
   if (OB_SUCC(ret)) {
     session_mgr_.bind_lifecycle_services(
-        *mods_ps_cache_,
+#if defined(__linux__) && !defined(__ANDROID__)
+        nullptr,
+#else
+        mods_ps_cache_,
+#endif
         debug_sync_broadcaster_,
         conn_res_mgr_);
   }
@@ -1394,7 +1404,9 @@ void ObServer::obs_stop_modules()
 #endif
   ObPxPools::server_module_stop(mods_px_pools_);
   ObPlanCache::server_module_stop(mods_plan_cache_);
+#if !defined(__linux__) || defined(__ANDROID__)
   ObPsCache::server_module_stop(mods_ps_cache_);
+#endif
   server_module_stop_default(mods_timestamp_service_);
   server_module_stop_default(mods_dead_lock_detector_mgr_);
   server_module_stop_default(mods_lob_manager_);
@@ -1485,7 +1497,9 @@ void ObServer::obs_destroy_modules()
   ObPxPools::server_module_destroy(mods_px_pools_);
   ObDfc::server_module_destroy(mods_dfc_);
   server_module_destroy_default(mods_plan_cache_);
+#if !defined(__linux__) || defined(__ANDROID__)
   server_module_destroy_default(mods_ps_cache_);
+#endif
   server_module_destroy_default(mods_unique_id_service_);
   server_module_destroy_default(mods_trans_id_service_);
   server_module_destroy_default(mods_timestamp_access_);
@@ -1594,7 +1608,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(share::ObITabletAutoincrementService);
   UNBIND_SERVICE(compaction::ObServerCompactionEventHistory);
   UNBIND_SERVICE(share::ObResourceLimitCalculator);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(sql::ObPsCache);
+#endif
   UNBIND_SERVICE(concurrency_control::ObMultiVersionGarbageCollector);
   UNBIND_SERVICE(compaction::ObMediumChecker);
   UNBIND_SERVICE(storage::ObILSRuntimeAdapter);

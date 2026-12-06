@@ -55,11 +55,11 @@ public:
 
   int init();
   void bind_lifecycle_services(
-      ObPsCache &ps_cache,
+      ObPsCache *ps_cache,
       common::ObIDebugSyncBroadcaster &debug_sync_broadcaster,
       ObConnectResourceMgr &connect_resource_manager)
   {
-    ps_cache_ = &ps_cache;
+    ps_cache_ = ps_cache;
     debug_sync_broadcaster_ = &debug_sync_broadcaster;
     connect_resource_manager_ = &connect_resource_manager;
   }
