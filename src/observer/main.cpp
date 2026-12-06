@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #define USING_LOG_PREFIX SERVER
 
 #ifdef WITH_COVERAGE
@@ -74,11 +75,6 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #if defined(__linux__)
 #include <limits.h>
 #include <sys/prctl.h>
-#endif
-#if defined(__linux__) && !defined(__ANDROID__)
-#include <optional>
-#include "rust/sql_nio.h"
-#include "rust/startup_config.h"
 #endif
 #include <locale.h>
 #ifdef __APPLE__
@@ -416,66 +412,10 @@ using namespace oceanbase::omt;
   MPRINT(format, ##__VA_ARGS__);                                               \
   exit(1)
 
-#if !defined(__linux__) || defined(__ANDROID__)
 const char LOG_DIR[] = "log";
 const char PID_DIR[] = "run";
 const char CONF_DIR[] = "etc";
-#endif
 
-#if defined(__linux__) && !defined(__ANDROID__)
-static int apply_launch_options(config::LaunchOptions &launch, ObServerOptions &opts)
-{
-  int ret = OB_SUCCESS;
-  if (launch.action == config::LaunchAction::Help) {
-    ObCommandLineParser{}.print_help();
-    exit(0);
-  } else if (launch.action == config::LaunchAction::Version) {
-    ObCommandLineParser::print_version();
-    exit(0);
-  } else if (launch.action == config::LaunchAction::Error) {
-    MPRINT("Failed to parse command line arguments: %s", launch.error.c_str());
-    return OB_INVALID_ARGUMENT;
-  }
-  opts.port_ = launch.port;
-  opts.nodaemon_ = launch.foreground;
-  opts.use_ipv6_ = launch.ipv6;
-  opts.embedded_ = launch.embedded;
-  opts.initialize_ = launch.initialize;
-  opts.log_level_specified_ = launch.log_level_specified;
-  if (launch.log_level_specified &&
-      OB_SUCCESS != OB_LOGGER.level_str2int(launch.log_level.c_str(), opts.log_level_)) {
-    MPRINT("Invalid log level. Back to default log level.");
-    opts.log_level_ = DEFAULT_LOG_LEVEL;
-  }
-  const auto path = [](const rust::Vec<uint8_t> &input, ObSqlString &output) -> int {
-    return input.empty() ? OB_SUCCESS : output.assign(
-        reinterpret_cast<const char *>(input.data()), input.size());
-  };
-  if (OB_FAIL(path(launch.base_dir, opts.base_dir_))) {
-  } else if (OB_FAIL(path(launch.data_dir, opts.data_dir_))) {
-  } else if (OB_FAIL(path(launch.redo_dir, opts.redo_dir_))) {
-  } else if (!launch.role.empty() && OB_FAIL(opts.role_.assign(launch.role.c_str()))) {
-  } else {
-    const auto settings = [](const rust::Vec<config::LaunchSetting> &input,
-                             ObServerOptions::KeyValueArray &output) {
-      int status = OB_SUCCESS;
-      for (const auto &setting : input) {
-        status = output.push_back({
-            ObString(setting.name.size(), setting.name.data()),
-            ObString(setting.value.size(), setting.value.data())});
-        if (status != OB_SUCCESS) {
-          break;
-        }
-      }
-      return status;
-    };
-    if (OB_FAIL(settings(launch.parameters, opts.parameters_))) {
-    } else if (OB_FAIL(settings(launch.variables, opts.variables_))) {
-    }
-  }
-  return ret;
-}
-#else
 static int parse_args(int argc, char *argv[], ObServerOptions &opts)
 {
   int ret = OB_SUCCESS;
@@ -493,7 +433,6 @@ static int parse_args(int argc, char *argv[], ObServerOptions &opts)
 
   return ret;
 }
-#endif
 
 static int callback(struct dl_phdr_info *info, size_t size, void *data)
 {
@@ -557,7 +496,6 @@ static void print_all_limits()
 }
 #endif
 
-#if !defined(__linux__) || defined(__ANDROID__)
 static int check_uid_before_start(const char *dir_path)
 {
 #ifdef _WIN32
@@ -590,7 +528,6 @@ static int check_uid_before_start(const char *dir_path)
   return ret;
 #endif
 }
-#endif
 
 int inner_main(int argc, char *argv[])
 {
@@ -613,24 +550,13 @@ int inner_main(int argc, char *argv[])
   static const int  LOG_FILE_SIZE             = DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024;
   const char *const LOG_FILE_NAME             = "log/seekdb.log";
   int               ret                       = OB_SUCCESS;
-#if defined(__linux__) && !defined(__ANDROID__)
-  std::optional<rust::Box<oceanbase::nio::InstanceLeaseResult>> instance;
-#else
   const char *const PID_FILE_NAME             = "run/seekdb.pid";
-#endif
 
   MPRINT("Starting seekdb (%s %s %s) source revision %s.",
     OB_OCEANBASE_NAME, OB_SEEKDB_NAME, PACKAGE_VERSION, build_version());
 
 #ifndef _WIN32
   // change signal mask first (POSIX only).
-#if defined(__linux__) && !defined(__ANDROID__)
-  const int shutdown_signal_error = oceanbase::nio::block_server_shutdown_signals();
-  if (shutdown_signal_error != 0) {
-    MPRINT("failed to block shutdown signals, errno=%d", shutdown_signal_error);
-    return OB_ERR_UNEXPECTED;
-  }
-#endif
   if (OB_FAIL(ObSignalHandle::change_signal_mask())) {
     MPRINT("change signal mask failed, ret=%d", ret);
   }
@@ -653,29 +579,11 @@ int inner_main(int argc, char *argv[])
   setlocale(LC_TIME, "en_US.UTF-8");
   setlocale(LC_NUMERIC, "en_US.UTF-8");
 
-#if defined(__linux__) && !defined(__ANDROID__)
-  // ServerOptions borrows the key/value strings during initialization.
-  auto launch = OB_SUCC(ret) ? config::read_launch_options() : config::LaunchOptions{};
-#endif
   if (OB_SUCC(ret)) {
     opts->log_level_ = DEFAULT_LOG_LEVEL;
-#if defined(__linux__) && !defined(__ANDROID__)
-    ret = apply_launch_options(launch, *opts);
-#else
     ret = parse_args(argc, argv, *opts);
-#endif
   }
 
-#if defined(__linux__) && !defined(__ANDROID__)
-  if (OB_SUCC(ret)) {
-    const int error = oceanbase::nio::prepare_server_directory(
-        {reinterpret_cast<const uint8_t *>(opts->base_dir_.ptr()),
-         static_cast<size_t>(opts->base_dir_.length())});
-    if (error != 0) {
-      ret = error == EACCES ? OB_FILE_OR_DIRECTORY_PERMISSION_DENIED : OB_IO_ERROR;
-    }
-  }
-#else
   if (OB_FAIL(ret)) {
   } else if (0 != ob_chdir_utf8(opts->base_dir_.ptr())) {
     ret = OB_ERR_UNEXPECTED;
@@ -701,24 +609,6 @@ int inner_main(int argc, char *argv[])
   } else if (OB_FAIL(path_operations::create_full_path(CONF_DIR))) {
     MPRINT("create log dir fail: ./etc/");
   }
-#endif
-#if defined(__linux__) && !defined(__ANDROID__)
-  if (OB_SUCC(ret)) {
-    const bool detach = !opts->nodaemon_ && !opts->initialize_;
-    if (detach) {
-      MPRINT("The seekdb will be started as a daemon process. You can check the server status by client later.");
-      MPRINT("    Start seekdb with --nodaemon if you don't want to start as a daemon process.");
-    }
-    instance.emplace(oceanbase::nio::lock_server_instance(detach));
-    const auto error = (*instance)->lease_error();
-    if (!error.empty()) {
-      MPRINT("Failed to acquire the instance lock: %.*s", static_cast<int>(error.size()), error.data());
-      ret = OB_IO_ERROR;
-    } else if (detach) {
-      reset_tid_cache();
-    }
-  }
-#else
   if (OB_FAIL(ret)) {
   } else if (!opts->nodaemon_ && !opts->initialize_) {
     MPRINT("The seekdb will be started as a daemon process. You can check the server status by client later.");
@@ -731,7 +621,6 @@ int inner_main(int argc, char *argv[])
       MPRINT("Start seekdb failed. Did you started seekdb already?");
     }
   }
-#endif
 
   if (OB_FAIL(ret)) {
   } else {
@@ -772,35 +661,14 @@ int inner_main(int argc, char *argv[])
       }
       OB_DELETE(ObServerOptions, mem_attr, opts);
       if (OB_FAIL(ret)) {
-#if defined(__linux__) && !defined(__ANDROID__)
-      } else if (OB_FAIL(observer.start(!initialize))) {
-#else
       } else if (OB_FAIL(observer.start())) {
-#endif
       }
-#if defined(__linux__) && !defined(__ANDROID__)
-      if (OB_SUCC(ret) && !initialize && !observer.is_stopped()) {
-        oceanbase::nio::publish_server_ready();
-      }
-#endif
       if (initialize) {
         LOG_INFO("seekdb starts in initialize mode, exit now", K(initialize));
-#if defined(__linux__) && !defined(__ANDROID__)
-        if (OB_FAIL(ret)) {
-          _exit(1);
-        }
-        observer.set_stop();
-        if (OB_FAIL(observer.wait())) {
-          _exit(1);
-        }
-        observer.destroy();
-        return 0;
-#else
         if (auto *tmp_files = observer.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {
           tmp_files->shutdown();
         }
         _exit(OB_SUCC(ret) ? 0 : 1);
-#endif
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(observer.wait())) {
@@ -811,9 +679,7 @@ int inner_main(int argc, char *argv[])
       }
       observer.destroy();
     }
-#if !defined(__linux__) || defined(__ANDROID__)
     unlink(PID_FILE_NAME);
-#endif
   }
 
   LOG_INFO("seekdb exits", "seekdb_version", PACKAGE_NAME " " PACKAGE_VERSION);
@@ -927,3 +793,4 @@ int main(int argc, char *argv[])
 #endif
   return ret;
 }
+#endif

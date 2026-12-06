@@ -16,8 +16,6 @@
 //! connection handles retain their explicit generation/close lifetimes.
 
 use crate::conn::{nio_bind_sql_session, nio_release_sql_session, nio_set_shutdown, nio_shutdown};
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-use crate::instance_lease::{InstanceLeaseResult, lock_server_instance, prepare_server_directory};
 #[cfg(feature = "memory-transport")]
 use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
@@ -32,8 +30,6 @@ use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
 };
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-use crate::readiness::publish_server_ready;
 use crate::registry::{nio_connection_handle_acquire, nio_connection_handle_release};
 use crate::request::{
     nio_commit_request, nio_interrupt_read, nio_prepare_commit, nio_release_read_packet,
@@ -49,8 +45,8 @@ use crate::response_api::{
 use crate::row_encode::nio_encode_mysql_packed_row_blob;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 use crate::shutdown::{
-    await_server_shutdown, block_server_shutdown_signals, prepare_embedded_client_lease,
-    release_embedded_client_lease, request_server_shutdown,
+    await_server_shutdown, prepare_embedded_client_lease, release_embedded_client_lease,
+    request_server_shutdown,
 };
 use crate::stmt_execute::nio_parse_mysql_execute_params;
 use crate::{reactor::NioReactor, registry::NioConnectionHandle};
@@ -451,10 +447,6 @@ pub mod ffi {
         fn reload_native_listener() -> bool;
 
         #[cfg(all(target_os = "linux", feature = "native-network"))]
-        fn publish_server_ready();
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        fn block_server_shutdown_signals() -> i32;
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn await_server_shutdown() -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn request_server_shutdown();
@@ -462,14 +454,6 @@ pub mod ffi {
         fn prepare_embedded_client_lease() -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn release_embedded_client_lease();
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        type InstanceLeaseResult;
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        fn prepare_server_directory(base: &[u8]) -> i32;
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        unsafe fn lock_server_instance(detach: bool) -> Box<InstanceLeaseResult>;
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        fn lease_error(self: &InstanceLeaseResult) -> &str;
 
         unsafe fn dispatch_native_command(
             connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,

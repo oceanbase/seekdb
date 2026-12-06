@@ -12,11 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -40,34 +38,6 @@ pub fn prepare_process_directory(base: &Path) -> io::Result<()> {
         fs::create_dir_all(directory)?;
     }
     Ok(())
-}
-
-pub(crate) fn prepare_server_directory(base: &[u8]) -> i32 {
-    let base = Path::new(OsStr::from_bytes(base));
-    match prepare_process_directory(base) {
-        Ok(()) => {
-            eprintln!(
-                "Change working directory to base dir. path='{}'",
-                base.display()
-            );
-            eprintln!(
-                "The log file is in the directory: '{}/'",
-                base.join("log").display()
-            );
-            0
-        }
-        Err(error) => {
-            eprintln!(
-                "seekdb: cannot prepare instance directory {}: {error}",
-                base.display()
-            );
-            if error.kind() == io::ErrorKind::PermissionDenied {
-                libc::EACCES
-            } else {
-                error.raw_os_error().unwrap_or(libc::EIO)
-            }
-        }
-    }
 }
 
 /// Holds the process-wide instance lock until the process no longer owns storage.
@@ -134,37 +104,4 @@ impl InstanceLease {
         self.pid_file.set_len(0)?;
         writeln!(self.pid_file, "{}", std::process::id())
     }
-}
-
-pub(crate) struct InstanceLeaseResult {
-    _lease: Option<InstanceLease>,
-    error: String,
-}
-
-impl InstanceLeaseResult {
-    pub(crate) fn lease_error(&self) -> &str {
-        &self.error
-    }
-}
-
-// The configured instance is the current directory when the process asks for a lock.
-pub(crate) unsafe fn lock_server_instance(detach: bool) -> Box<InstanceLeaseResult> {
-    let path = Path::new("run/seekdb.pid");
-    let lease = if detach {
-        // SAFETY: the launcher calls this before initializing the service.
-        unsafe { InstanceLease::acquire_detached(path) }
-    } else {
-        InstanceLease::acquire(path)
-    };
-    let result = match lease {
-        Ok(lease) => InstanceLeaseResult {
-            _lease: Some(lease),
-            error: String::new(),
-        },
-        Err(error) => InstanceLeaseResult {
-            _lease: None,
-            error: error.to_string(),
-        },
-    };
-    Box::new(result)
 }

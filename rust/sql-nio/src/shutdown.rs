@@ -121,13 +121,6 @@ fn wait_for_shutdown_signal() -> io::Result<bool> {
     }
 }
 
-pub(crate) fn block_server_shutdown_signals() -> i32 {
-    match block_shutdown_signals() {
-        Ok(()) => 0,
-        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
-    }
-}
-
 pub fn configure_standalone_signals() -> io::Result<()> {
     block_shutdown_signals()?;
     // SAFETY: SIGPIPE is a valid signal and SIG_IGN is the platform disposition
