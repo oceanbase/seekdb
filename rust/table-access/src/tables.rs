@@ -46,6 +46,27 @@ pub struct TableDefinition<'a> {
     pub truncate_version: i64,
 }
 
+impl TableDefinition<'_> {
+    pub fn is_user_table(&self) -> bool {
+        // __all_table_history.table_type uses the persisted ObTableType value.
+        self.table_type == 3
+    }
+
+    pub fn is_index(&self) -> bool {
+        self.table_type == AuxiliaryTableKind::Index as i64
+    }
+
+    pub fn is_user_hidden(&self) -> bool {
+        // The hidden flag is bit 1 of the table state packed at offset 12.
+        self.table_mode & (2 << 12) != 0
+    }
+
+    pub fn is_recycled(&self) -> bool {
+        // Tables in the built-in recycle-bin schema are invisible to name binding.
+        self.database == 201_004
+    }
+}
+
 /// Count physical history rows, including obsolete definitions and tombstones.
 pub fn history_count(statement: &ReadStatement<'_>) -> Result<i64> {
     let mut count: i64 = 0;

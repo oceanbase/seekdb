@@ -565,12 +565,25 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn tables(&mut self, database_id: u64) -> Result<Vec<TableDefinition>, CatalogError> {
-        let mut rows = Vec::new();
-        check_code(self.handle.pin_mut().tables(database_id, &mut rows))?;
-        Ok(rows.into_iter().map(|row| TableDefinition {
-            id: row.id, version: row.version, name: row.name, ordinary: row.ordinary,
-            hidden: row.hidden, recycled: row.recycled, index: row.index,
-        }).collect())
+        table_access::read_transaction(|statement| {
+            let mut rows = Vec::new();
+            table_access::tables::visit_definitions(statement, self.stamp.version, None, |table| {
+                if table.database == database_id {
+                    rows.push(TableDefinition {
+                        id: table.id,
+                        version: table.version,
+                        name: table.name.to_vec(),
+                        ordinary: table.is_user_table(),
+                        hidden: table.is_user_hidden(),
+                        recycled: table.is_recycled(),
+                        index: table.is_index(),
+                    });
+                }
+                Ok(())
+            })?;
+            Ok(rows)
+        })
+        .map_err(|error| CatalogError::Engine(error.code()))
     }
 
     fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError> {

@@ -372,16 +372,6 @@ pub(crate) mod ffi {
         case_mode: i32,
     }
 
-    struct NativeTableDefinition {
-        id: u64,
-        version: i64,
-        name: Vec<u8>,
-        ordinary: bool,
-        hidden: bool,
-        recycled: bool,
-        index: bool,
-    }
-
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum NativeColumnType {
         Other,
@@ -466,11 +456,6 @@ pub(crate) mod ffi {
         type NativeCatalog;
         fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
         fn open_native_catalog(stamp: &mut NativeCatalogStamp, code: &mut i32) -> UniquePtr<NativeCatalog>;
-        fn tables(
-            self: Pin<&mut NativeCatalog>,
-            database_id: u64,
-            out: &mut Vec<NativeTableDefinition>,
-        ) -> i32;
         fn column_history(
             self: &NativeCatalog,
             table_id: u64,

@@ -113,25 +113,6 @@ std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, in
   return result;
 }
 
-int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<const ObSimpleTableSchemaV2 *, 32> tables;
-  if (OB_FAIL(state_->guard.get_table_schemas_in_database(database_id, tables))) {
-  } else {
-    out.reserve(tables.count());
-    for (const auto *table : tables) {
-      if (nullptr == table) {
-        return OB_ERR_UNEXPECTED;
-      }
-      out.push_back({table->get_table_id(), table->get_schema_version(),
-          copy_name(table->get_table_name_str()), table->is_user_table(), table->is_user_hidden_table(),
-          table->is_in_recyclebin(), table->is_index_table()});
-    }
-  }
-  return ret;
-}
-
 namespace
 {
 template <size_t Count, typename Consume>
