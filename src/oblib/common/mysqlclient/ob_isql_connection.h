@@ -25,12 +25,6 @@
 
 namespace oceanbase
 {
-namespace sql
-{
-class ObSql;
-struct ObSqlCtx;
-class ObResultSet;
-}
 namespace share
 {
 namespace schema
@@ -52,24 +46,6 @@ class ObString;
 namespace sqlclient
 {
 class ObISQLResultHandler;
-
-// execute in sql engine
-class ObIExecutor
-{
-public:
-  ObIExecutor() {}
-  virtual ~ObIExecutor() {}
-
-  // get schema version, return OB_INVALID_VERSION for newest schema.
-  virtual int64_t get_schema_version() const { return OB_INVALID_VERSION; }
-
-  virtual int execute(sql::ObSql &engine, sql::ObSqlCtx &ctx, sql::ObResultSet &res) = 0;
-
-  // process result after result open
-  virtual int process_result(sql::ObResultSet &res) = 0;
-
-  virtual int64_t to_string(char *, const int64_t) const { return 0; }
-};
 
 // SQL client connection interface
 class ObISQLConnection
@@ -133,13 +109,6 @@ public:
   virtual int set_session_variable(const ObString &name, const ObString &val) = 0;
   virtual bool is_query_sensitive_sys_var_refresh_enabled() const { return true; }
   virtual void set_query_sensitive_sys_var_refresh_enabled(const bool enabled) { UNUSED(enabled); }
-  virtual int execute(ObIExecutor &executor)
-  {
-    UNUSED(executor);
-    return OB_NOT_SUPPORTED;
-  }
-
-
   virtual int set_ddl_info(const void *ddl_info) { UNUSED(ddl_info); return OB_NOT_SUPPORTED; }
   virtual int set_tz_info_wrap(const ObTimeZoneInfoWrap &tz_info_wrap) { UNUSED(tz_info_wrap); return OB_NOT_SUPPORTED; }
   virtual void set_is_load_data_exec(bool v) { UNUSED(v); }

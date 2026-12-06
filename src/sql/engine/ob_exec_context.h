@@ -113,13 +113,17 @@ class ObPxSqcHandler;
 class ObOpSpec;
 class ObOperator;
 class ObOpInput;
-class ObSql;
 class ObPlanCache;
 class ObPsCache;
 class ObIVirtualTableFactoryProvider;
 class ObIPLSqlRuntime;
-class ObIPreparedStatementRuntime;
-class ObISqlExecutionIdProvider;
+class ObISqlExecutionIdProvider
+{
+public:
+  virtual ~ObISqlExecutionIdProvider() = default;
+  virtual int64_t get_execution_id() = 0;
+  virtual int64_t get_px_sequence_id() = 0;
+};
 struct ObEvalCtx;
 struct ColumnContent;
 typedef common::ObFixedArray<ColumnContent, common::ObIAllocator> ColContentFixedArray;
@@ -230,7 +234,6 @@ public:
         plan_cache_access_service_(nullptr),
         pl_sql_runtime_(nullptr),
         pl_engine_(nullptr),
-        prepared_statement_runtime_(nullptr),
         sql_execution_id_provider_(nullptr),
         query_runtime_environment_(nullptr),
         root_command_service_(nullptr),
@@ -248,7 +251,6 @@ public:
     query::ObIPlanCacheAccessService *plan_cache_access_service_;
     ObIPLSqlRuntime *pl_sql_runtime_;
     pl::ObPL *pl_engine_;
-    ObIPreparedStatementRuntime *prepared_statement_runtime_;
     ObISqlExecutionIdProvider *sql_execution_id_provider_;
     query::ObIQueryRuntimeEnvironment *query_runtime_environment_;
     query::ObIRootCommandService *root_command_service_;
@@ -354,14 +356,6 @@ public:
     return pl_sql_runtime_;
   }
   void set_pl_engine(pl::ObPL *pl_engine) { pl_engine_ = pl_engine; }
-  void set_prepared_statement_runtime(ObIPreparedStatementRuntime *runtime)
-  {
-    prepared_statement_runtime_ = runtime;
-  }
-  ObIPreparedStatementRuntime *get_prepared_statement_runtime() const
-  {
-    return prepared_statement_runtime_;
-  }
   void set_sql_execution_id_provider(ObISqlExecutionIdProvider *provider)
   {
     sql_execution_id_provider_ = provider;
@@ -802,7 +796,6 @@ protected:
   query::ObIPlanCacheAccessService *plan_cache_access_service_;
   ObIPLSqlRuntime *pl_sql_runtime_;
   pl::ObPL *pl_engine_;
-  ObIPreparedStatementRuntime *prepared_statement_runtime_;
   ObISqlExecutionIdProvider *sql_execution_id_provider_;
   query::ObIQueryRuntimeEnvironment *query_runtime_environment_;
   query::ObIRootCommandService *root_command_service_;

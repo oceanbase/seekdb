@@ -22,7 +22,7 @@
 #include "sql/plan_cache/fast_parse.h"
 #include "sql/executor/ob_maintain_dependency_info_task.h"
 #include "share/rc/ob_server_runtime.h"
-#include "sql/ob_sql.h"
+#include "sql/plan_cache/ob_cache_object.h"
 #include "sql/engine/expr/ob_expr_func_part_hash.h"
 #include "sql/printer/ob_select_stmt_printer.h"
 #include "sql/printer/ob_insert_stmt_printer.h"

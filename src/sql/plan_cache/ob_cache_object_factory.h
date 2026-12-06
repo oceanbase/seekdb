@@ -34,7 +34,6 @@ namespace sql
 class ObPhysicalPlan;
 class ObPlanCache;
 class ObCacheObjGuard;
-class ObSql;
 class ObCacheObjectFactory
 {
 friend class ObPlanCacheObject;

@@ -402,9 +402,6 @@ private:
   ExternalRetrieveInfo &external_retrieve_info_;
   bool compound_;
   bool has_global_variable_; // indicates that it contains a global variable, used in conjunction with stmt_type_ being T_VARIABLE_SET
-  /* ob_sql.h is the interface for the SQL module, external parties do not need to understand ObExecContext
-   * Therefore, exec_ctx_ is made a member of ObResultSet without exposing it outside of SQL
-   */
   int errcode_;
   ObSQLSessionInfo &my_session_; // The session who owns this result set
   query::ObIPlanCacheAccessService &plan_cache_access_service_;

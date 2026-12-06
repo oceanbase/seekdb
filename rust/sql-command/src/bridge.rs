@@ -6738,7 +6738,6 @@ mod ffi {
         fn dispatch_management(ctx: Pin<&mut DispatchAdapter>) -> i32;
         fn dispatch_session_kill(ctx: Pin<&mut DispatchAdapter>) -> i32;
         fn dispatch_table_lock(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_outline(ctx: Pin<&mut DispatchAdapter>) -> i32;
         fn dispatch_create_routine(ctx: Pin<&mut DispatchAdapter>) -> i32;
         fn dispatch_routine_mutation(ctx: Pin<&mut DispatchAdapter>) -> i32;
         fn dispatch_package(ctx: Pin<&mut DispatchAdapter>) -> i32;
@@ -9103,6 +9102,7 @@ mod ffi {
     }
 }
 
+const ERR_NOT_SUPPORTED: i32 = -4007;
 const ERR_UNEXPECTED: i32 = -4016;
 
 enum ManagementDiagnostic {
@@ -14461,7 +14461,7 @@ fn dispatch_command(route: ffi::DispatchRoute, ctx: Pin<&mut ffi::DispatchAdapte
         DispatchRoute::Management => ffi::dispatch_management(ctx),
         DispatchRoute::SessionKill => ffi::dispatch_session_kill(ctx),
         DispatchRoute::TableLock => ffi::dispatch_table_lock(ctx),
-        DispatchRoute::Outline => ffi::dispatch_outline(ctx),
+        DispatchRoute::Outline => ERR_NOT_SUPPORTED,
         DispatchRoute::CreateRoutine => ffi::dispatch_create_routine(ctx),
         DispatchRoute::RoutineMutation => ffi::dispatch_routine_mutation(ctx),
         DispatchRoute::Package => ffi::dispatch_package(ctx),

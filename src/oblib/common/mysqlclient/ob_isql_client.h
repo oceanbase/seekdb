@@ -31,7 +31,6 @@ class ObISQLResultHandler;
 class ObMySQLResult;
 class ObISQLConnection;
 using ObISQLConnectionGuard = common::ObSharedGuard<ObISQLConnection>;
-class ObIExecutor;
 };
 
 inline bool is_zero_row(const int64_t row_count) { return 0 == row_count; }
@@ -59,13 +58,6 @@ public:
   // execute update sql
   virtual int write(const char *sql, int64_t &affected_rows) { return this->write(sql, 0, affected_rows); }
   virtual int write(const char *sql,  const int32_t group_id, int64_t &affected_rows) = 0;
-
-  // executor execute
-  int execute(sqlclient::ObIExecutor &executor)
-  {
-    UNUSEDx(executor);
-    return OB_NOT_SUPPORTED;
-  }
 
   virtual sqlclient::ObISQLConnection *get_connection() = 0;
 

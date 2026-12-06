@@ -130,6 +130,5 @@ unity_cc_library(
     tags = ["manual"],
     visibility = [
         "//src/sql:__pkg__",
-        "//src/sql/engine/prepare:__pkg__",
     ],
 )

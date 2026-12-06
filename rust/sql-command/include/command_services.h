@@ -836,7 +836,6 @@ int32_t dispatch_privilege_change(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_management(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_session_kill(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_table_lock(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_outline(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_create_routine(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_routine_mutation(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_package(DispatchAdapter &ctx) noexcept;

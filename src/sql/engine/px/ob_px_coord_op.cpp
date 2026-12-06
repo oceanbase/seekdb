@@ -18,7 +18,7 @@
 
 #include "ob_px_coord_op.h"
 #include "share/rc/ob_server_runtime.h"
-#include "sql/ob_sql.h"
+#include "sql/engine/ob_exec_context.h"
 #include "sql/dtl/ob_dtl_channel_group.h"
 #include "sql/engine/join/ob_nested_loop_join_op.h"
 #include "sql/engine/subquery/ob_subplan_filter_op.h"

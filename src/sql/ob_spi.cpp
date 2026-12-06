@@ -20,7 +20,7 @@
 #include <optional>
 #include "sql/syntax.h"
 #include "share/rc/ob_server_runtime.h"
-#include "ob_sql.h"
+#include "sql/ob_sql_context.h"
 #include "sql/ob_query_retry_ctrl.h"
 #include "sql/ob_sql_trans_control.h"
 #include "query/protocol/ob_client_protocol.h"

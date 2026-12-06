@@ -25,7 +25,6 @@
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/ob_use_database_stmt.h"
-#include "sql/resolver/ddl/outline_command.h"
 #include "sql/resolver/ddl/ob_create_routine_stmt.h"
 #include "sql/resolver/ddl/routine_mutation_command.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
@@ -47,9 +46,6 @@
 #include "sql/resolver/cmd/ob_empty_query_stmt.h"
 #include "sql/resolver/cmd/ob_call_procedure_stmt.h"
 #include "sql/resolver/cmd/ob_anonymous_block_stmt.h"
-#include "sql/resolver/prepare/ob_prepare_stmt.h"
-#include "sql/resolver/prepare/ob_execute_stmt.h"
-#include "sql/resolver/prepare/ob_deallocate_stmt.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/cmd/ob_empty_query_executor.h"
 #include "sql/engine/cmd/ob_dcl_executor.h"
@@ -61,7 +57,6 @@
 #include "sql/engine/cmd/ob_index_executor.h"
 #include "sql/engine/cmd/ob_kill_executor.h"
 #include "sql/engine/cmd/ob_user_cmd_executor.h"
-#include "sql/engine/cmd/ob_outline_executor.h"
 #include "sql/engine/cmd/ob_routine_executor.h"
 #include "sql/engine/cmd/ob_package_executor.h"
 #include "sql/engine/cmd/ob_trigger_executor.h"
@@ -70,9 +65,6 @@
 #include "sql/engine/cmd/ob_load_data_executor.h"
 #include "sql/engine/cmd/ob_get_diagnostics_executor.h"
 #include "sql/engine/cmd/ob_lock_table_executor.h"
-#include "sql/engine/prepare/ob_prepare_executor.h"
-#include "sql/engine/prepare/ob_execute_executor.h"
-#include "sql/engine/prepare/ob_deallocate_executor.h"
 #include "share/ob_structured_event_logger.h"
 #include "sql/resolver/cmd/table_comparison_command.h"
 
@@ -134,7 +126,6 @@ DEFINE_COMMAND_DISPATCH(privilege_change, PrivilegeChangeStmt, PrivilegeChangeEx
 DEFINE_COMMAND_DISPATCH(management, RustManagementStmt, RustManagementExecutor)
 DEFINE_COMMAND_DISPATCH(session_kill, ObKillStmt, ObKillExecutor)
 DEFINE_COMMAND_DISPATCH(table_lock, ObLockTableStmt, ObLockTableExecutor)
-DEFINE_COMMAND_DISPATCH(outline, OutlineCommandStmt, OutlineCommandExecutor)
 DEFINE_COMMAND_DISPATCH(create_routine, ObCreateRoutineStmt, ObCreateRoutineExecutor)
 DEFINE_COMMAND_DISPATCH(routine_mutation, RoutineMutationStmt, RoutineMutationExecutor)
 DEFINE_COMMAND_DISPATCH(package, PackageCommandStmt, PackageCommandExecutor)
@@ -185,13 +176,8 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       if (OB_SUCC(ret)) {
         // DDL release the specific version of schema_mgr held before sending rpc to RS
         // Avoid the DDL in the queue always occupying slots causing the DDL being processed by RS to have no new slots available and resulting in a deadlock issue
-        if (stmt::T_CREATE_OUTLINE == static_cast<stmt::StmtType>(cmd.get_cmd_type())
-            || stmt::T_ALTER_OUTLINE == static_cast<stmt::StmtType>(cmd.get_cmd_type())
-          // create outline and alter outline will continue to use schema guard to generate logical plan at execute
-          // Outline commands release the guard after the logical plan is generated.
-            || (stmt::T_CREATE_TABLE == static_cast<stmt::StmtType>(cmd.get_cmd_type()))
-          // CREATE TABLE AS SELECT retains its bound source schema until the insert SQL is assembled.
-        ) {
+        // CREATE TABLE AS SELECT retains its bound source schema until the insert SQL is assembled.
+        if (stmt::T_CREATE_TABLE == static_cast<stmt::StmtType>(cmd.get_cmd_type())) {
         } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
         }
       }
@@ -260,23 +246,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
           break;
         }
 
-        case stmt::T_PREPARE: {
-          DEFINE_EXECUTE_CMD(ObPrepareStmt, ObPrepareExecutor);
-          break;
-        }
-        case stmt::T_EXECUTE: {
-          // only call procedure run this logic, text ps mode execute call procedure,
-          // if procedure has out param, it should return result to argument
-          ObExecuteStmt &stmt = *(static_cast<ObExecuteStmt*>(&cmd));
-          if (stmt::T_CALL_PROCEDURE != stmt.get_prepare_type()) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            DEFINE_EXECUTE_CMD(ObExecuteStmt, ObExecuteExecutor);
-          }
-          break;
-        }
+        case stmt::T_PREPARE:
+        case stmt::T_EXECUTE:
         case stmt::T_DEALLOCATE: {
-          DEFINE_EXECUTE_CMD(ObDeallocateStmt, ObDeallocateExecutor);
+          ret = OB_NOT_SUPPORTED;
           break;
         }
         case stmt::T_SET_NAMES: {

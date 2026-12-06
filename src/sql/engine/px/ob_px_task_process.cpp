@@ -27,7 +27,7 @@
 #include "sql/engine/pdml/static/ob_px_multi_part_insert_op.h"
 #include "sql/engine/join/ob_join_filter_op.h"
 #include "sql/engine/basic/ob_select_into_op.h"
-#include "sql/ob_sql.h"
+#include "sql/engine/ob_exec_context.h"
 #include "sql/engine/window_function/ob_window_function_op.h"
 
 using namespace oceanbase::common;
