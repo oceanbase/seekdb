@@ -18,10 +18,11 @@
 
 #include "rust/config.h"
 #include "ob_multiple_merge.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "storage/ls/transaction_row_batch.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_aggregated_store.h"
 #include "query/engine/expr/ob_expr_lob_utils.h"
-#include "storage/tx/ob_tx_ctx.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/truncate_info/ob_truncate_partition_filter.h"
@@ -37,6 +38,7 @@ namespace storage
 
 ObMultipleMerge::ObMultipleMerge()
     : padding_allocator_("MULTI_MERGE_PAD"),
+      local_row_allocator_("TxScanRow"),
       iters_(),
       access_param_(NULL),
       access_ctx_(NULL),
@@ -49,6 +51,7 @@ ObMultipleMerge::ObMultipleMerge()
       range_idx_delta_(0),
       curr_scan_index_(0),
       major_table_version_(0),
+      major_physical_write_upper_(0),
       need_padding_(false),
       need_fill_default_(false),
       need_fill_virtual_columns_(false),
@@ -438,6 +441,249 @@ int ObMultipleMerge::project2output_exprs(ObDatumRow &unprojected_row, ObDatumRo
               *access_param_->output_exprs_, unprojected_row.storage_datums_,
               nop_pos_.nops_, nop_pos_.count_))) {
   } else {
+  }
+  return ret;
+}
+
+static bool can_use_transaction_coverage(const SampleInfo &sample)
+{
+  return sample.is_no_sample()
+      || ((sample.is_row_sample() || sample.is_block_sample())
+          && sample.scope_ != SampleInfo::SAMPLE_BASE_DATA);
+}
+
+int ObMultipleMerge::pin_local_read(const data_plane::ILocalReadView &view, TabletPhysicalRead &read) const
+{
+  const auto &param = *get_table_param_;
+  const auto &iter = param.tablet_iter_;
+  const auto &iter_param = access_param_->iter_param_;
+  const auto *tablet = iter.get_tablet();
+  TransactionRowCoverage proof;
+  if (tablet != nullptr && param.pin_tables_ && param.frozen_version_ == -1
+      && can_use_transaction_coverage(param.sample_info_) && !iter_param.is_mds_query_) {
+    const auto *truncate_filter = access_ctx_->get_truncate_part_filter();
+    const bool applies_truncate_filter = iter_param.need_truncate_filter()
+        && truncate_filter != nullptr && truncate_filter->is_valid_filter();
+    const bool incremental_sample = param.sample_info_.scope_ == SampleInfo::SAMPLE_INCR_DATA;
+    if (!incremental_sample) {
+      proof = iter.certify_transaction_rows(tables_, applies_truncate_filter);
+    }
+    // Incremental sampling and empty tables can omit publication evidence
+    // from the row iterator without discarding it from the pinned root.
+    if (incremental_sample || (!proof.is_valid() && iter.table_iter()->count() > tables_.count()
+        && tablet->get_tablet_meta().has_readable_transaction_row_coverage(applies_truncate_filter))) {
+      proof = iter.certify_complete_transaction_rows(generate_read_tables_version(), applies_truncate_filter);
+    }
+  }
+  // Use the same storage projection as apply_local_change(), including rowkeys and filter inputs.
+  const auto *info = is_scan() ? iter_param.get_read_info() : nullptr;
+  return read.open(view, iter_param.tablet_id_, iter, proof, param.pin_tables_ && !has_pending_rows_,
+                   info == nullptr ? nullptr : &info->get_columns_desc());
+}
+
+int ObMultipleMerge::check_local_physical_range(const ObDatumRange &range) const
+{
+  const auto *read = local_physical_read();
+  if (read == nullptr) {
+    return OB_SUCCESS;
+  }
+  int ret = OB_SUCCESS;
+  ObSqlString lower_key;
+  ObSqlString upper_key;
+  data_plane::LocalScanBound lower;
+  data_plane::LocalScanBound upper;
+  const auto &read_info = get_table_param_->tablet_iter_.get_tablet()->get_rowkey_read_info();
+  if (!range.get_start_key().is_min_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_start_key(), read_info, lower_key))) {
+      return ret;
+    }
+    lower = {std::string_view(lower_key.ptr(), lower_key.length()), range.is_left_closed()};
+  }
+  if (!range.get_end_key().is_max_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_end_key(), read_info, upper_key))) {
+      return ret;
+    }
+    upper = {std::string_view(upper_key.ptr(), upper_key.length()), range.is_right_closed()};
+  }
+  return read->check_physical_scan(lower, upper);
+}
+
+int ObMultipleMerge::select_local_change(const bool found, const bool own_write, const uint64_t version,
+                                         const ObDatumRowkey *physical_key, bool &use_local)
+{
+  namespace native_tx = transaction::transaction_rs;
+  using native_tx::RowSource;
+  if (!found) {
+    use_local = false;
+    return OB_SUCCESS;
+  }
+  if (own_write) {
+    use_local = true;
+    return OB_SUCCESS;
+  }
+  const auto &meta = get_table_param_->tablet_iter_.get_tablet()->get_tablet_meta();
+  const auto &coverage = meta.transaction_row_coverage_;
+  uint64_t physical_upper = 0;
+  uint64_t declared_upper = major_table_version_;
+  const auto *truncate_filter = access_ctx_->get_truncate_part_filter();
+  const bool can_use_coverage = can_use_transaction_coverage(get_table_param_->sample_info_)
+      && get_table_param_->tablet_iter_.get_fork_infos() == nullptr;
+  const bool filters_truncated_rows = truncate_filter != nullptr && truncate_filter->is_valid_filter();
+  const uint64_t major_upper = can_use_coverage ? major_physical_write_upper_ : major_table_version_;
+  bool covered_tables = meta.has_readable_transaction_row_coverage(filters_truncated_rows)
+      && major_upper <= coverage.through_version_;
+  bool regular_tables = true;
+  for (int64_t i = 0; i < tables_.count(); ++i) {
+    const auto &table = *tables_.at(i);
+    const int64_t committed_upper = table.get_max_merged_trans_version();
+    const int64_t table_upper = MAX(MAX(committed_upper, table.get_upper_trans_version()),
+        table.is_major_sstable() ? table.get_snapshot_version() : 0);
+    if (table_upper < 0) {
+      return OB_NOT_SUPPORTED;
+    }
+    const int64_t bound = can_use_coverage && table.is_major_sstable()
+        ? static_cast<const blocksstable::ObSSTable &>(table).get_physical_write_upper() : table_upper;
+    physical_upper = MAX(physical_upper, static_cast<uint64_t>(bound));
+    declared_upper = MAX(declared_upper, static_cast<uint64_t>(table_upper));
+    covered_tables = covered_tables && (table.is_major_sstable() || table.is_minor_sstable())
+        && static_cast<uint64_t>(bound) <= coverage.through_version_
+        && !static_cast<const blocksstable::ObSSTable &>(table).contain_uncommitted_row();
+    regular_tables = regular_tables && (table.is_minor_sstable()
+        || (table.is_major_sstable() && table_upper <= major_table_version_));
+  }
+  // A major snapshot may advance without adding a new physical row version.
+  const uint64_t upper = regular_tables ? MAX(physical_upper, major_upper) : declared_upper;
+  if (covered_tables && can_use_coverage && filters_truncated_rows
+      && coverage.from_version_ < version && version <= coverage.through_version_) {
+    use_local = false;
+    return OB_SUCCESS;
+  }
+  const uint64_t independent_upper = covered_tables && can_use_coverage ? coverage.from_version_ : upper;
+  const bool can_probe_minor = regular_tables && can_use_coverage && !filters_truncated_rows
+      && version > static_cast<uint64_t>(major_table_version_);
+  RowSource source = native_tx::select_row_source(false, version, independent_upper, false);
+  if (source == RowSource::Undetermined && can_probe_minor) {
+    if (physical_key == nullptr) {
+      // The ordered scan has no physical candidate for this key.
+      source = native_tx::select_row_source(false, version, major_upper, false);
+    } else {
+      uint64_t exact = 0;
+      bool deleted = false;
+      bool resolved_pending = false;
+      const int ret = probe_local_minor_version(*physical_key, exact, deleted, resolved_pending);
+      if (OB_SUCCESS != ret) {
+        return ret;
+      }
+      // A pending image and its resident successor can acquire the same commit
+      // SCN. The resident winner already accounts for every statement sequence.
+      source = resolved_pending && version == exact ? RowSource::Transaction
+          : native_tx::select_row_source(false, version, exact > 0 ? exact : major_upper, exact > 0);
+      // Pending images are full projections. Other sparse physical updates
+      // can still need columns from the intervening resident row.
+      if (source == RowSource::Physical && !deleted && !resolved_pending) {
+        source = RowSource::Undetermined;
+      }
+    }
+  }
+  use_local = source == RowSource::Transaction;
+  return source == RowSource::Undetermined ? OB_NOT_SUPPORTED : OB_SUCCESS;
+}
+
+int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
+                                               uint64_t &version, bool &deleted, bool &resolved_pending)
+{
+  int ret = OB_SUCCESS;
+  auto &tablet_iter = get_table_param_->tablet_iter_;
+  const auto &read_info = tablet_iter.get_tablet()->get_rowkey_read_info();
+  const int64_t index = read_info.get_trans_col_index();
+  ObArenaAllocator allocator("TxReadVersion");
+  ObStoreCtx store_ctx;
+  ObTableAccessContext probe_ctx;
+  ObTableIterParam param;
+  ObQueryFlag flags;
+  flags.set_not_use_row_cache();
+  store_ctx.ls_ = access_ctx_->store_ctx_->ls_;
+  store_ctx.tablet_id_ = access_ctx_->store_ctx_->tablet_id_;
+  store_ctx.timeout_ = access_ctx_->timeout_;
+  param.tablet_id_ = store_ctx.tablet_id_;
+  param.read_info_ = &read_info;
+  param.rowkey_read_info_ = &read_info;
+  param.set_tablet_handle(tablet_iter.get_tablet_handle_ptr());
+  const share::SCN snapshot = access_ctx_->store_ctx_->get_snapshot_version();
+  const ObVersionRange range(major_table_version_, access_ctx_->trans_version_range_.snapshot_version_);
+  if (OB_FAIL(store_ctx.init_committed_sstable_read(snapshot, store_ctx.timeout_))) {
+  } else if (OB_FAIL(probe_ctx.init(flags, store_ctx, allocator, range))) {
+  } else {
+    // Read the hidden MVCC column from the same pinned tables used by the
+    // caller. A missing key supplies only the compacted major's version bound.
+    for (int64_t i = tables_.count(); OB_SUCC(ret) && i > 0 && version == 0; --i) {
+      auto &table = *tables_.at(i - 1);
+      if (table.is_major_sstable()) {
+        break;
+      }
+      ObStoreRowIterator *iter = nullptr;
+      const ObDatumRow *row = nullptr;
+      if (OB_FAIL(table.get(param, probe_ctx, key, iter))) {
+      } else if (OB_FAIL(iter->get_next_row(row))) {
+        if (ret == OB_ITER_END) {
+          ret = OB_ERR_UNEXPECTED;
+        }
+      } else if (row == nullptr || !row->row_flag_.is_valid()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (row->is_ghost_row()) {
+        ret = OB_NOT_SUPPORTED;
+      } else if (!row->row_flag_.is_not_exist()) {
+        if (index < 0 || index >= row->count_ || row->storage_datums_[index].is_nop()
+            || row->is_uncommitted_row() || row->row_flag_.is_lock()) {
+          ret = OB_NOT_SUPPORTED;
+        } else {
+          const int64_t stored = row->storage_datums_[index].get_int();
+          if (stored >= 0 || stored == INT64_MIN || -stored > range.snapshot_version_) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (-stored > major_table_version_) {
+            version = static_cast<uint64_t>(-stored);
+            deleted = row->row_flag_.is_delete();
+            resolved_pending = row->is_have_uncommited_row();
+          }
+        }
+      }
+      if (iter != nullptr) {
+        iter->~ObStoreRowIterator();
+        allocator.free(iter);
+      }
+    }
+  }
+  return ret;
+}
+
+int ObMultipleMerge::apply_local_change(const bool deleted, const bool own_write, const uint64_t version,
+                                        const std::string_view value, const bool borrow, ObDatumRow &row)
+{
+  nop_pos_.reset();
+  if (deleted) {
+    row.reuse();
+    row.count_ = 0;
+    row.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
+    return OB_SUCCESS;
+  }
+  if (!borrow) {
+    local_row_allocator_.reuse();
+  }
+  const auto &iter_param = access_param_->iter_param_;
+  const auto &read_info = *iter_param.get_read_info();
+  const ::rust::Slice<const uint8_t> bytes{
+      reinterpret_cast<const uint8_t *>(value.data()), value.size()};
+  int ret = borrow
+      ? TransactionRowBatch::decode_row_borrowed(bytes, read_info.get_columns_desc(), local_row_allocator_, row)
+      : TransactionRowBatch::decode_row(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
+  if (OB_SUCC(ret) && iter_param.need_scn_) {
+    const int64_t column = read_info.get_trans_col_index();
+    if (column < 0 || column >= row.count_) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const int64_t scn = own_write ? SCN::max_scn().get_val_for_tx() : version;
+      row.storage_datums_[column].set_int(scn);
+    }
   }
   return ret;
 }
@@ -886,7 +1132,9 @@ void ObMultipleMerge::reset()
 
 void ObMultipleMerge::reuse()
 {
+  local_row_allocator_.reset();
   reuse_iter_array();
+  local_physical_read_.reset();
   range_idx_delta_ = 0;
   unprojected_row_.row_flag_.reset();
   if (nullptr != block_row_store_) {
@@ -910,6 +1158,7 @@ void ObMultipleMerge::reclaim()
 
 void ObMultipleMerge::inner_reset()
 {
+  local_physical_read_.reset();
   if (nullptr != block_row_store_) {
     block_row_store_->~ObBlockRowStore();
     if (OB_NOT_NULL(access_ctx_->stmt_allocator_)) {
@@ -934,6 +1183,7 @@ void ObMultipleMerge::inner_reset()
     access_ctx_->truncate_part_filter_->uncombined_from_pd_filter();
   }
   padding_allocator_.reset();
+  local_row_allocator_.reset();
   access_param_ = NULL;
   access_ctx_ = NULL;
   reset_extra_access_ctx();
@@ -951,6 +1201,7 @@ void ObMultipleMerge::inner_reset()
   is_unprojected_row_valid_ = false;
   curr_scan_index_ = 0;
   major_table_version_ = 0;
+  major_physical_write_upper_ = 0;
   curr_rowkey_.reset();
 }
 
@@ -1035,7 +1286,9 @@ void ObMultipleMerge::reclaim_iter_array()
   iters_.reuse();
 }
 
-int ObMultipleMerge::open()
+int ObMultipleMerge::open(const data_plane::ILocalReadView *view,
+                          const std::span<const ObDatumRange> physical_ranges,
+                          bool *needs_overlay, const bool allow_overlay)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!inited_)) {
@@ -1054,8 +1307,37 @@ int ObMultipleMerge::open()
   }
   if (OB_SUCC(ret)) {
     access_ctx_->block_row_store_ = block_row_store_;
+    // Keep the previous generation pinned until the replacement is admitted.
+    TabletPhysicalRead previous_read(std::move(local_physical_read_));
     ObMultipleMerge::reuse();
-    if (nullptr != block_row_store_ && OB_FAIL(block_row_store_->open(access_param_->iter_param_))) {
+    if (view != nullptr && OB_FAIL(pin_local_read(*view, local_physical_read_))) {
+    } else if (view != nullptr && needs_overlay != nullptr && local_physical_read() == nullptr) {
+      *needs_overlay = false;
+    } else if (view != nullptr && needs_overlay != nullptr) {
+      if (allow_overlay || (ret = local_physical_read()->check_physical_scan()) == OB_NOT_SUPPORTED) {
+        ret = OB_SUCCESS;
+        for (const auto &range : physical_ranges) {
+          if (OB_FAIL(check_local_physical_range(range))) {
+            break;
+          }
+        }
+      }
+      if (ret == OB_NOT_SUPPORTED && allow_overlay) {
+        *needs_overlay = true;
+        access_param_->iter_param_.disable_blockscan();
+        access_param_->iter_param_.disable_pd_filter();
+        ret = OB_SUCCESS;
+      } else if (OB_SUCC(ret)) {
+        *needs_overlay = false;
+      }
+    }
+    access_ctx_->pending_row_read_ = has_pending_rows_ ? local_physical_read_.lease() : nullptr;
+    if (has_pending_rows_) {
+      access_ctx_->query_flag_.set_not_use_row_cache();
+      access_ctx_->query_flag_.set_not_use_fuse_row_cache();
+    }
+    if (OB_FAIL(ret)) {
+    } else if (nullptr != block_row_store_ && OB_FAIL(block_row_store_->open(access_param_->iter_param_))) {
     } else if (nullptr != stmt_iter_pool_ && 0 != iters_.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -1250,7 +1532,7 @@ int ObMultipleMerge::fill_virtual_columns(ObDatumRow &row)
 int ObMultipleMerge::check_filtered(const ObDatumRow &row, bool &filtered)
 {
   int ret = OB_SUCCESS;
-  ObSampleFilterExecutor *sample_executor = static_cast<ObSampleFilterExecutor *>(access_ctx_->get_sample_executor());
+  auto *sample_executor = static_cast<ObSampleFilterExecutor *>(access_ctx_->get_sample_executor());
   if (nullptr != sample_executor && OB_FAIL(sample_executor->check_filtered_after_fuse(filtered))) {
   } else if (!filtered && NULL != access_param_->op_filters_ && !access_param_->op_filters_->empty()) {
     // Execute filter in sql static typing engine.
@@ -1293,7 +1575,7 @@ int ObMultipleMerge::prepare_read_tables(bool refresh)
     }
   } else if (!refresh && get_table_param_->tablet_iter_.table_iter()->is_valid()) {
     if (OB_FAIL(prepare_tables_from_iterator(
-        *get_table_param_->tablet_iter_.table_iter()))) {
+        *get_table_param_->tablet_iter_.table_iter(), &get_table_param_->sample_info_))) {
     }
   } else if (FALSE_IT(get_table_param_->tablet_iter_.table_iter()->reset())) {
   } else {
@@ -1331,7 +1613,7 @@ int ObMultipleMerge::prepare_mds_tables(bool refresh)
     ObTabletTableIterator &tablet_iter = get_table_param_->tablet_iter_;
     int64_t snapshot_version = get_table_param_->frozen_version_;
     if (-1 == snapshot_version) {
-      snapshot_version = access_ctx_->store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+      snapshot_version = access_ctx_->store_ctx_->get_snapshot_version().get_val_for_tx();
     }
 
     if (OB_FAIL(tablet_iter.get_mds_sstables_from_tablet(snapshot_version))) {
@@ -1348,11 +1630,11 @@ int ObMultipleMerge::prepare_tables_from_iterator(
 {
   int ret = OB_SUCCESS;
   table_iter.resume();
-  int64_t memtable_cnt = 0;
   read_memtable_only_ = false;
-  bool read_released_memtable = false;
+  has_pending_rows_ = false;
   int64_t major_version = -1;
   major_table_version_ = 0;
+  major_physical_write_upper_ = 0;
   while (OB_SUCC(ret)) {
     ObITable *table_ptr = nullptr;
     bool need_table = true;
@@ -1361,11 +1643,14 @@ int ObMultipleMerge::prepare_tables_from_iterator(
       }
     } else if (OB_ISNULL(table_ptr)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(major_table_version_ = table_ptr->is_major_sstable() ? table_ptr->get_snapshot_version() :
-                                                                               major_table_version_)) {
-    } else if (OB_UNLIKELY(table_ptr->is_major_sstable() && major_table_version_ <= 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (nullptr != sample_info && !sample_info->is_no_sample()) {
+    } else if (table_ptr->is_major_sstable()) {
+      major_table_version_ = table_ptr->get_snapshot_version();
+      major_physical_write_upper_ = static_cast<const ObSSTable *>(table_ptr)->get_physical_write_upper();
+      if (major_table_version_ <= 0 || major_physical_write_upper_ < 0) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    if (OB_SUCC(ret) && nullptr != sample_info && !sample_info->is_no_sample()) {
       need_table = false;
       if (SampleInfo::SAMPLE_ALL_DATA == sample_info->scope_) {
         need_table = true;
@@ -1379,14 +1664,13 @@ int ObMultipleMerge::prepare_tables_from_iterator(
       need_table = check_table_need_read(*table_ptr, major_version);
     }
     if (OB_SUCC(ret) && need_table) {
-      if (table_ptr->no_data_to_read()) {
+      if (table_ptr->no_data_to_read() || (table_ptr->is_memtable() && table_ptr->is_empty())) {
         continue;
-      } else if (table_ptr->is_memtable()) {
-        ++memtable_cnt;
-        read_released_memtable = read_released_memtable ||
-          TabletMemtableFreezeState::FORCE_RELEASED == (static_cast<ObITabletMemtable *>(table_ptr))->get_freeze_state() ||
-          TabletMemtableFreezeState::RELEASED == (static_cast<ObITabletMemtable *>(table_ptr))->get_freeze_state();
+      } else if (!table_ptr->is_sstable()) {
+        ret = OB_NOT_SUPPORTED;
+        break;
       }
+      has_pending_rows_ |= static_cast<const ObSSTable *>(table_ptr)->contain_uncommitted_row();
       if (OB_FAIL(tables_.push_back(table_ptr))) {
       }
     }
@@ -1399,7 +1683,7 @@ int ObMultipleMerge::prepare_tables_from_iterator(
       ret = OB_ERR_UNEXPECTED;
     }
   }
-  if (OB_SUCC(ret) && memtable_cnt == tables_.count()) {
+  if (OB_SUCC(ret) && tables_.empty()) {
     read_memtable_only_ = true;
   }
 
@@ -1414,7 +1698,7 @@ int ObMultipleMerge::refresh_table_on_demand()
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "ObMultipleMerge has not been inited", K(ret));
   } else if (ScanState::NONE == scan_state_) {
-  } else if (get_table_param_->sample_info_.is_block_sample() ||
+  } else if (get_table_param_->pin_tables_ || get_table_param_->sample_info_.is_block_sample() ||
              get_table_param_->sample_info_.is_ddl_block_sample() ||
              (nullptr != block_row_store_ && !block_row_store_->can_refresh())) {
     // TODO : @yuanzhe refactor block sample for table refresh
@@ -1630,47 +1914,17 @@ void ObMultipleMerge::reuse_lob_locator()
 int ObMultipleMerge::handle_4377(const char* func)
 {
   int ret = OB_ERR_DEFENSIVE_CHECK;
-  // check whether txn is aborted
-  if (access_ctx_->store_ctx_->is_uncommitted_data_rollbacked()) {
-    STORAGE_LOG(WARN, "transaction has been aborted", KPC(access_ctx_->store_ctx_));
-    ret = OB_TRANS_KILLED;
-  } else {
-    ObString func_name = ObString::make_string(func);
-    LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-    LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
-                  "Fatal Error!!! Catch a defensive error! index lookup: row not found in data-table",
-                  K(ret), KPC(access_ctx_->store_ctx_));
-    LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
-                     OB_ERR_DEFENSIVE_CHECK,
-                     "msg", "Fatal Error!!! Catch a defensive error!",
-                     "index lookup: row not found in data-table");
-    dump_table_statistic_for_4377();
-    dump_tx_statistic_for_4377(access_ctx_->store_ctx_);
-  }
+  ObString func_name = ObString::make_string(func);
+  LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
+  LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
+                "Fatal Error!!! Catch a defensive error! index lookup: row not found in data-table",
+                K(ret), KPC(access_ctx_->store_ctx_));
+  LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
+                   OB_ERR_DEFENSIVE_CHECK,
+                   "msg", "Fatal Error!!! Catch a defensive error!",
+                   "index lookup: row not found in data-table");
+  dump_table_statistic_for_4377();
   return ret;
-}
-
-void ObMultipleMerge::dump_tx_statistic_for_4377(ObStoreCtx *store_ctx)
-{
-  int ret = OB_SUCCESS;
-  LOG_ERROR("==================== Start trx info ====================");
-
-  if (NULL != store_ctx) {
-    store_ctx->force_print_trace_log();
-    if (NULL != store_ctx->mvcc_acc_ctx_.tx_ctx_) {
-      LOG_ERROR("Dump trx info", K(ret), KPC(store_ctx->mvcc_acc_ctx_.tx_ctx_));
-      if (NULL != store_ctx->mvcc_acc_ctx_.mem_ctx_) {
-        // TODO(handora.qc): Shall we dump the row?
-        store_ctx->mvcc_acc_ctx_.mem_ctx_->print_callbacks();
-      }
-    } else {
-      LOG_ERROR("no some of the trx info", K(ret), KPC(store_ctx));
-    }
-  } else {
-    LOG_ERROR("no trx info completely", K(ret));
-  }
-
-  LOG_ERROR("==================== End trx info ====================");
 }
 
 void ObMultipleMerge::dump_table_statistic_for_4377()
@@ -1690,14 +1944,17 @@ void ObMultipleMerge::set_base_version() const {
   // When the major table is currently being processed, the snapshot version is taken and placed
   // in the current context for base version to filter unnecessary rows in the mini or minor sstable
   if (is_scan()) {
-    access_ctx_->trans_version_range_.base_version_ = major_table_version_;
+    const ObTablet *tablet = get_table_param_->tablet_iter_.get_tablet();
+    access_ctx_->trans_version_range_.base_version_ =
+        nullptr != tablet && tablet->get_tablet_meta().has_readable_transaction_row_coverage()
+        ? major_physical_write_upper_ : major_table_version_;
   }
 }
 
 int64_t ObMultipleMerge::generate_read_tables_version() const
 {
   return get_table_param_->sample_info_.is_no_sample() ?
-         access_ctx_->store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx() : INT64_MAX;
+         access_ctx_->store_ctx_->get_snapshot_version().get_val_for_tx() : INT64_MAX;
 }
 
 bool ObMultipleMerge::check_table_need_read(const ObITable &table, int64_t &major_version) const
@@ -1709,9 +1966,10 @@ bool ObMultipleMerge::check_table_need_read(const ObITable &table, int64_t &majo
 int ObMultipleMerge::prepare_truncate_filter()
 {
   int ret = OB_SUCCESS;
+  // An empty major can still supply the truncate boundary for the Rust lease.
   if (nullptr != access_param_ && nullptr != access_ctx_ &&
       access_param_->iter_param_.need_truncate_filter() &&
-      tables_.count() > 0) {
+      (tables_.count() > 0 || major_table_version_ > 0)) {
     ObVersionRange read_version_range(major_table_version_, access_ctx_->trans_version_range_.snapshot_version_);
     if (OB_FAIL(ObTruncatePartitionFilterFactory::build_truncate_partition_filter(
           *get_table_param_->tablet_iter_.get_tablet(),

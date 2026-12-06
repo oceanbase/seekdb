@@ -329,7 +329,6 @@ int ObDasVecScanUtils::reuse_iter(ObDASScanIter *iter,
 int ObDasVecScanUtils::init_scan_param(const common::ObTabletID &tablet_id,
                                        const ObDASScanCtDef *ctdef,
                                        ObDASScanRtDef *rtdef,
-                                       transaction::ObTxDesc *tx_desc,
                                        transaction::ObTxReadSnapshot *snapshot,
                                        ObTableScanParam &scan_param,
                                        bool is_get,
@@ -363,9 +362,6 @@ int ObDasVecScanUtils::init_scan_param(const common::ObTabletID &tablet_id,
     scan_param.need_scn_ = rtdef->need_scn_;
     scan_param.pd_storage_flag_ = ctdef->pd_expr_spec_.pd_storage_flag_.pd_flag_;
     scan_param.fb_snapshot_ = rtdef->fb_snapshot_;
-    if (rtdef->is_for_foreign_check_) {
-      scan_param.trans_desc_ = tx_desc;
-    }
     scan_param.tablet_id_ = tablet_id;
     if (rtdef->sample_info_ != nullptr) {
       scan_param.sample_info_ = *rtdef->sample_info_;
@@ -377,11 +373,7 @@ int ObDasVecScanUtils::init_scan_param(const common::ObTabletID &tablet_id,
       ret = OB_ERR_UNEXPECTED;
       LOG_ERROR("snapshot is null", K(ret));
     }
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(tx_desc);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
     if (!ctdef->pd_expr_spec_.pushdown_filters_.empty()) {
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
@@ -396,7 +388,6 @@ int ObDasVecScanUtils::init_scan_param(const common::ObTabletID &tablet_id,
 int ObDasVecScanUtils::init_vec_aux_scan_param(const common::ObTabletID &tablet_id,
                                                const sql::ObDASScanCtDef *ctdef,
                                                sql::ObDASScanRtDef *rtdef,
-                                               transaction::ObTxDesc *tx_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                ObTableScanParam &scan_param,
                                                bool is_get,
@@ -405,7 +396,7 @@ int ObDasVecScanUtils::init_vec_aux_scan_param(const common::ObTabletID &tablet_
   int ret = OB_SUCCESS;
 
   if (OB_FAIL(
-          ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, tx_desc, snapshot, scan_param, is_get, scan_allocator))) {
+          ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, snapshot, scan_param, is_get, scan_allocator))) {
   } else {
     scan_param.is_for_foreign_check_ = false;
     scan_param.op_ = nullptr;

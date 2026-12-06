@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_LS_RESTORE_HELPER_
 #define OCEANBASE_STORAGE_LS_RESTORE_HELPER_
 
+#include <vector>
 #include "ob_storage_restore_struct.h"
 #include "standby/restore/ob_standby_restore_rpc.h"
 #include "ob_standby_restore_storage_struct.h"
@@ -55,7 +56,8 @@ public:
   int check_restore_precondition();
   int init_for_ls_view();
   int fetch_next_tablet_info(obcall::ObCopyTabletInfo &tablet_info);
-  int fetch_ls_meta(storage::ObLSMeta &ls_meta, share::SCN &physical_checkpoint_scn);
+  int fetch_ls_meta(storage::ObLSMeta &ls_meta, share::SCN &physical_checkpoint_scn,
+                    std::vector<uint8_t> &transaction_checkpoint);
   int init_for_build_tablets_sstable_info(const common::ObIArray<ObTabletHandle> &tablet_handle_array);
   int fetch_next_tablet_sstable_header(obcall::ObCopyTabletSSTableHeader &copy_header);
   int fetch_next_sstable_meta(obcall::ObCopyTabletSSTableInfo &sstable_info);

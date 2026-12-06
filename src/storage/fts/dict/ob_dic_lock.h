@@ -23,20 +23,15 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObDicLock : public ObDDLLock
+class ObDicLock : private ObDDLLock
 {
 public:
-  static int lock_dic_tables_out_trans(const ObDicLoader &dic_loader,
-      const transaction::tablelock::ObTableLockMode lock_mode, 
-      const transaction::tablelock::ObTableLockOwnerID &lock_owner);
-  static int lock_dic_tables_out_trans(const ObDicLoader &dic_loader,
-    const transaction::tablelock::ObTableLockMode lock_mode, 
-    const transaction::tablelock::ObTableLockOwnerID &lock_owner,
-    ObMySQLTransaction &trans);
-  static int unlock_dic_tables(const ObDicLoader &dic_loader,
-      const transaction::tablelock::ObTableLockMode lock_mode, 
-      const transaction::tablelock::ObTableLockOwnerID lock_owner,
+  static int update_build_dictionary_lock(
+      const ObDicLoader &dic_loader,
+      const transaction::tablelock::ObTableLockOwnerID &owner,
+      bool lock,
       ObMySQLTransaction &trans);
+
   static int lock_dic_tables_in_trans(
       const ObDicLoader &dic_loader,
       const transaction::tablelock::ObTableLockMode lock_mode, 

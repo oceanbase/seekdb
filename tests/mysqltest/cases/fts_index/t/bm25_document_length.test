@@ -1,0 +1,20 @@
+create table t_bm25_document_length (id int primary key, document varchar(512), fulltext index ft(document));
+insert into t_bm25_document_length values (1, 'zebra elm iris violet sage'), (2, 'zebra zebra iris violet sage');
+
+# Five-token documents use the minimum BM25 normalization length of 10.
+select id, round(match(document) against ('zebra'), 4) as score from t_bm25_document_length where match(document) against ('zebra') order by id;
+
+# Without major-table statistics, the estimate stays at 10.
+update t_bm25_document_length set document = 'zebra zebra elm elm iris iris violet violet sage sage alder alder ash ash' where id = 2;
+insert into t_bm25_document_length values (3, repeat('birch ', 40));
+select id from t_bm25_document_length where match(document) against ('zebra') order by match(document) against ('zebra') desc, id;
+
+# The major-table average is (5 + 14 + 40) / 3. It ranks the 14-token
+# document with two hits above the five-token document with one hit.
+--disable_query_log
+--disable_result_log
+--source include/majorfreeze.inc
+--source include/wait_daily_merge.inc
+select id from t_bm25_document_length where match(document) against ('zebra') order by match(document) against ('zebra') desc, id;
+
+drop table t_bm25_document_length;

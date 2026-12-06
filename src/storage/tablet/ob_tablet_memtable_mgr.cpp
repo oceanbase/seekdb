@@ -36,7 +36,6 @@ using namespace mds;
 ObTabletMemtableMgr::ObTabletMemtableMgr()
   : ls_(nullptr),
     lock_def_(common::ObLatchIds::TABLET_MEMTABLE_LOCK),
-    retry_times_(0),
     schema_recorder_(),
     medium_info_recorder_()
 {
@@ -77,7 +76,6 @@ void ObTabletMemtableMgr::destroy()
   freezer_ = nullptr;
   schema_recorder_.destroy();
   medium_info_recorder_.destroy();
-  retry_times_ = 0;
   is_inited_ = false;
 }
 
@@ -101,7 +99,6 @@ int ObTabletMemtableMgr::init(const common::ObTabletID &tablet_id,
     tablet_id_ = tablet_id;
     t3m_ = t3m;
     freezer_ = freezer;
-    retry_times_ = 0;
     is_inited_ = true;
   }
 
@@ -125,231 +122,6 @@ int ObTabletMemtableMgr::init_storage_recorder(
       K(max_saved_medium_scn));
   }
   return ret;
-}
-
-int ObTabletMemtableMgr::try_resolve_boundary_on_create_memtable_for_leader_(
-    ObITabletMemtable *last_frozen_tablet_memtable,
-    ObITabletMemtable *new_tablet_memtable)
-{
-  int ret = OB_SUCCESS;
-  bool double_check = false;
-  bool can_resolve = false;
-  int64_t write_ref = 0;
-  int64_t unsubmitted_cnt = 0;
-  do {
-    write_ref = last_frozen_tablet_memtable->get_write_ref();
-    unsubmitted_cnt = last_frozen_tablet_memtable->get_unsubmitted_cnt();
-    if (0 == write_ref && 0 == unsubmitted_cnt) {
-      share::SCN max_decided_scn;
-      if (OB_FAIL(freezer_->get_max_consequent_callbacked_scn(max_decided_scn))) {
-      } else if (max_decided_scn >= last_frozen_tablet_memtable->get_end_scn()) {
-        // logstream's continous apply has pass frozen memtable's right boundary
-        can_resolve = true;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (!can_resolve && !double_check) {
-        last_frozen_tablet_memtable->clear_resolved_active_memtable_left_boundary();
-      }
-      double_check = !double_check;
-    }
-  } while (!can_resolve && double_check && OB_SUCC(ret));
-
-  if (OB_FAIL(ret)) {
-  } else if (write_ref > 0) {
-    // NB: for the leader, if the write ref on the frozen memtable is greater
-    // than 0, we cannot create a new memtable. Otherwise we may finish the
-    // write on the new memtable before finishing the write on the frozen
-    // memtable and cause the writes and callbacks on memtable_ctx out of order.
-    ret = OB_EAGAIN;
-    TRANS_LOG(WARN,
-              "last frozen's write flag is not 0 during create new memtable",
-              KPC(last_frozen_tablet_memtable),
-              KPC(new_tablet_memtable));
-  } else if (can_resolve) {
-    SCN new_start_scn;
-    last_frozen_tablet_memtable->resolve_right_boundary();
-    if (new_tablet_memtable != last_frozen_tablet_memtable) {
-      new_start_scn = MAX(last_frozen_tablet_memtable->get_end_scn(),
-                          new_tablet_memtable->get_start_scn());
-      if (OB_FAIL(new_tablet_memtable->resolve_left_boundary(new_start_scn))) {
-      } else {
-        last_frozen_tablet_memtable->set_resolved_active_memtable_left_boundary();
-      }
-    }
-    TRANS_LOG(INFO, "[resolve_right_boundary] in create_memtable on leader", K(ret),
-              K(new_start_scn), KPC(last_frozen_tablet_memtable), KPC(new_tablet_memtable));
-  } else if (unsubmitted_cnt > 0) {
-    new_tablet_memtable->set_logging_blocked();
-    TRANS_LOG(INFO, "set new memtable logging blocked", KPC(last_frozen_tablet_memtable),
-              KPC(new_tablet_memtable));
-  }
-  return ret;
-}
-
-// There are two cases:
-// 1. create the first memtable for tablet
-// 2. create the new memtable after freezing the old memtable
-int ObTabletMemtableMgr::create_memtable(const CreateMemtableArg &arg)
-{
-  // Write lock
-  ObTimeGuard time_guard("ObTabletMemtableMgr::create_memtable", 10 * 1000);
-  MemMgrWLockGuard lock_guard(lock_);
-  time_guard.click("lock");
-
-  int ret = OB_SUCCESS;
-  const uint32_t logstream_freeze_clock = freezer_->get_freeze_clock();
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(ls_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (has_memtable_() && OB_FAIL(check_boundary_memtable_(logstream_freeze_clock))) {
-  } else if (get_memtable_count_() >= MAX_MEMSTORE_CNT) {
-    ret = OB_MINOR_FREEZE_NOT_ALLOW;
-    ob_usleep(1 * 1000);
-    if ((++retry_times_ % (60 * 1000)) == 0) {  // 1 min
-      ObTableHandleV2 first_frozen_memtable;
-      get_first_frozen_memtable_(first_frozen_memtable);
-      LOG_ERROR("cannot create more memtable",
-                K(ret),
-                K(tablet_id_),
-                K(MAX_MEMSTORE_CNT),
-                K(get_memtable_count_()),
-                KPC(first_frozen_memtable.get_table()));
-    }
-  } else if (arg.for_replay_ && arg.clog_checkpoint_scn_ != arg.new_clog_checkpoint_scn_) {
-    ret = OB_EAGAIN;
-    LOG_INFO("clog_checkpoint_scn changed, need retry to replay", K(tablet_id_), K(arg));
-  } else if (OB_FAIL(create_memtable_(arg, logstream_freeze_clock, time_guard))) {
-  }
-
-  return ret;
-}
-
-int ObTabletMemtableMgr::check_boundary_memtable_(const uint32_t logstream_freeze_clock)
-{
-  int ret = OB_SUCCESS;
-  ObTableHandleV2 table_handle;
-  ObITabletMemtable *tablet_memtable = nullptr;
-  if (OB_FAIL(get_boundary_memtable_(table_handle))) {
-  } else if (OB_FAIL(table_handle.get_tablet_memtable(tablet_memtable))) {
-  } else if (tablet_memtable->is_data_memtable()) {
-    if (tablet_memtable->is_active_memtable() && tablet_memtable->get_freeze_clock() == logstream_freeze_clock) {
-      ret = OB_ENTRY_EXIST;
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(ERROR, "Invalid table type", KR(ret), KPC(tablet_memtable));
-  }
-
-  if (OB_FAIL(ret)) {
-  }
-  return ret;
-}
-
-int ObTabletMemtableMgr::create_memtable_(const CreateMemtableArg &arg,
-                                          const uint32_t logstream_freeze_clock,
-                                          ObTimeGuard &tg)
-{
-  int ret = OB_SUCCESS;
-
-  ObTableHandleV2 memtable_handle;
-  ObITable::TableKey table_key;
-  table_key.table_type_ = ObITable::DATA_MEMTABLE;
-  table_key.tablet_id_ = tablet_id_;
-  table_key.scn_range_.start_scn_ = arg.clog_checkpoint_scn_;
-  table_key.scn_range_.end_scn_.set_max();
-  ObITabletMemtable *new_tablet_memtable = NULL;
-  ObLS *tenant_ls = nullptr;
-  retry_times_ = 0;
-
-  if (OB_FAIL(t3m_->acquire_data_memtable(memtable_handle))) {
-  } else if (FALSE_IT(tg.click("acquire_memtable"))) {
-  } else if (OB_ISNULL(new_tablet_memtable = static_cast<ObITabletMemtable *>(memtable_handle.get_table()))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(tenant_ls))) {
-  } else if (OB_FAIL(new_tablet_memtable->init(
-                 table_key, tenant_ls, freezer_, this, arg.schema_version_, logstream_freeze_clock))) {
-  } else if (OB_FAIL(resolve_boundary_(new_tablet_memtable, arg))) {
-  } else if (FALSE_IT(tg.click("init memtable"))) {
-  } else if (FALSE_IT(block_freeze_if_memstore_full_(new_tablet_memtable))) {
-  } else if (OB_FAIL(add_memtable_(memtable_handle))) {
-  } else if (FALSE_IT(tg.click("add memtable"))) {
-  } else if (OB_FAIL(new_tablet_memtable->add_to_data_checkpoint(freezer_->get_ls_data_checkpoint()))) {
-    LOG_WARN("add to data_checkpoint failed", K(ret), KPC(new_tablet_memtable));
-    clean_tail_memtable_();
-  } else if (FALSE_IT(tg.click("add to data_checkpoint"))) {
-  } else {
-    LOG_INFO("succeed to create memtable", K(arg), K(ret), KPC(new_tablet_memtable), KPC(this));
-  }
-
-  return ret;
-}
-
-int ObTabletMemtableMgr::resolve_boundary_(ObITabletMemtable *new_tablet_memtable, const CreateMemtableArg &arg)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  ObTableHandleV2 last_frozen_memtable_handle;
-  ObITabletMemtable *last_frozen_tablet_memtable = nullptr;
-  // step 1 : get frozen memtable if exist
-  if (OB_FAIL(get_last_frozen_memtable_(last_frozen_memtable_handle))) {
-    if (OB_ENTRY_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else if (OB_FAIL(last_frozen_memtable_handle.get_tablet_memtable(last_frozen_tablet_memtable))) {
-  }
-
-  // step 2 : if frozen memtable exist, try deciding end_scn for frozen memtable
-  if (OB_FAIL(ret)) {
-  } else if (OB_NOT_NULL(last_frozen_tablet_memtable)) {
-    if (last_frozen_tablet_memtable->is_data_memtable()) {
-      ret = resolve_data_memtable_boundary_(last_frozen_tablet_memtable, new_tablet_memtable, arg);
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      STORAGE_LOG(ERROR, "Invalid table type", KR(ret), KPC(last_frozen_tablet_memtable));
-    }
-  } else {
-    // use new clog_checkpoint_scn as start_scn for new memtable
-    ret = new_tablet_memtable->resolve_left_boundary(arg.new_clog_checkpoint_scn_);
-  }
-
-  return ret;
-}
-
-int ObTabletMemtableMgr::resolve_data_memtable_boundary_(ObITabletMemtable *frozen_tablet_memtable,
-                                                         ObITabletMemtable *new_tablet_memtable,
-                                                         const CreateMemtableArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (arg.for_replay_) {
-    frozen_tablet_memtable->resolve_right_boundary();
-    if (new_tablet_memtable != frozen_tablet_memtable) {
-      if (OB_FAIL(new_tablet_memtable->resolve_left_boundary(
-                    MAX(frozen_tablet_memtable->get_end_scn(),
-                        new_tablet_memtable->get_start_scn())))) {
-      }
-    }
-    TRANS_LOG(INFO, "[resolve_right_boundary] in create_memtable on replay",
-              KPC(frozen_tablet_memtable), KPC(new_tablet_memtable), K(arg));
-  } else if (OB_FAIL(try_resolve_boundary_on_create_memtable_for_leader_(
-                       frozen_tablet_memtable, new_tablet_memtable))) {
-  }
-  return ret;
-}
-
-void ObTabletMemtableMgr::block_freeze_if_memstore_full_(ObITabletMemtable *new_tablet_memtable)
-{
-  if (MAX_MEMSTORE_CNT - 1 == get_memtable_count_()) {
-    // if the new memtable is last one in memtable_array
-    // not allow it to be freezed
-    // otherwise the number of memtables will be out of limit
-    new_tablet_memtable->set_allow_freeze(false);
-    FLOG_INFO(
-        "not allow memtable to be freezed", K(get_memtable_count_()), K(MAX_MEMSTORE_CNT), KPC(new_tablet_memtable));
-  }
 }
 
 bool ObTabletMemtableMgr::has_active_memtable()
@@ -740,19 +512,6 @@ ObITabletMemtable *ObTabletMemtableMgr::get_memtable_(const int64_t pos) const
     memtable = table;
   }
   return memtable;
-}
-
-void ObTabletMemtableMgr::clean_tail_memtable_()
-{
-  if (memtable_tail_ > memtable_head_) {
-    ObITabletMemtable *memtable = get_memtable_(memtable_tail_ - 1);
-    if (OB_NOT_NULL(memtable)) {
-      memtable->set_frozen();
-    } else {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED, "memtable is null when clean_tail_memtable_", KPC(this));
-    }
-    ObIMemtableMgr::release_tail_memtable();
-  }
 }
 
 int ObTabletMemtableMgr::get_memtables_(ObTableHdlArray &handle, const int64_t start_point,

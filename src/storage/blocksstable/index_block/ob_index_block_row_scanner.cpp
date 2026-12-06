@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_index_block_row_scanner.h"
-#include "storage/access/ob_rows_info.h"
 #include "storage/tablet/ob_tablet.h"
 
 namespace oceanbase
@@ -445,58 +444,6 @@ int ObRAWIndexBlockRowIterator::locate_range()
     start_ = 0;
     end_ = row_count - 1;
     current_ = 0;
-  }
-  return ret;
-}
-
-int ObRAWIndexBlockRowIterator::skip_to_next_valid_position(const ObDatumRowkey &rowkey)
-{
-  int ret = OB_SUCCESS;
-  bool equal = false;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(micro_reader_->find_bound(rowkey, true, current_, current_, equal))) {
-  } else if (current_ == (end_ + 1)) {
-    ret = OB_ITER_END;
-  }
-  return ret;
-}
-
-int ObRAWIndexBlockRowIterator::find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(rows_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_decided = false;
-    for (; OB_SUCC(ret) && rowkey_begin_idx < rowkey_end_idx; ++rowkey_begin_idx) {
-      if (rows_info->is_row_skipped(rowkey_begin_idx)) {
-        continue;
-      }
-      const ObDatumRowkey &rowkey = rows_info->get_rowkey(rowkey_begin_idx);
-      int32_t cmp_ret = 0;
-      if (OB_FAIL(compare_rowkey(rowkey, cmp_ret))) {
-      } else {
-        cmp_ret = -cmp_ret;
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (cmp_ret > 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-        is_decided = true;
-        break;
-      } else if (cmp_ret == 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx + 1;
-        is_decided = true;
-        break;
-      }
-    }
-
-    if (OB_SUCC(ret) && !is_decided) {
-      idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-    }
   }
   return ret;
 }
@@ -937,63 +884,6 @@ int ObTFMIndexBlockRowIterator::get_cur_row_id_range(const ObMicroBlockRowIdRang
   return ret;
 }
 
-int ObTFMIndexBlockRowIterator::skip_to_next_valid_position(const ObDatumRowkey &rowkey)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!idx_data_header_->is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t found_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
-    if (OB_FAIL(idx_data_header_->rowkey_vector_->locate_key(current_,
-                                                             end_ + 1,
-                                                             rowkey,
-                                                             *datum_utils_,
-                                                             found_idx))) {
-    } else if (end_ + 1 == found_idx) {
-      ret = OB_ITER_END;
-    } else {
-      current_ = found_idx;
-    }
-  }
-  return ret;
-}
-
-int ObTFMIndexBlockRowIterator::find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == rows_info || !idx_data_header_->is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_decided = false;
-    for (; OB_SUCC(ret) && rowkey_begin_idx < rowkey_end_idx; ++rowkey_begin_idx) {
-      if (rows_info->is_row_skipped(rowkey_begin_idx)) {
-        continue;
-      }
-      const ObDatumRowkey &rowkey = rows_info->get_rowkey(rowkey_begin_idx);
-      int32_t cmp_ret = 0;
-      if (OB_FAIL(idx_data_header_->rowkey_vector_->compare_rowkey(rowkey, current_, *datum_utils_, cmp_ret, false))) {
-      } else if (cmp_ret < 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-        is_decided = true;
-        break;
-      } else if (cmp_ret == 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx + 1;
-        is_decided = true;
-        break;
-      }
-    }
-
-    if (OB_SUCC(ret) && !is_decided) {
-      idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-    }
-  }
-  return ret;
-}
-
 int ObTFMIndexBlockRowIterator::find_rowkeys_belong_to_curr_idx_row(ObMicroIndexInfo &idx_block_row, const int64_t rowkey_end_idx, const ObRowKeysInfo *rowkeys_info)
 {
   int ret = OB_SUCCESS;
@@ -1175,32 +1065,6 @@ int ObIndexBlockRowScanner::open(
 int ObIndexBlockRowScanner::open(
     const MacroBlockId &macro_id,
     const ObMicroBlockData &idx_block_data,
-    const ObRowsInfo *rows_info,
-    const int64_t rowkey_begin_idx,
-    const int64_t rowkey_end_idx)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!macro_id.is_valid() || !idx_block_data.is_valid() || nullptr == rows_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(init_by_micro_data(idx_block_data))) {
-  } else if (OB_ISNULL(iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(iter_->locate_range())) {
-  } else {
-    macro_id_ = macro_id;
-    rows_info_ = rows_info;
-    curr_rowkey_begin_idx_ = rowkey_begin_idx;
-    rowkey_end_idx_ = rowkey_end_idx;
-    is_get_ = false;
-  }
-  return ret;
-}
-
-int ObIndexBlockRowScanner::open(
-    const MacroBlockId &macro_id,
-    const ObMicroBlockData &idx_block_data,
     const ObRowKeysInfo *row_keys_info,
     const int64_t rowkey_begin_idx,
     const int64_t rowkey_end_idx)
@@ -1289,7 +1153,6 @@ int ObIndexBlockRowScanner::open(const MacroBlockId &macro_id,
 
 int ObIndexBlockRowScanner::get_next(
     ObMicroIndexInfo &idx_block_row,
-    const bool is_multi_check,
     const bool is_sorted_multi_get,
     storage::ObAdvanceScanHelper *advance_scan_helper)
 {
@@ -1302,13 +1165,6 @@ int ObIndexBlockRowScanner::get_next(
     do {
       if (end_of_block()) {
         ret = OB_ITER_END;
-      } else if (is_multi_check && OB_FAIL(skip_to_next_valid_position(idx_block_row))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        } else if (OB_ISNULL(iter_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          iter_->set_iter_end();
-        }
       } else if (OB_FAIL(get_next_idx_row(idx_block_row))) {
       } else if (is_sorted_multi_get) {
         idx_block_row.rowkeys_info_ = rowkeys_info_;
@@ -1553,36 +1409,6 @@ int ObIndexBlockRowScanner::get_next_idx_row(ObMicroIndexInfo &idx_block_row)
     if (OB_SUCC(ret) && idx_block_row.is_data_block()) {
       idx_block_row.row_id_range_.start_row_id_ += parent_row_range_.start_row_id_;
       idx_block_row.row_id_range_.end_row_id_ += parent_row_range_.start_row_id_;
-    }
-  }
-  return ret;
-}
-
-int ObIndexBlockRowScanner::skip_to_next_valid_position(ObMicroIndexInfo &idx_block_row)
-{
-  int ret = OB_SUCCESS;
-  for (; curr_rowkey_begin_idx_ < rowkey_end_idx_; ++curr_rowkey_begin_idx_) {
-    if (!rows_info_->is_row_skipped(curr_rowkey_begin_idx_)) {
-      break;
-    }
-  }
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (curr_rowkey_begin_idx_ == rowkey_end_idx_) {
-    ret = OB_ITER_END;
-  } else if (OB_ISNULL(iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(iter_->skip_to_next_valid_position(rows_info_->get_rowkey(curr_rowkey_begin_idx_)))) {
-    if (OB_ITER_END != ret) {
-    }
-  } else {
-    idx_block_row.rows_info_ = rows_info_;
-    idx_block_row.rowkey_begin_idx_ = curr_rowkey_begin_idx_;
-    // If a rowkey happens to be the endkey of the microblock, the rowkey idx must also be included in the rowkey idx range of next index row,
-    // because there may be multiple versions of one row across the microblock. Otherwise, some multi-version rows may be missed when do check_rows_lock.
-    // Preserve the boundary row because one multi-version row can span adjacent
-    // microblocks.
-    if (OB_FAIL(iter_->find_rowkeys_belong_to_same_idx_row(idx_block_row, curr_rowkey_begin_idx_, rowkey_end_idx_, rows_info_))) {
     }
   }
   return ret;

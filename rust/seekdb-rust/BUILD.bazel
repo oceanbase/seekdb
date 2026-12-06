@@ -15,6 +15,7 @@ rust_static_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/wal",
         "//rust/tmp-file:tmp_file",
+        "//rust/transaction",
         "//rust/mvt",
         "//rust/file-io:file_io",
         "//rust/storage-io:storage_io",

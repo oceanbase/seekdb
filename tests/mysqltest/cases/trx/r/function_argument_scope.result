@@ -1,0 +1,43 @@
+CREATE TABLE tx_function_scope (id INT PRIMARY KEY);
+INSERT INTO tx_function_scope VALUES (1),(2);
+CREATE PROCEDURE tx_use_value(v INT)
+BEGIN
+SELECT v AS value;
+END//
+CREATE FUNCTION tx_read_value() RETURNS INT
+RETURN (SELECT MAX(id) FROM tx_function_scope)//
+CREATE FUNCTION tx_write_value() RETURNS INT
+BEGIN
+INSERT INTO tx_function_scope VALUES (99);
+RETURN 99;
+END//
+CALL tx_use_value(tx_read_value());
+value
+2
+SET @scope_value = tx_read_value();
+SELECT @scope_value;
+@scope_value
+2
+SET @scope_value = tx_write_value();
+ERROR 0A000: use cmd stmt execute udf which has dml stmt not supported
+SELECT id FROM tx_function_scope ORDER BY id;
+id
+1
+2
+START TRANSACTION;
+INSERT INTO tx_function_scope VALUES (3);
+CALL tx_use_value(tx_read_value());
+value
+3
+SET @scope_value = tx_write_value();
+ERROR 0A000: use cmd stmt execute udf which has dml stmt not supported
+COMMIT;
+SELECT id FROM tx_function_scope ORDER BY id;
+id
+1
+2
+3
+DROP FUNCTION tx_write_value;
+DROP FUNCTION tx_read_value;
+DROP PROCEDURE tx_use_value;
+DROP TABLE tx_function_scope;

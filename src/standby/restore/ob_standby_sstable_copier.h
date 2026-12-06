@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_STANDBY_SSTABLE_COPIER_
 #define OCEANBASE_STORAGE_STANDBY_SSTABLE_COPIER_
 
+#include <vector>
 #include "lib/net/ob_addr.h"
 #include "share/scn.h"
 #include "share/log/types/base_info.h"
@@ -61,6 +62,7 @@ public:
       wal::BaseInfo &wal_base_info,
       share::SCN &source_end_scn);
   int copy(share::SCN &restore_checkpoint_scn);
+  const std::vector<uint8_t> &transaction_checkpoint() const { return transaction_checkpoint_; }
 
 private:
   struct CopyTabletCtx final : public ObICopyTabletCtx
@@ -120,6 +122,7 @@ private:
   share::ObTaskId copy_view_id_;
   ObLSMeta source_ls_meta_;
   share::SCN physical_checkpoint_scn_;
+  std::vector<uint8_t> transaction_checkpoint_;
   restore::ObStandbyRestoreHelper ls_view_helper_;
 };
 

@@ -1,0 +1,38 @@
+CREATE TABLE tx_parallel_snapshot (id INT PRIMARY KEY, v INT) PARTITION BY HASH(id) PARTITIONS 4;
+INSERT INTO tx_parallel_snapshot VALUES (1,10),(2,20),(3,30),(4,40);
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+SELECT /*+ PARALLEL(2) */ SUM(v) FROM tx_parallel_snapshot;
+SUM(v)
+100
+UPDATE tx_parallel_snapshot SET v=11 WHERE id=1;
+SELECT /*+ PARALLEL(2) */ SUM(v) FROM tx_parallel_snapshot;
+SUM(v)
+100
+UPDATE tx_parallel_snapshot SET v=22 WHERE id=2;
+SAVEPOINT before_update;
+UPDATE tx_parallel_snapshot SET v=33 WHERE id=3;
+SELECT /*+ PARALLEL(2) */ id,v FROM tx_parallel_snapshot ORDER BY id;
+id	v
+1	10
+2	22
+3	33
+4	40
+ROLLBACK TO SAVEPOINT before_update;
+SELECT /*+ NO_PARALLEL */ id,v FROM tx_parallel_snapshot ORDER BY id;
+id	v
+1	10
+2	22
+3	30
+4	40
+SELECT /*+ PARALLEL(2) */ SUM(v) FROM tx_parallel_snapshot;
+SUM(v)
+101
+COMMIT;
+SELECT /*+ PARALLEL(2) */ id,v FROM tx_parallel_snapshot ORDER BY id;
+id	v
+1	11
+2	22
+3	30
+4	40
+DROP TABLE tx_parallel_snapshot;

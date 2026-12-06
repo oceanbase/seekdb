@@ -14,7 +14,8 @@ native-http = ["dep:http-client"]
 
 [dependencies]
 tmp-file = { path = "../tmp-file", features = ["cxx"] }
-wal = { path = "../wal" }
+wal = { path = "../wal", features = ["cxx-bridge"] }
+transaction = { path = "../transaction", features = ["cxx-bridge"] }
 mvt = { path = "../mvt" }
 file-io = { path = "../file-io", features = ["cxx"] }
 storage-io = { path = "../storage-io", features = ["cxx"] }

@@ -1,0 +1,10 @@
+SET ob_query_timeout=20000000;
+CREATE TABLE async_freeze (id INT PRIMARY KEY,v VECTOR(3), VECTOR INDEX idx(v) WITH (distance=l2,type=hnsw,lib=vsag,sync_mode=async)) ORGANIZATION HEAP;
+INSERT INTO async_freeze VALUES (1,'[1,1,1]'),(2,'[2,2,2]');
+CALL dbms_index_manager.refresh();
+SELECT id FROM async_freeze ORDER BY l2_distance(v,'[1,1,1]') APPROXIMATE LIMIT 10;
+ALTER SYSTEM MINOR FREEZE;
+UPDATE async_freeze SET v='[9,9,9]' WHERE id=1;
+CALL dbms_index_manager.refresh();
+SELECT id FROM async_freeze ORDER BY l2_distance(v,'[1,1,1]') APPROXIMATE LIMIT 10;
+DROP TABLE async_freeze;

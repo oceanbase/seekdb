@@ -72,7 +72,6 @@ protected:
   virtual int prepare_schema() override; // update with memtables
 private:
   virtual int update_tablet_directly(ObGetMergeTablesResult &get_merge_table_result) override;
-  int pre_process_tx_data_table_merge();
   virtual int update_tablet(
     ObTabletHandle &new_tablet_handle) override;
   void try_update_snapshot_gc_renew_target();
@@ -88,7 +87,6 @@ protected:
   virtual int get_merge_tables(ObGetMergeTablesResult &get_merge_table_result) override;
   virtual int cal_merge_param() override;
   int get_tables_by_key(ObGetMergeTablesResult &get_merge_table_result);
-  virtual int prepare_compaction_filter() override; // for tx_minor
 };
 
 struct ObTabletMajorMergeCtx : public ObTabletMergeCtx

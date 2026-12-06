@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include <inttypes.h>
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/fork_table/ob_fork_table_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rootserver/ob_ddl_service.h"
@@ -316,37 +317,8 @@ int ObForkTableTask::deep_copy_fork_table_arg(const obcall::ObForkTableArg &arg)
 
 int ObForkTableTask::wait_freeze_end(const ObDDLTaskStatus next_task_status)
 {
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  ObSEArray<ObTabletID, 4> src_tablet_ids;  
-  const int64_t start_ts = ObTimeUtility::current_time();
-  
-  if (OB_FAIL(get_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(ObForkTableUtil::collect_tablet_ids_from_table(schema_guard, object_id_, src_tablet_ids))) {
-  } else if (OB_FAIL(storage::ObTabletForkUtil::freeze_tablets(src_tablet_ids))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    ObTableForkFreezeLog freeze_log;
-    SCN free_log_scn;
-    if (OB_FAIL(freeze_log.tablet_ids_.assign(src_tablet_ids))) {
-    } else if (OB_UNLIKELY(!freeze_log.is_valid())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(ObDDLRedoLogWriter::write_auto_fork_log(ObDDLClogType::DDL_TABLE_FORK_FREEZE_LOG,
-                                                               logservice::ObReplayBarrierType::NO_NEED_BARRIER,
-                                                               freeze_log,
-                                                               free_log_scn))) {
-    } else {
-      LOG_INFO("fork table freeze stage done", K(task_id_), K(free_log_scn),
-          "src_table_id", object_id_, "tablet_cnt", src_tablet_ids.count(),
-          "cost_us", ObTimeUtility::current_time() - start_ts);
-    }
-  }
-
-  if (OB_SUCC(ret) && OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-
-  return ret;
+  // The committed create effect has already written the source snapshot to its SSTables.
+  return switch_status(next_task_status, true, OB_SUCCESS);
 }
 
 int ObForkTableTask::build_data(const ObDDLTaskStatus next_task_status)
@@ -543,16 +515,7 @@ int ObForkTableTask::cleanup_impl()
       } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, config::rpc_timeout()))) {
       } else if (OB_ISNULL(conn = trans.get_connection())) {
         ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObLockObjRequest lock_arg;
-        lock_arg.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
-        lock_arg.obj_id_ = 1;
-        lock_arg.owner_id_.set_default();
-        lock_arg.lock_mode_ = EXCLUSIVE;  // Use EXCLUSIVE lock for cleanup operation
-        lock_arg.op_type_ = ObTableLockOpType::IN_TRANS_COMMON_LOCK;
-        lock_arg.timeout_us_ = ctx.get_timeout();
-        if (OB_FAIL(ObInnerConnectionLockUtil::lock_obj(lock_arg, conn))) {
-        }
+      } else if (OB_FAIL(ObInnerConnectionLockUtil::lock_schema(conn, EXCLUSIVE, ctx.get_timeout()))) {
       }
 
       if (OB_FAIL(ret)) {

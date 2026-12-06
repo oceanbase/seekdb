@@ -16,9 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_ls_wrs_handler.h"
-#include "storage/tx/ob_ts_mgr.h"
-#include "storage/tx/ob_trans_service.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 
 namespace oceanbase
 {
@@ -140,8 +138,7 @@ int ObLSWRSHandler::generate_ls_weak_read_snapshot_version(ObLS &ls,
 int ObLSWRSHandler::generate_weak_read_timestamp_(ObLS &ls, const int64_t max_stale_time, SCN &timestamp)
 {
   int ret = OB_SUCCESS;
-  SCN min_log_service_scn, min_tx_service_ts;
-  // the order of apply service, trx should not be changed
+  SCN min_log_service_scn;
   if (OB_FAIL(ls.get_max_decided_scn(min_log_service_scn))) {
     if (OB_STATE_NOT_MATCH == ret) {
       // print one log per minute
@@ -151,24 +148,13 @@ int ObLSWRSHandler::generate_weak_read_timestamp_(ObLS &ls, const int64_t max_st
     } else {
       STORAGE_LOG(WARN, "get_max_decided_log_ts_ns error", K(ret));
     }
-  } else if (OB_FAIL(ls.get_tx_svr()
-                       ->get_trans_service()
-                       ->get_min_uncommit_prepare_version(min_tx_service_ts))) {
-    if (OB_PARTITION_NOT_EXIST == ret) {
-      if (REACH_TIME_INTERVAL(60 * 1000 * 1000)) {
-        STORAGE_LOG(WARN, "get_min_uncommit_prepare_version error", K(ret));
-      }
-    } else {
-      STORAGE_LOG(WARN, "get_min_uncommit_prepare_version error", K(ret));
-    }
   } else {
-    timestamp = SCN::min(min_log_service_scn, min_tx_service_ts);
+    timestamp = min_log_service_scn;
     const int64_t current_us = ObClockGenerator::getClock();
     if (current_us - timestamp.convert_to_ts() > 3000 * 1000L /*3s*/
         || REACH_TIME_INTERVAL(10 * 1000 * 1000)) {
       TRANS_LOG(INFO, "get wrs ts", "delta", current_us - timestamp.convert_to_ts(),
                                     "log_service_ts", min_log_service_scn.convert_to_ts(),
-                                    "min_tx_service_ts", min_tx_service_ts.convert_to_ts(),
                                     K(timestamp));
       // print keep alive info
       ls.get_keep_alive_ls_handler()->print_stat_info();

@@ -1,0 +1,50 @@
+CREATE TABLE tx_update_primary (id INT PRIMARY KEY, u INT, v INT, UNIQUE KEY u_key (u), KEY v_key (v));
+INSERT INTO tx_update_primary VALUES (1,101,10),(2,102,20);
+UPDATE tx_update_primary SET id=id+1;
+SELECT id,u,v FROM tx_update_primary ORDER BY id;
+id	u	v
+2	101	10
+3	102	20
+SELECT id FROM tx_update_primary FORCE INDEX(u_key) WHERE u=101;
+id
+2
+SELECT id FROM tx_update_primary FORCE INDEX(v_key) WHERE v=20;
+id
+3
+START TRANSACTION;
+UPDATE tx_update_primary SET v=21 WHERE id=3;
+SAVEPOINT before_move;
+UPDATE tx_update_primary SET id=4 WHERE id=2;
+SELECT id FROM tx_update_primary FORCE INDEX(u_key) WHERE u=101;
+id
+4
+ROLLBACK TO SAVEPOINT before_move;
+UPDATE tx_update_primary SET id=3 WHERE id=2;
+ERROR 23000: Duplicate entry '3' for key 'PRIMARY'
+COMMIT;
+SELECT id,u,v FROM tx_update_primary ORDER BY id;
+id	u	v
+2	101	10
+3	102	21
+DROP TABLE tx_update_primary;
+CREATE TABLE tx_update_partitioned (id INT PRIMARY KEY, v INT, KEY v_key(v)) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(100), PARTITION p1 VALUES LESS THAN(200));
+INSERT INTO tx_update_partitioned VALUES (1,10),(2,20),(102,120);
+START TRANSACTION;
+SAVEPOINT before_move;
+UPDATE tx_update_partitioned SET id=101 WHERE id=1;
+SELECT id FROM tx_update_partitioned PARTITION(p1) FORCE INDEX(v_key) WHERE v=10;
+id
+101
+ROLLBACK TO SAVEPOINT before_move;
+UPDATE tx_update_partitioned SET id=102 WHERE id=2;
+ERROR 23000: Duplicate entry '102' for key 'PRIMARY'
+UPDATE tx_update_partitioned SET id=101 WHERE id=1;
+COMMIT;
+SELECT id,v FROM tx_update_partitioned ORDER BY id;
+id	v
+2	20
+101	10
+102	120
+SELECT id FROM tx_update_partitioned PARTITION(p0) FORCE INDEX(v_key) WHERE v=10;
+id
+DROP TABLE tx_update_partitioned;

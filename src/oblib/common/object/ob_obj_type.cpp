@@ -516,6 +516,19 @@ int ob_enum_or_set_str(const ObObjMeta &obj_meta, const common::ObIArray<ObStrin
 
 
 
+StorageKeyTypeChange classify_storage_key_type_change(const ObObjMeta &stored, const ObObjMeta &current)
+{
+  if (stored.get_collation_type() != current.get_collation_type()) {
+    return StorageKeyTypeChange::INCOMPATIBLE;
+  } else if (stored.get_type() == current.get_type()) {
+    return StorageKeyTypeChange::SAME;
+  } else if (is_match_alter_integer_column_online_ddl_rules(stored, current)) {
+    return StorageKeyTypeChange::INTEGER_WIDENING;
+  } else {
+    return StorageKeyTypeChange::INCOMPATIBLE;
+  }
+}
+
 bool is_match_alter_integer_column_online_ddl_rules(const common::ObObjMeta& src_meta,
                                                     const common::ObObjMeta& dst_meta)
 {

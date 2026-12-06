@@ -18,6 +18,7 @@
 #define OCEANBASE_STORAGE_OB_MULTIPLE_GET_MERGE_
 
 #include "ob_multiple_merge.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "ob_fuse_row_cache_fetcher.h"
 #include "storage/blocksstable/ob_fuse_row_cache.h"
 #include "storage/ob_storage_struct.h"
@@ -58,7 +59,9 @@ class ObMultipleGetMerge : public ObMultipleMerge
 public:
   ObMultipleGetMerge();
   virtual ~ObMultipleGetMerge();
-  int open(const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys);
+  int open(const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
+           const data_plane::ILocalReadView *view = nullptr);
+  void set_local_point_changes(std::vector<data_plane::LocalPointChange> &&changes);
   virtual void reset() override;
   virtual void reuse() override;
   virtual void reclaim() override;
@@ -74,6 +77,7 @@ private:
   const common::ObIArray<blocksstable::ObDatumRowkey> *rowkeys_;
   common::ObSEArray<blocksstable::ObDatumRowkey, common::OB_DEFAULT_MULTI_GET_ROWKEY_NUM> cow_rowkeys_;
   int64_t get_row_range_idx_;
+  std::vector<data_plane::LocalPointChange> local_changes_;
 
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObMultipleGetMerge);

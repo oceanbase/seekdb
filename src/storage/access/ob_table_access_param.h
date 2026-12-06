@@ -222,11 +222,6 @@ public:
                        const common::ObTabletID &tablet_id,
                        const ObITableReadInfo &read_info,
                        const bool is_multi_version_merge = false);
-  // used for get unique index conflict row
-  int init_dml_access_param(const ObRelativeTable &table,
-                            const ObITableReadInfo &rowkey_read_info,
-                            const share::schema::ObTableSchemaParam &schema_param,
-                            const common::ObIArray<int32_t> *out_cols_project);
   // used for index back when query
   OB_INLINE int64_t get_out_col_cnt() const
   {

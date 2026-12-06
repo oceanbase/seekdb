@@ -317,7 +317,7 @@ struct ObColumnSchemaItem final
 {
 public:
   ObColumnSchemaItem()
-    : is_valid_(false), col_type_(), col_accuracy_(), column_flags_(0), is_rowkey_column_(false), is_nullable_(false)
+    : is_valid_(false), col_type_(), col_accuracy_(), column_flags_(0), is_rowkey_column_(false), is_data_table_rowkey_(false), is_nullable_(false)
   {}
   ObColumnSchemaItem(const ObColumnSchemaItem &other)
   {
@@ -331,6 +331,7 @@ public:
     col_accuracy_.reset();
     column_flags_ = 0;
     is_rowkey_column_ = false;
+    is_data_table_rowkey_ = false;
     is_nullable_ = false;
   }
   ObColumnSchemaItem &operator=(const ObColumnSchemaItem &other)
@@ -340,6 +341,7 @@ public:
     col_accuracy_ = other.col_accuracy_;
     column_flags_ = other.column_flags_;
     is_rowkey_column_ = other.is_rowkey_column_;
+    is_data_table_rowkey_ = other.is_data_table_rowkey_;
     is_nullable_ = other.is_nullable_;
     return *this;
   }
@@ -350,6 +352,7 @@ public:
     col_accuracy_ = other.col_accuracy_;
     column_flags_ = other.column_flags_;
     is_rowkey_column_ = other.is_rowkey_column_;
+    is_data_table_rowkey_ = other.is_data_table_rowkey_;
     is_nullable_ = other.is_nullable_;
     return OB_SUCCESS;
   }
@@ -360,6 +363,7 @@ public:
   ObAccuracy col_accuracy_;
   int64_t column_flags_;
   bool is_rowkey_column_;
+  bool is_data_table_rowkey_;
   bool is_nullable_;
 };
 

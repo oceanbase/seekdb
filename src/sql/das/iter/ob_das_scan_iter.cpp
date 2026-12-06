@@ -81,6 +81,9 @@ int ObDASScanIter::inner_release()
 int ObDASScanIter::do_table_scan()
 {
   int ret = OB_SUCCESS;
+  if (scan_param_ != nullptr) {
+    scan_param_->lob_read_scope_ = eval_ctx_ == nullptr ? 0 : eval_ctx_->exec_ctx_.lob_read_scope(scan_param_->snapshot_);
+  }
   if (OB_ISNULL(scan_param_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(nullptr != result_)) {
@@ -109,6 +112,9 @@ int ObDASScanIter::reuse_result_for_rescan()
 int ObDASScanIter::rescan()
 {
   int ret = OB_SUCCESS;
+  if (scan_param_ != nullptr) {
+    scan_param_->lob_read_scope_ = eval_ctx_ == nullptr ? 0 : eval_ctx_->exec_ctx_.lob_read_scope(scan_param_->snapshot_);
+  }
   if (OB_ISNULL(scan_param_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tsc_service_->table_rescan(*scan_param_, result_))) {

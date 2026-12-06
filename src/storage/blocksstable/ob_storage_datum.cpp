@@ -205,11 +205,13 @@ int ObStorageDatumUtils::inner_init(
       precision = col_desc.col_type_.get_stored_precision();
       OB_ASSERT(precision != PRECISION_UNKNOWN_YET);
     }
-    common::ObDatumBasicFuncs *basic_funcs = ObDatumFuncs::get_basic_func(col_desc.col_type_.get_type(),
-                                                                      col_desc.col_type_.get_collation_type(),
-                                                                      col_desc.col_type_.get_scale(),
-                                                                      has_lob_header,
-                                                                      precision);
+    // Physical keys must have a total order shared by SSTables and the
+    // transaction key encoding. SQL's fixed-DOUBLE tolerance is a predicate
+    // comparison and does not define transitive key equality.
+    const ObObjType type = col_desc.col_type_.get_type();
+    const ObScale key_scale = ob_is_double_type(type) ? SCALE_UNKNOWN_YET : col_desc.col_type_.get_scale();
+    common::ObDatumBasicFuncs *basic_funcs = ObDatumFuncs::get_basic_func(
+        type, col_desc.col_type_.get_collation_type(), key_scale, has_lob_header, precision);
     if (OB_UNLIKELY(nullptr == basic_funcs
                     || nullptr == basic_funcs->null_last_cmp_
                     || nullptr == basic_funcs->murmur_hash_v2_)) {

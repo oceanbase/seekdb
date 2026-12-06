@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "ob_das_context.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_server_struct.h"
 #include "sql/ob_sql_context.h"
 #include "sql/das/ob_das_utils.h"
@@ -30,6 +31,21 @@ using namespace common;
 using namespace share;
 namespace sql
 {
+
+void ObDASCtx::admit_local_statement(LocalStatement statement,
+                                     data_plane::ILocalStatementWriter *writer)
+{
+  local_statement_ = statement;
+  local_write_ = writer;
+}
+
+LocalStatement ObDASCtx::take_local_statement()
+{
+  const LocalStatement statement = local_statement_;
+  local_statement_ = {};
+  local_write_ = nullptr;
+  return statement;
+}
 
 int ObDASCtx::validate_tablet_access(uint64_t ref_table_id,
                                     const ObTabletID &tablet_id)
@@ -432,7 +448,13 @@ OB_DEF_SERIALIZE(ObDASCtx)
     OB_UNIS_ENCODE(*table_access);
   }
   OB_UNIS_ENCODE(flags_);
-  OB_UNIS_ENCODE(snapshot_);
+  if (snapshot_.local_read_view() != nullptr) {
+    // Local PX attaches the retained view after decoding the context.
+    const transaction::ObTxReadSnapshot no_snapshot;
+    OB_UNIS_ENCODE(no_snapshot);
+  } else {
+    OB_UNIS_ENCODE(snapshot_);
+  }
   OB_UNIS_ENCODE(write_branch_id_);
   return ret;
 }
@@ -472,7 +494,12 @@ OB_DEF_SERIALIZE_SIZE(ObDASCtx)
     OB_UNIS_ADD_LEN(*table_access);
   }
   OB_UNIS_ADD_LEN(flags_);
-  OB_UNIS_ADD_LEN(snapshot_);
+  if (snapshot_.local_read_view() != nullptr) {
+    const transaction::ObTxReadSnapshot no_snapshot;
+    OB_UNIS_ADD_LEN(no_snapshot);
+  } else {
+    OB_UNIS_ADD_LEN(snapshot_);
+  }
   OB_UNIS_ADD_LEN(write_branch_id_);
   return len;
 }

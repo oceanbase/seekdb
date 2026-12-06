@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include <atomic>
 
 #include "data_plane/lob/ob_lob_access_context.h"
 #include "ob_lob_persistent_reader.h"
@@ -114,6 +115,25 @@ int create_lob_access_context(
     context = storage_context;
   }
   return ret;
+}
+
+uint64_t lob_read_scope(const common::ObILobAccessContext *context,
+                        const transaction::ObTxReadSnapshot &snapshot)
+{
+  const auto *lob = static_cast<const storage::ObLobAccessCtx *>(context);
+  return lob != nullptr && lob->snapshot_.local_read_view() == snapshot.local_read_view()
+      ? lob->read_scope_ : 0;
+}
+
+void bind_lob_read_snapshot(common::ObILobAccessContext &context,
+                                const transaction::ObTxReadSnapshot &snapshot)
+{
+  auto &lob = static_cast<storage::ObLobAccessCtx &>(context);
+  if (lob.read_scope_ == 0) {
+    static std::atomic<uint64_t> next_scope{1};
+    lob.snapshot_.assign(snapshot);
+    lob.read_scope_ = next_scope.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 void destroy_lob_access_context(common::ObILobAccessContext *&context)

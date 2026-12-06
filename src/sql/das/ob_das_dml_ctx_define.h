@@ -273,8 +273,6 @@ public:
 
   class DmlShadowRow : public ObChunkDatumStore::ShadowStoredRow
   {
-    template <int N, typename DMLIterator>
-    friend class ObDASIndexDMLAdaptor;
   public:
     DmlShadowRow()
       : DatumShadowStoredRow(),
@@ -470,7 +468,8 @@ public:
                    common::ObIAllocator &alloc,
                    common::ObISrsProvider *srs_provider,
                    const common::ObLobReadOptions *lob_read_options,
-                   bool force_text_embedding = false)
+                   bool force_text_embedding = false,
+                   int64_t max_batch_size = DEFAULT_BATCH_SIZE)
     : write_buffer_(write_buffer),
       das_ctdef_(das_ctdef),
       row_projector_(nullptr),
@@ -486,7 +485,7 @@ public:
       force_text_embedding_(force_text_embedding)
   {
     set_ctdef(das_ctdef);
-    batch_size_ = MIN(write_buffer_.get_row_cnt(), DEFAULT_BATCH_SIZE);
+    batch_size_ = MIN(write_buffer_.get_row_cnt(), max_batch_size);
   }
   virtual ~ObDASDMLIterator();
   virtual int get_next_row(blocksstable::ObDatumRow *&datum_row) override;

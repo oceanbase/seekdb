@@ -21,6 +21,12 @@
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/engine/dml/ob_dml_service.h"
+#include "sql/engine/dml/ob_table_delete_op.h"
+#include "sql/engine/dml/ob_table_insert_op.h"
+#include "sql/engine/dml/ob_table_insert_up_op.h"
+#include "sql/engine/dml/ob_table_lock_op.h"
+#include "sql/engine/dml/ob_table_replace_op.h"
+#include "sql/engine/dml/ob_table_update_op.h"
 
 namespace oceanbase
 {
@@ -161,7 +167,7 @@ int ForeignKeyHandle::check_exist(ObTableModifyOp &modify_op, const ObForeignKey
   if (op_type == PHY_INSERT_ON_DUP) {
     is_insertup = true;
   }
-  if (use_das_scan && !is_insertup) {
+  if (use_das_scan && !is_insertup && modify_op.get_exec_ctx().get_das_ctx().get_local_write() == nullptr) {
     ret = check_exist_scan_task(modify_op, fk_arg, row, fk_checker);
   } else {
     if (OB_FAIL(check_exist_inner_sql(modify_op, fk_arg, row, expect_zero, true))) {
@@ -633,11 +639,137 @@ ObTableModifyOp::ObTableModifyOp(ObExecContext &ctx,
   GET_SQL_MODE_BIT(IS_NO_BACKSLASH_ESCAPES, ctx_.get_my_session()->get_sql_mode(), obj_print_params_.skip_escape_);
 }
 
+static bool supports_local_target(const ObDMLBaseCtDef *target, bool inner_session, bool allow_ignore)
+{
+  return target != nullptr && target->is_primary_index_
+      && (!target->das_base_ctdef_.is_ignore_ || allow_ignore)
+      && (!is_inner_table(target->das_base_ctdef_.table_id_) || inner_session);
+}
+
+static bool supports_local_update(const ObUpdCtDef &update, bool coordinator_das)
+{
+  const auto &def = update.dupd_ctdef_;
+  if (def.is_ignore_ && def.table_param_.get_data_table().has_async_index()) {
+    return false;
+  }
+  if (def.is_update_partition_key_) {
+    return (!def.is_update_pk_with_dop_ || coordinator_das)
+        && !def.table_param_.get_data_table().has_async_index()
+        && update.ddel_ctdef_ != nullptr && update.dins_ctdef_ != nullptr;
+  }
+  if (update.is_vec_hnsw_index_vid_opt_ && def.table_param_.get_data_table().has_async_index()) {
+    return update.ddel_ctdef_ != nullptr && update.dins_ctdef_ != nullptr;
+  }
+  const auto &projector = def.new_row_projector_;
+  for (int64_t i = 0; i < projector.count(); ++i) {
+    if (projector.at(i) < 0) {
+      return false;
+    }
+  }
+  if (def.is_update_pk_) {
+    return !def.is_update_pk_with_dop_ && !def.table_param_.get_data_table().has_async_index()
+        && update.ddel_ctdef_ != nullptr && update.dins_ctdef_ != nullptr;
+  }
+  return update.related_del_ctdefs_.empty() && update.related_ins_ctdefs_.empty();
+}
+
+// Inspect this operator's write definitions before opening nested SQL or
+// submitting its DAS tasks. The operators producing its input are independent.
+static bool supports_local_modify(const ObTableModifySpec &spec, bool inner_session)
+{
+  switch (spec.type_) {
+    case PHY_DELETE: {
+      const auto &tables = static_cast<const ObTableDeleteSpec &>(spec).del_ctdefs_;
+      for (int64_t i = 0; i < tables.count(); ++i) {
+        if (!supports_local_target(ObDMLBaseCtDef::base_with_supported_index_targets(tables.at(i)),
+                                   inner_session, false)) {
+          return false;
+        }
+      }
+      return !tables.empty();
+    }
+    case PHY_UPDATE: {
+      const auto &update = static_cast<const ObTableUpdateSpec &>(spec);
+      const auto &tables = update.upd_ctdefs_;
+      // Coordinator DAS runs the delete and insert batches in order through
+      // one statement writer, even when the source rows are read by PX.
+      const bool coordinator_das = update.use_dist_das_ && !update.gi_above_;
+      for (int64_t i = 0; i < tables.count(); ++i) {
+        const auto *target = ObDMLBaseCtDef::base_with_supported_index_targets(tables.at(i));
+        // UPDATE IGNORE executes one input row per DAS flush. Each target
+        // applies its base and local index changes under one undo point.
+        if (!supports_local_target(target, inner_session, true)
+            || !supports_local_update(static_cast<const ObUpdCtDef &>(*target), coordinator_das)) {
+          return false;
+        }
+      }
+      return !tables.empty();
+    }
+    case PHY_INSERT: {
+      const auto &tables = static_cast<const ObTableInsertSpec &>(spec).ins_ctdefs_;
+      return tables.count() == 1
+          && supports_local_target(ObDMLBaseCtDef::base_with_supported_index_targets(tables.at(0)),
+                                   inner_session, true);
+    }
+    case PHY_INSERT_ON_DUP: {
+      const auto &upsert = static_cast<const ObTableInsertUpSpec &>(spec);
+      const auto &tables = upsert.insert_up_ctdefs_;
+      if (spec.plan_->contain_pl_udf_or_trigger() || tables.empty() || tables.at(0) == nullptr
+          || (upsert.is_ignore_ && tables.count() != 1)) {
+        return false;
+      }
+      for (int64_t i = 1; i < tables.count(); ++i) {
+        const auto *index = tables.at(i);
+        if (index == nullptr || !ObDMLBaseCtDef::supports_global_index_target(index->ins_ctdef_)
+            || !ObDMLBaseCtDef::supports_global_index_target(index->upd_ctdef_)) {
+          return false;
+        }
+      }
+      return supports_local_target(tables.at(0)->ins_ctdef_, inner_session, true);
+    }
+    case PHY_REPLACE: {
+      const auto &tables = static_cast<const ObTableReplaceSpec &>(spec).replace_ctdefs_;
+      if (tables.empty() || tables.at(0) == nullptr) {
+        return false;
+      }
+      for (int64_t i = 1; i < tables.count(); ++i) {
+        const auto *index = tables.at(i);
+        if (index == nullptr || !ObDMLBaseCtDef::supports_global_index_target(index->ins_ctdef_)
+            || !ObDMLBaseCtDef::supports_global_index_target(index->del_ctdef_)) {
+          return false;
+        }
+      }
+      return supports_local_target(tables.at(0)->ins_ctdef_, inner_session, false);
+    }
+    case PHY_LOCK: {
+      const auto &lock = static_cast<const ObTableLockSpec &>(spec);
+      if (lock.lock_ctdefs_.empty()) {
+        return false;
+      }
+      for (int64_t i = 0; i < lock.lock_ctdefs_.count(); ++i) {
+        const auto &table = lock.lock_ctdefs_.at(i);
+        if (table.count() != 1 || !supports_local_target(table.at(0), inner_session, false)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    default:
+      // Parallel writers are admitted by the coordinator before dispatch.
+      return true;
+  }
+}
+
 int ObTableModifyOp::inner_open()
 {
   int ret = OB_SUCCESS;
   ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
-  if (OB_FAIL(init_foreign_key_operation())) {
+  // Physical SSTable builders use a storage writer and a held read snapshot.
+  const bool requires_statement_writer = MY_SPEC.type_ != PHY_PX_MULTI_PART_SSTABLE_INSERT;
+  if (requires_statement_writer && (DAS_CTX(ctx_).get_local_write() == nullptr
+      || !supports_local_modify(MY_SPEC, my_session->is_inner()))) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(init_foreign_key_operation())) {
   } else if (MY_SPEC.plan_->has_nested_sql() && OB_FAIL(open_inner_conn())) {
   } else if (OB_FAIL(resolve_single_table_access())) {
   } else if (OB_FAIL(check_need_exec_single_row())) {

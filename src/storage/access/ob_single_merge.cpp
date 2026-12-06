@@ -37,10 +37,12 @@ ObSingleMerge::~ObSingleMerge()
 {
 }
 
-int ObSingleMerge::open(const ObDatumRowkey &rowkey)
+int ObSingleMerge::open(const ObDatumRowkey &rowkey,
+                       const data_plane::ILocalReadView *view)
 {
+  local_change_ = {};
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObMultipleMerge::open())) {
+  if (OB_FAIL(ObMultipleMerge::open(view))) {
   } else if (OB_ISNULL(get_table_param_)) {
     ret = OB_NOT_INIT;
   } else {
@@ -65,8 +67,14 @@ int ObSingleMerge::open(const ObDatumRowkey &rowkey)
   return ret;
 }
 
+void ObSingleMerge::set_local_point_change(data_plane::LocalPointChange &&change)
+{
+  local_change_ = std::move(change);
+}
+
 void ObSingleMerge::reset()
 {
+  local_change_ = {};
   ObMultipleMerge::reset();
   rowkey_ = nullptr;
   full_row_.reset();
@@ -75,6 +83,7 @@ void ObSingleMerge::reset()
 
 void ObSingleMerge::reuse()
 {
+  local_change_ = {};
   ObMultipleMerge::reuse();
   full_row_.row_flag_.reset();
   rowkey_ = NULL;
@@ -83,6 +92,7 @@ void ObSingleMerge::reuse()
 
 void ObSingleMerge::reclaim()
 {
+  local_change_ = {};
   ObMultipleMerge::reclaim();
   rowkey_ = nullptr;
   full_row_.row_flag_.reset();
@@ -230,7 +240,21 @@ int ObSingleMerge::get_and_fuse_cache_row(const int64_t read_snapshot_version,
 int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
 {
   int ret = OB_SUCCESS;
-  if (NULL != rowkey_ && 0 < tables_.count()) {
+  bool use_local = false;
+  if (rowkey_ != nullptr && OB_FAIL(select_local_change(local_change_.found, local_change_.own_write,
+                                                        local_change_.version, rowkey_, use_local))) {
+    rowkey_ = nullptr;
+  } else if (use_local) {
+    if (OB_FAIL(apply_local_change(local_change_.deleted, local_change_.own_write, local_change_.version,
+        {reinterpret_cast<const char *>(local_change_.value.data()), local_change_.value.size()}, false, row))) {
+    } else if (local_change_.deleted) {
+      ret = OB_ITER_END;
+    } else {
+      row.scan_index_ = 0;
+      row.group_idx_ = rowkey_->get_group_idx();
+    }
+    rowkey_ = nullptr;
+  } else if (NULL != rowkey_ && 0 < tables_.count()) {
     ObITable *table = tables_.at(0);
     bool have_uncommited_row = false;
     const ObITableReadInfo *read_info = access_param_->iter_param_.get_read_info();

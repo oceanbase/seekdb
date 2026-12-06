@@ -33,7 +33,7 @@
 #include "share/ob_structured_event_logger.h"
 #include "storage/multi_data_source/runtime_utility/mds_service.h"
 #include "storage/allocator/ob_memstore_allocator.h"  // relocated-definition owner
-#include "storage/memtable/ob_memtable.h"  // needed by relocated functions
+#include "storage/ob_i_tablet_memtable.h"
 
 namespace oceanbase
 {
@@ -44,14 +44,7 @@ using namespace mds;
 
 namespace
 {
-constexpr int64_t TX_DATA_FREEZE_MEMORY_FRACTION_DENOMINATOR = 16; // 6.25%
 constexpr int64_t MDS_FREEZE_MEMORY_FRACTION_DENOMINATOR = 40; // 2.5%
-
-int64_t get_tx_data_freeze_trigger_memory()
-{
-  return lib::get_memory_budget() /
-      TX_DATA_FREEZE_MEMORY_FRACTION_DENOMINATOR;
-}
 
 int64_t get_mds_freeze_trigger_memory()
 {
@@ -62,7 +55,6 @@ int64_t get_mds_freeze_trigger_memory()
 
 ObMemstoreFreezer::ObMemstoreFreezer()
 	: is_inited_(false),
-    is_freezing_tx_data_(false),
     freeze_trigger_timer_(),
     freeze_trigger_timer_task_(*this),
     freezer_stat_(),
@@ -81,7 +73,6 @@ ObMemstoreFreezer::~ObMemstoreFreezer()
 void ObMemstoreFreezer::destroy()
 {
   freeze_trigger_timer_.destroy();
-  is_freezing_tx_data_ = false;
   self_.reset();
   freezer_stat_.reset();
   freezer_history_.reset();
@@ -105,7 +96,6 @@ int ObMemstoreFreezer::init()
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(freeze_trigger_timer_.init("MemstoreFreezer", ObMemAttr("MemstoreFreezer")))) {
   } else {
-    is_freezing_tx_data_ = false;
     self_ = GCTX.self_addr();
 
     freezer_stat_.reset();
@@ -382,6 +372,13 @@ int ObMemstoreFreezer::check_and_freeze_normal_data_(ObMemstoreFreezeCtx &ctx)
   if (OB_FAIL(get_freeze_trigger_(ctx))) {
   } else if (OB_FAIL(get_memory_usage_(ctx))) {
   } else {
+    const int64_t remaining = ctx.memstore_freeze_trigger_ - ctx.freezable_active_memstore_used_;
+    ObLSService *ls_srv = share::server_service<ObLSService>();
+    ObLS *ls = nullptr;
+    if (remaining >= 0 && remaining < INT64_MAX && ls_srv != nullptr
+        && ls_srv->get_ls(ls) == OB_SUCCESS && ls != nullptr) {
+      ctx.freezable_active_memstore_used_ += ls->get_transaction_freeze_bytes(remaining + 1);
+    }
     need_freeze = need_freeze_(ctx);
     log_frozen_memstore_info_if_need_(ctx);
   }
@@ -397,132 +394,6 @@ int ObMemstoreFreezer::check_and_freeze_normal_data_(ObMemstoreFreezeCtx &ctx)
 
 
 static const int64_t ONE_MB = 1024L * 1024L;
-#define STATISTIC_PRINT_MACRO                                               \
-  "Memory Budget(MB)", memory_budget/ONE_MB,                         \
-  "Frozen TxData Memory(MB)", frozen_tx_data_mem_used/ONE_MB,        \
-  "Active TxData Memory(MB)", active_tx_data_mem_used/ONE_MB,        \
-  "Freeze TxData Trigger Memory(MB)", self_freeze_trigger_memory/ONE_MB,    \
-  "Total TxDataTable Memory Limit(MB)", tx_data_mem_limit/ONE_MB
-int ObMemstoreFreezer::check_and_freeze_tx_data_()
-{
-  int ret = OB_SUCCESS;
-  int64_t frozen_tx_data_mem_used = 0;
-  int64_t active_tx_data_mem_used = 0;
-  int64_t memory_budget = lib::get_memory_budget();
-  int64_t self_freeze_trigger_memory = get_tx_data_freeze_trigger_memory();
-  int64_t tx_data_mem_limit = ObTxDataAllocator::get_memory_limit();
-
-  static int skip_count = 0;
-  bool need_re_freeze = false;
-  if (true == ATOMIC_LOAD(&is_freezing_tx_data_)) {
-    // skip freeze when there is another self freeze task is running
-    if (++skip_count > 10) {
-      int64_t cost_time = (FREEZE_TRIGGER_INTERVAL * skip_count);
-      LOG_WARN_RET(OB_ERR_TOO_MUCH_TIME,
-                   "A tx data self freeze task cost too much time",
-                   K(skip_count),
-                   K(cost_time));
-    }
-  } else if (OB_FAIL(get_tx_data_info_for_freeze_(frozen_tx_data_mem_used, active_tx_data_mem_used, need_re_freeze))) {
-  } else if (need_re_freeze || active_tx_data_mem_used > self_freeze_trigger_memory) {
-    // trigger tx data self freeze
-    if (OB_FAIL(post_tx_data_freeze_request_())) {
-    }
-
-    LOG_INFO("[MemstoreFreezer] Trigger Tx Data Table Self Freeze", STATISTIC_PRINT_MACRO);
-  }
-
-  // execute statistic print once a minute
-  if (TC_REACH_TIME_INTERVAL(60 * 1000 * 1000)) {
-    int tmp_ret = OB_SUCCESS;
-    if (frozen_tx_data_mem_used + active_tx_data_mem_used > tx_data_mem_limit) {
-      LOG_INFO("tx data use too much memory!!!", STATISTIC_PRINT_MACRO);
-    } else if (OB_FAIL(get_tx_data_info_for_freeze_(
-                   frozen_tx_data_mem_used, active_tx_data_mem_used, need_re_freeze, true /*for_statistic_print*/))) {
-    } else {
-      LOG_INFO("TxData Memory Statistic : ", STATISTIC_PRINT_MACRO);
-    }
-  }
-  return ret;
-}
-#undef STATISTIC_PRINT_MACRO
-
-int ObMemstoreFreezer::get_tx_data_info_for_freeze_(int64_t &tx_data_frozen_mem_used,
-                                                  int64_t &tx_data_active_mem_used,
-                                                  bool &need_re_freeze,
-                                                  bool for_statistic_print)
-{
-  int ret = OB_SUCCESS;
-  tx_data_frozen_mem_used = 0;
-  tx_data_active_mem_used = 0;
-  ObLSService *ls_srv = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
-  ObLS *ls = nullptr;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(ls_srv)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ls_srv->get_ls(ls))) {
-  } else if (OB_ISNULL(ls)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("[MemstoreFreezer] local log stream is null", KR(ret));
-  } else if (!for_statistic_print && ls->tx_table_need_re_freeze()) {
-    need_re_freeze = true;
-  } else if (OB_FAIL(get_ls_tx_data_memory_info_(
-                 ls, tx_data_frozen_mem_used, tx_data_active_mem_used, for_statistic_print))) {
-  } else {
-    // Values were populated by the single local log stream.
-  }
-  return ret;
-}
-
-
-int ObMemstoreFreezer::get_ls_tx_data_memory_info_(ObLS *ls,
-                                                 int64_t &ls_tx_data_frozen_mem_used,
-                                                 int64_t &ls_tx_data_active_mem_used,
-                                                 bool for_statistic_print)
-{
-  int ret = OB_SUCCESS;
-  ObMemtableMgrHandle mgr_handle;
-  ObTxDataMemtableMgr *memtable_mgr = nullptr;
-  ObSEArray<ObTableHandleV2, 2> memtable_handles;
-  ObTxDataMemtable *memtable = nullptr;
-  if (OB_ISNULL(ls)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ls->get_tablet_svr()->get_tx_data_memtable_mgr(mgr_handle))) {
-  } else if (OB_ISNULL(memtable_mgr
-                       = static_cast<ObTxDataMemtableMgr *>(mgr_handle.get_memtable_mgr()))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(memtable_mgr->get_all_memtables(memtable_handles))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < memtable_handles.count(); i++) {
-      if (OB_FAIL(memtable_handles.at(i).get_tx_data_memtable(memtable))) {
-      } else if (OB_ISNULL(memtable)) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("unexpected nullptr of tx data memtable", KR(ret));
-      } else if (memtable->is_active_memtable()) {
-        // the last memtable means active tx data memtable
-        ls_tx_data_active_mem_used = memtable->get_occupied_size();
-      } else {
-        // the other frozen memtable
-        ls_tx_data_frozen_mem_used += memtable->get_occupied_size();
-      }
-
-      if (OB_FAIL(ret)) {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-
-  if (for_statistic_print) {
-    LOG_INFO("TxData Memory Statistic(logstream info): ",
-                          "Frozen TxData Memory(MB)", ls_tx_data_frozen_mem_used/ONE_MB,
-             "Active TxData Memory(MB)", ls_tx_data_active_mem_used/ONE_MB);
-  }
-
-  return ret;
-}
-
 // design document :
 int ObMemstoreFreezer::check_and_freeze_mds_table_()
 {
@@ -655,10 +526,6 @@ int ObMemstoreFreezer::check_and_do_freeze()
   } else {
     int tmp_ret = OB_SUCCESS;
     if (OB_TMP_FAIL(check_and_freeze_normal_data_(ctx))) {
-    }
-
-    tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(check_and_freeze_tx_data_())) {
     }
 
     tmp_ret = OB_SUCCESS;
@@ -1134,20 +1001,6 @@ int ObMemstoreFreezer::post_freeze_request_(
   return ret;
 }
 
-int ObMemstoreFreezer::post_tx_data_freeze_request_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObMemstoreFreezeArg arg;
-    arg.freeze_type_ = ObFreezeType::TX_DATA_TABLE_FREEZE;
-    if (OB_FAIL(async_freeze_(arg))) {
-    }
-  }
-  return ret;
-}
-
 int ObMemstoreFreezer::post_mds_table_freeze_request_()
 {
   int ret = OB_SUCCESS;
@@ -1374,9 +1227,6 @@ void ObMemstoreFreezer::log_frozen_memstore_info_if_need_(const ObMemstoreFreeze
              "memstore_freeze_trigger_limit_",
              ctx.memstore_freeze_trigger_);
 
-    char frozen_mt_info[DEFAULT_BUF_LENGTH];
-    memstore_allocator.log_frozen_memstore_info(frozen_mt_info, sizeof(frozen_mt_info));
-    LOG_INFO("[MemstoreFreezer] oldest frozen memtable", "list", frozen_mt_info);
   }
 }
 
@@ -1559,91 +1409,6 @@ namespace oceanbase
 namespace share
 {
 
-int FrozenMemstoreInfoLogger::operator()(ObDLink* link)
-{
-  int ret = OB_SUCCESS;
-#ifdef _WIN32
-  ObMemstoreAllocator::AllocHandle* handle = CONTAINER_OF(link, ObMemstoreAllocator::AllocHandle, total_list_);
-#else
-  ObMemstoreAllocator::AllocHandle* handle = CONTAINER_OF(link, typeof(*handle), total_list_);
-#endif
-  memtable::ObMemtable& mt = handle->mt_;
-  if (handle->is_frozen()) {
-    if (OB_FAIL(databuff_print_obj(buf_, limit_, pos_, mt))) {
-    } else {
-      ret = databuff_printf(buf_, limit_, pos_, ",");
-    }
-  }
-  return ret;
-}
-
-
-int ActiveMemstoreInfoLogger::operator()(ObDLink* link)
-{
-  int ret = OB_SUCCESS;
-#ifdef _WIN32
-  ObMemstoreAllocator::AllocHandle* handle = CONTAINER_OF(link, ObMemstoreAllocator::AllocHandle, total_list_);
-#else
-  ObMemstoreAllocator::AllocHandle* handle = CONTAINER_OF(link, typeof(*handle), total_list_);
-#endif
-  memtable::ObMemtable& mt = handle->mt_;
-  if (handle->is_active()) {
-    if (OB_FAIL(databuff_print_obj(buf_, limit_, pos_, mt))) {
-    } else {
-      ret = databuff_printf(buf_, limit_, pos_, ",");
-    }
-  }
-  return ret;
-}
-
-
-void* ObMemstoreAllocator::alloc(AllocHandle& handle, int64_t size, const int64_t expire_ts)
-{
-  int ret = OB_SUCCESS;
-  int64_t align_size = upper_align(size, sizeof(int64_t));
-
-  bool is_out_of_mem = false;
-  if (!handle.is_id_valid()) {
-    LockGuard guard(lock_);
-    if (handle.is_frozen()) {
-      ret = OB_EAGAIN;
-      if (!handle.mt_.get_offlined()) {
-        COMMON_LOG(ERROR, "cannot alloc because allocator is frozen", K(ret), K(handle.mt_));
-      } else {
-        COMMON_LOG(WARN, "cannot alloc because allocator is frozen", K(ret), K(handle.mt_));
-      }
-    } else if (!handle.is_id_valid()) {
-      handle.set_clock(arena_.retired());
-      hlist_.set_active(handle);
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    storage::ObMemstoreFreezer *freezer = nullptr;
-    if (FALSE_IT(freezer = ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>())) {
-    } else if (OB_FAIL(freezer->check_memstore_full_internal(is_out_of_mem))) {
-    }
-  }
-
-  void *res = nullptr;
-  if (OB_FAIL(ret) || is_out_of_mem) {
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      STORAGE_LOG(WARN, "this runtime is already out of memstore limit or some thing wrong.", K(1UL));
-    }
-    res = nullptr;
-  } else {
-    bool is_throttled = false;
-    (void)throttle_tool_->alloc_resource<ObMemstoreAllocator>(align_size, expire_ts, is_throttled);
-    if (is_throttled) {
-      share::memstore_throttled_alloc() += align_size;
-    }
-    const int64_t effective_group_id = handle.mt_.is_inner_tablet() ? 0 : handle.id_;
-    res = arena_.alloc(effective_group_id, handle.arena_handle_, align_size);
-  }
-  return res;
-}
-
-
 int ObMemstoreAllocator::set_memstore_threshold_without_lock()
 {
   int ret = OB_SUCCESS;
@@ -1696,7 +1461,6 @@ void ObSharedMemAllocMgr::update_throttle_config()
     int64_t max_duration = config::writing_throttling_maximum_duration();
     const int64_t memstore_limit = GMEMCONF.get_memstore_memory_limit();
     const int64_t share_mem_limit = get_tx_share_memory_limit();
-    const int64_t tx_data_limit = ObTxDataAllocator::get_memory_limit();
     const int64_t mds_limit = ObMdsAllocator::get_memory_limit();
 
     bool share_config_changed = false;
@@ -1707,21 +1471,16 @@ void ObSharedMemAllocMgr::update_throttle_config()
     (void)share_resource_throttle_tool_.update_throttle_config<ObMemstoreAllocator>(
         memstore_limit, trigger_percentage, max_duration, memstore_config_changed);
 
-    bool tx_data_config_changed = false;
-    (void)share_resource_throttle_tool_.update_throttle_config<ObTxDataAllocator>(
-        tx_data_limit, trigger_percentage, max_duration, tx_data_config_changed);
-
     bool mds_config_changed = false;
     (void)share_resource_throttle_tool_.update_throttle_config<ObMdsAllocator>(
         mds_limit, trigger_percentage, max_duration, mds_config_changed);
 
-    if (share_config_changed || memstore_config_changed || tx_data_config_changed || mds_config_changed) {
+    if (share_config_changed || memstore_config_changed || mds_config_changed) {
       SHARE_LOG(INFO,
                 "[Throttle] Update Config",
                 K(memory_budget),
                 K(share_mem_limit),
                 K(memstore_limit),
-                K(tx_data_limit),
                 K(mds_limit),
                 K(trigger_percentage),
                 K(max_duration));

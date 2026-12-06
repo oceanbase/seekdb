@@ -17,18 +17,21 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_ls_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "share/ob_debug_sync.h"
+#include "share/ob_occam_thread_pool.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/ls/rust_transaction_runtime.h"
 #include "share/ls/ob_restore_status.h"
 #include "logservice/ob_log_service.h"
-#include "storage/tx/ob_trans_service.h"
+#include "storage/ls/ob_ts_mgr.h"
+#include "storage/concurrency_control/ob_weak_read_util.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include "storage/meta_store/ob_local_storage_meta_service.h"
-#include "storage/tx/ob_trans_service.h"
 #include "share/ob_share_util.h"
 #include "storage/allocator/ob_mds_allocator.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
-#include "storage/allocator/ob_tx_data_allocator.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"  // needed by relocated destructor logic in the throttle helper
 #include "share/resource_limit_calculator/ob_resource_limit_calculator.h"  // relocated-definition owner
 
@@ -88,6 +91,14 @@ int ObLSService::stop()
   } else if (!is_running_ || is_stopped_) {
     // do nothing
   } else {
+    // Close admission, then finish all accepted aborts before retiring the LS.
+    std::unique_ptr<common::occam::ObOccamThreadPool> rollback_pool;
+    {
+      std::unique_lock rollback_guard(rollback_pool_lock_);
+      rollback_pool = std::move(rollback_pool_);
+      rollback_drained_.wait(rollback_guard, [this] { return pending_rollbacks_ == 0; });
+    }
+    rollback_pool.reset();
     ObLS *ls = nullptr;
     const bool remove_from_disk = false;
 
@@ -171,6 +182,14 @@ int ObLSService::start()
   } else if (OB_UNLIKELY(is_running_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
+    auto pool = std::make_unique<common::occam::ObOccamThreadPool>();
+    if (OB_FAIL(pool->init(16, 10, "TxnCompletion", share::server_run_wrapper()))) {
+      return ret;
+    }
+    {
+      std::lock_guard rollback_guard(rollback_pool_lock_);
+      rollback_pool_ = std::move(pool);
+    }
     // The append/replay mode follows the boot profile even while startup keeps
     // the write gate closed until all role capabilities are ready.
     boot_append_mode_ = !share::server_is_recovery_mode();
@@ -178,6 +197,105 @@ int ObLSService::start()
     is_running_ = true;
   }
   return ret;
+}
+
+data_plane::LocalRollbackResult ObLSService::rollback_transaction(
+    std::unique_ptr<data_plane::ILocalTransaction> &tx, const int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  auto pending = std::make_shared<std::unique_ptr<data_plane::ILocalTransaction>>();
+  ObFuture<int> result;
+  {
+    std::lock_guard rollback_guard(rollback_pool_lock_);
+    if (rollback_pool_ == nullptr) {
+      return {OB_NOT_RUNNING, false};
+    } else {
+      *pending = std::move(tx);
+      ret = rollback_pool_->commit_task(result, [this, pending]() {
+        (void)DEBUG_SYNC(BEFORE_TX_ABORT_DECISION);
+        const int status = (*pending)->finish(true);
+        pending->reset();
+        {
+          std::lock_guard rollback_guard(rollback_pool_lock_);
+          if (--pending_rollbacks_ == 0) {
+            rollback_drained_.notify_all();
+          }
+        }
+        return status;
+      });
+      if (!result.is_valid()) {
+        tx = std::move(*pending);
+        return {ret == OB_BUF_NOT_ENOUGH ? OB_EAGAIN : ret, false};
+      }
+      ++pending_rollbacks_;
+    }
+  }
+  while (!result.is_ready()) {
+    const int64_t now = ObTimeUtility::current_time();
+    if (now >= deadline_us) {
+      return {OB_TIMEOUT, true};
+    }
+    const int64_t remaining_us = deadline_us - now;
+    ret = result.wait_for(remaining_us / 1000 + (remaining_us % 1000 != 0));
+    if (ret != OB_SUCCESS && ret != OB_TIMEOUT) {
+      return {ret, true};
+    }
+  }
+  int *status = nullptr;
+  return {OB_FAIL(result.get(status)) ? ret : *status, true};
+}
+
+int ObLSService::dispatch_commit_response(const std::function<void()> &complete)
+{
+  constexpr size_t batch_size = 8;
+  constexpr size_t queue_capacity = 1024;
+  std::lock_guard guard(rollback_pool_lock_);
+  if (rollback_pool_ == nullptr) {
+    return OB_NOT_RUNNING;
+  } else if (responses_.size() >= queue_capacity) {
+    return OB_EAGAIN;
+  }
+  responses_.push_back(complete);
+  if (response_workers_ > 0 &&
+      (response_workers_ >= 16 || responses_.size() <= response_workers_ * batch_size)) {
+    return OB_SUCCESS;
+  }
+
+  ObFuture<int> result;
+  const int ret = rollback_pool_->commit_task(result, [this]() {
+    std::function<void()> batch[batch_size];
+    for (;;) {
+      size_t count = 0;
+      {
+        std::lock_guard guard(rollback_pool_lock_);
+        if (responses_.empty()) {
+          --response_workers_;
+          if (--pending_rollbacks_ == 0) {
+            rollback_drained_.notify_all();
+          }
+          return OB_SUCCESS;
+        }
+        while (count < batch_size && !responses_.empty()) {
+          batch[count++] = std::move(responses_.front());
+          responses_.pop_front();
+        }
+      }
+      for (size_t i = 0; i < count; ++i) {
+        batch[i]();
+        batch[i] = nullptr;
+      }
+    }
+  });
+  if (!result.is_valid()) {
+    if (response_workers_ == 0) {
+      responses_.pop_back();
+      return ret;
+    }
+  } else {
+    ++response_workers_;
+    ++pending_rollbacks_;
+  }
+  return OB_SUCCESS;
 }
 
 int ObLSService::inner_create_ls_(const ObRestoreStatus &restore_status,
@@ -229,19 +347,18 @@ int ObLSService::publish_ls_(ObLS *ls)
   return ret;
 }
 
-int ObLSService::create_ls(const share::ObServerRole &server_role)
+int ObLSService::create_ls()
 {
   int ret = OB_SUCCESS;
   LOG_INFO("create_ls begin");
   DEBUG_SYNC(BEFORE_CREATE_USER_LS);
 
   ObCreateLSCommonArg arg;
-  arg.server_role_ = server_role;
+  arg.server_role_ = share::PRIMARY_SERVER_ROLE;
   arg.restore_status_ = ObRestoreStatus(ObRestoreStatus::Status::NONE);
   arg.create_scn_ = SCN::base_scn();
   arg.wal_base_info_.generate_by_default();
   arg.wal_base_info_.prev_log_info_.scn_ = arg.create_scn_;
-  arg.need_create_inner_tablet_ = true;
   if (OB_FAIL(create_ls_(arg))) {
   }
   FLOG_INFO("create_ls finish", K(ret));
@@ -250,22 +367,39 @@ int ObLSService::create_ls(const share::ObServerRole &server_role)
 
 int ObLSService::create_ls_for_restore(
     const wal::BaseInfo &wal_base_info,
-    const SCN &restore_checkpoint_scn)
+    const SCN &restore_checkpoint_scn,
+    const std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
+  uint64_t transaction_replay_lsn = 0;
   ObCreateLSCommonArg arg;
   if (!wal_base_info.is_valid() || !restore_checkpoint_scn.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid physical restore replay base",
         K(ret), K(wal_base_info), K(restore_checkpoint_scn));
   } else {
+    namespace native_tx = transaction::transaction_rs;
+    const auto position = native_tx::inspect_transaction_checkpoint(
+        {transaction_checkpoint.data(), transaction_checkpoint.size()});
+    if (position.code != native_tx::Code::Ok) {
+      ret = OB_CHECKSUM_ERROR;
+    } else if (position.replay_lsn < wal_base_info.curr_lsn_.val_ ||
+               position.replay_scn < restore_checkpoint_scn.get_val_for_logservice()) {
+      ret = OB_STATE_NOT_MATCH;
+    } else {
+      transaction_replay_lsn = position.replay_lsn;
+    }
+  }
+  if (OB_SUCC(ret)) {
     arg.server_role_ = share::RESTORE_SERVER_ROLE;
     arg.restore_status_ = ObRestoreStatus(ObRestoreStatus::Status::RESTORE_DOING);
     arg.create_scn_ = restore_checkpoint_scn;
     arg.wal_base_info_ = wal_base_info;
-    arg.need_create_inner_tablet_ = false;
   }
   if (OB_SUCC(ret) && OB_FAIL(create_ls_(arg))) {
+  } else if (OB_SUCC(ret)) {
+    ret = STORAGE_META_SERVICE.write_transaction_checkpoint(
+        transaction_replay_lsn, {transaction_checkpoint.data(), transaction_checkpoint.size()});
   }
   return ret;
 }
@@ -448,19 +582,177 @@ int ObLSService::get_ls(ObLS *&ls)
   return ret;
 }
 
-int ObLSService::fence_local_transactions(const int64_t deadline_us)
+bool ObLSService::get_rust_read_retention_floor(int64_t &version)
+{
+  ObLS *ls = nullptr;
+  if (OB_SUCCESS != get_ls(ls)) {
+    return false;
+  }
+  TransactionEngineLease lease;
+  const int64_t deadline = ObTimeUtility::current_time() + 1000;
+  version = 0;
+  if (OB_SUCCESS == lease_transaction_engine(lease, deadline)) {
+    const uint64_t floor = lease.get()->oldest_readable_version();
+    if (floor <= INT64_MAX) {
+      version = static_cast<int64_t>(floor);
+    }
+  }
+  return true;
+}
+
+template <typename Visit>
+int ObLSService::with_transaction_runtime_(const int64_t deadline_us, Visit visit)
+{
+  int ret = OB_SUCCESS;
+  ObLS *ls = nullptr;
+  ObMutexGuardWithTimeout change_guard(change_lock_, deadline_us);
+  if (OB_FAIL(change_guard.get_ret())) {
+  } else if (!is_running_ || is_stopped_) {
+    ret = OB_NOT_RUNNING;
+  } else if (OB_FAIL(get_ls(ls))) {
+  } else {
+    ObLSLockGuard lock_ls(ls, ls->lock_, LSLOCKALL, 0, deadline_us);
+    if (!lock_ls.locked()) {
+      ret = OB_TIMEOUT;
+    } else if (!ls->running_state_.is_running() || !ls->rust_transaction_runtime_) {
+      ret = OB_EAGAIN;
+    } else {
+      ret = visit(*ls, *ls->rust_transaction_runtime_);
+    }
+  }
+  return ret;
+}
+
+int ObLSService::lease_transaction_engine(TransactionEngineLease &lease,
+                                          const int64_t deadline_us)
+{
+  lease.reset();
+  return with_transaction_runtime_(deadline_us, [&](ObLS &, RustTransactionRuntime &runtime) {
+    return runtime.lease_engine(lease);
+  });
+}
+
+static int transaction_replay_frontier(const bool local_append, SCN &replayed_scn)
+{
+  if (local_append) {
+    return OB_SUCCESS;
+  }
+  auto *log_service = share::server_service<logservice::ObLogService>();
+  return log_service == nullptr ? OB_NOT_INIT : log_service->get_max_replayed_scn(replayed_scn);
+}
+
+int ObLSService::admit_transaction_read(
+    std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> &snapshot,
+    const int64_t deadline_us, const bool include_applied_wal)
+{
+  snapshot.reset();
+  return with_transaction_runtime_(deadline_us, [&](ObLS &ls, RustTransactionRuntime &runtime) {
+    SCN replayed_scn;
+    const int ret = transaction_replay_frontier(ls.is_local_append_mode_, replayed_scn);
+    return ret == OB_SUCCESS ? runtime.admit_read(replayed_scn, snapshot, include_applied_wal) : ret;
+  });
+}
+
+int ObLSService::refresh_bounded_transaction_read(const int64_t deadline_us)
+{
+  return with_transaction_runtime_(deadline_us, [&](ObLS &ls, RustTransactionRuntime &runtime) {
+    SCN replayed_scn;
+    const int ret = transaction_replay_frontier(ls.is_local_append_mode_, replayed_scn);
+    return ret == OB_SUCCESS ? runtime.refresh_bounded_read(replayed_scn) : ret;
+  });
+}
+
+int ObLSService::admit_bounded_transaction_read(
+    std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> &snapshot,
+    const int64_t max_stale_us, const int64_t deadline_us)
+{
+  snapshot.reset();
+  const int64_t allowed_stale_us = transaction::ObWeakReadUtil::enable_monotonic_weak_read()
+      ? -1 : max_stale_us;
+  return with_transaction_runtime_(deadline_us, [&](ObLS &ls, RustTransactionRuntime &runtime) {
+    SCN replayed_scn;
+    const int ret = transaction_replay_frontier(ls.is_local_append_mode_, replayed_scn);
+    return ret == OB_SUCCESS ? runtime.admit_bounded_read(replayed_scn, allowed_stale_us, snapshot) : ret;
+  });
+}
+
+int ObLSService::lookup_transaction_outcome(const uint64_t transaction_id,
+    transaction::transaction_rs::TransactionResult &outcome, const int64_t deadline_us)
+{
+  if (transaction_id == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return with_transaction_runtime_(deadline_us, [&](ObLS &, RustTransactionRuntime &runtime) {
+    return runtime.lookup_outcome(transaction_id, outcome);
+  });
+}
+
+int ObLSService::get_transaction_snapshot_version(SCN &version)
+{
+  int ret = OB_SUCCESS;
+  std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> view;
+  if (OB_FAIL(admit_transaction_read(view, ObTimeUtility::current_time() + 100000))) {
+  } else if ((*view)->version() >= OB_MAX_SCN_TS_NS) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = version.convert_for_tx(static_cast<int64_t>((*view)->version()));
+  }
+  return ret;
+}
+
+int ObLSService::get_weak_read_snapshot_version(const int64_t max_stale_us, SCN &version)
 {
   int ret = OB_SUCCESS;
   ObLS *ls = nullptr;
   if (OB_FAIL(get_ls(ls))) {
-    LOG_WARN("failed to get local log stream while fencing transactions", K(ret));
-  } else if (OB_ISNULL(ls)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ls->block_tx())) {
-    LOG_WARN("failed to block local transactions", K(ret));
+  } else {
+    version = ls->get_ls_wrs_handler()->get_ls_weak_read_ts();
+    if (!version.is_valid_and_not_min()) {
+      ret = transaction::ObWeakReadUtil::generate_min_weak_read_version(version);
+    }
+  }
+  if (OB_SUCC(ret) && max_stale_us >= 0
+      && !transaction::ObWeakReadUtil::enable_monotonic_weak_read()) {
+    SCN gts;
+    SCN staleness_boundary;
+    if (OB_FAIL(OB_TS_MGR.get_gts(gts))) {
+    } else {
+      const int64_t now = std::max(ObTimeUtility::current_time(), gts.convert_to_ts());
+      staleness_boundary.convert_from_ts(now - max_stale_us);
+      version = SCN::max(version, staleness_boundary);
+    }
+  }
+  return ret;
+}
+
+namespace
+{
+int check_rust_transaction_drain(const transaction::transaction_rs::Code code)
+{
+  using transaction::transaction_rs::Code;
+  switch (code) {
+    case Code::Ok: return OB_SUCCESS;
+    case Code::ApplyPending: return OB_EAGAIN;
+    case Code::Fenced:
+    case Code::AdmissionClosed:
+    case Code::LocalAppendDisabled: return OB_NOT_MASTER;
+    case Code::WalError: return OB_IO_ERROR;
+    default: return OB_ERR_UNEXPECTED;
+  }
+}
+}
+
+int ObLSService::fence_local_transactions(const int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  TransactionEngineLease lease;
+  if (OB_FAIL(lease_transaction_engine(lease, deadline_us))) {
+    LOG_WARN("failed to lease local transaction engine while fencing transactions", K(ret));
+  } else {
+    ret = check_rust_transaction_drain(lease.get()->close_admission());
   }
   while (OB_SUCC(ret)) {
-    if (OB_FAIL(ls->check_all_tx_clean_up())) {
+    if (OB_FAIL(check_rust_transaction_drain(lease.get()->check_transactions_drained()))) {
       if (OB_EAGAIN == ret && ObTimeUtility::current_time() < deadline_us) {
         ret = OB_SUCCESS;
         ob_usleep(1000);
@@ -489,7 +781,7 @@ int ObLSService::fence_local_append(const int64_t deadline_us)
     ObLSLockGuard lock_ls(ls, ls->lock_, 0, LSLOCKALL, deadline_us);
     if (!lock_ls.locked()) {
       ret = OB_TIMEOUT;
-    } else if (OB_FAIL(ls->fence_local_append_())) {
+    } else if (OB_FAIL(ls->fence_local_append_(deadline_us))) {
       LOG_WARN("failed to fence local append", K(ret));
     }
   }
@@ -523,8 +815,11 @@ int ObLSService::activate_local_append()
     LOG_WARN("failed to get local log stream", K(ret));
   } else if (OB_ISNULL(ls)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ls->activate_local_append_())) {
-    LOG_WARN("failed to activate local append", K(ret));
+  } else {
+    ObLSLockGuard lock_ls(ls);
+    if (OB_FAIL(ls->activate_local_append_())) {
+      LOG_WARN("failed to activate local append", K(ret));
+    }
   }
   return ret;
 }
@@ -625,8 +920,6 @@ int ObLSService::create_ls_(const ObCreateLSCommonArg &arg)
       } else if (OB_BREAK_FAIL(ls->create_ls(arg.wal_base_info_))) {
         LOG_WARN("enable ls wal failed", K(ret), K(ls_meta));
       } else if (FALSE_IT(state = ObLSCreateState::CREATE_STATE_WAL_ENABLED)) {
-      } else if (arg.need_create_inner_tablet_ && OB_FAIL(ls->create_ls_inner_tablet(arg.create_scn_))) {
-      } else if (FALSE_IT(state = ObLSCreateState::CREATE_STATE_INNER_TABLET_CREATED)) {
       } else if (OB_BREAK_FAIL(ls->finish_create_ls())) {
       } else if (FALSE_IT(state = ObLSCreateState::CREATE_STATE_FINISH)) {
       } else if (OB_BREAK_FAIL(post_create_ls_(arg.server_role_.is_restore(), ls))) {
@@ -659,16 +952,7 @@ void ObLSService::del_ls_after_create_ls_failed_(ObLSCreateState& in_ls_create_s
           ls_create_state = ObLSCreateState::CREATE_STATE_INIT;
         }
       } else {
-        if (ls_create_state >= ObLSCreateState::CREATE_STATE_INNER_TABLET_CREATED) {
-          if (OB_TMP_FAIL(ls->remove_ls_inner_tablet())) {
-            need_retry = true;
-            LOG_WARN("remove ls inner tablet failed", K(tmp_ret));
-          } else {
-            ls_create_state = ObLSCreateState::CREATE_STATE_WAL_ENABLED;
-          }
-        }
-        if (OB_TMP_FAIL(tmp_ret)) {
-        } else if (ls_create_state >= ObLSCreateState::CREATE_STATE_WAL_ENABLED) {
+        if (ls_create_state >= ObLSCreateState::CREATE_STATE_WAL_ENABLED) {
           if (OB_TMP_FAIL(ls->remove_ls())) {
             need_retry = true;
             LOG_WARN("ls inner remove failed", K(tmp_ret));
@@ -745,60 +1029,8 @@ ObMdsThrottleGuard::~ObMdsThrottleGuard()
   finish_tx_share_throttle<ObMdsAllocator>(throttle_tool_, for_replay_, abs_expire_time_, mds_throttled_alloc);
 }
 
-ObTxDataThrottleGuard::~ObTxDataThrottleGuard()
-{
-  finish_tx_share_throttle<ObTxDataAllocator>(throttle_tool_, for_replay_, abs_expire_time_, tx_data_throttled_alloc);
-}
-
-}  // namespace share
-}  // namespace oceanbase
-
-// Transaction-data allocator implementation.
-namespace oceanbase
-{
-namespace share
-{
-
-OB_WEAK_SYMBOL int ObTxDataAllocator::init(const char *label)
-{
-  int ret = OB_SUCCESS;
-  ObMemAttr mem_attr;
-  mem_attr.label_ = label;
-  mem_attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
-  ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
-  throttle_tool_ = &(share_mem_alloc_mgr->share_resource_throttle_tool());
-  if (IS_INIT){
-    ret = OB_INIT_TWICE;
-    SHARE_LOG(WARN, "init tx-data allocator twice", KR(ret), KPC(this));
-  } else if (OB_ISNULL(throttle_tool_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SHARE_LOG(WARN, "throttle tool is unexpected null", KP(throttle_tool_), KP(share_mem_alloc_mgr));
-  } else if (OB_FAIL(slice_allocator_.init(
-                 storage::TX_DATA_SLICE_SIZE, OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_, mem_attr))) {
-  } else {
-    slice_allocator_.set_nway(ObTxDataAllocator::ALLOC_TX_DATA_MAX_CONCURRENCY);
-    is_inited_ = true;
-  }
-  return ret;
-}
-
-
-OB_WEAK_SYMBOL void *ObTxDataAllocator::alloc(const bool enable_throttle, const int64_t abs_expire_time)
-{
-  // do throttle if needed
-  if (OB_LIKELY(enable_throttle)) {
-    throttle_tool_->alloc_and_record_resource<ObTxDataAllocator>(
-        storage::TX_DATA_SLICE_SIZE, abs_expire_time, tx_data_throttled_alloc);
-  }
-
-  // allocate memory
-  void *res = slice_allocator_.alloc();
-  return res;
-}
-
-
-}  // namespace share
-}  // namespace oceanbase
+} // namespace share
+} // namespace oceanbase
 
 // from share::ObShareUtil demoted  storage free function(A-set member-split cleanup)
 namespace oceanbase

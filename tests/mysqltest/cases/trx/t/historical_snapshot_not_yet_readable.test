@@ -1,0 +1,26 @@
+CREATE TABLE history_probe (id INT PRIMARY KEY, value INT);
+INSERT INTO history_probe VALUES (1, 10);
+# Allow a background write between samples. An idle read should leave the WAL tail in place.
+--disable_query_log
+let $tries = 8;
+while ($tries)
+{
+    SELECT end_lsn INTO @before_lsn FROM oceanbase.__all_virtual_log_stat;
+    SELECT CURRENT_SCN() INTO @readable_scn;
+    SELECT end_lsn = @before_lsn INTO @unchanged FROM oceanbase.__all_virtual_log_stat;
+    dec $tries;
+    if (`SELECT @unchanged`)
+    {
+        let $tries = 0;
+    }
+}
+--enable_query_log
+SELECT @unchanged AS idle_read_preserved_wal;
+SET @unreadable_scn = @readable_scn + 86400000000000;
+
+--replace_regex /SCN [0-9]+ is beyond the maximum readable SCN [0-9]+/SCN <requested> is beyond the maximum readable SCN <maximum>/
+--error 9144
+SELECT value FROM history_probe AS OF SNAPSHOT @unreadable_scn;
+SELECT CURRENT_SCN() < @unreadable_scn AS still_below_request;
+SELECT value FROM history_probe AS OF SNAPSHOT @readable_scn;
+DROP TABLE history_probe;

@@ -17,6 +17,7 @@
 #ifndef _OCEANBASE_ROOTSERVER_OB_DDL_SERVICE_H_
 #define _OCEANBASE_ROOTSERVER_OB_DDL_SERVICE_H_
 
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "lib/ob_define.h"
 #include <inttypes.h>
 #include "share/ob_define.h"
@@ -42,6 +43,10 @@
 
 namespace oceanbase
 {
+namespace transaction
+{
+enum class ObTxDataSourceType : int64_t;
+}
 namespace common
 {
 using ObAddrIArray = ObIArray<ObAddr>;
@@ -158,8 +163,11 @@ public:
 
 
   virtual int alter_table(obcall::ObAlterTableArg &alter_table_arg,
-                          obcall::ObAlterTableRes &res);
+                          obcall::ObAlterTableRes &res,
+                          int64_t check_task_id = 0);
   virtual int drop_table(const obcall::ObDropTableArg &drop_table_arg, const obcall::ObDDLRes &res);
+  int retire_index(const obcall::ObDropTableArg &drop_table_arg, const obcall::ObDropIndexArg &index_arg,
+                   const obcall::ObDDLRes &res);
   int check_table_exists(const obcall::ObTableItem &table_item,
                          const share::schema::ObTableType expected_table_type,
                          share::schema::ObSchemaGetterGuard &guard,
@@ -748,7 +756,7 @@ static int get_runtime_schema_guard_with_version_in_inner_table(share::schema::O
   // lock table, unlock when ddl trans end
   int lock_table(ObMySQLTransaction &trans,
                  const ObSimpleTableSchemaV2 &table_schema,
-                 const transaction::tablelock::ObTableLockOwnerID owner_id = ObTableLockOwnerID::default_owner(),
+                 const transaction::tablelock::ObTableLockOwnerID owner_id = transaction::tablelock::ObTableLockOwnerID::default_owner(),
                  const transaction::tablelock::ObTableLockPriority lock_priority
                  = transaction::tablelock::ObTableLockPriority::NORMAL,
                  const int64_t timeout_us = 0);
@@ -778,6 +786,8 @@ static int get_runtime_schema_guard_with_version_in_inner_table(share::schema::O
     const bool need_redistribute_column_id,
     share::schema::ObTableSchema &new_table_schema);
 private:
+  int drop_table_impl_(const obcall::ObDropTableArg &drop_table_arg, const obcall::ObDDLRes &res,
+                       const obcall::ObDropIndexArg *retiring_index);
   static const int64_t WAIT_ELECT_LEADER_TIMEOUT_US = 120 * 1000 * 1000;  // 120s
   static const int64_t REFRESH_SCHEMA_INTERVAL_US = 500 * 1000;              //500ms
 
@@ -985,7 +995,8 @@ int check_will_be_having_domain_index_operation(
                                              bool &is_only_creata_index_on_empty_table);
   int alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                            obcall::ObAlterTableRes &res,
-                           const uint64_t data_format_version);
+                           const uint64_t data_format_version,
+                           int64_t check_task_id);
   int check_need_add_progressive_round(
     const ObTableSchema &table_schema,
     const AlterTableSchema &alter_table_schema,
@@ -1540,9 +1551,8 @@ int check_will_be_having_domain_index_operation(
       bool &is_add_lob,
       const bool is_hybrid_vector_column=false);
   int lock_tables_of_database_for_drop(const share::schema::ObDatabaseSchema &database_schema,
-                                       ObMySQLTransaction &trans);
-  int lock_tables_in_recyclebin(const share::schema::ObDatabaseSchema &database_schema,
-                                ObMySQLTransaction &trans);
+                                       ObMySQLTransaction &trans,
+                                       const bool use_tablet_retirement);
   int get_dropping_domain_index_invisiable_aux_table_schema(const uint64_t data_table_id,
       const uint64_t index_table_id,
       const bool is_fts_index,
@@ -1578,6 +1588,20 @@ public:
                          common::ObSqlString &sql);
 
   int check_fts_index_conflict(const uint64_t table_id);
+  int retire_document_index(
+      const ObTableSchema &index_schema,
+      ObTableSchema &data_schema,
+      ObSchemaGetterGuard &schema_guard,
+      ObDDLOperator &ddl_operator,
+      ObMySQLTransaction &trans,
+      const ObString *ddl_stmt_str = nullptr);
+  int retire_document_index_tables(
+      const common::ObIArray<ObTableSchema> &tables,
+      ObTableSchema &data_schema,
+      ObSchemaGetterGuard &schema_guard,
+      ObDDLOperator &ddl_operator,
+      ObMySQLTransaction &trans,
+      const ObString *ddl_stmt_str = nullptr);
   
   int check_vec_index_conflict(const uint64_t table_id);
 
@@ -1993,7 +2017,6 @@ public:
   int register_tx_data(const transaction::ObTxDataSourceType &type,
                        const char *buf,
                        const int64_t buf_len);
-  int register_ddl_trans_signal();
 private:
   int lock_ddl_epoch_(common::ObMySQLTransaction &trans);
 

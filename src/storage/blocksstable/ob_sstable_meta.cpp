@@ -64,7 +64,10 @@ ObSSTableBasicMeta::ObSSTableBasicMeta()
     sstable_logic_seq_(0),
     latest_row_store_type_(ObRowStoreType::MAX_ROW_STORE),
     root_macro_seq_(0),
-    tx_data_recycle_scn_(SCN::min_scn())
+    tx_data_recycle_scn_(SCN::min_scn()),
+    physical_write_upper_(-1),
+    transaction_coverage_through_(0),
+    logical_row_delta_(UNKNOWN_LOGICAL_ROW_DELTA)
 {}
 
 
@@ -109,7 +112,10 @@ bool ObSSTableBasicMeta::check_basic_meta_equality(const ObSSTableBasicMeta &oth
       && compressor_type_ == other.compressor_type_
       && latest_row_store_type_ == other.latest_row_store_type_
       && root_macro_seq_ == other.root_macro_seq_
-      && tx_data_recycle_scn_ == other.tx_data_recycle_scn_;
+      && tx_data_recycle_scn_ == other.tx_data_recycle_scn_
+      && physical_write_upper_ == other.physical_write_upper_
+      && transaction_coverage_through_ == other.transaction_coverage_through_
+      && logical_row_delta_ == other.logical_row_delta_;
 }
 
 bool ObSSTableBasicMeta::is_valid() const
@@ -138,7 +144,9 @@ bool ObSSTableBasicMeta::is_valid() const
            && root_row_store_type_ < ObRowStoreType::MAX_ROW_STORE
            && is_latest_row_store_type_valid()
            && root_macro_seq_ >= 0
-           && tx_data_recycle_scn_.is_valid();
+           && tx_data_recycle_scn_.is_valid()
+           && physical_write_upper_ >= -1
+           && (transaction_coverage_through_ == 0 || physical_write_upper_ >= 0);
   return ret;
 }
 
@@ -177,6 +185,9 @@ void ObSSTableBasicMeta::reset()
   latest_row_store_type_ = ObRowStoreType::MAX_ROW_STORE;
   root_macro_seq_ = 0;
   tx_data_recycle_scn_.set_min();
+  physical_write_upper_ = -1;
+  transaction_coverage_through_ = 0;
+  logical_row_delta_ = UNKNOWN_LOGICAL_ROW_DELTA;
 }
 
 DEFINE_SERIALIZE(ObSSTableBasicMeta)
@@ -224,6 +235,11 @@ DEFINE_SERIALIZE(ObSSTableBasicMeta)
                   latest_row_store_type_,
                   root_macro_seq_,
                   tx_data_recycle_scn_);
+      OB_UNIS_ENCODE_IF(physical_write_upper_, physical_write_upper_ >= 0
+          || logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
+      OB_UNIS_ENCODE_IF(transaction_coverage_through_, transaction_coverage_through_ > 0
+          || logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
+      OB_UNIS_ENCODE_IF(logical_row_delta_, logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
       if (OB_FAIL(ret)) {
       } else if (OB_UNLIKELY(length_ != pos - start_pos)) {
         ret = OB_ERR_UNEXPECTED;
@@ -291,6 +307,12 @@ int ObSSTableBasicMeta::decode_fields(const char *buf, const int64_t data_len, i
               latest_row_store_type_,
               root_macro_seq_,
               tx_data_recycle_scn_);
+  physical_write_upper_ = -1;
+  transaction_coverage_through_ = 0;
+  logical_row_delta_ = UNKNOWN_LOGICAL_ROW_DELTA;
+  OB_UNIS_DECODE_IF(physical_write_upper_, pos < data_len);
+  OB_UNIS_DECODE_IF(transaction_coverage_through_, pos < data_len);
+  OB_UNIS_DECODE_IF(logical_row_delta_, pos < data_len);
   return ret;
 }
 
@@ -331,6 +353,11 @@ DEFINE_GET_SERIALIZE_SIZE(ObSSTableBasicMeta)
               latest_row_store_type_,
               root_macro_seq_,
               tx_data_recycle_scn_);
+  OB_UNIS_ADD_LEN_IF(physical_write_upper_, physical_write_upper_ >= 0
+          || logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
+  OB_UNIS_ADD_LEN_IF(transaction_coverage_through_, transaction_coverage_through_ > 0
+          || logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
+  OB_UNIS_ADD_LEN_IF(logical_row_delta_, logical_row_delta_ != UNKNOWN_LOGICAL_ROW_DELTA);
   return len;
 }
 
@@ -574,6 +601,9 @@ int ObSSTableMeta::init_base_meta(
     basic_meta_.table_mode_ = param.table_mode_;
     basic_meta_.contain_uncommitted_row_ = param.contain_uncommitted_row_;
     basic_meta_.max_merged_trans_version_ = param.max_merged_trans_version_;
+    basic_meta_.physical_write_upper_ = param.physical_write_upper_;
+    basic_meta_.transaction_coverage_through_ = param.transaction_coverage_through_;
+    basic_meta_.logical_row_delta_ = param.logical_row_delta_;
     basic_meta_.recycle_version_ = param.recycle_version_;
     basic_meta_.upper_trans_version_ = contain_uncommitted_row() ?
         INT64_MAX : basic_meta_.max_merged_trans_version_;

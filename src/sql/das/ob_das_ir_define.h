@@ -75,7 +75,6 @@ public:
       relevance_expr_(nullptr),
       relevance_proj_col_(nullptr),
       avg_doc_token_cnt_expr_(nullptr),
-      estimated_total_doc_cnt_(0),
       topk_limit_expr_(nullptr),
       topk_offset_expr_(nullptr),
       token_col_(nullptr),
@@ -157,8 +156,6 @@ public:
   {
     return has_block_max_scan_ ? (1 + has_inv_agg_ + has_doc_id_agg_) : -1;
   }
-  bool need_estimate_total_doc_cnt() const { return 0 != estimated_total_doc_cnt_; }
-
   INHERIT_TO_STRING_KV("ObDASBaseCtDef", ObDASBaseCtDef,
                        K_(flags),
                        KPC_(search_text),
@@ -168,7 +165,6 @@ public:
                        KPC_(relevance_expr),
                        KPC_(relevance_proj_col),
                        KPC_(avg_doc_token_cnt_expr),
-                       K_(estimated_total_doc_cnt),
                        KPC_(topk_limit_expr),
                        KPC_(topk_offset_expr),
                        K_(token_col),
@@ -183,7 +179,6 @@ public:
   ObExpr *relevance_expr_;
   ObExpr *relevance_proj_col_;
   ObExpr *avg_doc_token_cnt_expr_;
-  int64_t estimated_total_doc_cnt_;
   ObExpr *topk_limit_expr_;
   ObExpr *topk_offset_expr_;
   ObExpr *token_col_;

@@ -92,6 +92,8 @@ struct ObLobAccessCtx : public common::ObILobAccessContext
     reader_cache_()
   {}
   ObPersistLobReaderCache reader_cache_;
+  transaction::ObTxReadSnapshot snapshot_;
+  uint64_t read_scope_ = 0;
 };
 
 

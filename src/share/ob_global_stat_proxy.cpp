@@ -54,6 +54,8 @@ int ObGlobalStatProxy::set_init_value(
     ObGlobalStatItem ddl_epoch_item(list, "ddl_epoch", ddl_epoch);
     ObGlobalStatItem change_stream_applied_scn_item(list, "change_stream_applied_scn", 0);
     ObGlobalStatItem change_stream_min_dep_lsn_item(list, "change_stream_min_dep_lsn", 0);
+    ObGlobalStatItem change_stream_resume_end_item(list, "change_stream_resume_end_lsn", 0);
+    ObGlobalStatItem change_stream_resume_schema_item(list, "change_stream_resume_schema_version", 0);
 
     if (OB_FAIL(update(list))) {
     }
@@ -106,6 +108,31 @@ int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_ver
   return ret;
 }
 
+int ObGlobalStatProxy::advance_normal_schema_version(ObISQLClient &sql_client, const int64_t version)
+{
+  int ret = OB_SUCCESS;
+  int64_t affected_rows = 0;
+  ObSqlString sql;
+  if (version <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(sql.assign_fmt(
+      "UPDATE %s SET column_value = '%" PRId64 "' WHERE table_name = '__all_global_stat'"
+      " AND column_name = 'normal_schema_version' AND CAST(column_value AS SIGNED) < %" PRId64,
+      OB_ALL_CORE_TABLE_TNAME, version, version))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
+  } else if (affected_rows == 0) {
+    ObGlobalStatProxy proxy(sql_client);
+    int64_t current = 0;
+    if (OB_FAIL(proxy.get_normal_schema_version(current))) {
+    } else if (current < version) {
+      ret = OB_STATE_NOT_MATCH;
+    }
+  } else if (affected_rows != 1) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
 int ObGlobalStatProxy::set_baseline_schema_version(const int64_t baseline_schema_version)
 {
   int ret = OB_SUCCESS;
@@ -136,13 +163,31 @@ int ObGlobalStatProxy::get_snapshot_gc_scn(SCN &snapshot_gc_scn)
   return ret;
 }
 
-int ObGlobalStatProxy::set_ddl_epoch(const int64_t ddl_epoch, bool is_incremental)
+int ObGlobalStatProxy::insert_ddl_epoch(const int64_t ddl_epoch)
 {
   int ret = OB_SUCCESS;
   if (ddl_epoch < 0) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    SET_ITEM("ddl_epoch", ddl_epoch, is_incremental);
+    SET_ITEM("ddl_epoch", ddl_epoch, false);
+  }
+  return ret;
+}
+
+int ObGlobalStatProxy::advance_ddl_epoch(ObISQLClient &sql_client, const int64_t previous_epoch)
+{
+  int ret = OB_SUCCESS;
+  int64_t affected_rows = 0;
+  ObSqlString sql;
+  if (previous_epoch < 0 || previous_epoch == INT64_MAX) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(sql.assign_fmt(
+      "UPDATE %s SET column_value = '%" PRId64 "' WHERE table_name = '__all_global_stat'"
+      " AND column_name = 'ddl_epoch' AND column_value = '%" PRId64 "'",
+      OB_ALL_CORE_TABLE_TNAME, previous_epoch + 1, previous_epoch))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
+  } else if (affected_rows != 1) {
+    ret = affected_rows == 0 ? OB_EAGAIN : OB_ERR_UNEXPECTED;
   }
   return ret;
 }
@@ -438,27 +483,35 @@ int ObGlobalStatProxy::get_change_stream_applied_scn(
 }
 
 // ---------------------------------------------------------------------------
-// Change Stream: advance change_stream_min_dep_lsn in __all_global_stat.
-// Min LSN that change stream still depends on; only advance (larger value) for log recycling.
+// Save the replay floor with the catalog version at the scanned frontier.
+// The Fetcher advances both together, or clears both after draining.
 // ---------------------------------------------------------------------------
-int ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
-    common::ObISQLClient &sql_client,
-    const int64_t min_dep_lsn,
-    int64_t &affected_rows)
+int ObGlobalStatProxy::set_change_stream_replay_position(
+    const int64_t lsn, const int64_t scanned_lsn, const int64_t schema_version)
 {
-  int ret = OB_SUCCESS;
-  affected_rows = 0;
-  if (min_dep_lsn < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    if (OB_FAIL(sql.assign_fmt(
-        "UPDATE %s SET column_value = %" PRId64 " WHERE table_name = '%s' AND "
-        "column_name = '%s' AND column_value < %" PRId64,
-        OB_ALL_CORE_TABLE_TNAME, min_dep_lsn,
-        "__all_global_stat", "change_stream_min_dep_lsn", min_dep_lsn))) {
-    } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
-    }
+  if (lsn < 0 || scanned_lsn < lsn || (lsn == 0 && scanned_lsn != 0)
+      || (lsn == 0) != (schema_version == 0) || schema_version < 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObGlobalStatItem::ItemList list;
+  ObGlobalStatItem lsn_item(list, "change_stream_min_dep_lsn", lsn);
+  ObGlobalStatItem scanned_item(list, "change_stream_resume_end_lsn", scanned_lsn);
+  ObGlobalStatItem schema_item(list, "change_stream_resume_schema_version", schema_version);
+  return update(list);
+}
+
+int ObGlobalStatProxy::get_change_stream_replay_position(
+    int64_t &lsn, int64_t &scanned_lsn, int64_t &schema_version)
+{
+  ObGlobalStatItem::ItemList list;
+  ObGlobalStatItem lsn_item(list, "change_stream_min_dep_lsn", 0);
+  ObGlobalStatItem scanned_item(list, "change_stream_resume_end_lsn", 0);
+  ObGlobalStatItem schema_item(list, "change_stream_resume_schema_version", 0);
+  const int ret = get(list);
+  if (ret == OB_SUCCESS) {
+    lsn = lsn_item.value_;
+    scanned_lsn = scanned_item.value_;
+    schema_version = schema_item.value_;
   }
   return ret;
 }

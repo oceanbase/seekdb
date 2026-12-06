@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_transaction_version.h"
 #include "ob_build_index_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
@@ -123,8 +125,17 @@ int ObUniqueIndexChecker::scan_table_with_column_checksum(
       bool allow_not_ready = false;
       ObArray<bool> need_reshape;
       ObLS *ls = nullptr;
+      transaction::ObTxReadSnapshot snapshot;
+      if (param_->validation_hold_id_ != 0) {
+        const int64_t deadline = ObTimeUtility::current_time() + ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US;
+        if (OB_FAIL(data_plane::open_held_local_snapshot(param_->validation_hold_id_, deadline, snapshot))) {
+        } else if (snapshot.version().get_val_for_tx() != param.snapshot_version_) {
+          ret = OB_SNAPSHOT_DISCARDED;
+        }
+      }
 
-      if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
       } else if (OB_FAIL(ls->get_tablet_svr()->get_read_tables(param_->tablet_id_,
                                                                                ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
                                                                                param.snapshot_version_,
@@ -139,7 +150,8 @@ int ObUniqueIndexChecker::scan_table_with_column_checksum(
               true/*unique_index_checking*/))) {
       } else if (param.task_id_ >= param_->ranges_.count() || 0 > param.task_id_ ) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(local_scan.table_scan(*param.data_table_schema_, param_->tablet_id_, iterator, query_flag, param_->ranges_[param.task_id_]))) {
+      } else if (OB_FAIL(local_scan.table_scan(*param.data_table_schema_, param_->tablet_id_, iterator,
+          query_flag, param_->ranges_[param.task_id_], snapshot.local_read_view()))) {
       } else {
         const ObColDescIArray &out_cols = *param.org_col_ids_;
         for (int64_t i = 0; OB_SUCC(ret) && i < out_cols.count(); i++) {
@@ -374,7 +386,7 @@ int ObUniqueIndexChecker::check_global_index(ObIDag *dag, const int64_t task_id)
       }
     }
     if (OB_SUCC(ret) && !dag->has_set_stop()) {
-      if (OB_FAIL(context_->add_column_checksum(column_checksum))) {
+      if (OB_FAIL(context_->add_column_checksum(column_checksum, row_count))) {
       }
     }
   }
@@ -404,7 +416,7 @@ int ObUniqueIndexChecker::check_unique_index(ObIDag *dag, const int64_t task_id)
         STORAGE_LOG(INFO, "do not need to check unique for domain index", "index_id", param_->index_schema_->get_table_id());
       } else {
         if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(wait_trans_end(dag))) {
+        } else if (param_->validation_hold_id_ == 0 && OB_FAIL(wait_trans_end(dag))) {
         } else if (OB_FAIL(check_global_index(dag, task_id))) {
         }
       }
@@ -501,14 +513,15 @@ int ObUniqueCheckingDag::init(
     const int64_t task_id,
     const int64_t execution_id,
     const int64_t snapshot_version,
-    const int64_t user_parallelism)
+    const int64_t user_parallelism,
+    const uint64_t validation_hold_id)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObUniqueCheckingDag has already been inited", K(ret));
   } else if (OB_FAIL(param_.init(tablet_id, is_scan_index, index_table_id,
-                     schema_version, task_id, execution_id, snapshot_version, user_parallelism))) {
+                     schema_version, task_id, execution_id, snapshot_version, user_parallelism, validation_hold_id))) {
   } else if (OB_UNLIKELY(!param_.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
@@ -828,13 +841,21 @@ int ObUniqueCheckingMergeTask::process()
   int ret = OB_SUCCESS;
   ObArray<int64_t> column_checksum;
   ObArray<int64_t> column_ids;
+  int64_t row_count = 0;
   if (OB_SUCCESS != (context_->unique_checking_ret_)) {
-  } else if (OB_FAIL(context_->get_column_checksum_and_id(column_checksum, column_ids))) {
+  } else if (OB_FAIL(context_->get_column_checksum_and_id(column_checksum, column_ids, row_count))) {
   } else {
     if (column_ids.count() != column_checksum.count()) {
       ret = OB_ERR_UNEXPECTED;
     }
     ObArray<ObDDLChecksumItem> checksum_items;
+    ObDDLChecksumItem item;
+    item.execution_id_ = param_->execution_id_;
+    item.table_id_ = param_->is_scan_index_ ? param_->index_schema_->get_table_id()
+                                          : param_->data_table_schema_->get_table_id();
+    item.tablet_id_ = param_->tablet_id_.id();
+    item.ddl_task_id_ = param_->task_id_;
+    item.task_id_ = -param_->tablet_id_.id();
     for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
       const ObColumnSchemaV2 *column_schema = param_->data_table_schema_->get_column_schema(column_ids.at(i));
       if (NULL == column_schema) {
@@ -844,19 +865,17 @@ int ObUniqueCheckingMergeTask::process()
         ret = OB_ERR_UNEXPECTED;
         STORAGE_LOG(WARN, "error unexpected, column schema must not be NULL", K(ret), K(column_ids.at(i)));
       } else {
-        ObDDLChecksumItem item;
-        item.execution_id_ = param_->execution_id_;
-        
-        item.table_id_ = param_->is_scan_index_ ? param_->index_schema_->get_table_id() : 
-        param_->data_table_schema_->get_table_id();
-        item.tablet_id_ = param_->tablet_id_.id();
-        item.ddl_task_id_ = param_->task_id_;
         item.column_id_ = column_ids.at(i);
-        item.task_id_ = -param_->tablet_id_.id();
         item.checksum_ = column_checksum.at(i);
         if (OB_FAIL(checksum_items.push_back(item))) {
         }
       }
+    }
+    if (OB_SUCC(ret) && param_->index_schema_->is_unique_index()
+        && param_->validation_hold_id_ != 0) {
+      item.column_id_ = ObDDLChecksumItem::ROW_COUNT_COLUMN_ID;
+      item.checksum_ = row_count;
+      ret = checksum_items.push_back(item);
     }
 
     if (OB_SUCC(ret)) {
@@ -929,7 +948,8 @@ int ObUniqueCheckingParam::init(
   const int64_t task_id,
   const int64_t execution_id,
   const int64_t snapshot_version,
-  const int64_t user_parallelism)
+  const int64_t user_parallelism,
+  const uint64_t validation_hold_id)
 {
   int ret = OB_SUCCESS;
   ObMultiVersionSchemaService *schema_service = nullptr;
@@ -965,6 +985,7 @@ int ObUniqueCheckingParam::init(
         snapshot_version_ = snapshot_version;
         task_id_ = task_id;
         user_parallelism_ = user_parallelism;
+        validation_hold_id_ = validation_hold_id;
       }
     } else {
     }
@@ -1030,7 +1051,7 @@ int ObUniqueCheckingContext::init(const ObUniqueCheckingParam *param)
 }
 
 
-int ObUniqueCheckingContext::add_column_checksum(const ObIArray<int64_t> &report_col_checksums)
+int ObUniqueCheckingContext::add_column_checksum(const ObIArray<int64_t> &report_col_checksums, const int64_t row_count)
 {
   int ret = OB_SUCCESS;
   ObSpinLockGuard guard(lock_);
@@ -1038,6 +1059,7 @@ int ObUniqueCheckingContext::add_column_checksum(const ObIArray<int64_t> &report
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("error unexpected, report col checksum array count is not equal", K(ret), K(report_col_checksums.count()), K(report_column_checksums_.count()));
   } else {
+    report_row_count_ += row_count;
     for (int64_t i = 0; OB_SUCC(ret) && i < report_col_checksums.count(); ++i) {
       report_column_checksums_.at(i) += report_col_checksums.at(i);
     }
@@ -1045,12 +1067,15 @@ int ObUniqueCheckingContext::add_column_checksum(const ObIArray<int64_t> &report
   return ret;
 }
 
-int ObUniqueCheckingContext::get_column_checksum_and_id(ObIArray<int64_t> &report_col_checksums, ObIArray<int64_t> &report_col_ids)
+int ObUniqueCheckingContext::get_column_checksum_and_id(ObIArray<int64_t> &report_col_checksums,
+    ObIArray<int64_t> &report_col_ids, int64_t &row_count)
 {
   int ret = OB_SUCCESS;
   ObSpinLockGuard guard(lock_);
   if (OB_FAIL(report_col_checksums.assign(report_column_checksums_))) {
   } else if (OB_FAIL(report_col_ids.assign(report_col_ids_))) {
+  } else {
+    row_count = report_row_count_;
   }
   return ret;
 }

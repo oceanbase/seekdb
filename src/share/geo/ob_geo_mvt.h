@@ -29,12 +29,12 @@ namespace mvt { struct LayerBuilder; }
 namespace common
 {
 
-class ObILobReadService;
+struct ObLobReadOptions;
 
 class mvt_agg_result
 {
 public:
-  mvt_agg_result(common::ObIAllocator &alloc, ObILobReadService &lob_read_service);
+  mvt_agg_result(common::ObIAllocator &alloc, const ObLobReadOptions &lob_options);
   virtual ~mvt_agg_result();
   inline bool is_inited() { return inited_; }
   inline const common::ObString& get_geom_name() const { return geom_name_; }
@@ -56,7 +56,7 @@ public:
   common::ObIAllocator &allocator_;
   // for single row iterate allocator;
   common::ObIAllocator *temp_allocator_;
-  ObILobReadService &lob_read_service_;
+  const ObLobReadOptions &lob_options_;
   bool inited_;
   common::ObString lay_name_;
   common::ObString geom_name_;

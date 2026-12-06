@@ -75,7 +75,6 @@ public:
       ir_ctdef_(nullptr),
       ir_rtdef_(nullptr),
       doc_cnt_iter_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       query_tokens_(),
       force_return_docid_(false)
@@ -89,7 +88,6 @@ public:
   const ObDASIRScanCtDef *ir_ctdef_;
   ObDASIRScanRtDef *ir_rtdef_;
   ObDASIter *doc_cnt_iter_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   ObArray<ObString> query_tokens_;
   bool force_return_docid_;
@@ -138,12 +136,11 @@ protected:
   int project_docid();
   void clear_evaluated_infos();
   int init_iters(
-      transaction::ObTxDesc *tx_desc,
       transaction::ObTxReadSnapshot *snapshot,
       const ObIArray<ObString> &query_tokens);
   int init_query_tokens(const ObArray<ObString> &query_tokens);
   void release_iters();
-  int init_total_doc_cnt_param(transaction::ObTxDesc *tx_desc, transaction::ObTxReadSnapshot *snapshot);
+  int init_total_doc_cnt_param(transaction::ObTxReadSnapshot *snapshot);
   int do_total_doc_cnt();
   inline static void set_datum_int(ObDatum &datum, const ObDocIdExt &docid)
   {
@@ -162,7 +159,6 @@ protected:
   RetrievalProcType processing_type_;
   const ObDASIRScanCtDef *ir_ctdef_;
   ObDASIRScanRtDef *ir_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   common::ObTabletID domain_id_idx_tablet_id_;
   ObArray<ObString> query_tokens_;

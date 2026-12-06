@@ -19,7 +19,7 @@
 
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "lib/guard/ob_weak_guard.h"
-#include "storage/tx/ob_multi_data_source.h"  // ObRegisterMdsFlag complete type(previously hidden behind the rpc_struct include chain)
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "lib/container/ob_2d_array.h"
 #include "sql/session/ob_inner_sql_connection.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -58,7 +58,6 @@ class ObSql;
 namespace transaction
 {
 enum class ObTxDataSourceType : int64_t;
-struct ObRegisterMdsFlag;
 namespace tablelock
 {
 class ObLockRequest;
@@ -212,10 +211,7 @@ public:
 
 public:// for mds
   int register_multi_data_source(
-                                 const transaction::ObTxDataSourceType type,
-                                 const char *buf,
-                                 const int64_t buf_len,
-                                 const transaction::ObRegisterMdsFlag &register_flag = transaction::ObRegisterMdsFlag());
+      const transaction::ObTxDataSourceType type, const char *buf, int64_t buf_len);
 
 public:
   static int process_record(sql::ObResultSet &result_set,

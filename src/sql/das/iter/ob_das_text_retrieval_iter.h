@@ -25,7 +25,6 @@ namespace oceanbase
 {
 namespace transaction
 {
-class ObTxDesc;
 class ObTxReadSnapshot;
 }
 namespace sql
@@ -46,7 +45,6 @@ public:
       ir_rtdef_(nullptr),
       inv_idx_scan_iter_(nullptr),
       inv_idx_agg_iter_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       need_inv_idx_agg_reset_(true)
   {}
@@ -60,7 +58,6 @@ public:
   ObDASIRScanRtDef *ir_rtdef_;
   ObDASIter *inv_idx_scan_iter_;
   ObDASIter *inv_idx_agg_iter_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   bool need_inv_idx_agg_reset_;
 };
@@ -94,7 +91,6 @@ protected:
       const common::ObTabletID &tablet_id,
       const sql::ObDASScanCtDef *ctdef,
       ObDASScanRtDef *rtdef,
-      transaction::ObTxDesc *tx_desc,
       transaction::ObTxReadSnapshot *snapshot,
       storage::ObTableScanParam &scan_param);
   int do_doc_cnt_agg();
@@ -131,7 +127,6 @@ protected:
   ObArenaAllocator allocator_;
   const ObDASIRScanCtDef *ir_ctdef_;
   ObDASIRScanRtDef *ir_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   common::ObTabletID inv_idx_tablet_id_;
   storage::ObTableScanParam inv_idx_scan_param_;

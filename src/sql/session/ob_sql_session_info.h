@@ -416,7 +416,6 @@ public:
   ObPrivSet get_user_priv_set() const { return user_priv_set_; }
   ObPrivSet get_db_priv_set() const { return db_priv_set_; }
   void *get_iter_cache() { return iter_cache_; }
-  void *get_tx_ctx_cache(bool create);
   void set_user_priv_set(const ObPrivSet priv_set) { user_priv_set_ = priv_set; }
   void set_db_priv_set(const ObPrivSet priv_set) { db_priv_set_ = priv_set; }
   void set_show_warnings_buf(int error_code);
@@ -635,6 +634,33 @@ public:
   int restore_session(StmtSavedValue &saved_value);
   ObExecContext *get_cur_exec_ctx() { return cur_exec_ctx_; }
   const ObExecContext *get_cur_exec_ctx() const { return cur_exec_ctx_; }
+
+  // The synchronous auxiliary SELECT may borrow the active transaction's read
+  // view. Its children still use their ordinary statement ownership rules.
+  class OptimizerReadScope
+  {
+  public:
+    explicit OptimizerReadScope(ObSQLSessionInfo &session)
+      : session_(session), parent_(session.cur_exec_ctx_), previous_(session.optimizer_read_scope_)
+    {
+      session_.optimizer_read_scope_ = this;
+    }
+    ~OptimizerReadScope() { session_.optimizer_read_scope_ = previous_; }
+    OptimizerReadScope(const OptimizerReadScope &) = delete;
+    OptimizerReadScope &operator=(const OptimizerReadScope &) = delete;
+    const ObExecContext *parent() const { return parent_; }
+
+  private:
+    ObSQLSessionInfo &session_;
+    const ObExecContext *parent_;
+    const OptimizerReadScope *previous_;
+  };
+
+  bool is_optimizer_read_child(const ObExecContext *parent) const
+  {
+    return optimizer_read_scope_ != nullptr && optimizer_read_scope_->parent() == parent;
+  }
+
   int begin_nested_session(StmtSavedValue &saved_value, bool skip_cur_stmt_tables = false);
   int end_nested_session(StmtSavedValue &saved_value);
 
@@ -843,13 +869,6 @@ public:
   int64_t get_plsql_exec_time();
   int64_t get_plsql_compile_time() { return plsql_compile_time_; }
   void update_pure_sql_exec_time(int64_t elapsed_time);
-  int64_t get_tx_id_with_thread_data_lock() { 
-    ObSQLSessionInfo::LockGuard guard(get_thread_data_lock());
-    return data_plane::tx_desc_id(tx_desc_).get_id();
-  }
-public:
-  bool has_tx_level_temp_table() const
-  { return data_plane::tx_desc_has_temporary_tables(tx_desc_); }
   int close_all_ps_stmt(ObPsCache &ps_cache);
 private:
   void release_all_ps_session_info();
@@ -999,13 +1018,13 @@ private:
   //and remove the record when the SQL execution ends
   //in order to access exec ctx through session during SQL execution
   ObExecContext *cur_exec_ctx_;
+  const OptimizerReadScope *optimizer_read_scope_ = nullptr;
   ObOptimizerTraceImpl optimizer_tracer_;
   int64_t in_bytes_;
   int64_t out_bytes_;
   share::schema::ObUserLoginInfo login_info_;
   dbms_scheduler::ObDBMSSchedJobInfo *job_info_; // dbms_scheduler related.
   void *iter_cache_;
-  void *tx_ctx_cache_;
   common::ObString audit_filter_name_;
   ObExecutingSqlStatRecord executing_sql_stat_record_;
 };

@@ -20,7 +20,6 @@
 #include "storage/compaction/ob_medium_compaction_func.h"
 #include "storage/compaction/ob_schedule_tablet_func.h"
 #include "storage/compaction/ob_freeze_info_mgr.h"
-#include "storage/compaction/filter/ob_tx_data_minor_filter.h"
 #include "storage/tablet/ob_tablet_medium_info_reader.h"
 
 namespace oceanbase
@@ -109,28 +108,9 @@ int ObTabletMiniMergeCtx::prepare_schema()
   if (OB_FAIL(get_storage_schema())) {
   } else if (get_tablet_id().is_ls_inner_tablet()) {
     // for ls_inner_tablet, schema on tablet is not changed
-    if (OB_FAIL(pre_process_tx_data_table_merge())) {
-    } else {
-      static_param_.set_full_merge_and_level(true/*is_full_merge*/);
-      static_param_.read_base_version_ = 0;
-    }
-  } else if (OB_FAIL(update_storage_schema_by_memtable(*static_param_.schema_, get_tables_handle()))) {
+    static_param_.set_full_merge_and_level(true/*is_full_merge*/);
+    static_param_.read_base_version_ = 0;
   }
-  return ret;
-}
-
-int ObTabletMiniMergeCtx::pre_process_tx_data_table_merge()
-{
-  int ret = OB_SUCCESS;
-  if (is_mini_merge(get_merge_type()) && LS_TX_DATA_TABLET == get_tablet_id()) {
-    const ObTablesHandleArray &tables_handle = get_tables_handle();
-    for (int i = 0; OB_SUCC(ret) && i < tables_handle.get_count(); i++) {
-      ObITable *table = tables_handle.get_table(i);
-      if (OB_FAIL(static_cast<ObTxDataMemtable *>(table)->pre_process_for_merge())) {
-      }
-    }
-  }
-  time_guard_click(ObStorageCompactionTimeGuard::PRE_PROCESS_TX_TABLE);
   return ret;
 }
 
@@ -265,7 +245,7 @@ int ObTabletMiniMergeCtx::update_tablet_directly(ObGetMergeTablesResult &get_mer
   int tmp_ret = OB_SUCCESS;
   ObUpdateTableStoreParam param;
   ObTabletHandle new_tablet_handle;
-  if (OB_FAIL(static_param_.get_basic_info_from_result(get_merge_table_result))) {
+  if (OB_FAIL(static_param_.get_basic_info_from_result(get_merge_table_result, *get_tablet()))) {
   } else if (OB_FAIL(get_storage_schema())) {
   } else if (OB_FAIL(build_update_table_store_param(nullptr/*sstable*/, param))) {
   } else if (OB_FAIL(get_ls()->update_tablet_table_store(
@@ -333,45 +313,6 @@ int ObTabletExeMergeCtx::get_tables_by_key(ObGetMergeTablesResult &get_merge_tab
     } // end of for
     if (OB_SUCC(ret) && get_merge_table_result.handle_.get_count() != table_key_array.count()) {
       ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
-
-int ObTabletExeMergeCtx::prepare_compaction_filter()
-{
-  int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  if (!get_tablet_id().is_ls_inner_tablet()) {
-    // init compaction filter for minor merge in TxDataTable
-  } else if (OB_UNLIKELY(!get_tablet_id().is_ls_tx_data_tablet())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!static_param_.scn_range_.start_scn_.is_base_scn()) {
-    FLOG_INFO ("Skip filtering because this minor merge does not contain the oldest minor sstable",
-      K(static_param_.scn_range_));
-  } else if (OB_ISNULL(buf = mem_ctx_.alloc(sizeof(ObTxDataMinorFilter)))) {
-    // trans status filter is not neccesary for tx minor
-  } else {
-    ObTxDataMinorFilter *compaction_filter = new(buf) ObTxDataMinorFilter();
-    ObTxTableGuard guard;
-    share::SCN recycle_scn = share::SCN::min_scn();
-    const ObTabletMergeDagParam &param = get_dag_param();
-    int tmp_ret = OB_SUCCESS;
-
-    if (OB_TMP_FAIL(get_ls()->get_tx_table_guard(guard))) {
-    } else if (OB_UNLIKELY(!guard.is_valid())) {
-      tmp_ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("tx table guard is invalid", K(tmp_ret), K(param), K(guard));
-    } else if (OB_TMP_FAIL(guard.get_recycle_scn(recycle_scn))) {
-    } else if (OB_TMP_FAIL(compaction_filter->init(recycle_scn, ObTxTable::get_filter_col_idx()))) {
-    } else {
-      filter_ctx_.compaction_filter_ = compaction_filter;
-      FLOG_INFO("success to init compaction filter", K(tmp_ret), K(recycle_scn));
-    }
-
-    if (OB_SUCCESS != tmp_ret && OB_NOT_NULL(buf)) {
-      mem_ctx_.free(buf);
-      buf = nullptr;
     }
   }
   return ret;

@@ -144,7 +144,8 @@ namespace share
 
 int ObTabletMappingTableOperator::batch_update(
     common::ObISQLClient &sql_proxy,
-    const ObIArray<ObTabletTablePair> &infos)
+    const ObIArray<ObTabletTablePair> &infos,
+    const bool replace_existing)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(infos.empty())) {
@@ -153,7 +154,7 @@ int ObTabletMappingTableOperator::batch_update(
     int64_t start_idx = 0;
     int64_t end_idx = min(MAX_BATCH_COUNT, infos.count());
     while (OB_SUCC(ret) && start_idx < end_idx) {
-      if (OB_FAIL(inner_batch_update_by_sql_(sql_proxy, infos, start_idx, end_idx))) {
+      if (OB_FAIL(inner_batch_update_by_sql_(sql_proxy, infos, start_idx, end_idx, replace_existing))) {
       } else {
         start_idx = end_idx;
         end_idx = min(start_idx + MAX_BATCH_COUNT, infos.count());
@@ -191,7 +192,8 @@ int ObTabletMappingTableOperator::inner_batch_update_by_sql_(
     common::ObISQLClient &sql_proxy,
     const ObIArray<ObTabletTablePair> &infos,
     const int64_t start_idx,
-    const int64_t end_idx)
+    const int64_t end_idx,
+    const bool replace_existing)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(infos.empty()
@@ -213,7 +215,9 @@ int ObTabletMappingTableOperator::inner_batch_update_by_sql_(
       } else if (OB_FAIL(dml_splicer.finish_row())) {
       }
     }
-    if (FAILEDx(dml_splicer.splice_batch_insert_update_sql(OB_ALL_TABLET_TO_TABLE_TNAME, sql))) {
+    if (FAILEDx(replace_existing
+        ? dml_splicer.splice_batch_insert_update_sql(OB_ALL_TABLET_TO_TABLE_TNAME, sql)
+        : dml_splicer.splice_batch_insert_sql(OB_ALL_TABLET_TO_TABLE_TNAME, sql))) {
     } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
     } else {
     }

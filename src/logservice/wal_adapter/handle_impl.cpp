@@ -85,6 +85,9 @@ int HandleImpl::init(::rust::Box<wal_rs::Stream> stream)
     stream_.emplace(std::move(stream));
     ret = from_rust_code(wal_rs::status_ffi(**stream_));
     if (OB_SUCC(ret)) {
+      ret = from_rust_code(wal_rs::set_local_append_enabled_ffi(**stream_, false));
+    }
+    if (OB_SUCC(ret)) {
       ret = from_rust_code(wal_rs::set_flush_callback_ffi(
           **stream_, reinterpret_cast<uint8_t *>(&fs_cb_wrapper_)));
     }
@@ -132,6 +135,49 @@ int HandleImpl::submit_log(const char *buf, const int64_t buf_len, const SCN &re
     if (OB_SUCC(ret)) {
       lsn = LSN(result.lsn);
       assign_scn(scn, result.scn);
+    }
+  }
+  return ret;
+}
+
+int HandleImpl::clone_stream(std::optional<::rust::Box<wal_rs::Stream>> &stream) const
+{
+  RLockGuard guard(lock_);
+  if (!is_inited_ || !stream_) {
+    return OB_NOT_INIT;
+  }
+  stream.emplace(wal_rs::clone_stream_ffi(**stream_));
+  return OB_SUCCESS;
+}
+
+
+int HandleImpl::set_local_append_enabled(const bool enabled)
+{
+  RLockGuard guard(lock_);
+  return is_inited_
+      ? from_rust_code(wal_rs::set_local_append_enabled_ffi(**stream_, enabled))
+      : OB_NOT_INIT;
+}
+
+int HandleImpl::wait_fenced_local_append(const uint64_t timeout_us) const
+{
+  RLockGuard guard(lock_);
+  return is_inited_
+      ? from_rust_code(wal_rs::wait_fenced_local_append_ffi(**stream_, timeout_us))
+      : OB_NOT_INIT;
+}
+
+int HandleImpl::get_apply_progress(SCN &end_scn, bool &has_pending) const
+{
+  RLockGuard guard(lock_);
+  int ret = OB_SUCCESS;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else {
+    const auto progress = wal_rs::apply_progress_ffi(**stream_);
+    if (OB_SUCC(ret = from_rust_code(progress.code))) {
+      assign_scn(end_scn, progress.end_scn);
+      has_pending = progress.has_pending;
     }
   }
   return ret;

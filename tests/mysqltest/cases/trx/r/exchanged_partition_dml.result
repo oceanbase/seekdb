@@ -1,0 +1,135 @@
+CREATE TABLE tx_exchanged (id INT PRIMARY KEY, tag VARCHAR(30), KEY tag_idx(tag))
+PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN(15), PARTITION p2 VALUES LESS THAN(35), PARTITION p3 VALUES LESS THAN(50));
+CREATE TABLE tx_spare (id INT PRIMARY KEY, tag VARCHAR(30), KEY tag_idx(tag));
+INSERT INTO tx_exchanged VALUES (1,'outside'),(22,'original'),(42,'outside');
+INSERT INTO tx_spare VALUES (90,'update'),(200,'delete'),(32,'remain');
+ALTER TABLE tx_exchanged EXCHANGE PARTITION p2 WITH TABLE tx_spare WITHOUT VALIDATION;
+START TRANSACTION;
+DELETE FROM tx_exchanged WHERE tag='delete';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+90	update
+ROLLBACK;
+UPDATE tx_exchanged SET tag='new' WHERE tag='update';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+90	new
+200	delete
+UPDATE tx_exchanged SET id=41 WHERE tag='new';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+200	delete
+SELECT id,tag FROM tx_exchanged PARTITION(p3) ORDER BY id;
+id	tag
+41	new
+42	outside
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_idx) WHERE tag='new';
+id	tag
+41	new
+DELETE FROM tx_exchanged WHERE tag='delete';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_idx) WHERE tag='delete';
+id	tag
+DROP TABLE tx_exchanged, tx_spare;
+CREATE TABLE tx_exchanged (id INT PRIMARY KEY, tag VARCHAR(30), KEY tag_idx(tag), KEY tag_global_idx(tag) GLOBAL)
+PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN(15), PARTITION p2 VALUES LESS THAN(35), PARTITION p3 VALUES LESS THAN(50));
+CREATE TABLE tx_spare (id INT PRIMARY KEY, tag VARCHAR(30), KEY tag_idx(tag));
+CREATE VIEW tx_view AS SELECT id, tag FROM tx_exchanged;
+INSERT INTO tx_exchanged VALUES (1,'outside'),(22,'original'),(42,'outside');
+INSERT INTO tx_spare VALUES (90,'update'),(200,'delete'),(32,'remain');
+ALTER TABLE tx_exchanged EXCHANGE PARTITION p2 WITH TABLE tx_spare WITHOUT VALIDATION;
+START TRANSACTION;
+EXPLAIN DELETE /*+ NO_REWRITE */ FROM tx_view WHERE tag='delete';
+Query Plan
+=================================================================
+|ID|OPERATOR                 |NAME        |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |PX COORDINATOR           |            |1       |20          |
+|1 |└─EXCHANGE OUT DISTR     |:EX10000    |1       |20          |
+|2 |  └─PX PARTITION ITERATOR|            |1       |19          |
+|3 |    └─DELETE             |            |1       |19          |
+|4 |      └─SUBPLAN SCAN     |tx_view     |1       |7           |
+|5 |        └─TABLE FULL SCAN|tx_exchanged|5       |7           |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil), rowset=16
+  1 - output(nil), filter(nil), rowset=16
+      dop=1
+  2 - output(nil), filter(nil), rowset=16
+      partition wise, force partition granule
+  3 - output(nil), filter(nil)
+      table_columns([{tx_view: ({tx_exchanged: (tx_view.id, tx_view.tag)})}])
+  4 - output([tx_view.id], [tx_view.tag]), filter([tx_view.tag = 'delete']), rowset=16
+      access([tx_view.id], [tx_view.tag])
+  5 - output([tx_exchanged.id], [tx_exchanged.tag]), filter(nil), rowset=16
+      access([tx_exchanged.id], [tx_exchanged.tag]), partitions(p[0-2])
+      is_index_back=false, is_global_index=false,
+      range_key([tx_exchanged.id]), range(MIN ; MAX)always true
+DELETE /*+ NO_REWRITE */ FROM tx_view WHERE tag='delete';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+90	update
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='delete';
+id	tag
+ROLLBACK;
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='delete';
+id	tag
+200	delete
+UPDATE /*+ NO_REWRITE */ tx_view SET tag='new' WHERE tag='update';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+90	new
+200	delete
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='new';
+id	tag
+90	new
+START TRANSACTION;
+UPDATE /*+ NO_REWRITE */ tx_view SET id=41 WHERE tag='new';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+200	delete
+SELECT id,tag FROM tx_exchanged PARTITION(p3) ORDER BY id;
+id	tag
+41	new
+42	outside
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='new';
+id	tag
+41	new
+ROLLBACK;
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+90	new
+200	delete
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='new';
+id	tag
+90	new
+UPDATE /*+ NO_REWRITE */ tx_view SET id=41 WHERE tag='new';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+200	delete
+SELECT id,tag FROM tx_exchanged PARTITION(p3) ORDER BY id;
+id	tag
+41	new
+42	outside
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='new';
+id	tag
+41	new
+DELETE /*+ NO_REWRITE */ FROM tx_view WHERE tag='delete';
+SELECT id,tag FROM tx_exchanged PARTITION(p2) ORDER BY id;
+id	tag
+32	remain
+SELECT id,tag FROM tx_exchanged FORCE INDEX(tag_global_idx) WHERE tag='delete';
+id	tag
+DROP VIEW tx_view;
+DROP TABLE tx_exchanged, tx_spare;

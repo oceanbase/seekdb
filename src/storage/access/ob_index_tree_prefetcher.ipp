@@ -233,7 +233,7 @@ inline int ObIndexTreePrefetcher::lookup_in_index_tree(ObSSTableReadHandle &read
       if (OB_UNLIKELY(OB_ITER_END != ret)) {
       }
     } else if (index_block_info.is_macro_node()
-               && OB_FAIL(check_bloom_filter(index_block_info, false, read_handle))) {
+               && OB_FAIL(check_bloom_filter(index_block_info, read_handle))) {
     } else if (ObSSTableRowState::NOT_EXIST == read_handle.row_state_) {
       found = true;
     } else {
@@ -297,7 +297,6 @@ inline int ObIndexTreePrefetcher::last_handle_hit(const ObMicroIndexInfo &block_
 
 inline int ObIndexTreePrefetcher::check_bloom_filter(
     const ObMicroIndexInfo &index_info,
-    const bool is_multi_check,
     ObSSTableReadHandle &read_handle)
 {
   int ret = OB_SUCCESS;
@@ -308,21 +307,6 @@ inline int ObIndexTreePrefetcher::check_bloom_filter(
     const MacroBlockId macro_id = index_info.get_macro_id();
     if (OB_UNLIKELY(!macro_id.is_valid())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (is_multi_check) {
-      const int64_t rowkey_begin_idx = index_info.rowkey_begin_idx_ + 1;
-      if (OB_FAIL(OB_STORE_CACHE.get_bf_cache().may_contain(
-              macro_id,
-              index_info.rows_info_,
-              rowkey_begin_idx,
-              index_info.rowkey_end_idx_,
-              *datum_utils_,
-              is_contain))) {
-        if (OB_UNLIKELY(OB_ENTRY_NOT_EXIST != ret)) {
-        }
-      } else {
-        // Multi-check updates each row state in rows_info_; the macro must still be visited.
-        is_contain = true;
-      }
     } else if (read_handle.is_sorted_multi_get_) {
       if (OB_FAIL(OB_STORE_CACHE.get_bf_cache().may_contain(
               macro_id,
@@ -350,9 +334,7 @@ inline int ObIndexTreePrefetcher::check_bloom_filter(
       read_handle.row_state_ = ObSSTableRowState::NOT_EXIST;
       ++access_ctx_->table_store_stat_.bf_filter_cnt_;
     }
-    access_ctx_->table_store_stat_.rowkey_prefix_ = is_multi_check
-        ? read_handle.rows_info_->get_datum_cnt()
-        : read_handle.get_rowkey().get_datum_cnt();
+    access_ctx_->table_store_stat_.rowkey_prefix_ = read_handle.get_rowkey().get_datum_cnt();
     ++access_ctx_->table_store_stat_.bf_access_cnt_;
   }
   return ret;
@@ -663,7 +645,7 @@ inline int ObIndexTreeMultiPrefetcher::drill_down(
                                                                &index_block_info))) {
   } else if (cur_level_is_leaf && read_handle.cur_level_ != index_tree_height_ - 1) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(index_scanner_.get_next(index_block_info, false, pre_locate))) {
+  } else if (OB_FAIL(index_scanner_.get_next(index_block_info, pre_locate))) {
     if (OB_UNLIKELY(OB_ITER_END != ret)) {
     } else {
       mark_cur_rowkey_prefetched(read_handle);
@@ -673,7 +655,7 @@ inline int ObIndexTreeMultiPrefetcher::drill_down(
   } else if (cur_level_is_leaf != index_block_info.is_data_block()) {
     ret = OB_ERR_UNEXPECTED;
   } else if (index_block_info.is_macro_node()
-             && OB_FAIL(check_bloom_filter(index_block_info, false, read_handle))) {
+             && OB_FAIL(check_bloom_filter(index_block_info, read_handle))) {
   } else if (ObSSTableRowState::NOT_EXIST == read_handle.row_state_) {
     mark_cur_rowkey_prefetched(read_handle);
   } else {
@@ -768,7 +750,6 @@ inline void ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_D
 {
   can_blockscan_ = false;
   is_prefetch_end_ = false;
-  is_row_lock_checked_ = false;
   need_check_prefetch_depth_ = false;
   use_multi_block_prefetch_ = false;
   need_submit_io_ = true;
@@ -776,7 +757,6 @@ inline void ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_D
   cur_range_prefetch_idx_ = 0;
   cur_micro_data_fetch_idx_ = -1;
   micro_data_prefetch_idx_ = 0;
-  row_lock_check_version_ = transaction::ObTransVersion::INVALID_TRANS_VERSION;
   agg_store_ = nullptr;
   advance_scan_helper_ = nullptr;
   prefetch_depth_ = 1;
@@ -952,12 +932,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
       range_ = static_cast<const blocksstable::ObDatumRange *>(query_range);
       max_range_prefetching_cnt_ = DEFAULT_SCAN_RANGE_PREFETCH_CNT;
       break;
-    case ObStoreRowIterator::IteratorRowLockCheck:
-    case ObStoreRowIterator::IteratorRowLockAndDuplicationCheck: {
-      range_ = static_cast<const blocksstable::ObDatumRange *>(query_range);
-      max_range_prefetching_cnt_ = 1;
-      break;
-    }
     case ObStoreRowIterator::IteratorMultiScan:
     case ObStoreRowIterator::IteratorCOMultiScan: {
       ranges_ = static_cast<const common::ObIArray<blocksstable::ObDatumRange> *>(query_range);
@@ -966,12 +940,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
       if (0 == range_count) {
         ret = OB_ERR_UNEXPECTED;
       }
-      break;
-    }
-    case ObStoreRowIterator::IteratorMultiRowLockCheck: {
-      rows_info_ = static_cast<const ObRowsInfo *>(query_range);
-      range_count = 1;
-      max_range_prefetching_cnt_ = 1;
       break;
     }
     default:
@@ -1093,7 +1061,7 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
             read_handle.range_idx_))) {
         }
       }
-    } else if (!is_multi_check()) {
+    } else {
       // scan
       read_handle.row_state_ = ObSSTableRowState::IN_BLOCK;
       if (OB_FAIL(sstable_->get_index_tree_root(index_block_))) {
@@ -1110,22 +1078,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
         } else {
           ret = OB_SUCCESS;
         }
-      }
-    } else {
-      read_handle.row_state_ = ObSSTableRowState::IN_BLOCK;
-      if (OB_FAIL(sstable_->get_index_tree_root(index_block_))) {
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(tree_handle.index_scanner_.open(ObIndexBlockRowHeader::DEFAULT_IDX_ROW_MACRO_ID,
-                                                         index_block_,
-                                                         read_handle.rows_info_,
-                                                         0,
-                                                         read_handle.rows_info_->get_rowkey_cnt()))) {
-        if (OB_UNLIKELY(OB_BEYOND_THE_RANGE != ret)) {
-        } else {
-          ret = OB_SUCCESS;
-        }
-      } else {
       }
     }
 
@@ -1173,7 +1125,7 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
               && micro_data_prefetch_idx_ > cur_micro_data_fetch_idx_ + 1) {
             prefetch_depth = prefetched_cnt;
             break;
-          } else if (OB_FAIL(tree_handles_[cur_level_].get_next_data_row(is_multi_check(), block_info, advance_scan_helper_))) {
+          } else if (OB_FAIL(tree_handles_[cur_level_].get_next_data_row(block_info, advance_scan_helper_))) {
             if (OB_UNLIKELY(OB_ITER_END != ret)) {
             } else {
               // open next leaf by get_next_index_leaf in the next loop
@@ -1194,9 +1146,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
             if (OB_FAIL(agg_store_->fill_index_info(block_info))) {
             } else {
               continue;
-            }
-          } else if (OB_FAIL(check_row_lock(block_info, is_row_lock_checked_))) {
-            if (OB_UNLIKELY(OB_ITER_END != ret)) {
             }
           } else if (OB_FAIL(prefetch_data_block(micro_data_prefetch_idx_, block_info, micro_data_handles_[prefetch_micro_idx]))) {
           }
@@ -1294,9 +1243,7 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
         break;
       }
       case ObStoreRowIterator::IteratorScan:
-      case ObStoreRowIterator::IteratorCOScan:
-      case ObStoreRowIterator::IteratorRowLockCheck:
-      case ObStoreRowIterator::IteratorRowLockAndDuplicationCheck: {
+      case ObStoreRowIterator::IteratorCOScan: {
         read_handle.reuse();
         read_handle.range_ = range_;
         read_handle.range_idx_ = cur_range_prefetch_idx_;
@@ -1314,15 +1261,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
         if (++cur_range_prefetch_idx_ >= ranges_->count()) {
           tree_handle.set_prefetch_end();
         }
-        break;
-      }
-      case ObStoreRowIterator::IteratorMultiRowLockCheck: {
-        read_handle.reuse();
-        read_handle.rows_info_ = rows_info_;
-        read_handle.range_idx_ = cur_range_prefetch_idx_;
-        read_handle.is_get_ = false;
-        cur_range_prefetch_idx_++;
-        tree_handle.set_prefetch_end();
         break;
       }
       default:
@@ -1560,25 +1498,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
 }
 
 template <int32_t DATA_PREFETCH_DEPTH, int32_t INDEX_PREFETCH_DEPTH>
-inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DEPTH>::check_row_lock(
-    const blocksstable::ObMicroIndexInfo &index_info,
-    bool &is_row_lock_checked)
-{
-  int ret = OB_SUCCESS;
-  if (ObStoreRowIterator::IteratorRowLockCheck == iter_type_ && !is_row_lock_checked) {
-    const int64_t read_snapshot_version = access_ctx_->store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
-    if (!index_info.contain_uncommitted_row()
-          && index_info.get_max_merged_trans_version() <= read_snapshot_version) {
-      ++cur_range_fetch_idx_;
-      row_lock_check_version_ = index_info.get_max_merged_trans_version();
-      ret = OB_ITER_END;
-    }
-    is_row_lock_checked = true;
-  }
-  return ret;
-}
-
-template <int32_t DATA_PREFETCH_DEPTH, int32_t INDEX_PREFETCH_DEPTH>
 inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DEPTH>::prefetch_data_block(
     const int64_t prefetch_idx,
     blocksstable::ObMicroIndexInfo &index_block_info,
@@ -1674,14 +1593,11 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
         if (OB_FAIL(prefetcher.agg_store_->fill_index_info(index_info))) {
         } else {
         }
-      } else if (OB_FAIL(prefetcher.check_row_lock(index_info, is_row_lock_checked_))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
       } else {
         ObSSTableReadHandle &read_handle = prefetcher.read_handles_[index_info.range_idx() % prefetcher.max_range_prefetching_cnt_];
-        if ((prefetcher.is_multi_check() || index_info.is_get())
+        if (index_info.is_get()
             && index_info.is_macro_node()
-            && OB_FAIL(prefetcher.check_bloom_filter(index_info, prefetcher.is_multi_check(), read_handle))) {
+            && OB_FAIL(prefetcher.check_bloom_filter(index_info, read_handle))) {
         } else if (level == prefetcher.index_tree_height_ -1 && !index_info.is_leaf_block()) {
           ret = OB_ERR_UNEXPECTED;
         } else if (ObSSTableRowState::IN_BLOCK == read_handle.row_state_) {
@@ -1690,8 +1606,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
             prefetch_idx_++;
             parent.current_block_read_handle().end_prefetched_row_idx_++;
           }
-        } else if (prefetcher.is_multi_check()) {
-          read_handle.row_state_ = ObSSTableRowState::IN_BLOCK;
         }
       }
     }
@@ -1712,17 +1626,6 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
     int8_t fetch_idx = fetch_idx_ % INDEX_TREE_PREFETCH_DEPTH;
     ObMicroIndexInfo &index_info = index_block_read_handles_[fetch_idx].index_info_;
     if (OB_FAIL(index_block_read_handles_[fetch_idx].data_handle_.get_micro_block_data(nullptr, index_block_, false))) {
-    } else if (prefetcher.is_multi_check()) {
-      if (OB_FAIL(index_scanner_.open(index_info.get_macro_id(),
-                                      index_block_,
-                                      index_info.rows_info_,
-                                      index_info.rowkey_begin_idx_,
-                                      index_info.rowkey_end_idx_))) {
-        if (OB_UNLIKELY(OB_BEYOND_THE_RANGE != ret)) {
-        } else {
-          ret = OB_SUCCESS;
-        }
-      }
     } else if (index_info.is_get()) {
       if (OB_FAIL(index_scanner_.open(
           index_info.get_macro_id(),

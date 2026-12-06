@@ -43,9 +43,6 @@ public:
   virtual int check_and_cancel_ddl_complement_data_dag(
       const obcall::ObDDLLocalBuildArg &arg,
       bool &is_dag_exist) = 0;
-  virtual int check_and_cancel_delete_lob_meta_row_dag(
-      const obcall::ObDDLLocalBuildArg &arg,
-      bool &is_dag_exist) = 0;
   virtual int minor_freeze(
       const obcall::ObMinorFreezeArg &arg,
       obcall::Int64 &result) = 0;

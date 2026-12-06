@@ -194,13 +194,14 @@ int ObDDLEpochMgr::promote_ddl_epoch_inner_(int64_t &new_ddl_epoch)
     // Compatibility
     if (ret == OB_ITER_END) {
       ret = OB_SUCCESS;
-      if (OB_FAIL(proxy.set_ddl_epoch(1, false))) {
+      if (OB_FAIL(proxy.insert_ddl_epoch(1))) {
       } else {
         ddl_epoch_tmp = 1;
       }
     }
-  } else if (FALSE_IT(ddl_epoch_tmp = ddl_epoch_tmp + 1)) {
-  } else if (OB_FAIL(proxy.set_ddl_epoch(ddl_epoch_tmp))) {
+  } else if (OB_FAIL(ObGlobalStatProxy::advance_ddl_epoch(trans, ddl_epoch_tmp))) {
+  } else {
+    ++ddl_epoch_tmp;
   }
   if (trans.is_started()) {
     int tmp_ret = OB_SUCCESS;

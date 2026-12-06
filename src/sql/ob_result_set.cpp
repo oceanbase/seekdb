@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SQL
 #include "ob_result_set.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/resolver/dml/ob_del_upd_stmt.h"
 #include "rpc/obmysql/ob_mysql_field.h"
@@ -135,6 +134,7 @@ OB_INLINE int ObResultSet::open_plan()
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("invalid physical plan", K(physical_plan_));
   } else {
+    owns_implicit_end_ = ObSqlTransControl::owns_implicit_end(get_exec_context());
     has_top_limit_ = physical_plan_->has_top_limit();
     // PX admission is done in do_open_plan (right before execute_plan), not here.
     if (OB_SUCC(ret)) {
@@ -155,9 +155,19 @@ OB_INLINE int ObResultSet::open_plan()
           if (OB_SUCC(ret)) {
             do {
               ret = do_open_plan(get_exec_context());
+              if (OB_SUCC(ret)) {
+                // DML can reject a stale statement snapshot while draining the root operator.
+                ret = open_result();
+                if (OB_TRANSACTION_SET_VIOLATION != ret
+                    || ObSqlTransControl::is_isolation_RR_or_SE(my_session_.get_tx_isolation())) {
+                  break;
+                }
+              }
             } while (transaction_set_violation_and_retry(ret, retry));
           }
         }
+      } else {
+        ret = open_result();
       }
     }
   }
@@ -171,9 +181,7 @@ int ObResultSet::open()
   my_session_.set_process_query_time(ObClockGenerator::getClock());
   LinkExecCtxGuard link_guard(my_session_, get_exec_context());
   ObTraceSpanGuard open_span(&my_session_, TRACE_OPEN);
-  if (OB_FAIL(execute())) {
-  } else if (OB_FAIL(open_result())) {
-  }
+  ret = execute();
 
   if (OB_SUCC(ret)) {
     ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
@@ -199,10 +207,9 @@ int ObResultSet::execute()
 //      && stmt::T_DEALLOCATE != stmt_type_) {
     if (NULL != physical_plan_) {
       ret = open_plan();
-    } else if (NULL != cmd_) {
-      ret = open_cmd();
+    } else if (NULL != cmd_ && OB_FAIL(open_cmd())) {
     } else {
-      // inner sql executor, no plan or cmd. do nothing.
+      ret = open_result();
     }
 //  } else {
 //    //T_PREPARE//T_DEALLOCATE do nothing
@@ -293,15 +300,11 @@ int ObResultSet::start_stmt()
     if (OB_FAIL(ret)) {
       // do nothing
     } else if (OB_LIKELY(phy_plan->is_need_trans())) {
-      if (get_trans_state().is_start_stmt_executed()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("invalid transaction state", K(get_trans_state().is_start_stmt_executed()));
-      } else if (OB_FAIL(ObSqlTransControl::start_stmt(get_exec_context()))) {
+      if (OB_FAIL(ObSqlTransControl::start_stmt(get_exec_context()))) {
       } else {
         stmt::StmtType literal_stmt_type = literal_stmt_type_ != stmt::T_NONE ? literal_stmt_type_ : stmt_type_;
         my_session_.set_first_need_txn_stmt_type(literal_stmt_type);
       }
-      get_trans_state().set_start_stmt_executed(OB_SUCC(ret));
     }
   }
   NG_TRACE(sql_start_stmt_end);
@@ -310,29 +313,8 @@ int ObResultSet::start_stmt()
 
 int ObResultSet::end_stmt(const bool is_rollback)
 {
-  int ret = OB_SUCCESS;
   NG_TRACE(start_end_stmt);
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(get_exec_context());
-  if (OB_ISNULL(plan_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid inner state", K(plan_ctx));
-  }
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (get_trans_state().is_start_stmt_executed()
-      && get_trans_state().is_start_stmt_success()) {
-    ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
-    if (OB_ISNULL(physical_plan_)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("invalid inner state", K(physical_plan_));
-    } else if (physical_plan_->is_need_trans()) {
-      if (OB_FAIL(ObSqlTransControl::end_stmt(get_exec_context(), is_rollback, is_will_retry_()))) {
-      }
-    }
-    get_trans_state().clear_start_stmt_executed();
-  } else {
-    // do nothing
-  }
+  const int ret = ObSqlTransControl::end_stmt(get_exec_context(), is_rollback, is_will_retry_());
   NG_TRACE(end_stmt);
   return ret;
 }
@@ -804,7 +786,7 @@ int ObResultSet::do_close(int *client_ret)
 
   int prev_ret = ret;
   bool async = false; // for debug purpose
-  if (OB_NOT_NULL(physical_plan_)) {
+  if (OB_NOT_NULL(physical_plan_) && owns_implicit_end_) {
     if (is_end_trans_async()) {
       const ObCurTraceId::TraceId *cur_trace_id = NULL;
       if (OB_ISNULL(cur_trace_id = ObCurTraceId::get_trace_id())) {
@@ -873,13 +855,13 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
     //
     // so, can not reset these transaction variables
     //
-    // must always commit/rollback the transactional state in `ObTxDesc`
+    // must always commit/rollback the current transaction
     // for example:
     // set session transaction isolation level SERIALIZABLE
     // -- UDF with: select count(1) from t1;
     // select UDF1() from dual; -- PL will remain transctional state after run UDF1
     //
-    // after execute UDF1, snapshot is kept in ObTxDesc, must cleanup before run
+    // after execute UDF1, the transaction holds the snapshot, must cleanup before run
     // other Query
     bool reset_tx_variable = plan.is_need_trans();
     ObPhysicalPlanCtx *plan_ctx = NULL;
@@ -905,14 +887,12 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
         // If end_trans_cb is not set, use the synchronous interface. This is mainly provided for InnerSQL.
         // Because InnerSQL did not go through the Obmp_query interface, but directly operated on ResultSet
         int save_ret = ret;
-        if (OB_FAIL(ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                          is_rollback,
-                                                          NULL,
-                                                          reset_tx_variable))) {
+        if (OB_FAIL(ObSqlTransControl::end_trans(&my_session_,
+                get_exec_context().get_need_disconnect_for_update(), get_trans_state(),
+                is_rollback, false, nullptr, reset_tx_variable))) {
           if (OB_REPLICA_NOT_READABLE != ret) {
               LOG_WARN("sync end trans callback return an error!", K(ret),
-                       K(is_rollback), "tx_desc",
-                       data_plane::ObTxDescLogView(my_session_.get_tx_desc()));
+                       K(is_rollback), "tx_id", my_session_.get_tx_id());
             }
         }
         ret = OB_SUCCESS != save_ret? save_ret : ret;
@@ -920,10 +900,9 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
       } else {
         int save_ret = ret;
         my_session_.get_end_trans_cb().set_last_error(ret);
-        ret = ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                    is_rollback,
-                                                    &my_session_.get_end_trans_cb(),
-                                                    reset_tx_variable);
+        ret = ObSqlTransControl::end_trans(&my_session_,
+            get_exec_context().get_need_disconnect_for_update(), get_trans_state(),
+            is_rollback, false, &my_session_.get_end_trans_cb(), reset_tx_variable);
         // NOTE: async callback client will not issued if:
         // 1) it is a rollback, which will succeed immediately
         // 2) the commit submit/starting failed, in this case

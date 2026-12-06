@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #define USING_LOG_PREFIX RS
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "rootserver/truncate_info/ob_truncate_info_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_rpc_struct.h"

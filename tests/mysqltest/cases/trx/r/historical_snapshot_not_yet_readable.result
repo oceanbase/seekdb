@@ -1,0 +1,15 @@
+CREATE TABLE history_probe (id INT PRIMARY KEY, value INT);
+INSERT INTO history_probe VALUES (1, 10);
+SELECT @unchanged AS idle_read_preserved_wal;
+idle_read_preserved_wal
+1
+SET @unreadable_scn = @readable_scn + 86400000000000;
+SELECT value FROM history_probe AS OF SNAPSHOT @unreadable_scn;
+ERROR HY000: Requested snapshot SCN <requested> is beyond the maximum readable SCN <maximum>
+SELECT CURRENT_SCN() < @unreadable_scn AS still_below_request;
+still_below_request
+1
+SELECT value FROM history_probe AS OF SNAPSHOT @readable_scn;
+value
+10
+DROP TABLE history_probe;

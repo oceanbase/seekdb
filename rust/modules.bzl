@@ -13,6 +13,11 @@ MODULES = {
     },
     "tmp-file": {"bridge": "src/bridge.rs"},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
+    "transaction": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/commit_notification.h"],
+        "deps": [":wal_headers"],
+    },
     "mvt": {"bridge": "src/bridge.rs"},
     "standby-rpc": {
         "bridge": "src/bridge.rs",

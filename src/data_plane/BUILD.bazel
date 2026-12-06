@@ -273,16 +273,6 @@ cc_library(
     ],
 )
 
-cc_library(
-    name = "virtual_tx_data",
-    hdrs = ["api/data_plane/transaction/ob_virtual_tx_data.h"],
-    includes = ["api"],
-    features = ["layering_check"],
-    visibility = [
-        "//src/observer:__subpackages__",
-        "//src/storage:__subpackages__",
-    ],
-)
 
 cc_library(
     name = "tx_read_snapshot_interface",
@@ -290,20 +280,6 @@ cc_library(
         "api/data_plane/transaction/ob_tx_read_snapshot.h",
         "api/data_plane/transaction/ob_tx_seq.h",
     ],
-    deps = [
-        "//src/share:transaction_id",
-        "//src/oblib:oblib_foundation",
-        "//src/share:scn_interface",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
-    name = "tx_desc_access_interface",
-    hdrs = ["api/data_plane/transaction/ob_tx_desc_access.h"],
     deps = [
         "//src/share:transaction_id",
         "//src/oblib:oblib_foundation",

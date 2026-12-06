@@ -30,7 +30,7 @@
 #include "storage/multi_data_source/compile_utility/mds_dummy_key.h"
 #include "common/meta_programming/ob_meta_serialization.h"
 #include "mds_dump_kv_wrapper.h"
-#include "storage/tx/ob_tx_seq.h"
+#include "data_plane/transaction/ob_tx_seq.h"
 
 
 namespace oceanbase

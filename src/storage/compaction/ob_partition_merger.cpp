@@ -76,7 +76,6 @@ ObMerger::ObMerger(
     partition_fuser_(nullptr),
     merge_helper_(nullptr),
     base_iter_(nullptr),
-    trans_state_mgr_(merger_arena_),
     filter_statistics_(),
     start_time_(ObTimeUtility::current_time()),
     force_flat_format_(false)
@@ -97,7 +96,6 @@ void ObMerger::reset()
     partition_fuser_ = nullptr;
   }
 
-  trans_state_mgr_.destroy();
   base_iter_ = nullptr;
   merge_param_.reset();
   force_flat_format_ = false;
@@ -117,17 +115,10 @@ int ObMerger::prepare_merge(ObBasicTabletMergeCtx &ctx, const int64_t idx)
     task_idx_ = idx;
 
     if (OB_FAIL(merge_param_.init(ctx, task_idx_))) {
-    } else {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(trans_state_mgr_.init(CACHED_TRANS_STATE_MAX_CNT))) {
-      } else {
-        merge_param_.trans_state_mgr_ = &trans_state_mgr_;
-      }
-      if (OB_FAIL(ObMergeFuserBuilder::build(merge_param_, merger_arena_, partition_fuser_))) {
-      } else if (OB_FAIL(inner_prepare_merge(ctx, idx))) {
-        STORAGE_LOG(WARN, "failed to inner prepare merge", K(ret), K(ctx));
-        CTX_SET_DIAGNOSE_LOCATION(ctx);
-      }
+    } else if (OB_FAIL(ObMergeFuserBuilder::build(merge_param_, merger_arena_, partition_fuser_))) {
+    } else if (OB_FAIL(inner_prepare_merge(ctx, idx))) {
+      STORAGE_LOG(WARN, "failed to inner prepare merge", K(ret), K(ctx));
+      CTX_SET_DIAGNOSE_LOCATION(ctx);
     }
   }
 
@@ -884,36 +875,9 @@ int ObPartitionMinorMerger::merge_partition(
     } else if (OB_FAIL(close())){
     } else if (ctx.get_tablet_id().is_special_merge_tablet()) {
       // do nothing
-    } else if (is_mini_merge(merge_param_.static_param_.get_merge_type())) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(collect_merge_stat(merge_param_.static_param_.get_merge_type(),
-          *(reinterpret_cast<ObPartitionMinorMergeHelper*>(merge_helper_)), ctx))) {
-      }
     }
 
     FLOG_INFO("get current compaction task's mem peak", K(ret), "mem_peak_total", ctx.mem_ctx_.get_total_mem_peak());
-  }
-  return ret;
-}
-
-int ObPartitionMinorMerger::collect_merge_stat(
-    const ObMergeType &merge_type,
-    ObPartitionMinorMergeHelper &merge_helper,
-    ObBasicTabletMergeCtx &ctx)
-{
-  int ret = OB_SUCCESS;
-  ObTransNodeDMLStat tnode_stat;
-
-  if (OB_UNLIKELY(!ctx.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!is_mini_merge(merge_type))) {
-  } else if (ctx.get_tablet_id().is_special_merge_tablet()) {
-    // do nothing
-  } else if (OB_FAIL(merge_helper.collect_tnode_dml_stat(merge_type, tnode_stat))) {
-  } else if (tnode_stat.empty()) {
-    // do nothing
-  } else {
-    ctx.collect_tnode_dml_stat(tnode_stat);
   }
   return ret;
 }
@@ -1334,7 +1298,7 @@ int ObPartitionMergeDumper::judge_disk_free_space(const char *dir_name, ObITable
         STORAGE_LOG(WARN, "disk space is not enough", K(ret), K(free_space), K(total_space), KPC(table));
       }
     } else if (free_space
-               - static_cast<ObMemtable *>(table)->get_occupied_size() * MEMTABLE_DUMP_SIZE_PERCENTAGE
+               - static_cast<ObIMemtable *>(table)->get_occupied_size() * MEMTABLE_DUMP_SIZE_PERCENTAGE
                < ObPartitionMergeDumper::DUMP_TABLE_DISK_FREE_PERCENTAGE * total_space) {
       ret = OB_SERVER_OUTOF_DISK_SPACE;
       STORAGE_LOG(WARN, "disk space is not enough", K(ret), K(free_space), K(total_space), KPC(table));
@@ -1419,11 +1383,6 @@ void ObPartitionMergeDumper::print_error_info(const int err_no,
         }
       } else if (dump_table->is_memtable()) {
         STORAGE_LOG(INFO, "skip dump memtable", K(ret), K(file_name));
-        /*
-         *if (OB_FAIL(static_cast<ObMemtable *>(dump_table)->dump2text(file_name))) {
-         *  STORAGE_LOG(WARN, "failed to dump memtable", K(ret), K(file_name));
-         *}
-         */
       }
     } // end for
   }

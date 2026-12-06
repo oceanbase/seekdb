@@ -19,7 +19,6 @@
 #include "ob_i_store.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_tx_ctx.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase
@@ -55,7 +54,7 @@ void ObStoreCtx::reset()
   table_iter_ = nullptr;
   table_version_ = INT64_MAX;
   timeout_ = 0;
-  mvcc_acc_ctx_.reset();
+  committed_snapshot_.reset();
   tablet_stat_.reset();
   is_read_store_ctx_ = false;
   update_full_column_ = false;
@@ -90,31 +89,26 @@ int ObStoreCtx::init_for_read(ObLS *tenant_ls,
   if (OB_ISNULL(tenant_ls) || timeout < 0 || !snapshot_version.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "get invalid arguments", K(ret), K(tenant_ls), K(timeout), K(tx_lock_timeout), K(snapshot_version));
-  } else if (OB_FAIL(mvcc_acc_ctx_.init_read(tenant_ls->get_tx_table(),
-                                             snapshot_version, timeout, tx_lock_timeout))) {
   } else {
+    ls_ = tenant_ls;
+    ret = init_committed_sstable_read(snapshot_version, timeout);
+  }
+  if (OB_SUCC(ret)) {
     timeout_ = timeout;
   }
   return ret;
 }
 
-void ObStoreCtx::force_print_trace_log()
+int ObStoreCtx::init_committed_sstable_read(const SCN &version, const int64_t timeout)
 {
-  if (NULL != mvcc_acc_ctx_.tx_desc_) {
-    mvcc_acc_ctx_.tx_desc_->print_trace();
+  if (committed_snapshot_.is_valid()) {
+    return OB_INIT_TWICE;
+  } else if (!version.is_valid() || timeout < 0) {
+    return OB_INVALID_ARGUMENT;
   }
-  if (NULL != mvcc_acc_ctx_.tx_ctx_) {
-    mvcc_acc_ctx_.tx_ctx_->print_trace_log();
-  }
-}
-
-bool ObStoreCtx::is_uncommitted_data_rollbacked() const
-{
-  bool bret = false;
-  if (NULL != mvcc_acc_ctx_.tx_ctx_) {
-    bret = mvcc_acc_ctx_.tx_ctx_->is_data_rollbacked();
-  }
-  return bret;
+  committed_snapshot_.version_ = version;
+  timeout_ = timeout;
+  return OB_SUCCESS;
 }
 
 int ObStoreCtx::enter_fork_snapshot(const share::SCN &fork_snapshot_scn,
@@ -125,19 +119,17 @@ int ObStoreCtx::enter_fork_snapshot(const share::SCN &fork_snapshot_scn,
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid fork snapshot scn", K(ret), K(fork_snapshot_scn));
   } else {
-    saved_snapshot_version = mvcc_acc_ctx_.snapshot_.version_;
+    saved_snapshot_version = get_snapshot_version();
     is_fork_ctx_ = true;
-    mvcc_acc_ctx_.is_fork_ctx_ = true;  // sync to mvcc_acc_ctx for internal use
-    mvcc_acc_ctx_.snapshot_.version_ = fork_snapshot_scn;
+    committed_snapshot_.version_ = fork_snapshot_scn;
   }
   return ret;
 }
 
 void ObStoreCtx::exit_fork_snapshot(const share::SCN &saved_snapshot_version)
 {
-  mvcc_acc_ctx_.snapshot_.version_ = saved_snapshot_version;
+  committed_snapshot_.version_ = saved_snapshot_version;
   is_fork_ctx_ = false;
-  mvcc_acc_ctx_.is_fork_ctx_ = false;  // sync to mvcc_acc_ctx
 }
 
 ObStoreCtxForkGuard::ObStoreCtxForkGuard(ObStoreCtx &ctx)
@@ -227,18 +219,6 @@ int ObStoreCtx::get_fork_snapshot_scn(const common::ObTabletID &tablet_id,
     }
   }
   return ret;
-}
-
-void ObStoreRowLockState::reset()
-{
-  is_locked_ = false;
-  trans_version_ = SCN::min_scn();
-  lock_trans_id_.reset();
-  lock_data_sequence_.reset();
-  lock_dml_flag_ = blocksstable::ObDmlFlag::DF_NOT_EXIST;
-  is_delayed_cleanout_ = false;
-  mvcc_row_ = NULL;
-  trans_scn_ = SCN::max_scn();
 }
 
 OB_DEF_SERIALIZE(ObStoreRow)

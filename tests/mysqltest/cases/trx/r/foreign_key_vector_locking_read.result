@@ -1,0 +1,29 @@
+CREATE TABLE fk_vector_parent (id INT PRIMARY KEY, v VECTOR(3));
+CREATE TABLE fk_vector_child (
+id INT PRIMARY KEY, v VECTOR(3),
+VECTOR INDEX idx_v(v) WITH (distance=l2, lib=vsag, type=hnsw, m=16, ef_construction=100, ef_search=40)
+);
+INSERT INTO fk_vector_parent VALUES (1, '[1,1,2]'), (2, '[3,2,1]');
+INSERT INTO fk_vector_child SELECT id, v FROM fk_vector_parent WHERE id = 1;
+ALTER TABLE fk_vector_child ADD CONSTRAINT fk_id FOREIGN KEY (id) REFERENCES fk_vector_parent(id);
+DELETE FROM fk_vector_parent WHERE v = [1,1,2];
+ERROR 23000: Cannot delete or update a parent row: a foreign key constraint fails
+DELETE FROM fk_vector_parent WHERE v = [3,2,1];
+SELECT id FROM fk_vector_parent ORDER BY id;
+id
+1
+START TRANSACTION;
+DELETE FROM fk_vector_child WHERE id = 1;
+DELETE FROM fk_vector_parent WHERE id = 1;
+SELECT COUNT(*) AS parent_rows FROM fk_vector_parent;
+parent_rows
+0
+ROLLBACK;
+SELECT id FROM fk_vector_parent ORDER BY id;
+id
+1
+SELECT id FROM fk_vector_child ORDER BY id;
+id
+1
+DROP TABLE fk_vector_child;
+DROP TABLE fk_vector_parent;

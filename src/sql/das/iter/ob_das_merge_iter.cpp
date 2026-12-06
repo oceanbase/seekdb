@@ -115,11 +115,6 @@ int ObDASMergeIter::set_merge_status(MergeType merge_type)
     get_next_row_ = &ObDASMergeIter::get_next_seq_row;
     get_next_rows_ = &ObDASMergeIter::get_next_seq_rows;
     seq_task_idx_ = 0;
-    DASTaskIter task_iter = das_ref_->begin_task_iter();
-    if (need_update_partition_id_) {
-      if (OB_FAIL(update_output_tablet_id(*task_iter))) {
-      }
-    }
   } else {
     get_next_row_ = &ObDASMergeIter::get_next_sorted_row;
     get_next_rows_ = &ObDASMergeIter::get_next_sorted_rows;
@@ -350,7 +345,7 @@ void ObDASMergeIter::clear_evaluated_flag()
   }
 }
 
-int ObDASMergeIter::update_output_tablet_id(ObIDASTaskOp *output_das_task)
+int ObDASMergeIter::update_output_tablet_id(ObIDASTaskOp *output_das_task, int64_t count)
 {
   int ret = OB_SUCCESS;
   if (OB_NOT_NULL(pdml_partition_id_) && OB_NOT_NULL(eval_ctx_) && OB_NOT_NULL(output_das_task)) {
@@ -382,9 +377,13 @@ int ObDASMergeIter::update_output_tablet_id(ObIDASTaskOp *output_das_task)
     if (OB_SUCC(ret)) {
       const ObExpr *expr = pdml_partition_id_;
       if (is_vectorized_) {
-        ObDatum *datums = expr->locate_datums_for_update(*eval_ctx_, max_size_);
-        for (int64_t i = 0; i < max_size_; i++) {
-          datums[i].set_int(output_id);
+        if (count < 0 || count > max_size_) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (count > 0) {
+          ObDatum *datums = expr->locate_datums_for_update(*eval_ctx_, max_size_);
+          for (int64_t i = 0; i < count; i++) {
+            datums[i].set_int(output_id);
+          }
         }
       } else {
         expr->locate_datum_for_write(*eval_ctx_).set_int(output_id);
@@ -426,6 +425,9 @@ int ObDASMergeIter::get_next_seq_row()
         
         if (OB_SUCC(ret)) {
           got_row = true;
+          if (need_update_partition_id_) {
+            ret = update_output_tablet_id(scan_op);
+          }
         } else if (OB_ITER_END == ret) {
           ++seq_task_idx_;
           if (seq_task_idx_ == das_tasks_arr_.count()) {
@@ -434,10 +436,6 @@ int ObDASMergeIter::get_next_seq_row()
             ret = OB_SUCCESS;
             scan_op = DAS_SCAN_OP(das_tasks_arr_.at(seq_task_idx_));
             scan_op->get_scan_param().need_update_tablet_param_ = true;
-            if (need_update_partition_id_) {
-              if (OB_FAIL(update_output_tablet_id(scan_op))) {
-              }
-            }
           }
         } else {
         }
@@ -485,6 +483,9 @@ int ObDASMergeIter::get_next_seq_rows(int64_t &count, int64_t capacity)
         }
         if (OB_SUCC(ret)) {
           got_rows = true;
+          if (need_update_partition_id_ && count > 0) {
+            ret = update_output_tablet_id(scan_op, count);
+          }
         } else if (OB_ITER_END == ret) {
           ++seq_task_idx_;
           if (seq_task_idx_ == das_tasks_arr_.count()) {
@@ -493,10 +494,6 @@ int ObDASMergeIter::get_next_seq_rows(int64_t &count, int64_t capacity)
             ret = OB_SUCCESS;
             scan_op = DAS_SCAN_OP(das_tasks_arr_.at(seq_task_idx_));
             scan_op->get_scan_param().need_update_tablet_param_ = true;
-            if (need_update_partition_id_) {
-              if (OB_FAIL(update_output_tablet_id(scan_op))) {
-              }
-            }
           }
         } else {
         }
@@ -541,13 +538,11 @@ int ObDASMergeIter::get_next_sorted_row()
     if (output_idx == OB_INVALID_INDEX) {
       ret = OB_ITER_END;
     } else {
-      if (need_update_partition_id_) {
-        ObTabletID tablet_id = das_tasks_arr_[output_idx]->get_tablet_access()->tablet_id_;
-        if (OB_FAIL(update_output_tablet_id(das_tasks_arr_[output_idx]))) {
-        }
-      }
       if (OB_SUCC(ret)) {
         ret = merge_store_rows_arr_[output_idx].to_expr(false, 1);
+      }
+      if (OB_SUCC(ret) && need_update_partition_id_) {
+        ret = update_output_tablet_id(das_tasks_arr_[output_idx]);
       }
       if (OB_SUCC(ret)) {
         merge_state_arr_[output_idx].row_store_have_data_ = merge_store_rows_arr_[output_idx].have_data();
@@ -573,6 +568,9 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
       ret = scan_op->get_output_result_iter()->get_next_rows(count, capacity);
       if (OB_ITER_END == ret && count > 0) {
         ret = OB_SUCCESS;
+      }
+      if (OB_SUCC(ret) && need_update_partition_id_) {
+        ret = update_output_tablet_id(scan_op, count);
       }
     }
   } else {
@@ -619,15 +617,13 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
         count = 0;
         ret = OB_ITER_END;
       } else {
-        if (need_update_partition_id_) {
-          ObTabletID tablet_id = das_tasks_arr_[output_idx]->get_tablet_access()->tablet_id_;
-          if (OB_FAIL(update_output_tablet_id(das_tasks_arr_[output_idx]))) {
-          }
-        }
         MergeStoreRows &store_rows = merge_store_rows_arr_.at(output_idx);
         int64_t ret_count = used_for_keep_order_ ? 1 : std::min(store_rows.row_cnt_with_cur_group_idx(), capacity);
         if (OB_SUCC(ret)) {
           ret = store_rows.to_expr(true, ret_count);
+        }
+        if (OB_SUCC(ret) && need_update_partition_id_) {
+          ret = update_output_tablet_id(das_tasks_arr_[output_idx], ret_count);
         }
         if (OB_SUCC(ret)) {
           count = ret_count;

@@ -47,7 +47,7 @@ class ObTableLockDetectFuncList
   static const int64_t DEFAULT_TIMEOUT_US = 10L * 1000L * 1000L;  // 10s
 
 public:
-  static int detect_session_alive(const uint32_t session_id, bool &is_alive);
+  static int detect_session_alive(const ObTableLockOwnerID &owner, bool &is_alive);
   static int do_session_alive_detect(common::ObISQLClient &sql_client);
 
 private:

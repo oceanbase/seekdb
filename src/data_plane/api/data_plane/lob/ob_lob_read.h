@@ -25,17 +25,12 @@ namespace common
 {
 class ObIAllocator;
 }
-namespace transaction
-{
-class ObTxDesc;
-}
 namespace data_plane
 {
 
 int lob_binary_equal(common::ObLobLocatorV2 &left,
                      common::ObLobLocatorV2 &right,
                      int64_t timeout_ts,
-                     transaction::ObTxDesc *tx_desc,
                      bool &is_equal);
 
 // Read a LOB into a buffer whose storage/capacity has already been supplied by
@@ -43,7 +38,6 @@ int lob_binary_equal(common::ObLobLocatorV2 &left,
 int read_lob_to_buffer(common::ObIAllocator &allocator,
                        common::ObLobLocatorV2 &lob,
                        int64_t timeout_ts,
-                       transaction::ObTxDesc *tx_desc,
                        common::ObString &buffer);
 
 } // namespace data_plane

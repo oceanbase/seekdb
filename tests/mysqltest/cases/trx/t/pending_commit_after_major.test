@@ -1,0 +1,40 @@
+CREATE TABLE tx_late_commit (id INT PRIMARY KEY, v INT);
+--disable_query_log
+let $tablet = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='tx_late_commit', tablet_id, 1);
+let $old_schedule = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name='ob_compaction_schedule_interval', value, 1);
+ALTER SYSTEM SET ob_compaction_schedule_interval='10s';
+--enable_query_log
+START TRANSACTION;
+INSERT INTO tx_late_commit VALUES (1,10);
+UPDATE tx_late_commit SET v=20 WHERE id=1;
+SAVEPOINT flush_redo;
+INSERT INTO tx_late_commit VALUES (2,30);
+ROLLBACK TO SAVEPOINT flush_redo;
+
+connect (observer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection observer;
+--disable_query_log
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$tablet;
+let $wait_condition = SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_table_mgr WHERE tablet_id=$tablet AND contain_uncommitted_row='YES';
+--source include/wait_condition.inc
+let $before = query_get_value(SELECT MAX(frozen_scn) AS scn FROM oceanbase.__all_freeze_info, scn, 1);
+ALTER SYSTEM MAJOR FREEZE;
+let $wait_timeout = 90;
+let $wait_condition = SELECT COUNT(*) > 0 FROM oceanbase.DBA_OB_MAJOR_COMPACTION WHERE LAST_SCN > $before AND IS_ERROR='NO';
+--source include/wait_condition.inc
+--enable_query_log
+SELECT * FROM tx_late_commit;
+connection default;
+COMMIT;
+connection observer;
+SELECT * FROM tx_late_commit;
+--disable_query_log
+let $wait_timeout = 95;
+let $wait_condition = SELECT COUNT(*) > 0 AND SUM(contain_uncommitted_row='YES')=0 FROM oceanbase.__all_virtual_table_mgr WHERE tablet_id=$tablet AND table_type IN (11,12);
+--source include/wait_condition.inc
+eval ALTER SYSTEM SET ob_compaction_schedule_interval='$old_schedule';
+--enable_query_log
+SELECT * FROM tx_late_commit;
+disconnect observer;
+connection default;
+DROP TABLE tx_late_commit;

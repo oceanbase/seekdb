@@ -60,9 +60,6 @@
 #include "observer/virtual_table/ob_gv_sql.h"
 #include "observer/virtual_table/ob_show_database_status.h"
 #include "observer/virtual_table/ob_all_virtual_tx_stat.h"
-#include "observer/virtual_table/ob_all_virtual_tx_lock_stat.h"
-#include "observer/virtual_table/ob_all_virtual_tx_scheduler_stat.h"
-#include "observer/virtual_table/ob_all_virtual_tx_ctx_mgr_stat.h"
 #include "observer/virtual_table/ob_all_virtual_engine_table.h"
 #include "observer/virtual_table/ob_all_virtual_ls_info.h"
 #include "observer/virtual_table/ob_plan_cache_plan_explain.h"
@@ -75,7 +72,6 @@
 #include "observer/virtual_table/ob_all_virtual_macro_block_marker_status.h"
 #include "observer/virtual_table/ob_all_virtual_lock_wait_stat.h"
 #include "observer/virtual_table/ob_all_virtual_long_ops_status.h"
-#include "observer/virtual_table/ob_all_virtual_memstore_allocator_info.h"
 #include "observer/virtual_table/ob_all_virtual_bad_block_table.h"
 #include "observer/virtual_table/ob_all_virtual_id_service.h"
 #include "observer/virtual_table/ob_all_virtual_timestamp_service.h"
@@ -109,7 +105,6 @@
 #include "observer/virtual_table/ob_all_virtual_tablet_pointer_status.h"
 #include "observer/virtual_table/ob_all_virtual_storage_meta_memory_status.h"
 #include "observer/virtual_table/ob_all_virtual_tx_data.h"
-#include "observer/virtual_table/ob_all_virtual_tx_data_table.h"
 #include "observer/virtual_table/ob_all_virtual_transaction_freeze_checkpoint.h"
 #include "observer/virtual_table/ob_all_virtual_transaction_checkpoint.h"
 #include "observer/virtual_table/ob_all_virtual_checkpoint.h"
@@ -163,6 +158,7 @@ using namespace rootserver;
 using namespace transaction;
 namespace observer
 {
+
 #define NEW_VIRTUAL_TABLE(virtual_table, vt, ...)                                       \
   ({                                                                                    \
 	  void *tmp_ptr = NULL;                                                               \
@@ -499,11 +495,11 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             }
             break;
           }
-          case OB_ALL_VIRTUAL_TX_DATA_TABLE_TID: {
-            ObAllVirtualTxDataTable *all_virtual_tx_data_table = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualTxDataTable, all_virtual_tx_data_table))) {
+          case OB_ALL_VIRTUAL_TRANS_SCHEDULER_TID: {
+            ObVirtualTransactionSchedulers *schedulers = nullptr;
+            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObVirtualTransactionSchedulers, schedulers))) {
             } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(all_virtual_tx_data_table);
+              vt_iter = schedulers;
             }
             break;
           }
@@ -577,35 +573,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             if (OB_FAIL(NEW_VIRTUAL_TABLE(ObGVTxStat, gv_tx_stat))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(gv_tx_stat);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_TRANS_SCHEDULER_TID: {
-            ObGVTxSchedulerStat *gv_tx_scheduler_stat = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObGVTxSchedulerStat, gv_tx_scheduler_stat))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(gv_tx_scheduler_stat);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_TRANS_LOCK_STAT_TID: {
-            ObGVTxLockStat *gv_tx_lock_stat = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObGVTxLockStat, gv_tx_lock_stat))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(gv_tx_lock_stat);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_TRANS_CTX_MGR_STAT_TID: {
-            ObGVTxCtxMgrStat *gv_tx_ctx_mgr_stat = NULL;
-            transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-            if (OB_UNLIKELY(NULL == txs)) {
-              SERVER_LOG(WARN, "invalid argument", KP(txs));
-              ret = OB_INVALID_ARGUMENT;
-            } else if (OB_FAIL(NEW_VIRTUAL_TABLE(ObGVTxCtxMgrStat,
-                                                 gv_tx_ctx_mgr_stat, txs))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(gv_tx_ctx_mgr_stat);
             }
             break;
           }
@@ -1095,15 +1062,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                                           collation))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(collation);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_MEMSTORE_ALLOCATOR_INFO_TID: {
-            ObAllVirtualMemstoreAllocatorInfo *memstore_allocator_info = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualMemstoreAllocatorInfo,
-                                          memstore_allocator_info))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(memstore_allocator_info);
             }
             break;
           }

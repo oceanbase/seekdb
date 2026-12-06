@@ -104,6 +104,7 @@ int ObLocalSqcLauncher::process()
       unregister_interrupt_ = false;
     }
 
+    sqc_handler->set_end_ret(ret);
     int report_ret = OB_SUCCESS;
     // DO NOT use sqc_handler after release_handler!!!
     ObPxSqcHandler::release_handler(sqc_handler, report_ret);
@@ -394,6 +395,8 @@ int launch_sqc_async_local(
     const char *buf,
     const int64_t len,
     const ObExecContext::RuntimeServices &runtime_services,
+    const transaction::ObTxReadSnapshot *snapshot,
+    const std::shared_ptr<data_plane::ILocalParallelLaunch> &launch,
     ObPxInitSqcResponse &resp)
 {
   int ret = OB_SUCCESS;
@@ -403,7 +406,9 @@ int launch_sqc_async_local(
   } else {
     // Decode, process, and clean up the cloned local launch payload.
     if (OB_FAIL(p.decode_arg(buf, len, pos))) {
+    } else if (snapshot != nullptr && OB_FAIL(DAS_CTX(p.get_arg().sqc_handler_->get_exec_ctx()).set_snapshot(*snapshot))) {
     } else {
+      p.get_arg().sqc_handler_->set_local_launch(launch);
       // process() always returns OB_SUCCESS and reports logic errors via result_.rc_.
       (void)p.process();
       // after_process() spawns the SQC worker threads (parallel path).
@@ -426,7 +431,9 @@ int launch_sqc_async_local(
 int launch_sqc_fast_local(
     const char *buf,
     const int64_t len,
-    const ObExecContext::RuntimeServices &runtime_services)
+    const ObExecContext::RuntimeServices &runtime_services,
+    const transaction::ObTxReadSnapshot *snapshot,
+    const std::shared_ptr<data_plane::ILocalParallelLaunch> &launch)
 {
   int ret = OB_SUCCESS;
   ObLocalFastSqcLauncher p(GCTX);
@@ -434,7 +441,9 @@ int launch_sqc_fast_local(
   if (OB_FAIL(p.init(runtime_services))) {
   } else {
     if (OB_FAIL(p.decode_arg(buf, len, pos))) {
+    } else if (snapshot != nullptr && OB_FAIL(DAS_CTX(p.get_arg().sqc_handler_->get_exec_ctx()).set_snapshot(*snapshot))) {
     } else {
+      p.get_arg().sqc_handler_->set_local_launch(launch);
       // process() runs the single task inline and reports to the QC via the
       // qc-sqc dtl channel (or returns ret if the channel was never linked).
       ret = p.process();

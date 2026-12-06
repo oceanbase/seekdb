@@ -1,0 +1,31 @@
+ALTER SYSTEM SET _enable_parallel_das_dml = true;
+CREATE TABLE tx_parallel_move (id INT PRIMARY KEY, v INT, KEY ix_v(v))
+PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20), PARTITION p2 VALUES LESS THAN(MAXVALUE));
+INSERT INTO tx_parallel_move VALUES (1,10),(2,20),(12,120);
+START TRANSACTION;
+UPDATE tx_parallel_move SET v=121 WHERE id=12;
+UPDATE /*+ ENABLE_PARALLEL_DAS_DML ENABLE_PARALLEL_DML PARALLEL(4) */ tx_parallel_move SET id=id+10 WHERE id<10;
+ERROR 23000: Duplicate entry '12' for key 'PRIMARY'
+SELECT id,v FROM tx_parallel_move FORCE INDEX(ix_v) ORDER BY id;
+id	v
+1	10
+2	20
+12	121
+UPDATE /*+ ENABLE_PARALLEL_DAS_DML ENABLE_PARALLEL_DML PARALLEL(4) */ tx_parallel_move SET id=id+20 WHERE id<10;
+SELECT id,v FROM tx_parallel_move FORCE INDEX(ix_v) ORDER BY id;
+id	v
+12	121
+21	10
+22	20
+COMMIT;
+SELECT id,v FROM tx_parallel_move FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+12	121
+21	10
+22	20
+SELECT id,v FROM tx_parallel_move FORCE INDEX(ix_v) ORDER BY id;
+id	v
+12	121
+21	10
+22	20
+DROP TABLE tx_parallel_move;

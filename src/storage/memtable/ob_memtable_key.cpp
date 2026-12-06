@@ -15,6 +15,7 @@
  */
 
 #include "ob_memtable_key.h"
+#include "storage/blocksstable/ob_datum_row.h"
 
 namespace oceanbase
 {

@@ -29,7 +29,6 @@
 #include "ob_tablet_merge_ctx.h"
 #include "lib/container/ob_loser_tree.h"
 #include "storage/compaction/ob_partition_rows_merger.h"
-#include "storage/compaction/ob_compaction_trans_cache.h"
 #include "ob_tablet_merge_task.h"
 #include "storage/compaction/ob_compaction_memory_context.h"
 #include "storage/blocksstable/ob_data_store_desc.h"
@@ -107,7 +106,6 @@ protected:
     }
   }
   int try_filter_row(const blocksstable::ObDatumRow &row, ObICompactionFilter::ObFilterRet &filter_ret);
-  static const int64_t CACHED_TRANS_STATE_MAX_CNT = 10 * 1024l;
 protected:
   virtual int inner_prepare_merge(ObBasicTabletMergeCtx &ctx, const int64_t idx) = 0;
   int close();
@@ -120,7 +118,6 @@ protected:
   ObIPartitionMergeFuser *partition_fuser_;
   ObPartitionMergeHelper *merge_helper_;
   ObPartitionMergeIter *base_iter_;
-  ObCachedTransStateMgr trans_state_mgr_;
   ObICompactionFilter::ObFilterStatistics filter_statistics_;
   int64_t start_time_;
   bool force_flat_format_;
@@ -218,10 +215,6 @@ protected:
 private:
   virtual int inner_init() override;
   int init_progressive_merge_helper();
-  int collect_merge_stat(
-      const compaction::ObMergeType &merge_type,
-      compaction::ObPartitionMinorMergeHelper &merge_helper,
-      ObBasicTabletMergeCtx &ctx);
   int check_add_shadow_row(MERGE_ITER_ARRAY &merge_iters, const bool contain_multi_trans, bool &add_shadow_row);
   int merge_single_iter(ObPartitionMergeIter &merge_ite);
   int check_first_committed_row(const MERGE_ITER_ARRAY &merge_iters);

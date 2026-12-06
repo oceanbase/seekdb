@@ -71,9 +71,11 @@ private:
 class ObTabletForkMdsHelper
 {
 public:
+  static int decode_fork_effect(const char *buf, int64_t len, ObTabletForkMdsArg &arg);
+  static int install_fork_effect(const char *buf, int64_t len, const share::SCN &scn);
   static int on_register(const char* buf, const int64_t len, mds::BufferCtx &ctx);
   static int on_replay(const char* buf, const int64_t len, const share::SCN &scn, mds::BufferCtx &ctx);
-  static int register_mds(const ObTabletForkMdsArg &arg, const bool need_flush_redo, ObMySQLTransaction &trans);
+  static int register_mds(const ObTabletForkMdsArg &arg, ObMySQLTransaction &trans);
 
 private:
   static int modify(const ObTabletForkMdsArg &arg, const share::SCN &scn, mds::BufferCtx &ctx);

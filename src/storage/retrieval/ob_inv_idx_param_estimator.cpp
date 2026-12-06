@@ -40,8 +40,8 @@ int ObTextAvgDocLenEstimator::estimate_avg_doc_len(
   number::ObNumber zero_num;
   zero_num.set_zero();
   tmp_result.set_number(zero_num);
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()->scan_block_stat(doc_length_est_param_, stat_iter))) {
-  }
+  ret = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()
+      ->scan_block_stat(doc_length_est_param_, stat_iter);
   sql::ObNumStackAllocator<2> tmp_alloc;
 
   while (OB_SUCC(ret)) {
@@ -112,8 +112,7 @@ int ObTextAvgDocLenEstimator::cast_number_to_double(const number::ObNumber &num,
 }
 
 ObBM25ParamEstCtx::ObBM25ParamEstCtx()
-  : estimated_total_doc_cnt_(0),
-    total_doc_cnt_iter_(nullptr),
+  : total_doc_cnt_iter_(nullptr),
     total_doc_cnt_expr_(nullptr),
     avg_doc_token_cnt_expr_(nullptr),
     doc_length_est_param_(nullptr),
@@ -124,7 +123,7 @@ ObBM25ParamEstCtx::ObBM25ParamEstCtx()
 
 bool ObBM25ParamEstCtx::is_valid() const
 {
-  bool bret = (estimated_total_doc_cnt_ > 0 || total_doc_cnt_expr_ != nullptr)
+  bool bret = total_doc_cnt_expr_ != nullptr
       && (!need_est_avg_doc_token_cnt_ || avg_doc_token_cnt_expr_ != nullptr)
       && doc_length_est_param_ != nullptr;
   return bret;
@@ -136,7 +135,6 @@ int ObBM25ParamEstCtx::assign(const ObBM25ParamEstCtx &other)
   if (OB_UNLIKELY(!other.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    estimated_total_doc_cnt_ = other.estimated_total_doc_cnt_;
     total_doc_cnt_iter_ = other.total_doc_cnt_iter_;
     total_doc_cnt_expr_ = other.total_doc_cnt_expr_;
     avg_doc_token_cnt_expr_ = other.avg_doc_token_cnt_expr_;
@@ -149,7 +147,6 @@ int ObBM25ParamEstCtx::assign(const ObBM25ParamEstCtx &other)
 
 void ObBM25ParamEstCtx::reset()
 {
-  estimated_total_doc_cnt_ = 0;
   total_doc_cnt_iter_ = nullptr;
   total_doc_cnt_expr_ = nullptr;
   avg_doc_token_cnt_expr_ = nullptr;
@@ -212,23 +209,14 @@ int ObBM25ParamEstimator::do_estimation(sql::ObEvalCtx &eval_ctx)
     ret = OB_NOT_INIT;
   } else if (!estimated_) {
     // skip repeated estimation
-    if (est_ctx_.estimated_total_doc_cnt_ <= 0) {
-      if (OB_ISNULL(est_ctx_.total_doc_cnt_iter_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        } else {
-          total_doc_cnt_ = 0;
-        }
-      } else {
-        total_doc_cnt_ = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0).get_int();
-      }
-    } else if (OB_ISNULL(est_ctx_.total_doc_cnt_expr_)) {
+    if (OB_ISNULL(est_ctx_.total_doc_cnt_iter_)) {
       ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
+      if (OB_ITER_END == ret) {
+        total_doc_cnt_ = 0;
+      }
     } else {
-      ObDatum &total_doc_cnt = est_ctx_.total_doc_cnt_expr_->locate_datum_for_write(eval_ctx);
-      total_doc_cnt.set_int(est_ctx_.estimated_total_doc_cnt_);
-      total_doc_cnt_ = est_ctx_.estimated_total_doc_cnt_;
+      total_doc_cnt_ = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0).get_int();
     }
 
     if (OB_FAIL(ret)) {

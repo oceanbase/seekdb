@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_DAS
 #include "sql/das/ob_das_update_op.h"
 #include "data_plane/blocksstable/ob_datum_row_factory.h"
-#include "data_plane/ob_i_dml_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/das/ob_das_domain_utils.h"
 #include "src/sql/engine/px/ob_dfo.h"
@@ -352,51 +352,6 @@ int ObDASUpdIterator::get_next_domain_index_rows(ObDatumRow *&rows, int64_t &row
   return ret;
 }
 
-template <>
-int ObDASIndexDMLAdaptor<DAS_OP_TABLE_UPDATE, ObDASUpdIterator>::write_rows(const ObTabletID &tablet_id,
-                                                                            const CtDefType &ctdef,
-                                                                            RtDefType &rtdef,
-                                                                            ObDASUpdIterator &iter,
-                                                                            int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  data_plane::ObIDmlService *as = ::oceanbase::share::server_service<::oceanbase::data_plane::ObIDmlService>();
-  if (OB_UNLIKELY((ctdef.table_param_.get_data_table().is_vector_delta_buffer() ||
-                  ctdef.table_param_.get_data_table().is_hybrid_vector_index_log()) &&
-                  !ctdef.is_access_main_table_)) {
-    // for vector delta buffer/hybrid log table, only do insert when DML with main table
-    if (OB_FAIL(as->insert_rows(tablet_id, *tx_desc_, dml_execution_,
-                                ctdef.column_ids_, &iter, affected_rows))) {
-      if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-      }
-    }
-  } else if (OB_UNLIKELY(ctdef.table_param_.get_data_table().is_domain_index())) {
-    if (OB_FAIL(as->delete_rows(tablet_id, *tx_desc_, dml_execution_,
-                                ctdef.column_ids_, &iter, affected_rows))) {
-      if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-      }
-    } else if (OB_FAIL(as->insert_rows(tablet_id, *tx_desc_, dml_execution_,
-                                       ctdef.column_ids_, &iter, affected_rows))) {
-      if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-      }
-    }
-  } else if (OB_FAIL(as->update_rows(tablet_id,
-                                     *tx_desc_,
-                                     dml_execution_,
-                                     ctdef.column_ids_,
-                                     ctdef.updated_column_ids_,
-                                     &iter,
-                                     affected_rows))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-    }
-  } else if (!(ctdef.is_ignore_ || 
-            ctdef.table_param_.get_data_table().is_domain_index())
-      && 0 == affected_rows) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 ObDASUpdateOp::ObDASUpdateOp(ObIAllocator &op_alloc)
   : ObIDASTaskOp(op_alloc),
     upd_ctdef_(nullptr),
@@ -415,25 +370,167 @@ int ObDASUpdateOp::open_op()
   ObDASUpdIterator upd_iter(
       upd_ctdef_, write_buffer_, op_alloc_, srs_provider_,
       lob_read_options_);
-  ObDASIndexDMLAdaptor<DAS_OP_TABLE_UPDATE, ObDASUpdIterator> upd_adaptor;
-  upd_adaptor.tx_desc_ = trans_desc_;
-  upd_adaptor.snapshot_ = snapshot_;
-  upd_adaptor.write_branch_id_ = write_branch_id_;
-  upd_adaptor.ctdef_ = upd_ctdef_;
-  upd_adaptor.rtdef_ = upd_rtdef_;
-  upd_adaptor.related_ctdefs_ = &related_ctdefs_;
-  upd_adaptor.related_rtdefs_ = &related_rtdefs_;
-  upd_adaptor.tablet_id_ = tablet_id_;
-  upd_adaptor.related_tablet_ids_ = &related_tablet_ids_;
-  upd_adaptor.use_snapshot_opt_ = das_snapshot_opt_info_.use_specify_snapshot_;
-  upd_adaptor.das_allocator_ = &op_alloc_;
-  upd_adaptor.ft_doc_word_infos_ = &doc_word_infos;
-  if (OB_FAIL(ObDASDomainUtils::build_ft_doc_word_infos(trans_desc_, snapshot_, related_ctdefs_, related_tablet_ids_,
-          upd_ctdef_->is_main_table_in_fts_ddl_, doc_word_infos))) {
-  } else if (OB_FAIL(upd_adaptor.write_tablet(upd_iter, affected_rows))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
+  if (local_write_ == nullptr) {
+    return OB_STATE_NOT_MATCH;
+  }
+  const auto data_table = upd_ctdef_->table_param_.get_data_table();
+  const auto index_type = data_table.get_index_type();
+  const bool global_index = index_type == schema::INDEX_TYPE_NORMAL_GLOBAL
+      || index_type == schema::INDEX_TYPE_UNIQUE_GLOBAL;
+  const bool async_index = data_table.has_async_index();
+  const bool ignore_duplicate = upd_ctdef_->is_ignore_;
+  // INSERT IGNORE ... ON DUPLICATE KEY UPDATE submits one logical row.
+  // Its base and index mutations share the same undo point.
+  if ((ignore_duplicate && (write_buffer_.get_row_cnt() != 1 || global_index || async_index))
+      || upd_rtdef_->prelock_
+      || upd_rtdef_->is_for_foreign_key_check_
+      || (upd_ctdef_->is_update_partition_key_ && !global_index && !ignore_duplicate)
+      || (upd_ctdef_->is_update_pk_ && (async_index || upd_ctdef_->is_update_pk_with_dop_))) {
+    return OB_NOT_SUPPORTED;
+  }
+  if (related_ctdefs_.count() != related_rtdefs_.count()
+      || related_ctdefs_.count() != related_tablet_ids_.count()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  if (upd_ctdef_->rowkey_cnt_ > upd_ctdef_->column_ids_.count()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto assigns_rowkey = [](const ObDASUpdCtDef &def) {
+    for (int64_t i = 0; i < def.rowkey_cnt_; ++i) {
+      if (has_exist_in_array(def.updated_column_ids_, def.column_ids_.at(i))) {
+        return true;
+      }
     }
+    return false;
+  };
+  // The upsert plan can use an ordinary update for its IGNORE branch even
+  // when the assignments change the primary key.
+  const bool rekey_base = upd_ctdef_->is_update_pk_
+      || (ignore_duplicate && assigns_rowkey(*upd_ctdef_));
+  const auto update_tablet = [&](const ObTabletID &tablet, const ObDASUpdCtDef &def,
+                                 const int64_t deadline, const bool rekey, int64_t &affected) {
+    int ret = OB_SUCCESS;
+    const auto &columns = def.table_param_.get_col_descs();
+    const auto table = def.table_param_.get_data_table();
+    const bool immediate = rekey && upd_ctdef_->is_update_pk_
+        && upd_rtdef_->is_immediate_row_conflict_check_
+        && (!table.is_storage_index_table() || table.is_unique_index());
+    blocksstable::ObDatumRow *old_rows = nullptr;
+    int64_t count = 0;
+    while (OB_SUCC(ret)) {
+      if (OB_FAIL(upd_iter.get_next_rows(old_rows, count))) {
+        break;
+      }
+      blocksstable::ObDatumRow *rows = nullptr;
+      int64_t new_count = 0;
+      if (OB_FAIL(upd_iter.get_next_rows(rows, new_count))) {
+        ret = ret == OB_ITER_END ? OB_ERR_UNEXPECTED : ret;
+      } else if (new_count != count) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (rekey) {
+        const int64_t step = immediate ? 1 : count;
+        for (int64_t i = 0; OB_SUCC(ret) && i < count; i += step) {
+          if (OB_FAIL(local_write_->write_rows(data_plane::LocalWriteMode::DELETE, tablet,
+              data_plane::LocalWriteSchema::from(table), *snapshot_, deadline,
+              columns, def.rowkey_cnt_, old_rows + i, step))) {
+          } else if (ignore_duplicate) {
+            ret = local_write_->write_rows(data_plane::LocalWriteMode::INSERT, tablet,
+                data_plane::LocalWriteSchema::from(table), *snapshot_, deadline, columns,
+                def.rowkey_cnt_, rows + i, step);
+          } else {
+            ret = ObDMLService::insert_local_rows(
+                *local_write_, tablet, def, *snapshot_, deadline, rows + i, step);
+          }
+        }
+      } else {
+        auto schema = data_plane::LocalWriteSchema::from(table);
+        schema.updated_column_ids = &def.updated_column_ids_;
+        ret = local_write_->write_rows(data_plane::LocalWriteMode::UPDATE, tablet, schema, *snapshot_, deadline,
+            columns, def.rowkey_cnt_, rows, count, old_rows);
+      }
+      if (OB_SUCC(ret)) {
+        affected += count;
+      }
+    }
+    return ret == OB_ITER_END ? OB_SUCCESS : ret;
+  };
+  const auto update_postings = [&](const ObTabletID &tablet, const ObDASUpdCtDef &def,
+                                    const int64_t deadline) {
+    const auto table = def.table_param_.get_data_table();
+    const auto &columns = def.table_param_.get_col_descs();
+    blocksstable::ObDatumRow *rows = nullptr;
+    int64_t count = 0;
+    int ret = OB_SUCCESS;
+    // Vector updates emit a delete marker and an insert in the same stream.
+    if (table.is_vector_delta_buffer() || schema::is_hybrid_vec_index_log_type(table.get_index_type())) {
+      while (OB_SUCC(ret) && OB_SUCC(upd_iter.get_next_rows(rows, count))) {
+        ret = ObDMLService::insert_local_rows(*local_write_, tablet, def, *snapshot_, deadline, rows, count);
+      }
+      return ret == OB_ITER_END ? OB_SUCCESS : ret;
+    }
+    // Other domain iterators emit all old postings before the new postings.
+    while (OB_SUCC(ret) && OB_SUCC(upd_iter.get_next_rows(rows, count))) {
+      ret = local_write_->write_rows(data_plane::LocalWriteMode::DELETE, tablet,
+          data_plane::LocalWriteSchema::from(table), *snapshot_, deadline, columns, def.rowkey_cnt_, rows, count);
+    }
+    if (ret == OB_ITER_END) {
+      ret = OB_SUCCESS;
+    }
+    while (OB_SUCC(ret) && OB_SUCC(upd_iter.get_next_rows(rows, count))) {
+      ret = ObDMLService::insert_local_rows(*local_write_, tablet, def, *snapshot_, deadline, rows, count);
+    }
+    return ret == OB_ITER_END ? OB_SUCCESS : ret;
+  };
+  if (ignore_duplicate && OB_FAIL(local_write_->begin_statement_savepoint())) {
+  } else if (async_index && OB_FAIL(wait_for_native_index_writes(data_table.get_schema_version(), upd_rtdef_->timeout_ts_))) {
   } else {
+    ret = update_tablet(tablet_id_, *upd_ctdef_, upd_rtdef_->timeout_ts_,
+                        rekey_base, affected_rows);
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < related_ctdefs_.count(); ++i) {
+    const auto *index = static_cast<const ObDASUpdCtDef *>(related_ctdefs_.at(i));
+    const auto *runtime = static_cast<const ObDASUpdRtDef *>(related_rtdefs_.at(i));
+    const auto &tablet = related_tablet_ids_.at(i);
+    if (index == nullptr || runtime == nullptr || !tablet.is_valid()
+        || index->rowkey_cnt_ > index->column_ids_.count()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto type = index->table_param_.get_data_table().get_index_type();
+    const bool domain = index->table_param_.get_data_table().is_domain_index();
+    if (index->table_param_.get_data_table().is_no_need_update_vector_index()) {
+      continue;
+    }
+    if ((index->is_ignore_ && !ignore_duplicate) || runtime->prelock_ || runtime->is_for_foreign_key_check_
+        || (!schema::is_ordinary_local_storage_index(type)
+            && type != schema::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY
+            && !schema::is_local_vec_ivf_index(type)
+            && !schema::is_vec_rowkey_vid_type(type)
+            && !schema::is_vec_vid_rowkey_type(type)
+            && !((index->table_param_.get_data_table().is_spatial_index() || schema::is_local_fts_index(type)
+                  || schema::is_multivalue_index_aux(type) || schema::is_vec_delta_buffer_type(type)
+                  || schema::is_local_hybrid_vec_index(type))
+                  && !ignore_duplicate))) {
+      return OB_NOT_SUPPORTED;
+    }
+    // A nullable unique key can carry the base key in a shadow column
+    // outside the SQL updated-column list.
+    const bool rekey = rekey_base || assigns_rowkey(*index);
+    int64_t index_affected = 0;
+    if (domain && doc_word_infos.empty()
+        && OB_FAIL(ObDASDomainUtils::build_ft_doc_word_infos(snapshot_, related_ctdefs_,
+                   related_tablet_ids_, upd_ctdef_->is_main_table_in_fts_ddl_, doc_word_infos))) {
+    } else if (OB_FAIL(upd_iter.rewind(index, domain ? &doc_word_infos.at(i) : nullptr))) {
+    } else if (domain) {
+      ret = update_postings(tablet, *index, runtime->timeout_ts_);
+    } else if (OB_FAIL(update_tablet(tablet, *index, runtime->timeout_ts_, rekey, index_affected))) {
+    } else if (index_affected != affected_rows) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  if (ignore_duplicate && ret == OB_ERR_PRIMARY_KEY_DUPLICATE) {
+    ret = local_write_->finish_statement_savepoint(true);
+  } else if (OB_SUCC(ret)
+             && (!ignore_duplicate || OB_SUCC(local_write_->finish_statement_savepoint(false)))) {
     affected_rows_ = affected_rows;
   }
   return ret;

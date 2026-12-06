@@ -477,6 +477,7 @@ int ObDDLTableSchema::fill_ddl_table_schema(const uint64_t table_id,
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(ddl_table_schema.column_items_.reserve(column_descs.count()))) {
     }
+    const ObTableSchema *base_schema = nullptr;
     for (int64_t i = 0; OB_SUCC(ret) && i < column_descs.count(); ++i) {
       const ObColDesc &col_desc = column_descs.at(i);
       const schema::ObColumnSchemaV2 *column_schema = nullptr;
@@ -496,6 +497,19 @@ int ObDDLTableSchema::fill_ddl_table_schema(const uint64_t table_id,
         column_item.column_flags_ = column_schema->get_column_flags();
         column_item.is_rowkey_column_ = i < ddl_table_schema.table_item_.rowkey_column_num_;
         column_item.is_nullable_ = column_schema->is_nullable();
+      }
+      if (OB_SUCC(ret) && ddl_table_schema.table_item_.is_index_table_
+          && column_item.is_rowkey_column_ && ob_is_text_tc(column_item.col_type_.get_type())) {
+        if (base_schema == nullptr
+            && OB_FAIL(schema_guard.get_table_schema(table_schema->get_data_table_id(), base_schema))) {
+        } else if (base_schema == nullptr) {
+          ret = OB_TABLE_NOT_EXIST;
+        } else {
+          const uint64_t column_id = is_shadow_column(col_desc.col_id_)
+              ? col_desc.col_id_ - OB_MIN_SHADOW_COLUMN_ID : col_desc.col_id_;
+          const auto *base_column = base_schema->get_column_schema(column_id);
+          column_item.is_data_table_rowkey_ = base_column != nullptr && base_column->is_rowkey_column();
+        }
       }
       if (OB_SUCC(ret)) {
         if (OB_FAIL(ddl_table_schema.column_items_.push_back(column_item))) {

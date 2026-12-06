@@ -147,9 +147,10 @@ public:
       K(ddl_scn_), K(filled_tx_scn_),
       K(contain_uncommitted_row_), K(status_), K_(root_row_store_type), K_(compressor_type),
       K_(sstable_logic_seq),
-      K_(latest_row_store_type), K_(root_macro_seq));
+      K_(latest_row_store_type), K_(root_macro_seq), K_(physical_write_upper), K_(logical_row_delta));
 
 public:
+  static constexpr int64_t UNKNOWN_LOGICAL_ROW_DELTA = INT64_MIN;
   int32_t version_;
   int32_t length_;
   int64_t row_count_;
@@ -185,6 +186,12 @@ public:
   common::ObRowStoreType latest_row_store_type_;
   int64_t root_macro_seq_;
   share::SCN tx_data_recycle_scn_;
+  // Includes deletes absorbed from the major-compaction inputs.
+  int64_t physical_write_upper_;
+  // Upper endpoint of the installed Rust row history absorbed by this major.
+  uint64_t transaction_coverage_through_;
+  // Signed change in live keys over this complete finalized minor interval.
+  int64_t logical_row_delta_;
   //Add new variable need consider ObSSTableMetaChecker
 };
 

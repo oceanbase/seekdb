@@ -21,7 +21,7 @@
 #include "lib/ob_errno.h"
 #include "lib/utility/utility.h"
 #include "lib/utility/ob_print_utils.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/memtable/ob_i_multi_source_data_unit.h"  // interfaces have been made layer-neutral(conf L2), backfill
 
 namespace oceanbase

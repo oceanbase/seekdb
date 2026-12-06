@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rust/config.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/objectpool/ob_resource_pool.h"
@@ -25,7 +26,6 @@
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "storage/tx/ob_trans_service.h"
 #include "observer/ob_server.h"
 #include "observer/ob_server_runtime_access.h"
 #include "share/ob_structured_event_logger.h"
@@ -133,15 +133,6 @@ ObInnerSQLConnection::ObInnerSQLConnection()
 
 ObInnerSQLConnection::~ObInnerSQLConnection()
 {
-  if (OB_NOT_NULL(inner_session_) && OB_NOT_NULL(inner_session_->get_tx_desc())) {
-    if (OB_SUCCESS == share::check_server_runtime_ready()) {
-      ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>()->release_tx(*inner_session_->get_tx_desc());
-    }
-    {
-      ObSQLSessionInfo::LockGuard guard(inner_session_->get_thread_data_lock());
-      inner_session_->get_tx_desc() = NULL;
-    }
-  }
 }
 
 int ObInnerSQLConnection::create_connection_with_owned_session(
@@ -941,49 +932,15 @@ int ObInnerSQLConnection::start_transaction_inner(
 }
 
 int ObInnerSQLConnection::register_multi_data_source(
-                                                     const transaction::ObTxDataSourceType type,
-                                                     const char *buf,
-                                                     const int64_t buf_len,
-                                                     const transaction::ObRegisterMdsFlag & register_flag)
+    const transaction::ObTxDataSourceType type, const char *buf, const int64_t buf_len)
 {
-  int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-
-  SMART_VAR(ObInnerSQLResult, res, get_session(),
-            ob_sql_->get_plan_cache_access_service(), is_inner_session())
-  {
-    if (!inited_) {
-      ret = OB_NOT_INIT;
-    }
-
-    if (OB_SUCC(ret)) {
-      if (!is_in_trans()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(res.init())) {
-      } else if (OB_ISNULL(tx_desc = get_session().get_tx_desc())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        SERVER_MODULE_SCOPE
-        {
-          if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>()->register_mds_into_tx(*tx_desc,
-                                                                         type,
-                                                                         buf,
-                                                                         buf_len,
-                                                                         register_flag))) {
-          } else if (OB_FAIL(res.close())) {
-          }
-        }
-      }
-    }
+  if (!inited_) {
+    return OB_NOT_INIT;
+  } else if (!is_in_trans() || !get_session().local_transaction()) {
+    return OB_STATE_NOT_MATCH;
   }
-
-
-  LOG_INFO("register mds in inner_sql_connection",
-           KR(ret),
-           KP(this),
-           K(get_session().get_server_sid()),
-           KPC(get_session().get_tx_desc()));
-  return ret;
+  auto *tx = get_session().local_transaction()->writable();
+  return tx ? tx->stage_ddl_effect(type, buf, buf_len) : OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnection::rollback()
@@ -1481,31 +1438,53 @@ int ObInnerSQLConnectionAccess::lock_obj(
             request, connection);
 }
 
-int ObInnerSQLConnectionAccess::register_multi_data_source(
+int ObInnerSQLConnectionAccess::stage_write_schema(
     common::sqlclient::ObISQLConnection *connection,
-    const transaction::ObTxDataSourceType type,
-    const char *buffer,
-    const int64_t buffer_size)
+    const common::ObIArray<common::ObTabletID> &tablets,
+    const int64_t version)
 {
-  return register_multi_data_source(
-      connection,
-      type,
-      buffer,
-      buffer_size,
-      transaction::ObRegisterMdsFlag());
+  auto *inner = static_cast<observer::ObInnerSQLConnection *>(connection);
+  if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_write_schema(tablets, version) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+}
+
+int ObInnerSQLConnectionAccess::stage_write_reservation(
+    common::sqlclient::ObISQLConnection *connection,
+    const uint64_t owner,
+    const common::ObIArray<common::ObTabletID> &tablets)
+{
+  auto *inner = static_cast<observer::ObInnerSQLConnection *>(connection);
+  if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_write_reservation(owner, tablets) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+}
+
+int ObInnerSQLConnectionAccess::stage_snapshot_hold(
+    common::sqlclient::ObISQLConnection *connection, const uint64_t id, const bool retain)
+{
+  auto *inner = static_cast<observer::ObInnerSQLConnection *>(connection);
+  if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_snapshot_hold(id, retain) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnectionAccess::register_multi_data_source(
     common::sqlclient::ObISQLConnection *connection,
     const transaction::ObTxDataSourceType type,
     const char *buffer,
-    const int64_t buffer_size,
-    const transaction::ObRegisterMdsFlag &flag)
+    const int64_t buffer_size)
 {
   return nullptr == connection
       ? common::OB_INVALID_ARGUMENT
       : static_cast<observer::ObInnerSQLConnection *>(connection)
-            ->register_multi_data_source(type, buffer, buffer_size, flag);
+            ->register_multi_data_source(type, buffer, buffer_size);
 }
 
 } // end of namespace query

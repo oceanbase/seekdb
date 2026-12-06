@@ -126,6 +126,7 @@ message FetchStandbyWalBaseInfoRes {
 message FetchLogReq {
   uint64 start_lsn = 1;
   uint64 max_bytes = 2;
+  bool retain_base = 3;
 }
 
 message FetchLogRes {
@@ -134,6 +135,7 @@ message FetchLogRes {
   uint64 source_lsn = 3;
   uint64 end_scn = 4;
   uint32 zero_padding_before = 5;
+  bool base_retained = 6;
 }
 
 message NodeAddress {

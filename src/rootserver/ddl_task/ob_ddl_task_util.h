@@ -84,7 +84,6 @@ public:
       common::hash::ObHashMap<common::ObTabletID, common::ObTabletID> &check_dag_exit_tablets_map,
       const uint64_t data_format_version,
       int64_t &check_dag_exit_retry_cnt,
-      bool is_complement_data_dag,
       bool &all_dag_exit);
   static int obtain_snapshot(
       common::ObMySQLTransaction &trans,

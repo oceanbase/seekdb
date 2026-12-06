@@ -1296,6 +1296,8 @@ int ObTabletForkUtil::check_satisfy_fork_condition(
         const ObTableHandleV2 &memtable_handle = memtable_handles.at(i);
         if (OB_ISNULL(memtable_handle.get_table())) {
           ret = OB_ERR_UNEXPECTED;
+        } else if (memtable_handle.get_table()->is_empty()) {
+          continue;
         } else {
           const int64_t memtable_start_scn = memtable_handle.get_table()->get_start_scn().get_val_for_tx();
           if (memtable_start_scn < param.fork_snapshot_version_) {

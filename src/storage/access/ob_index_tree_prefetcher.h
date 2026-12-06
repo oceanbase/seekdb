@@ -27,13 +27,11 @@
 #include "storage/blocksstable/ob_sstable.h"
 #include "storage/blocksstable/ob_storage_cache_suite.h"
 #include "storage/access/ob_micro_block_handle_mgr.h"
-#include "storage/access/ob_rows_info.h"
 
 namespace oceanbase {
 using namespace blocksstable;
 namespace storage {
 class ObAggStoreBase;
-class ObRowsInfo;
 class ObAdvanceScanHelper;
 
 struct ObSSTableReadHandle
@@ -148,7 +146,6 @@ public:
   union {
     const blocksstable::ObDatumRowkey *rowkey_;
     const blocksstable::ObDatumRange *range_;
-    const ObRowsInfo *rows_info_;
     const ObRowKeysInfo *rowkeys_info_;
     const void *query_range_;
   };
@@ -219,7 +216,6 @@ protected:
   int init_index_scanner(ObIndexBlockRowScanner &index_scanner);
   int check_bloom_filter(
       const ObMicroIndexInfo &index_info,
-      const bool is_multi_check,
       ObSSTableReadHandle &read_handle);
   int prefetch_block_data(
       ObMicroIndexInfo &index_block_info,
@@ -492,12 +488,10 @@ class ObIndexTreeMultiPassPrefetcher : public ObIndexTreePrefetcher
 public:
   ObIndexTreeMultiPassPrefetcher() :
       is_prefetch_end_(false),
-      is_row_lock_checked_(false),
       cur_range_fetch_idx_(0),
       cur_range_prefetch_idx_(0),
       cur_micro_data_fetch_idx_(-1),
       micro_data_prefetch_idx_(0),
-      row_lock_check_version_(transaction::ObTransVersion::INVALID_TRANS_VERSION),
       agg_store_(nullptr),
       advance_scan_helper_(nullptr),
       can_blockscan_(false),
@@ -566,15 +560,12 @@ public:
          cur_micro_data_fetch_idx_ > current_read_handle().micro_end_idx_);
 
   }
-  OB_INLINE bool is_multi_check()
-  {
-    return ObStoreRowIterator::IteratorType::IteratorMultiRowLockCheck == iter_type_;
-  }
   int refresh_blockscan_checker(const int64_t start_micro_idx, const blocksstable::ObDatumRowkey &rowkey);
   int check_blockscan(bool &can_blockscan);
-  int check_row_lock(
-      const blocksstable::ObMicroIndexInfo &index_info,
-      bool &is_prefetch_end);
+  OB_INLINE const blocksstable::ObDatumRowkey& get_border_rowkey()
+  {
+    return border_rowkey_;
+  }
   OB_INLINE int16_t get_index_tree_height() const
   {
     return index_tree_height_;
@@ -667,7 +658,6 @@ protected:
   struct ObIndexTreeLevelHandle {
     ObIndexTreeLevelHandle() :
         is_prefetch_end_(false),
-        is_row_lock_checked_(false),
         can_blockscan_(false),
         read_idx_(0),
         fetch_idx_(-1),
@@ -680,7 +670,6 @@ protected:
     void reuse()
     {
       is_prefetch_end_ = false;
-      is_row_lock_checked_ = false;
       can_blockscan_ = false;
       read_idx_ = 0;
       fetch_idx_ = -1;
@@ -693,7 +682,6 @@ protected:
     void reset()
     {
       is_prefetch_end_ = false;
-      is_row_lock_checked_ = false;
       can_blockscan_ = false;
       read_idx_ = 0;
       fetch_idx_ = -1;
@@ -703,13 +691,12 @@ protected:
         index_block_read_handles_[i].reset();
       }
     }
-        OB_INLINE int get_next_data_row(
-        const bool is_multi_check,
+    OB_INLINE int get_next_data_row(
         ObMicroIndexInfo &block_info,
         ObAdvanceScanHelper *advance_scan_helper = nullptr)
     {
       int ret = OB_SUCCESS;
-      if (OB_FAIL(index_scanner_.get_next(block_info, is_multi_check, false/*is_sorted_multi_get*/, advance_scan_helper))) {
+      if (OB_FAIL(index_scanner_.get_next(block_info, false/*is_sorted_multi_get*/, advance_scan_helper))) {
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
           STORAGE_LOG(WARN, "Fail to get_next index row", K(ret), K_(index_scanner));
         }
@@ -732,7 +719,7 @@ protected:
       int ret = OB_SUCCESS;
       ObAdvanceScanHelper *advance_scan_helper = prefetcher.access_ctx_->query_flag_.is_reverse_scan() ? nullptr : prefetcher.advance_scan_helper_;
       while (OB_SUCC(ret)) {
-        if (OB_FAIL(index_scanner_.get_next(block_info, prefetcher.is_multi_check(), false/*is_sorted_multi_get*/, advance_scan_helper))) {
+        if (OB_FAIL(index_scanner_.get_next(block_info, false/*is_sorted_multi_get*/, advance_scan_helper))) {
           if (OB_UNLIKELY(OB_ITER_END != ret)) {
             STORAGE_LOG(WARN, "Fail to get_next index row", K(ret), K_(index_scanner));
           } else if (fetch_idx_ < prefetch_idx_) {
@@ -781,7 +768,6 @@ protected:
                  K(ObArrayWrap<ObIndexBlockReadHandle>(index_block_read_handles_, INDEX_TREE_PREFETCH_DEPTH)));
   public:
     bool is_prefetch_end_;
-    bool is_row_lock_checked_;
     bool can_blockscan_;
     int32_t read_idx_;
     int32_t fetch_idx_;
@@ -795,12 +781,10 @@ protected:
 
 public:
   bool is_prefetch_end_;
-  bool is_row_lock_checked_;
   int64_t cur_range_fetch_idx_;
   int64_t cur_range_prefetch_idx_;
   int64_t cur_micro_data_fetch_idx_;
   int64_t micro_data_prefetch_idx_;
-  int64_t row_lock_check_version_;
   ObAggStoreBase *agg_store_;
   ObAdvanceScanHelper *advance_scan_helper_;
 protected:
@@ -817,7 +801,6 @@ protected:
     const common::ObIArray<blocksstable::ObDatumRowkey> *rowkeys_; // for multi get/multi exist/single exist
     const blocksstable::ObDatumRange *range_; // for scan
     const common::ObIArray<blocksstable::ObDatumRange> *ranges_; // for multi scan
-    const ObRowsInfo *rows_info_; // for row lock multi check
     const void *query_range_;
   };
   blocksstable::ObDatumRowkey border_rowkey_;

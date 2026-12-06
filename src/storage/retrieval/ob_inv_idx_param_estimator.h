@@ -53,10 +53,9 @@ struct ObBM25ParamEstCtx
   bool is_valid() const;
   int assign(const ObBM25ParamEstCtx &other);
   void reset();
-  TO_STRING_KV(K_(estimated_total_doc_cnt), KP_(total_doc_cnt_iter),
+  TO_STRING_KV(KP_(total_doc_cnt_iter),
       KP_(total_doc_cnt_expr), KP_(avg_doc_token_cnt_expr), KP_(doc_length_est_param),
       K_(can_est_by_sum_skip_index), K_(need_est_avg_doc_token_cnt));
-  int64_t estimated_total_doc_cnt_;
   sql::ObDASScanIter *total_doc_cnt_iter_;
   sql::ObExpr *total_doc_cnt_expr_;
   sql::ObExpr *avg_doc_token_cnt_expr_;

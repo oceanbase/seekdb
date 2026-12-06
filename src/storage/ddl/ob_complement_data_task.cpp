@@ -21,6 +21,7 @@
 #include "ob_complement_data_task.h"
 #include "data_plane/ddl/ob_ddl_coordinator.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "logservice/ob_log_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "share/ob_ddl_checksum.h"
@@ -414,7 +415,6 @@ int ObComplementDataDag::calc_total_row_count()
   } else if (OB_FAIL(ObDDLStorageUtil::get_tablet_physical_row_cnt(
                                   param_.orig_tablet_id_,
                                   true, // calc_sstable = true
-                                  true, // calc_memtable = true
                                   context_.physical_row_count_))) {
   }
   return ret;
@@ -747,7 +747,7 @@ ObComplementWriteTask::ObComplementWriteTask()
   : ObWriteMacroPipeline(TASK_TYPE_COMPLEMENT_WRITE),
     is_inited_(false), task_id_(0), param_(nullptr),
     context_(nullptr), col_ids_(), org_col_ids_(), output_projector_(),
-    write_op_(this), scan_(nullptr),
+    write_op_(this), snapshot_(), scan_(nullptr),
     allocator_("CompleWriAlloc", OB_MALLOC_NORMAL_BLOCK_SIZE),
     row_iter_(), slice_row_iter_()
 {
@@ -1039,12 +1039,18 @@ int ObComplementWriteTask::do_local_scan()
     const bool allow_not_ready = false;
     ObLS *ls = nullptr;
     ObTabletTableIterator iterator;
-    ObSSTable *sstable = nullptr;
-    
+
     const int64_t schema_version = param_->dest_schema_version_;
     scan_ = scan;
 
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
+    const int64_t deadline = ObTimeUtility::current_time() + ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US;
+    if (OB_FAIL(data_plane::open_held_local_snapshot(param_->task_id_, deadline, snapshot_))) {
+    } else if (snapshot_.version().get_val_for_tx() != param_->snapshot_version_) {
+      ret = OB_SNAPSHOT_DISCARDED;
+    }
+
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
     } else if (OB_FAIL(ls->get_tablet_svr()->get_read_tables(param_->orig_tablet_id_,
         ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
         param_->snapshot_version_, param_->snapshot_version_, iterator, allow_not_ready))) {
@@ -1085,7 +1091,8 @@ int ObComplementWriteTask::do_local_scan()
                                                param_->orig_tablet_id_,
                                                iterator,
                                                query_flag,
-                                               param_->ranges_.at(task_id_)))) {
+                                               param_->ranges_.at(task_id_),
+                                               snapshot_.local_read_view()))) {
       }
     }
   }
@@ -1327,13 +1334,14 @@ int ObLocalScan::table_scan(
     const ObTabletID &tablet_id,
     ObTabletTableIterator &table_iter,
     ObQueryFlag &query_flag,
-    blocksstable::ObDatumRange &range)
+    blocksstable::ObDatumRange &range,
+    const data_plane::ILocalReadView *view)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(construct_column_schema(data_table_schema))) {
   } else if (OB_FAIL(construct_access_param(data_table_schema, tablet_id))) {
   } else if (OB_FAIL(construct_range_ctx(query_flag))) {
-  } else if (OB_FAIL(construct_multiple_scan_merge(table_iter, range))) {
+  } else if (OB_FAIL(construct_multiple_scan_merge(table_iter, range, view))) {
   } else if (OB_FAIL(ObLobManager::fill_lob_header(allocator_, extended_gc_.org_extended_col_ids_, default_row_))) {
   }
   return ret;
@@ -1456,10 +1464,16 @@ int ObLocalScan::construct_range_ctx(ObQueryFlag &query_flag)
 //construct multiple scan merge
 int ObLocalScan::construct_multiple_scan_merge(
     ObTabletTableIterator &table_iter,
-    ObDatumRange &range)
+    ObDatumRange &range,
+    const data_plane::ILocalReadView *view)
 {
   int ret = OB_SUCCESS;
   void *buf = nullptr;
+  if (view != nullptr) {
+    get_table_param_.pin_tables_ = true;
+    access_param_.iter_param_.disable_blockscan();
+    access_param_.iter_param_.disable_pd_filter();
+  }
   LOG_INFO("start to do output_store.scan");
   if (OB_FAIL(get_table_param_.tablet_iter_.assign(table_iter))) {
   } else if (OB_ISNULL(buf = allocator_.alloc(sizeof(ObMultipleScanMerge)))) {
@@ -1467,7 +1481,7 @@ int ObLocalScan::construct_multiple_scan_merge(
   } else if (FALSE_IT(scan_merge_ = new(buf)ObMultipleScanMerge())) {
     ret = OB_ERR_SYS;
   } else if (OB_FAIL(scan_merge_->init(access_param_, access_ctx_, get_table_param_))) {
-  } else if (OB_FAIL(scan_merge_->open(range))) {
+  } else if (OB_FAIL(scan_merge_->open(range, view))) {
   } else {
     scan_merge_->disable_padding();
     scan_merge_->disable_fill_virtual_column();

@@ -70,14 +70,15 @@ int ObLobLocatorHelper::init(const ObTableScanParam &scan_param,
       tablet_id_ = scan_param.tablet_id_.id();
       enable_locator_v2_ = table_param.enable_lob_locator_v2();
       scan_flag_ = scan_param.scan_flag_;
+      read_scope_ = scan_flag_.read_latest_ ? 0 : scan_param.lob_read_scope_;
       tx_seq_base_ = scan_param.tx_seq_base_;
       is_access_index_ = table_param.is_vec_index();
       fb_snapshot_ = scan_param.fb_snapshot_;
       if (OB_FAIL(tx_read_snapshot_.assign(scan_param.snapshot_))) {
-      } else if (snapshot_version != ctx.mvcc_acc_ctx_.snapshot_.version().get_val_for_tx()) {
+      } else if (snapshot_version != ctx.get_snapshot().version().get_val_for_tx()) {
         ret = OB_ERR_UNEXPECTED;
         STORAGE_LOG(WARN, "snapshot version mismatch",
-          K(snapshot_version), K(tx_read_snapshot_), K(ctx.mvcc_acc_ctx_.snapshot_));
+          K(snapshot_version), K(tx_read_snapshot_), "storage_snapshot", ctx.get_snapshot());
       } else {
         is_inited_ = true;
       }
@@ -99,7 +100,7 @@ int ObLobLocatorHelper::init(const uint64_t table_id,
   } else if (OB_UNLIKELY(snapshot_version <= 0)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to init ObLobLocatorHelper", K(ret), K(snapshot_version));
-  } else if (OB_FAIL(tx_read_snapshot_.build_snapshot_for_lob(ctx.mvcc_acc_ctx_.snapshot_))) {
+  } else if (OB_FAIL(tx_read_snapshot_.build_snapshot_for_lob(ctx.get_snapshot()))) {
   } else {
     // table id is only used to determine if it is a systable, this interface created locator will not construct a real rowid
     table_id_ = table_id;
@@ -107,7 +108,7 @@ int ObLobLocatorHelper::init(const uint64_t table_id,
     enable_locator_v2_ = true; // must be called en locator v2 enabled
     is_inited_ = true;
     is_access_index_ = false;
-    // OB_ASSERT(snapshot_version == ctx.mvcc_acc_ctx_.snapshot_.version_);
+    // OB_ASSERT(snapshot_version == ctx.get_snapshot().version_);
     // snapshot_version mismatch in test_multi_version_sstable_single_get
   }
 
@@ -184,7 +185,7 @@ int ObLobLocatorHelper::fill_lob_locator_v2(ObDatumRow &row,
                                                 rowkey_str_,
                                                 access_ctx,
                                                 ObLobCharsetUtil::get_collation_type(datum_meta.get_type() ,datum_meta.get_collation_type()),
-                                                false,
+                                                ob_is_large_text(datum_meta.get_type()) ? read_scope_ : 0,
                                                 is_sys_table(access_param.iter_param_.table_id_)))) {
         } else {
           datum.set_string(locator.ptr_, locator.size_);
@@ -216,7 +217,7 @@ int ObLobLocatorHelper::fill_lob_locator_v2(common::ObDatum &datum,
                                            rowkey_str_,
                                            access_ctx,
                                            datum_meta.get_collation_type(),
-                                           false,
+                                           ob_is_large_text(datum_meta.get_type()) ? read_scope_ : 0,
                                            is_sys_table(iter_param.table_id_)))) {
     } else {
       datum.set_string(locator.ptr_, locator.size_);
@@ -310,7 +311,7 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
                                             const common::ObString &rowid_str,
                                             const ObTableAccessContext &access_ctx,
                                             const ObCollationType cs_type,
-                                            bool is_simple,
+                                            uint64_t read_scope,
                                             bool is_systable)
 {
   OB_ASSERT(enable_locator_v2_ == true);
@@ -324,9 +325,10 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
       (payload.length() == 0 ? NULL : reinterpret_cast<const ObLobCommon *>(payload.ptr()));
     int64_t out_payload_len = payload.length();
     int64_t byte_size = lob_common->get_byte_size(out_payload_len);
-    bool is_src_inrow = (is_simple ? true : lob_common->in_row_);
+    bool is_src_inrow = lob_common->in_row_;
     // systable read always get full lob data and output inrow lobs
-    bool is_dst_inrow = ((is_systable) ? true : is_src_inrow);
+    // A locator carrying only a committed SCN cannot reopen transaction-local pieces.
+    bool is_dst_inrow = is_systable || is_src_inrow || (tx_read_snapshot_.has_write_state() && read_scope == 0);
     bool is_enable_force_inrow = false;
     if (is_enable_force_inrow && (byte_size <= LOB_FORCE_INROW_SIZE)) {
       // if lob is smaller than datum allow size
@@ -334,9 +336,10 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
       is_dst_inrow = true;
     }
     // User table outrow LOBs need extern metadata.
-    bool has_extern = (!is_simple) && (!is_dst_inrow);
+    bool has_extern = !is_dst_inrow;
     ObMemLobExternFlags extern_flags(has_extern);
     extern_flags.read_latest_ = has_extern && scan_flag_.read_latest_;
+    extern_flags.has_local_read_scope_ = has_extern && read_scope != 0;
 
     bool padding_char_size = false;
     if (!lob_common->in_row_ && is_dst_inrow &&
@@ -370,7 +373,8 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
     }
 
     if (OB_SUCC(ret) && extern_flags.has_read_snapshot_) {
-      read_snapshot_size = tx_read_snapshot_.get_serialize_size_for_lob(fb_snapshot_);
+      read_snapshot_size = extern_flags.has_local_read_scope_ ? sizeof(read_scope)
+          : tx_read_snapshot_.get_serialize_size_for_lob(fb_snapshot_);
     }
 
     int64_t full_loc_size = 0;
@@ -379,7 +383,7 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
                                                                     rowid_str.length(),
                                                                     out_payload_len,
                                                                     read_snapshot_size,
-                                                                    is_simple);
+                                                                    false /* is_simple */);
     }
 
     if (OB_FAIL(ret)) {
@@ -401,15 +405,12 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
                                out_payload_len,
                                is_dst_inrow ? 0 : payload.length(),
                                read_snapshot_size,
-                               is_simple))) {
+                               false /* is_simple */))) {
       } else if (OB_SUCC(locator.get_mem_locator(mem_lob_common))) {
         mem_lob_common->set_has_inrow_data(is_dst_inrow);
         mem_lob_common->set_read_only(false);
       }
       if (OB_FAIL(ret)) {
-      } else if (is_simple) {
-        if (OB_FAIL(locator.set_payload_data(payload))) {
-        }
       } else if (has_extern) {
         // if scan with index, get data tablet id
         common::ObTabletID target_tablet_id(tablet_id_);
@@ -433,6 +434,8 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
         if (OB_SUCC(ret) && extern_flags.has_read_snapshot_) {
           int64_t pos = 0;
           if (OB_FAIL(locator.get_read_snapshot_data(read_snapshot_data))) {
+          } else if (extern_flags.has_local_read_scope_) {
+            MEMCPY(read_snapshot_data.ptr(), &read_scope, sizeof(read_scope));
           } else if (OB_FAIL(tx_read_snapshot_.serialize_for_lob(fb_snapshot_,
               read_snapshot_data.ptr(), read_snapshot_data.length(), pos))) {
           }
@@ -440,7 +443,6 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
       }
 
       if (OB_FAIL(ret)) {
-      } else if (is_simple) { 
       } else {
         if (payload.length() == 0) {
           // build fake diskLobCommone
@@ -476,7 +478,6 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
             // use tmp allocator for read lob col instead of batch level allocator
             ObArenaAllocator tmp_lob_allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
             ObLobAccessParam param;
-            param.tx_desc_ = NULL;
             param.sql_mode_ = access_ctx.sql_mode_;
             param.tablet_id_ = ObTabletID(tablet_id_);
 

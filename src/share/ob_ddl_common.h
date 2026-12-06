@@ -166,7 +166,6 @@ enum ObDDLTaskStatus { // FARM COMPAT WHITELIST
   REBUILD_SCHEMA = 35,
   SWITCH_INDEX_NAME = 36,
   DROP_AUX_INDEX_TABLE = 38,
-  DROP_LOB_META_ROW = 39,
   GENERATE_SQ_META_TABLE_SCHEMA = 40,
   WAIT_SQ_META_TABLE_COMPLEMENT = 41,
   GENERATE_CENTROID_TABLE_SCHEMA = 42,
@@ -329,9 +328,6 @@ inline const char *ddl_task_status_to_str(const ObDDLTaskStatus &task_status)
     case ObDDLTaskStatus::DROP_AUX_INDEX_TABLE:
       str = "DROP_AUX_INDEX_TABLE";
       break;
-    case ObDDLTaskStatus::DROP_LOB_META_ROW:
-      str = "DROP_LOB_META_ROW";
-      break;
     case ObDDLTaskStatus::GENERATE_SQ_META_TABLE_SCHEMA:
       str = "GENERATE_SQ_META_TABLE_SCHEMA";
       break;
@@ -391,11 +387,6 @@ static inline bool is_complement_data_relying_on_dag(const ObDDLType type)
   return DDL_DROP_COLUMN == type
       || DDL_ADD_COLUMN_OFFLINE == type
       || DDL_COLUMN_REDEFINITION == type;
-}
-
-static inline bool is_delete_lob_meta_row_relying_on_dag(const ObDDLType type)
-{
-  return DDL_DROP_VEC_INDEX == type;
 }
 
 static inline bool is_invalid_ddl_type(const ObDDLType type)

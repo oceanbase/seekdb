@@ -26,7 +26,6 @@
 #include "storage/compaction/ob_schedule_status_cache.h"
 #include "storage/multi_data_source/ob_tablet_mds_merge_ctx.h"
 #include "storage/compaction/ob_compaction_progress.h"
-#include "storage/compaction/filter/ob_tx_data_minor_filter.h"
 
 namespace oceanbase
 {
@@ -44,7 +43,6 @@ ObMergeParameter::ObMergeParameter(
   const ObStaticMergeParam &static_param)
   : static_param_(static_param),
     merge_range_(),
-    trans_state_mgr_(nullptr),
     error_location_(nullptr)
 {
 }
@@ -57,7 +55,6 @@ bool ObMergeParameter::is_valid() const
 void ObMergeParameter::reset()
 {
   merge_range_.reset();
-  trans_state_mgr_ = nullptr;
   error_location_ = nullptr;
 }
 
@@ -80,6 +77,9 @@ int ObMergeParameter::init(
     } else if (is_meta_major_merge(merge_type)) {
       // meta major merge does not keep multi-version
       merge_version_range_.multi_version_start_ = static_param_.version_range_.snapshot_version_;
+      if (merge_ctx.get_tablet()->get_tablet_meta().has_readable_transaction_row_coverage()) {
+        merge_version_range_.base_version_ = merge_ctx.get_read_base_version();
+      }
     } else if (is_multi_version_merge(merge_type)) {
       // minor compaction always need to read all the data from input table
       // rewrite version to whole version range
@@ -770,7 +770,6 @@ int ObTabletMergeFinishTask::process()
 
   if (OB_SUCC(ret)) {
     (void)report_checkpoint_info(*ctx_ptr);
-    (void)record_tx_data_info(*ctx_ptr);
   }
 
   return ret;
@@ -779,28 +778,6 @@ int ObTabletMergeFinishTask::process()
 void ObTabletMergeFinishTask::report_checkpoint_info(ObTabletMergeCtx &ctx)
 {
   UNUSED(ctx);
-}
-
-void ObTabletMergeFinishTask::record_tx_data_info(ObTabletMergeCtx &ctx)
-{
-  int tmp_ret = OB_SUCCESS;
-  if (is_minor_merge(ctx.get_merge_type()) && LS_TX_DATA_TABLET == ctx.get_tablet_id()) {
-    if (OB_NOT_NULL(ctx.filter_ctx_.compaction_filter_)) {
-      const SCN recycle_scn =
-          (static_cast<ObTxDataMinorFilter *>(ctx.filter_ctx_.compaction_filter_))->get_recycle_scn();
-      (void)ctx.get_ls()->get_tx_table()->recycle_tx_data_finish(recycle_scn);
-    }
-
-    const int64_t tx_data_sstable_row_count = ctx.get_merge_history().block_info_.total_row_count_;
-    if (tx_data_sstable_row_count > 100000LL * 60LL * 60LL) {
-      STORAGE_LOG_RET(
-          ERROR,
-          OB_SIZE_OVERFLOW,
-          "TxData SSTable is too large. Please check recycle_scn in 'success to init compaction filter' log",
-          K(tx_data_sstable_row_count),
-          K(ctx));
-    }
-  }
 }
 
 /*
@@ -938,10 +915,6 @@ int ObTabletMergeTask::process()
   }
 
   return ret;
-}
-
-ObTxTableMergeDag::~ObTxTableMergeDag()
-{
 }
 
 ObTabletMiniMergeDag::~ObTabletMiniMergeDag()

@@ -24,6 +24,16 @@ namespace oceanbase
 {
 namespace sql
 {
+bool ObDMLBaseCtDef::supports_global_index_target(const ObDMLBaseCtDef *index)
+{
+  if (index == nullptr || index->is_primary_index_ || index->das_base_ctdef_.is_ignore_
+      || !index->fk_args_.empty() || !index->trig_ctdef_.tg_args_.empty()) {
+    return false;
+  }
+  const auto type = index->das_base_ctdef_.table_param_.get_data_table().get_index_type();
+  return type == share::schema::INDEX_TYPE_NORMAL_GLOBAL || type == share::schema::INDEX_TYPE_UNIQUE_GLOBAL;
+}
+
 OB_SERIALIZE_MEMBER(ObTrigDMLCtDef,
                     tg_event_,
                     tg_args_,
@@ -265,8 +275,10 @@ OB_DEF_SERIALIZE_SIZE(ObInsCtDef)
   return len;
 }
 
+OB_SERIALIZE_MEMBER(DmlOldRowRoute, expression_, from_scan_);
+
 OB_SERIALIZE_MEMBER(ObMultiDelCtDef,
-                    calc_part_id_expr_,
+                    old_row_route_,
                     access_meta_);
 
 OB_DEF_SERIALIZE(ObDelCtDef)
@@ -389,7 +401,7 @@ OB_DEF_SERIALIZE_SIZE(ObLockCtDef)
 }
 
 OB_SERIALIZE_MEMBER(ObMultiUpdCtDef,
-                    calc_part_id_old_,
+                    old_row_route_,
                     calc_part_id_new_,
                     is_enable_row_movement_,
                     access_meta_);

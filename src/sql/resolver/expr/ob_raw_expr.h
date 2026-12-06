@@ -1733,9 +1733,10 @@ struct ObRawExprExtraInfo
                          // T_FUN_SYS_ALIGN_DATE4CMP
     uint64_t autoinc_nextval_extra_; // T_FUN_SYS_AUTOINC_NEXTVAL
     uint64_t res_cs_type_; // T_FUN_SYS_SOUNDEX
-    uint64_t json_partial_update_flag_; // T_FUN_SYS_JSON_REPLACE
-                                        // T_FUN_SYS_JSON_SET
-                                        // T_FUN_SYS_JSON_REMOVE
+    struct { // T_FUN_SYS_JSON_REPLACE, T_FUN_SYS_JSON_SET, T_FUN_SYS_JSON_REMOVE
+      uint32_t flags_;
+      uint32_t materialized_lob_threshold_;
+    } json_update_;
     uint64_t from_unixtime_flag_; // T_FUN_SYS_FROM_UNIX_TIME
     uint64_t reverse_param_order_; // T_FUNC_SYS_ARRAY_CONTAINS
     uint64_t dst_type_; // T_FUN_ENUM_TO_STR
@@ -2100,7 +2101,8 @@ public:
   void set_cast_mode(const uint64_t val) { extra_.cast_mode_ = val; }
   void set_autoinc_nextval_extra(const uint64_t val) { extra_.autoinc_nextval_extra_ = val; }
   void set_res_cs_type(const uint64_t val) { extra_.res_cs_type_ = val; }
-  void set_json_partial_update_flag(const uint64_t val) { extra_.json_partial_update_flag_ = val; }
+  void set_json_partial_update_flag(const uint32_t val) { extra_.json_update_.flags_ = val; }
+  void set_json_materialized_lob_threshold(const uint32_t val) { extra_.json_update_.materialized_lob_threshold_ = val; }
   void set_from_unixtime_flag(const uint64_t val) { extra_.from_unixtime_flag_ = val; }
   void set_reverse_param_order(const uint64_t val) { extra_.reverse_param_order_ = val; }
   void set_dst_type(const uint64_t val) { extra_.dst_type_ = val; }
@@ -2113,7 +2115,8 @@ public:
   uint64_t get_cast_mode() const { return extra_.cast_mode_; }
   uint64_t get_autoinc_nextval_extra() const { return extra_.autoinc_nextval_extra_; }
   uint64_t get_res_cs_type() const { return extra_.res_cs_type_; }
-  uint64_t get_json_partial_update_flag() const { return extra_.json_partial_update_flag_; }
+  uint32_t get_json_partial_update_flag() const { return extra_.json_update_.flags_; }
+  uint32_t get_json_materialized_lob_threshold() const { return extra_.json_update_.materialized_lob_threshold_; }
   uint64_t get_from_unixtime_flag() const { return extra_.from_unixtime_flag_; }
   uint64_t get_reverse_param_order() const { return extra_.reverse_param_order_; }
   uint64_t get_dst_type() const { return extra_.dst_type_; }

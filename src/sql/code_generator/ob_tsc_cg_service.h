@@ -167,6 +167,9 @@ private:
                              ObTableScanCtDef &tsc_ctdef,
                              ObDASScanCtDef &scan_ctdef,
                              ObDASBaseCtDef *&root_ctdef);
+  int generate_vec_candidate_filters(const ObLogTableScan &op,
+                                     const ObDASFuncLookupCtDef &lookup,
+                                     ObDASVecAuxScanCtDef &scan);
   int generate_vec_idx_ctdef(const ObLogTableScan &op, ObTableScanCtDef &tsc_ctdef, ObDASBaseCtDef *&root_ctdef);
   int calc_enable_use_simplified_scan(const ObLogTableScan &op, const ExprFixedArray &result_outputs, ObDASBaseCtDef *root_ctdef);
   int generate_vec_spiv_aux_idx_tbl_ctdef(const ObLogTableScan &op,

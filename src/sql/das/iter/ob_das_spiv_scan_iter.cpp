@@ -37,7 +37,6 @@ int ObDASSPIVScanIter::inner_init(ObDASIterParam &param)
     scan_iter_ = static_cast<ObDASScanIter *>(spiv_scan_param.scan_iter_);
     scan_ctdef_ = spiv_scan_param.scan_ctdef_;
     scan_rtdef_ = spiv_scan_param.scan_rtdef_;
-    tx_desc_ = spiv_scan_param.tx_desc_;
     snapshot_ = spiv_scan_param.snapshot_;
     dim_ = spiv_scan_param.dim_;
     dim_docid_value_tablet_id_ = spiv_scan_param.dim_docid_value_tablet_id_;
@@ -54,7 +53,7 @@ int ObDASSPIVScanIter::inner_init(ObDASIterParam &param)
     } else if (OB_FAIL(build_range(scan_range, scan_ctdef_->ref_table_id_))){
     } else if (OB_FAIL(scan_iter_param_.key_ranges_.push_back(scan_range))) {
     } else if (OB_FAIL(ObDasVecScanUtils::init_scan_param(dim_docid_value_tablet_id_, scan_ctdef_, scan_rtdef_,
-                                      tx_desc_, snapshot_, scan_iter_param_, false))) {
+                                      snapshot_, scan_iter_param_, false))) {
     } else {
       scan_iter_->set_scan_param(scan_iter_param_);
       is_inited_ = true;
@@ -95,7 +94,6 @@ int ObDASSPIVScanIter::inner_release()
   ObDasVecScanUtils::release_scan_param(scan_iter_param_);
 
   scan_iter_ = nullptr;
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
   scan_ctdef_ = nullptr;
   scan_rtdef_ = nullptr;

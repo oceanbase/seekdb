@@ -24,6 +24,17 @@
 #include "src/sql/engine/px/exchange/ob_px_transmit_op.h"
 #include "sql/engine/px/ob_px_coord_op.h"
 #include "sql/engine/basic/ob_select_into_op.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "sql/engine/dml/ob_table_delete_op.h"
+#include "sql/engine/dml/ob_table_insert_op.h"
+#include "sql/engine/dml/ob_table_insert_up_op.h"
+#include "sql/engine/dml/ob_table_lock_op.h"
+#include "sql/engine/dml/ob_table_replace_op.h"
+#include "sql/engine/dml/ob_table_update_op.h"
+#include "sql/engine/pdml/static/ob_px_multi_part_delete_op.h"
+#include "sql/engine/pdml/static/ob_px_multi_part_insert_op.h"
+#include "sql/engine/pdml/static/ob_px_multi_part_update_op.h"
+#include "sql/ob_sql_utils.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -350,6 +361,191 @@ void ObDfoMgr::destroy()
   inited_ = false;
 }
 
+namespace oceanbase::sql
+{
+template <typename TableDefinitions>
+static const ObDMLBaseCtDef *get_parallel_table_dml(const TableDefinitions &definitions)
+{
+  return definitions.count() == 1
+      ? ObDMLBaseCtDef::base_with_supported_index_targets(definitions.at(0))
+      : nullptr;
+}
+
+struct ObDfoMgr::LocalWrites
+{
+  bool allow_index_delete = false;
+  bool allow_index_pipeline = false;
+  bool allow_inner_target = false;
+  bool worker_writes_allowed = false;
+  bool has_row_locks = false;
+  int writers = 0;
+  int index_deletes = 0;
+  int delete_forwarders = 0;
+  int index_writers = 0;
+  int pipeline_forwarders = 0;
+  uint64_t split_update_table = OB_INVALID_ID;
+  uint64_t split_index_table = OB_INVALID_ID;
+
+  bool add(const ObOpSpec &op, bool partitioned);
+  int open(ObExecContext &ctx) const;
+};
+
+bool ObDfoMgr::LocalWrites::add(const ObOpSpec &op, bool partitioned)
+{
+  if (!worker_writes_allowed) {
+    return false;
+  }
+  if (op.type_ == PHY_LOCK) {
+    const auto &lock = static_cast<const ObTableLockSpec &>(op);
+    if (writers != 0 || index_deletes != 0 || index_writers != 0
+        || lock.is_multi_table_skip_locked_ || lock.lock_ctdefs_.empty()) {
+      return false;
+    }
+    for (int64_t i = 0; i < lock.lock_ctdefs_.count(); ++i) {
+      const auto &table = lock.lock_ctdefs_.at(i);
+      const auto *target = table.count() == 1 ? table.at(0) : nullptr;
+      if (target == nullptr || !target->is_primary_index_ || target->das_base_ctdef_.is_ignore_
+          || !target->fk_args_.empty() || !target->trig_ctdef_.tg_args_.empty()
+          || is_inner_table(target->das_base_ctdef_.index_tid_)) {
+        return false;
+      }
+    }
+    has_row_locks = true;
+    return true;
+  }
+  if (has_row_locks) {
+    return false;
+  }
+  const auto &modify = static_cast<const ObTableModifySpec &>(op);
+  const bool split = modify.is_pdml_update_split_;
+  const bool index_pipeline = modify.is_pdml_index_maintain_ && allow_index_pipeline;
+  // The split DELETE returns rows internally after all deletion workers reach
+  // the existing PDML barrier. The INSERT phase consumes those rows.
+  const bool split_delete = split && !index_pipeline && op.type_ == PHY_PX_MULTI_PART_DELETE;
+  const bool index_delete = modify.is_pdml_index_maintain_
+      && allow_index_delete && op.type_ == PHY_PX_MULTI_PART_DELETE && !split;
+  const bool delete_forwarder = allow_index_delete
+      && op.type_ == PHY_PX_MULTI_PART_DELETE && modify.is_returning_;
+  const bool pipeline_forwarder = allow_index_pipeline && !split_delete
+      && modify.forwards_pdml_rows();
+  if ((modify.is_pdml_index_maintain_ && !index_delete && !index_pipeline)
+      || (modify.is_returning_ && !split_delete && !delete_forwarder && !pipeline_forwarder)) {
+    return false;
+  }
+  index_deletes += index_delete;
+  delete_forwarders += delete_forwarder;
+  index_writers += index_pipeline;
+  pipeline_forwarders += pipeline_forwarder;
+  if (!index_delete && !index_pipeline && (++writers > 2 || (writers == 2 && !split_delete))) {
+    return false;
+  }
+  if (split && op.type_ != PHY_PX_MULTI_PART_INSERT && op.type_ != PHY_PX_MULTI_PART_DELETE) {
+    return false;
+  }
+  const ObDMLBaseCtDef *ctdef = nullptr;
+  switch (op.type_) {
+    case PHY_PX_MULTI_PART_INSERT:
+      ctdef = &static_cast<const ObPxMultiPartInsertSpec &>(op).ins_ctdef_;
+      break;
+    case PHY_PX_MULTI_PART_DELETE:
+      ctdef = &static_cast<const ObPxMultiPartDeleteSpec &>(op).del_ctdef_;
+      break;
+    case PHY_DELETE:
+      ctdef = get_parallel_table_dml(static_cast<const ObTableDeleteSpec &>(op).del_ctdefs_);
+      break;
+    case PHY_PX_MULTI_PART_UPDATE:
+    case PHY_UPDATE: {
+      const auto *update = op.type_ == PHY_PX_MULTI_PART_UPDATE
+          ? &static_cast<const ObPxMultiPartUpdateSpec &>(op).upd_ctdef_
+          : static_cast<const ObUpdCtDef *>(get_parallel_table_dml(
+              static_cast<const ObTableUpdateSpec &>(op).upd_ctdefs_));
+      if (update != nullptr && !update->dupd_ctdef_.is_update_partition_key_
+          && (!update->dupd_ctdef_.is_update_pk_
+              || (op.type_ == PHY_UPDATE && partitioned
+                  && !update->dupd_ctdef_.is_update_pk_with_dop_))) {
+        ctdef = update;
+      }
+      break;
+    }
+    case PHY_INSERT:
+      if (partitioned) {
+        ctdef = get_parallel_table_dml(static_cast<const ObTableInsertSpec &>(op).ins_ctdefs_);
+      }
+      break;
+    case PHY_INSERT_ON_DUP: {
+      const auto &definitions = static_cast<const ObTableInsertUpSpec &>(op).insert_up_ctdefs_;
+      if (definitions.count() == 1 && definitions.at(0) != nullptr
+          && definitions.at(0)->ins_ctdef_ != nullptr
+          && definitions.at(0)->upd_ctdef_ != nullptr
+          && !definitions.at(0)->upd_ctdef_->dupd_ctdef_.is_update_partition_key_
+          && (partitioned || modify.has_tablet_hash_input_)) {
+        ctdef = definitions.at(0)->ins_ctdef_;
+      }
+      break;
+    }
+    case PHY_REPLACE: {
+      const auto &definitions = static_cast<const ObTableReplaceSpec &>(op).replace_ctdefs_;
+      if (partitioned && definitions.count() == 1 && definitions.at(0) != nullptr) {
+        ctdef = definitions.at(0)->ins_ctdef_;
+      }
+      break;
+    }
+    default:
+      return false;
+  }
+  if (ctdef == nullptr || ctdef->das_base_ctdef_.is_ignore_
+      || !ctdef->fk_args_.empty() || !ctdef->trig_ctdef_.tg_args_.empty()
+      || (is_inner_table(ctdef->das_base_ctdef_.index_tid_) && !allow_inner_target)) {
+    return false;
+  }
+  if ((index_delete || index_pipeline) ? !ObDMLBaseCtDef::supports_global_index_target(ctdef)
+                                       : !ctdef->is_primary_index_) {
+    return false;
+  }
+  if (index_pipeline) {
+    if (!op.is_pdml_operator()) {
+      return false;
+    }
+    if (split && op.type_ == PHY_PX_MULTI_PART_DELETE) {
+      const auto &deletion = static_cast<const ObPxMultiPartDeleteSpec &>(op);
+      if (!deletion.with_barrier_ || !pipeline_forwarder || split_index_table != ctdef->das_base_ctdef_.index_tid_) {
+        return false;
+      }
+      split_index_table = OB_INVALID_ID;
+    } else if (split_index_table != OB_INVALID_ID) {
+      return false;
+    } else if (split) {
+      split_index_table = ctdef->das_base_ctdef_.index_tid_;
+    }
+  } else if (split_delete) {
+    const auto &deletion = static_cast<const ObPxMultiPartDeleteSpec &>(op);
+    if (writers != 2 || !deletion.with_barrier_ || !modify.is_returning_
+        || split_update_table != ctdef->das_base_ctdef_.index_tid_) {
+      return false;
+    }
+  } else if (split) {
+    split_update_table = ctdef->das_base_ctdef_.index_tid_;
+  }
+  return true;
+}
+
+int ObDfoMgr::LocalWrites::open(ObExecContext &ctx) const
+{
+  if (!has_row_locks && writers == 0 && index_deletes == 0 && index_writers == 0) {
+    return OB_SUCCESS;
+  }
+  auto *transaction = DAS_CTX(ctx).get_local_transaction();
+  if (transaction == nullptr || delete_forwarders != index_deletes
+      || pipeline_forwarders != index_writers || split_index_table != OB_INVALID_ID
+      || (!has_row_locks && (split_update_table == OB_INVALID_ID ? writers != 1
+          : writers != 2 || GET_PHY_PLAN_CTX(ctx)->get_phy_plan()->get_stmt_type() != stmt::T_UPDATE))) {
+    return OB_NOT_SUPPORTED;
+  }
+  return transaction->has_parallel_statement() ? OB_SUCCESS : transaction->enable_parallel();
+}
+
+} // namespace oceanbase::sql
+
 int ObDfoMgr::init(ObExecContext &exec_ctx,
                    const ObOpSpec &root_op_spec,
                    const ObDfoInterruptIdGen &dfo_int_gen,
@@ -360,11 +556,23 @@ int ObDfoMgr::init(ObExecContext &exec_ctx,
   int64_t px_expected = 0;
   int64_t px_minimal = 0;
   int64_t px_admited = 0;
+  LocalWrites writes;
+  const auto *transaction = DAS_CTX(exec_ctx).get_local_transaction();
+  if (transaction != nullptr && DAS_CTX(exec_ctx).get_local_write() != nullptr) {
+    const auto &plan = *GET_PHY_PLAN_CTX(exec_ctx)->get_phy_plan();
+    writes.allow_index_delete = plan.get_stmt_type() == stmt::T_DELETE;
+    writes.allow_index_pipeline = plan.get_stmt_type() == stmt::T_INSERT || plan.get_stmt_type() == stmt::T_UPDATE;
+    writes.allow_inner_target = writes.allow_index_delete && GET_MY_SESSION(exec_ctx)->is_inner();
+    writes.worker_writes_allowed = !plan.contain_pl_udf_or_trigger()
+        && !plan.has_link_sfd() && !ObSQLUtils::is_nested_sql(&exec_ctx);
+  }
   if (inited_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(do_split(exec_ctx, allocator_, &root_op_spec, root_dfo_, dfo_int_gen, px_coord_info))) {
+  } else if (OB_FAIL(do_split(exec_ctx, allocator_, &root_op_spec, root_dfo_, dfo_int_gen, px_coord_info,
+                             writes, false))) {
   } else if (OB_ISNULL(root_dfo_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(writes.open(exec_ctx))) {
   } else if (!px_coord_info.rf_dpd_info_.is_empty()
       && OB_FAIL(px_coord_info.rf_dpd_info_.describe_dependency(root_dfo_))) {
     LOG_WARN("failed to describe rf dependency");
@@ -389,7 +597,7 @@ int ObDfoMgr::do_split(ObExecContext &exec_ctx,
                        const ObOpSpec *phy_op,
                        ObDfo *&parent_dfo,
                        const ObDfoInterruptIdGen &dfo_int_gen,
-                       ObPxCoordInfo &px_coord_info) const
+                       ObPxCoordInfo &px_coord_info, LocalWrites &writes, bool partitioned) const
 {
   int ret = OB_SUCCESS;
   bool partition_random_affinitize = true;
@@ -423,14 +631,23 @@ int ObDfoMgr::do_split(ObExecContext &exec_ctx,
       px_coord_info.table_access_type_ = TableAccessType::PURE_VIRTUAL_TABLE;
     }
   } else if (phy_op->is_dml_operator() && NULL != parent_dfo) {
-    // The current op is a dml operator, need to set the attributes of dfo
+    // The root fragment runs on the coordinator. Validate worker writes
+    // while discovering the fragments, before any workers start.
+    if (!parent_dfo->is_root_dfo() && DAS_CTX(exec_ctx).get_local_write() != nullptr
+        && !writes.add(*phy_op, partitioned)) {
+      ret = OB_NOT_SUPPORTED;
+    }
     if (ObPxSqcDistributionUtil::check_build_dfo_with_dml(*phy_op)) {
       parent_dfo->set_dml_op(true);
     }
     const ObPhyOperatorType op_type = phy_op->get_type();
-    parent_dfo->set_need_branch_id_op(op_type == PHY_INSERT_ON_DUP
-                                      || op_type == PHY_REPLACE
-                                      || op_type == PHY_LOCK);
+    const bool branch_id_needed = op_type == PHY_INSERT_ON_DUP || op_type == PHY_REPLACE || op_type == PHY_LOCK;
+    if (branch_id_needed) {
+      parent_dfo->set_need_branch_id_op(true);
+      if (DAS_CTX(exec_ctx).get_local_write() != nullptr) {
+        parent_dfo->require_single_tablet_writer();
+      }
+    }
   } else if (phy_op->get_type() == PHY_TEMP_TABLE_ACCESS && NULL != parent_dfo) {
     parent_dfo->set_temp_table_scan(true);
     const ObTempTableAccessOpSpec *access = static_cast<const ObTempTableAccessOpSpec*>(phy_op);
@@ -438,6 +655,8 @@ int ObDfoMgr::do_split(ObExecContext &exec_ctx,
   } else if (IS_PX_GI(phy_op->get_type()) && NULL != parent_dfo) {
     const ObGranuleIteratorSpec *gi_spec =
         static_cast<const ObGranuleIteratorSpec *>(phy_op);
+    partitioned = ObGranuleUtil::pwj_gi(gi_spec->get_gi_flags())
+        && ObGranuleUtil::force_partition_granule(gi_spec->get_gi_flags());
     if (gi_spec->bf_info_.is_inited_) {
       ObP2PDfoMapNode node;
       node.target_dfo_id_ = parent_dfo->get_dfo_id();
@@ -479,6 +698,7 @@ int ObDfoMgr::do_split(ObExecContext &exec_ctx,
       got_fulltree_dfo = true;
     }
   } else if (IS_PX_TRANSMIT(phy_op->type_)) {
+    partitioned = false;
     if (OB_FAIL(create_dfo(allocator, phy_op, dfo))) {
     } else {
       dfo->set_parent(parent_dfo);
@@ -581,7 +801,7 @@ int ObDfoMgr::do_split(ObExecContext &exec_ctx,
       for (int32_t i = 0; OB_SUCC(ret) && i < phy_op->get_child_cnt(); ++i) {
         ObDfo *tmp_parent_dfo = parent_dfo;
         if (OB_FAIL(do_split(exec_ctx, allocator, phy_op->get_child(i),
-                             tmp_parent_dfo, dfo_int_gen, px_coord_info))) {
+                             tmp_parent_dfo, dfo_int_gen, px_coord_info, writes, partitioned))) {
         }
       }
     }

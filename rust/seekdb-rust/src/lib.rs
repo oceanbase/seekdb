@@ -38,4 +38,5 @@ pub use xml_parser;
 pub use math;
 pub use vector_kernels;
 pub use tmp_file;
+pub use transaction;
 pub use wal;

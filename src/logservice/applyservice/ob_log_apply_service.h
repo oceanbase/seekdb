@@ -172,6 +172,7 @@ public:
 private:
   int submit_task_to_apply_service_(ObApplyServiceTask &task);
   int update_last_check_scn_();
+  int is_apply_done_(bool &is_done, wal::LSN &end_lsn);
   int handle_drop_cb_queue_(ObApplyServiceQueueTask &cb_queue);
   int stop_local_append_();
   //Get profiling information from cb
@@ -199,6 +200,7 @@ private:
   bool is_in_stop_state_; // after stop, it cannot take over, remaining cb will continue to be processed
   int64_t ref_cnt_; // guarantee the effectiveness of self memory
   bool accepting_append_;
+  bool pending_native_apply_at_stop_;
   ObLogApplyService *ap_sv_;
   wal::LSN wal_committed_end_lsn_;
   share::SCN wal_committed_end_scn_;

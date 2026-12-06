@@ -59,6 +59,8 @@ pub mod ffi {
         source_lsn: u64,
         end_scn: u64,
         zero_padding_before: u32,
+        retain_base: bool,
+        base_retained: bool,
     }
     struct Trace {
         id: String,
@@ -111,9 +113,11 @@ pub mod ffi {
         fn resize_buffer(frame: &mut Frame, size: usize);
         fn receive(self: &ClientStream) -> Received;
         fn cancel(self: &ClientStream);
+        fn is_finished(self: &ClientStream) -> bool;
         fn write(self: &Writer, frame: Frame) -> bool;
         fn cancelled(self: &Writer) -> bool;
         fn wait_closed(self: &Writer);
+        fn wal_lease_expired(self: &Writer) -> bool;
     }
 }
 use crate::{

@@ -1,0 +1,33 @@
+CREATE TABLE tx_joined_lock_a (id INT PRIMARY KEY, v INT);
+CREATE TABLE tx_joined_lock_b (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_joined_lock_a VALUES (1,100),(2,200);
+INSERT INTO tx_joined_lock_b VALUES (1,100),(2,200);
+connect (holder,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection holder;
+START TRANSACTION;
+UPDATE tx_joined_lock_b SET v=300 WHERE id=1;
+
+connect (scanner,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection scanner;
+START TRANSACTION;
+SELECT a.id FROM tx_joined_lock_a a JOIN tx_joined_lock_b b ON a.id=b.id ORDER BY a.id FOR UPDATE SKIP LOCKED;
+
+connection default;
+SELECT id FROM tx_joined_lock_a WHERE id=1 FOR UPDATE SKIP LOCKED;
+SELECT id FROM tx_joined_lock_a WHERE id=2 FOR UPDATE SKIP LOCKED;
+SELECT id FROM tx_joined_lock_b WHERE id=2 FOR UPDATE SKIP LOCKED;
+
+connection scanner;
+ROLLBACK;
+disconnect scanner;
+
+connection default;
+SELECT id FROM tx_joined_lock_a WHERE id=2 FOR UPDATE SKIP LOCKED;
+SELECT id FROM tx_joined_lock_b WHERE id=2 FOR UPDATE SKIP LOCKED;
+
+connection holder;
+ROLLBACK;
+disconnect holder;
+
+connection default;
+DROP TABLE tx_joined_lock_a, tx_joined_lock_b;

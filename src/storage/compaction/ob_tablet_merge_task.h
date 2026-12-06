@@ -43,7 +43,6 @@ struct ObBasicTabletMergeCtx;
 struct ObTabletMergeCtx;
 struct ObStaticMergeParam;
 class ObPartitionMerger;
-struct ObCachedTransStateMgr;
 class ObPartitionMergeProgress;
 /*
 DAG : *PrepareTask -> ObTabletMergeTask* -> ObTabletMergeFinishTask
@@ -51,7 +50,6 @@ DAG : *PrepareTask -> ObTabletMergeTask* -> ObTabletMergeFinishTask
 Mini Compaction      ObTabletMiniMergeDag       ObTabletMiniMergeCtx
 Minor Compaction     ObTabletMergeExecuteDag    ObTabletExeMergeCtx
 Medium Compaction    ObTabletMajorMergeDag      ObTabletMajorMergeCtx
-Tx Table Compaction  ObTxTableMergeDag          ObTabletMiniMergeCtx/ObTabletExeMergeCtx
 */
 
 struct ObMergeParameter {
@@ -68,7 +66,6 @@ struct ObMergeParameter {
   /* rest variables are different for MergeTask */
   ObVersionRange merge_version_range_; // modify for different merge_type
   blocksstable::ObDatumRange merge_range_; // rowkey_range
-  compaction::ObCachedTransStateMgr *trans_state_mgr_;
   share::ObDiagnoseLocation *error_location_;
 
   int64_t to_string(char* buf, const int64_t buf_len) const;
@@ -119,7 +116,6 @@ public:
   virtual int process() override;
 
   void report_checkpoint_info(ObTabletMergeCtx &ctx);
-  void record_tx_data_info(ObTabletMergeCtx &ctx);
 private:
   bool is_inited_;
   ObTabletMergeDag *merge_dag_;
@@ -263,14 +259,6 @@ static void prepare_allocator(
   };
 
 DEFINE_MERGE_DAG(ObTabletMajorMergeDag, share::ObDagType::DAG_TYPE_MAJOR_MERGE);
-
-class ObTxTableMergeDag : public ObTabletMergeDag {
-public:
-  ObTxTableMergeDag()
-    : ObTabletMergeDag(share::ObDagType::DAG_TYPE_TX_TABLE_MERGE)
-  {}
-  virtual ~ObTxTableMergeDag();
-};
 
 class ObTabletMiniMergeDag : public ObTabletMergeDag {
 public:

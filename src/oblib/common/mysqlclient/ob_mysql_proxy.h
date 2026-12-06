@@ -103,7 +103,7 @@ struct ObSessionDDLInfo final
 {
 public:
   ObSessionDDLInfo()
-    : ddl_info_(), session_id_(OB_INVALID_ID)
+    : ddl_info_(), session_id_(OB_INVALID_ID), snapshot_hold_id_(0)
   {
   }
   ~ObSessionDDLInfo() = default;
@@ -132,7 +132,13 @@ public:
   bool is_vec_tablet_rebuild() const { return ddl_info_.is_vec_tablet_rebuild(); }
   bool is_partition_local_ddl() const { return ddl_info_.is_partition_local_ddl(); }
   inline uint64_t get_session_id() const { return session_id_;}
+  void set_snapshot_hold_id(const uint64_t id) { snapshot_hold_id_ = id; }
+  uint64_t get_snapshot_hold_id(const uint64_t task_id) const
+  {
+    return snapshot_hold_id_ == 0 ? task_id : snapshot_hold_id_;
+  }
   inline void reset() { session_id_ = OB_INVALID_ID;
+                        snapshot_hold_id_ = 0;
                         ddl_info_.reset();}
   bool is_valid() { return !(is_ddl() && OB_INVALID_ID == session_id_); }
   InnerDDLInfo &get_inner_ddl_info() { return ddl_info_; }
@@ -141,6 +147,7 @@ public:
 private:
   InnerDDLInfo ddl_info_;
   uint64_t session_id_;
+  uint64_t snapshot_hold_id_;
 };
 
 struct ObSessionParam final

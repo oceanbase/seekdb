@@ -341,6 +341,19 @@ int64_t ObTableLockOwnerID::get_serialize_size() const
   return len;
 }
 
+int ObTableLockOwnerID::get_ddl_owner_id(int64_t &id) const
+{
+  int ret = OB_SUCCESS;
+  if (static_cast<unsigned char>(ObLockOwnerType::INVALID_OWNER_TYPE) != type_
+      && static_cast<unsigned char>(ObLockOwnerType::DEFAULT_OWNER_TYPE) != type_
+      && static_cast<unsigned char>(ObLockOwnerType::FORK_TABLE_OWNER_TYPE) != type_) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    id = id_;
+  }
+  return ret;
+}
+
 void ObTableLockOp::set(
     const ObLockID &lock_id,
     const ObTableLockMode lock_mode,

@@ -82,6 +82,8 @@ struct EstResultHelper
   EstResultHelper():
     path_(NULL),
     different_parts_(false),
+    incomplete_(false),
+    has_lower_bound_(false),
     est_scan_range_count_(0),
     total_scan_range_count_(0) {}
 
@@ -89,6 +91,8 @@ struct EstResultHelper
     path_ = other.path_;
     result_ = other.result_;
     different_parts_ = other.different_parts_;
+    incomplete_ = other.incomplete_;
+    has_lower_bound_ = other.has_lower_bound_;
     est_scan_range_count_ = other.est_scan_range_count_;
     total_scan_range_count_ = other.total_scan_range_count_;
     return range_result_.assign(other.range_result_);
@@ -98,6 +102,8 @@ struct EstResultHelper
   EstResult result_;
   ObSEArray<EstResult, 4> range_result_;
   bool different_parts_;
+  bool incomplete_;
+  bool has_lower_bound_;
   int64_t est_scan_range_count_;
   int64_t total_scan_range_count_;
 

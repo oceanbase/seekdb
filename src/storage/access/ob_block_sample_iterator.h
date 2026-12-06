@@ -90,6 +90,7 @@ public:
     const bool is_reverse_scan,
     const SampleInfo::SampleMethod sample_method);
   int get_next_range(const blocksstable::ObDatumRange *&range);
+  bool has_sstable_boundaries() const { return !endkey_iters_.empty(); }
   TO_STRING_KV(K_(is_inited), K_(is_range_iter_end), K_(is_reverse_scan), K_(batch_size), K_(schema_rowkey_column_count),
       K_(curr_key), K_(prev_key), K_(curr_range), KP_(allocator), KP_(sample_range), KP_(datum_utils),
       K_(endkey_comparor), K_(endkey_heap), K_(endkey_iters));
@@ -168,9 +169,10 @@ public:
   virtual void reset() override;
   int open(ObMultipleScanMerge &scan_merge,
            ObTableAccessContext &access_ctx,
-           const blocksstable::ObDatumRange &range,
+           const ObIArray<blocksstable::ObDatumRange> &ranges,
            ObGetTableParam &get_table_param,
-           const bool is_reverse_scan);
+           const bool is_reverse_scan,
+           const data_plane::ILocalReadView *local_view);
   virtual int get_next_row(blocksstable::ObDatumRow *&row) override;
   virtual int get_next_rows(int64_t &count, int64_t capacity) override;
 
@@ -189,6 +191,16 @@ protected:
   ObBlockSampleRangeIterator range_iterator_;
   blocksstable::ObDatumRange micro_range_;
   bool has_opened_range_;
+  const data_plane::ILocalReadView *local_view_;
+private:
+  int init_query_range();
+  int open_next_sampled_range();
+
+  const ObIArray<blocksstable::ObDatumRange> *query_ranges_;
+  ObGetTableParam *get_table_param_;
+  int64_t query_range_index_;
+  bool reverse_;
+  bool sample_in_memory_;
 };
 
 

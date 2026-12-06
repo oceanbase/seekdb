@@ -37,15 +37,6 @@ namespace oceanbase
 
 namespace memtable
 {
-class ObMemtable;
-}
-
-namespace transaction
-{
-namespace tablelock
-{
-class ObLockMemtable;
-}
 }
 
 namespace blocksstable
@@ -64,15 +55,12 @@ namespace storage
 {
 class ObIMemtable;
 class ObITabletMemtable;
-class ObTxDataMemtable;
-class ObTxCtxMemtable;
 class ObLSMemberMemtable;
 class ObDDLKV;
 class ObStorageMetaMemMgr;
 struct ObTableIterParam;
 struct ObTableAccessParam;
 struct ObTableAccessContext;
-struct ObRowsInfo;
 class ObStoreRowIterator;
 struct ObStoreCtx;
 
@@ -438,10 +426,6 @@ public:
   int get_memtable(ObIMemtable *&memtable);
   int get_tablet_memtable(ObITabletMemtable *&memtable);
   int get_tablet_memtable(const ObITabletMemtable *&memtable) const;
-  int get_data_memtable(memtable::ObMemtable *&memtable);
-  int get_tx_data_memtable(ObTxDataMemtable *&memtable);
-  int get_tx_ctx_memtable(ObTxCtxMemtable *&memtable);
-  int get_lock_memtable(transaction::tablelock::ObLockMemtable *&memtable);
 
   ObTableHandleV2(const ObTableHandleV2 &other);
   ObTableHandleV2 &operator= (const ObTableHandleV2 &other);

@@ -30,7 +30,6 @@ using namespace common;
 namespace memtable
 {
 
-typedef common::hash::ObHashSet<uint64_t> ObMemtableSet;
 
 template <typename T>
 const char *strarray(const common::ObIArray<T> &array)

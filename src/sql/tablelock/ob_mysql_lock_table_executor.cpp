@@ -43,7 +43,6 @@ int ObMySQLLockTableExecutor::execute(ObExecContext &ctx,
   uint32_t session_id = sess->get_server_sid();
   uint64_t session_create_ts = sess->get_sess_create_time();
   bool is_rollback = false;
-  ObTxParam tx_param;
   int64_t timeout_us = THIS_WORKER.get_timeout_ts() - ObTimeUtility::current_time();
   query::ObSessionInnerSql session_io(sess);
   const data_plane::ObSessionLockOwner owner(session_id, session_create_ts);
@@ -52,12 +51,10 @@ int ObMySQLLockTableExecutor::execute(ObExecContext &ctx,
   if (OB_SUCC(ret)) {
     SMART_VAR(ObLockContext, stack_ctx) {
       OZ (stack_ctx.init(ctx, timeout_us));
-      OZ (ObSqlTransControl::build_tx_param(sess, tx_param));
-      CK (OB_NOT_NULL(sess->get_tx_desc()));
+      CK (OB_NOT_NULL(sess->local_transaction()));
       for (int64_t i = 0; OB_SUCC(ret) && i < lock_targets.count(); ++i) {
         OZ (data_plane::acquire_mysql_table_lock(session_io,
-                                                 *sess->get_tx_desc(),
-                                                 tx_param,
+                                                 *sess->local_transaction(),
                                                  owner,
                                                  lock_targets.at(i),
                                                  timeout_us));

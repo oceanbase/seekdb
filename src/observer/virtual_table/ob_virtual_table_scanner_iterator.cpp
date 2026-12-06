@@ -124,12 +124,8 @@ int ObVirtualTableScannerIterator::fill_shared_session_column(
       break;
     }
     case SessionColumn::TRANS_STATE: {
-      if (session.is_in_transaction()) {
-        cell.set_varchar(
-          session.get_tx_desc()->get_tx_state_str());
-      } else {
-        cell.set_varchar("");
-      }
+      const char *state = session.local_transaction_state_name();
+      cell.set_varchar(state == nullptr ? "" : state);
       cell.set_collation_type(collation);
       break;
     }

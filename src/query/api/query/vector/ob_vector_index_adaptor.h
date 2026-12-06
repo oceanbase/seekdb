@@ -41,6 +41,10 @@ namespace storage
 {
 class ObTableScanParam;
 }
+namespace transaction
+{
+class ObTxReadSnapshot;
+}
 namespace share
 {
 struct ObPluginVectorIndexTaskCtx;
@@ -200,6 +204,8 @@ public:
     extra_buffer_ = filter.extra_buffer_;
     tmp_objs_ = filter.tmp_objs_;
     extra_in_rowkey_idxs_ = filter.extra_in_rowkey_idxs_;
+    visible_inserts_ = filter.visible_inserts_;
+    visible_deletes_ = filter.visible_deletes_;
   }
   void set_roaring_bitmap(roaring::api::roaring64_bitmap_t *bitmap) {
     type_ = FilterType::ROARING_BITMAP;
@@ -209,6 +215,12 @@ public:
     return type_ == FilterType::ROARING_BITMAP &&
            OB_NOT_NULL(roaring_bitmap_) &&
            (roaring64_bitmap_get_cardinality(roaring_bitmap_) == 0);
+  }
+  void restrict_to_visible(const roaring::api::roaring64_bitmap_t *inserts,
+                           const roaring::api::roaring64_bitmap_t *deletes)
+  {
+    visible_inserts_ = inserts;
+    visible_deletes_ = deletes;
   }
   TO_STRING_KV(K_(type), K_(capacity), K_(base), K_(valid_cnt), KP_(allocator), KP_(bitmap));
 private:
@@ -232,6 +244,9 @@ public:
   char *extra_buffer_;
   ObObj *tmp_objs_;
   const ObIArray<int64_t> *extra_in_rowkey_idxs_;
+private:
+  const roaring::api::roaring64_bitmap_t *visible_inserts_ = nullptr;
+  const roaring::api::roaring64_bitmap_t *visible_deletes_ = nullptr;
 };
 
 class ObVsagSearchAlloc : public vsag::Allocator
@@ -261,7 +276,8 @@ public:
   friend class ObPluginVectorIndexAdaptor;
   ObVectorQueryAdaptorResultContext(int64_t extra_column_count,
                                     ObIAllocator *allocator,
-                                    ObIAllocator *tmp_allocator)
+                                    ObIAllocator *tmp_allocator,
+                                    const transaction::ObTxReadSnapshot *snapshot = nullptr)
     : status_(PVQ_START),
       flag_(PVQP_MAX),
       extra_column_count_(extra_column_count),
@@ -276,7 +292,8 @@ public:
       batch_allocator_("BATCHALLOC", OB_MALLOC_NORMAL_BLOCK_SIZE),
       search_allocator_{},
       ls_leader_(true),
-      is_sparse_vector_(false) {};
+      is_sparse_vector_(false),
+      snapshot_(snapshot) {};
   ~ObVectorQueryAdaptorResultContext();
   int init_bitmaps();
   int init_prefilter(const int64_t &min, const int64_t &max);
@@ -285,6 +302,7 @@ public:
   bool is_prefilter_valid();
   bool is_range_prefilter();
   ObHnswBitmapFilter *get_pre_filter() { return pre_filter_; }
+  bool is_vid_visible(int64_t vid, bool in_snapshot_index) const;
   ObObj *get_vids() { return vec_data_.vids_; }
   ObObj *get_vectors() { return vec_data_.vectors_; }
   int64_t get_curr_idx() { return vec_data_.curr_idx_; }
@@ -337,6 +355,7 @@ private:
   ObVsagSearchAlloc search_allocator_;
   bool ls_leader_;
   bool is_sparse_vector_;
+  const transaction::ObTxReadSnapshot *snapshot_;
 };
 
 class ObVectorQueryConditions {
@@ -551,13 +570,16 @@ struct ObVectorIndexSharedTableInfo
 
 struct ObVectorIndexAcquireCtx
 {
+  uint64_t vbitmap_table_id_ = common::OB_INVALID_ID;
   ObTabletID inc_tablet_id_;
   ObTabletID vbitmap_tablet_id_;
   ObTabletID snapshot_tablet_id_;
   ObTabletID data_tablet_id_;
   ObTabletID embedded_tablet_id_;
+  uint64_t data_table_id_ = common::OB_INVALID_ID;
 
-  TO_STRING_KV(K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(data_tablet_id), K_(embedded_tablet_id));
+  TO_STRING_KV(K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(data_tablet_id),
+               K_(embedded_tablet_id), K_(data_table_id), K_(vbitmap_table_id));
 };
 
 class ObPluginVectorIndexAdaptor
@@ -649,8 +671,6 @@ public:
   // for virtual table
   int fill_vector_index_info(ObVectorIndexInfo &info);
 
-  const roaring::api::roaring64_bitmap_t *get_vbitmap_ibitmap();
-  const roaring::api::roaring64_bitmap_t *get_vbitmap_dbitmap();
 
   void update_index_id_dml_scn(share::SCN &current_scn);
   void update_index_id_read_scn();
@@ -688,16 +708,8 @@ public:
   // Query Processor second
   int check_index_id_table_readnext_status(ObVectorQueryAdaptorResultContext *ctx,
                                            common::ObNewRowIterator *row_iter,
-                                           SCN query_scn,
-                                           bool is_async_mode = false);
-  // Async mode only: no read_scn parsing, uses complete_index_mem_data_incremental / build_temp_bitmap
-  int check_index_id_table_readnext_status_async(ObVectorQueryAdaptorResultContext *ctx,
-                                                 common::ObNewRowIterator *row_iter,
-                                                 SCN query_scn);
-  int build_temp_bitmap_from_index_id_table(ObVectorQueryAdaptorResultContext *ctx,
-                                            common::ObNewRowIterator *row_iter,
-                                            SCN query_scn,
-                                            blocksstable::ObDatumRow *first_row);
+                                           SCN query_scn);
+  int prepare_async_index_view(ObVectorQueryAdaptorResultContext &ctx, SCN query_scn);
   // Query Processor third
   int check_snapshot_table_wait_status(ObVectorQueryAdaptorResultContext *ctx);
 
@@ -724,16 +736,11 @@ public:
                               blocksstable::ObDatumRow *last_row,
                               ObArray<uint64_t> &i_vids,
                               ObVectorQueryAdaptorResultContext *ctx);
-  int complete_index_mem_data_incremental(ObVectorQueryAdaptorResultContext *ctx,
-                                         SCN query_scn,
-                                         ObArray<uint64_t> &i_vids);
-  // Background bitmap refresh uses the same table-scan code path as query-time refresh.
-  int refresh_bitmap_background();
-  int update_incr_bitmap(const int64_t *vids, int64_t count);
   int prepare_delta_mem_data(roaring::api::roaring64_bitmap_t *gene_bitmap,
                              ObArray<uint64_t> &i_vids,
                              ObVectorQueryAdaptorResultContext *ctx);
-  int serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb);
+  int serialize(ObIAllocator *allocator, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb,
+                int64_t capacity = ObVectorIndexSerializer::DEFAULT_OUTBUF_CAPACITY);
   int complete_delta_mem_data(roaring::api::roaring64_bitmap_t *gene_bitmap,
                               roaring::api::roaring64_bitmap_t *delta_bitmap,
                               ObIAllocator *allocator);

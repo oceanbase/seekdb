@@ -28,6 +28,10 @@
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "share/tablet/ob_tablet_mapping_operator.h"
+
+#include <algorithm>
 
 namespace oceanbase
 {
@@ -296,12 +300,69 @@ int ObOptStatMonitorManager::update_opt_stat_monitoring_info(const obcall::ObFlu
   return ret;
 }
 
+static int collect_transaction_dml_stats(ObOptStatMonitorManager &monitor, ObMySQLProxy *proxy)
+{
+  int ret = OB_SUCCESS;
+  std::vector<data_plane::TabletDmlCounts> stats;
+  ObArray<ObTabletID> ids;
+  ObArray<share::ObTabletTablePair> mappings;
+  if (OB_FAIL(data_plane::take_local_dml_stats(stats)) || stats.empty()) {
+  } else if (OB_ISNULL(proxy)) {
+    ret = OB_NOT_INIT;
+  } else {
+    for (const auto &stat : stats) {
+      if (OB_FAIL(ids.push_back(ObTabletID(stat.tablet_id_)))) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret) && OB_FAIL(share::ObTabletMappingTableOperator::batch_get(*proxy, ids, mappings))) {
+      if (ret == OB_ITEM_NOT_MATCH) {
+        // Retired Tablets are removed from the current catalog.
+        ret = OB_SUCCESS;
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < mappings.count(); ++i) {
+      const auto &mapping = mappings.at(i);
+      const uint64_t tablet = mapping.get_tablet_id().id();
+      auto stat = std::lower_bound(stats.begin(), stats.end(), tablet,
+          [](const data_plane::TabletDmlCounts &entry, uint64_t key) {
+            return entry.tablet_id_ < key;
+          });
+      if (stat == stats.end() || stat->tablet_id_ != tablet) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        ObOptDmlStat dml;
+        dml.table_id_ = mapping.get_table_id();
+        dml.tablet_id_ = tablet;
+        dml.insert_row_count_ = std::min(stat->inserted_, uint64_t{INT64_MAX});
+        dml.update_row_count_ = std::min(stat->updated_, uint64_t{INT64_MAX});
+        dml.delete_row_count_ = std::min(stat->deleted_, uint64_t{INT64_MAX});
+        if (OB_FAIL(monitor.update_local_cache(dml))) {
+        } else {
+          *stat = {tablet, 0, 0, 0};
+        }
+      }
+    }
+  }
+  if (OB_FAIL(ret) && !stats.empty()) {
+    const int restore_ret = data_plane::restore_local_dml_stats(stats);
+    if (restore_ret != OB_SUCCESS) {
+      LOG_WARN("failed to return transaction DML statistics", K(restore_ret));
+    }
+  }
+  return ret;
+}
+
 int ObOptStatMonitorManager::maintain_opt_stat_monitoring_info(int64_t *flushed_dml_epoch)
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(maintenance_lock_);
   bool has_column_usage = false;
   bool has_dml_stat = false;
+  if (OB_FAIL(collect_transaction_dml_stats(*this, GCTX.sql_proxy_))) {
+    LOG_WARN("failed to collect transaction DML statistics", K(ret));
+    return ret;
+  }
   {
     // Use the write lock so a producer cannot publish a cache entry between the
     // empty check and the epoch snapshot. Data arriving after this snapshot has
@@ -313,10 +374,7 @@ int ObOptStatMonitorManager::maintain_opt_stat_monitoring_info(int64_t *flushed_
       *flushed_dml_epoch = monitor_modified_epoch_.load(std::memory_order_acquire);
     }
   }
-  if (!has_column_usage && !has_dml_stat) {
-    // Steady-state fast path: do not check table writability, acquire schema,
-    // or execute SQL when neither monitoring cache contains data.
-  } else if (has_column_usage && OB_FAIL(update_column_usage_info_())) {
+  if (has_column_usage && OB_FAIL(update_column_usage_info_())) {
     LOG_WARN("failed to update column usage info", K(ret));
   } else if (has_dml_stat && OB_FAIL(update_dml_stat_info_(flushed_dml_epoch))) {
     LOG_WARN("failed to update DML statistics", K(ret));
@@ -454,7 +512,9 @@ int ObOptStatMonitorManager::update_dml_stat_info()
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(maintenance_lock_);
-  if (OB_FAIL(update_dml_stat_info_(NULL))) {
+  if (OB_FAIL(collect_transaction_dml_stats(*this, GCTX.sql_proxy_))) {
+    LOG_WARN("failed to collect transaction DML statistics", K(ret));
+  } else if (OB_FAIL(update_dml_stat_info_(NULL))) {
     LOG_WARN("failed to update DML statistics", K(ret));
   }
   return ret;

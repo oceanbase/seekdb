@@ -30,18 +30,20 @@
 #include "ob_multiple_scan_merge.h"
 #include "ob_single_merge.h"
 #include "storage/tx_storage/ob_access_service.h"
-#include "storage/tx/ob_trans_service.h"
 #include "ob_table_scan_range.h"
 #include "ob_global_iterator_pool.h"
 
 namespace oceanbase
 {
+namespace common
+{
+class ObSqlString;
+}
 namespace storage
 {
 class ObTableScanParam;
 class ObTableReadInfo;
 class ObISampleIterator;
-class ObMemtableRowSampleIterator;
 class ObRowSampleIterator;
 class ObBlockSampleIterator;
 class ObDDLBlockSampleIterator;
@@ -83,6 +85,13 @@ private:
   int rescan_for_iter();
   int switch_param_for_iter();
   int open_iter();
+  int check_local_physical_ranges(const data_plane::ILocalPhysicalRead *read = nullptr,
+                                  bool *merge_local_range = nullptr);
+  int check_local_sampling(const data_plane::ILocalReadView &view, int64_t version);
+  bool supports_local_range_merge() const;
+  int encode_local_key(const blocksstable::ObDatumRowkey &key, common::ObSqlString &encoded) const;
+  bool supports_local_point_change() const;
+  int load_local_point_changes();
 
   // if need retire to row sample, sample_memtable_ranges must not be null
   int can_retire_to_memtable_row_sample_(bool &retire, ObIArray<blocksstable::ObDatumRange> &sample_memtable_ranges);
@@ -91,13 +100,11 @@ private:
 
   // for read uncommitted data, txn possible rollbacked before iterate
   // check txn status after read rows to ensure read result is correct
-  int check_txn_status_if_read_uncommitted_();
   int init_and_open_get_merge_iter_();
-  int init_and_open_scan_merge_iter_();
+  int init_and_open_scan_merge_iter_(bool block_row_merge);
   int init_and_open_block_sample_iter_();
   int init_and_open_row_sample_iter_();
   int init_and_open_memtable_row_sample_iter_(const ObIArray<blocksstable::ObDatumRange> &scan_ranges);
-  int sort_sample_ranges();
   int check_advance_scan_supported();
 private:
   bool is_inited_;
@@ -106,7 +113,6 @@ private:
   ObMultipleGetMerge *get_merge_;
   ObMultipleScanMerge *scan_merge_;
   ObMultipleMultiScanMerge *multi_scan_merge_;
-  ObMemtableRowSampleIterator *memtable_row_sample_iterator_;
   ObRowSampleIterator *row_sample_iterator_;
   ObBlockSampleIterator *block_sample_iterator_; // TODO: @yuanzhe refactor
   // we should consider the constructor cost
@@ -118,7 +124,7 @@ private:
   ObTableScanParam *scan_param_;
   ObTableScanRange table_scan_range_;
   ObQueryRowIterator *main_iter_;
-  ObSEArray<ObDatumRange, 1> sample_ranges_;
+  TabletPhysicalRead sampling_read_;
   CachedIteratorNode *cached_iter_node_;
   ObQueryRowIterator **cached_iter_;
   ObDDLBlockSampleIterator *ddl_block_sample_iterator_;

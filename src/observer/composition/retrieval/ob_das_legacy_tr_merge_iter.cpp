@@ -34,7 +34,6 @@ ObDASLegacyTRMergeIter::ObDASLegacyTRMergeIter()
     myself_allocator_(lib::ObMemAttr("SRMergeIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
-    tx_desc_(nullptr),
     snapshot_(nullptr),
     query_tokens_(),
     dim_weights_(),
@@ -71,7 +70,6 @@ int ObDASLegacyTRMergeIter::inner_init(ObDASIterParam &param)
     ObDASTRMergeIterParam &merge_param = static_cast<ObDASTRMergeIterParam &>(param);
     ir_ctdef_ = merge_param.ir_ctdef_;
     ir_rtdef_ = merge_param.ir_rtdef_;
-    tx_desc_ = merge_param.tx_desc_;
     snapshot_ = merge_param.snapshot_;
     boolean_compute_node_ = merge_param.boolean_compute_node_;
     flags_ = merge_param.flags_;
@@ -106,7 +104,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
 {
   int ret = OB_SUCCESS;
   const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
-  if (!ir_ctdef_->need_estimate_total_doc_cnt() && 0 != dim_iter_cnt) {
+  if (0 != dim_iter_cnt) {
     void *buf = nullptr;
     if (OB_ISNULL(buf = myself_allocator_.alloc(sizeof(ObTableScanParam)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -118,7 +116,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
         total_doc_cnt_tablet_id_,
         ir_ctdef_->get_doc_agg_ctdef(),
         ir_rtdef_->get_doc_agg_rtdef(),
-        tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+        snapshot_, mem_context_->get_arena_allocator(),
         *total_doc_cnt_scan_param_))) {
     } else {
       static_cast<ObDASScanIter*>(children_[children_cnt_ - 1])->set_scan_param(*total_doc_cnt_scan_param_);
@@ -148,7 +146,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
           if (OB_FAIL(init_das_iter_scan_param(
               inv_idx_tablet_id_,
               ir_ctdef_->get_inv_idx_scan_ctdef(), ir_rtdef_->get_inv_idx_scan_rtdef(),
-              tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+              snapshot_, mem_context_->get_arena_allocator(),
               *inv_scan_params_[i]))) {
           } else {
             static_cast<ObDASScanIter*>(children_[i])->set_scan_param(*inv_scan_params_[i]);
@@ -168,7 +166,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_params()
                 inv_idx_tablet_id_,
                 ir_ctdef_->get_inv_idx_agg_ctdef(),
                 ir_rtdef_->get_inv_idx_agg_rtdef(),
-                tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+                snapshot_, mem_context_->get_arena_allocator(),
                 *inv_agg_params_[i]))) {
             } else {
               static_cast<ObDASScanIter*>(children_[i + dim_iter_cnt])->set_scan_param(*inv_agg_params_[i]);
@@ -204,7 +202,7 @@ int ObDASLegacyTRMergeIter::init_block_max_iter_param()
           inv_idx_tablet_id_,
           ir_ctdef_->get_block_max_scan_ctdef(),
           ir_rtdef_->get_block_max_scan_rtdef(),
-          tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+          snapshot_, mem_context_->get_arena_allocator(),
           *block_max_scan_params_[i]))) {
       }
     }
@@ -238,7 +236,6 @@ int ObDASLegacyTRMergeIter::init_doc_length_est_param()
 int ObDASLegacyTRMergeIter::init_das_iter_scan_param(const ObTabletID &tablet_id,
                                                const ObDASScanCtDef *ctdef,
                                                ObDASScanRtDef *rtdef,
-                                               transaction::ObTxDesc *tx_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                common::ObArenaAllocator &allocator,
                                                ObTableScanParam &scan_param)
@@ -278,11 +275,7 @@ int ObDASLegacyTRMergeIter::init_das_iter_scan_param(const ObTabletID &tablet_id
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = tx_desc->get_tx_id();
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
 
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {
@@ -476,7 +469,6 @@ int ObDASLegacyTRMergeIter::init_daat_iter_param(ObTextDaaTParam &iter_param)
   iter_param.function_lookup_mode_ = function_lookup_mode_;
   iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_
       = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-  iter_param.bm25_param_est_ctx_.estimated_total_doc_cnt_ = ir_ctdef_->estimated_total_doc_cnt_;
   iter_param.bm25_param_est_ctx_.need_est_avg_doc_token_cnt_ = ir_ctdef_->need_avg_doc_len_est();
   iter_param.bm25_param_est_ctx_.can_est_by_sum_skip_index_ = ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
   iter_param.bm25_param_est_ctx_.avg_doc_token_cnt_expr_ = ir_ctdef_->avg_doc_token_cnt_expr_;
@@ -486,13 +478,11 @@ int ObDASLegacyTRMergeIter::init_daat_iter_param(ObTextDaaTParam &iter_param)
   } else if (OB_ISNULL(iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(init_doc_length_est_param())) {
-  } else if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
-    if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
-      ret = OB_NOT_IMPLEMENT;
-      LOG_ERROR("aggregate without pushdown not implemented", K(ret));
-    } else {
-      iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
-    }
+  } else if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
+    ret = OB_NOT_IMPLEMENT;
+    LOG_ERROR("aggregate without pushdown not implemented", K(ret));
+  } else {
+    iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
   }
   if (OB_SUCC(ret)) {
     if (BOOLEAN_MODE == ir_ctdef_->mode_flag_) {
@@ -527,7 +517,6 @@ int ObDASLegacyTRMergeIter::init_taat_iter_param(ObTextTaaTParam &iter_param)
   iter_param.function_lookup_mode_ = function_lookup_mode_;
   iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_
       = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-  iter_param.bm25_param_est_ctx_.estimated_total_doc_cnt_ = ir_ctdef_->estimated_total_doc_cnt_;
   iter_param.bm25_param_est_ctx_.need_est_avg_doc_token_cnt_ = ir_ctdef_->need_avg_doc_len_est();
   iter_param.bm25_param_est_ctx_.can_est_by_sum_skip_index_ = ir_ctdef_->avg_doc_len_est_spec_.can_est_by_sum_skip_index_;
   iter_param.bm25_param_est_ctx_.avg_doc_token_cnt_expr_ = ir_ctdef_->avg_doc_token_cnt_expr_;
@@ -537,13 +526,11 @@ int ObDASLegacyTRMergeIter::init_taat_iter_param(ObTextTaaTParam &iter_param)
   } else if (OB_ISNULL(iter_param.bm25_param_est_ctx_.total_doc_cnt_expr_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(init_doc_length_est_param())) {
-  } else if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
-    if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
-      ret = OB_NOT_IMPLEMENT;
-      LOG_ERROR("aggregate without pushdown not implemented", K(ret));
-    } else {
-      iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
-    }
+  } else if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(total_doc_cnt_scan_param_->pd_storage_flag_).is_aggregate_pushdown())) {
+    ret = OB_NOT_IMPLEMENT;
+    LOG_ERROR("aggregate without pushdown not implemented", K(ret));
+  } else {
+    iter_param.bm25_param_est_ctx_.total_doc_cnt_iter_ = static_cast<sql::ObDASScanIter*>(children_[children_cnt_ - 1]);
   }
   return ret;
 }
@@ -798,7 +785,6 @@ int ObDASLegacyTRMergeIter::inner_release()
   myself_allocator_.reset();
   ir_ctdef_ = nullptr;
   ir_rtdef_ = nullptr;
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
   topk_limit_ = 0;
   inv_idx_tablet_switched_ = false;

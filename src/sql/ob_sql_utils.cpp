@@ -944,6 +944,15 @@ int ObSQLUtils::get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits)
   return ret;
 }
 
+bool ObSQLUtils::is_allowed_on_standby(const ObSqlTraits &traits, ObSQLSessionInfo *session)
+{
+  if (session != nullptr && ObStmt::is_savepoint_stmt(traits.stmt_type_)) {
+    ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
+    const auto &tx = session->local_transaction();
+    return tx && tx->is_read_only();
+  }
+  return traits.allowed_on_standby_;
+}
 
 int ObSQLUtils::make_field_name(const char *src,
                                 const int64_t len,

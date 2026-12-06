@@ -18,8 +18,6 @@
 #include "ob_i_table.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
-#include "storage/tablelock/ob_lock_memtable.h"
-#include "storage/tx_table/ob_tx_ctx_memtable.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 
 using namespace oceanbase;
@@ -28,7 +26,6 @@ using namespace oceanbase::storage;
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::memtable;
-using namespace oceanbase::transaction::tablelock;
 
 ObITable::TableKey::TableKey()
   :
@@ -288,78 +285,6 @@ int ObTableHandleV2::get_tablet_memtable(const ObITabletMemtable *&memtable) con
   }
   return ret;
 }
-
-int ObTableHandleV2::get_data_memtable(memtable::ObMemtable *&memtable)
-{
-  int ret = OB_SUCCESS;
-  memtable = NULL;
-
-  if (OB_ISNULL(table_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", K(ret));
-   } else if (!table_->is_data_memtable()) {
-     ret = OB_ERR_UNEXPECTED;
-     STORAGE_LOG(WARN, "not data memtable", K(ret), K(table_->get_key()));
-  } else {
-    memtable = static_cast<memtable::ObMemtable*>(table_);
-  }
-  return ret;
-}
-
-
-int ObTableHandleV2::get_tx_data_memtable(ObTxDataMemtable *&memtable)
-{
-  int ret = OB_SUCCESS;
-  memtable = nullptr;
-
-  if (OB_ISNULL(table_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", K(ret));
-  } else if (!table_->is_tx_data_memtable()) {
-    ret = OB_ENTRY_NOT_EXIST;
-    STORAGE_LOG(WARN, "not tx data memtable", K(ret), K(table_->get_key()));
-  } else {
-    memtable = static_cast<ObTxDataMemtable*>(table_);
-  }
-  return ret;
-}
-
-
-int ObTableHandleV2::get_tx_ctx_memtable(ObTxCtxMemtable *&memtable)
-{
-  int ret = OB_SUCCESS;
-  memtable = nullptr;
-
-  if (OB_ISNULL(table_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", K(ret));
-  } else if (!table_->is_tx_ctx_memtable()) {
-    ret = OB_ENTRY_NOT_EXIST;
-    STORAGE_LOG(WARN, "not tx ctx memtable", K(ret), K(table_->get_key()));
-  } else {
-    memtable = static_cast<ObTxCtxMemtable*>(table_);
-  }
-  return ret;
-}
-
-
-int ObTableHandleV2::get_lock_memtable(ObLockMemtable *&memtable)
-{
-  int ret = OB_SUCCESS;
-  memtable = nullptr;
-
-  if (OB_ISNULL(table_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", K(ret));
-  } else if (!table_->is_lock_memtable()) {
-    ret = OB_ENTRY_NOT_EXIST;
-    STORAGE_LOG(WARN, "not lock memtable", K(ret), K(table_->get_key()));
-  } else {
-    memtable = static_cast<ObLockMemtable*>(table_);
-  }
-  return ret;
-}
-
 
 
 ObTableHandleV2::ObTableHandleV2(const ObTableHandleV2 &other)

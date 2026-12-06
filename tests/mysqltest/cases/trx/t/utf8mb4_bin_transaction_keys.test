@@ -1,0 +1,13 @@
+CREATE TABLE tx_binary_collation (k VARCHAR(16) COLLATE utf8mb4_bin, n INT, PRIMARY KEY(k,n));
+INSERT INTO tx_binary_collation VALUES ('A',1),(X'6100',2),(X'612000',3),('',4),('a',5),('a ',6),('a a',7),('aa',8),(X'D09A',9),(X'F09F9880',10),(X'00',11);
+SELECT n FROM tx_binary_collation WHERE k BETWEEN 'a' AND 'aa' ORDER BY k,n;
+SELECT n FROM tx_binary_collation WHERE k BETWEEN 'a' AND 'aa' ORDER BY k DESC,n DESC;
+SELECT n FROM tx_binary_collation WHERE k = 'a  ' ORDER BY n;
+SELECT n FROM tx_binary_collation WHERE k = '  ' AND n = 4;
+SELECT n FROM tx_binary_collation WHERE k = X'00' AND n = 11;
+--error ER_DUP_ENTRY
+INSERT INTO tx_binary_collation VALUES ('a  ',5);
+--error ER_DUP_ENTRY
+INSERT INTO tx_binary_collation VALUES ('  ',4);
+SELECT n FROM tx_binary_collation ORDER BY k,n;
+DROP TABLE tx_binary_collation;

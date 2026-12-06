@@ -27,10 +27,6 @@
 #include "storage/ob_dml_common.h"
 #include "storage/ob_relative_table.h"
 #include "storage/ob_tablet_local_status.h"
-#include "storage/tablelock/ob_lock_memtable_mgr.h"
-#include "storage/tx_table/ob_tx_ctx_memtable_mgr.h"
-#include "storage/tx_table/ob_tx_data_memtable_mgr.h"
-#include "storage/tablelock/ob_lock_memtable_mgr.h"
 #include "storage/tablet/ob_tablet_common.h"
 #include "storage/tablet/ob_tablet_memtable_mgr.h"
 #include "storage/tablet/ob_tablet_id_set.h"
@@ -63,7 +59,6 @@ class ObDatumRowStore;
 
 namespace compaction
 {
-struct ObMulSourceDataNotifyArg;
 class ObTabletMergeCtx;
 }
 namespace sql
@@ -79,7 +74,6 @@ struct ObMetaDiskAddr;
 class ObDMLRunningCtx;
 class ObTableHandleV2;
 class ObTableScanIterator;
-class ObRowGetter;
 class ObLSTabletIterator;
 class ObLSTabletAddrIterator;
 class ObLSTabletFastIter;
@@ -151,6 +145,18 @@ public:
       const uint64_t data_format_version,
       ObTabletHandle &tablet_handle,
       const share::ObForkTabletInfo &fork_info = share::ObForkTabletInfo());
+  int install_tablet_removal(const common::ObTabletID &tablet_id, const share::SCN &scn);
+  int install_committed_tablet(
+      const common::ObTabletID &tablet_id,
+      const common::ObTabletID &data_tablet_id,
+      const LobTabletBinding &binding,
+      const share::SCN &create_scn,
+      int64_t snapshot_version,
+      const ObCreateTabletSchema &create_tablet_schema,
+      bool need_create_empty_major_sstable,
+      const share::SCN &clog_checkpoint_scn,
+      bool micro_index_clustered,
+      const share::ObForkTabletInfo &fork_info);
   int replace_tablet_for_physical_restore(
       const ObTabletMeta &tablet_meta,
       const ObStorageSchema &storage_schema);
@@ -175,9 +181,7 @@ public:
   int get_ls_min_end_scn(
       share::SCN &min_end_scn_from_latest_tablets,
       share::SCN &min_end_scn_from_old_tablets);
-  int get_tx_data_memtable_mgr(ObMemtableMgrHandle &mgr_handle);
-  int get_tx_ctx_memtable_mgr(ObMemtableMgrHandle &mgr_handle);
-  int get_lock_memtable_mgr(ObMemtableMgrHandle &mgr_handle);
+  int oldest_pending_sstable_boundary(uint64_t &boundary);
   int get_mds_table_mgr(mds::MdsTableMgrHandle &mgr_handle);
   int64_t get_tablet_count() const;
 
@@ -216,14 +220,16 @@ public:
       const ObTabletMapKey &key,
       common::ObArenaAllocator &allocator,
       ObTabletHandle &handle);
+private:
+  friend class ObLS;
   int update_tablet_to_empty_shell(const common::ObTabletID &tablet_id);
+public:
   int replay_create_tablet(
       const ObMetaDiskAddr &disk_addr,
       const char *buf,
       const int64_t buf_len,
       const ObTabletID &tablet_id);
 
-  int create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg);
   int get_read_tables(
       const common::ObTabletID tablet_id,
       const int64_t timeout_us,
@@ -281,60 +287,6 @@ public:
       ObTabletHandle &tablet_handle,
       ObTableScanParam &param,
       common::ObNewRowIterator *result);
-  int insert_rows(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int insert_rows_with_fetch_dup(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      const common::ObIArray<uint64_t> &duplicated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      const ObInsertFlag flag,
-      int64_t &affected_rows,
-      blocksstable::ObDatumRowIterator *&duplicated_rows);
-  int update_rows(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObIArray<uint64_t> &column_ids,
-      const ObIArray< uint64_t> &updated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int put_rows(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObIArray<uint64_t> &column_ids,
-      ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int delete_rows(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int lock_rows(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObLockFlag lock_flag,
-      const bool is_sfu,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int lock_row(
-      ObTabletHandle &tablet_handle,
-      ObStoreCtx &ctx,
-      const ObDMLBaseParam &dml_param,
-      blocksstable::ObDatumRow &row,
-      const ObLockFlag lock_flag,
-      const bool is_sfu);
   int get_multi_ranges_cost(
       const common::ObTabletID &tablet_id,
       const int64_t timeout_us,
@@ -353,7 +305,8 @@ public:
       const int64_t timeout_us,
       common::ObIArray<ObEstRowCountRecord> &est_records,
       int64_t &logical_row_count,
-      int64_t &physical_row_count);
+      int64_t &physical_row_count,
+      bool *lower_bound);
   int inner_estimate_block_count_and_row_count(
       ObTabletTableIterator &tablet_iter,
       int64_t &macro_block_count,
@@ -386,14 +339,7 @@ public:
 
   int check_tablet_no_active_memtable(const ObIArray<ObTabletID> &tablet_list, bool &has);
 
-protected:
-  virtual int prepare_dml_running_ctx(
-      const common::ObIArray<uint64_t> *column_ids,
-      const common::ObIArray<uint64_t> *upd_col_ids,
-      ObTabletHandle &tablet_handle, // TODO: tablet handles is IN param, should be const
-      ObDMLRunningCtx &run_ctx);
 private:
-  typedef ObSEArray<int64_t, 8> UpdateIndexArray;
   class GetAllTabletIDOperator final
   {
   public:
@@ -467,13 +413,17 @@ private:
   int has_tablet(
       const common::ObTabletID &tablet_id,
       bool &b_exist);
-  int create_inner_tablet(
+  int persist_new_tablet(
       const common::ObTabletID &tablet_id,
       const common::ObTabletID &data_tablet_id,
+      const LobTabletBinding &binding,
       const share::SCN &create_scn,
-      const int64_t snapshot_version,
+      int64_t snapshot_version,
       const ObCreateTabletSchema &create_tablet_schema,
-      ObTabletHandle &tablet_handle);
+      bool need_create_empty_major_sstable,
+      const share::SCN &clog_checkpoint_scn,
+      bool micro_index_clustered,
+      const share::ObForkTabletInfo &fork_info = share::ObForkTabletInfo());
   int refresh_tablet_addr(
       const common::ObTabletID &tablet_id,
       const ObUpdateTabletPointerParam &param,
@@ -489,6 +439,9 @@ private:
   int offline_gc_uncommitted_tablets_();
   int offline_destroy_memtable_and_mds_table_();
 
+  static int prepare_scan_table_param(
+      ObTableScanParam &param,
+      share::schema::ObMultiVersionSchemaService &schema_service);
   int inner_get_read_tables(
       const common::ObTabletID tablet_id,
       const int64_t timeout_us,
@@ -498,334 +451,6 @@ private:
       const bool allow_no_ready_read,
       const ObMDSGetTabletMode mode);
 
-  int mock_duplicated_rows_(blocksstable::ObDatumRowIterator *&duplicated_rows);
-private:
-  static int check_old_row_legitimacy(
-      const blocksstable::ObStoreCmpFuncs &cmp_funcs,
-      ObTabletHandle &data_tablet_handle,
-      ObRelativeTable &data_table,
-      ObStoreCtx &store_ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObIArray<uint64_t> *column_ids,
-      const ObColDescIArray *col_descs_ptr,
-      const bool is_need_check_old_row,
-      const bool is_udf,
-      const blocksstable::ObDmlFlag &dml_flag,
-      const blocksstable::ObDatumRow &old_row);
-  static int check_new_row_legitimacy(
-      ObDMLRunningCtx &run_ctx,
-      const int64_t row_count,
-      const blocksstable::ObDatumRow *datum_rows);
-  static int insert_rows_to_tablet(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      ObRowsInfo &rows_info);
-
-  static int put_rows_to_tablet(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      ObRowsInfo &rows_info,
-      int64_t &afct_num);
-  static int insert_tablet_rows(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      ObRowsInfo &rows_info);
-  static int put_tablet_rows(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      ObRowsInfo &rows_info);
-  static int insert_vector_index_rows(
-      ObTabletHandle &data_tablet,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow *rows,
-      int64_t row_count);
-  static int extract_rowkey(
-      const ObRelativeTable &table,
-      const common::ObStoreRowkey &rowkey,
-      char *buffer,
-      const int64_t buffer_len,
-      const common::ObTimeZoneInfo *tz_info = nullptr);
-  static int extract_rowkey(
-      const ObRelativeTable &table,
-      const blocksstable::ObDatumRowkey &rowkey,
-      char *buffer,
-      const int64_t buffer_len,
-      const common::ObTimeZoneInfo *tz_info = nullptr);
-  static int get_next_rows(
-      blocksstable::ObDatumRowIterator *row_iter,
-      blocksstable::ObDatumRow *&rows,
-      int64_t &row_count);
-  static int construct_update_idx(
-      const int64_t schema_rowkey_cnt,
-      const share::schema::ColumnMap *col_map,
-      const common::ObIArray<uint64_t> &upd_col_ids,
-      UpdateIndexArray &update_idx);
-  static int check_rowkey_change(
-      const ObIArray<uint64_t> &update_ids,
-      const ObRelativeTable &relative_table,
-      bool &rowkey_change);
-  static int process_delta_lob(
-      ObDMLRunningCtx &run_ctx,
-      const ObColDesc &column,
-      ObObj &old_obj,
-      ObLobLocatorV2 &delta_lob,
-      ObObj &obj);
-  static int register_ext_info_commit_cb(
-      ObDMLRunningCtx &run_ctx,
-      ObObj &col_data,
-      ObObj &ext_info_data,
-      const ObExtInfoLogHeader &header);
-  static int set_lob_storage_params(
-      ObDMLRunningCtx &run_ctx,
-      const ObColDesc &column,
-      ObLobAccessParam &lob_param);
-  static int cache_rows_to_row_store(
-      const int64_t row_count,
-      ObDatumRow *old_rows,
-      ObDatumRow *new_rows,
-      ObDatumRowStore &row_store);
-  static int update_row_to_tablet(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const bool rowkey_change,
-      const ObIArray<int64_t> &update_idx,
-      const bool delay_new,
-      const bool lob_update,
-      ObDatumRow &old_row,
-      ObDatumRow &new_row,
-      ObDatumRowStore &row_store);
-  static int update_rows_to_tablet(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const bool rowkey_change,
-      const ObIArray<int64_t> &update_idx,
-      const bool delay_new,
-      const bool lob_update,
-      ObDatumRow *tmp_rows,
-      ObRowsInfo &old_rows_info,
-      ObRowsInfo &new_rows_info,
-      ObDatumRowStore &row_store);
-  static int process_old_row(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const bool rowkey_change,
-      const bool lob_update,
-      ObDatumRow &datum_row);
-  static int process_old_rows(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const bool rowkey_change,
-    const bool lob_update,
-    ObDatumRow *tmp_rows,
-    ObRowsInfo &old_rows_info);
-
-  static int process_new_rows(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const common::ObIArray<int64_t> &update_idx,
-      const bool rowkey_change,
-      ObRowsInfo &old_rows_info,
-      ObRowsInfo &new_rows_info);
-  static int process_new_row(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const common::ObIArray<int64_t> &update_idx,
-      const bool rowkey_change,
-      const ObDatumRow &old_datum_row,
-      ObDatumRow &new_datum_row);
-  static int delay_process_new_rows(
-      ObDMLRunningCtx &run_ctx,
-      const common::ObIArray<int64_t> &update_idx,
-      const bool rowkey_change,
-      ObDatumRow &old_row,
-      ObDatumRow &new_row,
-      ObDatumRowStore &row_store);
-  static int check_datum_row_nullable_value(
-      const common::ObIArray<share::schema::ObColDesc> &col_descs,
-      ObRelativeTable &relative_table,
-      const blocksstable::ObDatumRow &datum_row);
-  static int check_datum_row_shadow_pk(
-      const ObIArray<uint64_t> &column_ids,
-      ObRelativeTable &data_table,
-      const blocksstable::ObDatumRow &datum_row,
-      const blocksstable::ObStorageDatumUtils &rowkey_datum_utils);
-  static int check_row_locked_by_myself(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const blocksstable::ObDatumRowkey &rowkey,
-      bool &locked);
-  static int get_conflict_rows(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObRowsInfo &rows_info);
-  static int get_conflict_rows_by_project(
-    ObRelativeTable &relative_table,
-    const ObRowsInfo &rows_info);
-  static int get_conflict_rows_by_multi_get(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObRowsInfo &rows_info);
-  static int init_row_getter(
-      ObRowGetter &row_getter,
-      ObStoreCtx &store_ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObIArray<uint64_t> &out_col_ids,
-      ObRelativeTable &relative_table,
-      const bool is_multi_get,
-      const bool skip_read_lob);
-
-  static int process_old_rows_lob_col(
-    ObTabletHandle &data_tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const int64_t row_count,
-    blocksstable::ObDatumRow *old_rows);
-  static int process_old_row_lob_col(
-      ObTabletHandle &data_tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow &datum_row);
-  static int table_refresh_row(
-      ObTabletHandle &data_tablet_handle,
-      ObRelativeTable &data_table,
-      ObStoreCtx &store_ctx,
-      const ObDMLBaseParam &dml_param,
-      const ObColDescIArray &col_descs,
-      ObIAllocator &lob_allocator,
-      blocksstable::ObDatumRow &datum_row);
-  static int delete_rows_in_tablet(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow *tbl_rows,
-      ObRowsInfo &rows_info);
-  static int delete_lob_col(
-      ObDMLRunningCtx &run_ctx,
-      const ObColDesc &column,
-      ObObj &obj,
-      ObLobCommon *&lob_common,
-      ObLobAccessParam &lob_param);
-  static int delete_lob_tablet_rows(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow &datum_row);
-  static int prepare_scan_table_param(
-      ObTableScanParam &param,
-      share::schema::ObMultiVersionSchemaService &schema_service);
-  static void dump_diag_info_for_old_row_loss(
-      ObDMLRunningCtx &run_ctx,
-      const blocksstable::ObDatumRow &datum_row);
-  // for lob tablet dml
-  static int check_rowkey_length(
-      const ObDMLRunningCtx &run_ctx,
-      const blocksstable::ObDatumRow &datum_row);
-  static int process_lob_before_insert(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow *rows,
-      int64_t row_count);
-  static int process_lob_before_insert(
-      ObTabletHandle &data_tablet,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow &row,
-      const int16_t row_idx);
-  static int process_lob_after_insert(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow *rows,
-      int64_t row_count);
-  static int process_lob_before_update(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const ObIArray<int64_t> &update_idx,
-      const bool rowkey_change,
-      const int64_t row_count,
-      blocksstable::ObDatumRow *old_datum_rows,
-      blocksstable::ObDatumRow *new_datum_rows);
-  static int process_lob_after_update(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const ObIArray<int64_t> &update_idx,
-      const bool rowkey_change,
-      const int64_t row_count,
-      blocksstable::ObDatumRow *old_datum_rows,
-      blocksstable::ObDatumRow *new_datum_rows);
-
-private:
-  static int get_storage_row(const blocksstable::ObDatumRow &sql_row,
-                             const ObIArray<uint64_t> &column_ids,
-                             const ObColDescIArray &column_descs,
-                             ObRowGetter &row_getter,
-                             ObRelativeTable &data_table,
-                             ObStoreCtx &store_ctx,
-                             const ObDMLBaseParam &dml_param,
-                             blocksstable::ObDatumRow *&out_row,
-                             bool use_fuse_row_cache = false);
-  static int check_is_gencol_check_failed(const ObRelativeTable &data_table,
-                                uint64_t error_col_id,
-                                bool &is_virtual_gencol);
-  static int lock_row_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const blocksstable::ObDatumRowkey &rowkey);
-  static int lock_row_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      ObColDescArray &col_descs,
-      blocksstable::ObDatumRow &row);
-  static int update_row_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const ObIArray<share::schema::ObColDesc> &col_descs,
-      const ObIArray<int64_t> &update_idx,
-      const blocksstable::ObDatumRow &old_row,
-      blocksstable::ObDatumRow &new_row);
-  static int update_rows_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const ObColDescIArray &col_descs,
-      const ObIArray<int64_t> &update_idx,
-      const blocksstable::ObDatumRow *old_rows,
-      ObRowsInfo &rows_info);
-  static int insert_rows_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const ObDMLBaseParam &dml_param,
-      const bool check_exist,
-      const ObColDescIArray &col_descs,
-      ObRowsInfo &rows_info);
-  static int insert_row_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const bool check_exists,
-      const ObIArray<share::schema::ObColDesc> &col_descs,
-      blocksstable::ObDatumRow &row);
-  static int check_row_locked_by_myself_wrap(
-      ObTabletHandle &tablet_handle,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const blocksstable::ObDatumRowkey &rowkey,
-      bool &locked);
-  static int table_refresh_row_wrap(
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow &row);
-  static int check_old_row_legitimacy_wrap(
-      const blocksstable::ObStoreCmpFuncs &cmp_funcs,
-      ObTabletHandle &tablet_handle,
-      ObDMLRunningCtx &run_ctx,
-      const int64_t row_count,
-      const blocksstable::ObDatumRow *old_rows,
-      int64_t &error_row_idx);
-
 private:
   friend class ObLSTabletIterator;
   friend class ObLSTabletAddrIterator;
@@ -833,9 +458,6 @@ private:
   friend class ObLSTabletFastIter;
 
   ObLS *ls_;
-  ObTxDataMemtableMgr tx_data_memtable_mgr_;
-  ObTxCtxMemtableMgr tx_ctx_memtable_mgr_;
-  ObLockMemtableMgr lock_memtable_mgr_;
   mds::ObMdsTableMgr mds_table_mgr_;
   ObTabletIDSet tablet_id_set_;
   common::ObBucketLock bucket_lock_; // for tablet update, not for dml

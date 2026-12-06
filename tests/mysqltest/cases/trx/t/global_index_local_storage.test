@@ -1,0 +1,50 @@
+CREATE TABLE global_index_local_storage (id INT PRIMARY KEY, v INT);
+INSERT INTO global_index_local_storage VALUES (1,10),(2,10),(3,30);
+CREATE INDEX global_v ON global_index_local_storage(v) GLOBAL;
+SELECT id,v FROM global_index_local_storage FORCE INDEX(global_v) WHERE v=10 ORDER BY id;
+
+--disable_query_log
+--disable_result_log
+--error 1062
+CREATE UNIQUE INDEX unique_v ON global_index_local_storage(v) GLOBAL;
+--enable_result_log
+--enable_query_log
+UPDATE global_index_local_storage SET v=20 WHERE id=2;
+CREATE UNIQUE INDEX unique_v ON global_index_local_storage(v) GLOBAL;
+SELECT id,v FROM global_index_local_storage FORCE INDEX(unique_v) WHERE v=20;
+
+BEGIN;
+SAVEPOINT keep_rows;
+UPDATE global_index_local_storage SET v=21 WHERE id=2;
+DELETE FROM global_index_local_storage WHERE id=3;
+SELECT id,v FROM global_index_local_storage FORCE INDEX(global_v) WHERE v>=20 ORDER BY id;
+ROLLBACK TO SAVEPOINT keep_rows;
+INSERT INTO global_index_local_storage VALUES (4,40);
+COMMIT;
+
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO global_index_local_storage VALUES (5,40);
+--enable_result_log
+--enable_query_log
+SELECT id,v FROM global_index_local_storage FORCE INDEX(unique_v) WHERE v>=20 ORDER BY id;
+DROP INDEX unique_v ON global_index_local_storage;
+INSERT INTO global_index_local_storage VALUES (5,40);
+ALTER TABLE global_index_local_storage DROP INDEX global_v;
+--disable_query_log
+--disable_result_log
+--error 1091
+DROP INDEX global_v ON global_index_local_storage;
+--enable_result_log
+--enable_query_log
+CREATE INDEX global_v ON global_index_local_storage(v) GLOBAL;
+SELECT id,v FROM global_index_local_storage FORCE INDEX(global_v) WHERE v=40 ORDER BY id;
+DROP TABLE global_index_local_storage;
+
+CREATE TABLE partitioned_index_drop (id INT PRIMARY KEY, v INT);
+CREATE INDEX partitioned_v ON partitioned_index_drop(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 2;
+DROP INDEX partitioned_v ON partitioned_index_drop;
+INSERT INTO partitioned_index_drop VALUES (1,10),(2,10);
+SELECT id,v FROM partitioned_index_drop ORDER BY id;
+DROP TABLE partitioned_index_drop;

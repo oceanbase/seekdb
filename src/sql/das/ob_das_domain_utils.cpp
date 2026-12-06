@@ -219,7 +219,6 @@ int ObDASDomainUtils::generate_spatial_index_rows(
 }
 
 int ObDASDomainUtils::build_ft_doc_word_infos(
-    const transaction::ObTxDesc *trans_desc,
     const transaction::ObTxReadSnapshot *snapshot,
     const common::ObIArray<const ObDASBaseCtDef *> &related_ctdefs,
     const common::ObIArray<common::ObTabletID> &related_tablet_ids,
@@ -268,8 +267,9 @@ int ObDASDomainUtils::build_ft_doc_word_infos(
     }
     if (FAILEDx(doc_word_info.snapshot_.assign(*snapshot))) {
     } else if (OB_FAIL(doc_word_infos.push_back(doc_word_info))) {
-    } else if (OB_FAIL(doc_word_infos.at(doc_word_infos.count()-1).snapshot_.refresh_seq_no(
-                           data_plane::tx_desc_seq_base(trans_desc)))) {
+    } else if (snapshot->local_read_view() == nullptr
+               && OB_FAIL(doc_word_infos.at(doc_word_infos.count()-1).snapshot_.refresh_seq_no(
+                   0))) {
     }
   }
   return ret;
@@ -688,6 +688,17 @@ int ObDomainDMLIterator::change_domain_dml_mode(const ObDomainDMLMode &mode)
     mode_ = mode;
   }
   return ret;
+}
+
+int ObDomainDMLIterator::prepare_domain_record(
+    const ObChunkDatumStore::StoredRow *source, const ObDomainIndexRow *&rows)
+{
+  rows_.reuse();
+  allocator_.reuse();
+  row_idx_ = 0;
+  const int ret = generate_domain_rows(source);
+  rows = &rows_;
+  return ret == OB_ITER_END ? OB_SUCCESS : ret;
 }
 
 int ObDomainDMLIterator::get_next_domain_row(blocksstable::ObDatumRow *&row)
@@ -1125,19 +1136,12 @@ int ObFTDMLIterator::scan_ft_word_rows(const ObChunkDatumStore::StoredRow *store
     if (OB_ITER_END == ret || OB_SUCC(ret)) {
       ret = OB_SUCCESS;
       if (OB_UNLIKELY(rows_.count() != rows.count())) {
-        bool need_check_tx_active = true;
-        if (OB_NOT_NULL(doc_word_info_) && doc_word_info_->snapshot_.tx_id().is_valid()) {
-          const transaction::ObTransID &tx_id = doc_word_info_->snapshot_.tx_id();
-        }
-
-        if (OB_SUCC(ret) && need_check_tx_active) {
-          ret = OB_ERR_DEFENSIVE_CHECK;
-          common::ObDocId docid;
-          docid.from_string(doc_id);
-          LOG_ERROR("row count isn't equal between scan ft words and generate ft words", K(ret), K(rows_), K(rows),
-              K(is_fts_index_aux), K(doc_id), K(docid), K(ft_meta), K(ft), K(ft_parse_helper), KPC(store_row),
-              KPC(main_ctdef_));
-        }
+        ret = OB_ERR_DEFENSIVE_CHECK;
+        common::ObDocId docid;
+        docid.from_string(doc_id);
+        LOG_ERROR("row count isn't equal between scan ft words and generate ft words", K(ret), K(rows_), K(rows),
+            K(is_fts_index_aux), K(doc_id), K(docid), K(ft_meta), K(ft), K(ft_parse_helper), KPC(store_row),
+            KPC(main_ctdef_));
       }
     }
   }

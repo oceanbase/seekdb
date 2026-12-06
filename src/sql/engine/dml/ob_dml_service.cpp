@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "sql/engine/dml/ob_dml_service.h"
 #include "sql/engine/expr/ob_datum_cast.h"
+#include "sql/engine/expr/ob_expr_calc_partition_id.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/das/ob_das_insert_op.h"
 #include "sql/das/ob_das_delete_op.h"
@@ -27,7 +28,8 @@
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "share/autoincrement/ob_i_tablet_autoincrement_service.h"
 #include "data_plane/lob/ob_lob_read.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/blocksstable/ob_datum_row.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/pl/ob_pl.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "share/geo/ob_geo_utils.h"
@@ -41,6 +43,29 @@ using namespace share;
 using namespace transaction;
 namespace sql
 {
+
+int ObDMLService::eval_old_row_tablet(const DmlOldRowRoute &route, ObEvalCtx &eval_ctx, ObTabletID &tablet_id)
+{
+  int ret = OB_SUCCESS;
+  if (route.expression_ == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (route.from_scan_) {
+    ObDatum *datum = nullptr;
+    if (OB_FAIL(route.expression_->eval(eval_ctx, datum))) {
+    } else if (datum == nullptr || datum->is_null()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      tablet_id = ObTabletID(datum->get_int());
+      if (!tablet_id.is_valid()) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+  } else {
+    ObObjectID partition_id = OB_INVALID_ID;
+    ret = ObExprCalcPartitionBase::calc_part_and_tablet_id(route.expression_, eval_ctx, partition_id, tablet_id);
+  }
+  return ret;
+}
 
 bool ObDMLService::check_cascaded_reference(const ObExpr *expr, const ObExprPtrIArray &row)
 {
@@ -440,8 +465,7 @@ int ObDMLService::check_lob_column_changed(ObEvalCtx &eval_ctx,
         if (OB_FAIL(ObDeltaLob::has_diff(new_lob, result))) {
         }
       } else if (OB_FAIL(data_plane::lob_binary_equal(
-                     old_lob, new_lob, timeout,
-                     eval_ctx.exec_ctx_.get_my_session()->get_tx_desc(), is_equal))) {
+                     old_lob, new_lob, timeout, is_equal))) {
       } else {
         result = is_equal ? 0 : 1;
       }
@@ -1027,6 +1051,8 @@ int ObDMLService::update_row(const ObUpdCtDef &upd_ctdef,
                              ObChunkDatumStore::StoredRow *&full_row)
 {
   int ret = OB_SUCCESS;
+  const bool local_partition_update = DAS_CTX(dml_rtctx.get_exec_ctx()).get_local_write() != nullptr
+      && upd_ctdef.dupd_ctdef_.is_update_partition_key_;
   ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(dml_rtctx.get_exec_ctx());
   if (OB_FAIL(check_dml_tablet_validity(dml_rtctx,
                                         *old_tablet_access,
@@ -1060,8 +1086,12 @@ int ObDMLService::update_row(const ObUpdCtDef &upd_ctdef,
         new_row = old_row;
       }
     }
-  } else if (upd_ctdef.das_base_ctdef_.is_update_pk_) {
-    if (!upd_rtdef.dupd_rtdef_.is_immediate_row_conflict_check_ && !upd_ctdef.dupd_ctdef_.is_ignore_) {
+  } else if (upd_ctdef.das_base_ctdef_.is_update_pk_ || local_partition_update) {
+    const bool rotate_local_label = DAS_CTX(dml_rtctx.get_exec_ctx()).get_local_write() != nullptr
+        && upd_ctdef.is_vec_hnsw_index_vid_opt_
+        && upd_ctdef.dupd_ctdef_.table_param_.get_data_table().has_async_index();
+    if ((local_partition_update || rotate_local_label || !upd_rtdef.dupd_rtdef_.is_immediate_row_conflict_check_)
+        && !upd_ctdef.dupd_ctdef_.is_ignore_) {
       if (OB_FAIL(split_upd_to_del_and_ins(upd_ctdef,
                                            upd_rtdef,
                                            old_tablet_access,
@@ -1148,81 +1178,63 @@ int ObDMLService::delete_row(const ObDASDelCtDef &das_del_ctdef,
                                                   stored_row);
 }
 
-int ObDMLService::prepare_dml_execution(
-    const ObDASDMLBaseCtDef &base_ctdef,
-    ObDASDMLBaseRtDef &base_rtdef,
-    transaction::ObTxReadSnapshot &snapshot,
-    const int16_t write_branch_id,
-    ObIAllocator &das_alloc,
-    data_plane::ObWriteContext &write_context,
-    data_plane::ObDmlExecution &execution,
-    bool use_snapshot_opt)
+int ObDMLService::insert_local_rows(data_plane::ILocalStatementWriter &tx,
+                                    const ObTabletID &tablet,
+                                    const ObDASDMLBaseCtDef &def,
+                                    const ObTxReadSnapshot &snapshot,
+                                    const int64_t deadline,
+                                    blocksstable::ObDatumRow *rows, const int64_t count)
 {
-  int ret = OB_SUCCESS;
-  data_plane::ObDmlWriteSpec write_spec;
-  concurrent_control::ObWriteFlag write_flag;
-  write_spec.timeout_ = base_rtdef.timeout_ts_;
-  write_spec.schema_version_ = base_ctdef.schema_version_;
-  write_spec.sql_mode_ = base_rtdef.sql_mode_;
-  write_spec.tz_info_ = &base_ctdef.tz_info_;
-  write_spec.branch_id_ = write_branch_id;
-  write_spec.is_total_quantity_log_ = base_ctdef.is_total_quantity_log_;
-  write_spec.prelock_ = base_rtdef.prelock_;
-  write_spec.is_batch_stmt_ = base_ctdef.is_batch_stmt_;
-  write_spec.is_main_table_in_fts_ddl_ =
-      base_ctdef.is_main_table_in_fts_ddl_;
-  write_spec.check_schema_version_ =
-      !base_ctdef.skip_check_schema_version_;
-  write_spec.access_vector_id_as_master_table_ =
-      base_ctdef.is_access_vidx_as_master_table_;
-  init_dml_write_flag(
-      base_ctdef, base_rtdef, write_flag, use_snapshot_opt);
-  data_plane::ObIDmlService *dml_service =
-      ::oceanbase::share::server_service<::oceanbase::data_plane::ObIDmlService>();
-  if (OB_ISNULL(dml_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(dml_service->prepare_execution(
-                 write_spec,
-                 base_ctdef.table_param_,
-                 snapshot,
-                 das_alloc,
-                 write_context,
-                 write_flag,
-                 execution))) {
+  const auto table = def.table_param_.get_data_table();
+  const auto &columns = def.table_param_.get_col_descs();
+  if (table.is_vector_delta_buffer()) {
+    // Delta rows record index membership; the vector is read from the base row.
+    const uint64_t vector_id = table.get_vec_vector_col_id();
+    int64_t vector_column = 0;
+    while (vector_column < columns.count() && columns.at(vector_column).col_id_ != vector_id) {
+      ++vector_column;
+    }
+    if (vector_column == columns.count()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    for (int64_t i = 0; i < count; ++i) {
+      rows[i].storage_datums_[vector_column].set_null();
+    }
+  }
+  int64_t duplicate_row = -1;
+  const int ret = tx.write_rows(data_plane::LocalWriteMode::INSERT, tablet,
+      data_plane::LocalWriteSchema::from(table), snapshot, deadline, columns, def.rowkey_cnt_,
+      rows, count, nullptr, -1, &duplicate_row);
+  if (ret == OB_ERR_PRIMARY_KEY_DUPLICATE && duplicate_row >= 0 && duplicate_row < count) {
+    const auto &row = rows[duplicate_row];
+    char key[OB_TMP_BUF_SIZE_256] = {};
+    int64_t pos = 0;
+    int format_ret = OB_SUCCESS;
+    bool first_column = true;
+    for (int64_t i = 0; format_ret == OB_SUCCESS && i < def.rowkey_cnt_; ++i) {
+      const auto &column = columns.at(i);
+      if (!is_shadow_column(column.col_id_)) {
+        ObObj obj;
+        const auto &datum = row.storage_datums_[i];
+        format_ret = datum.to_obj_enhance(obj, column.col_type_);
+        if (format_ret == OB_SUCCESS && obj.is_lob_storage() && !obj.is_null()) {
+          // The row key encoder accepted this inline locator even when the
+          // stored datum did not carry the header flag.
+          obj.set_has_lob_header();
+        }
+        if (format_ret == OB_SUCCESS && !first_column) {
+          format_ret = databuff_printf(key, sizeof(key) - 1, pos, "-");
+        }
+        if (format_ret == OB_SUCCESS) {
+          format_ret = obj.print_plain_str_literal(key, sizeof(key) - 1, pos, &def.tz_info_);
+        }
+        first_column = false;
+      }
+    }
+    const ObString name = table.is_storage_index_table() ? table.get_index_name() : ObString("PRIMARY");
+    LOG_USER_ERROR(OB_ERR_PRIMARY_KEY_DUPLICATE, key, name.length(), name.ptr());
   }
   return ret;
-}
-
-void ObDMLService::init_dml_write_flag(const ObDASDMLBaseCtDef &base_ctdef,
-                                       ObDASDMLBaseRtDef &base_rtdef,
-                                       concurrent_control::ObWriteFlag &write_flag,
-                                       bool use_snapshot_opt)
-{
-  if (base_ctdef.is_batch_stmt_) {
-    write_flag.set_is_dml_batch_opt();
-  }
-  if (base_ctdef.is_insert_up_) {
-    write_flag.set_is_insert_up();
-  }
-  if (base_ctdef.table_param_.get_data_table().is_storage_index_table()
-      && !base_ctdef.table_param_.get_data_table().can_read_index()) {
-    write_flag.set_is_write_only_index();
-  }
-  if (base_rtdef.is_for_foreign_key_check_) {
-    write_flag.set_check_row_locked();
-  }
-  if (base_ctdef.is_update_uk_) {
-    write_flag.set_update_uk();
-  }
-  if (base_ctdef.is_update_pk_with_dop_) {
-    write_flag.set_update_pk_dop();
-  }
-  if (base_rtdef.is_immediate_row_conflict_check_ && base_ctdef.is_update_pk_) {
-    write_flag.set_immediate_row_check();
-  }
-  if (use_snapshot_opt) {
-    write_flag.set_snapshot_opt();
-  }
 }
 
 int ObDMLService::init_das_dml_rtdef(ObDMLRtCtx &dml_rtctx,
@@ -1251,7 +1263,9 @@ int ObDMLService::init_das_dml_rtdef(ObDMLRtCtx &dml_rtctx,
       }
     }
   }
-  if (ObSQLUtils::is_fk_nested_sql(&dml_rtctx.get_exec_ctx())) {
+  // The legacy Memtable flag is used by its conflict-only row lock path.
+  // Native locking reads and writes validate row conflicts in the engine.
+  if (das_ctx.get_local_write() == nullptr && ObSQLUtils::is_fk_nested_sql(&dml_rtctx.get_exec_ctx())) {
     das_rtdef.is_for_foreign_key_check_ = true;
   }
   return ret;
@@ -1292,7 +1306,7 @@ int ObDMLService::init_fk_checker_array(ObDMLRtCtx &dml_rtctx,
   for (int i = 0; OB_SUCC(ret) && i < fk_args.count(); ++i) {
     const ObForeignKeyArg &fk_arg = fk_args.at(i);
     ObForeignKeyChecker *fk_checker = nullptr;
-    if (fk_arg.use_das_scan_) {
+    if (fk_arg.use_das_scan_ && dml_rtctx.get_exec_ctx().get_das_ctx().get_local_write() == nullptr) {
       if (OB_ISNULL(fk_arg.fk_ctdef_)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
@@ -1884,53 +1898,6 @@ int ObDMLService::check_nested_sql_legality(ObExecContext &ctx, common::ObTableI
   return ret;
 }
 
-int ObDMLService::create_anonymous_savepoint(ObTxDesc &tx_desc, transaction::ObTxSEQ &savepoint)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObSqlTransControl::create_anonymous_savepoint(tx_desc, savepoint))) {
-  }
-  return ret;
-}
-
-int ObDMLService::rollback_local_savepoint(ObTxDesc &tx_desc, const transaction::ObTxSEQ savepoint, int64_t expire_ts)
-{
-  int ret = OB_SUCCESS;
-  data_plane::ObITransactionService *tx =
-      data_plane::query_transaction_service();
-  if (OB_ISNULL(tx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(tx->rollback_to_implicit_savepoint(
-                 tx_desc, savepoint, expire_ts, false))) {
-  }
-  return ret;
-}
-
-int ObDMLService::check_local_index_affected_rows(int64_t table_affected_rows,
-                                                  int64_t index_affected_rows,
-                                                  const ObDASDMLBaseCtDef &ctdef,
-                                                  ObDASDMLBaseRtDef &rtdef,
-                                                  const ObDASDMLBaseCtDef &related_ctdef,
-                                                  ObDASDMLBaseRtDef &related_rtdef)
-{
-  int ret = OB_SUCCESS;
-  if ((config::_enable_defensive_check() > 0)) {
-    if (table_affected_rows != index_affected_rows
-        && !related_ctdef.table_param_.get_data_table().is_domain_index()) {
-      ret = OB_ERR_DEFENSIVE_CHECK;
-      ObString func_name = ObString::make_string("check_local_index_affected_rows");
-      LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-      SQL_DAS_LOG(ERROR, "Fatal Error!!! data table affected row is not match with index table", K(ret),
-                  "table_affected_rows", table_affected_rows,
-                  "index_affected_rows", index_affected_rows,
-                  "table_ctdef", ctdef,
-                  "index_ctdef", related_ctdef,
-                  "table_rtdef", rtdef,
-                  "index_rtdef", related_rtdef);
-    }
-  }
-  return ret;
-}
-
 template <typename T>
 const DASTableAccessMeta *ObDMLService::get_table_access_meta(const T *multi_ctdef)
 {
@@ -2109,6 +2076,8 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
   } else if (!is_iter_end && OB_FAIL(dml_op->last_store_row_.shadow_copy(dml_op->get_child()->get_spec().output_, dml_op->get_eval_ctx()))) {
     LOG_ERROR("failed to backup the datum ptr of child operator", K(ret));
   } else {
+    const bool batch_fk_check = dml_op->get_spec().check_fk_batch_
+        && dml_op->get_exec_ctx().get_das_ctx().get_local_write() == nullptr;
     ObDMLModifyRowsList::iterator row_iter = dml_modify_rows->begin();
     for (; OB_SUCC(ret) && row_iter != dml_modify_rows->end(); row_iter++) {
       ObDMLModifyRowNode &modify_row = *row_iter;
@@ -2129,7 +2098,7 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
           if (t_update == dml_event && !reinterpret_cast<ObUpdRtDef &>(dml_rtdef).is_row_changed_) {
           } else {
             // if check foreign key in batch, build fk check tasks here
-            if (dml_op->get_spec().check_fk_batch_) {
+            if (batch_fk_check) {
               if (OB_FAIL(build_batch_fk_check_tasks(dml_ctdef, dml_rtdef))) {
               }
             } else if (OB_FAIL(ForeignKeyHandle::do_handle(op, dml_ctdef, dml_rtdef))) {
@@ -2155,7 +2124,7 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
 
     // check the result of batch foreign key check results
     if (OB_SUCC(ret)) {
-      if (dml_op->get_spec().check_fk_batch_ && OB_FAIL(dml_op->perform_batch_fk_check())) {
+      if (batch_fk_check && OB_FAIL(dml_op->perform_batch_fk_check())) {
       } else if (OB_FAIL(!is_iter_end && dml_op->last_store_row_.restore(dml_op->get_child()->get_spec().output_, dml_op->get_eval_ctx()))) {
       }
     }

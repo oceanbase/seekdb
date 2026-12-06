@@ -25,7 +25,11 @@ using namespace sql;
 
 int ObDDLBlockSampleScanOp::inner_open()
 {
-  return open_block_sample_scan(MY_SPEC.get_sample_info());
+  const int ret = open_block_sample_scan(MY_SPEC.get_sample_info());
+  if (OB_SUCCESS == ret && DAS_CTX(ctx_).get_snapshot().local_read_view() != nullptr) {
+    set_need_sample(false);
+  }
+  return ret;
 }
 
 OB_SERIALIZE_MEMBER((ObDDLBlockSampleScanSpec, ObTableScanSpec), sample_info_);

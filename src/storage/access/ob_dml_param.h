@@ -17,15 +17,17 @@
 #ifndef OCEANBASE_STORAGE_OB_DML_PARAM_
 #define OCEANBASE_STORAGE_OB_DML_PARAM_
 
+#include "data_plane/transaction/ob_tx_seq.h"
+#include "share/transaction/ob_tx_id.h"
 #include "data_plane/access/ob_table_scan_param.h"
 #include "query/engine/basic/ob_row_to_expr_projector.h"
 #include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/memtable/ob_write_flag.h"
 #include "lib/container/ob_iarray.h"
 #include "common/ob_common_types.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 #include "common/datum/ob_datum.h"
 #include "query/engine/basic/ob_pushdown_filter.h"
-#include "storage/tx/ob_trans_define_v4.h"
 
 namespace oceanbase
 {
@@ -110,8 +112,7 @@ struct ObDMLBaseParam
   mutable ObArenaAllocator lob_allocator_;
   bool is_main_table_in_fts_ddl_; // whether the main table is in fts ddl when dml is executed
   // Set by DAS layer when the table has async-mode indexes (e.g. sync_mode=async HNSW).
-  // Propagated to ObTxCtx::has_async_index_redo_ -> ObTxLogBlockHeader::HAS_ASYNC_INDEX
-  // for Change Stream fast filtering in the Fetcher.
+  // Carried in the Rust WAL change batch so Change Stream can filter async index work.
   bool has_async_index_;
   bool is_valid() const { return (timeout_ > 0 && schema_version_ >= 0) && nullptr != store_ctx_guard_; }
   DECLARE_TO_STRING;

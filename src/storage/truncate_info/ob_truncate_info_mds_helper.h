@@ -16,6 +16,7 @@
 #ifndef OB_STORAGE_TRUNCATE_INFO_TRUNCATE_INFO_MDS_HELPER_H_
 #define OB_STORAGE_TRUNCATE_INFO_TRUNCATE_INFO_MDS_HELPER_H_
 #include <stdint.h>
+#include <vector>
 #include "src/share/scn.h"
 namespace oceanbase
 {
@@ -25,9 +26,16 @@ namespace mds
 {
 struct BufferCtx;
 }
+class ObLS;
+class TransactionEffectSource;
+struct ObTruncateTabletArg;
 class ObTruncateInfoMdsHelper
 {
 public:
+  static int prepare_truncate_effect(const char *buf, int64_t len, std::vector<uint8_t> &payload);
+  static int install_truncate_effect(const char *buf, int64_t len, const share::SCN &scn,
+                                     const TransactionEffectSource &source);
+  static int install_committed_truncate(ObLS &ls, const ObTruncateTabletArg &arg, const share::SCN &scn);
   static int on_register(
       const char* buf,
       const int64_t len,

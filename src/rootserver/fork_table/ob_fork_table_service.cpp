@@ -16,10 +16,13 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "rust/config.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "lib/time/ob_time_utility.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h"
 #include "rootserver/fork_table/ob_fork_table_helper.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/ob_ddl_service.h"
 #include "rootserver/fork_table/ob_fork_table_util.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
@@ -54,6 +57,7 @@ int ObDDLService::fork_single_table_in_trans_(const ObTableSchema &src_table_sch
 
   if (OB_ISNULL(schema_service)) {
     ret = OB_ERR_SYS;
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, src_table_schema.get_table_id()))) {
   } else {
     // Rebuild table schema with new id for fork table.
     if (OB_FAIL(rebuild_table_schema_with_new_id(
@@ -135,7 +139,7 @@ int ObDDLService::fork_single_table_in_trans_(const ObTableSchema &src_table_sch
 
   // Create DDL task and lock for fork table.
   if (OB_SUCC(ret) && OB_NOT_NULL(dst_table_schema)) {
-    ObTableLockOwnerID lock_owner;
+    transaction::tablelock::ObTableLockOwnerID lock_owner;
 
     // Construct ObForkTableArg for this table.
     ObForkTableArg fork_table_arg;
@@ -159,8 +163,8 @@ int ObDDLService::fork_single_table_in_trans_(const ObTableSchema &src_table_sch
     if (OB_FAIL(
             ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
     } else if (OB_FAIL(lock_owner.convert_from_value(
-                   ObLockOwnerType::FORK_TABLE_OWNER_TYPE,
-                   FORK_TABLE_LOCK_OWNER_ID))) {
+                   transaction::tablelock::ObLockOwnerType::FORK_TABLE_OWNER_TYPE,
+                   transaction::tablelock::FORK_TABLE_LOCK_OWNER_ID))) {
     } else if (OB_FAIL(ObDDLLock::lock_for_fork_table(
                    schema_guard, src_table_schema, table_schemas, lock_owner,
                    trans))) {
@@ -262,6 +266,8 @@ int ObDDLService::fork_table(const obcall::ObForkTableArg &fork_table_arg,
     const ObDatabaseSchema *dst_db_schema = nullptr;
     
     int64_t refreshed_schema_version = 0;
+    // Keep the Rust read pin through durable installation of the source Tablets.
+    transaction::ObTxReadSnapshot native_snapshot;
     int64_t fork_snapshot_version = 0;
     int64_t fork_snapshot_schema_version = 0;
     ObDDLSQLTransaction trans(schema_service_);
@@ -359,7 +365,7 @@ int ObDDLService::fork_table(const obcall::ObForkTableArg &fork_table_arg,
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(ObForkTableUtil::obtain_snapshot(
                      trans, schema_guard, src_table_schemas,
-                     fork_snapshot_version, fork_snapshot_schema_version))) {
+                     native_snapshot, fork_snapshot_version, fork_snapshot_schema_version))) {
       } else if (fork_snapshot_version <= 0) {
         ret = OB_ERR_UNEXPECTED;
       } else {

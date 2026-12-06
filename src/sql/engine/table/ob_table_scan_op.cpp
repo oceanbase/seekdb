@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "data_plane/transaction/ob_transaction_version.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include <inttypes.h>
 
 
@@ -1000,9 +1001,14 @@ OB_INLINE int ObTableScanOp::init_das_scan_rtdef(const ObDASScanCtDef &das_ctdef
   das_rtdef.tsc_monitor_info_ = &tsc_monitor_info_;
   das_rtdef.scan_op_id_ = MY_SPEC.get_id();
   das_rtdef.scan_rows_size_ = MY_SPEC.rows_ * MY_SPEC.width_;
-  if(is_foreign_check_nested_session()) {
-    das_rtdef.is_for_foreign_check_ = true;
-    if (plan_ctx->has_for_update() && ObSQLUtils::is_iter_uncommitted_row(&ctx_)) {
+  if (is_foreign_check_nested_session()) {
+    const bool use_local_transaction = ctx_.get_das_ctx().get_local_write() != nullptr;
+    das_rtdef.is_for_foreign_check_ = !use_local_transaction;
+    // In the local engine, the driving scan checks the statement's lock range.
+    // Lookup and domain scans read the same snapshot to materialize its rows.
+    const bool is_driving_scan = &das_ctdef == &tsc_ctdef.scan_ctdef_;
+    if ((!use_local_transaction || is_driving_scan) && plan_ctx->has_for_update()
+        && ObSQLUtils::is_iter_uncommitted_row(&ctx_)) {
       das_rtdef.scan_flag_.set_iter_uncommitted_row();
     }
   }
@@ -1045,7 +1051,20 @@ OB_INLINE int ObTableScanOp::init_das_scan_rtdef(const ObDASScanCtDef &das_ctdef
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(tsc_ctdef.snapshot_item_.set_snapshot_query_info(eval_ctx_, das_rtdef))) {
-    } else if (MY_SPEC.ref_table_id_ != das_ctdef.ref_table_id_) {
+    } else if (das_rtdef.fb_snapshot_.is_valid() && my_session->get_ddl_info().is_ddl()
+               && MY_SPEC.plan_->get_ddl_task_id() > 0) {
+      transaction::ObTxReadSnapshot held;
+      if (OB_FAIL(data_plane::open_held_local_snapshot(
+          my_session->get_ddl_info().get_snapshot_hold_id(MY_SPEC.plan_->get_ddl_task_id()),
+          das_rtdef.timeout_ts_, held))) {
+      } else if (held.version() != das_rtdef.fb_snapshot_) {
+        ret = OB_SNAPSHOT_DISCARDED;
+      } else if (OB_FAIL(DAS_CTX(ctx_).set_snapshot(held))) {
+      } else {
+        das_rtdef.fb_snapshot_.reset();
+      }
+    }
+    if (OB_SUCC(ret) && MY_SPEC.ref_table_id_ != das_ctdef.ref_table_id_) {
       //only data table scan need to set row scn flag
       das_rtdef.need_scn_ = false;
     }

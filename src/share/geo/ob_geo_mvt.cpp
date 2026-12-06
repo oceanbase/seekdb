@@ -35,8 +35,8 @@ rust::Slice<const uint8_t> bytes(const ObString &value)
 }
 }
 
-mvt_agg_result::mvt_agg_result(ObIAllocator &alloc, ObILobReadService &lob_read_service)
-    : allocator_(alloc), temp_allocator_(nullptr), lob_read_service_(lob_read_service),
+mvt_agg_result::mvt_agg_result(ObIAllocator &alloc, const ObLobReadOptions &lob_options)
+    : allocator_(alloc), temp_allocator_(nullptr), lob_options_(lob_options),
       inited_(false), lay_name_("default"), geom_name_(), geom_idx_(UINT32_MAX),
       feature_id_name_(), feat_id_idx_(UINT32_MAX), builder_(mvt::new_builder()),
       extent_(4096), column_offset_(0)
@@ -71,8 +71,7 @@ int mvt_agg_result::generate_feature(ObObj *tmp_obj, uint32_t obj_cnt)
     ObGeometry *geo = nullptr;
     if (is_lob_storage(meta.get_type())) {
       ObTextStringIter str_iter(meta.get_type(), meta.get_collation_type(), str, tmp_obj[geom_idx_].has_lob_header());
-      const ObLobReadOptions read_options(lob_read_service_);
-      if (OB_FAIL(str_iter.init(0, &read_options, temp_allocator_))) {
+      if (OB_FAIL(str_iter.init(0, &lob_options_, temp_allocator_))) {
       } else if (OB_FAIL(str_iter.get_full_data(str))) {
       } else if (OB_FAIL(ObGeoTypeUtil::construct_geometry(*temp_allocator_, str, nullptr, geo, true, !str_iter.is_outrow_lob()))) {
       } else if (ObGeoTypeUtil::is_3d_geo_type(geo->type())
@@ -134,8 +133,7 @@ int mvt_agg_result::transform_json_column(ObObj &json)
   int ret = OB_SUCCESS;
   ObString str;
   ObTextStringIter str_iter(json.get_meta().get_type(), json.get_meta().get_collation_type(), json.get_string(), json.has_lob_header());
-  const ObLobReadOptions read_options(lob_read_service_);
-  if (OB_FAIL(str_iter.init(0, &read_options, temp_allocator_))) {
+  if (OB_FAIL(str_iter.init(0, &lob_options_, temp_allocator_))) {
   } else if (OB_FAIL(str_iter.get_full_data(str))) {
   } else {
     ObArenaAllocator temp_allocator;
@@ -221,6 +219,8 @@ int mvt_agg_result::transform_other_column(ObObj *tmp_obj, uint32_t obj_cnt)
       ObObj obj;
       ObObj geo_hex;
       ObCastCtx cast_ctx(temp_allocator_, nullptr, CM_NONE, ObCharset::get_system_collation());
+      cast_ctx.lob_read_service_ = lob_options_.read_service_;
+      cast_ctx.lob_access_context_ = lob_options_.access_context_;
       if (OB_FAIL(ObObjCaster::to_type(ObVarcharType, cast_ctx, tmp_obj[i], obj))) {
       } else if (ob_is_geometry(type) && OB_FAIL(ObHexUtils::hex(obj.get_string(), cast_ctx, geo_hex))) {
       } else {

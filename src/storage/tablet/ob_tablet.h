@@ -22,9 +22,8 @@
 #include "lib/lock/ob_tc_rwlock.h"
 #include "storage/ob_storage_schema.h"
 #include "storage/ob_storage_struct.h"
-#include "storage/ob_storage_table_guard.h"
 #include "storage/compaction/ob_medium_compaction_mgr.h"
-#include "storage/memtable/ob_memtable.h"
+#include "storage/ob_i_tablet_memtable.h"
 #include "storage/meta_mem/ob_tablet_map_key.h"
 #include "storage/meta_mem/ob_tablet_pointer_handle.h"
 #include "storage/tablet/ob_tablet_complex_addr.h"
@@ -38,7 +37,7 @@
 #include "storage/tablet/ob_tablet_block_aggregated_info.h"
 #include "storage/tablet/ob_tablet_block_header.h"
 #include "storage/tablet/ob_tablet_space_usage.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "share/scn.h"
 #include "ob_i_tablet_mds_customized_interface.h"
 #include <type_traits>
@@ -163,6 +162,7 @@ public:
   int64_t get_wash_score() const { return ATOMIC_LOAD(&wash_score_); }
   int get_max_sync_medium_scn(int64_t &max_medium_scn) const;
   int get_max_sync_storage_schema_version(int64_t &max_schema_version) const;
+  int64_t get_major_data_version(const blocksstable::ObSSTable &major) const;
   inline int64_t get_last_major_snapshot_version() const { return table_store_cache_.last_major_snapshot_version_; }
   inline int64_t get_major_table_count() const { return table_store_cache_.major_table_cnt_; }
   inline int64_t get_minor_table_count() const { return table_store_cache_.minor_table_cnt_; }
@@ -316,47 +316,6 @@ public:
   const ObMetaObjGuard<ObTablet> &get_next_tablet_guard() const { return next_tablet_guard_; }
   void set_next_tablet_guard(const ObTabletHandle &next_tablet_guard);
 
-  // dml operation
-  int insert_rows(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const bool check_exist,
-      const ObColDescIArray &col_descs,
-      ObRowsInfo &rows_info);
-  int insert_row(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const bool check_exist,
-      const ObColDescIArray &col_descs,
-      blocksstable::ObDatumRow &row);
-  int update_row(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const ObColDescIArray &col_descs,
-      const ObIArray<int64_t> &update_idx,
-      const blocksstable::ObDatumRow &old_row,
-      blocksstable::ObDatumRow &new_row);
-  int update_rows(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const ObColDescIArray &col_descs,
-      const ObIArray<int64_t> &update_idx,
-      const blocksstable::ObDatumRow *old_rows,
-      ObRowsInfo &rows_info);
-  int lock_row(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      ObColDescArray &col_desc,
-      blocksstable::ObDatumRow &row);
-  int lock_row(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const blocksstable::ObDatumRowkey &rowkey);
-  int check_row_locked_by_myself(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      const blocksstable::ObDatumRowkey &rowkey,
-      bool &locked);
   int get_tablet_first_second_level_meta_ids(ObIArray<blocksstable::MacroBlockId> &meta_ids) const;
   // table operation
   int get_all_tables(ObTableStoreIterator &iter) const;
@@ -413,6 +372,8 @@ public:
   // other
   const ObMetaDiskAddr &get_tablet_addr() const { return tablet_addr_; }
   const ObTabletMeta &get_tablet_meta() const { return tablet_meta_; }
+  TransactionRowCoverage certify_transaction_read_tables(
+      const common::ObIArray<ObITable *> &tables, bool applies_truncate_filter = false) const;
   share::SCN get_clog_checkpoint_scn() const { return tablet_meta_.clog_checkpoint_scn_; }
   share::SCN get_mds_checkpoint_scn() const { return tablet_meta_.mds_checkpoint_scn_; }
   int64_t get_snapshot_version() const { return tablet_meta_.snapshot_version_; }
@@ -589,22 +550,10 @@ private:
   int build_read_info(
       common::ObArenaAllocator &allocator,
       const ObTablet *tablet);
-  int create_memtable(CreateMemtableArg &arg);
   int try_update_start_scn();
   int try_update_ddl_checkpoint_scn();
   int try_update_table_store_flag(const bool with_major);
   int inner_get_all_sstables(ObTableStoreIterator &iter) const;
-  int check_schema_version_for_bounded_staleness_read(
-      const int64_t table_version_for_read,
-      const int64_t data_max_schema_version,
-      const uint64_t table_id);
-
-  static int prepare_memtable(
-      ObRelativeTable &relative_table,
-      ObStoreCtx &store_ctx,
-      memtable::ObMemtable *&write_memtable);
-
-  int inner_create_memtable(CreateMemtableArg &arg);
 
   int inner_get_memtables(common::ObIArray<storage::ObITable *> &memtables) const;
 
@@ -675,14 +624,6 @@ private:
       const int64_t len,
       int64_t &pos,
       const bool prepare_memtable);
-
-  int prepare_param(ObRelativeTable &relative_table, ObTableIterParam &param);
-  int prepare_param_ctx(
-      common::ObIAllocator &allocator,
-      ObRelativeTable &relative_table,
-      ObStoreCtx &ctx,
-      ObTableIterParam &param,
-      ObTableAccessContext &context);
 
   // memtable operation
   // the allocator must be the same as the allocator used to construct the tablet, otherwise there will be lifecycle problems.

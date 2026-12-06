@@ -756,52 +756,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "the time given to the commit log synchronization between a leader and its followers before a \\'warning\\' message is printed in the log file.  Range: [1ms,1000ms]"
 
-- name: row_compaction_update_limit
-  type: INT
-  default: "6"
-  range: "[1, 6400]"
-  section: TRANS
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "maximum update count before trigger row compaction. Range: [1, 6400]"
-
-- name: enable_early_lock_release
-  type: BOOL
-  default: "True"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "enable early lock release"
-
-- name: _tx_result_retention
-  type: INT
-  default: "300"
-  range: "[0, 36000]"
-  section: TRANS
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "The tx data can be recycled after at least _tx_result_retention seconds. Range: [0, 36000]"
-
-- name: _enable_parallel_redo_logging
-  type: BOOL
-  default: "True"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "enable parallel write redo log."
-
-- name: _parallel_redo_logging_trigger
-  type: CAP
-  default: "16M"
-  range: "[0B,)"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "size of single transaction's pending redo log to trigger parallel writes redo log. Range: [0B,+∞)"
-
-- name: _tx_debug_level
-  type: INT
-  default: "0"
-  range: "[0, 10]"
-  section: TRANS
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "the debug level of transaction module. Range: [0, 10] in integer."
-
 - name: rpc_timeout
   type: TIME
   default: "2s"
@@ -1013,21 +967,6 @@
   section: RUNTIME
   edit_level: DYNAMIC_EFFECTIVE
   description: "the time interval to schedule compaction, Range: [3s,5m]Range: [3s, 5m]"
-
-- name: _ob_elr_fast_freeze_threshold
-  type: INT
-  default: "500000"
-  range: "[10000,)"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "per row update counts threshold to trigger minor freeze for tables with ELR optimization"
-
-- name: _ob_enable_fast_freeze
-  type: BOOL
-  default: "True"
-  section: RUNTIME
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "specifies whether fast freeze is enabled for the server runtime. Value: True:turned on;  False: turned off"
 
 - name: _compaction_prewarm_percentage
   type: INT

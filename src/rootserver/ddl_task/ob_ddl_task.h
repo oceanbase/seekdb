@@ -317,6 +317,12 @@ public:
       const ObString &message);
 
 
+  static int update_status_and_message(
+      common::ObISQLClient &proxy,
+      const int64_t task_id,
+      const int64_t task_status,
+      ObString &message);
+
   static int update_ret_code_and_message(
       common::ObISQLClient &proxy,
       const int64_t task_id,
@@ -357,6 +363,8 @@ public:
       common::ObMySQLProxy &proxy,
       const int64_t task_id);
 
+  static int delete_record(common::ObISQLClient &client, const int64_t task_id);
+
   static int select_for_update(
       common::ObMySQLTransaction &trans,
       const int64_t task_id,
@@ -365,10 +373,28 @@ public:
       int64_t &ret_code,
       int64_t &snapshot_version);
 
+  static int lock_index_build_task(
+      common::ObMySQLTransaction &trans,
+      const ObTableSchema &index_schema,
+      int64_t task_id,
+      share::ObDDLTaskStatus expected,
+      bool &native_task,
+      int64_t build_snapshot_hold_id = -1);
+
   static int get_ddl_task_record(const int64_t task_id,
       common::ObMySQLProxy &proxy,
       common::ObIAllocator &allocator,
       ObDDLTaskRecord &record);
+  static int get_index_snapshot_hold_id(
+      common::ObISQLClient &client,
+      const share::schema::ObIndexType index_type,
+      const int64_t task_id,
+      uint64_t &hold_id);
+  static int stage_index_build_snapshot(
+      common::ObMySQLTransaction &trans,
+      const share::schema::ObTableSchema &data_schema,
+      const int64_t schema_version,
+      const int64_t hold_id);
   static int get_all_ddl_task_record(
       common::ObMySQLProxy &proxy,
       common::ObIAllocator &allocator,
@@ -391,7 +417,7 @@ public:
 
   // To check if any long-time running DDL exists.
   static int check_has_long_running_ddl(
-     common::ObMySQLProxy *proxy,
+     common::ObISQLClient &client,
      const uint64_t table_id,
      const share::ObCheckExistedDDLMode check_mode,
      bool &has_long_running_ddl);
@@ -408,6 +434,12 @@ public:
       const ObTableSchema &index_schema,
       const uint64_t data_table_id,
       bool &has_index_task);
+
+  // Caller holds the DDL catalog or table schema lock.
+  static int check_no_check_validation(common::ObMySQLTransaction &trans, uint64_t table_id,
+                                       int64_t check_task_id = 0);
+
+  static int check_no_index_build(common::ObMySQLTransaction &trans, uint64_t table_id);
 
   static int get_create_index_task_cnt(
     common::ObISQLClient &proxy,
@@ -599,7 +631,9 @@ public:
   const ObString &get_ddl_stmt_str() const { return ddl_stmt_str_; }
   int set_ddl_stmt_str(const ObString &ddl_stmt_str);
   int convert_to_record(ObDDLTaskRecord &task_record, common::ObIAllocator &allocator);
-  int switch_status(const share::ObDDLTaskStatus new_status, const bool enable_flt, const int ret_code);
+  int update_task_record_status_and_msg(common::ObISQLClient &proxy, const share::ObDDLTaskStatus real_new_status);
+  int switch_status(const share::ObDDLTaskStatus new_status, const bool enable_flt, const int ret_code,
+                    const bool persist_parameters = false);
   int refresh_status();
   int refresh_schema_version();
   int remove_task_record();
@@ -676,7 +710,7 @@ protected:
   int refresh_task_status_and_schema();
   int delete_task_record_and_stop_retry();
   void notify_parent_task_on_finish();
-  int finish_index_cleanup();
+  int finish_index_cleanup(bool task_record_removed = false);
   int persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy);
   int wait_failed_vec_index_drop(const int64_t drop_index_task_id,
                                  bool &drop_index_task_submitted,
@@ -858,14 +892,15 @@ public:
       const int64_t snapshot_version,
       const int64_t execution_id,
       const int64_t timeout_us,
-      const int64_t parallelism);
+      const int64_t parallelism,
+      const uint64_t validation_hold_id);
   void reset();
   bool is_inited() const { return is_inited_; }
   int try_wait(bool &is_column_checksum_ready);
   int update_status(const common::ObTabletID &tablet_id, const int ret_code);
   TO_STRING_KV(K(is_inited_), K(source_table_id_), K(target_table_id_),
       K(schema_version_), K(snapshot_version_), K(execution_id_), K(timeout_us_),
-      K(last_drive_ts_), K(stat_array_), K_(parallelism));
+      K(last_drive_ts_), K(stat_array_), K_(parallelism), K_(validation_hold_id));
 
 private:
   int send_calc_rpc(int64_t &send_succ_count);
@@ -884,6 +919,7 @@ private:
   int64_t task_id_;
   common::SpinRWLock lock_;
   int64_t parallelism_;
+  uint64_t validation_hold_id_;
 };
 
 } // end namespace rootserver

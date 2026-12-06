@@ -145,7 +145,7 @@ public:
     is_inited_(false), tablet_id_(),
     is_scan_index_(false), schema_service_(nullptr), schema_guard_(share::schema::ObSchemaMgrItem::MOD_UNIQ_CHECK),
     index_schema_(nullptr), data_table_schema_(nullptr), callback_(nullptr), execution_id_(0),
-    snapshot_version_(0), task_id_(0), user_parallelism_(0),
+    snapshot_version_(0), task_id_(0), user_parallelism_(0), validation_hold_id_(0),
     concurrent_cnt_(0), ranges_(), allocator_("UniqueChecking", OB_MALLOC_NORMAL_BLOCK_SIZE)
     {}
   ~ObUniqueCheckingParam() { destroy(); }
@@ -156,7 +156,8 @@ public:
           const int64_t task_id,
           const int64_t execution_id,
           const int64_t snapshot_version,
-          const int64_t user_parallelism);
+          const int64_t user_parallelism,
+          const uint64_t validation_hold_id);
   int prepare_task_ranges();
   bool is_valid() const
   {
@@ -186,12 +187,13 @@ public:
     snapshot_version_ = 0;
     task_id_ = 0;
     user_parallelism_ = 0;
+    validation_hold_id_ = 0;
     concurrent_cnt_ = 0;
     ranges_.reset();
   }
   TO_STRING_KV(K_(is_inited), K_(tablet_id), K_(is_scan_index), KP_(index_schema),
     KP_(data_table_schema), K_(execution_id), K_(snapshot_version), K_(task_id),
-    K_(user_parallelism), K_(concurrent_cnt), K_(ranges));
+    K_(user_parallelism), K_(validation_hold_id), K_(concurrent_cnt), K_(ranges));
 public:
   bool is_inited_;
   common::ObTabletID tablet_id_;
@@ -205,6 +207,7 @@ public:
   int64_t snapshot_version_;
   int64_t task_id_;
   int64_t user_parallelism_;
+  uint64_t validation_hold_id_;
   int64_t concurrent_cnt_;
   ObArray<blocksstable::ObDatumRange> ranges_;
   common::ObArenaAllocator allocator_;
@@ -214,7 +217,8 @@ struct ObUniqueCheckingContext final
 {
 public:
   ObUniqueCheckingContext():
-    is_inited_(false), lock_(ObLatchIds::UNIQUE_CHECKING_CONTEXT_LOCK), unique_checking_ret_(common::OB_SUCCESS)
+    is_inited_(false), lock_(ObLatchIds::UNIQUE_CHECKING_CONTEXT_LOCK), unique_checking_ret_(common::OB_SUCCESS),
+    report_row_count_(0)
   {}
   ~ObUniqueCheckingContext() { destroy(); }
   int init(const ObUniqueCheckingParam *param);
@@ -223,10 +227,12 @@ public:
     is_inited_ = false;
     report_column_checksums_.reset();
     report_col_ids_.reset();
+    report_row_count_ = 0;
     unique_checking_ret_ = common::OB_SUCCESS;
   }
-  int add_column_checksum(const ObIArray<int64_t> &report_col_checksums);
-  int get_column_checksum_and_id(ObIArray<int64_t> &report_col_checksums, ObIArray<int64_t> &report_col_ids);
+  int add_column_checksum(const ObIArray<int64_t> &report_col_checksums, int64_t row_count);
+  int get_column_checksum_and_id(ObIArray<int64_t> &report_col_checksums, ObIArray<int64_t> &report_col_ids,
+      int64_t &row_count);
   TO_STRING_KV(K_(is_inited), K_(unique_checking_ret), K_(report_column_checksums), K_(report_col_ids));
 public:
   bool is_inited_;
@@ -234,6 +240,7 @@ public:
   int64_t unique_checking_ret_;
   ObArray<int64_t> report_column_checksums_;
   ObArray<int64_t> report_col_ids_;
+  int64_t report_row_count_;
 };
 
  /* Unique key checking is a time-consuming operation, so the operation is executed
@@ -250,9 +257,10 @@ public:
       const bool is_scan_index,
       const uint64_t index_table_id, const int64_t schema_version,
       const int64_t task_id,
-      const int64_t execution_id = -1,
-      const int64_t snapshot_version = OB_INVALID_VERSION,
-      const int64_t parallelism = 1);
+      const int64_t execution_id,
+      const int64_t snapshot_version,
+      const int64_t parallelism,
+      const uint64_t validation_hold_id);
   const share::schema::ObTableSchema *get_index_schema() const { return param_.index_schema_; }
   const share::schema::ObTableSchema *get_data_table_schema() const { return param_.data_table_schema_; }
   int64_t get_execution_id() const { return param_.execution_id_; }

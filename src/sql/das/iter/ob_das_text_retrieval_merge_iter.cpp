@@ -94,7 +94,6 @@ ObDASTextRetrievalMergeIter::ObDASTextRetrievalMergeIter()
     processing_type_(MAX_PROC_TYPE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
-    tx_desc_(nullptr),
     snapshot_(nullptr),
     domain_id_idx_tablet_id_(),
     query_tokens_(),
@@ -169,7 +168,6 @@ int ObDASTextRetrievalMergeIter::inner_init(ObDASIterParam &param)
     ir_ctdef_ = retrieval_param.ir_ctdef_;
     ir_rtdef_ = retrieval_param.ir_rtdef_;
     whole_doc_cnt_iter_ = static_cast<ObDASScanIter *>(retrieval_param.doc_cnt_iter_);
-    tx_desc_ = retrieval_param.tx_desc_;
     snapshot_ = retrieval_param.snapshot_;
 
     relation_type_ = ir_ctdef_->mode_flag_ == BOOLEAN_MODE ? BOOLEAN : DISJUNCTIVE;
@@ -448,7 +446,6 @@ int ObDASTextRetrievalMergeIter::init_query_tokens(const ObArray<ObString> &quer
 }
 
 int ObDASTextRetrievalMergeIter::init_total_doc_cnt_param(
-    transaction::ObTxDesc *tx_desc,
     transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
@@ -489,11 +486,7 @@ int ObDASTextRetrievalMergeIter::init_total_doc_cnt_param(
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = data_plane::tx_desc_id(tx_desc);
-    } else {
-      scan_param.tx_id_.reset();
-    }
+    scan_param.tx_id_.reset();
 
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {
@@ -514,49 +507,35 @@ int ObDASTextRetrievalMergeIter::do_total_doc_cnt()
   int ret = OB_SUCCESS;
   ObEvalCtx::BatchInfoScopeGuard guard(*ir_rtdef_->eval_ctx_);
   guard.set_batch_idx(0);
-  if (!ir_ctdef_->need_estimate_total_doc_cnt()) {
-    bool get_next = false;
-    // When estimation info not exist, or we found estimation info not accurate, calculate document count by scan
-    if (!doc_cnt_iter_acquired_) {
-      if (OB_FAIL(init_total_doc_cnt_param(tx_desc_, snapshot_))) {
-      } else if (FALSE_IT(whole_doc_cnt_iter_->set_scan_param(whole_doc_agg_param_))) {
-      } else if (OB_FAIL(whole_doc_cnt_iter_->do_table_scan())) {
-      } else {
-        doc_cnt_iter_acquired_ = true;
-        get_next = true;
-      }
+  bool get_next = false;
+  // Count through the query snapshot so unflushed documents are included.
+  if (!doc_cnt_iter_acquired_) {
+    if (OB_FAIL(init_total_doc_cnt_param(snapshot_))) {
+    } else if (FALSE_IT(whole_doc_cnt_iter_->set_scan_param(whole_doc_agg_param_))) {
+    } else if (OB_FAIL(whole_doc_cnt_iter_->do_table_scan())) {
     } else {
-      const ObTabletID old_tablet_id = whole_doc_agg_param_.tablet_id_;
-      whole_doc_agg_param_.need_switch_param_ = whole_doc_agg_param_.need_switch_param_
-          || ((old_tablet_id.is_valid() && old_tablet_id != domain_id_idx_tablet_id_ ) ? true : false);
-      whole_doc_agg_param_.tablet_id_ = domain_id_idx_tablet_id_;
-      if (!force_return_docid_ || whole_doc_agg_param_.need_switch_param_) {
-        if (OB_FAIL(whole_doc_cnt_iter_->reuse())) {
-        } else if (OB_FAIL(whole_doc_cnt_iter_->rescan())) {
-        } else {
-          get_next = true;
-        }
-      }
-    }
-    if (OB_SUCC(ret) && get_next) {
-      if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(whole_doc_agg_param_.pd_storage_flag_).is_aggregate_pushdown())) {
-        ret = OB_NOT_IMPLEMENT;
-        LOG_ERROR("aggregate without pushdown not implemented", K(ret));
-      } else if (OB_FAIL(whole_doc_cnt_iter_->get_next_row())) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      }
+      doc_cnt_iter_acquired_ = true;
+      get_next = true;
     }
   } else {
-    // use estimated document count for relevance estimation
-    // Need to note that when total doc count is under estimated too much, the IDF component in BM25
-    // would be invalidate and result to token frequence have major influence on final relevance score
-    ObExpr *total_doc_cnt_expr = ir_ctdef_->get_doc_agg_ctdef()->pd_expr_spec_.pd_storage_aggregate_output_.at(0);
-    if (OB_ISNULL(total_doc_cnt_expr)) {
-      ret = OB_ERR_UNEXPECTED;
+    const ObTabletID old_tablet_id = whole_doc_agg_param_.tablet_id_;
+    whole_doc_agg_param_.need_switch_param_ = whole_doc_agg_param_.need_switch_param_
+        || (old_tablet_id.is_valid() && old_tablet_id != domain_id_idx_tablet_id_);
+    whole_doc_agg_param_.tablet_id_ = domain_id_idx_tablet_id_;
+    if (!force_return_docid_ || whole_doc_agg_param_.need_switch_param_) {
+      if (OB_FAIL(whole_doc_cnt_iter_->reuse())) {
+      } else if (OB_FAIL(whole_doc_cnt_iter_->rescan())) {
+      } else {
+        get_next = true;
+      }
+    }
+  }
+  if (OB_SUCC(ret) && get_next) {
+    if (OB_UNLIKELY(!static_cast<sql::ObStoragePushdownFlag>(whole_doc_agg_param_.pd_storage_flag_).is_aggregate_pushdown())) {
+      ret = OB_NOT_IMPLEMENT;
+      LOG_ERROR("aggregate without pushdown not implemented", K(ret));
     } else {
-      ObDatum &total_doc_cnt = total_doc_cnt_expr->locate_datum_for_write(*ir_rtdef_->eval_ctx_);
-      total_doc_cnt.set_int(ir_ctdef_->estimated_total_doc_cnt_);
+      ret = whole_doc_cnt_iter_->get_next_row();
     }
   }
   return ret;

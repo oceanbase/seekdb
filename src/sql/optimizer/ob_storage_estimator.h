@@ -72,7 +72,8 @@ private:
       storage::ObTableScanParam &table_scan_param,
       ObIArray<common::ObEstRowCountRecord> &est_records,
       double &logical_row_count,
-      double &physical_row_count);
+      double &physical_row_count,
+      bool &lower_bound);
 
   /**
   * @brief storage_estimate_block_count_and_row_count

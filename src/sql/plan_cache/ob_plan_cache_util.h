@@ -581,7 +581,6 @@ struct ObPlanStat
   bool enable_bf_cache_; // indicates whether the bloomfilter cache access is enabled
   bool enable_fuse_row_cache_; // indicates whether the fuse row cache access is enabled
   bool enable_row_cache_; // indicates whether the row cache access is enabled
-  bool enable_early_lock_release_; // indicates whether to release row locks early
   int64_t bf_filter_cnt_; // indicates the number of times bloomfilter successfully filtered the request
   int64_t bf_access_cnt_; // indicates the number of bloomfilter accesses
   int64_t fuse_row_cache_hit_cnt_; // indicates the number of fuse row cache hits
@@ -658,7 +657,6 @@ struct ObPlanStat
       enable_bf_cache_(true),
       enable_fuse_row_cache_(true),
       enable_row_cache_(true),
-      enable_early_lock_release_(false),
       bf_filter_cnt_(0),
       bf_access_cnt_(0),
       fuse_row_cache_hit_cnt_(0),
@@ -731,7 +729,6 @@ struct ObPlanStat
       enable_bf_cache_(rhs.enable_bf_cache_),
       enable_fuse_row_cache_(rhs.enable_fuse_row_cache_),
       enable_row_cache_(rhs.enable_row_cache_),
-      enable_early_lock_release_(rhs.enable_early_lock_release_),
       bf_filter_cnt_(rhs.bf_filter_cnt_),
       bf_access_cnt_(rhs.bf_access_cnt_),
       fuse_row_cache_hit_cnt_(rhs.fuse_row_cache_hit_cnt_),

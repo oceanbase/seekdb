@@ -81,7 +81,6 @@ public:
   virtual int get_next_row(const blocksstable::ObDatumRow *&tmp_row) override;
 
   const ObITableReadInfo *get_rowkey_read_info() const { return rowkey_read_info_; }
-  storage::ObTxTableGuards &get_tx_table_guards() { return ctx_.mvcc_acc_ctx_.get_tx_table_guards(); }
 
   TO_STRING_KV(K_(is_inited), K_(fork_snapshot_version), K_(ctx), K_(access_ctx), KPC_(rowkey_read_info), K_(access_param));
 private:

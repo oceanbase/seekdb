@@ -110,7 +110,7 @@ public:
   int get_min_unreplayed_scn(share::SCN &scn);
   int enable_replay(const wal::LSN &lsn, const share::SCN &scn);
   int disable_replay();
-  int finish_replay(int64_t deadline_us);
+  int finish_replay(const wal::LSN &target_lsn, int64_t deadline_us);
   // Query live replay progress; returns OB_STATE_NOT_MATCH after status retirement.
   int is_replayed_to(const wal::LSN &target_lsn, bool &reached);
   int block_submit_replay();

@@ -1,0 +1,34 @@
+CREATE TABLE tx_check (id INT PRIMARY KEY, score INT);
+INSERT INTO tx_check VALUES (1, 10);
+
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+START TRANSACTION;
+INSERT INTO tx_check VALUES (2, -20);
+
+connection default;
+send ALTER TABLE tx_check ADD CONSTRAINT positive_score CHECK (score > 0);
+
+connect (reader,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+--disable_query_log
+let $wait_condition= SELECT COUNT(*) = 1 FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tx_check' AND CONSTRAINT_NAME = 'positive_score';
+--source include/wait_condition.inc
+--enable_query_log
+--error 3819
+INSERT INTO tx_check VALUES (3, -30);
+
+connection writer;
+COMMIT;
+disconnect writer;
+
+connection default;
+--error 3819
+reap;
+SELECT id, score FROM tx_check ORDER BY id;
+UPDATE tx_check SET score = 20 WHERE id = 2;
+ALTER TABLE tx_check ADD CONSTRAINT positive_score CHECK (score > 0);
+INSERT INTO tx_check VALUES (3, 30);
+--error 3819
+UPDATE tx_check SET score = -30 WHERE id = 3;
+SELECT id, score FROM tx_check ORDER BY id;
+disconnect reader;
+DROP TABLE tx_check;
