@@ -52,22 +52,53 @@ pub struct NativeConnection {
     _connection_id: Box<ConnectionId>,
 }
 
+/// An authenticated connection before its first SQL command. Only this
+/// state can move across threads. Transaction handles stay on their owner.
+pub struct IdleConnection {
+    session: Session,
+    variables: SessionVariables,
+    connection_id: Box<ConnectionId>,
+}
+
+impl IdleConnection {
+    pub fn connection_id(&self) -> u32 {
+        self.connection_id.value()
+    }
+
+    pub fn activate(self) -> NativeConnection {
+        NativeConnection {
+            session: self.session,
+            variables: self.variables,
+            transaction: None,
+            prepared: BTreeMap::new(),
+            next_statement: 1,
+            _connection_id: self.connection_id,
+        }
+    }
+}
+
 pub fn new_native_connection(
     tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64],
 ) -> Box<NativeConnection> {
-    Box::new(NativeConnection {
+    Box::new(IdleConnection {
         session: Session::new(SessionIdentity::from_authenticated_user(
             tenant, connection.value(), user, roles.to_vec(),
         ), None),
-        transaction: None,
         variables: SessionVariables::default(),
-        prepared: BTreeMap::new(),
-        next_statement: 1,
-        _connection_id: connection,
-    })
+        connection_id: connection,
+    }.activate())
 }
 
 impl NativeConnection {
+    pub fn into_idle(self) -> Option<IdleConnection> {
+        if self.transaction.is_some() || self.next_statement != 1 || !self.prepared.is_empty() {
+            return None;
+        }
+        Some(IdleConnection {
+            session: self.session, variables: self.variables, connection_id: self._connection_id,
+        })
+    }
+
     pub fn native_autocommit(&self) -> bool {
         self.variables.autocommit
     }

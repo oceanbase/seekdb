@@ -23,6 +23,11 @@ pub(crate) struct WireDiagnostic {
 
 include!(env!("SQL_WIRE_DIAGNOSTICS"));
 
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub(crate) fn queue_full_code() -> i32 {
+    codes::OB_WAITQUEUE_TIMEOUT
+}
+
 pub(crate) fn native_result_code(result: &Reply) -> i32 {
     use codes::*;
     match result.code {

@@ -22,6 +22,7 @@
 #include "observer/mysql/obmp_native.h"
 #include "rpc/obmysql/packet/ompk_ok.h"
 #include "rust/config.h"
+#include "rust/sql_nio.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"
 #include "observer/omt/ob_server_runtime.h"
@@ -184,16 +185,25 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
     } else if (conn.runtime_->has_stopped()) {
       ret = OB_SERVER_RUNTIME_NOT_READY;
     } else {
-      conn.native_connection_ = ObSMConnection::NativeConnectionOwner(
-          connection.into_raw(), [](sql::binding::NativeConnection *ptr) {
-            (void)rust::Box<sql::binding::NativeConnection>::from_raw(ptr);
-          });
-      conn.set_auth_phase();
-      conn.set_logined(true);
       OMPKOK ok;
       ok.set_capability(conn.cap_flags_);
-      ok.set_server_status(native_connection_status(*conn.native_connection_));
-      ret = response_packet(ok);
+      ok.set_server_status(native_connection_status(*connection));
+      if (nio::native_workers_enabled()) {
+        if (!nio::install_native_session(
+                SQL_REQ_OP.get_nio_connection_handle(req_), connection.into_raw())) {
+          ret = OB_ERR_UNEXPECTED;
+        }
+      } else {
+        conn.native_connection_ = ObSMConnection::NativeConnectionOwner(
+            connection.into_raw(), [](sql::binding::NativeConnection *ptr) {
+              (void)rust::Box<sql::binding::NativeConnection>::from_raw(ptr);
+            });
+      }
+      if (OB_SUCC(ret)) {
+        conn.set_auth_phase();
+        conn.set_logined(true);
+        ret = response_packet(ok);
+      }
     }
   }
   if (OB_FAIL(ret)) {

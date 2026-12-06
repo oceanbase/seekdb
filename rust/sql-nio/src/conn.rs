@@ -268,6 +268,10 @@ pub(crate) struct Conn {
     pub(crate) request_gate: Mutex<()>,
     pub(crate) request_state: AtomicU8,
     pub(crate) request_generation: AtomicU64,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    pub(crate) native_queue: Arc<crate::native_workers::WorkerQueue>,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    pub(crate) native_session: std::sync::OnceLock<Arc<crate::native_workers::SessionSlot>>,
 }
 
 impl Conn {

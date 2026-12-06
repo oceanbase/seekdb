@@ -57,6 +57,8 @@ pub struct NioReactor {
     pub(crate) wakers: Vec<Arc<Waker>>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) joins: Vec<JoinHandle<()>>,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    native_workers: Mutex<Option<crate::native_workers::NativeWorkers>>,
     local_endpoint: Option<LocalEndpointGuard>,
     keepalive: Arc<TcpKeepaliveState>,
     bound_tcp_port: u32,
@@ -215,6 +217,8 @@ pub(crate) struct EventLoop {
     pub(crate) completions: Arc<Mutex<Vec<QueuedCompletion>>>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) handler: Handler,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    native_queues: Vec<Arc<crate::native_workers::WorkerQueue>>,
     pub(crate) session_size: usize,
     pub(crate) tls_config: Option<Arc<rustls::ServerConfig>>,
     pub(crate) keepalive: Arc<TcpKeepaliveState>,
@@ -401,6 +405,10 @@ impl EventLoop {
             request_gate: Mutex::new(()),
             request_state: AtomicU8::new(0),
             request_generation: AtomicU64::new(0),
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            native_queue: Arc::clone(&self.native_queues[token.0 % self.native_queues.len()]),
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            native_session: std::sync::OnceLock::new(),
         })
     }
 
@@ -822,6 +830,8 @@ impl EventLoop {
     }
 
     fn notify_disconnect(&self, conn: &Arc<Conn>) {
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        crate::native_workers::cancel(conn);
         if conn.session_constructed.load(Ordering::Acquire)
             && !conn.disconnect_notified.swap(true, Ordering::AcqRel)
         {
@@ -1040,6 +1050,8 @@ pub(crate) unsafe fn nio_start_in_dir(
     let handler = Handler(handler);
 
     let started = (|| -> std::io::Result<NioReactor> {
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        let native_workers = crate::native_workers::NativeWorkers::start()?;
         let stop = Arc::new(AtomicBool::new(false));
         let keepalive = Arc::new(TcpKeepaliveState::new());
         #[cfg(feature = "native-network")]
@@ -1151,6 +1163,8 @@ pub(crate) unsafe fn nio_start_in_dir(
                 completions: Arc::new(Mutex::new(Vec::new())),
                 stop: stop.clone(),
                 handler,
+                #[cfg(all(target_os = "linux", feature = "native-network"))]
+                native_queues: native_workers.queues(),
                 session_size,
                 tls_config: tls_config.clone(),
                 keepalive: keepalive.clone(),
@@ -1264,6 +1278,8 @@ pub(crate) unsafe fn nio_start_in_dir(
             wakers,
             stop,
             joins,
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            native_workers: Mutex::new(Some(native_workers)),
             local_endpoint,
             keepalive,
             bound_tcp_port,
@@ -1332,6 +1348,8 @@ pub unsafe fn nio_stop(reactor: *mut NioReactor) {
         for waker in &e.wakers {
             let _ = waker.wake();
         }
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        drop(e.native_workers.lock().unwrap().take());
     }
 }
 
@@ -1341,11 +1359,8 @@ pub unsafe fn nio_wait_destroy(reactor: *mut NioReactor) {
     if reactor.is_null() {
         return;
     }
+    unsafe { nio_stop(reactor) };
     let mut e = unsafe { Box::from_raw(reactor) };
-    e.stop.store(true, Ordering::Release);
-    for waker in &e.wakers {
-        let _ = waker.wake();
-    }
     for join in e.joins.drain(..) {
         let _ = join.join();
     }

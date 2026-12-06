@@ -41,7 +41,7 @@ pub mod native_client {
         NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
         NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult,
     };
-    pub use crate::native_connection::NativeConnection;
+    pub use crate::native_connection::{IdleConnection, NativeConnection};
 }
 mod cte;
 mod defaults;

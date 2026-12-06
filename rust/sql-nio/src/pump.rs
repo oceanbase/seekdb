@@ -480,6 +480,10 @@ pub(crate) fn decode_pump(conn: &Arc<Conn>, handler: Handler) -> bool {
             return true;
         }
     };
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    if conn.native_session.get().is_some() {
+        return crate::native_workers::deliver(conn, packet, current_peer_eof);
+    }
     let client_caps = conn.raw_caps.load(Ordering::Acquire);
     let command_view = match command::parse_body(&packet.body, client_caps) {
         Some(view) => view,

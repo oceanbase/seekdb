@@ -22,6 +22,7 @@ use crate::memory_transport::{
 };
 use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
 use crate::native_dispatch::dispatch_native_command;
+use crate::native_dispatch::{install_native_session, native_workers_enabled};
 use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
@@ -428,6 +429,10 @@ pub mod ffi {
             generation: u64, body: &[u8], stack: &NativeStackBounds,
         ) -> NativeCommandAction;
         fn native_result_code(result: &NativeConnectionResult) -> i32;
+        fn native_workers_enabled() -> bool;
+        unsafe fn install_native_session(
+            handle: *const NioConnectionHandle, connection: *mut NativeConnection,
+        ) -> bool;
 
         #[cfg(feature = "memory-transport")]
         type MemoryClient;
