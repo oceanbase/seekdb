@@ -20,8 +20,6 @@ namespace oceanbase
 namespace obcall
 {
 using namespace oceanbase::storage;
-OB_SERIALIZE_MEMBER(ObBatchGetTabletBindingRes, binding_datas_);
-
 OB_DEF_SERIALIZE(ObDDLLocalBuildArg)
 {
   int ret = OB_SUCCESS;

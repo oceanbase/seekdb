@@ -18,7 +18,6 @@
 
 #include "ob_tablet_binding_helper.h"
 #include "query/session/ob_inner_sql_connection_access.h"
-#include "share/ob_ex_rpc.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tablet/ob_tablet_binding_replay_executor.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
@@ -493,67 +492,41 @@ int ObTabletBindingMdsHelper::get_sorted_tablets(const ObIArray<ObTabletID> &tab
   return ret;
 }
 
-int ObTabletBindingMdsHelper::batch_get_tablet_binding(
-    const int64_t abs_timeout_us,
-    const ObBatchGetTabletBindingArg &arg,
-    ObBatchGetTabletBindingRes &res)
-{
-  int ret = OB_SUCCESS;
-  
-  if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SERVER_MODULE_SCOPE {
-      ObLS *tenant_ls = nullptr;
-      if (OB_FAIL(ObTabletBindingHelper::get_ls(tenant_ls))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablet_ids_.count(); i++) {
-          const ObTabletID &tablet_id = arg.tablet_ids_.at(i);
-          ObTabletHandle tablet_handle;
-          ObTabletBindingMdsUserData data;
-          if (OB_FAIL(ObTabletBindingHelper::get_tablet_for_new_mds(
-                  *tenant_ls, tablet_id, share::SCN::invalid_scn(), tablet_handle))) {
-          } else if (OB_FAIL(tablet_handle.get_obj()->ObITabletMdsInterface::get_ddl_data(share::SCN::max_scn(), data, abs_timeout_us - ObTimeUtility::current_time()))) {
-          } else if (OB_FAIL(res.binding_datas_.push_back(data))) {
-          }
-
-          // currently not support to read uncommitted mds set by this transaction, so check and avoid such usage
-          if (OB_SUCC(ret) && arg.check_committed_) {
-            ObTabletBindingMdsUserData tmp_data;
-            mds::MdsWriter writer;
-            mds::TwoPhaseCommitState trans_stat;
-            share::SCN trans_version;
-            if (OB_FAIL(tablet_handle.get_obj()->get_latest_ddl_data(tmp_data, writer, trans_stat, trans_version))) {
-              if (OB_EMPTY_RESULT == ret) {
-                ret = OB_SUCCESS;
-              } else {
-              }
-            } else if (OB_UNLIKELY(trans_stat != mds::TwoPhaseCommitState::ON_COMMIT)) {
-              ret = OB_EAGAIN;
-              LOG_WARN("check committed failed", K(ret), K(tablet_id), K(tmp_data), K(trans_stat));
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTabletBindingMdsHelper::get_tablet_binding_mds_by_rpc(const ObIArray<ObTabletID> &tablet_ids,
+int ObTabletBindingMdsHelper::read_committed_bindings_(
+    const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,
     ObIArray<ObTabletBindingMdsUserData> &datas)
 {
   int ret = OB_SUCCESS;
-  obcall::ObBatchGetTabletBindingArg arg;
-  obcall::ObBatchGetTabletBindingRes res;
-  if (OB_FAIL(arg.init(tablet_ids, true/*check_committed*/))) {
-  } else if (OB_FAIL(ex_rpc::sync_call([&]{
-    return batch_get_tablet_binding(abs_timeout_us, arg, res);
-  }))) {
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(datas.assign(res.binding_datas_))) {
+  ObLS *ls = nullptr;
+  if (OB_UNLIKELY(!share::g_server_modules_ready)) {
+    ret = OB_SERVER_RUNTIME_NOT_READY;
+  } else if (OB_FAIL(ObTabletBindingHelper::get_ls(ls))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
+      const ObTabletID &tablet_id = tablet_ids.at(i);
+      ObTabletHandle tablet;
+      ObTabletBindingMdsUserData committed;
+      if (OB_FAIL(ObTabletBindingHelper::get_tablet_for_new_mds(
+              *ls, tablet_id, share::SCN::invalid_scn(), tablet))) {
+      } else if (OB_FAIL(tablet.get_obj()->ObITabletMdsInterface::get_ddl_data(
+              share::SCN::max_scn(), committed, abs_timeout_us - ObTimeUtility::current_time()))) {
+      } else if (OB_FAIL(datas.push_back(committed))) {
+      } else {
+        // A binding still being changed cannot be used as the base of another write.
+        ObTabletBindingMdsUserData latest;
+        mds::MdsWriter writer;
+        mds::TwoPhaseCommitState state;
+        share::SCN trans_version;
+        if (OB_FAIL(tablet.get_obj()->get_latest_ddl_data(latest, writer, state, trans_version))) {
+          if (ret == OB_EMPTY_RESULT) {
+            ret = OB_SUCCESS;
+          }
+        } else if (OB_UNLIKELY(state != mds::TwoPhaseCommitState::ON_COMMIT)) {
+          ret = OB_EAGAIN;
+          LOG_WARN("tablet binding is uncommitted", K(ret), K(tablet_id), K(latest), K(state));
+        }
+      }
     }
   }
   return ret;
@@ -682,7 +655,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_batch_(const ObIArray<ObTabl
   int ret = OB_SUCCESS;
   if (!tablet_ids.empty()) {
     ObArray<ObTabletBindingMdsUserData> old_datas;
-    if (OB_FAIL(get_tablet_binding_mds_by_rpc(tablet_ids, abs_timeout_us, old_datas))) {
+    if (OB_FAIL(read_committed_bindings_(tablet_ids, abs_timeout_us, old_datas))) {
     } else {
       ObTabletBindingMdsArg arg;
       if (OB_FAIL(arg.tablet_ids_.assign(tablet_ids))) {

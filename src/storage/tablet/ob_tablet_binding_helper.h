@@ -34,8 +34,6 @@ namespace obcall
 struct ObBatchCreateTabletArg;
 struct ObBatchRemoveTabletArg;
 struct ObCreateTabletInfo;
-struct ObBatchGetTabletBindingArg;
-struct ObBatchGetTabletBindingRes;
 }
 
 namespace share
@@ -270,13 +268,6 @@ public:
   static int get_sorted_tablets(const ObIArray<ObTabletID> &tablet_ids,
     ObArray<ObTabletID> &sorted_tablet_ids,
     ObMySQLTransaction &trans);
-  static int batch_get_tablet_binding(
-    const int64_t abs_timeout_us,
-    const obcall::ObBatchGetTabletBindingArg &arg,
-    obcall::ObBatchGetTabletBindingRes &res);
-  static int get_tablet_binding_mds_by_rpc(const ObIArray<ObTabletID> &tablet_ids,
-    const int64_t abs_timeout_us,
-    ObIArray<ObTabletBindingMdsUserData> &datas);
   using RegisterBinding = std::function<int(const char *, int64_t)>;
   static int modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
@@ -297,6 +288,9 @@ public:
     ObMySQLTransaction &trans);
 
 private:
+  static int read_committed_bindings_(const ObIArray<ObTabletID> &tablet_ids,
+    const int64_t abs_timeout_us,
+    ObIArray<ObTabletBindingMdsUserData> &datas);
   template<typename F>
   static int modify_tablet_binding_batch_(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,

@@ -2979,24 +2979,6 @@ void ObBatchSetTabletAutoincSeqArg::reset()
 OB_SERIALIZE_MEMBER(ObBatchSetTabletAutoincSeqRes, autoinc_params_);
 
 
-OB_SERIALIZE_MEMBER(ObBatchGetTabletBindingArg, tablet_ids_, check_committed_);
-
-
-int ObBatchGetTabletBindingArg::init(const ObIArray<ObTabletID> &tablet_ids, const bool check_committed)
-{
-  int ret = OB_SUCCESS;
-
-  check_committed_ = check_committed;
-  if (OB_FAIL(tablet_ids_.assign(tablet_ids))) {
-  }
-  if (OB_SUCC(ret) && OB_UNLIKELY(!is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  return ret;
-}
-
-
-
 OB_SERIALIZE_MEMBER(ObInitRuntimeConfigArg, configs_);
 
 int ObInitRuntimeConfigArg::assign(const ObInitRuntimeConfigArg &other)

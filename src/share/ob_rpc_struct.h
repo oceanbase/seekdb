@@ -3719,23 +3719,6 @@ public:
   common::ObSEArray<share::ObTabletAutoincSeqCopyParam, 1> autoinc_params_;
 };
 
-struct ObBatchGetTabletBindingArg final
-{
-  OB_UNIS_VERSION(2);
-public:
-  ObBatchGetTabletBindingArg()
-    : tablet_ids_(), check_committed_(false)
-  {}
-  ~ObBatchGetTabletBindingArg() {}
-public:
-  bool is_valid() const { return tablet_ids_.count() > 0; }
-  int init(const common::ObIArray<common::ObTabletID> &tablet_ids, const bool check_committed);
-  TO_STRING_KV(K_(tablet_ids), K_(check_committed));
-public:
-  common::ObSArray<common::ObTabletID> tablet_ids_;
-  bool check_committed_;
-};
-
 struct ObInitRuntimeConfigArg
 {
   OB_UNIS_VERSION(1);
