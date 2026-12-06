@@ -58,7 +58,8 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
         if column.generation != ColumnGeneration::None || column.position != ColumnPosition::None {
             return Err(QueryError::Unsupported);
         }
-        let name = column.name.as_text();
+        let [name] = sql_parser::name_parts(column.name) else { return Err(QueryError::Unsupported); };
+        let name = name.as_text();
         if columns.iter().any(|column| name_matches(false, &column.name, name)) {
             return Err(QueryError::Unsupported);
         }
@@ -127,4 +128,26 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
 
 fn native_collation(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"utf8mb4_general_ci")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
+        for sql in [
+            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE utf8mb4_general_ci NULL, number INT PRIMARY KEY, raw VARBINARY(20), delta SMALLINT)".as_slice(),
+            b"CREATE TABLE shipments (units SMALLINT, ref BIGINT, data VARBINARY(10), note VARCHAR(15), PRIMARY KEY(ref))".as_slice(),
+        ] {
+            let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+                StackBounds { low: 0, high: usize::MAX }).unwrap();
+            let ddl = parsed.root().create_table().unwrap();
+            let columns = bind_columns(ddl.elements)
+                .unwrap_or_else(|_| panic!("cannot bind {}", String::from_utf8_lossy(sql)));
+            assert_eq!(columns.len(), 4);
+            assert!(columns[1].key && !columns[1].nullable);
+        }
+    }
 }
