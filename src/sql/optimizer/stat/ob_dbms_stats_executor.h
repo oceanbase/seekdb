@@ -25,7 +25,6 @@
 namespace oceanbase {
 namespace observer
 {
-class ObInnerSQLConnection;
 }
 using namespace sql;
 namespace common {

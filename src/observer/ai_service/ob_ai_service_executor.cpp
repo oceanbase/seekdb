@@ -19,15 +19,16 @@
 #include "observer/ai_service/ob_ai_service_executor.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "observer/ai_service/ob_ai_service_proxy.h"
+#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "common/mysqlclient/ob_mysql_transaction.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_max_id_fetcher.h"
-#include "observer/ob_inner_sql_connection.h"
+#include "share/schema/ob_multi_version_schema_service.h"
+#include "share/schema/ob_schema_getter_guard.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
 
 #define USING_LOG_PREFIX SHARE
 
-using namespace oceanbase::observer;
 using namespace oceanbase::transaction::tablelock;
 
 namespace oceanbase
@@ -243,14 +244,14 @@ int ObAiServiceExecutor::lock_and_fetch_endpoint_version(ObMySQLTransaction &tra
 {
   int ret = OB_SUCCESS;
   const int64_t timeout = config::internal_sql_execute_timeout();
-  observer::ObInnerSQLConnection *conn = NULL;
+  common::sqlclient::ObISQLConnection *conn = NULL;
   ObSqlString sql;
   
   int64_t old_endpoint_version = OB_INVALID_VERSION;
   int64_t new_endpoint_version = OB_INVALID_VERSION;
   bool need_insert = false;
 
-  if (OB_ISNULL(conn = static_cast<observer::ObInnerSQLConnection *>(trans.get_connection()))) {
+  if (OB_ISNULL(conn = trans.get_connection())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObInnerConnectionLockUtil::lock_table(OB_ALL_AI_MODEL_ENDPOINT_TID,
                                                            EXCLUSIVE,

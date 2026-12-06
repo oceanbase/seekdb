@@ -38,51 +38,57 @@ namespace transaction
 class ObTxDesc;
 enum class ObTxDataSourceType : int64_t;
 struct ObRegisterMdsFlag;
-namespace tablelock
-{
-class ObLockObjRequest;
-}
 }
 namespace query
 {
 
-// Transitional adapter for capabilities that exist only on Observer's inner
-// SQL connection. Data-plane callers retain OBLib connection types and never
-// depend on the native connection or SQL session definitions.
+// Rejection boundary for legacy callers whose connection provider was retired.
 class ObInnerSQLConnectionAccess
 {
 public:
   static int create_connection_with_external_session(
       sql::ObSQLSessionInfo *session,
-      common::sqlclient::ObISQLConnectionGuard &connection);
+      common::sqlclient::ObISQLConnectionGuard &connection)
+  {
+    if (session == nullptr) {
+      return common::OB_INVALID_ARGUMENT;
+    }
+    connection.reset();
+    return common::OB_NOT_SUPPORTED;
+  }
 
   static int create_spi_connection_with_external_session(
       sql::ObSQLSessionInfo *session,
-      common::sqlclient::ObISQLConnectionGuard &connection);
+      common::sqlclient::ObISQLConnectionGuard &connection)
+  {
+    return create_connection_with_external_session(session, connection);
+  }
 
-  static sql::ObSQLSessionInfo *get_session(
-      common::sqlclient::ObISQLConnection *connection);
-
-  // Borrow the existing physical transaction for a local catalog statement.
-  static int catalog_transaction(common::sqlclient::ObISQLConnection &connection,
-      transaction::ObTxDesc *&transaction);
-
-  static int lock_obj(
-      const transaction::tablelock::ObLockObjRequest &request,
-      common::sqlclient::ObISQLConnection *connection);
+  static int catalog_transaction(common::sqlclient::ObISQLConnection &,
+      transaction::ObTxDesc *&transaction)
+  {
+    transaction = nullptr;
+    return common::OB_NOT_SUPPORTED;
+  }
 
   static int register_multi_data_source(
       common::sqlclient::ObISQLConnection *connection,
-      transaction::ObTxDataSourceType type,
-      const char *buffer,
-      int64_t buffer_size);
+      transaction::ObTxDataSourceType,
+      const char *,
+      int64_t)
+  {
+    return connection == nullptr ? common::OB_INVALID_ARGUMENT : common::OB_NOT_SUPPORTED;
+  }
 
   static int register_multi_data_source(
       common::sqlclient::ObISQLConnection *connection,
       transaction::ObTxDataSourceType type,
       const char *buffer,
       int64_t buffer_size,
-      const transaction::ObRegisterMdsFlag &flag);
+      const transaction::ObRegisterMdsFlag &)
+  {
+    return register_multi_data_source(connection, type, buffer, buffer_size);
+  }
 };
 
 } // namespace query

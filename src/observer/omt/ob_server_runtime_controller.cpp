@@ -1132,7 +1132,6 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(read_timestamp_service, data_plane::ObIReadTimestampService);
     BIND_SERVICE(lock_wait_service, data_plane::ObILockWaitService);
     BIND_SERVICE(internal_table_refresh_handler, logservice::ObILocalLogHandler);
-    BIND_SERVICE(inner_connection_lock_runtime, transaction::tablelock::ObIInnerConnectionLockRuntime);
     BIND_SERVICE(ddl_service_launcher, rootserver::ObDDLServiceLauncher);
 #undef BIND_SERVICE
   }
@@ -1509,7 +1508,6 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(data_plane::ObIReadTimestampService);
   UNBIND_SERVICE(data_plane::ObILockWaitService);
   UNBIND_SERVICE(logservice::ObILocalLogHandler);
-  UNBIND_SERVICE(transaction::tablelock::ObIInnerConnectionLockRuntime);
   UNBIND_SERVICE(rootserver::ObDDLServiceLauncher);
 #undef UNBIND_SERVICE
 }

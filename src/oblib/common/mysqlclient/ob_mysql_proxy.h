@@ -31,11 +31,6 @@ namespace sqlclient
 class ObISQLConnection;
 }
 
-int create_inner_sql_connection_for_proxy(
-    bool is_ddl,
-    int32_t group_id,
-    sqlclient::ObISQLConnectionGuard &conn);
-
 struct InnerDDLInfo final
 {
 public:
@@ -204,7 +199,6 @@ protected:
   int read(sqlclient::ObISQLConnection *conn, ReadResult &result, const char *sql);
 
   bool inited_;
-  bool is_ddl_;
   bool stopped_;
 
   DISALLOW_COPY_AND_ASSIGN(ObCommonSqlProxy);

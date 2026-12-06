@@ -180,7 +180,6 @@ class ObUniqueIDService;
 class ObTxLoopWorker;
 namespace tablelock
 {
-class ObIInnerConnectionLockRuntime;
 class ObTableLockService;
 }
 }
@@ -536,8 +535,6 @@ public:
   void release_ddl_execution() override;
   concurrency_control::ObMultiVersionGarbageCollector * multi_version_garbage_collector() { return mods_multi_version_garbage_collector_; }
   storage::ObEmptyReadBucket * empty_read_bucket() { return mods_empty_read_bucket_; }
-  transaction::tablelock::ObIInnerConnectionLockRuntime *
-      inner_connection_lock_runtime();
   query::ObIChangeStreamService * change_stream_service()
   {
     return this;

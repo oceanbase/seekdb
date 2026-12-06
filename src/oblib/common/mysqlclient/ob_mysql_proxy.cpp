@@ -21,30 +21,11 @@
 using namespace oceanbase::common;
 using namespace oceanbase::common::sqlclient;
 
-namespace oceanbase
-{
-namespace common
-{
-
-int OB_WEAK_SYMBOL create_inner_sql_connection_for_proxy(
-    bool is_ddl,
-    int32_t group_id,
-    sqlclient::ObISQLConnectionGuard &conn)
-{
-  UNUSEDx(is_ddl, group_id);
-  conn.reset();
-  return OB_NOT_SUPPORTED;
-}
-
-} // end namespace common
-} // end namespace oceanbase
-
 OB_SERIALIZE_MEMBER(ObSessionDDLInfo, ddl_info_.ddl_info_, // FARM COMPAT WHITELIST
                                       session_id_);
 
 ObCommonSqlProxy::ObCommonSqlProxy()
     : inited_(false),
-      is_ddl_(false),
       stopped_(false)
 {
 }
@@ -53,14 +34,13 @@ ObCommonSqlProxy::~ObCommonSqlProxy()
 {
 }
 
-int ObCommonSqlProxy::init(const bool is_ddl)
+int ObCommonSqlProxy::init(bool)
 {
   int ret = OB_SUCCESS;
   if (is_inited()) {
     ret = OB_INIT_TWICE;
   } else {
     inited_ = true;
-    is_ddl_ = is_ddl;
   }
   return ret;
 }
@@ -69,7 +49,6 @@ void ObCommonSqlProxy::operator=(const ObCommonSqlProxy &o)
 {
   this->ObISQLClient::operator=(o);
   inited_ = o.inited_;
-  is_ddl_ = o.is_ddl_;
   stopped_ = o.stopped_;
 }
 
@@ -215,7 +194,7 @@ int ObCommonSqlProxy::escape(const char *from, const int64_t from_size,
 
 int ObCommonSqlProxy::acquire_connection(
     ObISQLConnectionGuard &conn,
-    const int32_t group_id)
+    int32_t)
 {
   int ret = OB_SUCCESS;
   conn.reset();
@@ -224,7 +203,7 @@ int ObCommonSqlProxy::acquire_connection(
   } else if (stopped_) {
     ret = OB_INACTIVE_SQL_CLIENT;
   } else {
-    ret = create_inner_sql_connection_for_proxy(is_ddl_, group_id, conn);
+    ret = OB_NOT_SUPPORTED;
   }
   return ret;
 }
