@@ -2145,12 +2145,6 @@ bool CatalogServices::ready() const noexcept
   return service_.local_services_ready_;
 }
 
-int32_t CatalogServices::load_schema_status() noexcept
-{
-  auto *status_cache = GCTX.schema_status_proxy_;
-  return status_cache == nullptr ? OB_ERR_UNEXPECTED : status_cache->load_refresh_schema_status();
-}
-
 int32_t CatalogServices::refresh_schema(bool fast) noexcept
 {
   return service_.refresh_schema(fast);

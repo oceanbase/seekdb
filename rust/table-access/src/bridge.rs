@@ -132,6 +132,16 @@ fn seek_index_page(
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
 pub(crate) mod ffi {
+    struct SchemaStatusValues {
+        snapshot_timestamp: i64,
+        readable_schema_version: i64,
+    }
+
+    struct StoredSchemaStatus {
+        id: i64,
+        values: SchemaStatusValues,
+    }
+
     enum PhysicalIndexKind {
         Minimum,
         Null,
@@ -786,6 +796,12 @@ pub(crate) mod ffi {
         include!("rust/table-access/include/engine.h");
         include!("rust/table-access/include/catalog_bootstrap.h");
         type CatalogBootstrap;
+        type SchemaStatusStorage;
+        fn with_schema_status_storage(work: fn(Pin<&mut SchemaStatusStorage>) -> i32) -> i32;
+        fn read(self: &SchemaStatusStorage, row: &mut StoredSchemaStatus) -> i32;
+        fn write(self: Pin<&mut SchemaStatusStorage>, status: &SchemaStatusValues) -> i32;
+        fn current(self: &SchemaStatusStorage) -> SchemaStatusValues;
+        fn publish(self: Pin<&mut SchemaStatusStorage>, status: &SchemaStatusValues);
         fn read_catalog_version(self: Pin<&mut CatalogBootstrap>, version: &mut i64) -> i32;
         fn create_core_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn enter_catalog_bootstrap(self: Pin<&mut CatalogBootstrap>) -> i32;

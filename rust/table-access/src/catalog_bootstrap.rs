@@ -87,6 +87,7 @@ fn initialize(
     load_system_definitions(storage.as_mut(), &definitions)?;
     checked(storage.as_mut().join_system_tablets())?;
 
+    crate::catalog::reset_runtime_schema_status()?;
     checked(storage.as_mut().seed_runtime_catalog(&variables))?;
     checked(storage.refresh_system_catalog())
 }

@@ -26,6 +26,8 @@
 #include "lib/lock/ob_spin_rwlock.h"
 #include "lib/lock/ob_mutex.h"
 
+namespace oceanbase::table_access { class SchemaStatusStorage; }
+
 namespace oceanbase
 {
 namespace share
@@ -61,6 +63,7 @@ public:
 
 
 private:
+  friend class table_access::SchemaStatusStorage;
   int check_inner_stat();
 private:
   // Serialize durable reads and writes together with their cache publication.

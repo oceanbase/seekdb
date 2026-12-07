@@ -27,8 +27,31 @@ class ObTxDesc;
 class ObTxReadSnapshot;
 }
 
+namespace oceanbase::share { class ObSchemaStatusProxy; }
+
 namespace oceanbase::table_access
 {
+
+struct SchemaStatusValues;
+struct StoredSchemaStatus;
+
+// Available only during the synchronous callback while the persistence lock
+// is held. Cache readers can still take the independent cache lock.
+class SchemaStatusStorage
+{
+public:
+  static int32_t with_lock(rust::Fn<int32_t(SchemaStatusStorage &)> work) noexcept;
+  int32_t read(StoredSchemaStatus &row) const noexcept;
+  int32_t write(const SchemaStatusValues &status) noexcept;
+  SchemaStatusValues current() const noexcept;
+  void publish(const SchemaStatusValues &status) noexcept;
+
+private:
+  explicit SchemaStatusStorage(share::ObSchemaStatusProxy &cache) noexcept : cache_(cache) {}
+  share::ObSchemaStatusProxy &cache_;
+};
+
+int32_t with_schema_status_storage(rust::Fn<int32_t(SchemaStatusStorage &)> work) noexcept;
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CoreHistoryCell;

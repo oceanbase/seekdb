@@ -563,6 +563,13 @@ int ObBootstrap::init_global_stat()
   return ret;
 }
 
+int ObBootstrap::prepare_system_runtime_schema(ObServerRuntimeSchema &runtime_schema)
+{
+  runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
+  const int ret = runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME);
+  return ret == OB_SUCCESS ? runtime_schema.set_comment("server runtime") : ret;
+}
+
 int ObBootstrap::create_system_runtime(
     const ObIArray<ObTableSchema> &table_schemas,
     rust::Slice<const table_access::BootstrapVariableRow> variables)
@@ -570,13 +577,8 @@ int ObBootstrap::create_system_runtime(
   int ret = OB_SUCCESS;
   ObServerRuntimeSchema runtime_schema;
   if (OB_FAIL(check_inner_stat())) {
-  } else {
-    runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
-
-    if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
-    } else if (OB_FAIL(runtime_schema.set_comment("server runtime"))) {
-    } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas, variables))) {
-    }
+  } else if (OB_FAIL(prepare_system_runtime_schema(runtime_schema))) {
+  } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas, variables))) {
   }
 
   LOG_INFO("create server runtime", K(ret), K(runtime_schema));
@@ -915,7 +917,16 @@ int32_t CatalogBootstrap::join_system_tablets() noexcept
 
 int32_t CatalogBootstrap::seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept
 {
-  return state_->bootstrap.init_system_data(state_->schemas, variables);
+  auto &bootstrap = state_->bootstrap;
+  ObServerRuntimeSchema runtime_schema;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(bootstrap.check_inner_stat())) {
+  } else if (OB_FAIL(bootstrap.prepare_system_runtime_schema(runtime_schema))) {
+  } else if (OB_FAIL(bootstrap.runtime_ddl_service_.write_system_runtime(runtime_schema, state_->schemas,
+                                                                         variables))) {
+  }
+  LOG_INFO("seed runtime catalog", K(ret), K(runtime_schema));
+  return ret;
 }
 
 int32_t CatalogBootstrap::refresh_system_catalog() noexcept

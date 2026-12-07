@@ -409,7 +409,6 @@ pub mod ffi {
         fn finish_catalog_bootstrap(self: Pin<&mut LockedPrimaryCatalog>);
         fn active(self: &CatalogServices) -> bool;
         fn ready(self: &CatalogServices) -> bool;
-        fn load_schema_status(self: Pin<&mut CatalogServices>) -> i32;
         fn refresh_schema(self: Pin<&mut CatalogServices>, fast: bool) -> i32;
         fn writable(self: &CatalogServices) -> bool;
         fn ddl_started(self: &CatalogServices) -> bool;

@@ -25,6 +25,46 @@ const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
 const OBJECT_ID_COUNTER: &str = "ob_max_used_object_id";
 const TABLET_ID_COUNTER: &str = "ob_max_used_non_primary_key_table_tablet_id";
+const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::SchemaStatusValues {
+    snapshot_timestamp: -1,
+    readable_schema_version: -1,
+};
+
+/// Reload the cache from the committed status row. Read and publication are
+/// serialized with the persistence path, including the C++ storage consumers.
+pub fn reload_schema_status() -> Result<()> {
+    const ENTRY_NOT_EXIST: i32 = -4018;
+    crate::checked(crate::ffi::with_schema_status_storage(|storage| {
+        let mut row = crate::ffi::StoredSchemaStatus {
+            id: 0,
+            values: UNKNOWN_SCHEMA_STATUS,
+        };
+        match storage.read(&mut row) {
+            ENTRY_NOT_EXIST => 0,
+            0 if row.id != 1 => Error::InvalidData.code(),
+            0 => {
+                let current = storage.current();
+                if row.values.snapshot_timestamp == UNKNOWN_SCHEMA_STATUS.snapshot_timestamp
+                    || row.values.snapshot_timestamp >= current.snapshot_timestamp
+                {
+                    storage.publish(&row.values);
+                }
+                0
+            }
+            code => code,
+        }
+    }))
+}
+
+pub(crate) fn reset_runtime_schema_status() -> Result<()> {
+    crate::checked(crate::ffi::with_schema_status_storage(|mut storage| {
+        let status = storage.as_mut().write(&UNKNOWN_SCHEMA_STATUS);
+        if status == 0 {
+            storage.publish(&UNKNOWN_SCHEMA_STATUS);
+        }
+        status
+    }))
+}
 
 /// Initialize the global catalog before published system table layouts exist.
 pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> {
@@ -83,8 +123,8 @@ pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> 
     write_transaction(|statement| {
         for (column, value) in [
             ("id", 1),
-            ("snapshot_timestamp", UNKNOWN_VERSION),
-            ("readable_schema_version", UNKNOWN_VERSION),
+            ("snapshot_timestamp", UNKNOWN_SCHEMA_STATUS.snapshot_timestamp),
+            ("readable_schema_version", UNKNOWN_SCHEMA_STATUS.readable_schema_version),
         ] {
             set_bootstrap_integer(statement, "__all_schema_status", 1, column, value)?;
         }

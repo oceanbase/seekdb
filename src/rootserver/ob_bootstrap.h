@@ -144,6 +144,7 @@ private:
   virtual int init_global_stat();
   virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
+  static int prepare_system_runtime_schema(share::schema::ObServerRuntimeSchema &runtime_schema);
   int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int set_in_bootstrap();

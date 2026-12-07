@@ -79,7 +79,6 @@ class CatalogServices
 public:
   bool active() const noexcept;
   bool ready() const noexcept;
-  int32_t load_schema_status() noexcept;
   int32_t refresh_schema(bool fast) noexcept;
   bool writable() const noexcept;
   bool ddl_started() const noexcept;

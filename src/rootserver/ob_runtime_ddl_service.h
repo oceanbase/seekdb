@@ -21,7 +21,7 @@
 #include "share/config/ob_server_config.h"
 #include "rust/cxx.h"
 
-namespace oceanbase::table_access { struct BootstrapVariableRow; }
+namespace oceanbase::table_access { struct BootstrapVariableRow; class CatalogBootstrap; }
 
 namespace oceanbase
 {
@@ -82,6 +82,10 @@ public:
       share::schema::ObMultiVersionSchemaService &schema_service);
 
 private:
+  friend class table_access::CatalogBootstrap;
+  int write_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
   int insert_global_merge_info_();
   int check_inner_stat();
 

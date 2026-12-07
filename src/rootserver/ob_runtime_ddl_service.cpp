@@ -660,27 +660,38 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
   } else {
-    ret = with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t deadline) {
-      int ret = OB_SUCCESS;
-      RuntimeBootstrapCatalog catalog(table_schemas, tx, deadline);
-      const table_access::RuntimeCatalogStorage storage(
-          [&](int64_t &revision) { return schema_service_->gen_new_schema_version(revision); },
-          [&] { return insert_initial_freeze(catalog); },
-          [&] { return insert_global_merge_info_(); });
-      int64_t schema_version = OB_INVALID_VERSION;
-      if (OB_FAIL(with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
-            return table_access::seed_runtime_catalog_in(
-                statement, storage, runtime_schema.get_collation_type(), variables, schema_version);
-          }))) {
-      } else {
-        runtime_schema.set_schema_version(schema_version);
-        runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
-      }
-      LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCC(ret), K(ret));
-      return ret;
-    });
+    ret = write_system_runtime(runtime_schema, table_schemas, variables);
   }
   return ret;
+}
+
+int ObRuntimeDDLService::write_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+    const ObIArray<ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
+{
+  const int status = check_inner_stat();
+  if (status != OB_SUCCESS) {
+    return status;
+  }
+  return with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    RuntimeBootstrapCatalog catalog(table_schemas, tx, deadline);
+    const table_access::RuntimeCatalogStorage storage(
+        [&](int64_t &revision) { return schema_service_->gen_new_schema_version(revision); },
+        [&] { return insert_initial_freeze(catalog); },
+        [&] { return insert_global_merge_info_(); });
+    int64_t schema_version = OB_INVALID_VERSION;
+    if (OB_FAIL(with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
+          return table_access::seed_runtime_catalog_in(
+              statement, storage, runtime_schema.get_collation_type(), variables, schema_version);
+        }))) {
+    } else {
+      runtime_schema.set_schema_version(schema_version);
+      runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
+    }
+    LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCC(ret), K(ret));
+    return ret;
+  });
 }
 
 int ObRuntimeDDLService::insert_global_merge_info_()

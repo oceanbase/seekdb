@@ -455,9 +455,8 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
     if services.ready() {
         return 0;
     }
-    let status = services.as_mut().load_schema_status();
-    if status != 0 {
-        return status;
+    if let Err(error) = table_access::catalog::reload_schema_status() {
+        return error.code();
     }
 
     let fast = services.as_mut().refresh_schema(true);

@@ -19,6 +19,8 @@
 #include "ob_schema_status_proxy.h"
 #include "lib/container/ob_array_wrap.h"
 #include "share/ob_core_table_cells.h"
+#include "share/ob_server_struct.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -168,3 +170,72 @@ int ObSchemaStatusProxy::set_runtime_schema_status(
 
 } // namespace share
 } // namespace oceanbase
+
+namespace oceanbase::table_access
+{
+using namespace common;
+using namespace share;
+
+int32_t with_schema_status_storage(rust::Fn<int32_t(SchemaStatusStorage &)> work) noexcept
+{
+  return SchemaStatusStorage::with_lock(work);
+}
+
+int32_t SchemaStatusStorage::with_lock(rust::Fn<int32_t(SchemaStatusStorage &)> work) noexcept
+{
+  auto *cache = GCTX.schema_status_proxy_;
+  if (cache == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  lib::ObMutexGuard persistence(cache->persistence_lock_);
+  const int lock_status = persistence.get_ret();
+  if (lock_status != OB_SUCCESS) {
+    return lock_status;
+  }
+  const int ret = cache->check_inner_stat();
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  SchemaStatusStorage storage(*cache);
+  return work(storage);
+}
+
+int32_t SchemaStatusStorage::read(StoredSchemaStatus &row) const noexcept
+{
+  CoreTableCell fields[] = {
+    {ObSchemaStatusProxy::ROW_ID_CNAME, 0},
+    {ObSchemaStatusProxy::SNAPSHOT_TIMESTAMP_CNAME, 0},
+    {ObSchemaStatusProxy::READABLE_SCHEMA_VERSION_CNAME, 0},
+  };
+  ObArrayWrap<CoreTableCell> cells(fields, ARRAYSIZEOF(fields));
+  const int ret = read_core_table_cells(ObSchemaStatusProxy::OB_ALL_SCHEMA_STATUS_TNAME, 1, cells);
+  if (ret == OB_SUCCESS) {
+    row = {fields[0].value, {fields[1].value, fields[2].value}};
+  }
+  return ret;
+}
+
+int32_t SchemaStatusStorage::write(const SchemaStatusValues &status) noexcept
+{
+  CoreTableCell fields[] = {
+    {ObSchemaStatusProxy::ROW_ID_CNAME, 1},
+    {ObSchemaStatusProxy::SNAPSHOT_TIMESTAMP_CNAME, status.snapshot_timestamp},
+    {ObSchemaStatusProxy::READABLE_SCHEMA_VERSION_CNAME, status.readable_schema_version},
+  };
+  const ObArrayWrap<CoreTableCell> cells(fields, ARRAYSIZEOF(fields));
+  return write_core_table_cells(ObSchemaStatusProxy::OB_ALL_SCHEMA_STATUS_TNAME, 1, cells);
+}
+
+SchemaStatusValues SchemaStatusStorage::current() const noexcept
+{
+  ObSpinRLockGuard guard(cache_.schema_status_cache_lock_);
+  return {cache_.schema_status_cache_.snapshot_timestamp_, cache_.schema_status_cache_.readable_schema_version_};
+}
+
+void SchemaStatusStorage::publish(const SchemaStatusValues &status) noexcept
+{
+  ObSpinWLockGuard guard(cache_.schema_status_cache_lock_);
+  cache_.schema_status_cache_ = schema::ObRefreshSchemaStatus(status.snapshot_timestamp,
+      status.readable_schema_version);
+}
+} // namespace oceanbase::table_access
