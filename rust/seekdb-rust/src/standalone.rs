@@ -169,7 +169,7 @@ fn serve(
 ) -> Result<(), String> {
     table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
         .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
-    let _catalog_role = table_access::catalog::begin_catalog_role();
+    let catalog_role = table_access::catalog::begin_catalog_role();
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
@@ -181,6 +181,7 @@ fn serve(
         session_overrides,
         embedded_client_lease,
     );
+    drop(catalog_role);
     logger::set_option(logger::ASYNC, 0);
     logger::set_option(logger::STOPPED, 1);
     let closed = engine_status("close storage", storage.pin_mut().close());
@@ -613,7 +614,12 @@ fn initialize_primary_catalog(
 
 fn complete_primary_bootstrap(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> i32 {
     logger::log::info!(target: "SHARE", "cluster bootstrap begin");
-    let result = publish_primary_catalog(catalog.as_mut());
+    let result = if catalog.as_mut().services().writable() {
+        table_access::catalog::set_catalog_role_active(true);
+        publish_primary_catalog(catalog.as_mut())
+    } else {
+        Err(table_access::Error::Engine(-4109)) // OB_STATE_NOT_MATCH
+    };
     if result.is_ok() {
         let format = storage_io::ffi::storage_format_version();
         let revision = build_identity().lines().next().unwrap_or("unknown");
@@ -686,7 +692,6 @@ fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> tab
 }
 
 fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
-    const INVALID_STATE: i32 = -4109; // OB_STATE_NOT_MATCH
     if let Err(error) = table_access::catalog::reload_schema_status() {
         return error.code();
     }
@@ -700,15 +705,11 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
         return status;
     }
 
-    let writable = services.writable();
-    if table_access::catalog::catalog_role_active() != writable {
-        return INVALID_STATE;
-    }
-    if !writable {
-        table_access::catalog::set_catalog_role_active(true);
-    }
     if let Err(error) = table_access::catalog::read_baseline_schema_version() {
         return error.code();
+    }
+    if !table_access::catalog::catalog_role_active() {
+        table_access::catalog::set_catalog_role_active(true);
     }
     services.mark_ready();
     0

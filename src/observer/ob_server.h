@@ -349,7 +349,7 @@ private:
   common::ObAddr self_addr_;
   bool stop_;
   bool need_bootstrap_;
-  bool rust_recovers_ddl_tasks_ = false;
+  bool rust_manages_catalog_lifecycle_ = false;
   volatile bool has_stopped_;
   bool has_destroy_;
 

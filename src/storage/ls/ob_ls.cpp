@@ -637,6 +637,7 @@ int ObLS::register_composition_log_handler_(
   if (OB_ISNULL(adapter)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(adapter->resolve_log_handler(type, handler))) {
+  } else if (handler.is_empty()) {
   } else if (OB_UNLIKELY(!handler.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else {

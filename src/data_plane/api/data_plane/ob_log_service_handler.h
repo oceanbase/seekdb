@@ -51,6 +51,11 @@ struct ObLogServiceHandler
     return nullptr != replay_ && nullptr != local_ && nullptr != checkpoint_;
   }
 
+  bool is_empty() const
+  {
+    return nullptr == replay_ && nullptr == local_ && nullptr == checkpoint_;
+  }
+
   logservice::ObIReplaySubHandler *replay_;
   logservice::ObILocalLogHandler *local_;
   logservice::ObICheckpointSubHandler *checkpoint_;

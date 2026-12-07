@@ -37,7 +37,8 @@ const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::Schema
 
 static DDL_ROLE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Clears the startup catalog role once the process's storage runtime closes.
+/// Keeps the catalog lifecycle scoped to the instance. The caller drops this
+/// guard after catalog workers stop and before the storage runtime closes.
 pub struct CatalogRoleLifetime {
     _private: (),
 }
@@ -57,6 +58,8 @@ pub fn catalog_role_active() -> bool {
     DDL_ROLE_ACTIVE.load(Ordering::Acquire)
 }
 
+/// Sets catalog service availability. Physical transaction admission owns the
+/// write capability separately, including when the catalog serves a standby.
 pub fn set_catalog_role_active(active: bool) {
     DDL_ROLE_ACTIVE.store(active, Ordering::Release);
 }

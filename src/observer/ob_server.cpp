@@ -1967,7 +1967,7 @@ int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVari
   state_->phase = State::Phase::Opening;
   state_->empty_storage = initialize;
   auto &engine = state_->engine;
-  engine.rust_recovers_ddl_tasks_ = true;
+  engine.rust_manages_catalog_lifecycle_ = true;
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),

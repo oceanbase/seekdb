@@ -41,7 +41,7 @@ public:
   int init(
       rootserver::ObPrimaryMajorFreezeService &primary_major_freeze_service,
       rootserver::ObDDLScheduler &ddl_scheduler,
-      rootserver::ObDDLServiceLauncher &ddl_service_launcher,
+      rootserver::ObDDLServiceLauncher *ddl_service_launcher,
       share::ObPluginVectorIndexService &vector_index_service);
 
   int resolve_log_handler(
