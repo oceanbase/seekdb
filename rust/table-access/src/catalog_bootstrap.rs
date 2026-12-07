@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 
 use crate::bridge::ffi::{
     check_bootstrap_catalog_batch, prepare_next_transaction_id, write_core_history_cells,
-    BootstrapRowGroup, BootstrapVariableRow, BuiltinDefinition, BuiltinObjectKind,
-    CatalogBootstrap, CellKind, CoreHistoryCell, NullableBytes, RuntimeCatalogStorage,
-    RuntimeVariableInputs,
+    BootstrapRowGroup, BootstrapVariableRow, BuiltinColumnDefaults, BuiltinDefinition,
+    BuiltinObjectKind, BuiltinValue, CatalogBootstrap, CellKind, CoreHistoryCell, NullableBytes,
+    RuntimeCatalogStorage, RuntimeVariableInputs,
 };
 use crate::catalog::{publish_bootstrap_versions, DdlOperation, JournalLayout};
 use crate::{checked, CatalogTable, Error, Result, Statement};
@@ -131,8 +131,21 @@ fn load_system_definitions(
     mut storage: Pin<&mut CatalogBootstrap>,
     definitions: &[BuiltinDefinition],
 ) -> Result<()> {
+    let mut default_facts = Vec::new();
+    checked(storage.system_column_default_facts(&mut default_facts))?;
+    let defaults = default_facts
+        .into_iter()
+        .map(|column| {
+            Ok(BuiltinColumnDefaults {
+                table: column.table,
+                column: column.column,
+                original: encode_catalog_value(column.original, CatalogEncoding::ColumnDefault)?,
+                current: encode_catalog_value(column.current, CatalogEncoding::ColumnDefault)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut groups = Vec::new();
-    checked(storage.as_mut().system_catalog_rows(&mut groups))?;
+    checked(storage.as_mut().system_catalog_rows(&defaults, &mut groups))?;
     load_builtin_rows(storage.as_ref().get_ref(), definitions, &groups)
 }
 
@@ -254,12 +267,7 @@ fn collect_core_history(
         ))?;
         row += 1;
         for field in fields.drain(..) {
-            let value = encode_core_history_field(
-                field.kind,
-                field.integer,
-                field.unsigned_value,
-                field.bytes,
-            )?;
+            let value = encode_catalog_value(field.value, CatalogEncoding::CoreCell)?;
             cells.push(CoreHistoryCell {
                 table: name,
                 row,
@@ -271,25 +279,27 @@ fn collect_core_history(
     Ok(())
 }
 
-fn encode_core_history_field(
-    kind: CellKind,
-    integer: i64,
-    unsigned: u64,
-    bytes: Vec<u8>,
-) -> Result<NullableBytes> {
-    let value = match kind {
-        CellKind::Null => Vec::new(),
-        CellKind::Bytes => bytes,
-        CellKind::Integer => integer.to_string().into_bytes(),
-        CellKind::Unsigned => unsigned.to_string().into_bytes(),
-        // Unlike the physical cell timestamp, this is a catalog field payload.
-        CellKind::Extended => b"now(6)".to_vec(),
-        CellKind::Timestamp => format!("usec_to_time({integer})").into_bytes(),
+enum CatalogEncoding {
+    ColumnDefault,
+    CoreCell,
+}
+
+fn encode_catalog_value(value: BuiltinValue, encoding: CatalogEncoding) -> Result<NullableBytes> {
+    let bytes = match (value.kind, encoding) {
+        (CellKind::Null, _) => Vec::new(),
+        (CellKind::Bytes, _) => value.bytes,
+        (CellKind::Integer, _) => value.integer.to_string().into_bytes(),
+        (CellKind::Unsigned, _) => value.unsigned_value.to_string().into_bytes(),
+        (CellKind::Extended, CatalogEncoding::ColumnDefault) => b"CURRENT_TIMESTAMP".to_vec(),
+        (CellKind::Extended, CatalogEncoding::CoreCell) => b"now(6)".to_vec(),
+        (CellKind::Timestamp, CatalogEncoding::CoreCell) => {
+            format!("usec_to_time({})", value.integer).into_bytes()
+        }
         _ => return Err(Error::Unsupported),
     };
     Ok(NullableBytes {
-        present: kind != CellKind::Null,
-        value,
+        present: value.kind != CellKind::Null,
+        value: bytes,
     })
 }
 
@@ -373,6 +383,35 @@ fn wait_for_transaction_id(timeout_us: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_payloads_preserve_empty_bytes_and_the_current_timestamp_marker() {
+        let encode = |kind, bytes: &[u8]| {
+            encode_catalog_value(
+                BuiltinValue {
+                    kind,
+                    integer: -32,
+                    unsigned_value: u64::MAX,
+                    bytes: bytes.to_vec(),
+                },
+                CatalogEncoding::ColumnDefault,
+            )
+            .map(|value| value.present.then_some(value.value))
+        };
+        assert_eq!(encode(CellKind::Null, b""), Ok(None));
+        assert_eq!(encode(CellKind::Bytes, b""), Ok(Some(vec![])));
+        assert_eq!(encode(CellKind::Bytes, b"'\0'"), Ok(Some(b"'\0'".to_vec())));
+        assert_eq!(encode(CellKind::Integer, b""), Ok(Some(b"-32".to_vec())));
+        assert_eq!(
+            encode(CellKind::Unsigned, b""),
+            Ok(Some(b"18446744073709551615".to_vec()))
+        );
+        assert_eq!(
+            encode(CellKind::Extended, b""),
+            Ok(Some(b"CURRENT_TIMESTAMP".to_vec()))
+        );
+        assert_eq!(encode(CellKind::Timestamp, b""), Err(Error::Unsupported));
+    }
 
     fn definition(id: u64, virtual_index_base: u64) -> BuiltinDefinition {
         BuiltinDefinition {

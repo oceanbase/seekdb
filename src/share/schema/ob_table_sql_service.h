@@ -19,6 +19,8 @@
 
 #include "ob_ddl_sql_service.h"
 
+namespace oceanbase::table_access { struct BuiltinColumnDefaults; }
+
 namespace oceanbase
 {
 namespace common
@@ -63,6 +65,8 @@ public:
       const bool is_history = false);
   static int gen_bootstrap_table_fields(const ObTableSchema &table, BootstrapCatalogFields &fields);
   static int gen_bootstrap_column_fields(const ObColumnSchemaV2 &column, BootstrapCatalogFields &fields);
+  static int gen_builtin_column_fields(const ObColumnSchemaV2 &column,
+      const table_access::BuiltinColumnDefaults &defaults, BootstrapCatalogFields &fields);
   virtual int batch_create_table(ObIArray<ObTableSchema> &tables,
                            common::ObISQLClient &sql_client,
                            const common::ObString *ddl_stmt_str = NULL,

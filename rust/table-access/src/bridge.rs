@@ -482,12 +482,30 @@ pub(crate) mod ffi {
         sources: Vec<u64>,
     }
 
-    struct BuiltinHistoryField {
-        name: String,
+    struct BuiltinValue {
         kind: CellKind,
         integer: i64,
         unsigned_value: u64,
         bytes: Vec<u8>,
+    }
+
+    struct BuiltinHistoryField {
+        name: String,
+        value: BuiltinValue,
+    }
+
+    struct BuiltinColumnDefaultFacts {
+        table: u64,
+        column: u64,
+        original: BuiltinValue,
+        current: BuiltinValue,
+    }
+
+    struct BuiltinColumnDefaults {
+        table: u64,
+        column: u64,
+        original: NullableBytes,
+        current: NullableBytes,
     }
 
     struct CoreHistoryCell<'a> {
@@ -782,8 +800,13 @@ pub(crate) mod ffi {
         ) -> i32;
         fn publish_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn system_column_default_facts(
+            self: &CatalogBootstrap,
+            defaults: &mut Vec<BuiltinColumnDefaultFacts>,
+        ) -> i32;
         fn system_catalog_rows(
             self: Pin<&mut CatalogBootstrap>,
+            defaults: &[BuiltinColumnDefaults],
             groups: &mut Vec<BootstrapRowGroup>,
         ) -> i32;
         fn check_bootstrap_catalog_batch() -> i32;

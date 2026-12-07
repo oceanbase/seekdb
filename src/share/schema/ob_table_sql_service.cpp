@@ -24,6 +24,7 @@
 #include "share/schema/ob_constraint.h"
 #include "share/schema/ob_partition_sql_helper.h"
 #include "share/ob_timezone_mgr.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -3063,18 +3064,30 @@ int ObTableSqlService::sync_schema_version_for_history(
   return ret;
 }
 
+static ObString catalog_default_bytes(const table_access::NullableBytes &bytes)
+{
+  if (!bytes.present) {
+    return ObString();
+  }
+  return ObString(bytes.value.size(), bytes.value.empty() ? "" : reinterpret_cast<const char *>(bytes.value.data()));
+}
+
 template <typename Fields>
 static int write_column_schema_fields(
     const ObColumnSchemaV2 &column,
     Fields &dml,
-    const bool is_history)
+    const bool is_history,
+    const table_access::BuiltinColumnDefaults *defaults = nullptr)
 {
   int ret = OB_SUCCESS;
   ObString orig_default_value;
   ObString cur_default_value;
   ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
   char *extended_type_info_buf = NULL;
-  if (column.is_generated_column() ||
+  if (nullptr != defaults) {
+    orig_default_value = catalog_default_bytes(defaults->original);
+    cur_default_value = catalog_default_bytes(defaults->current);
+  } else if (column.is_generated_column() ||
       ob_is_string_type(column.get_data_type()) ||
       ob_is_json(column.get_data_type()) ||
       ob_is_geometry(column.get_data_type())) {
@@ -3122,10 +3135,10 @@ static int write_column_schema_fields(
   }
   if (OB_SUCC(ret)) {
     ObString cur_default_value_v1;
-    if (column.get_orig_default_value().is_null()) {
+    if (nullptr == defaults && column.get_orig_default_value().is_null()) {
       orig_default_value.reset();
     }
-    if (column.get_cur_default_value().is_null()) {
+    if (nullptr == defaults && column.get_cur_default_value().is_null()) {
       cur_default_value.reset();
     }
     ObString bin_extended_type_info;
@@ -3193,6 +3206,15 @@ int ObTableSqlService::gen_column_dml_without_check(const ObColumnSchemaV2 &colu
 int ObTableSqlService::gen_bootstrap_column_fields(const ObColumnSchemaV2 &column, BootstrapCatalogFields &fields)
 {
   return write_column_schema_fields(column, fields, false);
+}
+
+int ObTableSqlService::gen_builtin_column_fields(const ObColumnSchemaV2 &column,
+    const table_access::BuiltinColumnDefaults &defaults, BootstrapCatalogFields &fields)
+{
+  if (defaults.table != column.get_table_id() || defaults.column != column.get_column_id()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return write_column_schema_fields(column, fields, false, &defaults);
 }
 
 int ObTableSqlService::gen_column_dml(

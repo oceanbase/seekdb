@@ -762,10 +762,66 @@ int32_t CatalogBootstrap::apply_system_definition_versions(rust::Slice<const Bui
   return state_->journal.valid() ? OB_SUCCESS : OB_ERR_UNEXPECTED;
 }
 
-int32_t CatalogBootstrap::system_catalog_rows(rust::Vec<BootstrapRowGroup> &groups) noexcept
+namespace
+{
+int read_builtin_value(const common::ObObj &value, BuiltinValue &out)
+{
+  if (value.is_null()) {
+    out.kind = CellKind::Null;
+  } else if (value.is_string_type() || value.is_json() || value.is_geometry()) {
+    const auto bytes = value.get_string();
+    out.kind = CellKind::Bytes;
+    out.bytes.reserve(bytes.length());
+    for (int32_t i = 0; i < bytes.length(); ++i) {
+      out.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[i]));
+    }
+  } else if (value.get_meta().is_integer_type()) {
+    if (value.get_type() <= common::ObIntType) {
+      out.kind = CellKind::Integer;
+      out.integer = value.get_int();
+    } else {
+      out.kind = CellKind::Unsigned;
+      out.unsigned_value = value.get_uint64();
+    }
+  } else if (value.is_timestamp()) {
+    out.kind = CellKind::Timestamp;
+    out.integer = value.get_timestamp();
+  } else if (value.is_ext() && value.get_ext() == common::ObActionFlag::OP_DEFAULT_NOW_FLAG) {
+    out.kind = CellKind::Extended;
+  } else {
+    return OB_NOT_SUPPORTED;
+  }
+  return OB_SUCCESS;
+}
+}
+
+int32_t CatalogBootstrap::system_column_default_facts(rust::Vec<BuiltinColumnDefaultFacts> &defaults) const noexcept
+{
+  for (const auto &schema : state_->schemas) {
+    for (auto column = schema.column_begin(); column != schema.column_end(); ++column) {
+      const auto &definition = **column;
+      BuiltinColumnDefaultFacts facts{};
+      facts.table = schema.get_table_id();
+      facts.column = definition.get_column_id();
+      int ret = read_builtin_value(definition.get_orig_default_value(), facts.original);
+      if (OB_SUCC(ret)) {
+        ret = read_builtin_value(definition.get_cur_default_value(), facts.current);
+      }
+      if (ret != OB_SUCCESS) {
+        LOG_WARN("unsupported generated column default", KR(ret), K(facts.table), K(facts.column));
+        return ret;
+      }
+      defaults.push_back(std::move(facts));
+    }
+  }
+  return OB_SUCCESS;
+}
+
+int32_t CatalogBootstrap::system_catalog_rows(rust::Slice<const BuiltinColumnDefaults> defaults,
+                                            rust::Vec<BootstrapRowGroup> &groups) noexcept
 {
   share::ObInnerTableSchemaDumper dumper(state_->schemas, state_->arena);
-  const int ret = dumper.get_catalog_row_groups(state_->rows);
+  const int ret = dumper.get_catalog_row_groups(state_->rows, defaults);
   if (ret != OB_SUCCESS) {
     return ret;
   }
@@ -798,31 +854,11 @@ int32_t CatalogBootstrap::system_history_fields(uint64_t table, int64_t position
     fields.reserve(row.count);
     for (int64_t i = 0; i < row.count; ++i) {
       const auto &field = row.fields[i];
-      const auto &value = field.value;
       BuiltinHistoryField out{};
       out.name = rust::String(field.name);
-      if (value.is_null()) {
-        out.kind = CellKind::Null;
-      } else if (value.is_string_type()) {
-        const auto bytes = value.get_string();
-        out.kind = CellKind::Bytes;
-        out.bytes.reserve(bytes.length());
-        for (int32_t j = 0; j < bytes.length(); ++j) {
-          out.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[j]));
-        }
-      } else if (value.is_int()) {
-        out.kind = CellKind::Integer;
-        out.integer = value.get_int();
-      } else if (value.is_uint64()) {
-        out.kind = CellKind::Unsigned;
-        out.unsigned_value = value.get_uint64();
-      } else if (value.is_timestamp()) {
-        out.kind = CellKind::Timestamp;
-        out.integer = value.get_timestamp();
-      } else if (value.is_ext() && value.get_ext() == ObActionFlag::OP_DEFAULT_NOW_FLAG) {
-        out.kind = CellKind::Extended;
-      } else {
-        return OB_NOT_SUPPORTED;
+      const int ret = read_builtin_value(field.value, out.value);
+      if (ret != OB_SUCCESS) {
+        return ret;
       }
       fields.push_back(std::move(out));
     }

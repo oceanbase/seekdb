@@ -20,6 +20,9 @@
 #include "share/schema/ob_table_schema.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_core_table_proxy.h"
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access { struct BuiltinColumnDefaults; }
 
 // this code should only run in unit test, but it is important, so we put it here
 
@@ -45,14 +48,16 @@ public:
   ObInnerTableSchemaDumper(ObIArray<schema::ObTableSchema> &schemas, ObIAllocator &allocator) :
     schemas_(schemas), allocator_(allocator) {}
   int get_inner_table_schema_info(ObIArray<ObLoadInnerTableSchemaInfo> &infos);
-  int get_catalog_row_groups(ObIArray<ObLoadInnerTableSchemaInfo> &infos);
+  int get_catalog_row_groups(ObIArray<ObLoadInnerTableSchemaInfo> &infos,
+      rust::Slice<const table_access::BuiltinColumnDefaults> defaults);
 private:
-  int get_inner_table_schema_info_(ObIArray<ObLoadInnerTableSchemaInfo> &infos, bool include_legacy_rows);
+  int get_inner_table_schema_info_(ObIArray<ObLoadInnerTableSchemaInfo> &infos,
+      const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults);
   int get_schema_pointers_(ObIArray<schema::ObTableSchema *> &schema_ptrs);
   int get_all_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info,
                           ObLoadInnerTableSchemaInfo &info_history);
   int get_all_column_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info,
-                           ObLoadInnerTableSchemaInfo &info_history);
+      ObLoadInnerTableSchemaInfo &info_history, const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults);
   int get_all_ddl_operation_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
   int get_all_core_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
 private:
