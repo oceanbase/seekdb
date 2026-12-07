@@ -18,7 +18,6 @@
 #ifndef OCEANBASE_QUERY_VECTOR_INDEX_UTIL_H_
 #define OCEANBASE_QUERY_VECTOR_INDEX_UTIL_H_
 
-#include <span>
 #include "lib/string/ob_string.h"
 #include "lib/container/ob_array.h"
 #include "common/datum/ob_datum.h"
@@ -47,7 +46,6 @@ class ObDDLService;
 }
 namespace sql
 {
-namespace peg { struct VectorIndexParameter; }
 class ObColumnRefRawExpr;
 class ObDMLStmt;
 class ObExecContext;
@@ -62,6 +60,14 @@ class ObIVectorIndexService;
 namespace share
 {
 struct ObVectorNormalizeInfo;
+
+struct VectorIndexOption
+{
+  common::ObString name;
+  common::ObString value;
+  int64_t integer_value;
+  bool decimal_literal;
+};
 
 enum VecColType {
   IVF_CENTER_ID_COL = 0,
@@ -479,7 +485,7 @@ public:
       int64_t extra_info_max_size,
       int64_t& extra_info_actual_size);
   static int update_param_extra_actual_size(const schema::ObTableSchema &data_schema, schema::ObTableSchema &index_schema);
-  static int check_vec_index_param(std::span<const sql::peg::VectorIndexParameter> parameters,
+  static int check_vec_index_param(const common::ObIArray<VectorIndexOption> &parameters,
       const ObString &parameter_text,
       common::ObIAllocator &allocator,
       const schema::ObTableSchema &tbl_schema,
@@ -878,7 +884,7 @@ private:
       const schema::ObColumnSchemaV2 *&new_column,
       const schema::ObColumnSchemaV2 *cur_column);
   static int check_index_param(
-      std::span<const sql::peg::VectorIndexParameter> parameters,
+      const common::ObIArray<VectorIndexOption> &parameters,
       common::ObIAllocator &allocator,
       const int64_t vector_dim,
       const bool is_sparse_vec,

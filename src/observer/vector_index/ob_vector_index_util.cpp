@@ -21,7 +21,6 @@
 #include <string>
 
 #include "ob_vector_index_util.h"
-#include "rust/sql_parser.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/engine/expr/ob_expr_vector.h"
@@ -2528,7 +2527,7 @@ int ObVectorIndexUtil::get_vector_index_tid_with_index_prefix(
   return ret;
 }
 
-int ObVectorIndexUtil::check_vec_index_param(std::span<const sql::peg::VectorIndexParameter> parameters, const ObString &parameter_text,
+int ObVectorIndexUtil::check_vec_index_param(const common::ObIArray<VectorIndexOption> &parameters, const ObString &parameter_text,
     common::ObIAllocator &allocator, const ObTableSchema &tbl_schema,
     ObString &index_params, ObString &vec_column_name, ObIndexType &vec_index_type, sql::ObSQLSessionInfo *session_info)
 {
@@ -2815,7 +2814,7 @@ int ObVectorIndexUtil::get_vector_index_param(
 }
 
 int ObVectorIndexUtil::check_index_param(
-    std::span<const sql::peg::VectorIndexParameter> parameters,
+    const common::ObIArray<VectorIndexOption> &parameters,
     common::ObIAllocator &allocator,
     const int64_t vector_dim,
     const bool is_sparse_vec,
@@ -2833,7 +2832,7 @@ int ObVectorIndexUtil::check_index_param(
   } else if (!is_text_col && !is_sparse_vec && vector_dim <= 0) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    if (!is_sparse_vec && parameters.size() < 2) {  // at least distance and type should be set
+    if (!is_sparse_vec && parameters.count() < 2) {  // at least distance and type should be set
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set distance and type is");
     }
@@ -2905,12 +2904,13 @@ int ObVectorIndexUtil::check_index_param(
     const int64_t default_nbits_value = 8;
     hash::ObHashSet<ObString> param_set;
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(param_set.create(parameters.size(), lib::ObMemAttr("VecParamSet")))) {
+    } else if (OB_FAIL(param_set.create(parameters.count(), lib::ObMemAttr("VecParamSet")))) {
     }
 
-    for (const auto &parameter : parameters) {
+    for (int64_t i = 0; i < parameters.count(); ++i) {
+      const VectorIndexOption &parameter = parameters.at(i);
       if (OB_FAIL(ret)) { break; }
-      key_parser_name.assign_ptr(parameter.name.data(), static_cast<int64_t>(parameter.name.size()));
+      key_parser_name = parameter.name;
       new_variable_name = key_parser_name;
       if (OB_FAIL(ob_simple_low_to_up(allocator, key_parser_name, new_variable_name))) {
       } else if (new_variable_name != "DISTANCE" &&
@@ -2946,10 +2946,10 @@ int ObVectorIndexUtil::check_index_param(
       } else {
         last_variable = new_variable_name;
       }
-      parser_value = parameter.integer;
-      data_parser_name = syntax_text(parameter.text);
+      parser_value = parameter.integer_value;
+      data_parser_name = parameter.value;
       new_parser_name = data_parser_name;
-      if (OB_SUCC(ret) && !parameter.number) {
+      if (OB_SUCC(ret) && !parameter.decimal_literal) {
         OZ (ob_simple_low_to_up(allocator, data_parser_name, new_parser_name));
       }
       if (OB_FAIL(ret)) {

@@ -998,8 +998,14 @@ int ObDDLResolver::apply_index_option(const command::BoundIndexOption &option)
           if (OB_SUCC(ret)) {
             const ObString spelling(option.spelling_end - option.spelling_start,
                 params_.syntax_->source().ptr() + option.spelling_start);
-            OZ(ObVectorIndexUtil::check_vec_index_param({option.parameters.data(), option.parameters.size()},
-                spelling, *allocator_, *tbl_schema, index_params_, vec_column_name_, vec_index_type_, session_info_));
+            ObSEArray<share::VectorIndexOption, 8> parameters;
+            for (const auto &value : option.parameters) {
+              if (OB_FAIL(ret)) break;
+              OZ(parameters.push_back(share::VectorIndexOption{
+                  syntax_text(value.name), syntax_text(value.text), value.integer, value.number}));
+            }
+            OZ(ObVectorIndexUtil::check_vec_index_param(parameters, spelling, *allocator_, *tbl_schema,
+                index_params_, vec_column_name_, vec_index_type_, session_info_));
           }
         }
         break;
