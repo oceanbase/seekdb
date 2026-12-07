@@ -503,10 +503,6 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
     if !writable {
         table_access::catalog::set_catalog_role_active(true);
     }
-    let status = services.as_mut().initialize_id_cache();
-    if status != 0 {
-        return status;
-    }
     if let Err(error) = table_access::catalog::read_baseline_schema_version() {
         return error.code();
     }
