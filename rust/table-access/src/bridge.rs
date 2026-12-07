@@ -19,7 +19,7 @@ use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
 use crate::catalog_bootstrap::{bootstrap_system_catalog, provisional_system_variables};
-use crate::catalog_publication::PublicationEpoch;
+use crate::catalog_publication::{PublicationEpoch, StreamReadiness};
 use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
@@ -841,6 +841,14 @@ pub(crate) mod ffi {
         idle: bool,
     }
 
+    #[derive(Copy, Clone, Default)]
+    struct StreamReadinessSnapshot {
+        ready_version: i64,
+        drained_version: i64,
+        has_async: bool,
+        error: i32,
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/ddl_task.h");
         type DdlTaskSink;
@@ -1079,6 +1087,17 @@ pub(crate) mod ffi {
         fn current(self: &PublicationEpoch) -> i64;
         fn advance(self: &PublicationEpoch);
         fn wait_after(self: &PublicationEpoch, observed: &mut i64, timeout_ms: u64) -> i32;
+        type StreamReadiness;
+        fn new_stream_readiness() -> Box<StreamReadiness>;
+        fn open(self: &StreamReadiness) -> i32;
+        fn close(self: &StreamReadiness);
+        fn snapshot(self: &StreamReadiness, output: &mut StreamReadinessSnapshot) -> i32;
+        fn publish_ready(self: &StreamReadiness, version: i64, has_async: bool, advance_drained: bool);
+        fn publish_error(self: &StreamReadiness, error: i32);
+        fn reset(self: &StreamReadiness);
+        fn wake(self: &StreamReadiness);
+        fn wait_once(self: &StreamReadiness, version: i64, deadline_us: i64,
+                     output: &mut StreamReadinessSnapshot, ready: &mut bool) -> i32;
         type SnapshotPin;
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
@@ -2677,6 +2696,10 @@ fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
 
 fn new_publication_epoch() -> Box<PublicationEpoch> {
     Box::new(PublicationEpoch::default())
+}
+
+fn new_stream_readiness() -> Box<StreamReadiness> {
+    Box::new(StreamReadiness::default())
 }
 
 fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32 {

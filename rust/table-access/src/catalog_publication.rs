@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::catalog::timestamp_micros;
+use crate::ffi::StreamReadinessSnapshot;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -79,6 +81,96 @@ impl PublicationEpoch {
     }
 }
 
+/// Tracks the catalog version the change stream can expose to its consumers.
+#[derive(Default)]
+pub(crate) struct StreamReadiness {
+    state: Mutex<Option<StreamReadinessSnapshot>>,
+    changed: Condvar,
+}
+
+impl StreamReadiness {
+    pub(crate) fn open(&self) -> i32 {
+        let mut state = self.state.lock().unwrap();
+        if state.is_some() {
+            return ALREADY_OPEN;
+        }
+        *state = Some(StreamReadinessSnapshot::default());
+        0
+    }
+
+    pub(crate) fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        *state = None;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn snapshot(&self, output: &mut StreamReadinessSnapshot) -> i32 {
+        let Some(state) = *self.state.lock().unwrap() else {
+            return NOT_OPEN;
+        };
+        *output = state;
+        0
+    }
+
+    pub(crate) fn publish_ready(&self, version: i64, has_async: bool, advance_drained: bool) {
+        if let Some(state) = self.state.lock().unwrap().as_mut() {
+            state.ready_version = version;
+            state.has_async = has_async;
+            state.error = 0;
+            if advance_drained {
+                state.drained_version = state.drained_version.max(version);
+            }
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn publish_error(&self, error: i32) {
+        if let Some(state) = self.state.lock().unwrap().as_mut() {
+            state.error = error;
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn reset(&self) {
+        if let Some(state) = self.state.lock().unwrap().as_mut() {
+            *state = StreamReadinessSnapshot::default();
+            self.changed.notify_all();
+        }
+    }
+
+    pub(crate) fn wake(&self) {
+        let _state = self.state.lock().unwrap();
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait_once(
+        &self,
+        version: i64,
+        deadline_us: i64,
+        output: &mut StreamReadinessSnapshot,
+        ready: &mut bool,
+    ) -> i32 {
+        let state = self.state.lock().unwrap();
+        let Some(current) = *state else {
+            return NOT_OPEN;
+        };
+        *output = current;
+        *ready = current.ready_version == version && current.error == 0;
+        if !*ready && current.error == 0 {
+            let now = match timestamp_micros() {
+                Ok(now) => now,
+                Err(error) => return error.code(),
+            };
+            let wait_us = deadline_us.saturating_sub(now).min(100_000);
+            if wait_us > 0 {
+                // The caller revalidates the runtime catalog version after any wakeup.
+                drop(self.changed.wait_timeout(state, Duration::from_micros(wait_us as u64)).unwrap());
+            }
+        }
+        current.error
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +214,30 @@ mod tests {
         assert!(!signal.is_open());
         assert_eq!(signal.open(), 0);
         assert_eq!(signal.current(), 0);
+    }
+
+    #[test]
+    fn ready_proof_preserves_drained_history_across_errors_and_active_versions() {
+        let readiness = StreamReadiness::default();
+        let mut state = StreamReadinessSnapshot::default();
+        assert_eq!(readiness.snapshot(&mut state), NOT_OPEN);
+        assert_eq!(readiness.open(), 0);
+        assert_eq!(readiness.open(), ALREADY_OPEN);
+        readiness.publish_ready(40, false, true);
+        readiness.publish_ready(32, false, true);
+        readiness.publish_ready(48, true, false);
+        readiness.publish_error(-5627);
+        let mut ready = false;
+        assert_eq!(readiness.wait_once(48, 0, &mut state, &mut ready), -5627);
+        assert!(!ready);
+        assert_eq!((state.ready_version, state.drained_version, state.has_async), (48, 40, true));
+        readiness.publish_ready(48, true, false);
+        assert_eq!(readiness.wait_once(48, 0, &mut state, &mut ready), 0);
+        assert!(ready);
+        readiness.reset();
+        assert_eq!(readiness.snapshot(&mut state), 0);
+        assert_eq!((state.ready_version, state.drained_version), (0, 0));
+        readiness.close();
+        assert_eq!(readiness.snapshot(&mut state), NOT_OPEN);
     }
 }

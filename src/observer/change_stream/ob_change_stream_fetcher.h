@@ -28,7 +28,6 @@
 #include "common/ob_tablet_id.h"
 #include "share/scn.h"
 #include "share/ob_thread_pool.h"
-#include "lib/lock/ob_thread_cond.h"
 #include "lib/atomic/ob_atomic.h"
 #include "share/log/types/lsn.h"
 #include "logservice/wal_adapter/iterator.h"
@@ -36,8 +35,12 @@
 #include "logservice/wal_adapter/callback.h"
 #include "storage/tx/ob_tx_seq.h"
 #include "storage/tx/ob_trans_define.h"
+#include "rust/cxx.h"
 
-namespace oceanbase::table_access { class ChangeStreamCatalog; }
+namespace oceanbase::table_access {
+class ChangeStreamCatalog;
+struct StreamReadiness;
+}
 
 namespace oceanbase
 {
@@ -259,11 +262,10 @@ private:
   int64_t total_tx_committed_;
   RunningMode running_mode_;           // IDLE: no async-index tables; ACTIVE: consuming logs.
   int64_t pending_ready_schema_version_;
-  ObCSAsyncSchemaState async_schema_state_;
+  rust::Box<table_access::StreamReadiness> stream_readiness_;
   transaction::ObTransID current_processing_tx_id_;
   schema::CatalogPublicationSignal *schema_publish_signal_;
   int64_t observed_schema_publish_epoch_;
-  common::ObThreadCond schema_state_cond_; // Protects async_schema_state_ and wakes refresh waiters.
 };
 
 }  // namespace share
