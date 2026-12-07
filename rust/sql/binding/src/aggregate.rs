@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::scalar::ExpressionScope;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind};
 use sql_parser::query::{NullPlacement, SortDirection};
@@ -23,32 +24,20 @@ use crate::{
     QueryContext,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AggregateFunction {
-    Count,
-    ArrayAgg,
-    Sum,
-    Avg,
-    Min,
-    Max,
-    Stddev,
-    StddevPop,
-    StddevSamp,
-    Variance,
-    VarPop,
-    VarSamp,
-    BitAnd,
-    BitOr,
-    BitXor,
+pub use sql_logical_plan::AggregateFunction;
+
+pub(crate) trait BindAggregate: Sized {
+    fn is_statistical(self) -> bool;
+    fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>>;
 }
 
-impl AggregateFunction {
+impl BindAggregate for AggregateFunction {
     fn is_statistical(self) -> bool {
         matches!(self, Self::Stddev | Self::StddevPop | Self::StddevSamp
             | Self::Variance | Self::VarPop | Self::VarSamp)
     }
 
-    pub(crate) fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
+    fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
         if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(BindError::DistinctNotAllowed)
         } else {
@@ -57,14 +46,7 @@ impl AggregateFunction {
     }
 }
 
-#[derive(Clone, PartialEq)]
-pub struct Aggregate {
-    pub function: AggregateFunction,
-    pub distinct: bool,
-    pub arguments: Vec<Expression>,
-    pub order: Vec<BoundOrder>,
-    pub ty: Option<ColumnType>,
-}
+pub use sql_logical_plan::Aggregate;
 
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,

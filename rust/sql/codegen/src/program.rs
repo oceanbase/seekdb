@@ -16,13 +16,16 @@
 
 use std::sync::Arc;
 
-use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value};
+use sql_scalar::{
+    BinaryOp, Comparison, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value,
+};
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
-use crate::arithmetic::ArithmeticOperator;
-use crate::predicate::{Comparison as BoundComparison, LogicalOperator, Predicate};
-use crate::types::{BINARY_COLLATION, UTF8MB4_GENERAL_CI};
-use crate::{Expression, LiteralForm, RelationId, ValueRef};
+use sql_logical_plan::{
+    ArithmeticOperator, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
+    Predicate, RelationId, ValueRef,
+};
+use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 
 #[derive(Debug)]
 pub enum ProgramError {
@@ -48,7 +51,11 @@ impl<'a> Lowering<'a> {
     }
 
     pub fn join(columns: &'a [u64], right_columns: &'a [u64]) -> Self {
-        Self { columns, right_columns, nodes: Vec::new() }
+        Self {
+            columns,
+            right_columns,
+            nodes: Vec::new(),
+        }
     }
 
     pub fn finish(self) -> Result<Program, ProgramError> {
@@ -67,13 +74,19 @@ impl<'a> Lowering<'a> {
             Expression::Boolean(value) => Node::Constant(Truth::from(*value).into()),
             Expression::SignedInteger { value, .. } => Node::Constant(Value::Signed(*value)),
             Expression::UnsignedInteger { value, .. } => Node::Constant(Value::Unsigned(*value)),
-            Expression::Literal(literal) if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) => {
+            Expression::Literal(literal)
+                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
+            {
                 let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
                 let value = match literal.ty.collation {
                     BINARY_COLLATION => Value::Binary(bytes),
-                    UTF8MB4_GENERAL_CI if literal.form == LiteralForm::Text => {
-                        Value::Text(bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Coercible))
-                    }
+                    UTF8MB4_GENERAL_CI if literal.form == LiteralForm::Text => Value::Text(
+                        bytes,
+                        TextType::utf8mb4(
+                            TextCollation::Utf8mb4GeneralCi,
+                            CollationCoercibility::Coercible,
+                        ),
+                    ),
                     _ => return Err(ProgramError::Unsupported),
                 };
                 Node::Constant(value)
@@ -84,12 +97,17 @@ impl<'a> Lowering<'a> {
                     RelationId(1) => (self.right_columns, self.columns.len()),
                     _ => return Err(ProgramError::Unsupported),
                 };
-                let index = ids.iter().position(|&id| id == column.id).ok_or(ProgramError::Unsupported)?;
+                let index = ids
+                    .iter()
+                    .position(|&id| id == column.id)
+                    .ok_or(ProgramError::Unsupported)?;
                 Node::Input(offset + index)
             }
-            Expression::Arithmetic(operation) if operation.ty.is_some_and(|ty| {
-                matches!(ty.scalar, crate::types::ScalarType::Integer(IntegerType::Signed(_)))
-            }) => {
+            Expression::Arithmetic(operation)
+                if operation.ty.is_some_and(|ty| {
+                    matches!(ty.scalar, ScalarType::Integer(IntegerType::Signed(_)))
+                }) =>
+            {
                 let operator = match operation.operator {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
@@ -115,7 +133,11 @@ impl<'a> Lowering<'a> {
 
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<NodeId, ProgramError> {
         let node = match predicate {
-            Predicate::Compare { operator, left, right } => {
+            Predicate::Compare {
+                operator,
+                left,
+                right,
+            } => {
                 let operator = match operator {
                     BoundComparison::Equal => Comparison::Eq,
                     BoundComparison::NullSafeEqual => Comparison::NullSafeEq,
@@ -131,10 +153,17 @@ impl<'a> Lowering<'a> {
             }
             Predicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
-                if *negated { Node::IsNotNull(input) } else { Node::IsNull(input) }
+                if *negated {
+                    Node::IsNotNull(input)
+                } else {
+                    Node::IsNull(input)
+                }
             }
             Predicate::Logical { operator, operands } => {
-                let inputs = operands.iter().map(|operand| self.expression(operand)).collect::<Result<_, _>>()?;
+                let inputs = operands
+                    .iter()
+                    .map(|operand| self.expression(operand))
+                    .collect::<Result<_, _>>()?;
                 match operator {
                     LogicalOperator::And => Node::And(inputs),
                     LogicalOperator::Or => Node::Or(inputs),
@@ -148,12 +177,17 @@ impl<'a> Lowering<'a> {
         Ok(self.push(node))
     }
 
-    pub fn assignment(&mut self, expression: &Expression, target: SqlType) -> Result<NodeId, ProgramError> {
+    pub fn assignment(
+        &mut self,
+        expression: &Expression,
+        target: SqlType,
+    ) -> Result<NodeId, ProgramError> {
         let mut input = self.expression(expression)?;
         if matches!(target, SqlType::Varbinary(_)) {
             input = self.push(Node::ToBinary(input));
         }
-        let assignment = Node::assignment(input, target, OverflowPolicy::Error).ok_or(ProgramError::Unsupported)?;
+        let assignment = Node::assignment(input, target, OverflowPolicy::Error)
+            .ok_or(ProgramError::Unsupported)?;
         Ok(self.push(assignment))
     }
 }

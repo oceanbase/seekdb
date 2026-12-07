@@ -18,22 +18,7 @@ use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef, VectorQueryOptionError, VectorQueryOptions};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorFunction {
-    L1Distance,
-    L2Distance,
-    L2Squared,
-    CosineDistance,
-    InnerProduct,
-    NegativeInnerProduct,
-    L2Similarity,
-    CosineSimilarity,
-    InnerProductSimilarity,
-    Distance,
-    Similarity,
-    Dimensions,
-    Norm,
-}
+pub use sql_logical_plan::VectorFunction;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApproximateFunction {
@@ -159,8 +144,12 @@ fn is_bound_vector_constant(expression: &Expression) -> bool {
     }
 }
 
-impl VectorFunction {
-    pub(crate) fn read(node: &Node) -> Option<(Self, &[Node], VectorMetric)> {
+pub(crate) trait BindVector: Sized {
+    fn read(node: &Node) -> Option<(Self, &[Node], VectorMetric)>;
+}
+
+impl BindVector for VectorFunction {
+    fn read(node: &Node) -> Option<(Self, &[Node], VectorMetric)> {
         if let Some((similarity, arguments, metric)) = node.vector_metric_call() {
             let function = if similarity { Self::Similarity } else { Self::Distance };
             return Some((function, arguments, metric));

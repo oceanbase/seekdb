@@ -1,0 +1,913 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::borrow::Cow;
+
+use sql_parser::expression::CastTarget;
+use sql_parser::{BinaryOperator, LiteralKind, Node};
+use sql_parser::{FrameBound, FrameIntervalUnit, FrameUnit};
+use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
+use sql_types::{
+    IntegerType::{Signed, Unsigned},
+    IntegerWidth::{Bits32, Bits64, Bits8},
+};
+
+use crate::{BoundLiteral, ColumnRef, ValueRef};
+
+#[derive(Clone, PartialEq)]
+pub enum Expression {
+    Null,
+    Literal(Box<BoundLiteral>),
+    TemporalLiteral(BoundTemporalLiteral),
+    DateUnit(Vec<u8>),
+    UserVariable(Vec<u8>),
+    Boolean(bool),
+    Parameter(BoundParameter),
+    Column(ValueRef),
+    DefaultColumn(Box<Expression>),
+    InsertedValue(ColumnRef),
+    InsertSelectColumn {
+        index: usize,
+        ty: Option<ColumnType>,
+        inserted_value: bool,
+    },
+    OuterColumn {
+        levels: usize,
+        value: ValueRef,
+    },
+    OuterOutput {
+        levels: usize,
+        index: usize,
+        ty: Option<ColumnType>,
+    },
+    Subquery {
+        index: usize,
+        width: usize,
+        ty: Option<ColumnType>,
+        set: bool,
+    },
+    Quantified {
+        query: Box<Expression>,
+        any: bool,
+    },
+    SignedInteger {
+        value: i64,
+        length: i16,
+        precision: i16,
+    },
+    UnsignedInteger {
+        value: u64,
+        length: i16,
+        precision: i16,
+    },
+    Arithmetic(Box<Arithmetic>),
+    Negate(Box<Expression>),
+    LambdaParameter(usize),
+    ArrayLambda {
+        function: LambdaFunction,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Numeric {
+        function: sql_parser::expression::NumericFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Round {
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Truncate {
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Power {
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Logarithm {
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    StringEdit {
+        function: sql_parser::expression::StringEditFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Trim {
+        function: sql_parser::expression::TrimFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    StringLength {
+        kind: sql_parser::expression::StringLengthKind,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    StringInteger {
+        function: sql_parser::expression::StringIntegerFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    JsonDocument {
+        function: sql_parser::expression::JsonDocumentFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+        returning_collation: u16,
+    },
+    CaseConversion {
+        uppercase: bool,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Concat {
+        syntax: ConcatSyntax<Box<[u8]>>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    IfNull {
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Coalesce {
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    NullIf {
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    MatchAgainst {
+        mode: sql_parser::FulltextMode,
+        columns: Box<[ValueRef]>,
+        search: Box<Expression>,
+    },
+    ElasticMatch {
+        columns: Box<[(ValueRef, Expression)]>,
+        search: Box<Expression>,
+        options: Box<Expression>,
+    },
+    MatchScore,
+    MapCall {
+        function: MapFunction,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    ArrayCall {
+        function: ArrayFunction,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    VectorCall {
+        function: VectorFunction,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Bitwise {
+        operator: BitwiseOperator,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
+    Cast {
+        value: Box<Expression>,
+        target: CastTarget,
+        output: CastOutput,
+    },
+    Collate {
+        value: Box<Expression>,
+        collation: u16,
+        ty: Option<ColumnType>,
+    },
+    Case(Box<BoundCase>),
+    Aggregate(Box<Aggregate>),
+    Window(Box<Window>),
+    Predicate(Box<Predicate>),
+    Row(Vec<Expression>),
+    OutputColumn {
+        index: usize,
+        ty: Option<ColumnType>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ConcatSyntax<Name> {
+    Function(Name),
+    Operator,
+    WithSeparator(Name),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BitwiseOperator {
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+    Not,
+}
+
+pub struct OutputColumn<'sql> {
+    pub expression: Expression,
+    pub source_name: Cow<'sql, [u8]>,
+    pub display_name: Cow<'sql, [u8]>,
+    pub from_star: bool,
+    pub explicit_alias: bool,
+    pub parameter_template: Option<Box<ProjectionTemplate>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AggregateFunction {
+    Count,
+    ArrayAgg,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Stddev,
+    StddevPop,
+    StddevSamp,
+    Variance,
+    VarPop,
+    VarSamp,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Aggregate {
+    pub function: AggregateFunction,
+    pub distinct: bool,
+    pub arguments: Vec<Expression>,
+    pub order: Vec<BoundOrder>,
+    pub ty: Option<ColumnType>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArithmeticOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    IntegerDivide,
+    Modulo,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Arithmetic {
+    pub operator: ArithmeticOperator,
+    pub left: Expression,
+    pub right: Expression,
+    /// File-driven SET arithmetic gets its operand types during execution setup.
+    pub ty: Option<ColumnType>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayFunction {
+    Construct,
+    Length,
+    Cardinality,
+    Sum,
+    Average,
+    Min,
+    Max,
+    Contains,
+    Membership,
+    ElementAt,
+    Position,
+    ToString,
+    Concat,
+    Distinct,
+    Compact,
+    Sort,
+    Slice,
+    Append,
+    Prepend,
+    Remove,
+    Overlaps,
+    ContainsAll,
+    Difference,
+    Range,
+    Union,
+    Intersect,
+    Except,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundCase {
+    pub operand: Option<Expression>,
+    pub arms: Vec<[Expression; 2]>,
+    pub otherwise: Expression,
+    pub ty: Option<ColumnType>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LambdaFunction {
+    Map,
+    Filter,
+    First,
+    SortBy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapFunction {
+    Construct,
+    Keys,
+    Values,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorFunction {
+    L1Distance,
+    L2Distance,
+    L2Squared,
+    CosineDistance,
+    InnerProduct,
+    NegativeInnerProduct,
+    L2Similarity,
+    CosineSimilarity,
+    InnerProductSimilarity,
+    Distance,
+    Similarity,
+    Dimensions,
+    Norm,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum BoundParameter {
+    Prepare { index: usize },
+    Value { index: usize, ty: ParameterType },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ParameterType {
+    Null,
+    Scalar(ColumnType),
+}
+
+pub struct ProjectionTemplate {
+    pub name: Vec<u8>,
+    pub questions: Vec<usize>,
+    pub parameters: Vec<usize>,
+    pub negative_parameters: Vec<usize>,
+    pub escaped_string: bool,
+    pub null_literal: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Comparison {
+    Equal,
+    NullSafeEqual,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum LogicalOperator {
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Predicate {
+    NullTest {
+        operand: Expression,
+        negated: bool,
+    },
+    AutoIncrementNullTest {
+        operand: Expression,
+        match_last_insert_id: bool,
+    },
+    Compare {
+        operator: Comparison,
+        left: Expression,
+        right: Expression,
+    },
+    Like([Expression; 3]),
+    Logical {
+        operator: LogicalOperator,
+        operands: Vec<Expression>,
+    },
+    Not(Expression),
+    Between {
+        subject: Expression,
+        lower: Expression,
+        upper: Expression,
+        negated: bool,
+    },
+    Membership {
+        subject: Expression,
+        values: Vec<Expression>,
+        negated: bool,
+    },
+    Exists {
+        query: Expression,
+        negated: bool,
+    },
+    Truth(Expression),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CastOutput {
+    Known(ColumnType),
+    Deferred { collation: u16 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TemporalKind {
+    Date,
+    Time,
+    DateTime,
+    MysqlDate,
+    MysqlDateTime,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum TemporalLiteralValue {
+    Encoded(i64),
+    ZeroDate,
+    Invalid(Box<[u8]>),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundTemporalLiteral {
+    pub kind: TemporalKind,
+    pub value: TemporalLiteralValue,
+    pub scale: i16,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundOrder {
+    pub expression: Expression,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
+pub struct BoundLimit {
+    pub count: LimitValue,
+    pub offset: Option<LimitValue>,
+}
+
+pub struct LimitValue {
+    pub expression: Expression,
+    pub cast_signed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowFunction {
+    RowNumber,
+    Rank,
+    DenseRank,
+    PercentRank,
+    CumeDist,
+    Ntile,
+    FirstValue,
+    LastValue,
+    NthValue,
+    Lead,
+    Lag,
+    Aggregate(AggregateFunction),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Window {
+    pub function: WindowFunction,
+    pub arguments: Vec<Expression>,
+    pub distinct: bool,
+    pub ty: Option<ColumnType>,
+    pub specification: BoundWindowSpec,
+    pub frame: Frame,
+    pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
+    pub frame_written: bool,
+    pub from_first: bool,
+    pub ignore_nulls: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct BoundWindowSpec {
+    pub partition: Vec<Expression>,
+    pub order: Vec<BoundOrder>,
+    pub sort_text: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    pub unit: FrameUnit,
+    pub start: FrameBound,
+    pub end: FrameBound,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundFrameOffset {
+    pub value: Expression,
+    pub interval_unit: Option<Box<BoundIntervalUnit>>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundIntervalUnit {
+    pub unit: FrameIntervalUnit,
+    pub spelling: Vec<u8>,
+}
+
+impl CastOutput {
+    pub fn collation(self) -> u16 {
+        match self {
+            Self::Known(ty) => ty.collation,
+            Self::Deferred { collation } => collation,
+        }
+    }
+
+    pub fn scalar_type(self) -> Option<ColumnType> {
+        match self {
+            Self::Known(ty) => Some(ty),
+            Self::Deferred { .. } => None,
+        }
+    }
+}
+
+impl TemporalKind {
+    pub fn from_literal(kind: LiteralKind, mysql_dates: bool) -> Option<Self> {
+        Some(match kind {
+            LiteralKind::Date if mysql_dates => Self::MysqlDate,
+            LiteralKind::Date => Self::Date,
+            LiteralKind::Time => Self::Time,
+            LiteralKind::Timestamp if mysql_dates => Self::MysqlDateTime,
+            LiteralKind::Timestamp => Self::DateTime,
+            _ => return None,
+        })
+    }
+}
+
+impl BoundTemporalLiteral {
+    pub fn zero_date(scalar: ScalarType) -> Option<Self> {
+        let kind = match scalar {
+            ScalarType::Date => TemporalKind::Date,
+            ScalarType::DateTime => TemporalKind::DateTime,
+            ScalarType::MysqlDate => TemporalKind::MysqlDate,
+            ScalarType::MysqlDateTime => TemporalKind::MysqlDateTime,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            value: TemporalLiteralValue::ZeroDate,
+            scale: 0,
+        })
+    }
+
+    pub fn string_length(&self) -> i32 {
+        let length = match self.kind {
+            TemporalKind::Date | TemporalKind::MysqlDate => return 10,
+            TemporalKind::DateTime | TemporalKind::MysqlDateTime => 19,
+            TemporalKind::Time => {
+                let value = match self.value {
+                    TemporalLiteralValue::Encoded(value) => value,
+                    _ => 0,
+                };
+                let extra_hour_digit = value.unsigned_abs() >= 100 * 60 * 60 * 1_000_000;
+                8 + i32::from(value < 0) + i32::from(extra_hour_digit)
+            }
+        };
+        length + i32::from(self.scale) + i32::from(self.scale > 0)
+    }
+
+    pub fn ty(&self) -> ColumnType {
+        ColumnType {
+            scalar: match self.kind {
+                TemporalKind::Date => ScalarType::Date,
+                TemporalKind::Time => ScalarType::Time,
+                TemporalKind::DateTime => ScalarType::DateTime,
+                TemporalKind::MysqlDate => ScalarType::MysqlDate,
+                TemporalKind::MysqlDateTime => ScalarType::MysqlDateTime,
+            },
+            nullable: false,
+            precision: -1,
+            scale: self.scale,
+            length: -1,
+            length_in_characters: false,
+            collation: BINARY_COLLATION,
+        }
+    }
+}
+
+impl Window {
+    pub fn ty(&self) -> Option<ColumnType> {
+        self.ty
+    }
+
+    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.arguments
+            .iter()
+            .chain(&self.specification.partition)
+            .chain(self.specification.order.iter().map(|key| &key.expression))
+            .chain(
+                self.frame_offsets
+                    .iter()
+                    .flatten()
+                    .map(|offset| &offset.value),
+            )
+    }
+}
+
+impl ConcatSyntax<&str> {
+    pub fn own_names(self) -> ConcatSyntax<Box<[u8]>> {
+        match self {
+            Self::Function(name) => ConcatSyntax::Function(name.as_bytes().into()),
+            Self::Operator => ConcatSyntax::Operator,
+            Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
+        }
+    }
+}
+
+impl Comparison {
+    pub fn from_binary(operator: BinaryOperator) -> Option<Self> {
+        Some(match operator {
+            BinaryOperator::Equal => Self::Equal,
+            BinaryOperator::NullSafeEqual => Self::NullSafeEqual,
+            BinaryOperator::NotEqual => Self::NotEqual,
+            BinaryOperator::Less => Self::Less,
+            BinaryOperator::LessEqual => Self::LessEqual,
+            BinaryOperator::Greater => Self::Greater,
+            BinaryOperator::GreaterEqual => Self::GreaterEqual,
+            _ => return None,
+        })
+    }
+}
+
+impl LogicalOperator {
+    pub fn read_operands<'sql>(
+        operator: BinaryOperator,
+        left: &'sql Node,
+        right: &'sql Node,
+    ) -> Option<(Self, impl Iterator<Item = &'sql Node>)> {
+        let logical = match operator {
+            BinaryOperator::LogicalAnd => Self::And,
+            BinaryOperator::LogicalOr => Self::Or,
+            BinaryOperator::LogicalXor => Self::Xor,
+            _ => return None,
+        };
+        let mut pending = vec![right, left];
+        let operands = std::iter::from_fn(move || {
+            while let Some(node) = pending.pop() {
+                if let Some((_, left, right)) = node
+                    .binary_expression()
+                    .filter(|(kind, ..)| *kind == operator && logical != Self::Xor)
+                {
+                    pending.extend([right, left]);
+                } else {
+                    return Some(node);
+                }
+            }
+            None
+        });
+        Some((logical, operands))
+    }
+}
+
+impl Expression {
+    pub fn value_width(&self) -> usize {
+        match self {
+            Self::Row(items) => items.len(),
+            Self::Subquery { width, .. } => *width,
+            _ => 1,
+        }
+    }
+
+    pub fn uses_parameter(&self) -> bool {
+        match self {
+            Self::Parameter(_) | Self::Subquery { .. } => true,
+            Self::MatchAgainst { search, .. } => search.uses_parameter(),
+            Self::ElasticMatch {
+                columns,
+                search,
+                options,
+            } => {
+                search.uses_parameter()
+                    || options.uses_parameter()
+                    || columns.iter().any(|(_, boost)| boost.uses_parameter())
+            }
+            Self::Quantified { query, .. } => query.uses_parameter(),
+            Self::Arithmetic(expression) => {
+                expression.left.uses_parameter() || expression.right.uses_parameter()
+            }
+            Self::Case(case) => case.expressions().any(Self::uses_parameter),
+            Self::Bitwise { operands, .. }
+            | Self::Numeric { operands, .. }
+            | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. }
+            | Self::Power { operands, .. }
+            | Self::Logarithm { operands, .. }
+            | Self::IfNull { operands, .. }
+            | Self::Concat { operands, .. }
+            | Self::CaseConversion { operands, .. }
+            | Self::StringLength { operands, .. }
+            | Self::StringInteger { operands, .. }
+            | Self::Trim { operands, .. }
+            | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
+            | Self::Coalesce { operands, .. }
+            | Self::NullIf { operands, .. }
+            | Self::ArrayCall { operands, .. }
+            | Self::ArrayLambda { operands, .. }
+            | Self::MapCall { operands, .. }
+            | Self::VectorCall { operands, .. } => operands.iter().any(Self::uses_parameter),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => {
+                value.uses_parameter()
+            }
+            Self::Aggregate(aggregate) => aggregate
+                .arguments
+                .iter()
+                .chain(aggregate.order.iter().map(|key| &key.expression))
+                .any(Expression::uses_parameter),
+            Self::Window(window) => window.expressions().any(Expression::uses_parameter),
+            Self::Predicate(predicate) => predicate.uses_parameter(),
+            Self::Row(items) => items.iter().any(Expression::uses_parameter),
+            _ => false,
+        }
+    }
+
+    pub fn scalar_type(&self) -> Option<ColumnType> {
+        let (scalar, length, precision) = match self {
+            Self::DefaultColumn(column) => return column.scalar_type(),
+            Self::InsertedValue(column) => return Some(column.ty),
+            Self::InsertSelectColumn { ty, .. } => return *ty,
+            Self::Column(value) | Self::OuterColumn { value, .. } => {
+                let ty = value.ty();
+                return (ty.scalar != ScalarType::Untyped).then_some(ty);
+            }
+            Self::Parameter(BoundParameter::Value {
+                ty: ParameterType::Scalar(ty),
+                ..
+            }) => return Some(*ty),
+            Self::SignedInteger {
+                length, precision, ..
+            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
+            Self::UnsignedInteger {
+                length, precision, ..
+            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
+            Self::Arithmetic(expression) => return expression.ty,
+            Self::Cast { output, .. } => return output.scalar_type(),
+            Self::Collate { ty, .. } => return *ty,
+            Self::Numeric { ty, .. }
+            | Self::Round { ty, .. }
+            | Self::IfNull { ty, .. }
+            | Self::Coalesce { ty, .. }
+            | Self::Truncate { ty, .. }
+            | Self::Power { ty, .. }
+            | Self::Logarithm { ty, .. }
+            | Self::JsonDocument { ty, .. }
+            | Self::NullIf { ty, .. }
+            | Self::Concat { ty, .. }
+            | Self::CaseConversion { ty, .. }
+            | Self::StringLength { ty, .. }
+            | Self::StringInteger { ty, .. }
+            | Self::Trim { ty, .. }
+            | Self::StringEdit { ty, .. } => return *ty,
+            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
+                return Some(ColumnType {
+                    scalar: ScalarType::Float64,
+                    nullable: true,
+                    precision: -1,
+                    scale: -1,
+                    length: -1,
+                    length_in_characters: false,
+                    collation: BINARY_COLLATION,
+                })
+            }
+            Self::MapCall { ty, .. }
+            | Self::ArrayCall { ty, .. }
+            | Self::ArrayLambda { ty, .. }
+            | Self::VectorCall { ty, .. } => return *ty,
+            Self::Bitwise { ty, .. } => return *ty,
+            Self::Case(case) => return case.ty,
+            Self::Literal(literal) => return Some(literal.ty),
+            Self::TemporalLiteral(literal) => return Some(literal.ty()),
+            Self::Aggregate(aggregate) => return aggregate.ty,
+            Self::Window(window) => return window.ty(),
+            Self::OutputColumn { ty, .. }
+            | Self::OuterOutput { ty, .. }
+            | Self::Subquery { ty, .. } => return *ty,
+            Self::Predicate(predicate) => return Some(predicate.ty()),
+            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
+            Self::Null
+            | Self::Negate(_)
+            | Self::DateUnit(_)
+            | Self::UserVariable(_)
+            | Self::Parameter(_)
+            | Self::Row(_)
+            | Self::Quantified { .. }
+            | Self::LambdaParameter(_) => return None,
+        };
+        Some(ColumnType {
+            scalar,
+            nullable: false,
+            precision,
+            scale: 0,
+            length: i32::from(length),
+            length_in_characters: false,
+            collation: BINARY_COLLATION,
+        })
+    }
+}
+
+impl Predicate {
+    pub fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
+        match self {
+            Self::NullTest { operand, .. }
+            | Self::AutoIncrementNullTest { operand, .. }
+            | Self::Not(operand)
+            | Self::Truth(operand)
+            | Self::Exists { query: operand, .. } => test(operand),
+            Self::Compare { left, right, .. } => test(left) || test(right),
+            Self::Like(operands) => operands.iter().any(test),
+            Self::Logical { operands, .. } => operands.iter().any(test),
+            Self::Between {
+                subject,
+                lower,
+                upper,
+                ..
+            } => test(subject) || test(lower) || test(upper),
+            Self::Membership {
+                subject, values, ..
+            } => test(subject) || values.iter().any(test),
+        }
+    }
+
+    pub fn uses_parameter(&self) -> bool {
+        self.any_operand(Expression::uses_parameter)
+    }
+
+    pub fn ty(&self) -> ColumnType {
+        if let Self::Like([subject, pattern, _]) = self {
+            return ColumnType {
+                scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
+                nullable: [subject, pattern]
+                    .iter()
+                    .any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
+                precision: 1,
+                scale: 0,
+                length: 1,
+                length_in_characters: false,
+                collation: 63,
+            };
+        }
+        let nullable = !matches!(
+            self,
+            Self::NullTest { .. }
+                | Self::AutoIncrementNullTest {
+                    match_last_insert_id: false,
+                    ..
+                }
+                | Self::Exists { .. }
+                | Self::Compare {
+                    operator: Comparison::NullSafeEqual,
+                    ..
+                }
+        ) && self
+            .any_operand(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+        ColumnType {
+            scalar: ScalarType::Integer(Signed(Bits32)),
+            nullable,
+            precision: 1,
+            scale: 0,
+            length: 1,
+            length_in_characters: false,
+            collation: 63,
+        }
+    }
+}
+
+impl BoundCase {
+    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.operand
+            .iter()
+            .chain(self.arms.iter().flatten())
+            .chain(std::iter::once(&self.otherwise))
+    }
+}

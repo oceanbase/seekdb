@@ -91,11 +91,15 @@ impl<P> Sources<P> {
             .map(|(_, node)| node)
     }
 
-    pub fn single_root(&self) -> Option<&Source<P>> {
+    pub fn root_id(&self) -> Option<SourceId> {
         let [id] = self.roots.as_slice() else {
             return None;
         };
-        self.get(*id)
+        Some(*id)
+    }
+
+    pub fn single_root(&self) -> Option<&Source<P>> {
+        self.get(self.root_id()?)
     }
 }
 
@@ -130,3 +134,17 @@ impl CoalescedColumn {
         }
     }
 }
+
+mod expression;
+pub use expression::*;
+
+/// Bound relational input for native read planning, independent of the binder.
+pub struct LogicalQuery<'sql> {
+    pub sources: Sources<Predicate>,
+    pub filter: Vec<Predicate>,
+    pub projection: Vec<OutputColumn<'sql>>,
+    pub limit: Option<BoundLimit>,
+}
+
+mod predicate_rules;
+pub use predicate_rules::same_comparison_type;

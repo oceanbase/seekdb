@@ -14,24 +14,31 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use crate::predicate::same_comparison_type;
-use crate::types::{ColumnType, ScalarType};
 use crate::{BoundParameter, Comparison, Expression, LogicalOperator, ParameterType, Predicate};
+use sql_types::column::{ColumnType, ScalarType};
 
 impl Predicate {
-    pub(crate) fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
+    pub fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
         if values.len() == 1 {
             Self::Compare {
-                operator: if negated { Comparison::NotEqual } else { Comparison::Equal },
+                operator: if negated {
+                    Comparison::NotEqual
+                } else {
+                    Comparison::Equal
+                },
                 left: subject,
                 right: values.pop().unwrap(),
             }
         } else {
-            Self::Membership { subject, values, negated }
+            Self::Membership {
+                subject,
+                values,
+                negated,
+            }
         }
     }
 
-    pub(crate) fn between(
+    pub fn between(
         subject: Expression,
         lower: Expression,
         upper: Expression,
@@ -97,7 +104,8 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
         ) => true,
         (Expression::Literal(left), Expression::Literal(right)) => {
             same_decimal_bound_type(left.ty, right.ty)
-                || (left.form == crate::LiteralForm::Double && right.form == crate::LiteralForm::Double)
+                || (left.form == crate::LiteralForm::Double
+                    && right.form == crate::LiteralForm::Double)
         }
         (Expression::TemporalLiteral(left), Expression::TemporalLiteral(right)) => {
             left.kind == right.kind
@@ -126,7 +134,18 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
 
 fn same_decimal_bound_type(left: ColumnType, right: ColumnType) -> bool {
     // The decimal comparison type is independent of the scale of either constant.
-    matches!(left.scalar, ScalarType::Decimal | ScalarType::CompactDecimal)
+    matches!(
+        left.scalar,
+        ScalarType::Decimal | ScalarType::CompactDecimal
+    ) && left.scalar == right.scalar
+        && left.collation == right.collation
+}
+
+pub fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
+    // Matching scalar kinds do not establish compatible ENUM or SET member lists.
+    !left.scalar.is_enum_or_set()
         && left.scalar == right.scalar
         && left.collation == right.collation
+        && left.scale == right.scale
+        && left.length_in_characters == right.length_in_characters
 }

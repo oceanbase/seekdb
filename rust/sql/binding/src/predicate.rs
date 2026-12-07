@@ -12,111 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::Signed, IntegerWidth::Bits32};
 use sql_parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::ScalarType;
 use crate::{
     BindError, ColumnScope, Expression,
     QueryContext, ValueRef,
 };
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Comparison {
-    Equal,
-    NullSafeEqual,
-    NotEqual,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
-}
+pub use sql_logical_plan::Comparison;
 
-impl Comparison {
-    pub(crate) fn from_binary(operator: BinaryOperator) -> Option<Self> {
-        Some(match operator {
-            BinaryOperator::Equal => Self::Equal,
-            BinaryOperator::NullSafeEqual => Self::NullSafeEqual,
-            BinaryOperator::NotEqual => Self::NotEqual,
-            BinaryOperator::Less => Self::Less,
-            BinaryOperator::LessEqual => Self::LessEqual,
-            BinaryOperator::Greater => Self::Greater,
-            BinaryOperator::GreaterEqual => Self::GreaterEqual,
-            _ => return None,
-        })
-    }
-}
+pub use sql_logical_plan::LogicalOperator;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum LogicalOperator {
-    And,
-    Or,
-    Xor,
-}
-
-impl LogicalOperator {
-    pub(crate) fn read_operands<'sql>(
-        operator: BinaryOperator,
-        left: &'sql Node,
-        right: &'sql Node,
-    ) -> Option<(Self, impl Iterator<Item = &'sql Node>)> {
-        let logical = match operator {
-            BinaryOperator::LogicalAnd => Self::And,
-            BinaryOperator::LogicalOr => Self::Or,
-            BinaryOperator::LogicalXor => Self::Xor,
-            _ => return None,
-        };
-        let mut pending = vec![right, left];
-        let operands = std::iter::from_fn(move || {
-            while let Some(node) = pending.pop() {
-                if let Some((_, left, right)) = node.binary_expression().filter(|(kind, ..)| {
-                    *kind == operator && logical != Self::Xor
-                }) {
-                    pending.extend([right, left]);
-                } else {
-                    return Some(node);
-                }
-            }
-            None
-        });
-        Some((logical, operands))
-    }
-}
-
-#[derive(Clone, PartialEq)]
-pub enum Predicate {
-    NullTest {
-        operand: Expression,
-        negated: bool,
-    },
-    AutoIncrementNullTest { operand: Expression, match_last_insert_id: bool },
-    Compare {
-        operator: Comparison,
-        left: Expression,
-        right: Expression,
-    },
-    Like([Expression; 3]),
-    Logical {
-        operator: LogicalOperator,
-        operands: Vec<Expression>,
-    },
-    Not(Expression),
-    Between {
-        subject: Expression,
-        lower: Expression,
-        upper: Expression,
-        negated: bool,
-    },
-    Membership {
-        subject: Expression,
-        values: Vec<Expression>,
-        negated: bool,
-    },
-    Exists { query: Expression, negated: bool },
-    Truth(Expression),
-}
+pub use sql_logical_plan::Predicate;
 
 pub(crate) struct ImplicitLikeEscape {
     pub(crate) text: &'static [u8],
@@ -130,8 +40,22 @@ pub(crate) fn implicit_like_escape(no_backslash_escapes: bool, binary_pattern: b
     ImplicitLikeEscape { text, replace_with }
 }
 
-impl Predicate {
-    pub(crate) fn like(
+pub(crate) trait BindPredicate: Sized {
+    fn like(
+        operands: [Expression; 2],
+        escape: Option<Expression>,
+        negated: bool,
+        binary_pattern: bool,
+        context: QueryContext<'_>,
+    ) -> Option<Self>;
+    fn null_test(
+        operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
+        sql_auto_is_null: bool,
+    ) -> Self;
+}
+
+impl BindPredicate for Predicate {
+    fn like(
         [subject, mut pattern]: [Expression; 2],
         escape: Option<Expression>,
         negated: bool,
@@ -202,60 +126,6 @@ impl Predicate {
         }
     }
 
-    pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
-        match self {
-            Self::NullTest { operand, .. } | Self::AutoIncrementNullTest { operand, .. }
-            | Self::Not(operand) | Self::Truth(operand)
-            | Self::Exists { query: operand, .. } => {
-                test(operand)
-            }
-            Self::Compare { left, right, .. } => test(left) || test(right),
-            Self::Like(operands) => operands.iter().any(test),
-            Self::Logical { operands, .. } => operands.iter().any(test),
-            Self::Between {
-                subject,
-                lower,
-                upper,
-                ..
-            } => test(subject) || test(lower) || test(upper),
-            Self::Membership {
-                subject, values, ..
-            } => test(subject) || values.iter().any(test),
-        }
-    }
-
-    pub(crate) fn uses_parameter(&self) -> bool {
-        self.any_operand(Expression::uses_parameter)
-    }
-
-    pub(crate) fn ty(&self) -> ColumnType {
-        if let Self::Like([subject, pattern, _]) = self {
-            return ColumnType {
-                scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
-                nullable: [subject, pattern].iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
-                precision: 1, scale: 0, length: 1, length_in_characters: false, collation: 63,
-            };
-        }
-        let nullable = !matches!(
-            self,
-            Self::NullTest { .. } | Self::AutoIncrementNullTest { match_last_insert_id: false, .. }
-                | Self::Exists { .. }
-                | Self::Compare {
-                    operator: Comparison::NullSafeEqual,
-                    ..
-                }
-        ) && self
-            .any_operand(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
-        ColumnType {
-            scalar: ScalarType::Integer(Signed(Bits32)),
-            nullable,
-            precision: 1,
-            scale: 0,
-            length: 1,
-            length_in_characters: false,
-            collation: 63,
-        }
-    }
 }
 
 pub(crate) enum PredicateInput<'sql> {
@@ -459,7 +329,11 @@ impl<'sql> PredicateInput<'sql> {
                     }
                     values.push(value);
                 }
-                Predicate::membership(subject, values, *negated)
+                if context.defer_predicate_rewrite {
+                    Predicate::Membership { subject, values, negated: *negated }
+                } else {
+                    Predicate::membership(subject, values, *negated)
+                }
             }
             Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
                 let operands = [bind!(subject), bind!(pattern)];
@@ -476,7 +350,11 @@ impl<'sql> PredicateInput<'sql> {
                 {
                     return Ok(None);
                 }
-                Predicate::between(subject, lower, upper, *negated)
+                if context.defer_predicate_rewrite {
+                    Predicate::Between { subject, lower, upper, negated: *negated }
+                } else {
+                    Predicate::between(subject, lower, upper, *negated)
+                }
             }
         };
         Ok(Some(predicate))
@@ -542,6 +420,10 @@ impl<'sql> Conditions<'sql> {
             let Some(predicate) = input.bind(scope, context, location, parameters)? else {
                 return Ok(None);
             };
+            if context.defer_predicate_rewrite {
+                result.push(predicate);
+                continue;
+            }
             match predicate {
                 Predicate::Logical {
                     operator: LogicalOperator::And,
@@ -564,14 +446,8 @@ pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 
-pub(crate) fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
-    // Matching scalar kinds do not establish compatible ENUM or SET member lists.
-    !left.scalar.is_enum_or_set()
-        && left.scalar == right.scalar
-        && left.collation == right.collation
-        && left.scale == right.scale
-        && left.length_in_characters == right.length_in_characters
-}
+pub use sql_logical_plan::same_comparison_type;
+
 
 fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
     // Explicit predicates use the operator's coercion of labels or numeric values.

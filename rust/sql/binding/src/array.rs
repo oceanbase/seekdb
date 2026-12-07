@@ -24,39 +24,14 @@ use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 const COLLECTION_COLLATION: u16 = 46;
 const MAX_COLLECTION_LENGTH: i32 = 536_870_911;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrayFunction {
-    Construct,
-    Length,
-    Cardinality,
-    Sum,
-    Average,
-    Min,
-    Max,
-    Contains,
-    Membership,
-    ElementAt,
-    Position,
-    ToString,
-    Concat,
-    Distinct,
-    Compact,
-    Sort,
-    Slice,
-    Append,
-    Prepend,
-    Remove,
-    Overlaps,
-    ContainsAll,
-    Difference,
-    Range,
-    Union,
-    Intersect,
-    Except,
+pub use sql_logical_plan::ArrayFunction;
+
+pub(crate) trait BindArray: Sized {
+    fn read(node: &Node) -> Option<(Self, &[Node])>;
 }
 
-impl ArrayFunction {
-    pub(crate) fn read(node: &Node) -> Option<(Self, &[Node])> {
+impl BindArray for ArrayFunction {
+    fn read(node: &Node) -> Option<(Self, &[Node])> {
         if let Some(elements) = node.array_literal_elements() {
             return Some((Self::Construct, elements));
         }

@@ -14,14 +14,12 @@
 
 mod aggregate;
 mod logical_plan;
-mod optimizer;
 mod arithmetic;
 mod array;
 mod bridge;
 mod case;
 mod constraint;
 pub mod catalog;
-pub mod native_program;
 mod cte;
 mod defaults;
 mod delete;
@@ -100,9 +98,9 @@ pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use logical_plan::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundStatement, BoundTable, BoundValuesColumn,
-    BoundWriteFrom, ConcatSyntax, Expression, OutputColumn, Source, Sources,
+    BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub use sql_logical_plan::{BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub use sql_logical_plan::{Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -119,6 +117,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 #[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
     pub(crate) native_parallel_hint: bool,
+    defer_predicate_rewrite: bool,
     pub decimal_literals: bool,
     pub mysql_dates: bool,
     pub sql_auto_is_null: bool,
@@ -174,6 +173,7 @@ impl Default for QueryContext<'_> {
     fn default() -> Self {
         Self {
             native_parallel_hint: false,
+            defer_predicate_rewrite: false,
             decimal_literals: false,
             mysql_dates: false,
             sql_auto_is_null: false,
@@ -346,6 +346,22 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
             .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
     }
+}
+
+/// Bind a native read while leaving executable predicate rewrites to the optimizer.
+pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql sql_parser::Node,
+    source: &'sql [u8],
+    mut context: QueryContext<'sql>,
+    catalog: &C,
+) -> Result<Option<sql_logical_plan::LogicalQuery<'sql>>, BindError<C::Error>> {
+    context.defer_predicate_rewrite = true;
+    Ok(bind_query(node, source, context, catalog)?.map(|bound| sql_logical_plan::LogicalQuery {
+        sources: bound.sources,
+        filter: bound.filter,
+        projection: bound.projection,
+        limit: bound.limit,
+    }))
 }
 
 /// Binds a query using the original SQL for field names.

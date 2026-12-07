@@ -18,6 +18,8 @@ rust_library(
         "//rust/catalog/metadata:catalog_metadata",
         "//rust/sql/binding:sql_binding",
         "//rust/sql/optimizer:sql_optimizer",
+        "//rust/sql/codegen:sql_codegen",
+        "//rust/sql/logical-plan:sql_logical_plan",
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/executor:sql_executor",
         "//rust/runtime/logger:logger",

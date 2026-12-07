@@ -29,7 +29,7 @@ use crate::native_bridge::ffi::{
     NativeTextResult, NativeTextRow,
 };
 use crate::native_catalog::{CatalogError, Table, name_matches};
-use sql_binding::native_program::ProgramError;
+use sql_codegen::ProgramError;
 use crate::native_transaction::{ExecutionError, IndexStorage, RowSelection, Statement};
 use sql_binding::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
 use sql_binding::{BindError, ParameterFacts, ParameterLookup, ProjectionTemplate};
@@ -47,6 +47,10 @@ impl From<CatalogError> for QueryError {
 
 impl From<ProgramError> for QueryError {
     fn from(error: ProgramError) -> Self { Self::Program(error) }
+}
+
+impl From<sql_optimizer::Unsupported> for QueryError {
+    fn from(_: sql_optimizer::Unsupported) -> Self { Self::Unsupported }
 }
 
 type AccessPath = physical_plan::TableAccess<IndexStorage>;
@@ -91,7 +95,7 @@ pub(crate) fn literal_limit(query: sql_parser::query::Query<'_>) -> Result<u64, 
 
 pub(crate) fn plan(
     catalog: &mut crate::native_catalog::Catalog<'_>, input: crate::select::Input,
-    index_hints: &[Node], bound: sql_binding::BoundQuery<'_>, parallel: bool,
+    index_hints: &[Node], bound: sql_logical_plan::LogicalQuery<'_>, parallel: bool,
 ) -> Result<Plan, QueryError> {
     let crate::select::Input { table, alias, slots: ids, key_id, .. } = input;
     use sql_parser::query::{index_hint_kind, index_hint_names};
@@ -112,11 +116,11 @@ pub(crate) fn plan(
         _ if allowed(b"PRIMARY") => sql_optimizer::IndexPolicy::AllowPrimary,
         _ => sql_optimizer::IndexPolicy::ExcludePrimary,
     };
-    let root = sql_optimizer::plan_table(&bound, table, &ids, key_id, policy, parallel, |table, base_key| {
-        for fact in catalog.indexes(table)? {
+    let optimized = sql_optimizer::optimize_table(bound, key_id, policy, parallel, |filter, base_key| {
+        for fact in catalog.indexes(&table)? {
             if allowed(&fact.name) {
                 if let Some(storage) = Statement::index_storage(catalog, fact, base_key)? {
-                    if let Some(value) = sql_optimizer::index_search_key(&bound.filter, storage.key_column) {
+                    if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
                         return Ok::<_, QueryError>(Some((storage, value)));
                     }
                 }
@@ -124,10 +128,12 @@ pub(crate) fn plan(
         }
         Ok(None)
     })?;
+    let sql_codegen::GeneratedQuery { root, projection } =
+        sql_codegen::generate(optimized, [(table, &ids)])?;
     let ReadSource::Table { table, .. } = &root.input.input else { return Err(QueryError::Unsupported) };
     let (database, table_name) = table.names();
-    let mut fields = Vec::with_capacity(bound.projection.len());
-    for (slot, item) in bound.projection.into_iter().enumerate() {
+    let mut fields = Vec::with_capacity(projection.len());
+    for (slot, item) in projection.into_iter().enumerate() {
         let column = root.input.project.output.column(slot).ok_or(QueryError::Unsupported)?;
         let (kind, size, unsigned) = wire_type(column.ty)?;
         fields.push(NativeTextColumn {
@@ -267,7 +273,7 @@ pub(crate) fn scalar_error(error: impl Into<sql_scalar::Error>) -> ExecutionErro
 mod tests {
     use super::*;
     use sql_binding::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
-    use sql_binding::native_program::Lowering;
+    use sql_codegen::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
 
     #[test]

@@ -13,19 +13,14 @@
 // limitations under the License.
 
 use sql_parser::{
-    FrameBound, FrameIntervalUnit, FrameUnit, LiteralKind, Node,
+    FrameBound, FrameUnit, LiteralKind, Node,
     expression::{FrameEndpoint, WindowFrame},
 };
 
 use crate::scalar::OperandInput;
-use crate::{Expression, QueryContext};
+use crate::QueryContext;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Frame {
-    pub unit: FrameUnit,
-    pub start: FrameBound,
-    pub end: FrameBound,
-}
+pub use sql_logical_plan::Frame;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExplicitFrame {
@@ -40,17 +35,9 @@ pub(crate) struct BoundFrame {
     pub offsets: [Option<Box<BoundFrameOffset>>; 2],
 }
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct BoundFrameOffset {
-    pub value: Expression,
-    pub interval_unit: Option<Box<BoundIntervalUnit>>,
-}
+pub use sql_logical_plan::BoundFrameOffset;
 
-#[derive(Clone, PartialEq)]
-pub(crate) struct BoundIntervalUnit {
-    pub unit: FrameIntervalUnit,
-    pub spelling: Vec<u8>,
-}
+pub use sql_logical_plan::BoundIntervalUnit;
 
 pub(crate) struct FrameInput<'sql> {
     pub shape: ExplicitFrame,

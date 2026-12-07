@@ -22,27 +22,17 @@ use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ArithmeticOperator {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    IntegerDivide,
-    Modulo,
+pub use sql_logical_plan::ArithmeticOperator;
+
+pub use sql_logical_plan::Arithmetic;
+
+pub(crate) trait BindArithmeticOperator: Sized {
+    fn from_syntax(operator: BinaryOperator) -> Option<Self>;
+    fn adjusts_literal_precision(self) -> bool;
 }
 
-#[derive(Clone, PartialEq)]
-pub struct Arithmetic {
-    pub operator: ArithmeticOperator,
-    pub left: Expression,
-    pub right: Expression,
-    /// File-driven SET arithmetic gets its operand types during execution setup.
-    pub ty: Option<ColumnType>,
-}
-
-impl ArithmeticOperator {
-    pub(crate) fn from_syntax(operator: BinaryOperator) -> Option<Self> {
+impl BindArithmeticOperator for ArithmeticOperator {
+    fn from_syntax(operator: BinaryOperator) -> Option<Self> {
         match operator {
             BinaryOperator::Add => Some(Self::Add),
             BinaryOperator::Subtract => Some(Self::Subtract),
@@ -54,13 +44,22 @@ impl ArithmeticOperator {
         }
     }
 
-    pub(crate) fn adjusts_literal_precision(self) -> bool {
+    fn adjusts_literal_precision(self) -> bool {
         matches!(self, Self::Add | Self::Subtract | Self::Divide)
     }
 }
 
-impl Arithmetic {
-    pub(crate) fn bind(
+pub(crate) trait BindArithmetic: Sized {
+    fn bind(
+        operator: ArithmeticOperator,
+        left: Expression,
+        right: Expression,
+        context: QueryContext<'_>,
+    ) -> Option<Expression>;
+}
+
+impl BindArithmetic for Arithmetic {
+    fn bind(
         operator: ArithmeticOperator,
         left: Expression,
         right: Expression,
@@ -227,8 +226,12 @@ impl ArithmeticOperand {
     }
 }
 
-impl Expression {
-    pub(crate) fn with_numeric_signs(mut self, negations: usize) -> Self {
+pub(crate) trait NumericSigns: Sized {
+    fn with_numeric_signs(self, negations: usize) -> Self;
+}
+
+impl NumericSigns for Expression {
+    fn with_numeric_signs(mut self, negations: usize) -> Self {
         if negations == 0 {
             return self;
         }

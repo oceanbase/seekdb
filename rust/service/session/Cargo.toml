@@ -8,6 +8,8 @@ publish = false
 transactions = { path = "../../transaction/transactions" }
 catalog-metadata = { path = "../../catalog/metadata" }
 sql-optimizer = { path = "../../sql/optimizer" }
+sql-codegen = { path = "../../sql/codegen" }
+sql-logical-plan = { path = "../../sql/logical-plan" }
 table-scan = { path = "../../storage/table-scan" }
 row-data = { path = "../../shared/row-data" }
 cxx = "=1.0.202"

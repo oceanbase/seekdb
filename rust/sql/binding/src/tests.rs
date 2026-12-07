@@ -30,7 +30,7 @@ fn native_signed_arithmetic_lowers_literals_at_smallint_boundary() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().unwrap();
-    let mut lowering = crate::native_program::Lowering::new(&[]);
+    let mut lowering = sql_codegen::Lowering::new(&[]);
     let roots = query.projection.iter().map(|item| {
         lowering.expression(&item.expression).unwrap_or_else(|error| {
             let ty = item.expression.scalar_type().unwrap();

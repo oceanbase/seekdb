@@ -4,7 +4,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "sql_logical_plan",
-    srcs = ["src/lib.rs"],
+    srcs = glob(["src/*.rs"]),
     edition = "2021",
-    deps = ["//rust/shared/sql-types:sql_types"],
+    deps = ["//rust/shared/sql-types:sql_types", "//rust/sql/parser:sql_parser"],
 )

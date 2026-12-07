@@ -19,23 +19,19 @@ use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_in
 use crate::types::{ColumnType, ScalarType};
 use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
 
-#[derive(Clone, PartialEq)]
-pub struct BoundCase {
-    pub operand: Option<Expression>,
-    pub arms: Vec<[Expression; 2]>,
-    pub otherwise: Expression,
-    pub ty: Option<ColumnType>,
+pub use sql_logical_plan::BoundCase;
+
+pub(crate) trait BindCase: Sized {
+    fn bind_parts<T, E>(
+        operand: Option<T>,
+        arms: impl ExactSizeIterator<Item = (T, T)>,
+        otherwise: Option<T>,
+        bind: impl FnMut(T) -> Result<Option<Expression>, BindError<E>>,
+    ) -> Result<Option<Self>, BindError<E>>;
 }
 
-impl BoundCase {
-    pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
-        self.operand
-            .iter()
-            .chain(self.arms.iter().flatten())
-            .chain(std::iter::once(&self.otherwise))
-    }
-
-    pub(crate) fn bind_parts<T, E>(
+impl BindCase for BoundCase {
+    fn bind_parts<T, E>(
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,

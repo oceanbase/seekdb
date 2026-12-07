@@ -12,21 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Choose a physical table access from bound equality predicates and eligible indexes.
+//! Rewrite bound predicates and select access paths using logical column identities.
 
-use physical_plan::{
-    IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
-    TableAccess,
+mod rewrite;
+
+use row_data::Value;
+use sql_logical_plan::{
+    ColumnRef, Comparison, Expression, LiteralForm, LogicalQuery, Predicate, RelationId, Source,
+    SourceId, ValueRef,
 };
-use row_data::{ColumnDesc, RowLayout, Value};
-use sql_binding::native_program::{Lowering, ProgramError};
-use sql_binding::{BoundQuery, Comparison, Expression, Predicate, RelationId, Source};
-use sql_logical_plan::{ColumnRef, LiteralForm, ValueRef};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
-use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
-    TextCollation, TextType,
-};
+use sql_types::{CollationCoercibility, TextCollation, TextType};
+
+#[derive(Debug)]
+pub struct Unsupported;
+
+pub struct OptimizedQuery<'sql, I> {
+    pub query: LogicalQuery<'sql>,
+    pub strategy: ReadStrategy<I>,
+}
+
+pub enum ReadStrategy<I> {
+    Table {
+        relation: RelationId,
+        access: AccessStrategy<I>,
+    },
+    IndexNestedLoop {
+        outer_key: ColumnRef,
+        inner: RelationId,
+        index: I,
+        conditions: SourceId,
+    },
+}
+
+pub enum AccessStrategy<I> {
+    Full,
+    PrimaryKey(i64),
+    Index { storage: I, value: Value },
+    ParallelScan,
+}
 
 /// Index hints after the session resolves their names against the table.
 pub enum IndexPolicy {
@@ -43,20 +67,21 @@ fn read_access<I, E>(
     base_key: Option<u64>,
     policy: IndexPolicy,
     find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
-) -> Result<Option<TableAccess<I>>, E> {
-    let base = base_access(filter, base_key);
-    if matches!(base, RowSelection::PrimaryKey(_)) && matches!(policy, IndexPolicy::Automatic) {
-        return Ok(Some(TableAccess::Base(base)));
+) -> Result<Option<AccessStrategy<I>>, E> {
+    let base = primary_key_lookup(filter, base_key)
+        .map_or(AccessStrategy::Full, AccessStrategy::PrimaryKey);
+    if matches!(base, AccessStrategy::PrimaryKey(_)) && matches!(policy, IndexPolicy::Automatic) {
+        return Ok(Some(base));
     }
     if let Some(key) = base_key {
         if let Some((storage, value)) = find_index(key)? {
-            return Ok(Some(TableAccess::Index { storage, value }));
+            return Ok(Some(AccessStrategy::Index { storage, value }));
         }
     }
     Ok(match policy {
         IndexPolicy::ForceIndex => None,
-        IndexPolicy::ExcludePrimary => Some(TableAccess::Base(RowSelection::Full)),
-        IndexPolicy::Automatic | IndexPolicy::AllowPrimary => Some(TableAccess::Base(base)),
+        IndexPolicy::ExcludePrimary => Some(AccessStrategy::Full),
+        IndexPolicy::Automatic | IndexPolicy::AllowPrimary => Some(base),
     })
 }
 
@@ -80,14 +105,13 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
         })
 }
 
-pub fn base_access(filter: &[Predicate], key_id: Option<u64>) -> RowSelection {
-    let key = key_id.and_then(|id| {
+pub fn primary_key_lookup(filter: &[Predicate], key_id: Option<u64>) -> Option<i64> {
+    key_id.and_then(|id| {
         equalities(filter, id).find_map(|(_, expression)| match expression {
             Expression::SignedInteger { value, .. } => Some(*value),
             _ => None,
         })
-    });
-    key.map_or(RowSelection::Full, RowSelection::PrimaryKey)
+    })
 }
 
 pub fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
@@ -115,52 +139,47 @@ pub fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
     })
 }
 
-pub fn plan_table<T, I, E: From<ProgramError>>(
-    query: &BoundQuery<'_>,
-    table: T,
-    slots: &[u64],
+pub fn optimize_table<I, E: From<Unsupported>>(
+    mut query: LogicalQuery<'_>,
     primary_key: Option<u64>,
     policy: IndexPolicy,
     parallel: bool,
-    find_index: impl FnOnce(&T, u64) -> Result<Option<(I, Value)>, E>,
-) -> Result<PhysicalQuery<T, I>, E> {
-    if !matches!(
-        query.sources.single_root(),
-        Some(Source::Table(RelationId(0)))
-    ) {
-        return Err(ProgramError::Unsupported.into());
-    }
-    let access = match read_access(&query.filter, primary_key, policy, |key| {
-        find_index(&table, key)
-    })? {
-        Some(TableAccess::Base(RowSelection::Full)) if parallel => TableAccess::ParallelScan,
-        Some(access) => access,
-        None => return Err(ProgramError::Unsupported.into()),
+    find_index: impl FnOnce(&[Predicate], u64) -> Result<Option<(I, Value)>, E>,
+) -> Result<OptimizedQuery<'_, I>, E> {
+    let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
+        return Err(Unsupported.into());
     };
-    project_query(
+    let relation = *relation;
+    rewrite::query(&mut query);
+    let access = match read_access(&query.filter, primary_key, policy, |key| {
+        find_index(&query.filter, key)
+    })? {
+        Some(AccessStrategy::Full) if parallel => AccessStrategy::ParallelScan,
+        Some(access) => access,
+        None => return Err(Unsupported.into()),
+    };
+    Ok(OptimizedQuery {
         query,
-        Lowering::new(slots),
-        &[],
-        ReadSource::Table { table, access },
-    )
-    .map_err(Into::into)
+        strategy: ReadStrategy::Table { relation, access },
+    })
 }
 
-pub fn plan_join<T, I, E: From<ProgramError>>(
-    query: &BoundQuery<'_>,
-    [outer, inner]: [T; 2],
-    [outer_slots, inner_slots]: [&[u64]; 2],
-    find_index: impl FnOnce(&T, u64, u64) -> Result<Option<I>, E>,
-) -> Result<PhysicalQuery<T, I>, E> {
+pub fn optimize_join<I, E: From<Unsupported>>(
+    mut query: LogicalQuery<'_>,
+    primary_key: u64,
+    find_index: impl FnOnce(u64, u64) -> Result<Option<I>, E>,
+) -> Result<OptimizedQuery<'_, I>, E> {
+    rewrite::query(&mut query);
+    let root = query.sources.root_id().ok_or(Unsupported)?;
     let Some(Source::Join {
         kind,
         left,
         right,
         conditions,
         keys,
-    }) = query.sources.single_root()
+    }) = query.sources.get(root)
     else {
-        return Err(ProgramError::Unsupported.into());
+        return Err(Unsupported.into());
     };
     if !matches!(
         *kind,
@@ -172,7 +191,7 @@ pub fn plan_join<T, I, E: From<ProgramError>>(
         )
         || !keys.is_empty()
     {
-        return Err(ProgramError::Unsupported.into());
+        return Err(Unsupported.into());
     }
     let [Predicate::Compare {
         operator: Comparison::Equal,
@@ -180,7 +199,7 @@ pub fn plan_join<T, I, E: From<ProgramError>>(
         right: Expression::Column(ValueRef::Column(right)),
     }] = conditions.as_slice()
     else {
-        return Err(ProgramError::Unsupported.into());
+        return Err(Unsupported.into());
     };
     let (outer_key, inner_key) = if left.relation == RelationId(0) {
         (left, right)
@@ -192,105 +211,73 @@ pub fn plan_join<T, I, E: From<ProgramError>>(
         || outer_key.ty.scalar != inner_key.ty.scalar
         || outer_key.ty.collation != inner_key.ty.collation
     {
-        return Err(ProgramError::Unsupported.into());
+        return Err(Unsupported.into());
     }
-    let outer_slot = outer_slots
-        .iter()
-        .position(|id| *id == outer_key.id)
-        .ok_or(ProgramError::Unsupported)?;
-    let primary_key = *inner_slots.first().ok_or(ProgramError::Unsupported)?;
-    let index = find_index(&inner, primary_key, inner_key.id)?.ok_or(ProgramError::Unsupported)?;
-    let input = IndexJoin {
-        outer,
-        inner,
-        outer_slot,
+    let index = find_index(primary_key, inner_key.id)?.ok_or(Unsupported)?;
+    let strategy = ReadStrategy::IndexNestedLoop {
+        outer_key: *outer_key,
+        inner: inner_key.relation,
         index,
+        conditions: root,
     };
-    project_query(
-        query,
-        Lowering::join(outer_slots, inner_slots),
-        conditions,
-        ReadSource::Join(input),
-    )
-    .map_err(Into::into)
+    Ok(OptimizedQuery { query, strategy })
 }
 
-fn project_query<I>(
-    query: &BoundQuery<'_>,
-    mut lowering: Lowering<'_>,
-    join_conditions: &[Predicate],
-    input: I,
-) -> Result<LimitPlan<ProjectPlan<I>>, ProgramError> {
-    let count = match &query.limit {
-        None => u64::MAX,
-        Some(limit) if limit.offset.is_none() => match &limit.count.expression {
-            Expression::SignedInteger { value, .. } => {
-                u64::try_from(*value).map_err(|_| ProgramError::Unsupported)?
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_logical_plan::{SourceId, Sources};
+    use sql_types::{IntegerType, IntegerWidth};
+
+    #[test]
+    fn singleton_membership_becomes_a_primary_key_lookup() {
+        let relation = RelationId(0);
+        let root = SourceId(0);
+        let column = ColumnRef {
+            relation,
+            id: 17,
+            generated: false,
+            ty: sql_types::column::ColumnType {
+                scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+                nullable: false,
+                precision: 11,
+                scale: 0,
+                length: 11,
+                length_in_characters: false,
+                collation: BINARY_COLLATION,
+            },
+        };
+        let query = LogicalQuery {
+            sources: Sources {
+                nodes: vec![(root, Source::Table(relation))],
+                roots: vec![root],
+            },
+            filter: vec![Predicate::Membership {
+                subject: Expression::Column(ValueRef::Column(column)),
+                values: vec![Expression::SignedInteger {
+                    value: 7,
+                    length: 1,
+                    precision: 1,
+                }],
+                negated: false,
+            }],
+            projection: vec![],
+            limit: None,
+        };
+        let plan = optimize_table::<(), Unsupported>(
+            query,
+            Some(column.id),
+            IndexPolicy::Automatic,
+            false,
+            |_, _| panic!("the primary-key lookup needs no secondary index"),
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.strategy,
+            ReadStrategy::Table {
+                access: AccessStrategy::PrimaryKey(7),
+                ..
             }
-            Expression::UnsignedInteger { value, .. } => *value,
-            _ => return Err(ProgramError::Unsupported),
-        },
-        _ => return Err(ProgramError::Unsupported),
-    };
-    let filter = join_conditions
-        .iter()
-        .chain(&query.filter)
-        .map(|p| lowering.predicate(p))
-        .collect::<Result<_, _>>()?;
-    let mut slots = Vec::with_capacity(query.projection.len());
-    let mut columns = Vec::with_capacity(query.projection.len());
-    for item in &query.projection {
-        columns.push(output_column(&item.expression)?);
-        slots.push(lowering.expression(&item.expression)?);
+        ));
     }
-    let project = Projection {
-        expressions: lowering.finish()?,
-        filter,
-        projection: slots,
-        output: RowLayout::new(columns),
-    };
-    Ok(LimitPlan {
-        count,
-        input: ProjectPlan { input, project },
-    })
-}
-
-fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-    let result = |ty, nullable| Ok(ColumnDesc { ty, nullable });
-    let ty = match expression {
-        Expression::Column(column) => column.ty(),
-        Expression::Literal(literal) => literal.ty,
-        Expression::Arithmetic(arithmetic) => arithmetic.ty.ok_or(ProgramError::Unsupported)?,
-        Expression::SignedInteger { .. } | Expression::Boolean(_) => return result(signed, false),
-        Expression::UnsignedInteger { .. } => return result(unsigned, false),
-        Expression::Predicate(_) | Expression::Negate(_) => return result(signed, true),
-        Expression::Null => return result(SqlType::Null, true),
-        _ => return Err(ProgramError::Unsupported),
-    };
-    let coercibility = if matches!(expression, Expression::Literal(_)) {
-        CollationCoercibility::Coercible
-    } else {
-        CollationCoercibility::Implicit
-    };
-    let logical = match ty.scalar {
-        ScalarType::Integer(IntegerType::Signed(width)) => {
-            SqlType::Integer(IntegerType::Signed(width))
-        }
-        ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
-            SqlType::Varchar(CharacterType {
-                max_chars: ty.length as u32,
-                text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
-            })
-        }
-        ScalarType::Varchar if ty.collation == BINARY_COLLATION => {
-            SqlType::Varbinary(BinaryStringType {
-                max_bytes: ty.length as u32,
-                coercibility,
-            })
-        }
-        _ => return Err(ProgramError::Unsupported),
-    };
-    result(logical, ty.nullable)
 }

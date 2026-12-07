@@ -23,7 +23,7 @@ use sql_types::{CollationCoercibility, SqlType};
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeMutation};
 use crate::native_catalog::{Access, Session, Table};
-use sql_binding::native_program::Lowering;
+use sql_codegen::Lowering;
 use crate::native_query::{BindingSnapshot, QueryError, binding_column, binding_error, matches_filter, scalar_error};
 use crate::native_transaction::{ExecutionError, RowSelection, Statement, StorageTable};
 use crate::native_transaction::storage::logical_type;
@@ -119,7 +119,8 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
         }
         BoundStatement::Update(update) => {
             let predicates = predicate_list(update.filter.map_err(binding_error)?, has_filter)?;
-            select = sql_optimizer::base_access(&predicates, ids.first().copied());
+            select = sql_optimizer::primary_key_lookup(&predicates, ids.first().copied())
+                .map_or(RowSelection::Full, RowSelection::PrimaryKey);
             filter = predicates.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
             let mut seen = std::collections::HashSet::new();
             let mut assignments = Vec::new();
@@ -134,7 +135,8 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
         }
         BoundStatement::Delete(delete) => {
             let predicates = predicate_list(delete.filter.map_err(binding_error)?, has_filter)?;
-            select = sql_optimizer::base_access(&predicates, ids.first().copied());
+            select = sql_optimizer::primary_key_lookup(&predicates, ids.first().copied())
+                .map_or(RowSelection::Full, RowSelection::PrimaryKey);
             filter = predicates.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
             Mutation::Delete
         }

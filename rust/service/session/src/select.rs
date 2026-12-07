@@ -167,7 +167,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
     }
     let snapshot = Snapshot(inputs);
     let context = QueryContext::for_session(session.database_name(), parallel);
-    let bound = sql_binding::bind_query(node, sql, context, &snapshot)
+    let bound = sql_binding::bind_logical_query(node, sql, context, &snapshot)
         .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
     match bound.sources.single_root() {

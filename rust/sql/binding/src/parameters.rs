@@ -14,7 +14,6 @@
 
 use sql_parser::Node;
 
-use crate::types::ColumnType;
 
 pub enum ParameterLookup {
     Prepare,
@@ -23,28 +22,13 @@ pub enum ParameterLookup {
     Unsupported,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum ParameterType {
-    Null,
-    Scalar(ColumnType),
-}
+pub use sql_logical_plan::ParameterType;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum BoundParameter {
-    Prepare { index: usize },
-    Value { index: usize, ty: ParameterType },
-}
+pub use sql_logical_plan::BoundParameter;
 
 pub trait ParameterFacts {
     fn parameter(&self, index: usize) -> ParameterLookup;
     fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate>;
 }
 
-pub struct ProjectionTemplate {
-    pub name: Vec<u8>,
-    pub questions: Vec<usize>,
-    pub parameters: Vec<usize>,
-    pub negative_parameters: Vec<usize>,
-    pub escaped_string: bool,
-    pub null_literal: bool,
-}
+pub use sql_logical_plan::ProjectionTemplate;

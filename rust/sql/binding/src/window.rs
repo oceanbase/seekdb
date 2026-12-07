@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::scalar::ExpressionScope;
+use crate::aggregate::BindAggregate;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use sql_parser::{expression::WindowSpec, query::SortDirection};
@@ -20,7 +22,7 @@ use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use crate::types::{ColumnType, ScalarType};
 use crate::window_frame::{
-    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, Frame, FrameError,
+    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,
 };
 use crate::{
@@ -28,23 +30,15 @@ use crate::{
     ValueRef,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WindowFunction {
-    RowNumber,
-    Rank,
-    DenseRank,
-    PercentRank,
-    CumeDist,
-    Ntile,
-    FirstValue,
-    LastValue,
-    NthValue,
-    Lead,
-    Lag,
-    Aggregate(AggregateFunction),
+pub use sql_logical_plan::WindowFunction;
+
+pub(crate) trait BindWindow: Sized {
+    fn accepts_arguments(self, count: usize) -> bool;
+    fn uses_frame(self) -> bool;
+    fn requires_constant(self, index: usize) -> bool;
 }
 
-impl WindowFunction {
+impl BindWindow for WindowFunction {
     fn accepts_arguments(self, count: usize) -> bool {
         match self {
             Self::Ntile | Self::FirstValue | Self::LastValue => count == 1,
@@ -67,26 +61,9 @@ impl WindowFunction {
     }
 }
 
-#[derive(Clone, PartialEq)]
-pub struct Window {
-    pub function: WindowFunction,
-    pub arguments: Vec<Expression>,
-    pub(crate) distinct: bool,
-    ty: Option<ColumnType>,
-    pub specification: BoundWindowSpec,
-    pub frame: Frame,
-    pub(crate) frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
-    pub frame_written: bool,
-    pub from_first: bool,
-    pub ignore_nulls: bool,
-}
+pub use sql_logical_plan::Window;
 
-#[derive(Clone, Default, PartialEq)]
-pub struct BoundWindowSpec {
-    pub partition: Vec<Expression>,
-    pub order: Vec<BoundOrder>,
-    pub sort_text: Vec<u8>,
-}
+pub use sql_logical_plan::BoundWindowSpec;
 
 #[derive(Debug)]
 pub enum WindowError {
@@ -107,26 +84,15 @@ pub enum WindowError {
     InheritedOrder { name: Vec<u8>, parent: Vec<u8> },
 }
 
-impl Window {
-    pub(crate) fn ty(&self) -> Option<ColumnType> {
-        self.ty
-    }
-
-    pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
-        self.arguments
-            .iter()
-            .chain(&self.specification.partition)
-            .chain(self.specification.order.iter().map(|key| &key.expression))
-            .chain(
-                self.frame_offsets
-                    .iter()
-                    .flatten()
-                    .map(|offset| &offset.value),
-            )
-    }
+pub(crate) trait WindowResultType: Sized {
+    fn result_type(
+        self,
+        arguments: &[Expression],
+        context: QueryContext<'_>,
+    ) -> Option<ColumnType>;
 }
 
-impl WindowFunction {
+impl WindowResultType for WindowFunction {
     fn result_type(
         self,
         arguments: &[Expression],

@@ -1885,9 +1885,22 @@ dependencies = [
  "cxx",
  "json",
  "logger",
+ "sql-codegen",
  "sql-decimal",
  "sql-logical-plan",
  "sql-parser",
+ "sql-scalar",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-codegen"
+version = "0.1.0"
+dependencies = [
+ "physical-plan",
+ "row-data",
+ "sql-logical-plan",
+ "sql-optimizer",
  "sql-scalar",
  "sql-types",
 ]
@@ -1923,6 +1936,7 @@ dependencies = [
 name = "sql-logical-plan"
 version = "0.1.0"
 dependencies = [
+ "sql-parser",
  "sql-types",
 ]
 
@@ -1948,9 +1962,7 @@ dependencies = [
 name = "sql-optimizer"
 version = "0.1.0"
 dependencies = [
- "physical-plan",
  "row-data",
- "sql-binding",
  "sql-logical-plan",
  "sql-types",
 ]
@@ -1985,7 +1997,9 @@ dependencies = [
  "ring",
  "row-data",
  "sql-binding",
+ "sql-codegen",
  "sql-executor",
+ "sql-logical-plan",
  "sql-optimizer",
  "sql-parser",
  "sql-scalar",

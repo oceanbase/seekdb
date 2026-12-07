@@ -18,15 +18,14 @@ use crate::Expression;
 use crate::array::{collection_type, constructor_type};
 use crate::types::{ArrayElement, ColumnType, ScalarType};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapFunction {
-    Construct,
-    Keys,
-    Values,
+pub use sql_logical_plan::MapFunction;
+
+pub(crate) trait BindMap: Sized {
+    fn read(node: &Node) -> Option<(Self, &[Node])>;
 }
 
-impl MapFunction {
-    pub(crate) fn read(node: &Node) -> Option<(Self, &[Node])> {
+impl BindMap for MapFunction {
+    fn read(node: &Node) -> Option<(Self, &[Node])> {
         if let Some(entries) = node.map_literal_entries() {
             return Some((Self::Construct, entries));
         }

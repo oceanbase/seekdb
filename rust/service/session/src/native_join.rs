@@ -22,18 +22,18 @@ use crate::native_bridge::ffi::{NativePointColumn, NativeTextColumn};
 use crate::native_catalog::Catalog;
 use crate::native_query::{wire_type, QueryError};
 use crate::native_transaction::Statement;
-use sql_binding::{
+use sql_logical_plan::{
     Expression, RelationId,
     ValueRef,
 };
 
 pub(crate) fn plan(
     catalog: &mut Catalog<'_>, [outer, inner]: [crate::select::Input; 2],
-    bound: sql_binding::BoundQuery<'_>,
+    bound: sql_logical_plan::LogicalQuery<'_>,
 ) -> Result<Plan, QueryError> {
-    let root = sql_optimizer::plan_join(
-        &bound, [outer.table, inner.table], [&outer.slots, &inner.slots], |table, primary, column| {
-            for fact in catalog.indexes(table)? {
+    let optimized = sql_optimizer::optimize_join(
+        bound, inner.key_id.ok_or(QueryError::Unsupported)?, |primary, column| {
+            for fact in catalog.indexes(&inner.table)? {
                 if let Some(index) = Statement::index_storage(catalog, fact, primary)?
                     .filter(|index| index.key_column == column)
                 {
@@ -43,9 +43,11 @@ pub(crate) fn plan(
             Ok(None)
         },
     )?;
+    let sql_codegen::GeneratedQuery { root, projection } =
+        sql_codegen::generate(optimized, [(outer.table, &outer.slots), (inner.table, &inner.slots)])?;
     let ReadSource::Join(join) = &root.input.input else { return Err(QueryError::Unsupported) };
-    let mut fields = Vec::with_capacity(bound.projection.len());
-    for (slot, item) in bound.projection.into_iter().enumerate() {
+    let mut fields = Vec::with_capacity(projection.len());
+    for (slot, item) in projection.into_iter().enumerate() {
         let column = root.input.project.output.column(slot).ok_or(QueryError::Unsupported)?;
         let (kind, size, is_unsigned) = wire_type(column.ty)?;
         let (database, table, original_table) = match &item.expression {

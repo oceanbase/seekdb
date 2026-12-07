@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::arithmetic::BindArithmeticOperator;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},

@@ -5,4 +5,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
+sql-parser = { path = "../parser" }
 sql-types = { path = "../../shared/sql-types" }

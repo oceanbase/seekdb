@@ -12,19 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::scalar::ExpressionScope;
 use sql_parser::{Node, NodeKind};
 
 use crate::scalar::OperandInput;
 use crate::types::{ColumnType, ScalarType};
 use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LambdaFunction {
-    Map,
-    Filter,
-    First,
-    SortBy,
-}
+pub use sql_logical_plan::LambdaFunction;
 
 pub(crate) struct LambdaInput<'sql> {
     function: LambdaFunction,

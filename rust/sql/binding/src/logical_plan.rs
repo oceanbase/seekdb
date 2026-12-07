@@ -16,13 +16,10 @@
 
 use std::borrow::Cow;
 
-use sql_parser::expression::CastTarget;
 use crate::{
-    options, sources, vector, Aggregate, Arithmetic, ArrayFunction, BindingWarning, BoundCase,
-    BoundCommonTable, BoundDelete, BoundGrouping, BoundInsert, BoundLimit, BoundLiteral, BoundOrder,
-    BoundParameter, BoundSet, BoundTemporalLiteral, BoundUpdate, CastOutput, ColumnRef,
-    ColumnType, CommonTableRef, LambdaFunction, MapFunction, OutputTarget, PartitionSelection,
-    Predicate, ProjectionTemplate, QueryLock, SelectOptions, ValueRef, VectorFunction, Window,
+    options, sources, vector, BindingWarning, BoundCommonTable, BoundDelete, BoundGrouping,
+    BoundInsert, BoundLimit, BoundOrder, BoundSet, BoundUpdate, ColumnType, CommonTableRef,
+    Expression, OutputTarget, PartitionSelection, Predicate, QueryLock, SelectOptions, ValueRef,
 };
 
 pub type Source = sql_logical_plan::Source<Predicate>;
@@ -113,147 +110,8 @@ pub struct BoundTable<'sql> {
     pub(crate) partitions: Option<Box<PartitionSelection>>,
 }
 
-pub struct OutputColumn<'sql> {
-    pub expression: Expression,
-    pub source_name: Cow<'sql, [u8]>,
-    pub display_name: Cow<'sql, [u8]>,
-    pub from_star: bool,
-    pub explicit_alias: bool,
-    pub parameter_template: Option<Box<ProjectionTemplate>>,
-}
+pub use sql_logical_plan::OutputColumn;
 
-#[derive(Clone, PartialEq)]
-pub enum Expression {
-    Null,
-    Literal(Box<BoundLiteral>),
-    TemporalLiteral(BoundTemporalLiteral),
-    DateUnit(Vec<u8>),
-    UserVariable(Vec<u8>),
-    Boolean(bool),
-    Parameter(BoundParameter),
-    Column(ValueRef),
-    DefaultColumn(Box<Expression>),
-    InsertedValue(ColumnRef),
-    InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
-    OuterColumn { levels: usize, value: ValueRef },
-    OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
-    Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
-    Quantified { query: Box<Expression>, any: bool },
-    SignedInteger {
-        value: i64,
-        length: i16,
-        precision: i16,
-    },
-    UnsignedInteger {
-        value: u64,
-        length: i16,
-        precision: i16,
-    },
-    Arithmetic(Box<Arithmetic>),
-    Negate(Box<Expression>),
-    LambdaParameter(usize),
-    ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Numeric {
-        function: sql_parser::expression::NumericFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Truncate { operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Power { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Logarithm { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    StringEdit {
-        function: sql_parser::expression::StringEditFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    Trim {
-        function: sql_parser::expression::TrimFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    StringLength {
-        kind: sql_parser::expression::StringLengthKind,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    StringInteger {
-        function: sql_parser::expression::StringIntegerFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    JsonDocument {
-        function: sql_parser::expression::JsonDocumentFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-        returning_collation: u16,
-    },
-    CaseConversion { uppercase: bool, name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },
-    NullIf { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    MatchAgainst {
-        mode: sql_parser::FulltextMode,
-        columns: Box<[ValueRef]>,
-        search: Box<Expression>,
-    },
-    ElasticMatch {
-        columns: Box<[(ValueRef, Expression)]>,
-        search: Box<Expression>,
-        options: Box<Expression>,
-    },
-    MatchScore,
-    MapCall { function: MapFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Cast {
-        value: Box<Expression>,
-        target: CastTarget,
-        output: CastOutput,
-    },
-    Collate { value: Box<Expression>, collation: u16, ty: Option<ColumnType> },
-    Case(Box<BoundCase>),
-    Aggregate(Box<Aggregate>),
-    Window(Box<Window>),
-    Predicate(Box<Predicate>),
-    Row(Vec<Expression>),
-    OutputColumn {
-        index: usize,
-        ty: Option<ColumnType>,
-    },
-}
+pub use sql_logical_plan::ConcatSyntax;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum ConcatSyntax<Name> {
-    Function(Name),
-    Operator,
-    WithSeparator(Name),
-}
-
-impl ConcatSyntax<&str> {
-    pub(crate) fn own_names(self) -> ConcatSyntax<Box<[u8]>> {
-        match self {
-            Self::Function(name) => ConcatSyntax::Function(name.as_bytes().into()),
-            Self::Operator => ConcatSyntax::Operator,
-            Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BitwiseOperator {
-    And,
-    Or,
-    Xor,
-    ShiftLeft,
-    ShiftRight,
-    Not,
-}
+pub use sql_logical_plan::BitwiseOperator;

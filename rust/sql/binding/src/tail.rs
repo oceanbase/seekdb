@@ -27,22 +27,11 @@ pub enum OrderParameter {
     Constant,
 }
 
-#[derive(Clone, PartialEq)]
-pub struct BoundOrder {
-    pub expression: Expression,
-    pub descending: bool,
-    pub nulls_first: bool,
-}
+pub use sql_logical_plan::BoundOrder;
 
-pub struct BoundLimit {
-    pub count: LimitValue,
-    pub offset: Option<LimitValue>,
-}
+pub use sql_logical_plan::BoundLimit;
 
-pub struct LimitValue {
-    pub expression: Expression,
-    pub cast_signed: bool,
-}
+pub use sql_logical_plan::LimitValue;
 
 pub struct BoundTail {
     pub order: Vec<BoundOrder>,

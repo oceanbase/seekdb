@@ -29,7 +29,7 @@ use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
 use crate::native_ddl;
 use crate::native_mutation;
-use sql_binding::native_program::ProgramError;
+use sql_codegen::ProgramError;
 use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};

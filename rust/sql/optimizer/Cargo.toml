@@ -5,8 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-physical-plan = { path = "../physical-plan" }
 row-data = { path = "../../shared/row-data" }
-sql-binding = { path = "../binding" }
 sql-logical-plan = { path = "../logical-plan" }
 sql-types = { path = "../../shared/sql-types" }

@@ -12,9 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::arithmetic::NumericSigns;
+use crate::arithmetic::BindArithmeticOperator;
+use crate::arithmetic::BindArithmetic;
+use crate::array::BindArray;
+use crate::map::BindMap;
+use crate::vector::BindVector;
 use std::borrow::Cow;
 
-use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits32, Bits64}};
+use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
 use sql_parser::expression::{
     CastTarget, JsonDocumentFunction, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TemporalCastKind, TrimFunction,
@@ -32,7 +38,7 @@ use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
     BoundParameter, BoundTemporalLiteral, ColumnScope, Expression, LiteralForm, ParameterLookup,
-    ParameterType, QueryContext, TemporalConversionError, TemporalKind, TemporalValue, ValueRef,
+    QueryContext, TemporalConversionError, TemporalKind, TemporalValue, ValueRef,
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
@@ -74,27 +80,7 @@ pub(crate) fn name_case_collation(
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum CastOutput {
-    Known(ColumnType),
-    Deferred { collation: u16 },
-}
-
-impl CastOutput {
-    pub(crate) fn collation(self) -> u16 {
-        match self {
-            Self::Known(ty) => ty.collation,
-            Self::Deferred { collation } => collation,
-        }
-    }
-
-    fn scalar_type(self) -> Option<ColumnType> {
-        match self {
-            Self::Known(ty) => Some(ty),
-            Self::Deferred { .. } => None,
-        }
-    }
-}
+pub use sql_logical_plan::CastOutput;
 
 pub(crate) fn cast_target_collation(
     target: CastTarget,
@@ -1231,46 +1217,14 @@ impl<'sql> OperandInput<'sql> {
     }
 }
 
-impl Expression {
-    pub(crate) fn value_width(&self) -> usize {
-        match self {
-            Self::Row(items) => items.len(),
-            Self::Subquery { width, .. } => *width,
-            _ => 1,
-        }
-    }
-    pub(crate) fn uses_parameter(&self) -> bool {
-        match self {
-            Self::Parameter(_) | Self::Subquery { .. } => true,
-            Self::MatchAgainst { search, .. } => search.uses_parameter(),
-            Self::ElasticMatch { columns, search, options } => search.uses_parameter() || options.uses_parameter()
-                || columns.iter().any(|(_, boost)| boost.uses_parameter()),
-            Self::Quantified { query, .. } => query.uses_parameter(),
-            Self::Arithmetic(expression) => {
-                expression.left.uses_parameter() || expression.right.uses_parameter()
-            }
-            Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. }
-            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
-            | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
-            | Self::JsonDocument { operands, .. }
-            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
-            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
-            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
-                operands.iter().any(Self::uses_parameter),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_parameter(),
-            Self::Aggregate(aggregate) => aggregate.arguments.iter()
-                .chain(aggregate.order.iter().map(|key| &key.expression))
-                .any(Expression::uses_parameter),
-            Self::Window(window) => window.expressions().any(Expression::uses_parameter),
-            Self::Predicate(predicate) => predicate.uses_parameter(),
-            Self::Row(items) => items.iter().any(Expression::uses_parameter),
-            _ => false,
-        }
-    }
+pub(crate) trait ExpressionScope: Sized {
+    fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool;
+    fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool;
+    fn has_window(&self, scope: &Namespace<'_, '_>) -> bool;
+}
 
-    pub(crate) fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
+impl ExpressionScope for Expression {
+    fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::OuterColumn { .. } | Self::OuterOutput { .. } |
             Self::Subquery { .. } | Self::Quantified { .. } => true,
@@ -1294,7 +1248,7 @@ impl Expression {
         }
     }
 
-    pub(crate) fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool {
+    fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::Aggregate(_) => true,
             Self::Window(window) => window.expressions().any(|value| value.has_aggregate(scope)),
@@ -1318,7 +1272,7 @@ impl Expression {
         }
     }
 
-    pub(crate) fn has_window(&self, scope: &Namespace<'_, '_>) -> bool {
+    fn has_window(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
@@ -1339,59 +1293,6 @@ impl Expression {
         }
     }
 
-    pub fn scalar_type(&self) -> Option<ColumnType> {
-        let (scalar, length, precision) = match self {
-            Self::DefaultColumn(column) => return column.scalar_type(),
-            Self::InsertedValue(column) => return Some(column.ty),
-            Self::InsertSelectColumn { ty, .. } => return *ty,
-            Self::Column(value) | Self::OuterColumn { value, .. } => {
-                let ty = value.ty();
-                return (ty.scalar != ScalarType::Untyped).then_some(ty);
-            }
-            Self::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(ty),
-                ..
-            }) => return Some(*ty),
-            Self::SignedInteger {
-                length, precision, ..
-            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
-            Self::UnsignedInteger {
-                length, precision, ..
-            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
-            Self::Arithmetic(expression) => return expression.ty,
-            Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Collate { ty, .. } => return *ty,
-            Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
-            | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
-            | Self::JsonDocument { ty, .. }
-            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringInteger { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
-            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
-                scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
-                length_in_characters: false, collation: BINARY_COLLATION,
-            }),
-            Self::MapCall { ty, .. } | Self::ArrayCall { ty, .. } | Self::ArrayLambda { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
-            Self::Bitwise { ty, .. } => return *ty,
-            Self::Case(case) => return case.ty,
-            Self::Literal(literal) => return Some(literal.ty),
-            Self::TemporalLiteral(literal) => return Some(literal.ty()),
-            Self::Aggregate(aggregate) => return aggregate.ty,
-            Self::Window(window) => return window.ty(),
-            Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
-            Self::Predicate(predicate) => return Some(predicate.ty()),
-            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
-            Self::Null | Self::Negate(_) | Self::DateUnit(_) | Self::UserVariable(_) | Self::Parameter(_)
-            | Self::Row(_) | Self::Quantified { .. } | Self::LambdaParameter(_) => return None,
-        };
-        Some(ColumnType {
-            scalar,
-            nullable: false,
-            precision,
-            scale: 0,
-            length: i32::from(length),
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        })
-    }
 }
 
 fn bind_match_column<'sql, E>(
@@ -2904,8 +2805,12 @@ fn literal_substring_range(start: i64, count: i64, char_count: i64) -> (usize, u
     }
 }
 
-impl BitwiseOperator {
-    pub(crate) fn from_binary(operator: BinaryOperator) -> Option<Self> {
+pub(crate) trait BindBitwise: Sized {
+    fn from_binary(operator: BinaryOperator) -> Option<Self>;
+}
+
+impl BindBitwise for BitwiseOperator {
+    fn from_binary(operator: BinaryOperator) -> Option<Self> {
         Some(match operator {
             BinaryOperator::BitAnd => Self::And,
             BinaryOperator::BitOr => Self::Or,
