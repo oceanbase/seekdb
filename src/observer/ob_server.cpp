@@ -711,9 +711,6 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     if (OB_SUCC(ret) && OB_FAIL(tablet_operator_.init(&local_store_))) {
       LOG_ERROR("tablet table operator init failed", KR(ret));
     }
-    if (OB_SUCC(ret) && OB_FAIL(init_autoincrement_service())) {
-      LOG_ERROR("init auto-increment service failed", KR(ret));
-    }
     if (OB_SUCC(ret) && OB_FAIL(init_tablet_autoincrement_service())) {
       LOG_ERROR("init auto-increment service failed", KR(ret));
     }
