@@ -468,14 +468,7 @@ int StandbyModule::Impl::prepare_promotion_replay(uint64_t cutover_scn, int64_t 
 
 int StandbyModule::Impl::prepare_primary_storage(int64_t deadline_us)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObStandbyRoleTransitionService::prepare_primary_storage(deadline_us))) {
-  } else {
-    host_->reset_max_id_cache();
-  }
-  return ret;
+  return is_inited_ ? ObStandbyRoleTransitionService::prepare_primary_storage(deadline_us) : OB_NOT_INIT;
 }
 
 int StandbyModule::Impl::publish_primary_storage()

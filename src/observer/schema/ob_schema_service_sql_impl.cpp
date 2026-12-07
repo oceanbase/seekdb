@@ -33,6 +33,7 @@
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "share/ob_sql_client_decorator.h"
 #include "lib/container/ob_array_helper.h"
+#include "lib/worker.h"
 
 #define COMMON_SQL              "SELECT * FROM %s"
 #define COMMON_SCHEMA_SQL         "SELECT * FROM %s WHERE 1 = 1"
@@ -3258,7 +3259,7 @@ int ObSchemaServiceSQLImpl::get_table_latest_schema_versions(
   return ret;
 }
 
-// this timeout context will take effective when ObTimeoutCtx/THIS_WORKER.timeout is not set.
+// An existing timeout context or request deadline takes precedence.
 int ObSchemaServiceSQLImpl::set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &ctx)
 {
   int ret = OB_SUCCESS;
@@ -3273,7 +3274,7 @@ int ObSchemaServiceSQLImpl::set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &c
   }
   if (OB_SUCC(ret)) {
     const int64_t ori_ctx_timeout = ctx.get_timeout();
-    const int64_t ori_worker_timeout = THIS_WORKER.get_timeout_ts();
+    const int64_t ori_worker_timeout = lib::Worker::deadline_for_thread();
     if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, timeout))) {
     }
     FLOG_INFO("[REFRESH_SCHEMA] try set refresh schema timeout ctx",
