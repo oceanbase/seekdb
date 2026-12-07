@@ -241,7 +241,7 @@ public:
 public:
   const storage_io::ServiceHandle &io_service() const { return *io_service_; }
   int validate_io_threads();
-  void destroy();
+  void destroy(bool manage_logger = true);
 
   bool is_stopped();
   int wait_until_refreshed(
@@ -280,7 +280,7 @@ private:
   friend class storage_io::StartupCatalog;
   friend class storage_io::RuntimeConfiguration;
   void set_stop();
-  int stop();
+  int stop(bool manage_logger = true);
 
 private:
   ObServer();
@@ -298,7 +298,8 @@ private:
   int configure_storage(const ObServerOptions &opts, bool &need_initialize,
       const std::function<int()> &configure_instance);
   int prepare_storage_configuration(const ObServerOptions &opts,
-      const std::function<int()> &configure_instance);
+      const std::function<int()> &configure_instance,
+      const std::function<int()> &start_logger = {});
   int initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
       rust::Slice<const table_access::BootstrapVariableRow> variables,
       rust::Fn<void()> prepare_log_output,

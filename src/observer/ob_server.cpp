@@ -613,7 +613,8 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
 }
 
 int ObServer::prepare_storage_configuration(const ObServerOptions &opts,
-    const std::function<int()> &configure_instance)
+    const std::function<int()> &configure_instance,
+    const std::function<int()> &start_logger)
 {
   gctx_.set_embedded_mode(opts.embedded_);
   FLOG_INFO("[OBSERVER_NOTICE] start to init observer");
@@ -629,7 +630,7 @@ int ObServer::prepare_storage_configuration(const ObServerOptions &opts,
   // Config loading can fail before the rest of the server is initialized.
   // Start the log writer first so the offending config key is
   // recorded in observer.log.
-  if (OB_FAIL(OB_LOGGER.init())) {
+  if (OB_FAIL(start_logger ? start_logger() : OB_LOGGER.init())) {
     LOG_ERROR("async log init error", KR(ret));
   }
   if (OB_SUCC(ret) && 0 != allocator_config_ret) {
@@ -759,7 +760,7 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
   return ret;
 }
 
-void ObServer::destroy()
+void ObServer::destroy(bool manage_logger)
 {
   // observer.destroy() be called under two scenarios:
   // 1. main() exit
@@ -778,11 +779,13 @@ void ObServer::destroy()
   if (!has_destroy_ && has_stopped_) {
 
 
-    FLOG_INFO("begin to destroy OB_LOGGER");
-    OB_LOGGER.stop();
-    OB_LOGGER.wait();
-    OB_LOGGER.destroy();
-    FLOG_INFO("OB_LOGGER destroyed");
+    if (manage_logger) {
+      FLOG_INFO("begin to destroy OB_LOGGER");
+      OB_LOGGER.stop();
+      OB_LOGGER.wait();
+      OB_LOGGER.destroy();
+      FLOG_INFO("OB_LOGGER destroyed");
+    }
 
     FLOG_INFO("begin to destroy task controller");
     FLOG_INFO("task controller destroyed");
@@ -1068,7 +1071,7 @@ void ObServer::set_stop()
   FLOG_INFO("[OBSERVER_NOTICE] observer is setted to stop");
 }
 
-int ObServer::stop()
+int ObServer::stop(bool manage_logger)
 {
   int ret = OB_SUCCESS;
   int fail_ret = OB_SUCCESS;
@@ -1077,9 +1080,11 @@ int ObServer::stop()
 
 
 #ifndef __EMSCRIPTEN__
-  FLOG_INFO("begin to stop OB_LOGGER");
-  OB_LOGGER.stop();
-  FLOG_INFO("stop OB_LOGGER success");
+  if (manage_logger) {
+    FLOG_INFO("begin to stop OB_LOGGER");
+    OB_LOGGER.stop();
+    FLOG_INFO("stop OB_LOGGER success");
+  }
 #endif
 
   FLOG_INFO("begin to stop task controller");
@@ -1175,7 +1180,9 @@ int ObServer::stop()
   // alive until they finish; otherwise synchronous fallback logs allocate from
   // a stopped ring whose rolled-back entries are never reclaimed.
   ObTimerService::get_instance().wait();
-  OB_LOGGER.stop();
+  if (manage_logger) {
+    OB_LOGGER.stop();
+  }
 #endif
   return ret;
 }
@@ -1845,6 +1852,7 @@ std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept
 }
 
 int32_t EngineRuntime::configure(const EngineOptions &options,
+    rust::Fn<int32_t()> start_logger,
     rust::Fn<int32_t(const EngineOptions &, RuntimeConfiguration &)> configure_instance) noexcept
 {
   int ret = OB_SUCCESS;
@@ -1873,7 +1881,8 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
     }
     return ret;
   };
-  if (OB_FAIL(engine.prepare_storage_configuration(settings, initialize))) {
+  const auto start_logging = [&] { return start_logger() == 0 ? OB_SUCCESS : OB_ERR_SYS; };
+  if (OB_FAIL(engine.prepare_storage_configuration(settings, initialize, start_logging))) {
   } else {
     state_->phase = State::Phase::Configured;
   }
@@ -2522,9 +2531,9 @@ int32_t EngineRuntime::close() noexcept
   auto &engine = state_->engine;
   if (state_->phase >= State::Phase::Recovering) {
     engine.set_stop();
-    ret = engine.stop();
+    ret = engine.stop(false);
   }
-  engine.destroy();
+  engine.destroy(false);
   state_->phase = State::Phase::Closed;
   return ret;
 }

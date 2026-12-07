@@ -376,6 +376,7 @@ pub mod ffi {
         fn configure(
             self: Pin<&mut EngineRuntime>,
             options: &EngineOptions,
+            start_logger: fn() -> i32,
             configure_instance: fn(&EngineOptions, Pin<&mut RuntimeConfiguration>) -> i32,
         ) -> i32;
         fn startup_facts(self: &EngineRuntime) -> StorageStartupFacts;

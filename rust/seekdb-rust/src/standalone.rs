@@ -145,15 +145,47 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    serve(
+    let served = serve(
         options,
         revision,
         session_overrides,
         embedded_client_lease.as_ref(),
-    )
+    );
+    let log_status = logger::shutdown();
+    if log_status != 0 {
+        eprintln!("seekdb: logger shutdown failed: {log_status}");
+    }
+    served
 }
 
 fn serve(
+    options: Options,
+    revision: &str,
+    session_overrides: SessionOverrides,
+    embedded_client_lease: Option<&File>,
+) -> Result<(), String> {
+    table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
+        .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
+    let _catalog_role = table_access::catalog::begin_catalog_role();
+    let mut storage = new_engine_runtime();
+    if storage.is_null() {
+        return Err("allocate physical runtime".into());
+    }
+    let served = serve_with_storage(
+        storage.pin_mut(),
+        options,
+        revision,
+        session_overrides,
+        embedded_client_lease,
+    );
+    logger::set_option(logger::ASYNC, 0);
+    logger::set_option(logger::STOPPED, 1);
+    let closed = engine_status("close storage", storage.pin_mut().close());
+    served.and(closed)
+}
+
+fn serve_with_storage(
+    mut storage: Pin<&mut EngineRuntime>,
     mut options: Options,
     revision: &str,
     session_overrides: SessionOverrides,
@@ -166,18 +198,11 @@ fn serve(
     };
     let overrides = std::mem::take(&mut options.variables);
     let base_dir = std::mem::take(&mut options.base_dir);
-    table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
-        .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
-    let _catalog_role = table_access::catalog::begin_catalog_role();
-    let mut storage = new_engine_runtime();
-    if storage.is_null() {
-        return Err("allocate physical runtime".into());
-    }
     configure_startup_log(&mut options, revision)?;
     let engine_options = engine_options(options);
     engine_status(
         "configure storage",
-        storage.pin_mut().configure(&engine_options, configure_instance),
+        storage.as_mut().configure(&engine_options, logger::start, configure_instance),
     )?;
     let facts = storage.startup_facts();
     let initialize_storage = needs_storage_initialization(&base_dir, &facts)?;
@@ -199,13 +224,13 @@ fn serve(
     let standby_log_poll = StandbyLogPoll::default();
     engine_status(
         "open storage",
-        storage.pin_mut().open(role, initialize_storage, &variables, prepare_log_output, &schema_requests, &standby_log_poll),
+        storage.as_mut().open(role, initialize_storage, &variables, prepare_log_output, &schema_requests, &standby_log_poll),
     )?;
     // SAFETY: The worker drops before the engine on early return and is joined
     // explicitly before normal shutdown.
     let schema_maintenance = unsafe {
         SchemaMaintenanceWorker::start(
-            storage.as_ref().unwrap(),
+            storage.as_ref().get_ref(),
             &schema_requests,
             schema_release_interval,
         )
@@ -218,14 +243,14 @@ fn serve(
     engine_status(
         "recover storage",
         storage
-            .pin_mut()
+            .as_mut()
             .recover(role, select_storage_replay_profile, &mut replay_profile),
     )?;
     let mut publication = CatalogPublication { has_standby_target: false, standby_target: 0 };
     engine_status(
         "publish system catalog",
         storage
-            .pin_mut()
+            .as_mut()
             .publish_catalog(
                 &variables,
                 role,
@@ -251,12 +276,12 @@ fn serve(
             if matches!(startup, StandbyStartup::CatchUp { .. }) {
                 engine_status(
                     "attach standby WAL poll",
-                    storage.pin_mut().attach_standby_log_poll(),
+                    storage.as_mut().attach_standby_log_poll(),
                 )?;
             }
         }
         start_service(
-            storage.pin_mut(),
+            storage.as_mut(),
             initialize,
             session_overrides,
             embedded_client_lease,
@@ -270,8 +295,7 @@ fn serve(
         .ok_or_else(|| "standby log worker did not stop cleanly".to_owned());
     drop(schema_maintenance);
     stop_native_listener();
-    let closed = engine_status("close storage", storage.pin_mut().close());
-    served.and(replication_stopped).and(closed)
+    served.and(replication_stopped)
 }
 
 fn select_storage_replay_profile(
