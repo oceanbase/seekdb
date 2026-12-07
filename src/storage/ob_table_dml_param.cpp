@@ -25,6 +25,7 @@
 #include "storage/ob_i_store.h"
 #include "object/ob_object.h"
 #include "share/schema/ob_schema_getter_guard.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 
 namespace oceanbase
 {
@@ -149,6 +150,9 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
     schema_version_ = schema->get_schema_version();
     table_type_ = schema->get_table_type();
     lob_inrow_threshold_ = schema->get_lob_inrow_threshold();
+    // AI columns and asynchronous indexes consume the same tagged redo stream.
+    has_async_index_ = schema->get_ai_column_schema_count() > 0
+        || table_id_ == OB_ALL_AI_COLUMN_HISTORY_TID || table_id_ == OB_ALL_AI_COLUMN_TID;
   }
 
   if (OB_SUCC(ret) && schema->is_user_table() && schema->is_table_with_pk()) {

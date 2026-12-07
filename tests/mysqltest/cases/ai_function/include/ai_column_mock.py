@@ -57,7 +57,7 @@ def stop_server(port):
 
 GATE_MARKERS = {
     prompt: (prompt + ".started", prompt + ".released")
-    for prompt in ("hold-sibling", "hold-writeback", "hold-definition")
+    for prompt in ("hold-sibling", "hold-writeback", "hold-definition", "slow-old")
 }
 
 
@@ -139,13 +139,11 @@ def serve(port):
                 attempts[key] = attempts.get(key, 0) + 1
                 attempt = attempts[key]
 
-            markers = GATE_MARKERS.get(user_text)
+            markers = GATE_MARKERS.get("slow-old" if user_text.endswith(": slow-old") else user_text)
             if markers is not None:
                 started, released = markers
                 open(state_path(port, started), "a").close()
                 wait_for_marker(port, released)
-            elif "slow-old" in user_text:
-                time.sleep(1.2)
             else:
                 time.sleep(0.05)
 

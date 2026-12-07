@@ -104,7 +104,7 @@
   range: "[1,64]"
   section: OBSERVER
   edit_level: STATIC_EFFECTIVE
-  description: "the number of process-wide AI column worker threads. Range: [1, 64] in integer. Changes take effect after restart"
+  description: "maximum number of change stream batches preparing AI column results concurrently. Range: [1, 64] in integer. Changes take effect after restart"
 
 - name: server_task_queue_size
   type: INT

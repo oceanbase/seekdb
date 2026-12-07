@@ -33,13 +33,12 @@ select tags is null and score is null as group_starts_hidden
 from ai_column_p0_worker.docs where id = 1;
 group_starts_hidden
 1
-select count(*) = 2 and count(distinct task.request_id) = 1
-as one_request_group_for_two_columns
+select count(*) = 0 as group_writes_no_tasks
 from oceanbase.__all_ai_column_task task
 join oceanbase.__all_table t on t.table_id = task.table_id
 join oceanbase.__all_database d on d.database_id = t.database_id
 where d.database_name = 'ai_column_p0_worker' and t.table_name = 'docs';
-one_request_group_for_two_columns
+group_writes_no_tasks
 1
 commit;
 select 0 = 0 as no_partial_visibility;
@@ -48,13 +47,6 @@ no_partial_visibility
 select tags is not null and score = 7 as grouped_results_visible
 from ai_column_p0_worker.docs where id = 1;
 grouped_results_visible
-1
-select count(*) = 0 as grouped_tasks_removed
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_p0_worker' and t.table_name = 'docs';
-grouped_tasks_removed
 1
 mock_typed_prompts=ok
 drop table if exists ai_column_p0_worker.retry_docs;
@@ -68,18 +60,8 @@ AI_COMPLETE('p0_worker_complete', content)
 ) WITH (sync_mode='async', max_retries=2)
 );
 insert into ai_column_p0_worker.retry_docs(id, content) values(2, 'retry-once');
-select 1 = 1 as retry_state_committed;
-retry_state_committed
-1
 select 1 = 1 as retry_eventually_completes;
 retry_eventually_completes
-1
-select count(*) = 0 as retry_task_removed
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_p0_worker' and t.table_name = 'retry_docs';
-retry_task_removed
 1
 mock_retry_once=ok
 drop table if exists ai_column_p0_worker.fail_docs;
@@ -97,8 +79,8 @@ select result is null as terminal_failure_keeps_null
 from ai_column_p0_worker.fail_docs where id = 3;
 terminal_failure_keeps_null
 1
-select 0 = 0 as terminal_failure_removes_task;
-terminal_failure_removes_task
+select 1 = 1 as failure_consumed;
+failure_consumed
 1
 insert into ai_column_p0_worker.docs(id, content) values(4, 'slow-old');
 update ai_column_p0_worker.docs set content = 'fast-new' where id = 4;

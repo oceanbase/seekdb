@@ -18,20 +18,60 @@
 #define OCEANBASE_OBSERVER_OMT_OB_AI_SERVICE_H_
 
 #include "share/ai_service/ob_ai_service_struct.h"
-#include "share/ai_service/ai_column_task_notifier.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/lock/ob_tc_rwlock.h"
 #include "lib/container/ob_se_array.h"
 #include "sql/privilege_check/ob_ai_model_priv_util.h"
 #include "share/ob_server_struct.h"
-#include "share/ob_thread_pool.h"
 #include "lib/worker.h"
-#include "lib/lock/ob_thread_cond.h"
 
 namespace oceanbase
 {
+namespace common
+{
+class ObStoreRowkey;
+}
+namespace share
+{
+namespace schema
+{
+class ObDatabaseSchema;
+class ObTableSchema;
+class ObAIColumnSchema;
+}
+}
+namespace observer
+{
+class ObInnerSQLConnection;
+}
 namespace omt
 {
+
+// Strings belong to the batch allocator. The key belongs to its change-stream batch.
+struct AIColumnResult
+{
+  uint64_t table_id_;
+  uint64_t column_id_;
+  int64_t spec_version_;
+  const common::ObStoreRowkey *rowkey_;
+  common::ObString request_hex_;
+  common::ObString result_hex_;
+  int evaluation_error_;
+};
+
+int evaluate_ai_column_change(observer::ObInnerSQLConnection &conn,
+                              const share::schema::ObDatabaseSchema &database,
+                              const share::schema::ObTableSchema &table,
+                              const share::schema::ObAIColumnSchema &definition,
+                              const common::ObStoreRowkey &rowkey,
+                              common::ObIAllocator &allocator,
+                              AIColumnResult &result, bool &publish);
+int scan_ai_column_baseline(observer::ObInnerSQLConnection &writer,
+                            const share::schema::ObDatabaseSchema &database,
+                            const share::schema::ObTableSchema &table,
+                            const share::schema::ObAIColumnSchema &definition);
+int publish_ai_column_change(observer::ObInnerSQLConnection &conn, const AIColumnResult &result);
+
 
 class ObAiServiceGuard
 {
@@ -45,29 +85,12 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObAiServiceGuard);
 };
 
-class ObAiService : public share::ObThreadPool, public share::IAIColumnTaskNotifier
+class ObAiService
 {
 public:
-  ObAiService();
-  virtual ~ObAiService();
-  static int server_module_init(ObAiService* &ai_service);
-  int init();
-  int start();
-  void stop();
-  void wait();
-  void destroy();
-  // Notify workers after the user transaction that inserted AI tasks commits.
-  void wakeup() override;
-public:
+  ObAiService() = default;
   int get_ai_service_guard(ObAiServiceGuard &ai_service_guard);
-protected:
-  void run1() override;
 private:
-  int process_one_round_(bool &did_work, int64_t &next_wait_us);
-  void wait_for_work_(const int64_t wait_us);
-  bool is_inited_;
-  common::ObThreadCond worker_cond_;
-  bool wakeup_pending_;
   DISALLOW_COPY_AND_ASSIGN(ObAiService);
 };
 

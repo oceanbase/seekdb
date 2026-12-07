@@ -32,6 +32,7 @@
 #include "common/ob_tablet_id.h"
 #include "common/rowkey/ob_store_rowkey.h"
 #include "share/ob_thread_pool.h"
+#include "lib/allocator/page_arena.h"
 #include "storage/tx/ob_tx_seq.h"
 #include "storage/blocksstable/ob_datum_row.h"     // ObDmlFlag
 #include "storage/memtable/mvcc/ob_row_data.h"     // ObRowData
@@ -46,12 +47,13 @@ namespace share
 
 class ObCSPlugin;  // Forward declaration; defined in ob_change_stream_plugin.h
 class ObCSExecCtx;
+class BatchPreparation;
 
 // Maximum number of plugin types.  Must match CS_PLUGIN_MAX_TYPE in
 // ob_change_stream_plugin.h.  Defined here as a plain constant so that
 // dispatcher.h does NOT include plugin.h (which depends on types defined here,
 // creating a circular include).
-static const int64_t CS_MAX_PLUGIN_COUNT = 1;
+static const int64_t CS_MAX_PLUGIN_COUNT = 2;
 
 // ---------------------------------------------------------------------------
 // Dispatcher: one parsed redo row, execution context, subtask
@@ -66,6 +68,9 @@ struct ObCSRow
   common::ObTabletID tablet_id_{};                                      // Default: invalid tablet.
   int64_t  commit_version_ = 0;
   blocksstable::ObDmlFlag dml_flag_ = blocksstable::DF_NOT_EXIST;
+  bool is_ai_definition_change_ = false;
+  bool is_ai_scan_progress_ = false;
+  common::ObStoreRowkey rowkey_; // Owned by the batch, valid through plugin commit.
   int64_t  heap_pk_ = 0;                                               // Heap-table hidden pk (__pk_increment), extracted while mut_row is alive.
   memtable::ObRowData new_row_{};                                       // Zero-copy into redo buffer.
   memtable::ObRowData old_row_{};                                       // Zero-copy into redo buffer.
@@ -120,8 +125,10 @@ public:
   int64_t row_count_;
   int64_t max_commit_scn_; // Max commit_version of tx in batch; persisted as applied_scn after commit.
   int64_t schema_version_;
+  int64_t switchover_epoch_;
   int64_t epoch_;           // Creation epoch snapshot; mismatch with dispatcher.epoch_ → abort.
 
+  common::ObArenaAllocator rowkey_allocator_{"CSRowkeys"};
   ObMySQLTransaction trans_;
 
   int64_t batch_sn_ = 0;            // Ring position of this batch; commit only when head.
@@ -209,6 +216,8 @@ protected:
   void run1() override;
   int do_dispatch_();
   int init_applied_scn_();
+  int dispatch_prepared_(ObCSExecCtx *ctx);
+  void discard_preparations_();
 
 private:
   static const int64_t CS_AGGREGATE_ROW_THRESHOLD = 1000;  // Aggregate small tx until >= 1000 rows or queue empty.
@@ -226,6 +235,7 @@ private:
   // Epoch-based abort signaling.
   int64_t epoch_;              // Global abort epoch (atomic).  Incremented on batch failure.
   int64_t dispatcher_epoch_;   // Dispatcher's local epoch cache; compared with epoch_ to detect failure.
+  common::ObSEArray<BatchPreparation *, 8> preparations_;
   int64_t active_batch_count_; // Atomic count of in-flight batches.
   int64_t recovery_in_progress_; // Atomic flag: startup/recovery baseline reload is incomplete.
   common::ObSpinLock refresh_epoch_lock_; // Serializes epoch changes, recovery reset and refresh publish.

@@ -53,7 +53,7 @@ class ObSchemaPublishSignal;
 /// Interval for refreshing the in-memory min_dep_lsn (us).
 static constexpr int64_t CS_FETCHER_MIN_DEP_LSN_UPDATE_INTERVAL_US = 5 * 1000 * 1000;
 /// Interval for schema version check and mode switching (us).
-/// Only calls check_has_async_index_tables_() when version changes (DDL), so 10ms is essentially free.
+/// Only calls check_has_change_stream_tables_() when version changes (DDL), so 10ms is essentially free.
 static constexpr int64_t CS_FETCHER_SCHEMA_CHECK_INTERVAL_US = 10 * 1000;
 /// Interval for progress log (us).
 static constexpr int64_t CS_FETCHER_PROGRESS_LOG_INTERVAL_US = 10 * 1000 * 1000;
@@ -218,7 +218,7 @@ private:
   void publish_min_dep_lsn_(const wal::LSN &min_lsn);
   int get_runtime_schema_version_(int64_t &schema_version) const;
   /// Check exactly the requested runtime schema version.
-  int check_has_async_index_tables_(const int64_t schema_version, bool &has_async);
+  int check_has_change_stream_tables_(const int64_t schema_version, bool &has_async);
   int refresh_async_schema_state_(bool &iter_ready);
   int drain_to_idle_(const int64_t schema_version);
   void publish_schema_state_(const int64_t schema_version,
@@ -235,7 +235,7 @@ private:
   int handle_rollback_to_log_(const transaction::ObTransID &tx_id,
                               const transaction::ObTxSEQ &from,
                               const transaction::ObTxSEQ &to);
-  int extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_version);
+  int extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_version, bool &has_ai_definition_change);
   /// Get or create tx in tx_info_; used by handle_redo_log_ and MDS DDL branch.
   int get_or_create_tx_info_(int64_t tid, const wal::LSN &lsn, ObCSTxInfo *&tx);
 

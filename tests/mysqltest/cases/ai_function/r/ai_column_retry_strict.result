@@ -78,8 +78,8 @@ select count(*) = 3 as rejected_writes_leave_rows_unchanged
 from ai_column_retry_strict.docs;
 rejected_writes_leave_rows_unchanged
 1
-select 0 = 0 as failed_task_rows_cleaned;
-failed_task_rows_cleaned
+select 1 = 1 as retried_rows_consumed;
+retried_rows_consumed
 1
 set session ai_column_strict_read = on;
 select result from ai_column_retry_strict.docs where id = 1;
@@ -108,14 +108,6 @@ retry ai column result where status = 'READY' and id = 999;
 select count(*) = 3 as zero_match_keeps_ready_results
 from ai_column_retry_strict.docs where result is not null;
 zero_match_keeps_ready_results
-1
-select count(*) = 0 as zero_match_creates_no_tasks
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_retry_strict'
-  and t.table_name = 'docs';
-zero_match_creates_no_tasks
 1
 alter table ai_column_retry_strict.docs
 retry ai column result

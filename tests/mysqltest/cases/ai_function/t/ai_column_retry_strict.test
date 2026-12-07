@@ -40,9 +40,15 @@ while ($retry)
   let $ready = `select count(*) = 3
       from ai_column_retry_strict.docs
       where result is not null and label is not null`;
-  if ($ready == 1) { let $retry = 0; }
-  if ($ready == 0) { --real_sleep 0.1
-    dec $retry; }
+  if ($ready == 1)
+  {
+    let $retry = 0;
+  }
+  if ($ready == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
 }
 eval select $ready = 1 as initial_results_ready;
 select @@ai_column_strict_read as strict_read_defaults_off;
@@ -99,22 +105,26 @@ set session ai_column_strict_read = off;
 select count(*) = 3 as rejected_writes_leave_rows_unchanged
 from ai_column_retry_strict.docs;
 
-# Wait until the offline requests reach FAILED and their task rows are cleaned.
-let $retry = 100;
-let $tasks = 1;
+# Wait for both offline requests to pass the durable consumption checkpoint.
+let $row_scn = `select max(ora_rowscn) from ai_column_retry_strict.docs where id in (1, 3)`;
+let $retry = 150;
+let $consumed = 0;
 while ($retry)
 {
-  let $tasks = `select count(*)
-      from oceanbase.__all_ai_column_task task
-      join oceanbase.__all_table t on t.table_id = task.table_id
-      join oceanbase.__all_database d on d.database_id = t.database_id
-      where d.database_name = 'ai_column_retry_strict'
-        and t.table_name = 'docs'`;
-  if ($tasks == 0) { let $retry = 0; }
-  if ($tasks != 0) { --real_sleep 0.1
-    dec $retry; }
+  let $consumed = `select cast(column_value as unsigned) >= $row_scn
+      from oceanbase.__all_core_table
+      where table_name = '__all_global_stat' and column_name = 'change_stream_applied_scn'`;
+  if ($consumed == 1)
+  {
+    let $retry = 0;
+  }
+  if ($consumed == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
 }
-eval select $tasks = 0 as failed_task_rows_cleaned;
+eval select $consumed = 1 as retried_rows_consumed;
 set session ai_column_strict_read = on;
 --replace_regex /table_id=[0-9]+, column_id=[0-9]+/table_id=<table_id>, column_id=<column_id>/
 --error 11120
@@ -135,9 +145,15 @@ while ($retry)
 {
   let $ready = `select count(*) = 3
       from ai_column_retry_strict.docs where result is not null`;
-  if ($ready == 1) { let $retry = 0; }
-  if ($ready == 0) { --real_sleep 0.1
-    dec $retry; }
+  if ($ready == 1)
+  {
+    let $retry = 0;
+  }
+  if ($ready == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
 }
 eval select $ready = 1 as full_retry_ready;
 set session ai_column_strict_read = on;
@@ -157,12 +173,6 @@ alter table ai_column_retry_strict.docs
   retry ai column result where status = 'READY' and id = 999;
 select count(*) = 3 as zero_match_keeps_ready_results
 from ai_column_retry_strict.docs where result is not null;
-select count(*) = 0 as zero_match_creates_no_tasks
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_retry_strict'
-  and t.table_name = 'docs';
 alter table ai_column_retry_strict.docs
   retry ai column result
   where status = 'READY' and category = 'sports';
@@ -178,9 +188,15 @@ while ($retry)
 {
   let $ready = `select count(*) = 3
       from ai_column_retry_strict.docs where result is not null`;
-  if ($ready == 1) { let $retry = 0; }
-  if ($ready == 0) { --real_sleep 0.1
-    dec $retry; }
+  if ($ready == 1)
+  {
+    let $retry = 0;
+  }
+  if ($ready == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
 }
 --exec python3 cases/ai_function/include/ai_column_mock.py stop 19124
 alter table ai_column_retry_strict.docs

@@ -1,4 +1,4 @@
-# AI column physical DDL and metadata coverage.  No external model request is made.
+# AI column DDL, metadata, and baseline coverage with a local model endpoint.
 
 connection default;
 --disable_warnings
@@ -79,6 +79,8 @@ where d.database_name = 'ai_column_p0_ddl' and t.table_name = 'docs'
 
 drop table if exists ai_column_p0_ddl.alter_docs;
 create table ai_column_p0_ddl.alter_docs(id bigint primary key, content varchar(200));
+--exec python3 cases/ai_function/include/ai_column_mock.py start 19120
+insert into ai_column_p0_ddl.alter_docs values (1, 'before-add'), (2, 'original');
 alter table ai_column_p0_ddl.alter_docs add column tags json AI COLUMN (
   AI_COMPLETE('p0_ddl_complete', content)
 ) WITH (sync_mode='async', max_retries=1);
@@ -87,6 +89,50 @@ from oceanbase.__all_ai_column a
 join oceanbase.__all_table t on t.table_id = a.table_id
 join oceanbase.__all_database d on d.database_id = t.database_id
 where d.database_name = 'ai_column_p0_ddl' and t.table_name = 'alter_docs';
+
+update ai_column_p0_ddl.alter_docs set content = 'updated' where id = 2;
+insert into ai_column_p0_ddl.alter_docs(id, content) values (3, 'after-add');
+let $retry = 300;
+let $ready = 0;
+while ($retry)
+{
+  let $ready = `select count(*) = 3 from ai_column_p0_ddl.alter_docs
+      where json_unquote(json_extract(tags, '$.input')) = content`;
+  if ($ready == 1)
+  {
+    let $retry = 0;
+  }
+  if ($ready == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
+}
+eval select $ready = 1 as historical_and_online_inputs_match;
+let $retry = 300;
+let $caught_up = 0;
+while ($retry)
+{
+  let $caught_up = `select count(*) = 1 from oceanbase.__all_ai_column a
+      join oceanbase.__all_table t on t.table_id = a.table_id
+      join oceanbase.__all_database d on d.database_id = t.database_id
+      where d.database_name = 'ai_column_p0_ddl' and t.table_name = 'alter_docs'
+        and a.backfilled_spec = a.spec_version and a.scan_fence > 0
+        and a.scan_fence <= (select cast(column_value as unsigned)
+            from oceanbase.__all_core_table where table_name = '__all_global_stat'
+            and column_name = 'change_stream_applied_scn')`;
+  if ($caught_up == 1)
+  {
+    let $retry = 0;
+  }
+  if ($caught_up == 0)
+  {
+    --real_sleep 0.1
+    dec $retry;
+  }
+}
+eval select $caught_up = 1 as baseline_checkpoint_committed;
+--exec python3 cases/ai_function/include/ai_column_mock.py stop 19120
 
 --error 7600
 create table ai_column_p0_ddl.bad_dimension(

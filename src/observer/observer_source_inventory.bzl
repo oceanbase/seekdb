@@ -17,6 +17,7 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/change_stream/ob_change_stream_worker.cpp",
             "src/observer/change_stream/ob_change_stream_plugin.cpp",
             "src/observer/change_stream/ob_change_stream_mgr.cpp",
+            "src/observer/change_stream/ai_column_plugin.cpp",
             "src/observer/change_stream/ob_cs_plugin_async_index.cpp",
         ],
     ),

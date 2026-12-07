@@ -2461,7 +2461,13 @@ all_ai_column_def = dict(
     ]
 )
 
-def_table_schema(**all_ai_column_def)
+# Consumer progress belongs to the live definition. DDL history records describe
+# definition changes and are immutable once that DDL transaction commits.
+def_table_schema(**dict(all_ai_column_def, normal_columns=all_ai_column_def['normal_columns'] + [
+    ('backfilled_spec', 'int', 'false', '0'),
+    ('scan_spec', 'int', 'false', '0'),
+    ('scan_fence', 'uint', 'false', '0')
+]))
 def_table_schema(**gen_history_table_def(1132, all_ai_column_def))
 
 

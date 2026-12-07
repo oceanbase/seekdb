@@ -236,7 +236,7 @@ public:
   bool need_ai_column_process(const ObDMLBaseCtDef &dml_ctdef) const;
   bool need_after_row_process(const ObDMLBaseCtDef &dml_ctdef)
   {
-    return need_foreign_key_check(dml_ctdef) || has_after_row_trigger(dml_ctdef) || need_ai_column_process(dml_ctdef);
+    return need_foreign_key_check(dml_ctdef) || has_after_row_trigger(dml_ctdef);
   }
   void set_execute_single_row() { execute_single_row_ = true; }
   void unset_execute_single_row() { execute_single_row_ = false; }

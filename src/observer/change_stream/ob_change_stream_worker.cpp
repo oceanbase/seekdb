@@ -230,10 +230,14 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
       LOG_WARN("batch processing failed, triggered global abort",
                K(ctx->batch_sn_), K(executor_id_), K(ctx->schema_version_));
     } else {
-      // ── Success path: plugin commit + persist applied scn + trans commit. ──
+      // A promotion opens the write gate for new work; prepared results from the
+      // old role generation must be replayed from the durable checkpoint.
+      if (!server_is_write_enabled() || ctx->switchover_epoch_ != server_switchover_epoch()) {
+        ret = OB_NOT_MASTER;
+      }
       for (int64_t i = 0; OB_SUCC(ret) && i < ctx->plugin_cnt_; ++i) {
         ObCSPlugin *plugin = ctx->plugins_[i];
-        if (OB_NOT_NULL(plugin) && OB_FAIL(plugin->commit())) {
+        if (OB_NOT_NULL(plugin) && OB_FAIL(plugin->commit(ctx->trans_))) {
           LOG_WARN("plugin commit failed", KR(ret), K(i));
         }
       }

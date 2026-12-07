@@ -641,13 +641,12 @@ int append_ai_retry_predicate(ObSqlString &sql,
   return ret;
 }
 
-int enumerate_ai_column_rows(obcall::ObAlterTableArg &alter_table_arg,
+int retry_ai_column_rows(obcall::ObAlterTableArg &alter_table_arg,
                              ObSQLSessionInfo &session,
                              const ObString &single_column_name,
                              const ObString &predicate)
 {
   int ret = OB_SUCCESS;
-  ObSEArray<ObString, 4> target_column_names;
   ObSchemaGetterGuard runtime_schema_guard;
   const ObTableSchema *table_schema = NULL;
   const ObDatabaseSchema *database_schema = NULL;
@@ -658,24 +657,8 @@ int enumerate_ai_column_rows(obcall::ObAlterTableArg &alter_table_arg,
   const uint64_t old_backfill_column_id =
       session.get_ai_column_backfill_column_id();
 
-  if (!single_column_name.empty()) {
-    if (OB_FAIL(target_column_names.push_back(single_column_name))) {
-      LOG_WARN("failed to collect explicit AI column action", K(ret),
-               K(single_column_name));
-    }
-  } else {
-    const AlterTableSchema &changes = alter_table_arg.alter_table_schema_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < changes.get_ai_column_schema_count(); ++i) {
-      const ObAIColumnSchema *definition = changes.get_ai_column_schema_by_idx(i);
-      if (OB_ISNULL(definition)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(target_column_names.push_back(definition->get_column_name()))) {
-        LOG_WARN("failed to collect AI column for backfill", K(ret));
-      }
-    }
-  }
-
-  if (OB_FAIL(ret) || target_column_names.empty()) {
+  if (single_column_name.empty()) {
+    ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("schema service is null for AI backfill", K(ret));
@@ -713,9 +696,9 @@ int enumerate_ai_column_rows(obcall::ObAlterTableArg &alter_table_arg,
   }
 
   session.set_ai_column_internal_dml(false);
-  for (int64_t i = 0; OB_SUCC(ret) && i < target_column_names.count(); ++i) {
+  if (OB_SUCC(ret)) {
     const ObColumnSchemaV2 *result_column =
-        table_schema->get_column_schema(target_column_names.at(i));
+        table_schema->get_column_schema(single_column_name);
     const ObAIColumnSchema *ai_schema = OB_ISNULL(result_column)
         ? NULL : table_schema->get_ai_column_schema(
                      result_column->get_column_id());
@@ -724,7 +707,7 @@ int enumerate_ai_column_rows(obcall::ObAlterTableArg &alter_table_arg,
     if (OB_ISNULL(result_column) || OB_ISNULL(ai_schema)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("AI column action metadata is missing", K(ret),
-               K(target_column_names.at(i)));
+               K(single_column_name));
     } else if (OB_ISNULL(state_column = table_schema->get_column_schema(
                                       ai_schema->get_state_column_id()))) {
       ret = OB_ERR_UNEXPECTED;
@@ -1017,7 +1000,7 @@ int ObAlterTableExecutor::execute(ObExecContext &ctx, ObAlterTableStmt &stmt)
     if (OB_ISNULL(my_session)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("failed to get session for AI column retry", K(ret));
-    } else if (OB_FAIL(enumerate_ai_column_rows(
+    } else if (OB_FAIL(retry_ai_column_rows(
                    alter_table_arg, *my_session,
                    stmt.get_retry_ai_column_name(),
                    stmt.get_retry_ai_column_predicate()))) {
@@ -1128,16 +1111,6 @@ int ObAlterTableExecutor::execute(ObExecContext &ctx, ObAlterTableStmt &stmt)
             res.task_id_, res.ddl_need_retry_at_executor_, my_session,
             *ctx.get_query_runtime_environment(), ctx.local_command_service(), is_support_cancel))) {
         }
-      }
-    }
-    if (OB_SUCC(ret) && alter_table_arg.alter_table_schema_.get_ai_column_schema_count() > 0) {
-      if (OB_FAIL(refresh_schema_for_table())) {
-        LOG_WARN("failed to refresh schema before AI column backfill", K(ret));
-      } else if (OB_FAIL(enumerate_ai_column_rows(
-                     alter_table_arg, *my_session,
-                     ObString(), ObString()))) {
-        LOG_WARN("failed to backfill AI column definitions", K(ret),
-                 K(alter_table_arg.table_id_));
       }
     }
     char table_info_buffer[256];

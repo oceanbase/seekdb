@@ -41,8 +41,7 @@ start transaction;
 insert into ai_column_p0_worker.docs(id, content) values(1, 'typed-prompts');
 select tags is null and score is null as group_starts_hidden
 from ai_column_p0_worker.docs where id = 1;
-select count(*) = 2 and count(distinct task.request_id) = 1
-       as one_request_group_for_two_columns
+select count(*) = 0 as group_writes_no_tasks
 from oceanbase.__all_ai_column_task task
 join oceanbase.__all_table t on t.table_id = task.table_id
 join oceanbase.__all_database d on d.database_id = t.database_id
@@ -74,11 +73,6 @@ while ($retry)
 eval select $partial = 0 as no_partial_visibility;
 select tags is not null and score = 7 as grouped_results_visible
 from ai_column_p0_worker.docs where id = 1;
-select count(*) = 0 as grouped_tasks_removed
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_p0_worker' and t.table_name = 'docs';
 --exec python3 cases/ai_function/include/ai_column_mock.py assert 19122 typed-prompts
 
 drop table if exists ai_column_p0_worker.retry_docs;
@@ -90,28 +84,6 @@ create table ai_column_p0_worker.retry_docs(
   ) WITH (sync_mode='async', max_retries=2)
 );
 insert into ai_column_p0_worker.retry_docs(id, content) values(2, 'retry-once');
-let $retry = 100;
-let $saw_retry = 0;
-while ($retry)
-{
-  let $saw_retry = `select count(*) > 0
-      from oceanbase.__all_ai_column_task task
-      join oceanbase.__all_table t on t.table_id = task.table_id
-      join oceanbase.__all_database d on d.database_id = t.database_id
-      where d.database_name = 'ai_column_p0_worker'
-        and t.table_name = 'retry_docs'
-        and task.state = 3 and task.retry_count = 1`;
-  if ($saw_retry == 1)
-  {
-    let $retry = 0;
-  }
-  if ($saw_retry == 0)
-  {
-    --real_sleep 0.1
-    dec $retry;
-  }
-}
-eval select $saw_retry = 1 as retry_state_committed;
 let $retry = 100;
 let $done = 0;
 while ($retry)
@@ -129,11 +101,6 @@ while ($retry)
   }
 }
 eval select $done = 1 as retry_eventually_completes;
-select count(*) = 0 as retry_task_removed
-from oceanbase.__all_ai_column_task task
-join oceanbase.__all_table t on t.table_id = task.table_id
-join oceanbase.__all_database d on d.database_id = t.database_id
-where d.database_name = 'ai_column_p0_worker' and t.table_name = 'retry_docs';
 --exec python3 cases/ai_function/include/ai_column_mock.py assert 19122 retry-once
 
 drop table if exists ai_column_p0_worker.fail_docs;
@@ -145,21 +112,19 @@ create table ai_column_p0_worker.fail_docs(
   ) WITH (sync_mode='async', max_retries=0)
 );
 insert into ai_column_p0_worker.fail_docs(id, content) values(3, 'terminal-failure');
-let $retry = 100;
-let $tasks = 1;
+let $row_scn = `select max(ora_rowscn) from ai_column_p0_worker.fail_docs where id = 3`;
+let $retry = 150;
+let $consumed = 0;
 while ($retry)
 {
-  let $tasks = `select count(*)
-      from oceanbase.__all_ai_column_task task
-      join oceanbase.__all_table t on t.table_id = task.table_id
-      join oceanbase.__all_database d on d.database_id = t.database_id
-      where d.database_name = 'ai_column_p0_worker'
-        and t.table_name = 'fail_docs'`;
-  if ($tasks == 0)
+  let $consumed = `select cast(column_value as unsigned) >= $row_scn
+      from oceanbase.__all_core_table
+      where table_name = '__all_global_stat' and column_name = 'change_stream_applied_scn'`;
+  if ($consumed == 1)
   {
     let $retry = 0;
   }
-  if ($tasks != 0)
+  if ($consumed == 0)
   {
     --real_sleep 0.1
     dec $retry;
@@ -167,12 +132,13 @@ while ($retry)
 }
 select result is null as terminal_failure_keeps_null
 from ai_column_p0_worker.fail_docs where id = 3;
-eval select $tasks = 0 as terminal_failure_removes_task;
+eval select $consumed = 1 as failure_consumed;
 
 --exec python3 cases/ai_function/include/ai_column_mock.py reset 19122
 insert into ai_column_p0_worker.docs(id, content) values(4, 'slow-old');
---real_sleep 0.3
+--exec python3 cases/ai_function/include/ai_column_mock.py wait 19122 slow-old
 update ai_column_p0_worker.docs set content = 'fast-new' where id = 4;
+--exec python3 cases/ai_function/include/ai_column_mock.py release 19122 slow-old
 let $retry = 150;
 let $done = 0;
 while ($retry)

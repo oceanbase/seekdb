@@ -27,7 +27,6 @@
 #include "share/ob_server_struct.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/monitor/show_trace/ob_show_trace.h"
-#include "share/ai_service/ai_column_task_notifier.h"
 
 #ifdef CHECK_SESSION
 #error "redefine macro CHECK_SESSION"
@@ -292,18 +291,6 @@ int ObSqlTransControl::end_trans(ObSQLSessionInfo *session,
     if (rollback_tx_ended) {
       need_disconnect = false;
     }
-    if (is_rollback
-        || (OB_SUCCESS != ret && OB_TRANS_COMMITED != ret)) {
-      session->set_ai_task_wakeup_pending(false);
-    } else if (OB_ISNULL(callback)
-               && (OB_SUCCESS == ret || OB_TRANS_COMMITED == ret)
-               && session->consume_ai_task_wakeup_pending()) {
-      share::IAIColumnTaskNotifier *ai_service =
-          ::oceanbase::share::server_service<share::IAIColumnTaskNotifier>();
-      if (OB_NOT_NULL(ai_service)) {
-        ai_service->wakeup();
-      }
-    }
     if (is_rollback || OB_FAIL(ret) || !callback) {
       bool reuse_tx = OB_SUCCESS == ret
         || OB_TRANS_COMMITED == ret
@@ -487,13 +474,10 @@ int ObSqlTransControl::do_end_trans_(ObSQLSessionInfo *session,
     } else if (callback) {
       if (OB_FAIL(inc_session_ref(session))) {
       } else {
-        callback->set_owns_ai_task_wakeup(session->has_ai_task_wakeup_pending());
         callback->handout();
         if(OB_FAIL(txs->submit_commit_tx(*tx_ptr, expire_ts, *callback))) {
           LOG_WARN("submit commit tx fail", K(ret), KP(callback), K(expire_ts),
                    "tx_desc", data_plane::ObTxDescLogView(tx_ptr));
-          callback->set_owns_ai_task_wakeup(false);
-          session->set_ai_task_wakeup_pending(false);
           session->get_session_manager()->revert_session(session);
           callback->handin();
         }
