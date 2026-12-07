@@ -18,6 +18,7 @@
 #include "sql/ddl_schema_utils.h"
 
 #include "rust/sql_command.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_table_schema.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -933,5 +934,75 @@ int DdlSchemaUtils::report_index_name_error(command::IndexNameStatus status, con
   }
   return OB_ERR_UNEXPECTED;
 }
+namespace command
+{
+uint64_t creation_column_name_hash(rust::Slice<const uint8_t> name) noexcept
+{
+  return ObColumnNameHashWrapper(syntax_text(name)).hash();
+}
+
+bool creation_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+{
+  return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
+}
+
+struct SkipIndexColumns
+{
+  const share::schema::ObTableSchema &schema;
+};
+
+SkipIndexColumnFacts read_skip_index_column(const SkipIndexColumns &columns, size_t slot) noexcept
+{
+  const auto *column = columns.schema.column_begin()[slot];
+  SkipIndexColumnFacts facts{};
+  if (column != nullptr) {
+    const auto attr = column->get_skip_index_attr();
+    facts.available = true;
+    facts.indexed = attr.has_skip_index();
+    if (facts.indexed) {
+      const auto type = column->get_meta_type().get_type();
+      facts.virtual_generated = column->is_virtual_generated_column();
+      facts.forbidden = blocksstable::is_skip_index_black_list_type(type);
+      facts.sum = attr.has_sum();
+      facts.sum_supported = blocksstable::can_agg_sum(type);
+    }
+  }
+  return facts;
+}
+
+SkipIndexSize read_skip_index_size(const SkipIndexColumns &columns, size_t slot) noexcept
+{
+  const auto &column = *columns.schema.column_begin()[slot];
+  int64_t bytes = 0;
+  const int ret = blocksstable::ObSkipIndexColMeta::calc_skip_index_maximum_size(
+      column.get_skip_index_attr(), column.get_meta_type().get_type(),
+      column.get_accuracy().get_precision(), bytes);
+  return {ret, static_cast<uint64_t>(bytes)};
+}
+
+int validate_table_skip_indexes(const share::schema::ObTableSchema &schema)
+{
+  const auto check = check_table_skip_indexes(SkipIndexColumns{schema},
+      schema.get_column_count(), blocksstable::ObSkipIndexColMeta::SKIP_INDEX_ROW_SIZE_LIMIT);
+  switch (check.diagnostic) {
+    case SkipIndexDiagnostic::None:
+      return check.code;
+    case SkipIndexDiagnostic::MissingColumn:
+      return OB_ERR_UNEXPECTED;
+    case SkipIndexDiagnostic::VirtualColumn:
+      LOG_USER_ERROR(OB_ERR_UNEXPECTED, "skip index on virtual generated column");
+      return OB_ERR_UNEXPECTED;
+    case SkipIndexDiagnostic::InvalidType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "build skip index on invalid type");
+      return OB_NOT_SUPPORTED;
+    case SkipIndexDiagnostic::SizeLimit:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED,
+          "current version of oceanbase has a limitation for skip index size in a single table, too many skip index columns");
+      return OB_NOT_SUPPORTED;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+} // namespace command
 } // namespace sql
 } // namespace oceanbase

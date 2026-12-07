@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/ob_spi.h"
+#include "sql/engine/ob_physical_plan_ctx.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/pl/resolve_context.h"
 #include "pl/ob_pl_package.h"
@@ -307,6 +308,120 @@ bool ObSPIService::is_question_mark_expression(const ObSqlExpression &expr)
 bool ObSPIService::is_const_expression(const ObSqlExpression &expr)
 {
   return IS_CONST_TYPE(get_expression_type(expr));
+}
+
+int ObSPIResultSet::close_result_set()
+{
+  int ret = OB_SUCCESS;
+  if (is_inited_) {
+    WITH_CONTEXT(mem_context_) {
+      if (result_set_->get_errcode() != OB_SUCCESS) {
+        IGNORE_RETURN result_set_->close(); // result set already failed before close, ignore error code.
+      } else {
+        ret = result_set_->close();
+      }
+    }
+  } else {
+  }
+  return ret;
+}
+
+int ObSPIResultSet::destruct_exec_params(ObSQLSessionInfo &session)
+{
+  int ret = OB_SUCCESS;
+  if (NULL != get_result_set()
+      && NULL != get_result_set()->get_exec_context().get_physical_plan_ctx()) {
+    ParamStore &params = get_result_set()->get_exec_context().get_physical_plan_ctx()->get_param_store_for_update();
+    for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+      OZ (ObUserDefinedType::destruct_obj(params.at(i), &session));
+    }
+  }
+  return ret;
+}
+
+int ObSPIResultSet::store_session(ObSQLSessionInfo *session,
+                    sql::ObSQLSessionInfo::StmtSavedValue *&value,
+                    int64_t &nested_count)
+{
+  int ret = OB_SUCCESS;
+  CK (OB_NOT_NULL(session));
+  OZ (alloc_saved_value(value));
+  CK (OB_NOT_NULL(value));
+  OZ (session->save_session(*value));
+  OX (nested_count = session->get_nested_count());
+  OX (session->set_query_start_time(ObTimeUtility::current_time()));
+  return ret;
+}
+
+int ObSPIResultSet::restore_session(ObSQLSessionInfo *session,
+                      sql::ObSQLSessionInfo::StmtSavedValue *value,
+                      int64_t nested_count)
+{
+  int ret = OB_SUCCESS;
+  CK (OB_NOT_NULL(session));
+  CK (OB_NOT_NULL(value));
+  OZ (session->restore_session(*value));
+  OX (session->set_nested_count(nested_count));
+  return ret;
+}
+
+int ObSPIResultSet::store_orign_session(ObSQLSessionInfo *session)
+{
+  return store_session(session, orign_session_value_, orign_nested_count_);
+}
+
+int ObSPIResultSet::store_cursor_session(ObSQLSessionInfo *session)
+{
+  return store_session(session, cursor_session_value_, cursor_nested_count_);
+}
+
+int ObSPIResultSet::restore_orign_session(ObSQLSessionInfo *session)
+{
+  return ObSPIResultSet::restore_session(session, orign_session_value_, orign_nested_count_);
+}
+
+int ObSPIResultSet::restore_cursor_session(ObSQLSessionInfo *session)
+{
+  return restore_session(session, cursor_session_value_, cursor_nested_count_);
+}
+
+int ObSPIResultSet::alloc_saved_value(sql::ObSQLSessionInfo::StmtSavedValue *&session_value)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(session_value)) {
+    void *ptr = NULL;
+    if (OB_ISNULL(ptr = allocator_.alloc(sizeof(sql::ObSQLSessionInfo::StmtSavedValue)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    CK (OB_NOT_NULL(session_value = new(ptr)sql::ObSQLSessionInfo::StmtSavedValue()));
+  }
+  return ret;
+}
+
+int ObSPIResultSet::set_cursor_env(ObSQLSessionInfo &session)
+{
+  int ret = OB_SUCCESS;
+  OZ (store_orign_session(&session));
+  OZ (restore_cursor_session(&session));
+  OX (need_end_nested_stmt_ = EST_RESTORE_SESSION);
+  return ret;
+}
+
+int ObSPIResultSet::reset_cursor_env(ObSQLSessionInfo &session)
+{
+  int ret = OB_SUCCESS;
+  OZ (store_cursor_session(&session));
+  OZ (restore_orign_session(&session));
+  OX (need_end_nested_stmt_ = EST_NEED_NOT);
+  return ret;
+}
+
+int ObSPICursor::release_complex_obj(ObObj &complex_obj)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(pl::ObUserDefinedType::destruct_obj(complex_obj, session_info_))) {
+  }
+  return ret;
 }
 
 }

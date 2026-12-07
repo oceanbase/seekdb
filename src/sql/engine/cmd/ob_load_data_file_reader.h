@@ -24,6 +24,7 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "query/protocol/ob_client_protocol.h"
+#include "rpc/obmysql/ob_mysql_packet.h"
 #include "rust/compression.h"
 #include <optional>
 
