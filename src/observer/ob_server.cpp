@@ -704,8 +704,6 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
       LOG_ERROR("init server storage meta handler failed", KR(ret));
     } else if (OB_FAIL(init_server_runtime())) {
       LOG_ERROR("init server runtime failed", KR(ret));
-    } else if (OB_FAIL(init_refresh_cpu_frequency())) {
-      LOG_ERROR("init refresh cpu frequency failed", KR(ret));
     } else if (OB_FAIL(ObSysTaskStatMgr::get_instance().set_self_addr(self_addr_))) {
       LOG_ERROR("set sys task status self addr failed", KR(ret));
     } else if (OB_FAIL(ObTimerMonitor::get_instance().init())) {
