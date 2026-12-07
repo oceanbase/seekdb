@@ -16,6 +16,7 @@ pub mod account_lock;
 pub mod account_management;
 mod bridge;
 mod schema_identifier;
+mod catalog_outline;
 pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;

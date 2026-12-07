@@ -5210,14 +5210,17 @@ mod ffi {
 
     }
 
-    struct DigestSqlMode {
+    struct SqlTextMode {
         ansi_quotes: bool,
         no_backslash_escapes: bool,
         pipes_as_concat: bool,
         high_not_precedence: bool,
         real_as_float: bool,
     }
-    struct DigestStackBounds { low: usize, high: usize }
+    struct DdlTextPrefix { length: usize, available: bool, stack_limit: bool }
+    enum OutlineStatus { Ok, Unsupported, Syntax }
+    struct OutlineText { status: OutlineStatus, text: Vec<u8> }
+    struct SqlTextStackBounds { low: usize, high: usize }
     enum DigestStatus { Ok, Empty, Argument, StackLimit, Unsupported, InvalidOutline, Syntax }
     struct DigestText {
         status: DigestStatus,
@@ -5226,8 +5229,10 @@ mod ffi {
         error_end: usize,
     }
     extern "Rust" {
-        fn statement_digest_text(sql: &[u8], mode: DigestSqlMode, preserve_case: bool,
-            no_unsigned_subtraction: bool, bounds: DigestStackBounds) -> DigestText;
+        fn ddl_text_prefix(sql: &[u8], mode: SqlTextMode, bounds: SqlTextStackBounds) -> DdlTextPrefix;
+        fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: SqlTextMode) -> OutlineText;
+        fn statement_digest_text(sql: &[u8], mode: SqlTextMode, preserve_case: bool,
+            no_unsigned_subtraction: bool, bounds: SqlTextStackBounds) -> DigestText;
         fn format_schema_identifier(ident: &[u8], quote: bool, ansi_quotes: bool) -> Vec<u8>;
         type TableChangeFilter;
         fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
@@ -15199,20 +15204,14 @@ fn apply_partition_name_policy(
 
 fn statement_digest_text(
     sql: &[u8],
-    mode: ffi::DigestSqlMode,
+    mode: ffi::SqlTextMode,
     preserve_case: bool,
     no_unsigned_subtraction: bool,
-    bounds: ffi::DigestStackBounds,
+    bounds: ffi::SqlTextStackBounds,
 ) -> ffi::DigestText {
     use crate::digest::DigestError;
     use ffi::DigestStatus as Status;
-    let mode = sql_parser::SqlMode {
-        ansi_quotes: mode.ansi_quotes,
-        no_backslash_escapes: mode.no_backslash_escapes,
-        pipes_as_concat: mode.pipes_as_concat,
-        high_not_precedence: mode.high_not_precedence,
-        real_as_float: mode.real_as_float,
-    };
+    let mode = mode.into();
     let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
     let result = crate::digest::digest_text(sql, mode, preserve_case, no_unsigned_subtraction, bounds);
     let (status, text, error_start, error_end) = match result {
@@ -15225,4 +15224,38 @@ fn statement_digest_text(
         Err(DigestError::InvalidOutline) => (Status::InvalidOutline, Vec::new(), 0, 0),
     };
     ffi::DigestText { status, text, error_start, error_end }
+}
+
+impl From<ffi::SqlTextMode> for sql_parser::SqlMode {
+    fn from(mode: ffi::SqlTextMode) -> Self {
+        Self {
+        ansi_quotes: mode.ansi_quotes,
+        no_backslash_escapes: mode.no_backslash_escapes,
+        pipes_as_concat: mode.pipes_as_concat,
+        high_not_precedence: mode.high_not_precedence,
+        real_as_float: mode.real_as_float,
+        }
+    }
+}
+
+fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ffi::OutlineText {
+    use crate::catalog_outline::OutlineError;
+    let (status, text) = match crate::catalog_outline::render(sql, hint, mode.into()) {
+        Ok(text) => (ffi::OutlineStatus::Ok, text),
+        Err(OutlineError::Syntax) => (ffi::OutlineStatus::Syntax, Vec::new()),
+        Err(OutlineError::MixedParameters) => (ffi::OutlineStatus::Unsupported, Vec::new()),
+    };
+    ffi::OutlineText { status, text }
+}
+
+fn ddl_text_prefix(sql: &[u8], mode: ffi::SqlTextMode, bounds: ffi::SqlTextStackBounds) -> ffi::DdlTextPrefix {
+    if sql_parser::is_single_statement(sql) {
+        return ffi::DdlTextPrefix { length: sql.len(), available: true, stack_limit: false };
+    }
+    let split = sql_parser::split_sql(sql, mode.into(), true, sql_parser::StackBounds { low: bounds.low, high: bounds.high });
+    ffi::DdlTextPrefix {
+        length: split.ends.first().copied().unwrap_or(0),
+        available: !split.ends.is_empty(),
+        stack_limit: split.failed && split.error_kind == sql_parser::ParseErrorKind::StackLimit,
+    }
 }

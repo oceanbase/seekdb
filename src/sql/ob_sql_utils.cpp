@@ -18,8 +18,6 @@
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_sql_utils.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "sql/syntax.h"
-#include "sql/plan_cache/fast_parse.h"
 #include "sql/executor/ob_maintain_dependency_info_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/plan_cache/ob_cache_object.h"
@@ -33,6 +31,9 @@
 #include "sql/printer/ob_schema_printer.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "rust/crypto.h"
+#include "rust/sql_command.h"
+#include "sql/parse_diagnostic.h"
+#include "sql/sql_text.h"
 #include "share/ob_encryption_util.h"
 #include "share/geo/ob_srs_provider.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
@@ -832,89 +833,6 @@ int ObSQLUtils::check_enable_mysql_compatible_dates(const sql::ObSQLSessionInfo 
 /***************************/
 
 
-// Used to determine the statement types not supported by prepare statements in mysql mode
-bool ObSQLUtils::is_mysql_ps_not_support_stmt(const ParsedSql &syntax)
-{
-  return syntax.statement() != nullptr
-      && (syntax.statement()->kind() == peg::NodeKind::CreateProcedure
-          || syntax.statement()->kind() == peg::NodeKind::DropProcedure);
-}
-
-int ObSQLUtils::get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits)
-{
-  stmt::StmtType type = stmt::T_NONE;
-  int ret = syntax.statement_type(type);
-  if (OB_SUCC(ret)) {
-    const auto &statement = *syntax.statement();
-    traits.stmt_type_ = type;
-    traits.is_readonly_stmt_ = ObStmt::is_show_stmt(type);
-    traits.is_cause_implicit_commit_ = false;
-    traits.is_commit_stmt_ = statement.kind() == peg::NodeKind::Commit;
-    traits.allowed_on_standby_ = false;
-    switch (type) {
-      case stmt::T_SELECT:
-        traits.is_readonly_stmt_ = !peg::query_has_lock(statement);
-        break;
-      case stmt::T_EXPLAIN: {
-        const auto &body = peg::explain_statement(statement);
-        traits.is_readonly_stmt_ = body.kind() == peg::NodeKind::Select && !peg::query_has_lock(body);
-        break;
-      }
-      case stmt::T_START_TRANS:
-      case stmt::T_END_TRANS:
-      case stmt::T_VARIABLE_SET:
-      case stmt::T_SET_NAMES:
-      case stmt::T_SET_ROLE:
-      case stmt::T_DIFF_TABLE:
-      case stmt::T_USE_DATABASE:
-      case stmt::T_SHOW_PROFILE:
-      case stmt::T_SHOW_ENGINE:
-      case stmt::T_SHOW_OPEN_TABLES:
-      case stmt::T_SHOW_RECYCLEBIN:
-      case stmt::T_SHOW_CHECK_TABLE:
-      case stmt::T_SHOW_CREATE_TRIGGER:
-        traits.is_readonly_stmt_ = true;
-        break;
-      case stmt::T_CREATE_VIEW:
-      case stmt::T_CREATE_USER:
-      case stmt::T_DROP_USER:
-      case stmt::T_LOCK_USER:
-      case stmt::T_RENAME_USER:
-      case stmt::T_SET_PASSWORD:
-      case stmt::T_GRANT:
-      case stmt::T_REVOKE:
-      case stmt::T_CREATE_TABLE:
-      case stmt::T_CREATE_INDEX:
-      case stmt::T_DROP_TABLE:
-      case stmt::T_DROP_INDEX:
-      case stmt::T_CREATE_DATABASE:
-      case stmt::T_ALTER_DATABASE:
-      case stmt::T_DROP_DATABASE:
-      case stmt::T_CREATE_ROUTINE:
-      case stmt::T_ALTER_ROUTINE:
-      case stmt::T_DROP_ROUTINE:
-      case stmt::T_CREATE_PACKAGE:
-      case stmt::T_CREATE_PACKAGE_BODY:
-      case stmt::T_DROP_PACKAGE:
-      case stmt::T_CREATE_TRIGGER:
-      case stmt::T_DROP_TRIGGER:
-        traits.is_cause_implicit_commit_ = true;
-        break;
-      case stmt::T_SWITCHOVER_TO_PRIMARY:
-      case stmt::T_SWITCHOVER_TO_STANDBY:
-      case stmt::T_ACTIVATE_STANDBY:
-      case stmt::T_ALTER_SYSTEM_SET_PARAMETER:
-      case stmt::T_ALTER_SYSTEM_SETTP:
-      case stmt::T_ALTER_SYSTEM_RESET_PARAMETER:
-        traits.allowed_on_standby_ = true;
-        break;
-      default:
-        break;
-    }
-  }
-  return ret;
-}
-
 
 int ObSQLUtils::make_field_name(const char *src,
                                 const int64_t len,
@@ -1228,172 +1146,6 @@ int ObSQLUtils::check_well_formed_str(const ObObj &src,
   }
   return ret;
 }
-// This function needs to be changed, directly get the outline key through sql_id.
-int ObSQLUtils::get_outline_key(ObIAllocator &allocator,
-                                const ObSQLSessionInfo *session,
-                                const ObString &query_sql,
-                                ObString &outline_key,
-                                ParseMode parse_mode,
-                                bool &has_questionmark_in_sql,
-                                bool need_format)
-{
-  int ret = OB_SUCCESS;
-  has_questionmark_in_sql = false;
-  bool need_parser = !session->get_enable_exact_mode();
-  bool check_param = true;
-
-  if (!need_parser && FP_PARAMERIZE_AND_FILTER_HINT_MODE == parse_mode) {
-    need_parser = true;
-    parse_mode = FP_NO_PARAMERIZE_AND_FILTER_HINT_MODE;
-    check_param = false;
-  }
-
-  if (OB_ISNULL(session)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!need_parser) {
-    char *buf = NULL;
-    int64_t pos_s = 0;
-    int64_t size = query_sql.get_serialize_size();
-    if (0 == size) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(buf = (char *)allocator.alloc(size))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("fail to alloc mem", K(ret));
-    } else if (OB_FAIL(query_sql.serialize(buf, size, pos_s))) {
-    } else if (FALSE_IT(outline_key.assign_ptr(buf,
-                        static_cast<ObString::obstr_size_t>(pos_s)))) {
-      // do nothing
-    }
-  } else {
-    // Quick parameterization SQL with ?
-    ObString no_param_sql;
-    ParsedSql parsed;
-    ObParser parser(allocator, session->get_sql_mode());
-    ObSEArray<ObPCParam *, OB_PC_SPECIAL_PARAM_COUNT> special_params;
-    ObString param_sql;
-    ParamStore params( (ObWrapperAllocator(allocator)) );
-    ObSEArray<ObPCParam *, OB_PC_RAW_PARAM_COUNT> raw_params;
-    SqlInfo sql_info;
-    ParameterizationResult bindings;
-    char *buf = NULL;
-    char *buf2 = NULL;
-    int32_t pos = 0;
-    int32_t pos2 = 0;
-    bool can_format = false;
-    ObString constructed_sql;
-    const bool is_transform_outline = true;
-    const bool is_parameterized_execute = false;
-    stmt::StmtType type = stmt::T_NONE;
-    sql_info.need_check_fp_ = false;
-    int64_t format_len = query_sql.length() * 2;
-    if (OB_FAIL(parser.parse(query_sql, parsed))) {
-    } else if (OB_FAIL(parsed.statement_type(type))) {
-    } else if (!(type == stmt::T_SELECT || ObStmt::is_dml_write_stmt(type))) {
-      ret = OB_SQL_DML_ONLY;
-    } else if (check_param && OB_FAIL(ObSqlParameterization::transform_syntax_tree(allocator,
-                                                                    *session,
-                                                                    NULL,
-                                                                    parsed,
-                                                                    sql_info,
-                                                                    params,
-                                                                    bindings,
-                                                                    NULL,
-                                                                    is_transform_outline))) {
-      if (OB_NOT_SUPPORTED != ret) {
-        SQL_PC_LOG(WARN, "fail to transform syntax_tree", K(ret));
-      }
-    } else if (OB_FAIL(ObSqlParameterization::raw_fast_parameterize_sql(allocator,
-                                                                        *session,
-                                                                        query_sql,
-                                                                        no_param_sql,
-                                                                        raw_params,
-                                                                        parse_mode))) {
-    } else if (need_format 
-          && OB_FAIL(ObSqlParameterization::formalize_sql_filter_hint(allocator, no_param_sql, no_param_sql, raw_params))) {
-    } else if (check_param && OB_FAIL(ObSqlParameterization::check_and_generate_param_info(raw_params,
-                                                                            sql_info,
-                                                                            special_params))) {
-      if (OB_NOT_SUPPORTED == ret) {
-      } else {
-      }
-    } else if (OB_UNLIKELY(NULL == (buf = (char *)allocator.alloc(format_len))) || 
-        OB_UNLIKELY(NULL == (buf2 = (char *)allocator.alloc(format_len)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_ERROR("fail to alloc buf", K(ret));
-    } else if (OB_FAIL(ObSqlParameterization::construct_sql(no_param_sql, special_params, buf, format_len, pos))) {
-    } else if (FALSE_IT(constructed_sql.assign_ptr(buf, pos))) {
-      // do nothing
-    } else if (need_format 
-          && OB_FAIL(ObSqlParameterization::try_format_in_expr(constructed_sql, buf2, format_len, pos2, can_format))) {
-    } else {
-      if (need_format) {
-        constructed_sql.assign_ptr(buf2, pos2);
-      } else {
-        constructed_sql.assign_ptr(buf, pos);
-      }
-      int64_t size = constructed_sql.get_serialize_size();
-      if (0 == size) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        char *buf = NULL;
-        int64_t pos_s = 0;
-        if (OB_UNLIKELY(NULL == (buf = (char *)allocator.alloc(size)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-          LOG_ERROR("fail to alloc mem", K(ret));
-        } else if (OB_FAIL(constructed_sql.serialize(buf, size, pos_s))) {
-        } else {
-          outline_key.assign_ptr(buf, static_cast<ObString::obstr_size_t>(pos_s));
-          has_questionmark_in_sql = parsed.metadata().question_mark_ctx_.count_ > 0;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSQLUtils::filter_hint_in_query_sql(ObIAllocator &allocator,
-                                         const ObSQLSessionInfo &session,
-                                         const ObString &sql,
-                                         ObString &param_sql)
-{
-  int ret = OB_SUCCESS;
-  FPContext context;
-  context.sql_mode_ = session.get_sql_mode();
-  context.parameterize_ = false;
-  context.ignore_hint_ = true;
-  ObFastParserResult result;
-  if (OB_FAIL(ObFastParser::parse(sql, context, allocator, result))) {
-    if (ret == OB_ERR_PARSER_SYNTAX) ret = OB_ERR_PARSE_SQL;
-  } else {
-    param_sql = result.pc_key_.name_;
-  }
-  return ret;
-}
-
-int ObSQLUtils::construct_outline_sql(ObIAllocator &allocator,
-                                      const ObSQLSessionInfo &session,
-                                      const ObString &outline_content,
-                                      const ObString &orig_sql,
-                                      ObString &outline_sql)
-{
-  int ret = OB_SUCCESS;
-  ObString filter_sql;
-  if (OB_FAIL(filter_hint_in_query_sql(allocator, session, orig_sql, filter_sql))) {
-  } else {
-    const auto mode = session.get_sql_mode();
-    const auto rewritten = peg::insert_outline_hint(
-        sql_bytes(filter_sql),
-        sql_bytes(outline_content),
-        parser_mode(mode));
-    if (rewritten.empty()) {
-      ret = OB_ERR_PARSE_SQL;
-    } else if (OB_FAIL(ob_write_string(allocator,
-        ObString(rewritten.size(), reinterpret_cast<const char *>(rewritten.data())), outline_sql))) {
-    }
-  }
-  return ret;
-}
-
 int ObSQLUtils::reconstruct_sql(ObIAllocator &allocator, const ObStmt *stmt, ObString &sql,
                                 ObSchemaGetterGuard *schema_guard,
                                 ObObjPrintParams print_params,
@@ -3225,20 +2977,6 @@ bool ObSQLUtils::check_need_disconnect_parser_err(const int ret_code)
   return bret;
 }
 
-int ObSQLUtils::print_identifier_require_quotes(ObCollationType collation_type,
-                                                const ObString &ident, 
-                                                bool &require)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ObCharset::get_charset(collation_type))) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "argument is invalid", K(ret));
-  } else {
-    require = peg::identifier_requires_quotes(sql_bytes(ident));
-  }
-  return ret;
-}
-
 bool ObSQLUtils::check_json_expr(const ObRawExpr &expr)
 {
   bool res = false;
@@ -3273,11 +3011,19 @@ int ObSQLUtils::get_outline_sql(const share::schema::ObOutlineInfo &outline_info
                                    ObString &outline_sql)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObSQLUtils::construct_outline_sql(allocator,
-                                                session,
-                                                outline_info.get_outline_content_str(),
-                                                outline_info.get_sql_text_str(),
-                                                outline_sql))) {
+  const auto rendered = command::render_catalog_outline(
+      sql_bytes(outline_info.get_sql_text_str()), sql_bytes(outline_info.get_outline_content_str()),
+      read_parser_mode<command::SqlTextMode>(session.get_sql_mode()));
+  switch (rendered.status) {
+    case command::OutlineStatus::Ok:
+      ret = ob_write_string(allocator, syntax_text(rendered.text), outline_sql);
+      break;
+    case command::OutlineStatus::Unsupported:
+      ret = OB_NOT_SUPPORTED;
+      break;
+    default:
+      ret = OB_ERR_PARSE_SQL;
+      break;
   }
   return ret;
 }

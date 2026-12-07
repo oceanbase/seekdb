@@ -37,10 +37,10 @@ static int calc_digest_text(ObIAllocator &allocator, const ObString query, ObCol
                             ObSQLMode sql_mode, ObString &text)
 {
   using namespace command;
-  return run_parser<DigestStackBounds>([&](DigestStackBounds bounds, bool &stack_limit) -> int {
+  return run_parser<SqlTextStackBounds>([&](SqlTextStackBounds bounds, bool &stack_limit) -> int {
     auto result = statement_digest_text(
         {reinterpret_cast<const uint8_t *>(query.ptr()), static_cast<size_t>(query.length())},
-        read_parser_mode<DigestSqlMode>(sql_mode), collation == CS_TYPE_BINARY,
+        read_parser_mode<SqlTextMode>(sql_mode), collation == CS_TYPE_BINARY,
         is_no_unsigned_subtraction(sql_mode), bounds);
     const ObString bytes(result.text.size(), reinterpret_cast<const char *>(result.text.data()));
     switch (result.status) {
