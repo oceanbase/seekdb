@@ -131,7 +131,7 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
   } else if (OB_FAIL(create_and_register_standby_rpc_service(
       *rpc_server_, config_, state_store_, *host_))) {
     LOG_WARN("failed to register standby RPC service", KR(ret));
-  } else if (OB_FAIL(log_sync_service_.init(config_, *host_))) {
+  } else if (OB_FAIL(log_sync_service_.init_external(config_, *host_))) {
     LOG_WARN("failed to init standby log sync service", KR(ret));
   } else if (OB_FAIL(role_transition_service_.init(
       log_sync_service_, state_store_, config_, *host_))) {
@@ -165,10 +165,10 @@ int StandbyModule::Impl::stop()
       host_->publish_rpc_cert_expire_time(0);
     }
   }
-  if (OB_FAIL(log_sync_service_.stop())) {
-    LOG_WARN("failed to stop standby log sync service", KR(ret));
-  }
   if (nullptr != host_) {
+    if (OB_FAIL(host_->stop_standby_log_poll())) {
+      LOG_WARN("failed to stop standby log poll", KR(ret));
+    }
     host_->stop_standby_schema_refresh();
   }
   return ret;
@@ -176,14 +176,10 @@ int StandbyModule::Impl::stop()
 
 int StandbyModule::Impl::wait()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(log_sync_service_.wait())) {
-    LOG_WARN("failed to wait standby log sync service", KR(ret));
-  }
   if (nullptr != host_) {
     host_->wait_standby_schema_refresh();
   }
-  return ret;
+  return OB_SUCCESS;
 }
 
 void StandbyModule::Impl::destroy()
@@ -346,8 +342,8 @@ int StandbyModule::Impl::start()
              && OB_FAIL(host_->start_standby_schema_refresh())) {
     LOG_WARN("failed to start standby schema refresh", KR(ret));
   } else if (standby_profile_ && !resume_pending_promotion_ && !config_.embedded_mode_
-             && OB_FAIL(log_sync_service_.start())) {
-    LOG_WARN("failed to start standby log sync service", KR(ret), K(config_.boot_role_));
+             && OB_FAIL(host_->start_standby_log_poll(log_sync_service_))) {
+    LOG_WARN("failed to start standby log poll", KR(ret), K(config_.boot_role_));
   }
   return ret;
 }
@@ -359,7 +355,7 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
     ret = OB_NOT_INIT;
   } else if (!config_.embedded_mode_ && standby_profile_) {
     if (!resume_pending_promotion_
-        && OB_FAIL(log_sync_service_.wait_startup_replay(is_stopping))) {
+        && OB_FAIL(log_sync_service_.wait_external_startup_replay(is_stopping))) {
       LOG_WARN("failed to wait standby startup replay", KR(ret));
     } else if (resume_pending_promotion_
                && OB_FAIL(role_transition_service_.resume_pending_promotion())) {

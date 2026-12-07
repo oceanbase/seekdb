@@ -111,14 +111,12 @@ ObStandbyLogSyncService::ObStandbyLogSyncService()
 
 int ObStandbyLogSyncService::init(const StandbyConfig &config, IStandbyHost &host)
 {
-  int ret = OB_SUCCESS;
-  config_ = &config;
-  host_ = &host;
-  if (OB_FAIL(init_())) {
-    config_ = nullptr;
-    host_ = nullptr;
-  }
-  return ret;
+  return init_(config, host, true);
+}
+
+int ObStandbyLogSyncService::init_external(const StandbyConfig &config, IStandbyHost &host)
+{
+  return init_(config, host, false);
 }
 
 int ObStandbyLogSyncService::start()
@@ -172,7 +170,13 @@ int ObStandbyLogSyncService::set_startup_target_scn(const share::SCN &target_scn
 int ObStandbyLogSyncService::wait_startup_replay(
     const std::function<bool()> &is_stopping)
 {
-  return wait_startup_replay_(is_stopping);
+  return wait_startup_replay_(is_stopping, true);
+}
+
+int ObStandbyLogSyncService::wait_external_startup_replay(
+    const std::function<bool()> &is_stopping)
+{
+  return wait_startup_replay_(is_stopping, false);
 }
 
 int ObStandbyLogSyncService::get_local_progress(
@@ -185,7 +189,8 @@ int ObStandbyLogSyncService::get_local_progress(
   return ret;
 }
 
-int ObStandbyLogSyncService::init_()
+int ObStandbyLogSyncService::init_(
+    const StandbyConfig &config, IStandbyHost &host, const bool legacy_timer)
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(lock_);
@@ -193,11 +198,12 @@ int ObStandbyLogSyncService::init_()
     LOG_WARN("failed to lock standby log sync service", KR(ret));
   } else if (is_inited_) {
     ret = OB_INIT_TWICE;
-  } else if (config_->embedded_mode_) {
-    is_inited_ = true;
-  } else if (OB_FAIL(timer_.init("StbyLogSync", common::ObMemAttr("StbyLogSync")))) {
+  } else if (legacy_timer && !config.embedded_mode_
+             && OB_FAIL(timer_.init("StbyLogSync", common::ObMemAttr("StbyLogSync")))) {
     LOG_WARN("failed to init standby log sync timer", KR(ret));
   } else {
+    config_ = &config;
+    host_ = &host;
     is_inited_ = true;
   }
   return ret;
@@ -312,7 +318,7 @@ int ObStandbyLogSyncService::set_startup_target_scn_(const share::SCN &target_sc
 }
 
 int ObStandbyLogSyncService::wait_startup_replay_(
-    const std::function<bool()> &is_stopping)
+    const std::function<bool()> &is_stopping, const bool require_timer)
 {
   int ret = OB_SUCCESS;
   share::SCN target_scn;
@@ -325,7 +331,7 @@ int ObStandbyLogSyncService::wait_startup_replay_(
     lib::ObMutexGuard guard(lock_);
     if (OB_FAIL(guard.get_ret())) {
       LOG_WARN("failed to lock standby log sync service", KR(ret));
-    } else if (!is_inited_ || !is_scheduled_) {
+    } else if (!is_inited_ || (require_timer && !is_scheduled_)) {
       ret = OB_NOT_INIT;
     } else if (fatal_error_ != OB_SUCCESS) {
       ret = fatal_error_;
@@ -747,6 +753,11 @@ int ObStandbyLogSyncService::prepare_persisted_promotion_(
 }
 
 void ObStandbyLogSyncService::runTimerTask()
+{
+  poll_import_once();
+}
+
+void ObStandbyLogSyncService::poll_import_once() noexcept
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard sync_guard(sync_lock_);

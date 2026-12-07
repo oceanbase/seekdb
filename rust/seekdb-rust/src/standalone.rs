@@ -40,7 +40,7 @@ use storage_io::ffi::{
     LockedPrimaryCatalog, PrimaryCatalogBootstrap, RuntimeConfiguration, StartupVariable,
     StartupVariables, StorageRole,
 };
-use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests};
+use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     Some(version) => version,
@@ -166,9 +166,10 @@ fn serve(
     )?;
     let variables = startup_variables(revision, overrides)?;
     let schema_requests = SchemaRefreshRequests::default();
+    let standby_log_poll = StandbyLogPoll::default();
     engine_status(
         "open storage",
-        storage.pin_mut().open(role, &variables, prepare_log_output, &schema_requests),
+        storage.pin_mut().open(role, &variables, prepare_log_output, &schema_requests, &standby_log_poll),
     )?;
     // SAFETY: The worker drops before the engine on early return and is joined
     // explicitly before normal shutdown.
@@ -191,10 +192,14 @@ fn serve(
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
+    let replication_stopped = standby_log_poll
+        .stop()
+        .then_some(())
+        .ok_or_else(|| "standby log worker did not stop cleanly".to_owned());
     drop(schema_maintenance);
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
-    served.and(closed)
+    served.and(replication_stopped).and(closed)
 }
 
 fn schema_release_interval() -> Duration {

@@ -32,6 +32,12 @@ class ObConfigManager;
 }
 namespace standby
 {
+class IStandbyLogRound
+{
+public:
+  virtual ~IStandbyLogRound() = default;
+  virtual void poll_import_once() noexcept = 0;
+};
 
 struct StandbyConfig final
 {
@@ -93,6 +99,8 @@ public:
   virtual int start_standby_schema_refresh() = 0;
   virtual void stop_standby_schema_refresh() = 0;
   virtual void wait_standby_schema_refresh() = 0;
+  virtual int start_standby_log_poll(IStandbyLogRound &importer) = 0;
+  virtual int stop_standby_log_poll() = 0;
 
   virtual int report_bootstrap_telemetry() = 0;
 };

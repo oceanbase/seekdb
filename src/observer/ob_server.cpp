@@ -139,8 +139,11 @@ int set_bootstrap_parameter(const char *name, const char *value)
 class ObServer::StandbyHostAdapter final : public standby::IStandbyHost
 {
 public:
-  StandbyHostAdapter(ObServer &server, const storage_io::SchemaRefreshRequests &schema_requests)
-      : server_(server), schema_requests_(schema_requests.clone_handle())
+  StandbyHostAdapter(ObServer &server, const storage_io::SchemaRefreshRequests &schema_requests,
+      const storage_io::StandbyLogPoll &standby_log_poll)
+      : server_(server),
+        schema_requests_(schema_requests.clone_handle()),
+        standby_log_poll_(standby_log_poll.clone_handle())
   {}
 
   int load_log_restore_source(
@@ -194,6 +197,16 @@ public:
     schema_requests_->wait_standby_refresh();
   }
 
+  int start_standby_log_poll(standby::IStandbyLogRound &importer) override
+  {
+    return standby_log_poll_->start(&importer) ? OB_SUCCESS : OB_ERR_UNEXPECTED;
+  }
+
+  int stop_standby_log_poll() override
+  {
+    return standby_log_poll_->stop() ? OB_SUCCESS : OB_ERR_UNEXPECTED;
+  }
+
   int report_bootstrap_telemetry() override
   {
     return server_.ob_service_.report_bootstrap_telemetry();
@@ -202,6 +215,7 @@ public:
 private:
   ObServer &server_;
   rust::Box<storage_io::SchemaRefreshRequests> schema_requests_;
+  rust::Box<storage_io::StandbyLogPoll> standby_log_poll_;
 };
 
 sql::ObSQLSessionMgr *get_observer_sql_session_mgr()
@@ -625,7 +639,8 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
 int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
     rust::Slice<const table_access::BootstrapVariableRow> variables,
     rust::Fn<void()> prepare_log_output,
-    const storage_io::SchemaRefreshRequests &schema_requests)
+    const storage_io::SchemaRefreshRequests &schema_requests,
+    const storage_io::StandbyLogPoll &standby_log_poll)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -681,7 +696,7 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     }
     }
     if (OB_SUCC(ret)) {
-    if (FAILEDx(init_ob_service(need_initialize, schema_requests))) {
+    if (FAILEDx(init_ob_service(need_initialize, schema_requests, standby_log_poll))) {
       LOG_ERROR("init ob service failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(init_local_management_service(need_initialize))) {
@@ -1481,7 +1496,8 @@ int ObServer::init_global_kvcache()
 }
 
 int ObServer::init_ob_service(bool need_bootstrap,
-    const storage_io::SchemaRefreshRequests &schema_requests)
+    const storage_io::SchemaRefreshRequests &schema_requests,
+    const storage_io::StandbyLogPoll &standby_log_poll)
 {
   int ret = OB_SUCCESS;
   standby::StandbyConfig standby_config;
@@ -1505,7 +1521,7 @@ int ObServer::init_ob_service(bool need_bootstrap,
   standby_config.bandwidth_throttle_ = &bandwidth_throttle_;
 
   if (OB_ISNULL(standby_host_ = OB_NEW(
-      StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this, schema_requests))) {
+      StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this, schema_requests, standby_log_poll))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("allocate standby host adapter failed", KR(ret));
   } else if (OB_ISNULL(standby_module_ = OB_NEW(
@@ -1920,7 +1936,8 @@ table_access::RuntimeVariableInputs runtime_variable_inputs(
 } // namespace
 
 int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
-    rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests) noexcept
+    rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
+    const StandbyLogPoll &standby_log_poll) noexcept
 {
   if (state_->phase != State::Phase::Configured) {
     return OB_STATE_NOT_MATCH;
@@ -1939,7 +1956,7 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
-      prepare_log_output, schema_requests);
+      prepare_log_output, schema_requests, standby_log_poll);
   if (ret == OB_SUCCESS) {
     engine.gctx_.status_ = SS_STARTING;
     state_->phase = State::Phase::Open;
@@ -1989,6 +2006,11 @@ void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noe
   THIS_WORKER.set_timeout_ts(INT64_MAX);
   const int ret = cache->try_eliminate_schema_mgr();
   LOG_INFO("try to release schema", KR(ret));
+}
+
+void run_standby_log_round(standby::IStandbyLogRound *importer) noexcept
+{
+  importer->poll_import_once();
 }
 
 int32_t EngineRuntime::recover() noexcept

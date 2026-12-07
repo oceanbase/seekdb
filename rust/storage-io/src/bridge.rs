@@ -23,6 +23,8 @@ use statistics::{
 mod requests;
 mod maintenance;
 mod schema_maintenance;
+mod standby_log_poll;
+pub use standby_log_poll::StandbyLogPoll;
 pub use schema_maintenance::{SchemaMaintenanceWorker, SchemaRefreshRequests};
 use maintenance::{
     start_memstore_maintenance, stop_memstore_maintenance, submit_local_freeze,
@@ -309,6 +311,8 @@ pub mod ffi {
         include!("rust/local.h");
 
         type EngineRuntime;
+        #[namespace = "oceanbase::standby"]
+        type IStandbyLogRound;
         type PrimaryCatalogBootstrap;
         type LockedPrimaryCatalog;
         type RuntimeConfiguration;
@@ -345,7 +349,9 @@ pub mod ffi {
             variables: &StartupVariables,
             prepare_log_output: fn(),
             schema_requests: &SchemaRefreshRequests,
+            standby_log_poll: &StandbyLogPoll,
         ) -> i32;
+        unsafe fn run_standby_log_round(importer: *mut IStandbyLogRound);
         fn schema_maintenance_cache(self: &EngineRuntime) -> *mut ObMultiVersionSchemaService;
         unsafe fn cached_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> bool;
         unsafe fn read_replayed_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> i32;
@@ -426,6 +432,11 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        type StandbyLogPoll;
+        fn clone_handle(self: &StandbyLogPoll) -> Box<StandbyLogPoll>;
+        unsafe fn start(self: &StandbyLogPoll, importer: *mut IStandbyLogRound) -> bool;
+        fn stop(self: &StandbyLogPoll) -> bool;
+
         type SchemaRefreshRequests;
         fn clone_handle(self: &SchemaRefreshRequests) -> Box<SchemaRefreshRequests>;
         fn request_refresh(self: &SchemaRefreshRequests, version: i64) -> bool;

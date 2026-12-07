@@ -21,6 +21,7 @@
 #include "rust/cxx.h"
 
 namespace oceanbase::observer { class ObServer; }
+namespace oceanbase::standby { class IStandbyLogRound; }
 namespace oceanbase::share::schema { class ObMultiVersionSchemaService; }
 namespace oceanbase::local { struct Store; struct Schema; }
 namespace oceanbase::rootserver { class ObLocalManagementService; }
@@ -34,6 +35,7 @@ struct StartupVariables;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
 struct SchemaRefreshRequests;
+struct StandbyLogPoll;
 
 const local::Schema &bootstrap_telemetry_schema() noexcept;
 int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
@@ -41,6 +43,7 @@ bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, in
 int32_t read_replayed_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
 void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
 void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
+void run_standby_log_round(standby::IStandbyLogRound *importer) noexcept;
 
 // Configuration stays in the instance's Rust LocalStore. This handle only
 // borrows that store and applies the engine-side effects of the loaded values.
@@ -113,7 +116,8 @@ public:
   int32_t configure(const EngineOptions &options,
       rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
   int32_t open(StorageRole role, const StartupVariables &variables,
-      rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests) noexcept;
+      rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
+      const StandbyLogPoll &standby_log_poll) noexcept;
   share::schema::ObMultiVersionSchemaService *schema_maintenance_cache() const noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,

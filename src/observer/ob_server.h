@@ -299,7 +299,8 @@ private:
   int initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
       rust::Slice<const table_access::BootstrapVariableRow> variables,
       rust::Fn<void()> prepare_log_output,
-      const storage_io::SchemaRefreshRequests &schema_requests);
+      const storage_io::SchemaRefreshRequests &schema_requests,
+      const storage_io::StandbyLogPoll &standby_log_poll);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
@@ -311,7 +312,8 @@ private:
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
   int init_global_kvcache();
-  int init_ob_service(bool need_bootstrap, const storage_io::SchemaRefreshRequests &schema_requests);
+  int init_ob_service(bool need_bootstrap, const storage_io::SchemaRefreshRequests &schema_requests,
+      const storage_io::StandbyLogPoll &standby_log_poll);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
   int init_storage_index_hooks();

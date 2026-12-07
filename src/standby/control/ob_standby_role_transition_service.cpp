@@ -147,23 +147,13 @@ int prepare_primary_id_services(const int64_t deadline_us)
   return ret;
 }
 
-int stop_recovery_tasks(
-    ObStandbyLogSyncService &log_sync_service,
-    IStandbyHost &host)
+int stop_recovery_tasks(IStandbyHost &host)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = log_sync_service.stop();
-  if (OB_SUCCESS != tmp_ret) {
-    ret = tmp_ret;
-    LOG_WARN("failed to stop standby log importer", KR(tmp_ret));
+  if (OB_FAIL(host.stop_standby_log_poll())) {
+    LOG_WARN("failed to stop standby log poll", KR(ret));
   }
   host.stop_standby_schema_refresh();
-  if (OB_SUCCESS != (tmp_ret = log_sync_service.wait())) {
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
-    LOG_WARN("failed to wait standby log importer", KR(tmp_ret));
-  }
   host.wait_standby_schema_refresh();
   return ret;
 }
@@ -204,7 +194,7 @@ int complete_promotion(
   } else if (OB_FAIL(log_sync_service.prepare_persisted_promotion(
       server_info.cutover_scn_))) {
     LOG_WARN("failed to validate persisted promotion boundary", KR(ret), K(server_info));
-  } else if (OB_FAIL(stop_recovery_tasks(log_sync_service, host))) {
+  } else if (OB_FAIL(stop_recovery_tasks(host))) {
     LOG_WARN("failed to retire recovery-only tasks", KR(ret));
   } else if (OB_FAIL(get_ls_service(ls_service))) {
   } else if (OB_FAIL(ls_service->prepare_local_append(deadline_us))) {
