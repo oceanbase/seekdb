@@ -163,15 +163,7 @@ impl CommittedChanges {
                         row.insert(NetRow { before: BeforeRow::from_dml(dml), data });
                     }
                     Entry::Occupied(mut row) => {
-                        let row = row.get_mut();
-                        if dml.is_none() {
-                            row.before = BeforeRow::Unknown;
-                        } else if !matches!(row.before, BeforeRow::Unknown)
-                            && matches!(row.data, RowData::Value(_)) == matches!(dml, Some(Dml::Insert))
-                        {
-                            return Err(Error::InvalidLog);
-                        }
-                        row.data = data;
+                        row.get_mut().apply(data, dml)?;
                     }
                 }
             }
@@ -205,6 +197,79 @@ struct NetRow {
     data: RowData<Vec<u8>>,
 }
 
+impl NetRow {
+    fn apply(&mut self, data: RowData<Vec<u8>>, dml: Option<Dml<Vec<u8>>>) -> Result<()> {
+        let present = self.data.is_present();
+        if dml.is_none() {
+            self.before = BeforeRow::Unknown;
+        } else if !matches!(self.before, BeforeRow::Unknown)
+            && present == matches!(dml, Some(Dml::Insert))
+        {
+            return Err(Error::InvalidLog);
+        }
+
+        if let (RowData::Delta(_), BeforeRow::Present(first)) = (&self.data, &mut self.before) {
+            match dml {
+                Some(Dml::Update { before } | Dml::UpdateColumns { before } | Dml::Delete { before })
+                    if !before.is_empty() =>
+                {
+                    *first = crate::column_row::overlay(&before, first).ok_or(Error::InvalidLog)?;
+                }
+                _ => {}
+            }
+        }
+        self.data = match data {
+            RowData::Delta(delta) => match &self.data {
+                RowData::Value(current) => {
+                    RowData::Value(crate::column_row::overlay(current, &delta).ok_or(Error::InvalidLog)?)
+                }
+                RowData::Delta(current) => {
+                    RowData::Delta(crate::column_row::overlay(current, &delta).ok_or(Error::InvalidLog)?)
+                }
+                RowData::Delete(_) => return Err(Error::InvalidLog),
+            },
+            other => other,
+        };
+        Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(fields: &[(u32, Option<u8>)]) -> Vec<u8> {
+        let mut row = (-1_i32).to_be_bytes().to_vec();
+        row.extend_from_slice(&(fields.len() as u32).to_be_bytes());
+        for &(id, value) in fields {
+            row.extend_from_slice(&id.to_be_bytes());
+            row.extend_from_slice(&if value.is_some() { 2_u32 } else { 0 }.to_be_bytes());
+            row.extend(value);
+        }
+        row
+    }
+
+    #[test]
+    fn sparse_changes_keep_each_columns_earliest_old_and_latest_new_value() {
+        let mut row = NetRow {
+            before: BeforeRow::Present(image(&[(1, Some(10))])),
+            data: RowData::Delta(image(&[(1, Some(11))])),
+        };
+        row.apply(
+            RowData::Delta(image(&[(2, Some(21))])),
+            Some(Dml::Update { before: image(&[(2, Some(20))]) }),
+        ).unwrap();
+        row.apply(
+            RowData::Delta(image(&[(1, None)])),
+            Some(Dml::Update { before: image(&[(1, Some(11))]) }),
+        ).unwrap();
+        assert!(matches!(row.before, BeforeRow::Present(before)
+            if before == image(&[(1, Some(10)), (2, Some(20))])));
+        assert_eq!(row.data, RowData::Delta(image(&[(1, None), (2, Some(21))])));
+    }
+}
+
 /// Net changes of one commit ordered by tablet and canonical row key.
 pub struct NetChanges {
     rows: std::collections::btree_map::IntoIter<(TabletId, Vec<u8>), NetRow>,
@@ -218,7 +283,8 @@ impl Iterator for NetChanges {
             let dml = match (before, &data) {
                 (BeforeRow::Missing, RowData::Delete(_)) => continue,
                 (BeforeRow::Missing, RowData::Value(_)) => Some(Dml::Insert),
-                (BeforeRow::Present(before), RowData::Value(_)) => Some(Dml::Update { before }),
+                (BeforeRow::Present(before), RowData::Value(_) | RowData::Delta(_)) => Some(Dml::Update { before }),
+                (BeforeRow::Missing, RowData::Delta(_)) => unreachable!("local inserts have complete data"),
                 (BeforeRow::Present(before), RowData::Delete(_)) => Some(Dml::Delete { before }),
                 (BeforeRow::Unknown, _) => None,
             };

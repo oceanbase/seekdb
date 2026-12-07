@@ -14,7 +14,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
     num::NonZeroUsize,
     ops::{
@@ -34,10 +34,14 @@ pub(crate) use image::ResidentImage;
 
 use crate::txn::{Error, Outcome, ReadView, Result, ScanPageBorrow, TransactionDirectory, TxId, TxVisibility};
 
-/// Complete row contents or a deletion with optional lossless storage rowkey bytes.
+/// The payload of a row version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowData<T> {
+    /// A complete row.
     Value(T),
+    /// Assigned columns. Omitted columns inherit from earlier visible versions.
+    Delta(T),
+    /// A deletion with optional lossless storage rowkey bytes.
     Delete(Option<T>),
 }
 
@@ -45,6 +49,7 @@ impl<T> RowData<T> {
     pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> RowData<U> {
         match self {
             Self::Value(value) => RowData::Value(f(value)),
+            Self::Delta(value) => RowData::Delta(f(value)),
             Self::Delete(row_key) => RowData::Delete(row_key.map(f)),
         }
     }
@@ -52,13 +57,17 @@ impl<T> RowData<T> {
     pub(crate) fn value(self) -> Option<T> {
         match self {
             Self::Value(value) => Some(value),
-            Self::Delete(_) => None,
+            Self::Delta(_) | Self::Delete(_) => None,
         }
+    }
+
+    pub(crate) fn is_present(&self) -> bool {
+        !matches!(self, Self::Delete(_))
     }
 
     pub(crate) fn payload(self) -> Option<T> {
         match self {
-            Self::Value(value) => Some(value),
+            Self::Value(value) | Self::Delta(value) => Some(value),
             Self::Delete(row_key) => row_key,
         }
     }
@@ -68,6 +77,7 @@ impl<T: Deref> RowData<T> {
     pub(crate) fn as_deref(&self) -> RowData<&T::Target> {
         match self {
             Self::Value(value) => RowData::Value(value),
+            Self::Delta(value) => RowData::Delta(value),
             Self::Delete(row_key) => RowData::Delete(row_key.as_deref()),
         }
     }
@@ -124,6 +134,16 @@ impl<'a> Mutation<'a> {
         Self {
             dml: Some(Dml::UpdateColumns { before }),
             ..Self::put(key, delta)
+        }
+    }
+
+    /// Update the assigned columns. The storage reader supplies inherited
+    /// columns from earlier visible versions. The before image is for CDC.
+    pub fn patch_columns(key: &'a [u8], delta: &'a [u8], before: &'a [u8]) -> Self {
+        Self {
+            key,
+            data: RowData::Delta(delta),
+            dml: Some(Dml::Update { before }),
         }
     }
 
@@ -216,6 +236,7 @@ pub(crate) struct BorrowedScanRow {
     key: NonNull<[u8]>,
     value: Option<BorrowedValue>,
     pub(crate) version: VisibleVersion,
+    pub(crate) delta_base: Option<DeltaBase>,
 }
 
 enum BorrowedValue {
@@ -232,7 +253,16 @@ impl BorrowedScanRow {
                 image.patched_value(projection).map(BorrowedValue::Materialized)
             }
         });
-        Self { key: NonNull::from(key), value, version }
+        Self { key: NonNull::from(key), value, version, delta_base: None }
+    }
+
+    fn from_projected(key: &[u8], value: Vec<u8>, version: VisibleVersion, delta_base: Option<DeltaBase>) -> Self {
+        Self {
+            key: NonNull::from(key),
+            value: Some(BorrowedValue::Materialized(value)),
+            version,
+            delta_base,
+        }
     }
 
     pub(crate) fn key(&self) -> &[u8] {
@@ -280,6 +310,13 @@ impl ScanPageRow {
 pub struct PointChange {
     /// A missing value is a visible deletion of this key.
     pub value: Option<Vec<u8>>,
+    /// True when the value contains only assigned columns.
+    pub is_delta: bool,
+    /// Earliest contributing committed delta, or zero for own remaining writes.
+    /// When partial, the physical predecessor must be older than this boundary.
+    pub base_version: u64,
+    /// Earliest contributing statement in `base_version` (or in this transaction).
+    pub base_sequence: u64,
     pub version: VisibleVersion,
 }
 
@@ -287,6 +324,22 @@ pub struct PointChange {
 pub enum VisibleVersion {
     OwnWrite,
     Committed { version: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DeltaBase {
+    pub(crate) version: u64,
+    pub(crate) sequence: u64,
+}
+
+impl DeltaBase {
+    fn new(version: VisibleVersion, sequence: u64) -> Self {
+        let version = match version {
+            VisibleVersion::OwnWrite => 0,
+            VisibleVersion::Committed { version } => version,
+        };
+        Self { version, sequence }
+    }
 }
 
 /// Version evidence for a key in the physical storage view of the same snapshot.
@@ -346,6 +399,7 @@ impl Version {
             (Some(Dml::UpdateColumns { before }), RowData::Value(delta)) => {
                 ResidentImage::columns(before, delta, previous.map(|row| &mut row.data), retained.expect("column allocation tracker"))
             }
+            (_, RowData::Delta(delta)) => ResidentImage::Flat(RowData::Delta(Arc::from(delta))),
             (Some(Dml::Update { .. }), data) => ResidentImage::replacement(
                 data, previous.map(|row| &mut row.data), retained.expect("column allocation tracker"),
             ),
@@ -373,9 +427,78 @@ fn version_bytes(data: &ResidentImage) -> usize {
     size_of::<Version>() + data.flat_bytes()
 }
 
+fn fold_delta<'a>(
+    delta: &'a [u8],
+    older: impl Iterator<Item = &'a Version>,
+    visible: impl Fn(&Version) -> bool,
+) -> Result<RowData<Vec<u8>>> {
+    let mut changes = std::borrow::Cow::Borrowed(delta);
+    for version in older.filter(|row| visible(row)) {
+        if version.published_presence.is_some() {
+            break;
+        }
+        if let Some(delta) = version.data.delta() {
+            changes = std::borrow::Cow::Owned(
+                crate::column_row::overlay(delta, &changes).ok_or(Error::InvalidBatch)?,
+            );
+        } else if let Some(base) = version.data.copy_value() {
+            return crate::column_row::overlay(&base, &changes).map(RowData::Value)
+                .ok_or(Error::InvalidBatch);
+        } else {
+            return Err(Error::InvalidBatch);
+        }
+    }
+    Ok(RowData::Delta(changes.into_owned()))
+}
+
+fn materialize_visible_delta(delta: &[u8], older: &[Version], view: ReadView) -> Result<Vec<u8>> {
+    let data = fold_delta(delta, older.iter().rev(), |version| {
+        version.visibility.visible_version(version.tx, version.sequence, view).is_some()
+    })?;
+    data.value().ok_or(Error::PhysicalMergeRequired)
+}
+
+fn visible_delta(
+    row: &Version,
+    version: VisibleVersion,
+    older: std::slice::Iter<'_, Version>,
+    view: ReadView,
+    coverage: Option<crate::TabletPublication>,
+    columns: &[u32],
+) -> Result<(Vec<u8>, Option<DeltaBase>)> {
+    let older = older.rev()
+        .filter_map(|row| Some((row, row.visibility.visible_version(row.tx, row.sequence, view)?)))
+        .take_while(|(row, version)| row.published_presence.is_none()
+            && !coverage.is_some_and(|proof| proof.covers_version(*version)));
+    let mut base = DeltaBase::new(version, row.sequence);
+    if !columns.is_empty() {
+        let mut projected = crate::column_row::ProjectedRow::new(columns);
+        let versions = std::iter::once((row, version)).chain(older);
+        for (row, version) in versions {
+            base = DeltaBase::new(version, row.sequence);
+            row.data.fill_projection(&mut projected).ok_or(Error::InvalidBatch)?;
+            if row.data.delta().is_none() || projected.is_complete() {
+                return Ok((projected.encode(), None));
+            }
+        }
+        return Ok((projected.encode(), Some(base)));
+    }
+    let delta = row.data.delta().ok_or(Error::InvalidBatch)?;
+    let data = fold_delta(delta, older.map(|(row, version)| {
+        base = DeltaBase::new(version, row.sequence);
+        row
+    }), |_| true)?;
+    match data {
+        RowData::Value(value) => Ok((value, None)),
+        RowData::Delta(delta) => Ok((delta, Some(base))),
+        RowData::Delete(_) => Err(Error::InvalidBatch),
+    }
+}
+
 fn reserved_bytes(row: &Mutation<'_>) -> usize {
-    size_of::<Version>() + match row.dml {
-        Some(Dml::Update { .. } | Dml::UpdateColumns { .. }) => 0, // Shared allocations own their charges.
+    size_of::<Version>() + match (row.dml, row.data) {
+        // Shared allocations own their charges.
+        (Some(Dml::Update { .. } | Dml::UpdateColumns { .. }), RowData::Value(_)) => 0,
         _ => row.data.payload().map_or(0, <[u8]>::len),
     }
 }
@@ -455,6 +578,8 @@ struct ReclaimPass {
 #[derive(Debug, PartialEq, Eq)]
 pub enum FrozenTabletData {
     Value(Arc<[u8]>),
+    /// Assigned columns and the typed rowkey. The pinned storage root supplies the predecessor.
+    Delta(Arc<[u8]>),
     /// The lossless storage rowkey of the deleted value.
     Delete(Arc<[u8]>),
 }
@@ -462,7 +587,7 @@ pub enum FrozenTabletData {
 impl FrozenTabletData {
     pub fn payload(&self) -> &[u8] {
         match self {
-            Self::Value(value) | Self::Delete(value) => value,
+            Self::Value(value) | Self::Delta(value) | Self::Delete(value) => value,
         }
     }
 }
@@ -603,7 +728,7 @@ impl LockedChains<'_> {
                     return Err(Error::DuplicateKey { row: index });
                 }
             } else if count_affected {
-                let before = pending.insert(row.key, row.data.value().is_some())
+                let before = pending.insert(row.key, row.data.is_present())
                     .unwrap_or(change.is_none_or(|(version, _)| version.is_present()));
                 affected += usize::from(before);
             }
@@ -1025,25 +1150,51 @@ impl Rows {
         let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return Ok(export);
         };
+        let mut incomplete_transactions = BTreeSet::new();
         for (key, chain) in rows.range(..) {
             let chain = chain.lock().unwrap();
-            let frozen_data = |row: &Version| match row.data.export() {
+            let frozen_data = |index: usize, version: Option<u64>| match chain[index].data.export() {
                 RowData::Value(value) => Ok(FrozenTabletData::Value(value)),
                 RowData::Delete(Some(key)) => Ok(FrozenTabletData::Delete(key)),
+                RowData::Delta(delta) => {
+                    let row = &chain[index];
+                    let completed = fold_delta(&delta, chain[..index].iter().rev(), |older| {
+                        if older.visibility.is_undone(older.sequence) {
+                            return false;
+                        }
+                        match older.visibility.outcome() {
+                            Outcome::Committed { version: old } => {
+                                lower_exclusive < old && old <= version.unwrap_or(through)
+                            }
+                            Outcome::Active => version.is_none() && older.tx == row.tx,
+                            _ => false,
+                        }
+                    })?;
+                    match completed {
+                        RowData::Value(value) => Ok(FrozenTabletData::Value(Arc::from(value))),
+                        RowData::Delta(delta) => Ok(FrozenTabletData::Delta(Arc::from(delta))),
+                        RowData::Delete(_) => Err(Error::PhysicalMergeRequired),
+                    }
+                }
                 RowData::Delete(None) => Err(Error::PhysicalMergeRequired),
             };
             if let Some(transactions) = pending {
                 // The engine holds State and has verified that all tracked WAL
                 // appends are applied. The directory excludes private redo.
-                for row in chain.iter().rev().filter(|row| {
+                for (index, row) in chain.iter().enumerate().rev().filter(|(_, row)| {
                     row.published_presence.is_none() && row.visibility.outcome() == Outcome::Active
                         && !installing.is_some_and(|batch| batch.get(&row.tx).is_some_and(|&last| row.sequence <= last))
                         && row.sequence <= transactions[&row.tx].checkpoint_sequence()
                         && !row.visibility.is_undone(row.sequence)
                 }) {
+                    let data = frozen_data(index, None)?;
+                    if matches!(data, FrozenTabletData::Delta(_)) {
+                        incomplete_transactions.insert(row.tx);
+                        continue;
+                    }
                     export.rows.push(FrozenTabletRow {
                         key: Arc::clone(key),
-                        data: frozen_data(row)?,
+                        data,
                         version: FrozenRowVersion::Pending {
                             transaction: row.tx,
                             sequence: row.sequence,
@@ -1053,35 +1204,41 @@ impl Rows {
                 }
             }
             let mut versions = Vec::new();
-            versions.extend(chain.iter().filter_map(|row| {
+            versions.extend(chain.iter().enumerate().filter_map(|(index, row)| {
                 let Outcome::Committed { version } = row.visibility.outcome() else {
                     return None;
                 };
                 (row.published_presence.is_none() && version > lower_exclusive
                     && version <= through
                     && !row.visibility.is_undone(row.sequence))
-                .then_some((version, row))
+                .then_some((version, index))
             }));
-            let was_present = versions.iter().min_by_key(|(version, row)| (*version, row.sequence))
-                .and_then(|(_, row)| row.was_present);
+            let was_present = versions.iter().min_by_key(|(version, index)| (*version, chain[*index].sequence))
+                .and_then(|(_, index)| chain[*index].was_present);
             // Keep the final mutation for each commit. Export newest versions first.
-            versions.sort_unstable_by_key(|(version, row)| (*version, Reverse(row.sequence)));
+            versions.sort_unstable_by_key(|(version, index)| (*version, Reverse(chain[*index].sequence)));
             versions.dedup_by_key(|(version, _)| *version);
-            let mut delta = versions.last().and_then(|(_, last)| {
-                was_present.map(|before| i8::from(last.data.present()) - i8::from(before))
+            let mut delta = versions.last().and_then(|(_, index)| {
+                was_present.map(|before| i8::from(chain[*index].data.present()) - i8::from(before))
             });
             if !versions.is_empty() {
                 export.logical_row_delta = export.logical_row_delta.zip(delta)
                     .map(|(sum, delta)| sum + i64::from(delta));
             }
-            for (version, row) in versions.drain(..).rev() {
+            for (version, index) in versions.drain(..).rev() {
                 export.rows.push(FrozenTabletRow {
                     key: Arc::clone(key),
-                    data: frozen_data(row)?,
+                    data: frozen_data(index, Some(version))?,
                     version: FrozenRowVersion::Committed { version },
                     logical_row_delta: delta.take(),
                 });
             }
+        }
+        if !incomplete_transactions.is_empty() {
+            // Reclamation records the highest published sequence per transaction.
+            // Keep that transaction's unpublished writes together until commit.
+            export.rows.retain(|row| !matches!(row.version,
+                FrozenRowVersion::Pending { transaction, .. } if incomplete_transactions.contains(&transaction)));
         }
         Ok(export)
     }
@@ -1114,8 +1271,20 @@ impl Rows {
         tablet: TabletId,
         view: ReadView,
         key: &[u8],
-    ) -> Option<Vec<u8>> {
-        self.with_visible(tablet, view, key, |value, _| value.and_then(ResidentImage::copy_value))?
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(rows) = self.tablets.get(&tablet) else { return Ok(None) };
+        let rows = rows.read().unwrap();
+        let Some(chain) = rows.get(key) else { return Ok(None) };
+        let chain = chain.lock().unwrap();
+        let mut earlier = chain.iter().rev();
+        let Some((row, _)) = visible_row(&mut earlier, view) else { return Ok(None) };
+        if row.published_presence.is_some() {
+            return Ok(None);
+        }
+        if let Some(delta) = row.data.delta() {
+            return materialize_visible_delta(delta, &chain[..earlier.len()], view).map(Some);
+        }
+        Ok(row.data.copy_value())
     }
 
     pub(crate) fn with_visible<T>(
@@ -1125,6 +1294,37 @@ impl Rows {
         let rows = self.tablets.get(&tablet)?.read().unwrap();
         let versions = rows.get(key)?.lock().unwrap();
         visible(versions.iter().rev(), view).map(|(value, version)| project(value, version))
+    }
+
+    pub(crate) fn point_change(
+        &self,
+        tablet: TabletId,
+        view: ReadView,
+        key: &[u8],
+        coverage: Option<crate::TabletPublication>,
+        projection: &[u32],
+    ) -> Result<Option<PointChange>> {
+        let Some(rows) = self.tablets.get(&tablet) else { return Ok(None) };
+        let rows = rows.read().unwrap();
+        let Some(chain) = rows.get(key) else { return Ok(None) };
+        let chain = chain.lock().unwrap();
+        let mut earlier = chain.iter().rev();
+        let Some((row, version)) = visible_row(&mut earlier, view) else { return Ok(None) };
+        if row.published_presence.is_some() || coverage.is_some_and(|proof| proof.covers_version(version)) {
+            return Ok(None);
+        }
+        if row.data.delta().is_some() {
+            let (value, base) = visible_delta(row, version, chain[..earlier.len()].iter(), view, coverage, projection)?;
+            return Ok(Some(PointChange {
+                value: Some(value), is_delta: base.is_some(),
+                base_version: base.map_or(0, |base| base.version),
+                base_sequence: base.map_or(0, |base| base.sequence), version,
+            }));
+        }
+        Ok(Some(PointChange {
+            value: row.data.copy_projected_value(projection), is_delta: false,
+            base_version: 0, base_sequence: 0, version,
+        }))
     }
 
     pub(crate) fn count_visible_rows(
@@ -1138,22 +1338,27 @@ impl Rows {
         let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return (0, true);
         };
-        if matches!((range.lower, range.upper), (Bound::Unbounded, Bound::Unbounded))
-            && rows.slots.len() > version_budget
-        {
+        let whole_tablet = matches!((range.lower, range.upper), (Bound::Unbounded, Bound::Unbounded));
+        if whole_tablet && rows.slots.len() > version_budget {
             return (0, false);
         }
         let mut count = 0;
-        for (_, versions) in rows.range((range.lower, range.upper)) {
+        let mut add_chain = |versions: &Arc<Mutex<Vec<Version>>>| {
             let versions = versions.lock().unwrap();
             let Some(remaining) = version_budget.checked_sub(versions.len()) else {
-                return (count, false);
+                return false;
             };
             version_budget = remaining;
             count += usize::from(visible(versions.iter().rev(), view)
                 .is_some_and(|(value, version)| value.is_some() && include(version)));
-        }
-        (count, true)
+            true
+        };
+        let complete = if whole_tablet {
+            rows.slots.iter().all(|(_, versions)| add_chain(versions))
+        } else {
+            rows.range((range.lower, range.upper)).all(|(_, versions)| add_chain(versions))
+        };
+        (count, complete)
     }
 
     pub(crate) fn estimate_live_rows(
@@ -1209,33 +1414,93 @@ impl Rows {
         (sampled > 0).then(|| ((live as u128 * total as u128) / sampled as u128) as usize)
     }
 
+    pub(crate) fn count_uncovered_row_delta(
+        &self,
+        tablet: TabletId,
+        view: ReadView,
+        coverage: crate::TabletPublication,
+        mut version_budget: usize,
+    ) -> Result<i64> {
+        let Some(rows) = self.tablets.get(&tablet).map(|rows| rows.read().unwrap()) else {
+            return Ok(0);
+        };
+        if rows.slots.len() > version_budget {
+            return Err(Error::PhysicalMergeRequired);
+        }
+        let mut delta = 0;
+        for (_, chain) in &rows.slots {
+            let chain = chain.lock().unwrap();
+            version_budget = version_budget.checked_sub(chain.len()).ok_or(Error::PhysicalMergeRequired)?;
+            for row in chain.iter() {
+                let Some(version) = row.visibility.visible_version(row.tx, row.sequence, view) else {
+                    continue;
+                };
+                if coverage.covers_version(version) {
+                    continue;
+                }
+                // A row before the covered interval can overlap the physical
+                // base. A released pending row also needs the physical merge.
+                if matches!(version, VisibleVersion::Committed { version } if version <= coverage.through)
+                    || row.published_presence.is_some()
+                {
+                    return Err(Error::PhysicalMergeRequired);
+                }
+                let before = row.was_present.ok_or(Error::PhysicalMergeRequired)?;
+                delta += i64::from(row.is_present()) - i64::from(before);
+            }
+        }
+        Ok(delta)
+    }
+
     pub(crate) fn scan<T>(
         &self,
         tablet: TabletId,
         view: ReadView,
         range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
         mut project: impl FnMut(&Arc<[u8]>, Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
-    ) -> Vec<T> {
-        self.scan_images(tablet, view, range, |key, value, version| {
-            let Some(image) = value else { return project(key, None, version) };
+    ) -> Result<Vec<T>> {
+        self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
+            let image = &row.data;
             if let Some(flat) = image.flat_value() {
-                project(key, Some(flat), version)
+                Ok(project(key, Some(flat), version))
+            } else if let Some(delta) = image.delta() {
+                let value = Arc::from(materialize_visible_delta(delta, older, view)?);
+                Ok(project(key, Some(&value), version))
             } else {
                 let value = image.export().value();
-                project(key, value.as_ref(), version)
+                Ok(project(key, value.as_ref(), version))
             }
         })
     }
 
-    pub(crate) fn scan_images<T>(
+    pub(crate) fn scan_borrowed(
         &self,
         tablet: TabletId,
         view: ReadView,
         range: ScanRange<'_>,
-        mut project: impl FnMut(&Arc<[u8]>, Option<&ResidentImage>, VisibleVersion) -> Option<T>,
-    ) -> Vec<T> {
+        projection: &[u32],
+        coverage: Option<crate::TabletPublication>,
+    ) -> Result<Vec<BorrowedScanRow>> {
+        self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
+            if row.data.delta().is_some() {
+                let (value, base) = visible_delta(row, version, older.iter(), view, coverage, projection)?;
+                return Ok(Some(BorrowedScanRow::from_projected(key, value, version, base)));
+            }
+            Ok(Some(BorrowedScanRow::new(key, row.data.present().then_some(&row.data), version, projection)))
+        })
+    }
+
+    fn scan_versions<T>(
+        &self,
+        tablet: TabletId,
+        view: ReadView,
+        range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
+        mut project: impl FnMut(&Arc<[u8]>, &Version, &[Version], VisibleVersion) -> Result<Option<T>>,
+    ) -> Result<Vec<T>> {
         let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut entries = rows.range((range.lower, range.upper));
         std::iter::from_fn(|| {
@@ -1247,8 +1512,12 @@ impl Rows {
         })
         .filter_map(|(key, versions)| {
             let versions = versions.lock().unwrap();
-            let (value, version) = visible(versions.iter().rev(), view)?;
-            project(key, value, version)
+            let mut earlier = versions.iter().rev();
+            let (row, version) = visible_row(&mut earlier, view)?;
+            if row.published_presence.is_some() || coverage.is_some_and(|proof| proof.covers_version(version)) {
+                return None;
+            }
+            project(key, row, &versions[..earlier.len()], version).transpose()
         })
         .take(range.limit)
         .collect()

@@ -242,9 +242,11 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
   int ret = OB_SUCCESS;
   bool use_local = false;
   if (rowkey_ != nullptr && OB_FAIL(select_local_change(local_change_.found, local_change_.own_write,
-                                                        local_change_.version, rowkey_, use_local))) {
+                                                        local_change_.version, rowkey_, use_local,
+                                                        local_change_.is_delta, local_change_.base_version,
+                                                        local_change_.base_sequence))) {
     rowkey_ = nullptr;
-  } else if (use_local) {
+  } else if (use_local && !local_change_.is_delta) {
     if (OB_FAIL(apply_local_change(local_change_.deleted, local_change_.own_write, local_change_.version,
         {reinterpret_cast<const char *>(local_change_.value.data()), local_change_.value.size()}, false, row))) {
     } else if (local_change_.deleted) {
@@ -260,7 +262,8 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
     const ObITableReadInfo *read_info = access_param_->iter_param_.get_read_info();
     const ObTabletMeta &tablet_meta = get_table_param_->tablet_iter_.get_tablet()->get_tablet_meta();
     const int64_t read_snapshot_version = access_ctx_->trans_version_range_.snapshot_version_;
-    const bool enable_fuse_row_cache = access_ctx_->use_fuse_row_cache_ &&
+    const bool enable_fuse_row_cache = !(use_local && local_change_.is_delta)
+                                       && access_ctx_->use_fuse_row_cache_ &&
                                        access_param_->iter_param_.enable_fuse_row_cache(access_ctx_->query_flag_) &&
                                        read_snapshot_version >= tablet_meta.snapshot_version_ &&
                                        OB_ISNULL(get_table_param_->tablet_iter_.get_fork_infos());
@@ -284,7 +287,7 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
 
     if (OB_SUCC(ret)) {
       if (!full_row_.row_flag_.is_exist_without_delete() && !(need_iter_del_row() && full_row_.row_flag_.is_delete())) {
-        ret = OB_ITER_END;
+        ret = use_local ? OB_ERR_UNEXPECTED : OB_ITER_END;
       } else {
         const ObColumnIndexArray &cols_index = read_info->get_columns_index();
         row.count_ = read_info->get_request_count();
@@ -294,6 +297,15 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
           row.row_flag_ = full_row_.row_flag_;
           row.group_idx_ = rowkey_->get_group_idx();
           row.trans_info_ = full_row_.trans_info_;
+        }
+        if (OB_SUCC(ret) && use_local) {
+          ret = apply_local_change(local_change_.deleted, local_change_.own_write, local_change_.version,
+              {reinterpret_cast<const char *>(local_change_.value.data()), local_change_.value.size()},
+              false, row, true /* is_delta */);
+          if (OB_SUCC(ret)) {
+            row.scan_index_ = 0;
+            row.group_idx_ = rowkey_->get_group_idx();
+          }
         }
         if (OB_FAIL(ret)) {
         } else if (!have_uncommited_row && need_update_fuse_cache
@@ -324,7 +336,7 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
     }
     rowkey_ = NULL;
   } else {
-    ret = OB_ITER_END;
+    ret = use_local ? OB_ERR_UNEXPECTED : OB_ITER_END;
   }
   return ret;
 }

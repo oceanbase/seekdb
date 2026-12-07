@@ -91,6 +91,7 @@ public:
                         bool &needs_unique_key_reservation);
 public:
   // ObITabletScan interface
+  int count_tablet_rows(const ObTableScanParam &param, int64_t &rows) override;
   virtual int table_scan(
       ObVTableScanParam &vparam,
       ObNewRowIterator *&result) override;

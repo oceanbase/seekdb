@@ -60,9 +60,12 @@ fn redo_row_end(offset: usize, row: &Mutation<'_>) -> usize {
 
 fn is_valid_dml(row: &Mutation<'_>) -> bool {
     match (row.dml, row.data) {
-        (None, _)
+        (None, RowData::Value(_) | RowData::Delete(_))
         | (Some(Dml::Insert | Dml::Update { .. }), RowData::Value(_))
         | (Some(Dml::Delete { .. }), RowData::Delete(_)) => true,
+        (Some(Dml::Update { before }), RowData::Delta(delta)) => {
+            crate::column_row::valid_delta(delta) && crate::column_row::valid_update(before, delta)
+        }
         (Some(Dml::UpdateColumns { before }), RowData::Value(delta)) => {
             crate::column_row::valid_update(before, delta)
         }
@@ -689,7 +692,7 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                     return Err(Error::InvalidLog);
                 }
                 let key = data.take(key_len as usize)?;
-                let row_data = data.row_data(u64::from(value_len), REDO_DELETE_FLAG)?;
+                let row_data = data.row_data(u64::from(value_len), REDO_DELETE_FLAG, tag == REDO_WITH_DML)?;
                 let dml = if tag == REDO_WITH_DML {
                     data.dml(row_data)?
                 } else {
@@ -816,11 +819,12 @@ pub(crate) fn max_schema_version(effects: &[StorageEffect<&[u8]>]) -> Option<Non
     effects.iter().filter_map(StorageEffect::schema_version).max()
 }
 
-// The all-ones length remains the plain tombstone. The high bit marks a
-// tombstone with a payload and leaves the lower bits for its length.
+// The high bit marks a tombstone and the next bit marks a delta. The
+// all-ones length remains the plain tombstone.
 pub(crate) fn row_data_len(data: RowData<&[u8]>, delete_flag: u64) -> u64 {
     match data {
         RowData::Value(value) => value.len() as u64,
+        RowData::Delta(delta) => (delete_flag >> 1) | delta.len() as u64,
         RowData::Delete(None) => delete_flag | (delete_flag - 1),
         RowData::Delete(Some(row_key)) => delete_flag | row_key.len() as u64,
     }
@@ -839,18 +843,25 @@ impl<'a> Decoder<'a> {
         &mut self,
         encoded_len: u64,
         delete_flag: u64,
+        allow_delta: bool,
     ) -> Result<RowData<&'a [u8]>> {
         if encoded_len == (delete_flag | (delete_flag - 1)) {
             return Ok(RowData::Delete(None));
         }
         let is_delete = encoded_len & delete_flag != 0;
-        let length = encoded_len & !delete_flag;
-        if length > self.0.len() as u64 || (is_delete && length == 0) {
+        let delta_flag = if allow_delta { delete_flag >> 1 } else { 0 };
+        let is_delta = encoded_len & delta_flag != 0;
+        let length = encoded_len & !(delete_flag | delta_flag);
+        if length > self.0.len() as u64 || ((is_delete || is_delta) && length == 0)
+            || (is_delete && is_delta)
+        {
             return Err(Error::InvalidLog);
         }
         let payload = self.take(length as usize)?;
         if is_delete {
             Ok(RowData::Delete(Some(payload)))
+        } else if is_delta {
+            Ok(RowData::Delta(payload))
         } else {
             Ok(RowData::Value(payload))
         }

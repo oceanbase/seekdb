@@ -213,8 +213,7 @@ public:
                       const int64_t begin_idx,
                       const int64_t end_idx,
                       ObSqlString &values_list);
-  int get_async_stale_max_table_size(const uint64_t table_id,
-                                     int64_t &async_stale_max_table_size);
+  int get_async_table_size(uint64_t table_id, const char *preference, int64_t &table_size);
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObOptStatMonitorManager);

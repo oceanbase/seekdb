@@ -60,7 +60,7 @@ use crate::{
     checkpoint::{Checkpoint, FrozenCheckpoint, FrozenTablet},
     log::{self, Event},
     mvcc::{
-        BorrowedScanPage, BorrowedScanRow, Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
+        BorrowedScanPage, Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
         Rows, ScanBorrowTracker, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
         TabletRowsExport, VisibleVersion,
     },
@@ -589,8 +589,8 @@ impl PrefetchedScan {
 }
 
 impl PhysicalReadLease {
-    /// Column IDs consumed by the borrowed SQL scan. Flat images remain
-    /// zero-copy; reconstructed images need only supply the requested fields.
+    /// Column IDs requested by the SQL reader. Reconstructed images need
+    /// only supply the requested fields.
     pub fn set_projection(&mut self, ids: &[u32]) {
         self.projection.clear();
         self.projection.extend_from_slice(ids);
@@ -627,9 +627,7 @@ impl PhysicalReadLease {
         if !PREFETCH_PHYSICAL_SCAN {
             let range = ScanRange { limit: 1, ..range };
             let changes = self.snapshot.handles.reader.scan_rows(
-                &self.snapshot, self.tablet, range, self.coverage, |_, _, version| {
-                    (!self.coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
-                },
+                &self.snapshot, self.tablet, range, self.coverage, |_, _, _| Some(()),
             )?;
             return if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) };
         }
@@ -647,7 +645,9 @@ impl PhysicalReadLease {
     /// Return visible point changes in request order. Absence delegates the key
     /// to the pinned physical view.
     pub fn read_changes(&self, keys: &[&[u8]]) -> Result<Vec<Option<PointChange>>> {
-        self.snapshot.handles.reader.read_point_overlay(&self.snapshot, self.tablet, keys, self.coverage)
+        self.snapshot.handles.reader.read_point_overlay(
+            &self.snapshot, self.tablet, keys, self.coverage, &self.projection,
+        )
     }
 
     /// Count visible live rows outside the pinned physical coverage.
@@ -692,6 +692,24 @@ impl PhysicalReadLease {
             version_budget,
             |version| !self.coverage.is_some_and(|proof| proof.covers_version(version)),
         ))
+    }
+
+    /// Count typed, visible mutations after the complete physical base pinned
+    /// by the caller. The caller supplies the base's exact count.
+    pub fn count_uncovered_row_delta(&self, version_budget: usize) -> Result<i64> {
+        let reader = &self.snapshot.handles.reader;
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        let coverage = self.coverage.ok_or(Error::PhysicalMergeRequired)?;
+        if coverage.through > self.snapshot.version()
+            || state.tablet_retired_at(self.tablet, self.snapshot.version())
+        {
+            return Err(Error::PhysicalMergeRequired);
+        }
+        state.require_physical_coverage(self.tablet, Some(coverage))?;
+        state.rows.count_uncovered_row_delta(
+            self.tablet, self.snapshot.view_for(self.tablet), coverage, version_budget,
+        )
     }
 
     /// Poll another page over the same pinned physical tables.
@@ -1725,14 +1743,7 @@ impl Reader {
         }
         state.require_physical_coverage(tablet, None)?;
         let view = snapshot.view_for(tablet);
-        Ok(keys
-            .iter()
-            .map(|key| {
-                state
-                    .rows
-                    .get(tablet, view, key)
-            })
-            .collect())
+        keys.iter().map(|key| state.rows.get(tablet, view, key)).collect()
     }
 
     fn read_point_overlay(
@@ -1741,6 +1752,7 @@ impl Reader {
         tablet: TabletId,
         keys: &[&[u8]],
         coverage: Option<crate::TabletPublication>,
+        projection: &[u32],
     ) -> Result<Vec<Option<PointChange>>> {
         let state = self.state.read().unwrap();
         self.validate_snapshot(&state, snapshot)?;
@@ -1749,20 +1761,7 @@ impl Reader {
         }
         state.require_physical_coverage(tablet, coverage)?;
         let view = snapshot.view_for(tablet);
-        Ok(keys
-            .iter()
-            .map(|key| {
-                state.rows.with_visible(tablet, view, key, |value, version| {
-                    if coverage.is_some_and(|proof| proof.covers_version(version)) {
-                        return None;
-                    }
-                    Some(PointChange {
-                        value: value.and_then(|image| image.copy_value()),
-                        version,
-                    })
-                })?
-            })
-            .collect())
+        keys.iter().map(|key| state.rows.point_change(tablet, view, key, coverage, projection)).collect()
     }
 
     fn scan_page(
@@ -1788,9 +1787,6 @@ impl Reader {
         coverage: Option<crate::TabletPublication>,
     ) -> Result<Vec<OwnedScanRow>> {
         self.scan_with(snapshot, tablet, range, coverage, |key, value, version| {
-            if coverage.is_some_and(|proof| proof.covers_version(version)) {
-                return None;
-            }
             Some(OwnedScanRow {
                 key: Arc::clone(key),
                 value: value.map(Arc::clone),
@@ -1823,12 +1819,7 @@ impl Reader {
             });
         }
         let borrow = ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker());
-        let rows = state.rows.scan_images(tablet, snapshot.view_for(tablet), range, |key, value, version| {
-            if coverage.is_some_and(|proof| proof.covers_version(version)) {
-                return None;
-            }
-            Some(BorrowedScanRow::new(key, value, version, projection))
-        });
+        let rows = state.rows.scan_borrowed(tablet, snapshot.view_for(tablet), range, projection, coverage)?;
         drop(state);
         Ok(BorrowedScanPage { rows, _borrow: borrow })
     }
@@ -1863,9 +1854,7 @@ impl Reader {
         if range.is_empty()? {
             return Ok(Vec::new());
         }
-        Ok(state
-            .rows
-            .scan(tablet, snapshot.view_for(tablet), range, project))
+        state.rows.scan(tablet, snapshot.view_for(tablet), range, coverage, project)
     }
 
     fn validate_snapshot(&self, state: &State, snapshot: &Snapshot) -> Result<()> {
@@ -2379,6 +2368,11 @@ struct DurableCommit {
 }
 
 impl EffectCommit {
+    #[cfg(feature = "cxx-bridge")]
+    pub(crate) fn reader(&self) -> &Arc<Reader> {
+        self.engine.reader()
+    }
+
     pub fn version(&self) -> u64 {
         self.apply.as_ref().unwrap().decision.position().scn
     }
@@ -2440,6 +2434,11 @@ impl Deref for Engine {
 }
 
 impl Engine {
+    #[cfg(feature = "cxx-bridge")]
+    pub(crate) fn reader(&self) -> &Arc<Reader> {
+        &self.reader
+    }
+
     /// Reclaim unreferenced outcomes and capture an image at the applied WAL cutoff.
     /// The caller must durably publish the complete image before recycling the WAL prefix.
     pub fn checkpoint(&self) -> Result<Checkpoint> {

@@ -40,12 +40,13 @@ service StandbyService {
 }
 
 enum FetchLSViewEntryType {
-  // First message in stream: serialized ObLSMetaPackage
+  // First message in stream: serialized ObStandbyLSViewMeta.
   LS_META_PACKAGE = 0;
-  // Following messages: serialized ObCopyTabletInfo
+  // Tablet metadata follows the transaction checkpoint, when present.
   TABLET_INFO = 1;
   // End of the listing. The stream remains open for the rest of the copy.
   VIEW_END = 2;
+  TRANSACTION_CHECKPOINT = 3;
 }
 
 message FetchLSViewReq {

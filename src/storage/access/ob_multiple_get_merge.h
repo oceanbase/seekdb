@@ -60,7 +60,8 @@ public:
   ObMultipleGetMerge();
   virtual ~ObMultipleGetMerge();
   int open(const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-           const data_plane::ILocalReadView *view = nullptr);
+           const data_plane::ILocalReadView *view = nullptr,
+           bool share_committed_resolution_with_forks = false);
   void set_local_point_changes(std::vector<data_plane::LocalPointChange> &&changes);
   virtual void reset() override;
   virtual void reuse() override;
@@ -81,6 +82,36 @@ private:
 
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObMultipleGetMerge);
+};
+
+// A batched predecessor read from one pinned Tablet at a committed snapshot.
+// Rows are ordered by input position. Missing keys are omitted, delete rows
+// are returned, and unfilled columns remain NOPs. The result may contain
+// values from several older SSTables. It is a base at the requested cutoff,
+// and each value does not necessarily have the newest physical row's SCN.
+class PinnedSSTableReader
+{
+public:
+  // The keys and projection must outlive the reader.
+  int open(const ObTabletHandle &tablet,
+           ObLS &ls,
+           uint64_t table_id,
+           const ObITableReadInfo &projection,
+           const common::ObIArray<blocksstable::ObDatumRowkey> &keys,
+           const transaction::ObTxReadSnapshot &snapshot,
+           int64_t deadline_us);
+
+  // The row and its values are borrowed until the next call or destruction.
+  int get_next_row(blocksstable::ObDatumRow *&row);
+
+private:
+  common::ObArenaAllocator allocator_{"SSTableBase"};
+  ObGetTableParam tables_;
+  ObStoreCtx store_ctx_;
+  ObTableAccessContext access_ctx_;
+  ObTableAccessParam access_param_;
+  common::ObSEArray<int32_t, 16> projector_;
+  ObMultipleGetMerge merge_;
 };
 
 }

@@ -106,6 +106,51 @@ fn count_uncovered_rows_respects_visibility_and_charges_historical_versions() {
 }
 
 #[test]
+fn count_uncovered_row_delta_uses_the_pinned_base_and_snapshot() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(9);
+    let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_insert(&engine, &seed, tablet, &[
+        Mutation::insert(b"a", b"old"),
+        Mutation::insert(b"b", b"kept"),
+    ]).unwrap();
+    engine.commit(&seed).unwrap();
+    let frozen = engine.freeze_tablet(tablet, 0).unwrap();
+    let position = frozen.applied_position();
+    let base = TabletPublication {
+        tablet,
+        from_exclusive: 0,
+        through: position.prev_scn,
+        replay_lsn: position.curr_lsn,
+    };
+    let original = engine.snapshot(None).unwrap().pin_physical(tablet, Some(base)).unwrap();
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_insert(&engine, &writer, tablet, &[Mutation::insert(b"c", b"added")]).unwrap();
+    engine.savepoint_named(&writer, b"inserted").unwrap();
+    fixture_write(&engine, &writer, tablet, &[
+        Mutation::delete_row(b"a", None, b"old"),
+        Mutation::delete_row(b"b", None, b"kept"),
+    ]).unwrap();
+    let own = engine.snapshot(Some(&writer)).unwrap().pin_physical(tablet, Some(base)).unwrap();
+    assert_eq!(own.count_uncovered_row_delta(16), Ok(-1));
+    assert_eq!(own.count_uncovered_row_delta(1), Err(Error::PhysicalMergeRequired));
+    assert_eq!(original.count_uncovered_row_delta(16), Ok(0));
+
+    engine.rollback_to_named(&writer, b"inserted").unwrap();
+    let own = engine.snapshot(Some(&writer)).unwrap().pin_physical(tablet, Some(base)).unwrap();
+    assert_eq!(own.count_uncovered_row_delta(16), Ok(1));
+    engine.commit(&writer).unwrap();
+    let current = engine.snapshot(None).unwrap().pin_physical(tablet, Some(base)).unwrap();
+    assert_eq!(current.count_uncovered_row_delta(16), Ok(1));
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, tablet, &[Mutation::put(b"unknown", b"row")]).unwrap();
+    let own = engine.snapshot(Some(&writer)).unwrap().pin_physical(tablet, Some(base)).unwrap();
+    assert_eq!(own.count_uncovered_row_delta(16), Err(Error::PhysicalMergeRequired));
+}
+
+#[test]
 fn checkpoint_and_change_stream_cross_a_buffered_statement_redo() {
     let (dir, wal) = new_wal();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
@@ -1004,6 +1049,9 @@ fn rust_caller_writes_reads_and_recovers() {
     let new_snapshot = recovered.snapshot(None).unwrap();
     let changed = || {
         Some(PointChange {
+            is_delta: false,
+            base_version: 0,
+            base_sequence: 0,
             value: Some(b"after".to_vec()),
             version: VisibleVersion::Committed { version },
         })
@@ -1015,6 +1063,9 @@ fn rust_caller_writes_reads_and_recovers() {
             None,
             changed(),
             Some(PointChange {
+                is_delta: false,
+                base_version: 0,
+                base_sequence: 0,
                 value: None,
                 version: VisibleVersion::Committed { version },
             }),

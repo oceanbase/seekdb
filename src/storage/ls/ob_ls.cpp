@@ -1636,6 +1636,7 @@ static bool has_transaction_sstable_support(const ObStorageSchema &schema)
   const auto type = schema.get_index_type();
   return schema.is_user_data_table()
       || schema.get_table_type() == share::schema::SYSTEM_TABLE
+      || share::schema::is_aux_lob_table(schema.get_table_type())
       || share::schema::is_index_support_empty_table_opt(type)
       || share::schema::ObSimpleTableSchemaV2::is_spatial_index(type)
       || share::schema::is_local_fts_index(type)
@@ -1820,8 +1821,8 @@ int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t m
     } else if (OB_FAIL(end.convert_for_logservice(frozen->replay_scn()))) {
     } else if (frozen->replay_scn() < minimum) {
       ret = OB_EAGAIN;
-    } else if (OB_FAIL(build_transaction_sstable(tablet, *schema, updated_schema, start, end,
-        *frozen, allocator, candidate, effect_schema, effect_storage_schema_version))) {
+    } else if (OB_FAIL(build_transaction_sstable(*this, pinned, deadline_us, *schema, updated_schema,
+        start, end, *frozen, allocator, candidate, effect_schema, effect_storage_schema_version))) {
       if (ret == OB_NOT_SUPPORTED && minimum == 0) {
         ret = OB_SUCCESS;
       }

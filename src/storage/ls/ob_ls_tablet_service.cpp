@@ -2139,6 +2139,57 @@ static std::optional<int64_t> count_complete_tablet_intervals(
   return count;
 }
 
+int ObLSTabletService::count_tablet_rows(
+    const ObTabletHandle &tablet, const ObTxReadSnapshot &snapshot, int64_t &rows)
+{
+  constexpr size_t version_budget = 128 * 1024;
+  int ret = OB_SUCCESS;
+  const auto &tablet_id = tablet.get_obj()->get_tablet_id();
+  const int64_t version = snapshot.version().get_val_for_tx();
+  ObTabletTableIterator table_iter;
+  TabletPhysicalRead read;
+  ObSEArray<ObITable *, 4> tables;
+  if (tablet.get_obj()->has_truncate_info()) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(table_iter.set_tablet_handle(tablet))) {
+  } else if (OB_FAIL(table_iter.get_read_tables_from_tablet(
+      version, false /* allow_no_ready_read */, false /* major_sstable_only */, tables))) {
+  } else if (table_iter.get_fork_infos() != nullptr) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    const auto coverage = table_iter.certify_transaction_rows(tables);
+    const bool has_physical_rows = std::any_of(tables.begin(), tables.end(), [](const ObITable *table) {
+      return !table->no_data_to_read();
+    });
+    if (OB_FAIL(read.open(*snapshot.local_read_view(), tablet_id, table_iter, coverage))) {
+    } else if (!has_physical_rows) {
+      data_plane::BoundedRowCount count;
+      if (OB_FAIL(read.get()->count_uncovered_rows({}, {}, version_budget, count))) {
+      } else if (!count.complete) {
+        ret = OB_NOT_SUPPORTED;
+      } else {
+        rows = count.rows;
+      }
+    } else if (!coverage.is_valid()) {
+      ret = OB_NOT_SUPPORTED;
+    } else if (const auto count = count_complete_tablet_intervals(tables, tablet_id, version)) {
+      ret = read.get()->check_no_resident_rows();
+      if (ret == OB_SUCCESS) {
+        rows = *count;
+      } else if (ret == OB_NOT_SUPPORTED) {
+        int64_t delta = 0;
+        if (OB_FAIL(read.get()->count_uncovered_row_delta(version_budget, delta))) {
+        } else if (__builtin_add_overflow(*count, delta, &rows) || rows < 0) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      }
+    } else {
+      ret = OB_NOT_SUPPORTED;
+    }
+  }
+  return ret;
+}
+
 int ObLSTabletService::estimate_row_count(
     const ObTableScanParam &param,
     const ObTableScanRange &scan_range,

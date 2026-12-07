@@ -503,14 +503,18 @@ int ObCSAsyncIndexProcessor::decode_column_id_image_(
     const ObCSVecIndexInfo &vec_info,
     ObIAllocator &allocator,
     blocksstable::ObStorageDatum &vector,
-    ObASyncIndexEvent &event)
+    ObASyncIndexEvent &event,
+    const bool sparse_update)
 {
   int ret = OB_SUCCESS;
   blocksstable::ObDatumRow row;
-  if (OB_FAIL(storage::TransactionRowBatch::decode_row(
+  ObSEArray<schema::ObColDesc, 1> vector_column;
+  if (sparse_update && OB_FAIL(vector_column.push_back(vec_info.image_projection_.at(0)))) {
+  } else if (OB_FAIL(storage::TransactionRowBatch::decode_row(
                  {reinterpret_cast<const uint8_t *>(image.ptr()), static_cast<size_t>(image.length())},
-                 vec_info.image_projection_, allocator, row))) {
-  } else if (row.storage_datums_[0].is_nop()) {
+                 sparse_update ? static_cast<const ObIArray<schema::ObColDesc> &>(vector_column)
+                               : vec_info.image_projection_, allocator, row))) {
+  } else if (row.storage_datums_[0].is_nop() && !sparse_update) {
     ret = OB_INVALID_DATA;
   } else {
     vector = row.storage_datums_[0];
@@ -542,7 +546,7 @@ int ObCSAsyncIndexProcessor::build_event_from_row_(
   blocksstable::ObStorageDatum vector;
   blocksstable::ObRowReader reader;
   if (row.column_id_row_) {
-    ret = decode_column_id_image_(image, vec_info, allocator, vector, event);
+    ret = decode_column_id_image_(image, vec_info, allocator, vector, event, row.sparse_update_);
   } else {
     ret = reader.read_column(image.ptr(), image.length(), vec_info.vec_col_idx_, vector);
     if (ret == OB_ERR_UNEXPECTED || (OB_SUCC(ret) && vector.is_nop())) {
@@ -552,7 +556,7 @@ int ObCSAsyncIndexProcessor::build_event_from_row_(
   }
   if (OB_FAIL(ret)) {
     return ret;
-  } else if (vector.is_null()) {
+  } else if (vector.is_null() || (row.sparse_update_ && vector.is_nop())) {
     skip = true;
     return OB_SUCCESS;
   } else if (row.column_id_row_) {

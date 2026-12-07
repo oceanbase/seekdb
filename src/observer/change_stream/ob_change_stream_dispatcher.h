@@ -73,6 +73,7 @@ struct ObCSRow
   int64_t  column_cnt_ = 0;
   common::ObString encoded_key_;                                       // Canonical key for a Rust WAL row.
   bool column_id_row_ = false;  // Rust SQL WAL images are keyed by column ID.
+  bool sparse_update_ = false;
   TO_STRING_KV(K_(tablet_id), K_(commit_version),
                K_(dml_flag), K_(heap_pk), K(new_row_.length()), K(old_row_.length()), K_(seq_no), K_(column_cnt));
 };

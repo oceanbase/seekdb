@@ -749,7 +749,8 @@ int ObSqlTransControl::begin_savepoint_scope(ObExecContext &exec_ctx, int64_t &o
     if (started) {
       ret = begin_implicit_local_transaction(*session, get_stmt_expire_ts(nullptr, *session));
     }
-    if (OB_SUCC(ret)) {
+    // A read-only transaction has no writes for the routine scope to isolate.
+    if (OB_SUCC(ret) && !tx->is_read_only()) {
       auto *writable = tx->writable();
       if (writable == nullptr) {
         ret = OB_NOT_SUPPORTED;

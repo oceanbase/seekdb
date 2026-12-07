@@ -20,7 +20,7 @@ use crate::{
     log::{row_data_len, Decoder},
     mvcc::{FrozenRow, FrozenTabletRow, TabletRowsExport},
     txn::{OBJECT_LOCK_SIZE, Outcome, State, TxEntry},
-    Error, HeldObjectLock, ObjectLock, Result, SnapshotId, TabletId, TxId, WriteReservationId,
+    Error, HeldObjectLock, ObjectLock, Result, RowData, SnapshotId, TabletId, TxId, WriteReservationId,
 };
 
 const MAGIC: &[u8; 8] = b"TXNCKPT1";
@@ -34,6 +34,7 @@ const MAGIC_WITH_OBJECT_LOCKS: &[u8; 8] = b"TXNCKPT8";
 const MAGIC_WITH_HISTORY_FLOOR: &[u8; 8] = b"TXNCKPT9";
 const MAGIC_WITH_PHYSICAL_DEPENDENCIES: &[u8; 8] = b"TXNCKP10";
 const MAGIC_WITH_ROW_PRESENCE: &[u8; 8] = b"TXNCKP11";
+const MAGIC_WITH_ROW_DELTAS: &[u8; 8] = b"TXNCKP12";
 const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 
 /// A complete transaction WAL checkpoint for an exclusive stream.
@@ -248,7 +249,9 @@ impl Checkpoint {
     fn encode(owner: Arc<()>, generation: u64, position: BaseInfo, state: FrozenState) -> Self {
         let required_tablets = state.physical_dependencies.keys().copied().collect();
         let mut image = Vec::new();
-        let (format, magic) = if state.rows.iter().any(|row| row.was_present.is_some()) {
+        let (format, magic) = if state.rows.iter().any(|row| matches!(row.data, RowData::Delta(_))) {
+            (12, MAGIC_WITH_ROW_DELTAS)
+        } else if state.rows.iter().any(|row| row.was_present.is_some()) {
             (11, MAGIC_WITH_ROW_PRESENCE)
         } else if !state.physical_dependencies.is_empty() {
             (10, MAGIC_WITH_PHYSICAL_DEPENDENCIES)
@@ -413,6 +416,7 @@ impl Checkpoint {
             magic if magic == MAGIC_WITH_HISTORY_FLOOR => 9,
             magic if magic == MAGIC_WITH_PHYSICAL_DEPENDENCIES => 10,
             magic if magic == MAGIC_WITH_ROW_PRESENCE => 11,
+            magic if magic == MAGIC_WITH_ROW_DELTAS => 12,
             _ => return Err(Error::InvalidCheckpoint),
         };
         let position = BaseInfo {
@@ -508,7 +512,12 @@ impl Checkpoint {
                 None
             };
             let key = reader.take(key_len as usize)?;
-            let data = reader.row_data(value_len, CHECKPOINT_DELETE_FLAG)?;
+            let data = reader.row_data(value_len, CHECKPOINT_DELETE_FLAG, format >= 12)?;
+            if let RowData::Delta(delta) = data {
+                if was_present != Some(true) || !crate::column_row::valid_delta(delta) {
+                    return Err(Error::InvalidCheckpoint);
+                }
+            }
             state.transactions[&tx].visibility.resident_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.rows.install_version(tablet, tx, sequence, key, data, was_present, &state.transactions[&tx].visibility);
         }

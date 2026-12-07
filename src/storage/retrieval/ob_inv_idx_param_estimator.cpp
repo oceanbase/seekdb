@@ -211,12 +211,18 @@ int ObBM25ParamEstimator::do_estimation(sql::ObEvalCtx &eval_ctx)
     // skip repeated estimation
     if (OB_ISNULL(est_ctx_.total_doc_cnt_iter_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
-      if (OB_ITER_END == ret) {
-        total_doc_cnt_ = 0;
-      }
     } else {
-      total_doc_cnt_ = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0).get_int();
+      ret = query::das_scan_count_tablet_rows(est_ctx_.total_doc_cnt_iter_, total_doc_cnt_);
+      if (ret == OB_SUCCESS) {
+        est_ctx_.total_doc_cnt_expr_->locate_datum_for_write(eval_ctx).set_int(total_doc_cnt_);
+      } else if (ret == OB_NOT_SUPPORTED) {
+        ret = query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_);
+        if (ret == OB_ITER_END) {
+          total_doc_cnt_ = 0;
+        } else if (ret == OB_SUCCESS) {
+          total_doc_cnt_ = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0).get_int();
+        }
+      }
     }
 
     if (OB_FAIL(ret)) {

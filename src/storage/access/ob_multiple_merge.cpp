@@ -476,7 +476,7 @@ int ObMultipleMerge::pin_local_read(const data_plane::ILocalReadView &view, Tabl
     }
   }
   // Use the same storage projection as apply_local_change(), including rowkeys and filter inputs.
-  const auto *info = is_scan() ? iter_param.get_read_info() : nullptr;
+  const auto *info = iter_param.get_read_info();
   return read.open(view, iter_param.tablet_id_, iter, proof, param.pin_tables_ && !has_pending_rows_,
                    info == nullptr ? nullptr : &info->get_columns_desc());
 }
@@ -509,7 +509,9 @@ int ObMultipleMerge::check_local_physical_range(const ObDatumRange &range) const
 }
 
 int ObMultipleMerge::select_local_change(const bool found, const bool own_write, const uint64_t version,
-                                         const ObDatumRowkey *physical_key, bool &use_local)
+                                         const ObDatumRowkey *physical_key, bool &use_local,
+                                         const bool is_delta, const uint64_t base_version,
+                                         const uint64_t base_sequence)
 {
   namespace native_tx = transaction::transaction_rs;
   using native_tx::RowSource;
@@ -517,9 +519,12 @@ int ObMultipleMerge::select_local_change(const bool found, const bool own_write,
     use_local = false;
     return OB_SUCCESS;
   }
-  if (own_write) {
+  if (own_write && !is_delta) {
     use_local = true;
     return OB_SUCCESS;
+  }
+  if (is_delta && (base_sequence == 0 || (!own_write && (base_version == 0 || base_version > version)))) {
+    return OB_INVALID_ARGUMENT;
   }
   const auto &meta = get_table_param_->tablet_iter_.get_tablet()->get_tablet_meta();
   const auto &coverage = meta.transaction_row_coverage_;
@@ -553,27 +558,31 @@ int ObMultipleMerge::select_local_change(const bool found, const bool own_write,
   }
   // A major snapshot may advance without adding a new physical row version.
   const uint64_t upper = regular_tables ? MAX(physical_upper, major_upper) : declared_upper;
-  if (covered_tables && can_use_coverage && filters_truncated_rows
+  if (!own_write && covered_tables && can_use_coverage && filters_truncated_rows
       && coverage.from_version_ < version && version <= coverage.through_version_) {
     use_local = false;
     return OB_SUCCESS;
   }
   const uint64_t independent_upper = covered_tables && can_use_coverage ? coverage.from_version_ : upper;
   const bool can_probe_minor = regular_tables && can_use_coverage && !filters_truncated_rows
-      && version > static_cast<uint64_t>(major_table_version_);
-  RowSource source = native_tx::select_row_source(false, version, independent_upper, false);
+      && (own_write || version > static_cast<uint64_t>(major_table_version_));
+  RowSource source = native_tx::select_row_source(own_write, version, independent_upper, false);
+  uint64_t exact = 0;
+  uint64_t physical_sequence = 0;
+  bool deleted = false;
+  bool resolved_pending = false;
+  bool probed = false;
   if (source == RowSource::Undetermined && can_probe_minor) {
     if (physical_key == nullptr) {
       // The ordered scan has no physical candidate for this key.
       source = native_tx::select_row_source(false, version, major_upper, false);
     } else {
-      uint64_t exact = 0;
-      bool deleted = false;
-      bool resolved_pending = false;
-      const int ret = probe_local_minor_version(*physical_key, exact, deleted, resolved_pending);
+      const int ret = probe_local_minor_version(*physical_key, exact, deleted, resolved_pending,
+                                                is_delta ? &physical_sequence : nullptr);
       if (OB_SUCCESS != ret) {
         return ret;
       }
+      probed = true;
       // A pending image and its resident successor can acquire the same commit
       // SCN. The resident winner already accounts for every statement sequence.
       source = resolved_pending && version == exact ? RowSource::Transaction
@@ -586,11 +595,38 @@ int ObMultipleMerge::select_local_change(const bool found, const bool own_write,
     }
   }
   use_local = source == RowSource::Transaction;
-  return source == RowSource::Undetermined ? OB_NOT_SUPPORTED : OB_SUCCESS;
+  if (source == RowSource::Undetermined) {
+    return OB_NOT_SUPPORTED;
+  }
+  if (!use_local || !is_delta) {
+    return OB_SUCCESS;
+  }
+  // A fused physical row is a valid base only when its newest visible
+  // mutation precedes every resident delta included in the projection.
+  if (regular_tables && !has_pending_rows_ && (base_version == 0 || upper < base_version)) {
+    return OB_SUCCESS;
+  }
+  if (!can_probe_minor || physical_key == nullptr || (base_version > 0 && major_upper >= base_version)) {
+    return OB_NOT_SUPPORTED;
+  }
+  if (!probed) {
+    const int ret = probe_local_minor_version(*physical_key, exact, deleted, resolved_pending, &physical_sequence);
+    if (OB_SUCCESS != ret) {
+      return ret;
+    }
+  }
+  if (base_version == 0) {
+    return exact != static_cast<uint64_t>(INT64_MAX)
+        || (physical_sequence != 0 && physical_sequence < base_sequence) ? OB_SUCCESS : OB_NOT_SUPPORTED;
+  }
+  return exact < base_version
+      || (exact == base_version && physical_sequence != 0 && physical_sequence < base_sequence)
+      ? OB_SUCCESS : OB_NOT_SUPPORTED;
 }
 
 int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
-                                               uint64_t &version, bool &deleted, bool &resolved_pending)
+                                               uint64_t &version, bool &deleted, bool &resolved_pending,
+                                               uint64_t *sequence)
 {
   int ret = OB_SUCCESS;
   auto &tablet_iter = get_table_param_->tablet_iter_;
@@ -614,6 +650,9 @@ int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
   if (OB_FAIL(store_ctx.init_committed_sstable_read(snapshot, store_ctx.timeout_))) {
   } else if (OB_FAIL(probe_ctx.init(flags, store_ctx, allocator, range))) {
   } else {
+    if (sequence != nullptr) {
+      probe_ctx.pending_row_read_ = access_ctx_->pending_row_read_;
+    }
     // Read the hidden MVCC column from the same pinned tables used by the
     // caller. A missing key supplies only the compacted major's version bound.
     for (int64_t i = tables_.count(); OB_SUCC(ret) && i > 0 && version == 0; --i) {
@@ -634,16 +673,30 @@ int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
         ret = OB_NOT_SUPPORTED;
       } else if (!row->row_flag_.is_not_exist()) {
         if (index < 0 || index >= row->count_ || row->storage_datums_[index].is_nop()
-            || row->is_uncommitted_row() || row->row_flag_.is_lock()) {
+            || (row->is_uncommitted_row() && sequence == nullptr) || row->row_flag_.is_lock()) {
           ret = OB_NOT_SUPPORTED;
         } else {
           const int64_t stored = row->storage_datums_[index].get_int();
-          if (stored >= 0 || stored == INT64_MIN || -stored > range.snapshot_version_) {
+          const bool own_pending = sequence != nullptr && row->snapshot_version_ == INT64_MAX;
+          if (stored >= 0 || stored == INT64_MIN || (!own_pending && -stored > range.snapshot_version_)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (-stored > major_table_version_) {
-            version = static_cast<uint64_t>(-stored);
+          } else if (own_pending || -stored > major_table_version_) {
+            version = static_cast<uint64_t>(own_pending ? INT64_MAX : -stored);
             deleted = row->row_flag_.is_delete();
             resolved_pending = row->is_have_uncommited_row();
+            if (sequence != nullptr && resolved_pending) {
+              const auto &columns = read_info.get_columns_desc();
+              for (int64_t seq_index = 0; seq_index < row->count_ && seq_index < columns.count(); ++seq_index) {
+                if (columns.at(seq_index).col_id_ == OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID
+                    && !row->storage_datums_[seq_index].is_nop()) {
+                  const int64_t stored_sequence = row->storage_datums_[seq_index].get_int();
+                  if (stored_sequence < 0 && stored_sequence != INT64_MIN) {
+                    *sequence = static_cast<uint64_t>(-stored_sequence);
+                  }
+                  break;
+                }
+              }
+            }
           }
         }
       }
@@ -657,7 +710,8 @@ int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
 }
 
 int ObMultipleMerge::apply_local_change(const bool deleted, const bool own_write, const uint64_t version,
-                                        const std::string_view value, const bool borrow, ObDatumRow &row)
+                                        const std::string_view value, const bool borrow, ObDatumRow &row,
+                                        const bool is_delta)
 {
   nop_pos_.reset();
   if (deleted) {
@@ -666,16 +720,24 @@ int ObMultipleMerge::apply_local_change(const bool deleted, const bool own_write
     row.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
     return OB_SUCCESS;
   }
-  if (!borrow) {
-    local_row_allocator_.reuse();
-  }
   const auto &iter_param = access_param_->iter_param_;
   const auto &read_info = *iter_param.get_read_info();
   const ::rust::Slice<const uint8_t> bytes{
       reinterpret_cast<const uint8_t *>(value.data()), value.size()};
-  int ret = borrow
-      ? TransactionRowBatch::decode_row_borrowed(bytes, read_info.get_columns_desc(), local_row_allocator_, row)
-      : TransactionRowBatch::decode_row(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
+  int ret = OB_SUCCESS;
+  if (is_delta) {
+    if (!row.row_flag_.is_exist_without_delete()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      local_row_allocator_.reuse();
+      ret = TransactionRowBatch::apply_columns(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
+    }
+  } else if (borrow) {
+    ret = TransactionRowBatch::decode_row_borrowed(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
+  } else {
+    local_row_allocator_.reuse();
+    ret = TransactionRowBatch::decode_row(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
+  }
   if (OB_SUCC(ret) && iter_param.need_scn_) {
     const int64_t column = read_info.get_trans_col_index();
     if (column < 0 || column >= row.count_) {

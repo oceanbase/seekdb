@@ -32,15 +32,28 @@ class ObSchemaGetterGuard;
 class ObTableSchema;
 }
 
+namespace oceanbase::transaction
+{
+class ObTxReadSnapshot;
+}
+
 namespace oceanbase::transaction::transaction_rs
 {
 struct FrozenTabletHandle;
 }
 
+namespace oceanbase::data_plane
+{
+int open_frozen_local_snapshot(const transaction::transaction_rs::FrozenTabletHandle &frozen,
+                               uint64_t version, transaction::ObTxReadSnapshot &snapshot);
+}
+
 namespace oceanbase::storage
 {
+class ObLS;
 class ObStorageSchema;
 class ObTablet;
+class ObTabletHandle;
 class ObTableHandleV2;
 
 int prepare_transaction_effect_schema(const ObTablet &tablet,
@@ -51,7 +64,9 @@ int prepare_transaction_effect_schema(const ObTablet &tablet,
 // Consumes frozen rows to construct a detached mini SSTable. The caller owns
 // allocator and must keep it alive until the returned handle is reset. When the
 // catalog has extended the old layout, publish the SSTable with updated_schema.
-int build_transaction_sstable(ObTablet &tablet,
+int build_transaction_sstable(ObLS &ls,
+                              const ObTabletHandle &pinned,
+                              const int64_t deadline_us,
                               const ObStorageSchema &tablet_schema,
                               ObStorageSchema &updated_schema,
                               const share::SCN &start_scn,

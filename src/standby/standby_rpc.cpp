@@ -290,7 +290,6 @@ OB_SERIALIZE_MEMBER(ObStandbyLSViewMeta, ls_meta_, physical_checkpoint_scn_,
                     transaction_checkpoint_bytes_);
 
 namespace {
-constexpr int32_t TRANSACTION_CHECKPOINT_FRAME = 2;
 constexpr size_t TRANSACTION_CHECKPOINT_FRAME_BYTES = 1024 * 1024;
 
 int send_transaction_checkpoint(const rpc::Writer &writer, const std::vector<uint8_t> &image)
@@ -301,7 +300,7 @@ int send_transaction_checkpoint(const rpc::Writer &writer, const std::vector<uin
     }
     const size_t bytes = std::min(TRANSACTION_CHECKPOINT_FRAME_BYTES, image.size() - offset);
     rpc::Message response;
-    response.set_entry_type(TRANSACTION_CHECKPOINT_FRAME);
+    response.set_entry_type(static_cast<int32_t>(LSViewEntryType::TRANSACTION_CHECKPOINT));
     response.set_buf(reinterpret_cast<const char *>(image.data() + offset), bytes);
     if (!writer.write(response.take_frame())) {
       return OB_ERR_UNEXPECTED;
@@ -322,7 +321,8 @@ int receive_transaction_checkpoint(rpc::Reader &reader, uint64_t bytes, std::vec
       return OB_ERR_UNEXPECTED;
     }
     const auto payload = response.buf();
-    if (response.entry_type() != TRANSACTION_CHECKPOINT_FRAME || payload.empty()
+    if (response.entry_type() != static_cast<int32_t>(LSViewEntryType::TRANSACTION_CHECKPOINT)
+        || payload.empty()
         || payload.size() > TRANSACTION_CHECKPOINT_FRAME_BYTES
         || payload.size() > bytes - image.size()) {
       return OB_INVALID_DATA;

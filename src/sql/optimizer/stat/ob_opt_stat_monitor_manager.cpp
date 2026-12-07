@@ -1159,10 +1159,9 @@ int ObOptStatMonitorManager::check_opt_stats_expired(ObIArray<ObOptDmlStat> &dml
   if (!dml_stats.empty()) {
     ObSEArray<OptStatExpiredTableInfo, 4> stale_infos;
     int64_t begin_ts = ObTimeUtility::current_time();
-    int64_t global_async_stale_max_table_size = DEFAULT_ASYNC_STALE_MAX_TABLE_SIZE;
-    if (OB_FAIL(get_async_stale_max_table_size(
-                                               OB_INVALID_ID,
-                                               global_async_stale_max_table_size))) {
+    int64_t global_async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
+    if (OB_FAIL(get_async_table_size(OB_INVALID_ID,
+        ObAsyncStaleMaxTableSizePrefs{}.get_stat_pref_name(), global_async_stale_max_table_size))) {
       LOG_WARN("failed to get async stale max table size", K(ret));
     } else if (OB_UNLIKELY(global_async_stale_max_table_size <= 0)) {
       LOG_WARN("skip to check opt stats expired", K(global_async_stale_max_table_size));
@@ -1343,7 +1342,8 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
   ObSEArray<ObOptTableStat, 4> no_table_stats;
   ObArenaAllocator allocator("OptStatMonitor", OB_MALLOC_NORMAL_BLOCK_SIZE);
   int64_t begin_ts = ObTimeUtility::current_time();
-  int64_t async_stale_max_table_size = DEFAULT_ASYNC_STALE_MAX_TABLE_SIZE;
+  int64_t async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
+  int64_t async_full_table_size = DEFAULT_ASYNC_FULL_TABLE_SIZE;
   if (OB_FAIL(get_expired_table_part_info(allocator, expired_table_info, part_level, part_infos, subpart_infos))) {
     LOG_WARN("failed to get expired table part info", K(ret));
   } else if (part_level == share::schema::ObPartitionLevel::PARTITION_LEVEL_MAX) {
@@ -1357,9 +1357,8 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
                                                                      partition_ids,
                                                                      table_stats))) {
     LOG_WARN("failed to get table stat", K(ret));
-  } else if (OB_FAIL(get_async_stale_max_table_size(
-                                                    expired_table_info.table_id_,
-                                                    async_stale_max_table_size))) {
+  } else if (OB_FAIL(get_async_table_size(expired_table_info.table_id_,
+      ObAsyncStaleMaxTableSizePrefs{}.get_stat_pref_name(), async_stale_max_table_size))) {
     LOG_WARN("failed to get async stale max table size", K(ret));
   } else if (OB_UNLIKELY(async_stale_max_table_size <= 0)) {
     LOG_INFO("skip to mark the opt stat expired", K(async_stale_max_table_size));
@@ -1373,12 +1372,14 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
                                                      expired_table_stats,
                                                      no_table_stats))) {
     LOG_WARN("failed to get need mark opt stats expired", K(ret));
+  } else if (!no_table_stats.empty() && OB_FAIL(get_async_table_size(expired_table_info.table_id_,
+      ObAsyncGatherFullTableSizePrefs{}.get_stat_pref_name(), async_full_table_size))) {
+    LOG_WARN("failed to get async statistics collection preference", K(ret));
   } else if (OB_FAIL(do_mark_the_opt_stat_expired(
                                                   expired_table_stats,
                                                   expired_partition_ids))) {
     LOG_WARN("failed to do mark the opt stat expired", K(ret));
-  } else if (OB_FAIL(do_mark_the_opt_stat_missing(
-                                                  no_table_stats))) {
+  } else if (async_full_table_size > 0 && OB_FAIL(do_mark_the_opt_stat_missing(no_table_stats))) {
     LOG_WARN("failed to do mark the opt stat missing", K(ret));
   } else {
     obcall::ObUpdateStatCacheArg stat_arg;
@@ -1835,30 +1836,27 @@ int ObOptStatMonitorManager::gen_values_list(const ObIArray<ObOptTableStat> &no_
   return ret;
 }
 
-int ObOptStatMonitorManager::get_async_stale_max_table_size(const uint64_t table_id,
-                                                            int64_t &async_stale_max_table_size)
+int ObOptStatMonitorManager::get_async_table_size(uint64_t table_id, const char *preference,
+                                                 int64_t &table_size)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator tmp_alloc("OptStatPrefs", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObAsyncStaleMaxTableSizePrefs prefs;
-  ObString opt_name(prefs.get_stat_pref_name());
   ObObj result;
   ObObj dest_obj;
   ObCastCtx cast_ctx(&tmp_alloc, NULL, CM_NONE, ObCharset::get_system_collation());
-  async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
   if (OB_FAIL(ObDbmsStatsPreferences::get_prefs(mysql_proxy_, tmp_alloc,
-                                                table_id, opt_name, result))) {
+                                                table_id, ObString(preference), result))) {
     LOG_WARN("failed to get prefs", K(ret));
   } else if (result.is_null()) {
     //do nothing
   } else if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, result, dest_obj))) {
     LOG_WARN("failed to type", K(ret), K(result));
-  } else if (OB_FAIL(dest_obj.get_number().extract_valid_int64_with_trunc(async_stale_max_table_size))) {
+  } else if (OB_FAIL(dest_obj.get_number().extract_valid_int64_with_trunc(table_size))) {
     LOG_WARN("failed to extract valid int64 with trunc", K(ret), K(result));
-  } else if (async_stale_max_table_size < 0) {
+  } else if (table_size < 0) {
     ret = OB_ERR_DBMS_STATS_PL;
   }
-  LOG_TRACE("get_async_stale_max_table_size", K(async_stale_max_table_size), K(result));
+  LOG_TRACE("get async statistics table size", K(preference), K(table_size), K(result));
   return ret;
 }
 

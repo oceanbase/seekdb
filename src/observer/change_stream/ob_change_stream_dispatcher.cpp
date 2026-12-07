@@ -316,6 +316,7 @@ int materialize_native_rows(
       row.tablet_id_ = ObTabletID(batch.tablet);
       row.commit_version_ = commit_version;
       row.column_id_row_ = true;
+      row.sparse_update_ = change.is_delta;
       row.encoded_key_.assign_ptr(bytes + change.key.offset, static_cast<int32_t>(change.key.len));
       switch (change.kind) {
         case native_tx::ChangeRowKind::Insert:

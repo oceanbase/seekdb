@@ -25,7 +25,7 @@ use crate::{
     CommitProgress, CommittedChanges, Dml, RowData, EffectKind, Engine, Error, FrozenTablet, FrozenTabletData, FrozenTabletRow, Isolation, LockRelease, Mutation, NetChanges, Outcome,
     PhysicalRowVersion, ReadTransaction, Recovery, Result, RowSource, ScanRange, SchemaLockMode, SchemaResource, Snapshot,
     change_stream::ChangeBatch, LockObject, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
-    txn::ObjectLockActivity,
+    txn::{ObjectLockActivity, Reader},
     Savepoint, Statement, StorageEffect, TabletId, TabletWriteBarrier, Transaction, TxId, VisibleVersion, WriteReservationId,
 };
 
@@ -173,6 +173,7 @@ mod ffi {
         Delete,
         Lock,
         UpdateColumns,
+        UpdatePatch,
     }
 
     struct Write {
@@ -226,6 +227,7 @@ mod ffi {
         key: ByteRange,
         payload: ByteRange,
         before: ByteRange,
+        is_delta: bool,
     }
 
     struct ChangeCommitInfo {
@@ -274,6 +276,7 @@ mod ffi {
         transaction: u64,
         sequence: u64,
         is_delete: bool,
+        is_delta: bool,
         logical_row_delta: i8,
     }
 
@@ -316,6 +319,9 @@ mod ffi {
         deleted: bool,
         own_write: bool,
         version: u64,
+        is_delta: bool,
+        base_version: u64,
+        base_sequence: u64,
         value: Vec<u8>,
     }
 
@@ -336,6 +342,9 @@ mod ffi {
         deleted: bool,
         own_write: bool,
         version: u64,
+        is_delta: bool,
+        base_version: u64,
+        base_sequence: u64,
     }
 
     struct ScanSlice {
@@ -365,6 +374,11 @@ mod ffi {
         code: Code,
         complete: bool,
         rows: usize,
+    }
+
+    struct RowCountDelta {
+        code: Code,
+        delta: i64,
     }
 
     struct TransactionActivity {
@@ -531,6 +545,7 @@ mod ffi {
         fn replay_lsn(self: &FrozenTabletHandle) -> u64;
         fn replay_scn(self: &FrozenTabletHandle) -> u64;
         fn latest_version(self: &FrozenTabletHandle) -> u64;
+        fn committed_snapshot(self: &FrozenTabletHandle, version: u64) -> Box<SnapshotHandle>;
         // i64::MIN denotes unknown presence at the beginning of the interval.
         fn logical_row_delta(self: &FrozenTabletHandle) -> i64;
         /// An empty successful batch marks exhaustion. A row exceeding the byte
@@ -744,6 +759,7 @@ mod ffi {
             upper_kind: BoundKind, upper: &[u8], version_budget: usize,
         ) -> BoundedRowCount;
         fn estimate_resident_rows(self: &PhysicalReadHandle, version_budget: usize) -> BoundedRowCount;
+        fn count_uncovered_row_delta(self: &PhysicalReadHandle, version_budget: usize) -> RowCountDelta;
         fn read_point_changes(
             self: &PhysicalReadHandle,
             keys: &[ByteRange],
@@ -787,17 +803,20 @@ fn apply_redo_batches(
     Ok(())
 }
 
-fn bridge_change(value: Option<Vec<u8>>, version: VisibleVersion) -> ffi::PointChange {
-    let (own_write, version) = match version {
+fn bridge_change(change: crate::PointChange) -> ffi::PointChange {
+    let (own_write, version) = match change.version {
         VisibleVersion::OwnWrite => (true, 0),
         VisibleVersion::Committed { version } => (false, version),
     };
     ffi::PointChange {
         found: true,
-        deleted: value.is_none(),
+        deleted: change.value.is_none(),
         own_write,
         version,
-        value: value.unwrap_or_default(),
+        is_delta: change.is_delta,
+        base_version: change.base_version,
+        base_sequence: change.base_sequence,
+        value: change.value.unwrap_or_default(),
     }
 }
 
@@ -1084,8 +1103,9 @@ impl ChangeRowReaderHandle {
             output.rows.push(ffi::ChangeRow {
                 kind,
                 key: push_bytes(&mut output.bytes, &row.key),
-                payload: push_bytes(&mut output.bytes, row.data.payload().as_deref().unwrap_or_default()),
+                payload: push_bytes(&mut output.bytes, row.data.as_deref().payload().unwrap_or_default()),
                 before: push_bytes(&mut output.bytes, before.as_deref().unwrap_or_default()),
+                is_delta: matches!(row.data, RowData::Delta(_)),
             });
         }
         output
@@ -1156,6 +1176,7 @@ struct EngineHandle(Result<Arc<Engine>>);
 struct StorageCommitHandle(Result<CommitProgress>);
 
 struct FrozenTabletExport {
+    reader: Arc<Reader>,
     boundary: Option<crate::TabletFreezeBoundary>,
     tablet: TabletId,
     lower_exclusive: u64,
@@ -1167,8 +1188,8 @@ struct FrozenTabletExport {
     rows: std::vec::IntoIter<FrozenTabletRow>,
 }
 
-impl From<FrozenTablet> for FrozenTabletExport {
-    fn from(tablet: FrozenTablet) -> Self {
+impl FrozenTabletExport {
+    fn from_tablet(tablet: FrozenTablet, reader: Arc<Reader>) -> Self {
         let position = tablet.applied_position();
         let tablet_id = tablet.tablet_id();
         let lower_exclusive = tablet.lower_exclusive();
@@ -1176,6 +1197,7 @@ impl From<FrozenTablet> for FrozenTabletExport {
         let logical_row_delta = tablet.logical_row_delta();
         let rows = tablet.rows;
         Self {
+            reader,
             boundary: Some(tablet.boundary),
             tablet: tablet_id,
             lower_exclusive,
@@ -1387,9 +1409,13 @@ impl RecoveryHandle {
         through: u64,
     ) -> Box<FrozenTabletHandle> {
         let tablet = TabletId(tablet);
-        let rows = self.0.as_ref().map_err(Error::from)
-            .and_then(|recovery| recovery.committed_source_rows(lsn, tablet, lower, through));
-        FrozenTabletHandle::effect_source(rows, tablet, lower, through, lsn)
+        match &self.0 {
+            Ok(recovery) => FrozenTabletHandle::effect_source(
+                recovery.committed_source_rows(lsn, tablet, lower, through),
+                tablet, lower, through, lsn, Arc::clone(recovery.reader()),
+            ),
+            Err(error) => Box::new(FrozenTabletHandle(Err(*error))),
+        }
     }
 
     fn acknowledge_effect_commit(&mut self, lsn: u64) -> Code {
@@ -1431,8 +1457,10 @@ impl FrozenTabletHandle {
         lower_exclusive: u64,
         through: u64,
         boundary_lsn: u64,
+        reader: Arc<Reader>,
     ) -> Box<Self> {
         Box::new(Self(rows.map(|rows| FrozenTabletExport {
+            reader,
             boundary: None,
             tablet,
             lower_exclusive,
@@ -1485,6 +1513,15 @@ impl FrozenTabletHandle {
         self.0.as_ref().map_or(0, |tablet| tablet.latest_version)
     }
 
+    fn committed_snapshot(&self, version: u64) -> Box<SnapshotHandle> {
+        Box::new(SnapshotHandle(self.0.as_ref().map_err(Error::from).and_then(|tablet| {
+            if !(tablet.lower_exclusive < version && version <= tablet.latest_version) {
+                return Err(Error::InvalidVersion);
+            }
+            tablet.reader.snapshot_at(version)
+        })))
+    }
+
     fn next_rows(&mut self, max_rows: usize, target_bytes: usize) -> ffi::FrozenTabletBatch {
         let mut batch = ffi::FrozenTabletBatch {
             code: self.status(),
@@ -1520,6 +1557,7 @@ impl FrozenTabletHandle {
                 transaction,
                 sequence,
                 is_delete: matches!(row.data, FrozenTabletData::Delete(_)),
+                is_delta: matches!(row.data, FrozenTabletData::Delta(_)),
                 logical_row_delta: row.logical_row_delta.unwrap_or(i8::MIN),
             });
             tablet.rows.next();
@@ -1602,7 +1640,8 @@ impl EngineHandle {
 
     fn freeze_tablet(&self, tablet: u64, lower_exclusive: u64) -> Box<FrozenTabletHandle> {
         Box::new(FrozenTabletHandle(self.with_engine(|engine| {
-            engine.freeze_tablet_with_pending(TabletId(tablet), lower_exclusive).map(FrozenTabletExport::from)
+            engine.freeze_tablet_with_pending(TabletId(tablet), lower_exclusive)
+                .map(|frozen| FrozenTabletExport::from_tablet(frozen, Arc::clone(engine.reader())))
         })))
     }
 
@@ -2379,6 +2418,9 @@ fn decode_writes<'a>(writes: &[Write], bytes: &'a [u8]) -> Result<Vec<Mutation<'
                 WriteKind::UpdateColumns => {
                     Ok(Mutation::update_columns(key, value, bytes_at(bytes, &write.before)?))
                 }
+                WriteKind::UpdatePatch => {
+                    Ok(Mutation::patch_columns(key, value, bytes_at(bytes, &write.before)?))
+                }
                 WriteKind::Delete => Ok(Mutation::delete_row(
                     key, (!value.is_empty()).then_some(value), bytes_at(bytes, &write.before)?,
                 )),
@@ -2457,7 +2499,8 @@ impl StorageCommitHandle {
         });
         match result {
             Ok(commit) => FrozenTabletHandle::effect_source(
-                commit.committed_source_rows(tablet, lower, through), tablet, lower, through, commit.lsn(),
+                commit.committed_source_rows(tablet, lower, through),
+                tablet, lower, through, commit.lsn(), Arc::clone(commit.reader()),
             ),
             Err(error) => Box::new(FrozenTabletHandle(Err(error))),
         }
@@ -2745,6 +2788,15 @@ impl PhysicalReadHandle {
             .and_then(|lease| lease.estimate_resident_rows(version_budget)))
     }
 
+    fn count_uncovered_row_delta(&self, version_budget: usize) -> ffi::RowCountDelta {
+        match self.0.as_ref().map_err(|error| *error)
+            .and_then(|lease| lease.count_uncovered_row_delta(version_budget))
+        {
+            Ok(delta) => ffi::RowCountDelta { code: Code::Ok, delta },
+            Err(error) => ffi::RowCountDelta { code: Code::from(&error), delta: 0 },
+        }
+    }
+
     fn read_point_changes(
         &self,
         keys: &[ByteRange],
@@ -2759,12 +2811,15 @@ impl PhysicalReadHandle {
                 rows: changes
                     .into_iter()
                     .map(|change| match change {
-                        Some(change) => bridge_change(change.value, change.version),
+                        Some(change) => bridge_change(change),
                         None => ffi::PointChange {
                             found: false,
                             deleted: false,
                             own_write: false,
                             version: 0,
+                            is_delta: false,
+                            base_version: 0,
+                            base_sequence: 0,
                             value: Vec::new(),
                         },
                     })
@@ -2813,6 +2868,9 @@ impl PhysicalReadHandle {
                         deleted: value.is_none(),
                         own_write,
                         version,
+                        is_delta: row.delta_base.is_some(),
+                        base_version: row.delta_base.map_or(0, |base| base.version),
+                        base_sequence: row.delta_base.map_or(0, |base| base.sequence),
                     }
                 }).collect();
                 ffi::ScanChanges {

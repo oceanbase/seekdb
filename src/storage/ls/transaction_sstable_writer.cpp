@@ -20,9 +20,11 @@
 
 #include "common/ob_version_def.h"
 #include "data_plane/lob/ob_lob_value.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_runtime_service.h"
+#include "storage/access/ob_multiple_get_merge.h"
 #include "storage/blocksstable/index_block/ob_index_block_builder.h"
 #include "storage/blocksstable/ob_macro_block_writer.h"
 #include "storage/compaction/ob_medium_compaction_func.h"
@@ -31,7 +33,10 @@
 #include "storage/tablet/ob_tablet.h"
 #include "storage/tablet/ob_tablet_create_delete_helper.h"
 
+#include <map>
+#include <memory>
 #include <string_view>
+#include <vector>
 
 namespace oceanbase::storage
 {
@@ -180,7 +185,122 @@ int append_frozen_version(blocksstable::ObMacroBlockWriter &writer,
   return ret;
 }
 
-int append_frozen_tablet_rows(const int64_t key_count,
+bool valid_frozen_row(const native_tx::FrozenTabletRow &row,
+                      const size_t payload_size,
+                      const uint64_t lower,
+                      const uint64_t upper)
+{
+  const bool pending = row.transaction != 0;
+  const bool valid_version = pending
+      ? row.transaction <= INT64_MAX && row.sequence > 0 && row.sequence <= INT64_MAX && row.version == 0
+      : row.sequence == 0 && row.version > lower && row.version <= upper;
+  return valid_version && !(row.is_delta && (pending || row.is_delete))
+      && row.key.len > 0 && row.payload.len > 0
+      && row.key.offset <= payload_size && row.key.len <= payload_size - row.key.offset
+      && row.payload.offset <= payload_size && row.payload.len <= payload_size - row.payload.offset;
+}
+
+int read_frozen_predecessors(ObLS &ls,
+                             const ObTabletHandle &pinned,
+                             const int64_t deadline_us,
+                             const uint64_t table_id,
+                             const int64_t key_count,
+                             const ObStorageSchema &schema,
+                             const common::ObIArray<share::schema::ObColDesc> &columns,
+                             native_tx::FrozenTabletHandle &frozen,
+                             const native_tx::FrozenTabletBatch &page,
+                             common::ObIAllocator &allocator,
+                             std::vector<std::unique_ptr<blocksstable::ObDatumRow>> &predecessors)
+{
+  using namespace common;
+  using namespace blocksstable;
+  std::map<uint64_t, std::vector<size_t>> indices_by_version;
+  for (size_t i = 0; i < page.rows.size(); ++i) {
+    if (page.rows[i].is_delta) {
+      indices_by_version[page.rows[i].version].push_back(i);
+    }
+  }
+  if (indices_by_version.empty()) {
+    return OB_SUCCESS;
+  }
+
+  int ret = OB_SUCCESS;
+  ObArenaAllocator read_allocator("FreezeBaseRead");
+  ObTableReadInfo read_info;
+  ObSEArray<int32_t, 16> storage_indexes;
+  int64_t stored_columns = 0;
+  if (OB_FAIL(schema.get_store_column_count(stored_columns, true))) {
+    return ret;
+  }
+  for (int64_t col = 0; OB_SUCC(ret) && col < columns.count(); ++col) {
+    const int32_t index = col < key_count ? col : col < key_count + 2 ? -1 : col - 2;
+    ret = storage_indexes.push_back(index);
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(read_info.init(read_allocator, stored_columns, key_count, columns,
+                                    &storage_indexes, nullptr, nullptr, true /* need_truncate_filter */))) {
+  }
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+
+  predecessors.resize(page.rows.size());
+  for (const auto &[version, indices] : indices_by_version) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    ObArenaAllocator keys_allocator("FreezeBaseKeys");
+    ObSEArray<ObDatumRowkey, 16> keys;
+    ObDatumRow delta;
+    for (const auto index : indices) {
+      const auto payload = page.rows[index].payload;
+      ObDatumRowkey key;
+      ObDatumRowkey owned_key;
+      if (OB_FAIL(TransactionRowBatch::decode_row_borrowed(
+              {page.bytes.data() + payload.offset, payload.len}, columns, keys_allocator, delta))) {
+      } else if (OB_FAIL(key.assign(delta.storage_datums_, key_count))) {
+      } else if (OB_FAIL(key.deep_copy(owned_key, keys_allocator))) {
+      } else if (OB_FAIL(keys.push_back(owned_key))) {
+      }
+      if (OB_FAIL(ret)) {
+        break;
+      }
+    }
+    transaction::ObTxReadSnapshot snapshot;
+    PinnedSSTableReader reader;
+    // The pinned root cannot contain the exported mutation. Its preceding
+    // published pending row may already be visible at this same commit SCN.
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(data_plane::open_frozen_local_snapshot(frozen, version, snapshot))) {
+    } else if (OB_FAIL(reader.open(pinned, ls, table_id, read_info, keys, snapshot, deadline_us))) {
+    } else {
+      for (size_t i = 0; OB_SUCC(ret) && i < indices.size(); ++i) {
+        ObDatumRow *row = nullptr;
+        if (OB_FAIL(reader.get_next_row(row))) {
+          ret = OB_ITER_END == ret ? OB_INVALID_DATA : ret;
+        } else if (row == nullptr || row->scan_index_ != static_cast<int64_t>(i)
+                   || !row->row_flag_.is_exist_without_delete() || row->count_ != columns.count()) {
+          // Missing and deleted predecessors cannot initialize a live update.
+          ret = OB_INVALID_DATA;
+        } else {
+          auto predecessor = std::make_unique<ObDatumRow>();
+          if (OB_FAIL(predecessor->init(columns.count()))) {
+          } else if (OB_FAIL(predecessor->deep_copy(*row, allocator))) {
+          } else {
+            predecessors[indices[i]] = std::move(predecessor);
+          }
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+int append_frozen_tablet_rows(ObLS &ls,
+                              const ObTabletHandle &pinned,
+                              const int64_t deadline_us,
+                              const uint64_t table_id,
+                              const int64_t key_count,
                               const ObStorageSchema &schema,
                               const common::ObIArray<share::schema::ObColDesc> &physical_columns,
                               const common::ObIArray<share::schema::ObColDesc> &columns,
@@ -209,20 +329,21 @@ int append_frozen_tablet_rows(const int64_t key_count,
       break;
     } else {
       for (const auto &entry : page.rows) {
-        const bool unresolved = entry.transaction != 0;
-        const bool valid_version = unresolved
-            ? entry.transaction <= INT64_MAX && entry.sequence > 0 && entry.sequence <= INT64_MAX
-               && entry.version == 0
-            : entry.sequence == 0 && entry.version > lower && entry.version <= upper;
-        if (entry.key.len == 0 || entry.payload.len == 0
-            || entry.key.offset > page.bytes.size()
-            || entry.key.len > page.bytes.size() - entry.key.offset
-            || entry.payload.offset > page.bytes.size()
-            || entry.payload.len > page.bytes.size() - entry.payload.offset
-            || !valid_version) {
+        if (!valid_frozen_row(entry, page.bytes.size(), lower, upper)) {
           ret = OB_INVALID_ARGUMENT;
           break;
         }
+      }
+      common::ObArenaAllocator predecessor_allocator("FrozenBase");
+      std::vector<std::unique_ptr<blocksstable::ObDatumRow>> predecessors;
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(read_frozen_predecessors(ls, pinned, deadline_us, table_id, key_count,
+                                                  schema, columns, frozen, page,
+                                                  predecessor_allocator, predecessors))) {
+      }
+      for (size_t page_index = 0; OB_SUCC(ret) && page_index < page.rows.size(); ++page_index) {
+        const auto &entry = page.rows[page_index];
+        const bool unresolved = entry.transaction != 0;
         const auto key = std::string_view(
             reinterpret_cast<const char *>(page.bytes.data() + entry.key.offset), entry.key.len);
         const bool first = !pending
@@ -240,7 +361,11 @@ int append_frozen_tablet_rows(const int64_t key_count,
         }
         for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
           auto &datum = row.storage_datums_[i];
-          if (i < key_count) {
+          if (entry.is_delta && i >= key_count + 2 && datum.is_nop()) {
+            ret = datum.deep_copy(predecessors[page_index]->storage_datums_[i], datum_allocator);
+          }
+          if (OB_FAIL(ret)) {
+          } else if (i < key_count) {
             if (datum.is_ext() || (!allow_null_keys && datum.is_null())) {
               ret = OB_NOT_SUPPORTED;
             }
@@ -347,7 +472,9 @@ int prepare_transaction_effect_schema(const ObTablet &tablet,
   return ret;
 }
 
-int build_transaction_sstable(ObTablet &tablet,
+int build_transaction_sstable(ObLS &ls,
+                              const ObTabletHandle &pinned,
+                              const int64_t deadline_us,
                               const ObStorageSchema &tablet_schema,
                               ObStorageSchema &updated_schema,
                               const share::SCN &start_scn,
@@ -360,6 +487,10 @@ int build_transaction_sstable(ObTablet &tablet,
 {
   using namespace blocksstable;
   int ret = OB_SUCCESS;
+  if (!pinned.is_valid() || pinned.get_obj() == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+  auto &tablet = *pinned.get_obj();
   const auto tablet_id = tablet.get_tablet_id();
   if (!tablet_id.is_valid() || !tablet_schema.is_valid() || updated_schema.is_valid() || sstable.is_valid()
       || !start_scn.is_valid() || !end_scn.is_valid() || start_scn > end_scn) {
@@ -417,11 +548,11 @@ int build_transaction_sstable(ObTablet &tablet,
   } else {
     data_desc.get_desc().sstable_index_builder_ = &index_builder;
     if (OB_FAIL(writer.open(data_desc.get_desc(), 0, macro_seq, pre_warm))) {
-    } else if (OB_FAIL(append_frozen_tablet_rows(key_count, schema,
+    } else if (OB_FAIL(append_frozen_tablet_rows(ls, pinned, deadline_us, table->get_table_id(),
+                                                key_count, schema,
                                                 data_desc.get_desc().get_full_stored_col_descs(), logical_columns,
                                                 schema.is_storage_index_table(), frozen.lower_exclusive(),
-                                                end_scn.get_val_for_tx(),
-                                                frozen, writer, has_rows))) {
+                                                end_scn.get_val_for_tx(), frozen, writer, has_rows))) {
     } else if (OB_FAIL(writer.close())) {
     } else if (has_rows) {
       ObSSTableMergeRes merge_res;

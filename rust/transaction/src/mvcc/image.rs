@@ -18,7 +18,7 @@ use std::sync::{
 };
 
 use super::RowData;
-use crate::column_row::{Fields, valid_update, visit_update};
+use crate::column_row::{Fields, ProjectedRow, valid_update, visit_update};
 
 const NO_CHANGES: &[u8] = &[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 
@@ -97,32 +97,12 @@ impl Drop for Patch {
 
 impl Patch {
     fn materialize(&self, projection: &[u32]) -> Vec<u8> {
-        let capacity = if projection.is_empty() {
-            self.materialized_bytes
-        } else {
-            (8 + projection.len() * 16).min(self.materialized_bytes)
-        };
-        let mut bytes = Vec::with_capacity(capacity);
-        bytes.extend_from_slice(&self.base.bytes[..8]);
-        let mut base = Fields::new(&self.base.bytes).unwrap();
-        let mut changes = self.changes.iter().peekable();
-        let mut wanted = projection;
-        let mut count = 0_u32;
-        while let Some((id, field)) = base.next().unwrap() {
-            let field = changes.next_if(|col| col.id == id).map_or(field, |col| col.field.as_ref());
-            if !projection.is_empty() {
-                while wanted.first().is_some_and(|&col| col < id) {
-                    wanted = &wanted[1..];
-                }
-                let Some((&next, rest)) = wanted.split_first() else { break };
-                if next != id { continue; }
-                wanted = rest;
-            }
-            bytes.extend_from_slice(field);
-            count += 1;
-        }
-        bytes[4..8].copy_from_slice(&count.to_be_bytes());
-        bytes
+        crate::column_row::project(
+            &self.base.bytes,
+            self.changes.iter().map(|column| (column.id, column.field.as_ref())),
+            projection,
+            self.materialized_bytes,
+        ).expect("resident row columns validated before installation")
     }
 }
 
@@ -229,6 +209,27 @@ impl ResidentImage {
         }
     }
 
+    pub(crate) fn delta(&self) -> Option<&[u8]> {
+        match self {
+            Self::Flat(RowData::Delta(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fill_projection<'a>(&'a self, requested: &mut ProjectedRow<'a>) -> Option<()> {
+        match self {
+            Self::Flat(RowData::Value(row) | RowData::Delta(row)) => requested.fill_row(row),
+            Self::Base(base) => requested.fill_row(&base.bytes),
+            Self::Patch(patch) => {
+                for column in &patch.changes {
+                    requested.fill(column.id, &column.field);
+                }
+                requested.fill_row(&patch.base.bytes)
+            }
+            Self::Flat(RowData::Delete(_)) => None,
+        }
+    }
+
     pub(super) fn patched_value(&self, projection: &[u32]) -> Option<Vec<u8>> {
         match self {
             Self::Patch(patch) => Some(patch.materialize(projection)),
@@ -237,7 +238,15 @@ impl ResidentImage {
     }
 
     pub(crate) fn copy_value(&self) -> Option<Vec<u8>> {
-        self.flat_value().map(|value| value.to_vec()).or_else(|| self.patched_value(&[]))
+        self.copy_projected_value(&[])
+    }
+
+    pub(crate) fn copy_projected_value(&self, projection: &[u32]) -> Option<Vec<u8>> {
+        if let Some(value) = self.flat_value() {
+            Some(value.to_vec())
+        } else {
+            self.patched_value(projection)
+        }
     }
 
     pub(super) fn export(&self) -> RowData<Arc<[u8]>> {
@@ -305,7 +314,7 @@ mod tests {
         assert!(rows.retained_bytes() - size_after_first < 9 * 512);
         for version in 1..=10_u8 {
             let view = ReadView { version: u64::from(version), transaction: None };
-            assert_eq!(rows.get(tablet, view, b"k"),
+            assert_eq!(rows.get(tablet, view, b"k").unwrap(),
                 Some(columns(&[(1, Some(&[version])), (2, Some(&pad))])));
         }
     }
@@ -365,11 +374,11 @@ mod tests {
                 transaction: None,
             };
             assert_eq!(
-                rows.get(TABLET, view, KEY).as_deref(),
+                rows.get(TABLET, view, KEY).unwrap().as_deref(),
                 Some(expected.as_slice())
             );
             assert_eq!(
-                restored.get(TABLET, view, KEY).as_deref(),
+                restored.get(TABLET, view, KEY).unwrap().as_deref(),
                 Some(expected.as_slice())
             );
         }

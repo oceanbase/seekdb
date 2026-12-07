@@ -203,6 +203,7 @@ enum class LSViewEntryType : int32_t {
   LS_META = 0,
   TABLET_INFO = 1,
   VIEW_END = 2,
+  TRANSACTION_CHECKPOINT = 3,
 };
 
 class StandbyRpcClient;

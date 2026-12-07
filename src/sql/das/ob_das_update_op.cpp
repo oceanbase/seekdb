@@ -445,6 +445,8 @@ int ObDASUpdateOp::open_op()
       } else {
         auto schema = data_plane::LocalWriteSchema::from(table);
         schema.updated_column_ids = &def.updated_column_ids_;
+        schema.allow_update_patch = def.is_minimal_row_image_
+            && !table.is_storage_index_table() && !assigns_rowkey(def);
         ret = local_write_->write_rows(data_plane::LocalWriteMode::UPDATE, tablet, schema, *snapshot_, deadline,
             columns, def.rowkey_cnt_, rows, count, old_rows);
       }

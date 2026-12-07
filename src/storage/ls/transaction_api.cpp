@@ -118,7 +118,8 @@ public:
   LocalScanChange get(const size_t index) const override
   {
     const auto &row = page_.rows[index];
-    return {view(row.key), view(row.value), row.deleted, row.own_write, row.version};
+    return {view(row.key), view(row.value), row.deleted, row.own_write, row.version,
+            row.is_delta, row.base_version, row.base_sequence};
   }
 
 private:
@@ -170,6 +171,13 @@ public:
   int check_no_resident_rows() const override
   {
     return local_transaction_error(lease_->check_no_resident_rows());
+  }
+
+  int count_uncovered_row_delta(const size_t version_budget, int64_t &delta) const override
+  {
+    const auto result = lease_->count_uncovered_row_delta(version_budget);
+    delta = result.delta;
+    return local_transaction_error(result.code);
   }
 
   int check_physical_scan(const LocalScanBound lower, const LocalScanBound upper) const override
@@ -256,7 +264,7 @@ private:
   static LocalPointChange copy_change(const native_tx::PointChange &row)
   {
     return {row.found, row.deleted, row.own_write, row.version,
-            {row.value.begin(), row.value.end()}};
+            {row.value.begin(), row.value.end()}, row.is_delta, row.base_version, row.base_sequence};
   }
 
   ::rust::Box<native_tx::PhysicalReadHandle> lease_;
@@ -1334,6 +1342,10 @@ static int write_local_rows(const LocalWriteMode mode, const common::ObTabletID 
     case LocalWriteMode::DELETE: batch_mode = native_tx::WriteKind::Delete; break;
     case LocalWriteMode::LOCK: batch_mode = native_tx::WriteKind::Lock; break;
   }
+  if (mode == LocalWriteMode::UPDATE && schema.allow_update_patch
+      && schema.updated_column_ids != nullptr && !schema.updated_column_ids->empty()) {
+    batch_mode = native_tx::WriteKind::UpdatePatch;
+  }
   int ret = OB_SUCCESS;
   ObSEArray<ObDatumRowkey, 16> keys;
   const bool owns_lobs = schema.dml_table.is_valid() && schema.index_lob_inrow_threshold < 0
@@ -1735,6 +1747,12 @@ int open_retained_local_snapshot(const int64_t version, const int64_t deadline_u
     }
   }
   return ret;
+}
+
+int open_frozen_local_snapshot(const native_tx::FrozenTabletHandle &frozen,
+                               const uint64_t version, transaction::ObTxReadSnapshot &snapshot)
+{
+  return set_local_read_view(frozen.committed_snapshot(version), snapshot);
 }
 
 int open_local_applied_snapshot(const SCN &minimum, const int64_t deadline_us,

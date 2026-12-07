@@ -109,12 +109,17 @@ public:
                                  const common::ObIArray<share::schema::ObColDesc> &projection,
                                  common::ObIAllocator &allocator,
                                  blocksstable::ObDatumRow &row);
+  // Apply the assigned columns to a physical row, leaving absent columns intact.
+  static int apply_columns(::rust::Slice<const uint8_t> bytes,
+                           const common::ObIArray<share::schema::ObColDesc> &projection,
+                           common::ObIAllocator &allocator, blocksstable::ObDatumRow &row);
 
 private:
+  enum class DecodeMode { COPY, BORROW, APPLY };
   static int decode_row_impl(::rust::Slice<const uint8_t> bytes,
                              const common::ObIArray<share::schema::ObColDesc> &projection,
                              common::ObIAllocator &allocator,
-                             blocksstable::ObDatumRow &row, bool require_full_projection, bool borrow);
+                             blocksstable::ObDatumRow &row, bool require_full_projection, DecodeMode mode);
 
   int prepare_value_columns();
 

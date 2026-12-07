@@ -246,7 +246,7 @@ private:
       bool is_insert, common::ObIAllocator &allocator, ObASyncIndexEvent &event, bool &skip);
   int decode_column_id_image_(const common::ObString &image,
       const ObCSVecIndexInfo &vec_info, common::ObIAllocator &allocator,
-      blocksstable::ObStorageDatum &vector, ObASyncIndexEvent &event);
+      blocksstable::ObStorageDatum &vector, ObASyncIndexEvent &event, bool sparse_update);
   int stage_native_index_rows_(const TabletEventGroup &group, const AsyncIndexDestination &destination);
   int resolve_index_tablet_(const common::ObTabletID &source, const ObCSVecIndexInfo &info,
       common::ObTabletID &target);

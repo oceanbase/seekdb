@@ -230,6 +230,9 @@ public:
       const int64_t buf_len,
       const ObTabletID &tablet_id);
 
+  int count_tablet_rows(const ObTabletHandle &tablet, const transaction::ObTxReadSnapshot &snapshot,
+                        int64_t &rows);
+
   int get_read_tables(
       const common::ObTabletID tablet_id,
       const int64_t timeout_us,

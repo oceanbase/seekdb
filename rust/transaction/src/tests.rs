@@ -564,9 +564,201 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
     assert_eq!(rows[0].1.dml, Some(Dml::Update { before }));
     assert_eq!(rows[0].1.data.as_deref(), RowData::Value(after.as_slice()));
     let engine = fixture.reopen();
-    let recovered = read(&engine, &engine.snapshot(None).unwrap()).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+    let recovered = read(&engine, &snapshot).unwrap();
     assert_eq!(recovered.len(), after.len());
     assert_eq!(recovered, after);
+
+    let mut read = snapshot.pin_physical(TEST_TABLET, None).unwrap();
+    let point = |read: &crate::PhysicalReadLease| {
+        read.read_changes(&[KEY]).unwrap().pop().unwrap().unwrap().value.unwrap()
+    };
+    assert_eq!(point(&read), after);
+    read.set_projection(&[16]);
+    assert_eq!(point(&read), delta);
+    read.set_projection(&[17, 16, 17]);
+    assert_eq!(point(&read), after);
+}
+
+#[test]
+fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
+    use crate::{ChangeCheckpoint, ChangePoll, ChangeStream, Dml, PointChange, RowData, VisibleVersion};
+
+    const PHYSICAL_BASE_TABLET: TabletId = TabletId(TEST_TABLET.0 + 1);
+
+    fn columns(fields: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut row = (-1i32).to_be_bytes().to_vec();
+        row.extend((fields.len() as i32).to_be_bytes());
+        for &(id, value) in fields {
+            row.extend(id.to_be_bytes());
+            row.extend((1 + value.len() as i32).to_be_bytes());
+            row.extend(value);
+        }
+        row
+    }
+
+    let original = columns(&[(16, b"old"), (17, &[0xab; 4096]), (18, b"first")]);
+    let first = columns(&[(16, b"new"), (17, &[0xab; 4096]), (18, b"first")]);
+    let updated = columns(&[(16, b"new"), (17, &[0xab; 4096]), (18, b"second")]);
+    let before = columns(&[(16, b"old")]);
+    let delta = columns(&[(16, b"new")]);
+    let second_before = columns(&[(18, b"first")]);
+    let second_delta = columns(&[(18, b"second")]);
+    let fixture = Fixture::new();
+    let check = |engine: &Engine, version| {
+        let snapshot = engine.snapshot(None).unwrap();
+        let lease = snapshot.pin_physical(TEST_TABLET, None).unwrap();
+        assert_eq!(lease.read_changes(&[KEY]).unwrap(), [Some(PointChange {
+            value: Some(updated.clone()),
+            is_delta: false,
+            base_version: 0,
+            base_sequence: 0,
+            version: VisibleVersion::Committed { version },
+        })]);
+        assert_eq!(engine.read_batch(&snapshot, TEST_TABLET, &[KEY]), Ok(vec![Some(updated.clone())]));
+        let range = || ScanRange { lower: Included(KEY), upper: Unbounded, reverse: false, limit: 1 };
+        assert_eq!(lease.scan_changes(range()).unwrap()[0].value.as_deref(), Some(updated.as_slice()));
+        let mut frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+        let row = frozen.rows.next().unwrap();
+        assert_eq!(row.data, crate::FrozenTabletData::Value(Arc::from(updated.clone())));
+        let mut physical = snapshot.pin_physical(PHYSICAL_BASE_TABLET, None).unwrap();
+        let partial = physical.read_changes(&[KEY]).unwrap().pop().unwrap().unwrap();
+        assert_eq!(partial.value, Some(columns(&[(16, b"new"), (18, b"second")])));
+        assert!(partial.is_delta);
+        assert_eq!(partial.base_version, version);
+        assert_ne!(partial.base_sequence, 0);
+        assert_eq!(partial.version, VisibleVersion::Committed { version });
+        physical.set_projection(&[16]);
+        assert_eq!(physical.read_changes(&[KEY]).unwrap(), [Some(PointChange {
+            value: Some(delta.clone()),
+            is_delta: false,
+            base_version: 0,
+            base_sequence: 0,
+            version: VisibleVersion::Committed { version },
+        })]);
+        let physical_scan = physical.scan_borrowed_page(range()).unwrap();
+        assert_eq!(physical_scan.rows[0].value(), Some(delta.as_slice()));
+        drop(physical_scan);
+        physical.set_projection(&[16, 17]);
+        let physical_scan = physical.scan_borrowed_page(range()).unwrap();
+        let row = &physical_scan.rows[0];
+        assert_eq!(row.value(), Some(delta.as_slice()));
+        assert_eq!(row.delta_base.unwrap().version, version);
+        assert_eq!(row.delta_base.unwrap().sequence, partial.base_sequence);
+        let row = engine.freeze_tablet(PHYSICAL_BASE_TABLET, 0).unwrap().rows.next().unwrap();
+        assert_eq!(row.data, crate::FrozenTabletData::Delta(Arc::from(partial.value.unwrap())));
+    };
+    let (version, checkpoint) = {
+        let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+        let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(&engine, &seed, TEST_TABLET, &[Mutation::insert(KEY, &original)]).unwrap();
+        engine.commit(&seed).unwrap();
+        let old = engine.snapshot(None).unwrap();
+
+        engine.set_memory_budget(0);
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let previous_bytes = engine.retained_row_bytes();
+        fixture_write(&engine, &writer, TEST_TABLET, &[Mutation::patch_columns(KEY, &delta, &before)]).unwrap();
+        let savepoint = engine.savepoint(&writer).unwrap();
+        let discarded = columns(&[(18, b"discarded")]);
+        fixture_write(&engine, &writer, TEST_TABLET, &[
+            Mutation::patch_columns(KEY, &discarded, &second_before),
+        ]).unwrap();
+        engine.rollback_to(&writer, &savepoint).unwrap();
+        fixture_write(&engine, &writer, TEST_TABLET, &[
+            Mutation::patch_columns(KEY, &second_delta, &second_before),
+        ]).unwrap();
+        let frozen = engine.freeze_tablet_with_pending(TEST_TABLET, 0).unwrap();
+        let pending: Vec<_> = frozen.rows.filter_map(|row| {
+            matches!(row.version, crate::FrozenRowVersion::Pending { .. }).then_some(row.data)
+        }).collect();
+        assert_eq!(pending.len(), 2);
+        assert!(pending == [
+            crate::FrozenTabletData::Value(Arc::from(updated.clone())),
+            crate::FrozenTabletData::Value(Arc::from(first)),
+        ]);
+        fixture_write(&engine, &writer, PHYSICAL_BASE_TABLET, &[
+            Mutation::patch_columns(KEY, &delta, &before),
+        ]).unwrap();
+        fixture_write(&engine, &writer, PHYSICAL_BASE_TABLET, &[
+            Mutation::patch_columns(KEY, &second_delta, &second_before),
+        ]).unwrap();
+        fixture_write(&engine, &writer, PHYSICAL_BASE_TABLET, &[
+            Mutation::insert(b"second key", &before),
+        ]).unwrap();
+        assert!(engine.freeze_tablet_with_pending(PHYSICAL_BASE_TABLET, 0).unwrap().rows.next().is_none());
+        let version = engine.commit(&writer).unwrap();
+        assert!(engine.retained_row_bytes() - previous_bytes < original.len());
+        assert_eq!(read(&engine, &old), Some(original));
+        check(&engine, version);
+        (version, engine.checkpoint().unwrap())
+    };
+    {
+        let engine = fixture.reopen();
+        check(&engine, version);
+    }
+    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+    let budget = NonZeroUsize::new(32).unwrap();
+    let ChangePoll::Ready(insert) = changes.poll(u64::MAX, budget).unwrap() else {
+        panic!("missing initial row");
+    };
+    changes.skip(insert).unwrap();
+    let ChangePoll::Ready(commit) = changes.poll(u64::MAX, budget).unwrap() else {
+        panic!("missing sparse update");
+    };
+    let delivered = changes.dispatch_commit(commit).unwrap();
+    let (_, change) = delivered.net_changes().unwrap().find(|(tablet, _)| *tablet == TEST_TABLET).unwrap();
+    assert_eq!(change.data, RowData::Delta(columns(&[(16, b"new"), (18, b"second")])));
+    assert_eq!(change.dml, Some(Dml::Update {
+        before: columns(&[(16, b"old"), (18, b"first")]),
+    }));
+
+    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let engine = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
+    check(&engine, version);
+}
+
+#[test]
+fn native_delta_can_project_after_its_base_is_published_and_evicted() {
+    let row = |fields: &[(u32, u8)]| {
+        let mut bytes = (-1_i32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(&(fields.len() as u32).to_be_bytes());
+        for &(id, value) in fields {
+            bytes.extend_from_slice(&id.to_be_bytes());
+            bytes.extend_from_slice(&2_u32.to_be_bytes());
+            bytes.push(value);
+        }
+        bytes
+    };
+    let original = row(&[(16, 10), (17, 42)]);
+    let before = row(&[(16, 10)]);
+    let delta = row(&[(16, 11)]);
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &seed, TEST_TABLET, &[Mutation::insert(KEY, &original)]).unwrap();
+    engine.commit(&seed).unwrap();
+    let frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+    let position = frozen.applied_position();
+    let coverage = crate::TabletPublication {
+        tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let budget = NonZeroUsize::new(128).unwrap();
+    assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, coverage, budget), Ok((1, false)));
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[Mutation::patch_columns(KEY, &delta, &before)]).unwrap();
+    engine.commit(&writer).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+    let mut lease = snapshot.pin_physical(TEST_TABLET, Some(coverage)).unwrap();
+    let unfilled = lease.read_changes(&[KEY]).unwrap();
+    assert!(unfilled[0].as_ref().unwrap().is_delta);
+    lease.set_projection(&[16]);
+    let projected = lease.read_changes(&[KEY]).unwrap();
+    let projected = projected[0].as_ref().unwrap();
+    assert!(!projected.is_delta);
+    assert_eq!(projected.value.as_deref(), Some(delta.as_slice()));
 }
 
 #[test]
@@ -968,6 +1160,9 @@ fn point_overlay_preserves_own_writes_undo_and_replayed_commits() {
     assert_eq!(changes(&old), None);
     let own = engine.snapshot(Some(&writer)).unwrap();
     assert_eq!(changes(&own), Some(crate::PointChange {
+        is_delta: false,
+        base_version: 0,
+        base_sequence: 0,
         value: Some(b"discard".to_vec()),
         version: VisibleVersion::OwnWrite,
     }));
@@ -975,6 +1170,9 @@ fn point_overlay_preserves_own_writes_undo_and_replayed_commits() {
     engine.rollback_to(&writer, &point).unwrap();
     let own = engine.snapshot(Some(&writer)).unwrap();
     assert_eq!(changes(&own), Some(crate::PointChange {
+        is_delta: false,
+        base_version: 0,
+        base_sequence: 0,
         value: Some(b"keep".to_vec()),
         version: VisibleVersion::OwnWrite,
     }));
@@ -985,6 +1183,9 @@ fn point_overlay_preserves_own_writes_undo_and_replayed_commits() {
     let engine = fixture.reopen();
     let new = engine.snapshot(None).unwrap();
     assert_eq!(changes(&new), Some(crate::PointChange {
+        is_delta: false,
+        base_version: 0,
+        base_sequence: 0,
         value: Some(b"keep".to_vec()),
         version: VisibleVersion::Committed { version },
     }));
@@ -1620,6 +1821,9 @@ fn projected_borrowed_pages_keep_null_empty_and_absent_columns_distinct() {
         (vec![], fields(&[(1, Some(&pad)), (2, None), (3, Some(b"")), (4, Some(b"new"))])),
     ] {
         lease.set_projection(&ids);
+        let point = lease.read_changes(&[KEY]).unwrap();
+        let point = point[0].as_ref().unwrap();
+        assert_eq!(point.value.as_deref(), Some(expected.as_slice()));
         assert_eq!(lease.check_physical_scan_range(range()), Err(Error::PhysicalMergeRequired));
         // First use the prefetched page, then request the same range directly.
         for _ in 0..2 {
@@ -2604,8 +2808,9 @@ fn row_versions_share_one_visibility_state_without_scan_clones() {
             TEST_TABLET,
             crate::txn::ReadView { version, transaction: None },
             ScanRange { lower: Unbounded, upper: Unbounded, reverse: false, limit: 10 },
+            None,
             |key, value, _| Some((key.to_vec(), value.map(|value| value.to_vec()))),
-        )
+        ).unwrap()
     };
     assert!(scan(&rows, 0).is_empty());
     assert_eq!(scan(&rows, 1), [(b"a".to_vec(), Some(b"a1".to_vec())), (KEY.to_vec(), Some(b"v1".to_vec()))]);

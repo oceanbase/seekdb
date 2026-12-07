@@ -509,19 +509,32 @@ int ObDASTextRetrievalMergeIter::do_total_doc_cnt()
   guard.set_batch_idx(0);
   bool get_next = false;
   // Count through the query snapshot so unflushed documents are included.
+  if (!doc_cnt_iter_acquired_ && OB_FAIL(init_total_doc_cnt_param(snapshot_))) {
+    return ret;
+  }
+  const ObTabletID old_tablet_id = whole_doc_agg_param_.tablet_id_;
+  whole_doc_agg_param_.need_switch_param_ = whole_doc_agg_param_.need_switch_param_
+      || (old_tablet_id.is_valid() && old_tablet_id != domain_id_idx_tablet_id_);
+  whole_doc_agg_param_.tablet_id_ = domain_id_idx_tablet_id_;
+  whole_doc_cnt_iter_->set_scan_param(whole_doc_agg_param_);
+  int64_t count = 0;
+  ret = whole_doc_cnt_iter_->count_tablet_rows(count);
+  if (OB_SUCC(ret)) {
+    // The document-ID scan counts a non-null key on each row.
+    auto *expr = whole_doc_agg_param_.aggregate_exprs_->at(0);
+    expr->locate_datum_for_write(*ir_rtdef_->eval_ctx_).set_int(count);
+    return OB_SUCCESS;
+  } else if (ret != OB_NOT_SUPPORTED) {
+    return ret;
+  }
+  ret = OB_SUCCESS;
   if (!doc_cnt_iter_acquired_) {
-    if (OB_FAIL(init_total_doc_cnt_param(snapshot_))) {
-    } else if (FALSE_IT(whole_doc_cnt_iter_->set_scan_param(whole_doc_agg_param_))) {
-    } else if (OB_FAIL(whole_doc_cnt_iter_->do_table_scan())) {
+    if (OB_FAIL(whole_doc_cnt_iter_->do_table_scan())) {
     } else {
       doc_cnt_iter_acquired_ = true;
       get_next = true;
     }
   } else {
-    const ObTabletID old_tablet_id = whole_doc_agg_param_.tablet_id_;
-    whole_doc_agg_param_.need_switch_param_ = whole_doc_agg_param_.need_switch_param_
-        || (old_tablet_id.is_valid() && old_tablet_id != domain_id_idx_tablet_id_);
-    whole_doc_agg_param_.tablet_id_ = domain_id_idx_tablet_id_;
     if (!force_return_docid_ || whole_doc_agg_param_.need_switch_param_) {
       if (OB_FAIL(whole_doc_cnt_iter_->reuse())) {
       } else if (OB_FAIL(whole_doc_cnt_iter_->rescan())) {

@@ -624,10 +624,15 @@ int ObMultipleScanMerge::next_local_merge_row(ObDatumRow &row)
         if (same_key && OB_FAIL(physical_key.assign(top->row_->storage_datums_,
                                                        info.get_schema_rowkey_count()))) {
         } else if (OB_FAIL(select_local_change(true, local_change.own_write, local_change.version,
-                                               same_key ? &physical_key : nullptr, use_local))) {
+                                               same_key ? &physical_key : nullptr, use_local,
+                                               local_change.is_delta, local_change.base_version,
+                                               local_change.base_sequence))) {
+        } else if (use_local && local_change.is_delta && !same_key) {
+          ret = OB_ERR_UNEXPECTED;
         } else if (same_key && OB_FAIL(inner_merge_row(row))) {
         } else if (use_local && OB_FAIL(apply_local_change(local_change.deleted, local_change.own_write,
-                                                           local_change.version, local_change.value, true, row))) {
+                                                           local_change.version, local_change.value, true, row,
+                                                           local_change.is_delta))) {
         } else if (use_local) {
           row.scan_index_ = local_range_index_;
         } else if (!same_key) {

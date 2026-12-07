@@ -123,6 +123,11 @@ For SQL FROZEN reads, the LS maintenance worker periodically holds a committed R
 
 Use `Engine::oldest_readable_version` when choosing a physical compaction retention boundary. Issued snapshots, including clones, and active repeatable-read transactions reserve their versions. If no reservation exists, the latest published transaction version bounds compaction so a newly admitted snapshot can read it. The reservations are in memory and live as long as the native transaction or snapshot requires them.
 
+The statistics monitor drains committed DML counts from the transaction engine.
+When `ASYNC_GATHER_FULL_TABLE_SIZE` is zero, the monitor skips placeholder
+statistics for tables with no collected statistics. It retains the DML counts
+so a later collection can use them after the preference changes.
+
 ## Tablet root crash recovery test
 
 Run `python3 tests/recovery/pending_tablet_root.py /path/to/seekdb` on Linux with
@@ -134,25 +139,44 @@ checks committed rows, rollback of the interrupted transaction, a historical
 snapshot and a new write. Use `--run-dir DIR` to choose the parent of the
 temporary instances. Failed instances retain their logs and data there.
 
+## Standby transaction checkpoint test
+
+Run `python3 tests/recovery/standby_transaction_checkpoint.py /path/to/seekdb`
+on Linux with PyMySQL installed. The test starts a primary and a standby in
+private directories. It bootstraps the standby from a multi-frame transaction
+checkpoint before the first freeze. It checks that the standby sees the committed
+rows, then observes an in-flight update after the primary commits it.
+
+## UPDATE projection and wide rows
+
+Under `binlog_row_image=MINIMAL`, a same-key base-table UPDATE can encode the old
+and assigned values of its changed columns and the typed rowkey. WAL replay and
+transaction checkpoints preserve the delta. The typed key allows a freeze to
+address the row in the pinned SSTables, even for keys whose canonical encoding
+cannot recover SQL datums.
+
+Point reads and borrowed scans follow visible Rust versions until they have the
+requested columns or reach the pinned physical boundary. Assigned SQL NULLs
+stop the search for their columns. If the projection still needs a physical
+predecessor, the storage reader checks its version and applies the assigned
+columns to the physical row.
+
+A Tablet freeze completes committed deltas at their exact versions before
+installing the new root. It keeps the unpublished writes of an active
+transaction together on that Tablet when a pending delta still needs a
+physical predecessor. The change stream keeps the first old value and last
+assigned value per changed column of a net sparse UPDATE.
+
 ## Open follow-ups
-
-### UPDATE projection and wide rows
-
-Derive the storage projection from the selected write operation and the target
-schema. Derive the change-log projection separately from `binlog_row_image`.
-This removes the index-type exceptions used to request complete replacements.
-Compare single-column updates on narrow and wide rows against the C++ baseline,
-holding row count and concurrency fixed. Measure redo bytes per update,
-throughput, and resident memory. If complete replacements materially amplify
-writes, evaluate column deltas with snapshot reads, replay, and reclamation.
 
 ### TRIM on out-of-row LOBs
 
-Compare end-to-end latency for `SELECT LENGTH(TRIM(b))` on the same performance
-host with the Rust and C++ transaction engines. Use the same 600,000-byte
-out-of-row value and read it after updating it in the same transaction.
+Two rounds of five paired runs measured `SELECT LENGTH(TRIM(b))` on a
+600,000-byte out-of-row value after updating it in the same transaction.
+The medians in the two rounds were 398 and 401 µs in Rust, and 372 and 383 µs
+in C++. Each run measured 80 reads and checked the result.
 Tracing showed two LOB scan entries at `837e2de6d` and one at `233d65c1f`.
-Measure bytes read if repeated runs show a latency regression against C++.
+The cause of the latency difference is still open.
 
 ### Resident memory after sustained writes and minor freeze
 
@@ -250,7 +274,10 @@ Peak RSS remains above the native C++ baseline.
 
 ### Optimizer cardinality estimates
 
-Whole-table estimates for resident rows sample the ends of the ordered key range with a budget of 1,024 row versions across both ends. Deletes concentrated at those ends can make the sample unrepresentative of live rows in the middle. Compare estimates with exact visible counts on uniform data, clustered deletes, and keys with long version chains. Measure planning time, resident memory, and write overhead before adopting a different sampling scheme.
+Whole-table estimates for resident rows count small tables exactly. For larger
+tables, the estimator samples distinct row slots across the Tablet under a
+budget of 1,024 row versions. Compare resulting plans and query times when a
+change in estimates affects the chosen plan.
 
 The full mysqltest comparison found 18 estimate-related differences. Recheck their plans and estimates separately when the estimator changes. They cover `constraint.base`, `das.das_parallel_basic`, `das.index_merge`, `delete.delete_minmal_basic`, `expr.func_in_none`, `join.hash_join_empty_left_table`, `optimizer.optimizer_bug18058771_mysql`, `optimizer.optimizer_bug2024121200106448730_mysql`, `optimizer.optimizer_bug45981652_mysql`, `optimizer.optimizer_bug54161273_mysql`, `optimizer.query_range_always_false`, `partition.ob_partition_dml`, `plan_cache.single_dist_plan`, `px.partition_granule_in_task_order_plan`, `px.px_sql_mem`, `subquery.subquery_sj`, `subquery.subquery_sj2`, and `update.update_minimal_basic`. This grouping tracks observed differences. Each plan needs its own diagnosis.
 
@@ -275,17 +302,26 @@ A separate eight-client workload issued 20,000 non-indexed updates per trial
 on freshly prepared and frozen data. Median throughput was 12,863 updates/s
 for C++ (`48cfcf587`) and 13,319 for Rust, with overlapping trial ranges.
 
-### Asynchronous optimizer statistics
-
-In `histogram.stats_async_gather_stats`, with asynchronous full-table collection disabled, `DBA_TAB_STATISTICS` reports `NUM_ROWS = 0` and `STALE_STATS = YES`. The C++ baseline reports SQL NULL for both fields. The C++ memtable reported DML counters periodically. The Rust engine counts committed changes and the statistics monitor drains those totals. Define when a table with committed changes first acquires visible statistics and when it becomes stale. Verify that contract before and after collection, including rolled-back writes, before updating the case.
-
 Scan packing clones the selected immutable row references while holding the State read lock, then releases the lock before building the contiguous byte buffer. The C++ merge retains replaced pages until the cursor resets; this keeps borrowed datums valid across page and query-range transitions. Continuation keys have independent ownership.
 
 ### Snapshot-visible BM25 document counts
 
 BM25 scoring can count visible document IDs even when only one document matches. In a warm, single-partition test with 65,536 recently inserted documents, one match, and no explicit freeze, the median search took 14.55 ms. The C++ baseline took 0.094 ms using the estimate from a fresh `ANALYZE TABLE`. These timings cover the whole query.
 
-Check whether existing SSTable counts and committed changes still in memory can supply the exact count for the query snapshot. Validate any shortcut against a document-ID scan for an old snapshot, a fresh snapshot, and a transaction reading its own writes, including rollback. Repeat the one-match workload before and after a freeze and verify that the shortcut actually avoids the count scan.
+BM25 counts documents at the statement snapshot. A fully resident tablet
+counts visible Rust row versions without decoding the rows. A fully covered
+physical tablet counts its major rows and the net changes in complete minor
+SSTables. For a mixed tablet, typed Rust mutations provide the remaining net
+change, including the transaction's own visible writes. The count falls back
+to the aggregation scan if the physical count or the overlay cannot be
+established exactly, or if the overlay exceeds the version budget.
+
+On the same 22-vCPU Linux host, the 65,536-document, one-match query
+took 36.39 ms before the change and 2.46 ms with the resident count.
+After minor freeze it took 23.29 ms and 0.38 ms. After one additional
+nonmatching insert it took 24.34 ms and 0.36 ms. Each pair is the median
+of five alternating trials. Matching IDs and scores agreed in every
+trial.
 
 ### HNSW index-merge plan expectations
 

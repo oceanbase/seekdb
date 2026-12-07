@@ -15,6 +15,14 @@ def check(conn, value, byte, length):
     expect(actual, ((value, byte * length),))
 
 
+def check_point_projection(conn, value):
+    expect(query(conn, "SELECT v FROM test.wide_updates WHERE id=1"), ((value,),))
+    expect(query(conn, "SELECT id,v FROM test.wide_updates WHERE id IN (1,2) ORDER BY id"),
+           ((1, value), (2, value)))
+    expect(query(conn, "SELECT v FROM test.wide_updates WHERE id=1 AND LENGTH(pad)=1024"),
+           ((value,),))
+
+
 def check_scan(conn, value):
     rows = query(conn, "SELECT id,v,pad FROM test.wide_updates ORDER BY id")
     expect(len(rows), 1024)
@@ -102,6 +110,57 @@ def check_lob_redo(writer, reader):
     expect(query(writer, "SELECT b FROM lob_redo WHERE id=33"), ((b"z" * 600000,),))
 
 
+def end_lsn(conn):
+    return int(query(conn, "SELECT SUM(end_lsn) FROM oceanbase.__all_virtual_log_stat")[0][0])
+
+
+def check_narrow_update(conn, statement, rows):
+    start = end_lsn(conn)
+    query(conn, statement)
+    size = end_lsn(conn) - start
+    if not 0 < size < rows * 2048:
+        raise AssertionError(f"{statement} advanced WAL by {size} bytes for {rows} rows")
+    print(f"{rows} narrow updates advanced WAL by {size} bytes", flush=True)
+
+
+def check_pending_predecessor(writer, reader, first_image, pending_on_disk):
+    table = "pending_" + first_image.lower()
+    query(writer, f"CREATE TABLE {table}(id INT PRIMARY KEY, v INT, w INT, pad VARBINARY(4096))")
+    query(writer, f"INSERT INTO {table} VALUES(1,10,100,REPEAT('p',4096)),(2,20,200,'next')")
+    tablet = query(writer, "SELECT tablet_id FROM oceanbase.__all_table "
+                           f"WHERE table_name='{table}'")[0][0]
+    freeze = f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}"
+    query(writer, freeze)
+    query(reader, "START TRANSACTION READ ONLY")
+    point = f"SELECT v,w,pad FROM test.{table} WHERE id=1"
+    expect(query(reader, point), ((10, 100, b"p" * 4096),))
+
+    query(writer, f"SET SESSION binlog_row_image='{first_image}'")
+    query(writer, "BEGIN")
+    query(writer, f"UPDATE {table} SET v=11 WHERE id=1")
+    query(writer, "SAVEPOINT flush_redo")
+    query(writer, f"INSERT INTO {table} VALUES(99,99,99,'undo')")
+    query(writer, "ROLLBACK TO SAVEPOINT flush_redo")
+    with closing(connect(reader.port)) as freezer:
+        query(freezer, freeze)
+        expect(query(freezer, "SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_table_mgr "
+                              f"WHERE tablet_id={tablet} AND table_type=12 "
+                              "AND contain_uncommitted_row='YES'"), ((pending_on_disk,),))
+
+    query(writer, "SET SESSION binlog_row_image='MINIMAL'")
+    query(writer, f"UPDATE {table} SET w=101 WHERE id=1")
+    visible = ((11, 101, b"p" * 4096),)
+    batch = f"SELECT id,v,w,LENGTH(pad) FROM {table} WHERE id IN (1,2) ORDER BY id"
+    expect(query(writer, point), visible)
+    expect(query(writer, batch), ((1, 11, 101, 4096), (2, 20, 200, 4)))
+    query(writer, "COMMIT")
+    expect(query(writer, point), visible)
+    expect(query(reader, point), ((10, 100, b"p" * 4096),))
+    query(reader, "COMMIT")
+    query(writer, freeze)
+    expect(query(writer, point), visible)
+
+
 def run(binary, directory):
     with closing(socket.socket()) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -114,19 +173,28 @@ def run(binary, directory):
             values = ",".join(f"({key},0,REPEAT('x',4096))" for key in range(start, start + 64))
             query(writer, "INSERT INTO wide_updates VALUES " + values)
         query(writer, "UPDATE wide_updates SET pad=REPEAT('y',1024) WHERE id=1")
+        query(writer, "SET SESSION binlog_row_image='MINIMAL'")
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         query(reader, "START TRANSACTION READ ONLY")
         check(reader, 0, b"y", 1024)
-        for value in range(1, 11):
+        check_narrow_update(writer, "UPDATE wide_updates SET v=1", 1024)
+        for value in range(2, 11):
             query(writer, f"UPDATE wide_updates SET v={value}")
+        check_point_projection(writer, 10)
+        check_point_projection(reader, 0)
         # Decode multiple scan pages while both complete and older rows are pinned.
         check_scan(writer, 10)
         check_scan(reader, 0)
         tablet = query(writer, "SELECT tablet_id FROM oceanbase.__all_table "
                                "WHERE table_name='wide_updates'")[0][0]
         query(writer, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
+        expect(query(writer, "SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_table_mgr "
+                             f"WHERE tablet_id={tablet} AND table_type=12"), ((1,),))
         check_scan(writer, 10)
         check_scan(reader, 0)
+        check_narrow_update(writer, "UPDATE wide_updates SET v=11", 1024)
+        check_point_projection(writer, 11)
+        check_scan(writer, 11)
         query(writer, "BEGIN")
         query(writer, "UPDATE wide_updates SET v=NULL WHERE id=1")
         query(writer, "SAVEPOINT keep_null")
@@ -136,7 +204,19 @@ def run(binary, directory):
         check(writer, None, b"y", 1024)
         check(reader, 0, b"y", 1024)
         query(writer, "COMMIT")
+        query(writer, "BEGIN")
+        query(writer, "UPDATE wide_updates SET v=66 WHERE id=2")
+        query(writer, "UPDATE wide_updates SET pad=REPEAT('z',4096) WHERE id=2")
+        query(writer, "COMMIT")
+        combined = "SELECT v,pad FROM test.wide_updates WHERE id=2"
+        expect(query(writer, combined), ((66, b"z" * 4096),))
+        expect(query(reader, combined), ((0, b"x" * 4096),))
+        query(writer, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
+        expect(query(writer, combined), ((66, b"z" * 4096),))
+        expect(query(reader, combined), ((0, b"x" * 4096),))
         query(reader, "COMMIT")
+        check_pending_predecessor(writer, reader, "FULL", 1)
+        check_pending_predecessor(writer, reader, "MINIMAL", 0)
         update_generated(writer, reader)
         query(writer, "CREATE TABLE lob_updates(id INT PRIMARY KEY, v INT, b LONGBLOB)")
         original = b"\x00a" * 512
@@ -168,6 +248,7 @@ def run(binary, directory):
         check_generated(writer, 3, 4)
         expect(query(writer, "SELECT b FROM test.lob_redo WHERE id=33"), ((b"z" * 600000,),))
         expect(query(writer, read_lob), ((3, large),))
+        expect(query(writer, combined), ((66, b"z" * 4096),))
         check(writer, None, b"y", 1024)
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         query(reader, "START TRANSACTION READ ONLY")

@@ -82,6 +82,9 @@ struct LocalPointChange
   bool own_write = false;
   uint64_t version = 0;
   std::vector<uint8_t> value;
+  bool is_delta = false;
+  uint64_t base_version = 0;
+  uint64_t base_sequence = 0;
 };
 
 struct LocalScanChange
@@ -91,6 +94,9 @@ struct LocalScanChange
   bool deleted = false;
   bool own_write = false;
   uint64_t version = 0;
+  bool is_delta = false;
+  uint64_t base_version = 0;
+  uint64_t base_sequence = 0;
 };
 
 class ILocalScanPage
@@ -131,6 +137,7 @@ public:
   virtual int count_uncovered_rows(LocalScanBound lower, LocalScanBound upper,
                                    size_t version_budget, BoundedRowCount &count) const = 0;
   virtual int estimate_resident_rows(size_t version_budget, std::optional<size_t> &rows) const = 0;
+  virtual int count_uncovered_row_delta(size_t version_budget, int64_t &delta) const = 0;
   virtual int read_point_changes(std::string_view bytes, const std::vector<LocalPointKey> &keys,
                                  std::vector<LocalPointChange> &changes) const = 0;
   virtual int scan_changes(LocalScanBound lower, LocalScanBound upper, bool reverse, size_t limit,
@@ -158,18 +165,22 @@ struct LocalWriteSchema
   int64_t index_lob_inrow_threshold;
   ObDmlTableView dml_table;
   const common::ObIArray<uint64_t> *updated_column_ids = nullptr;
+  // Only ordinary data-table UPDATEs may request a sparse native patch. The
+  // row encoder still falls back to FULL when the before projection is not
+  // serializable.
+  bool allow_update_patch = false;
 
   template <typename Schema>
   static LocalWriteSchema from(const Schema &schema)
   {
-    return {schema.get_schema_version(), schema.is_storage_index_table() ? schema.get_lob_inrow_threshold() : -1, {}};
+    return {schema.get_schema_version(), schema.is_storage_index_table() ? schema.get_lob_inrow_threshold() : -1, {}, nullptr, false};
   }
 
   static LocalWriteSchema from(ObDmlTableView table)
   {
     return {table.get_schema_version(),
             table.is_storage_index_table() ? table.get_lob_inrow_threshold() : -1,
-            table};
+            table, nullptr, false};
   }
 };
 

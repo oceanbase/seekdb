@@ -16,12 +16,13 @@ import pymysql
 
 
 @contextmanager
-def instance(binary, directory, port):
+def instance(binary, directory, port, *, datafile_size="512M", extra_args=()):
     with (directory / "console.log").open("ab") as output:
         process = subprocess.Popen([
             str(binary), "--nodaemon", f"--port={port}", f"--base-dir={directory}",
-            "--parameter", "memory_budget=2G", "--parameter", "datafile_size=512M",
+            "--parameter", "memory_budget=2G", "--parameter", f"datafile_size={datafile_size}",
             "--parameter", "log_disk_size=2G", "--parameter", "cpu_count=4",
+            *extra_args,
         ], cwd=directory, stdout=output, stderr=output)
         try:
             deadline = time.monotonic() + 90

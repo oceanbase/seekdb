@@ -578,6 +578,15 @@ int TransactionRowBatch::prepare_update_columns(const ObIArray<uint64_t> &ids)
 {
   int ret = prepare_value_columns();
   const auto column_id = [&](int64_t index) { return columns_.at(index).col_id_; };
+  // UpdatePatch carries the logical rowkey fields as well as assigned
+  // columns. The canonical storage key is intentionally not decoded here.
+  if (OB_SUCC(ret) && mode_ == WriteKind::UpdatePatch) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < key_count_; ++i) {
+      if (!has_exist_in_array(update_columns_, i)) {
+        ret = update_columns_.push_back(i);
+      }
+    }
+  }
   for (int64_t i = 0; OB_SUCC(ret) && i < ids.count(); ++i) {
     const uint64_t id = ids.at(i);
     auto pos = std::lower_bound(value_columns_.begin(), value_columns_.end(), id,
@@ -600,13 +609,14 @@ int TransactionRowBatch::append(const ObDatumRow &row, const ObDatumRow *old_row
 {
   const bool is_delete = mode_ == WriteKind::Delete;
   const bool is_lock = mode_ == WriteKind::Lock;
+  const bool is_patch = mode_ == WriteKind::UpdatePatch;
   const bool writes_value = !is_delete && !is_lock;
   if (!row.is_valid() || key_count_ <= 0 || key_count_ > columns_.count() ||
       key_count_ > row.get_column_count() || key_count_ > OB_ROW_MAX_COLUMNS_COUNT ||
       row.get_column_count() > row.get_capacity() ||
       (!is_lock && columns_.count() > OB_ROW_MAX_COLUMNS_COUNT) ||
       (writes_value && row.get_column_count() != columns_.count()) ||
-      (mode_ == WriteKind::Update && (old_row == nullptr || !old_row->is_valid() ||
+      ((mode_ == WriteKind::Update || is_patch) && (old_row == nullptr || !old_row->is_valid() ||
                                     old_row->get_column_count() < key_count_ ||
                                     old_row->get_column_count() > old_row->get_capacity()))) {
     return OB_INVALID_ARGUMENT;
@@ -636,21 +646,39 @@ int TransactionRowBatch::append(const ObDatumRow &row, const ObDatumRow *old_row
     ret = datum.is_ext() ? OB_INVALID_ARGUMENT : append_key_datum(datum, columns_.at(i), bytes_);
   }
   const int64_t before_start = bytes_.length();
-  const ObDatumRow *before = is_delete ? &row : (mode_ == WriteKind::Update ? old_row : nullptr);
+  const ObDatumRow *before = is_delete ? &row : ((mode_ == WriteKind::Update || is_patch) ? old_row : nullptr);
   int32_t before_columns = 0;
+  bool patch_ready = is_patch;
+  if (patch_ready) {
+    // Do not hand Rust a partial before image. Ext/outrow values are kept on
+    // the existing FULL path because their statement-local representation is
+    // not a stable patch payload.
+    for (int64_t i = 0; OB_SUCC(ret) && i < update_columns_.count(); ++i) {
+      const int64_t column = update_columns_.at(i);
+      if (before == nullptr || column >= before->get_column_count()
+          || before->storage_datums_[column].is_ext() || before->storage_datums_[column].is_outrow()
+          || row.storage_datums_[column].is_ext() || row.storage_datums_[column].is_outrow()) {
+        patch_ready = false;
+      }
+    }
+  }
   if (OB_SUCC(ret) && !is_lock) {
     if (OB_FAIL(prepare_value_columns())) {
     } else if (before != nullptr) {
-      ret = append_row_value(*before, columns_, value_columns_,
-                             std::min(before->get_column_count(), columns_.count()), true,
-                             deadline_us, bytes_, owns_lobs_, &before_columns);
+      if (patch_ready) {
+        ret = append_row_value(*before, columns_, update_columns_, columns_.count(), false,
+                               deadline_us, bytes_, owns_lobs_, &before_columns);
+      } else {
+        ret = append_row_value(*before, columns_, value_columns_,
+                               std::min(before->get_column_count(), columns_.count()), true,
+                               deadline_us, bytes_, owns_lobs_, &before_columns);
+      }
     }
   }
   const int64_t value_start = bytes_.length();
-  // Standalone redo can inherit omitted fields only from a complete before-image.
-  const bool sparse_update = !update_columns_.empty() && before_columns == columns_.count();
+  const bool write_column_image = !is_patch && !update_columns_.empty() && before_columns == columns_.count();
   if (OB_SUCC(ret) && !is_lock) {
-    ret = append_row_value(row, columns_, sparse_update ? update_columns_ : value_columns_,
+    ret = append_row_value(row, columns_, patch_ready || write_column_image ? update_columns_ : value_columns_,
                            is_delete ? key_count_ : columns_.count(), false, deadline_us, bytes_, owns_lobs_);
   }
   if (OB_SUCC(ret)) {
@@ -659,7 +687,9 @@ int TransactionRowBatch::append(const ObDatumRow &row, const ObDatumRow *old_row
                               static_cast<size_t>(bytes_.length() - value_start)},
                              {static_cast<size_t>(before_start),
                               static_cast<size_t>(value_start - before_start)},
-                             sparse_update ? WriteKind::UpdateColumns : mode_});
+                             patch_ready ? WriteKind::UpdatePatch
+                                 : write_column_image ? WriteKind::UpdateColumns
+                                 : is_patch ? WriteKind::Update : mode_});
   }
   if (OB_FAIL(ret)) {
     (void)bytes_.set_length(start);
@@ -758,23 +788,34 @@ native_tx::Code TransactionRowBatch::write_statement(
       as_bytes(bytes_));
 }
 
+int TransactionRowBatch::apply_columns(const ::rust::Slice<const uint8_t> bytes,
+                                       const ObIArray<ObColDesc> &projection,
+                                       ObIAllocator &allocator, ObDatumRow &row)
+{
+  if (!row.is_valid() || row.get_column_count() != projection.count()
+      || row.get_column_count() > row.get_capacity()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return decode_row_impl(bytes, projection, allocator, row, false, DecodeMode::APPLY);
+}
+
 int TransactionRowBatch::decode_row(const ::rust::Slice<const uint8_t> bytes,
                                     const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
                                     ObDatumRow &row, const bool require_full_projection)
 {
-  return decode_row_impl(bytes, projection, allocator, row, require_full_projection, false);
+  return decode_row_impl(bytes, projection, allocator, row, require_full_projection, DecodeMode::COPY);
 }
 
 int TransactionRowBatch::decode_row_borrowed(const ::rust::Slice<const uint8_t> bytes,
                                              const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
                                              ObDatumRow &row)
 {
-  return decode_row_impl(bytes, projection, allocator, row, false, true);
+  return decode_row_impl(bytes, projection, allocator, row, false, DecodeMode::BORROW);
 }
 
 int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> bytes,
                                          const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
-                                         ObDatumRow &row, const bool require_full_projection, const bool borrow)
+                                         ObDatumRow &row, const bool require_full_projection, const DecodeMode mode)
 {
   int ret = OB_SUCCESS;
   int64_t pos = 0;
@@ -790,7 +831,7 @@ int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> byte
   } else if (format != COLUMN_ID_ROW) {
     ret = OB_DESERIALIZE_ERROR;
   } else if (OB_FAIL(serialization::decode_i32(data, size, pos, &count))) {
-  } else if (count < 0 || (count == 0 && (!borrow || require_full_projection))
+  } else if (count < 0 || (count == 0 && require_full_projection)
              || count > OB_ROW_MAX_COLUMNS_COUNT || count > (size - pos) / FIELD_HEADER_SIZE) {
     ret = OB_DESERIALIZE_ERROR;
   } else {
@@ -822,7 +863,9 @@ int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> byte
   } else if (!row.is_valid() && OB_FAIL(row.init(projection.count()))) {
   } else if (OB_FAIL(row.reserve(projection.count()))) {
   } else {
-    row.reuse();
+    if (mode != DecodeMode::APPLY) {
+      row.reuse();
+    }
     int64_t matched_fields = 0;
     for (int64_t i = 0; OB_SUCC(ret) && i < projection.count(); ++i) {
       const uint32_t id = projection.at(i).col_id_;
@@ -830,7 +873,9 @@ int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> byte
           [](const EncodedDatum &datum, uint32_t id) { return datum.column_id < id; });
       ObStorageDatum &datum = row.storage_datums_[i];
       if (field == fields.end() || field->column_id != id) {
-        datum.set_nop();
+        if (mode != DecodeMode::APPLY) {
+          datum.set_nop();
+        }
       } else if (FALSE_IT(++matched_fields)) {
       } else if (field->tag == 0) {
         datum.set_null();
@@ -840,7 +885,7 @@ int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> byte
         value.set_string(data + field->offset, (field->tag & ~LOB_TAG) - 1);
         if (lob && !projection.at(i).col_type_.is_lob_storage()) {
           ret = OB_DESERIALIZE_ERROR;
-        } else if (borrow) {
+        } else if (mode == DecodeMode::BORROW) {
           datum.shallow_copy_from_datum(value);
           if (lob) {
             datum.set_has_lob_header();
@@ -853,7 +898,7 @@ int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> byte
     }
     if (OB_SUCC(ret) && require_full_projection && matched_fields != count) {
       ret = OB_NOT_SUPPORTED;
-    } else if (OB_SUCC(ret)) {
+    } else if (OB_SUCC(ret) && mode != DecodeMode::APPLY) {
       row.count_ = projection.count();
       row.row_flag_.set_flag(blocksstable::DF_INSERT);
     }

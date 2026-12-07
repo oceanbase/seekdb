@@ -605,6 +605,22 @@ int ObAccessService::check_read_allowed_(
   return ret;
 }
 
+int ObAccessService::count_tablet_rows(const ObTableScanParam &param, int64_t &rows)
+{
+  int ret = OB_SUCCESS;
+  ObTabletHandle tablet_handle;
+  ObStoreCtxGuard ctx_guard;
+  if (IS_NOT_INIT) {
+    ret = OB_NOT_INIT;
+  } else if (param.snapshot_.local_read_view() == nullptr) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(check_read_allowed_(param.tablet_id_, param, tablet_handle, ctx_guard))) {
+  } else {
+    ret = ctx_guard.get_ls()->get_tablet_svr()->count_tablet_rows(tablet_handle, param.snapshot_, rows);
+  }
+  return ret;
+}
+
 int ObAccessService::estimate_row_count(
     const ObTableScanParam &param,
     const ObTableScanRange &scan_range,
