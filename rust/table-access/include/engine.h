@@ -28,7 +28,10 @@ class ObTxDesc;
 class ObTxReadSnapshot;
 }
 
-namespace oceanbase::share { class ObSchemaStatusProxy; }
+namespace oceanbase::share {
+class ObCSFetcher;
+class ObSchemaStatusProxy;
+}
 namespace oceanbase::share::schema
 {
 class ObMultiVersionSchemaService;
@@ -160,6 +163,24 @@ int32_t prepare_next_transaction_id(bool &ready) noexcept;
 enum class VectorIndexFamily : uint8_t;
 int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
     bool &asynchronous) noexcept;
+struct ChangeStreamCatalogState;
+
+class ChangeStreamCatalog
+{
+public:
+  int32_t runtime_version(int64_t &version) const noexcept;
+  int32_t current_state(ChangeStreamCatalogState &state) const noexcept;
+  void publish_error(int32_t status) noexcept;
+  int32_t drain_idle(int64_t version) noexcept;
+  void activate(int64_t version) noexcept;
+  void publish_active(int64_t version) noexcept;
+
+private:
+  friend class share::ObCSFetcher;
+  explicit ChangeStreamCatalog(share::ObCSFetcher &fetcher) noexcept : fetcher_(fetcher) {}
+  share::ObCSFetcher &fetcher_;
+};
+
 struct CoreHistoryCell;
 int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept;
 struct CatalogRowBatch;

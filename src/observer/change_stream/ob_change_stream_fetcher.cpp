@@ -44,6 +44,47 @@
 
 namespace oceanbase::table_access
 {
+int32_t ChangeStreamCatalog::runtime_version(int64_t &version) const noexcept
+{
+  return fetcher_.get_runtime_schema_version_(version);
+}
+
+int32_t ChangeStreamCatalog::current_state(ChangeStreamCatalogState &state) const noexcept
+{
+  share::ObCSAsyncSchemaState cached;
+  int ret = common::OB_SUCCESS;
+  if (OB_FAIL(fetcher_.get_async_schema_state(cached))) {
+    LOG_WARN("CSFetcher: fail to get current async schema state", KR(ret));
+  } else {
+    state = {cached.ready_schema_version_, cached.error_code_, fetcher_.running_mode_ == share::ObCSFetcher::IDLE};
+  }
+  return ret;
+}
+
+void ChangeStreamCatalog::publish_error(int32_t status) noexcept
+{
+  fetcher_.publish_schema_error_(status);
+}
+
+int32_t ChangeStreamCatalog::drain_idle(int64_t version) noexcept
+{
+  return fetcher_.drain_to_idle_(version);
+}
+
+void ChangeStreamCatalog::activate(int64_t version) noexcept
+{
+  fetcher_.running_mode_ = share::ObCSFetcher::ACTIVE;
+  fetcher_.current_schema_version_ = version;
+  fetcher_.pending_ready_schema_version_ = version;
+  LOG_INFO("CSFetcher: activating async-index consumption", K(version));
+}
+
+void ChangeStreamCatalog::publish_active(int64_t version) noexcept
+{
+  fetcher_.publish_schema_state_(version, true, false);
+  LOG_INFO("CSFetcher: active async schema is ready", K(version));
+}
+
 int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
     bool &asynchronous) noexcept
 {
@@ -689,6 +730,12 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
   return ret;
 }
 
+int ObCSFetcher::refresh_catalog_(bool &iter_ready)
+{
+  table_access::ChangeStreamCatalog storage(*this);
+  return table_access::refresh_change_stream_catalog(storage, iter_ready);
+}
+
 transaction::ObTransID ObCSFetcher::get_current_processing_tx_id() const
 {
   return current_processing_tx_id_;
@@ -1009,7 +1056,7 @@ void ObCSFetcher::run1()
     if ((!schema_state_initialized
          || REACH_TIME_INTERVAL(CS_FETCHER_SCHEMA_CHECK_INTERVAL_US))
         && OB_NOT_NULL(GCTX.schema_service_)) {
-      const int schema_ret = refresh_async_schema_state_(iter_ready);
+      const int schema_ret = refresh_catalog_(iter_ready);
       if (schema_ret == OB_SUCCESS) {
         schema_state_initialized = true;
       } else if (schema_ret != OB_IN_STOP_STATE) {

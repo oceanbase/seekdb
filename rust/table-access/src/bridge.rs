@@ -835,6 +835,12 @@ pub(crate) mod ffi {
         Spiv,
     }
 
+    struct ChangeStreamCatalogState {
+        ready_version: i64,
+        error: i32,
+        idle: bool,
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/ddl_task.h");
         type DdlTaskSink;
@@ -857,6 +863,13 @@ pub(crate) mod ffi {
         type PreloadedCatalog;
         fn table_layout(self: &PreloadedCatalog, id: u64, partition: &mut PartitionOwner, partitioned: &mut bool) -> bool;
         fn decode_vector_storage_mode(family: VectorIndexFamily, parameters: &[u8], asynchronous: &mut bool) -> i32;
+        type ChangeStreamCatalog;
+        fn runtime_version(self: &ChangeStreamCatalog, version: &mut i64) -> i32;
+        fn current_state(self: &ChangeStreamCatalog, state: &mut ChangeStreamCatalogState) -> i32;
+        fn publish_error(self: Pin<&mut ChangeStreamCatalog>, status: i32);
+        fn drain_idle(self: Pin<&mut ChangeStreamCatalog>, version: i64) -> i32;
+        fn activate(self: Pin<&mut ChangeStreamCatalog>, version: i64);
+        fn publish_active(self: Pin<&mut ChangeStreamCatalog>, version: i64);
         type JournalReplayStorage;
         fn len(self: &JournalReplayStorage) -> usize;
         fn operation_code(self: &JournalReplayStorage, index: usize) -> i64;
@@ -1070,6 +1083,7 @@ pub(crate) mod ffi {
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
         fn read_async_vector_presence(version: i64, present: &mut bool) -> i32;
+        fn refresh_change_stream_catalog(storage: Pin<&mut ChangeStreamCatalog>, iter_ready: &mut bool) -> i32;
         fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
         fn apply_catalog_replay_keys(storage: Pin<&mut CatalogDeltaStorage>) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
@@ -2672,6 +2686,10 @@ fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32
 fn read_async_vector_presence(version: i64, present: &mut bool) -> i32 {
     *present = false;
     publish(crate::vector_catalog::read_async_presence(version), present)
+}
+
+fn refresh_change_stream_catalog(storage: Pin<&mut ffi::ChangeStreamCatalog>, iter_ready: &mut bool) -> i32 {
+    crate::vector_catalog::refresh_consumer(storage, iter_ready).err().map_or(0, Error::code)
 }
 
 fn collect_catalog_replay_keys(storage: Pin<&mut ffi::JournalReplayStorage>, reverse: bool) -> i32 {

@@ -13,8 +13,11 @@
 // limitations under the License.
 
 use crate::catalog::{baseline_schema_version, committed_schema_version, visit_schema_revisions};
-use crate::ffi::{decode_vector_storage_mode, VectorIndexFamily};
+use crate::ffi::{
+    decode_vector_storage_mode, ChangeStreamCatalog, ChangeStreamCatalogState, VectorIndexFamily,
+};
 use crate::{checked, read_transaction, CatalogTable, Error, Result};
+use std::pin::Pin;
 
 const SCHEMA_EAGAIN: Error = Error::Engine(-5627);
 const FORMAL_SCHEMA_STEP: i64 = 8;
@@ -96,6 +99,35 @@ pub(crate) fn read_async_presence(version: i64) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+pub(crate) fn refresh_consumer(
+    mut storage: Pin<&mut ChangeStreamCatalog>,
+    iter_ready: &mut bool,
+) -> Result<()> {
+    let mut version = 0;
+    checked(storage.runtime_version(&mut version)).inspect_err(|error| {
+        storage.as_mut().publish_error(error.code());
+    })?;
+    let mut state = ChangeStreamCatalogState { ready_version: 0, error: 0, idle: false };
+    checked(storage.current_state(&mut state))?;
+    if state.ready_version == version && state.error == 0 {
+        return Ok(());
+    }
+
+    let asynchronous = read_async_presence(version).inspect_err(|error| {
+        storage.as_mut().publish_error(error.code());
+    })?;
+    if !asynchronous {
+        *iter_ready = false;
+        checked(storage.drain_idle(version))?;
+    } else if state.idle {
+        *iter_ready = false;
+        storage.activate(version);
+    } else if *iter_ready {
+        storage.publish_active(version);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
