@@ -60,6 +60,26 @@ int32_t create_native_tablet(table_access::EngineStatement &statement, const Nat
 int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept;
 int32_t refresh_physical_catalog(int64_t expected_version, int64_t deadline) noexcept;
 
+class NativeScanRow;
+class ScanSnapshot
+{
+public:
+  ~ScanSnapshot();
+  std::unique_ptr<NativeScanRow> open_partition(uint64_t table, uint64_t tablet,
+      int64_t catalog_version, int64_t version, const NativeRowLayout &layout,
+      int64_t first, int64_t last, int32_t &code) const noexcept;
+
+private:
+  struct State;
+  explicit ScanSnapshot(std::unique_ptr<State> state) noexcept;
+  friend std::unique_ptr<ScanSnapshot> capture_scan_snapshot(
+      const table_access::EngineStatement &, int32_t &) noexcept;
+  std::unique_ptr<State> state_;
+};
+
+std::unique_ptr<ScanSnapshot> capture_scan_snapshot(
+    const table_access::EngineStatement &statement, int32_t &code) noexcept;
+
 class NativeScanRow
 {
 public:
@@ -69,6 +89,7 @@ public:
 
 private:
   friend class PointAccess;
+  friend class ScanSnapshot;
   friend std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
       const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept;
   struct State;

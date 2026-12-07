@@ -468,6 +468,10 @@ pub(crate) mod ffi {
         #[namespace = "oceanbase::table_access"]
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
+        type ScanSnapshot;
+        fn capture_scan_snapshot(statement: &EngineStatement, code: &mut i32) -> UniquePtr<ScanSnapshot>;
+        fn open_partition(self: &ScanSnapshot, table: u64, tablet: u64, catalog_version: i64,
+            version: i64, layout: &NativeRowLayout, first: i64, last: i64, code: &mut i32) -> UniquePtr<NativeScanRow>;
         type DdlSerialization;
         fn acquire_ddl_serialization(deadline: &mut i64, cached_version: &mut i64, code: &mut i32)
             -> UniquePtr<DdlSerialization>;

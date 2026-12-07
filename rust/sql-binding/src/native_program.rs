@@ -38,12 +38,17 @@ impl From<sql_scalar::Error> for ProgramError {
 
 pub(crate) struct Lowering<'a> {
     columns: &'a [u64],
+    right_columns: &'a [u64],
     nodes: Vec<Node>,
 }
 
 impl<'a> Lowering<'a> {
     pub(crate) fn new(columns: &'a [u64]) -> Self {
-        Self { columns, nodes: Vec::new() }
+        Self::join(columns, &[])
+    }
+
+    pub(crate) fn join(columns: &'a [u64], right_columns: &'a [u64]) -> Self {
+        Self { columns, right_columns, nodes: Vec::new() }
     }
 
     pub(crate) fn finish(self) -> Result<Program, ProgramError> {
@@ -73,9 +78,14 @@ impl<'a> Lowering<'a> {
                 };
                 Node::Constant(value)
             }
-            Expression::Column(ValueRef::Column(column)) if column.relation == RelationId(0) => {
-                let index = self.columns.iter().position(|&id| id == column.id).ok_or(ProgramError::Unsupported)?;
-                Node::Input(index)
+            Expression::Column(ValueRef::Column(column)) => {
+                let (ids, offset) = match column.relation {
+                    RelationId(0) => (self.columns, 0),
+                    RelationId(1) => (self.right_columns, self.columns.len()),
+                    _ => return Err(ProgramError::Unsupported),
+                };
+                let index = ids.iter().position(|&id| id == column.id).ok_or(ProgramError::Unsupported)?;
+                Node::Input(offset + index)
             }
             Expression::Arithmetic(operation) if operation.ty.is_some_and(|ty| {
                 matches!(ty.scalar, crate::types::ScalarType::Integer(IntegerType::Signed(_)))

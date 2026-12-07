@@ -185,18 +185,36 @@ impl NativeConnection {
         }
         let explained = root.explained_select();
         if root.kind() == NodeKind::Select || explained.is_some() {
-            let plan = match native_query::bind(&self.session, explained.unwrap_or(root), sql) {
+            let select = explained.unwrap_or(root);
+            enum Plan {
+                Table(native_query::ReadPlan),
+                Join(crate::native_join::JoinPlan),
+            }
+            let joined = select.as_query().is_some_and(|query| {
+                matches!(query.sources(), [source] if source.as_joined_table().is_some())
+            });
+            let plan = if joined {
+                if explained.is_some() { return reply(Code::Unsupported); }
+                crate::native_join::bind(&self.session, select, sql).map(Plan::Join)
+            } else {
+                native_query::bind(&self.session, select, sql).map(Plan::Table)
+            };
+            let plan = match plan {
+                Ok(Plan::Table(plan)) if explained.is_some() => {
+                    plan.explain(out);
+                    return reply(Code::Ok);
+                }
                 Ok(plan) => plan,
                 Err(error) => return query_error(error),
             };
-            if explained.is_some() {
-                plan.explain(out);
-                return reply(Code::Ok);
-            }
             return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout,
                 self.closed.as_deref(), |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
-                let result = plan.execute(&mut statement, response_budget, out);
+                let closed = self.closed.as_deref();
+                let result = match plan {
+                    Plan::Table(plan) => plan.execute(&mut statement, response_budget, out, closed),
+                    Plan::Join(plan) => plan.execute(&mut statement, response_budget, closed, out),
+                };
                 result.and(statement.finish())
             }));
         }

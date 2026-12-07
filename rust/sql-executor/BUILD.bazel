@@ -4,7 +4,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "sql_executor",
-    srcs = ["src/lib.rs"],
+    srcs = ["src/gather.rs", "src/lib.rs", "src/nested_loop.rs"],
     edition = "2021",
     deps = [
         "//rust/physical-plan:physical_plan",

@@ -14,7 +14,9 @@
 
 //! SQL text queries over one ordinary, versioned table.
 
-use std::ops::ControlFlow;
+use std::{num::NonZeroUsize, sync::atomic::AtomicBool};
+use sql_executor::{BatchSource, Limit, Scan};
+use physical_plan::{LimitPlan, ProjectPlan};
 
 use sql_parser::{IndexHintKind, Node};
 use sql_scalar::{ColumnDesc, NodeId, Program, Row, RowLayout, Value};
@@ -50,15 +52,11 @@ impl From<ProgramError> for QueryError {
 
 pub(crate) struct ReadPlan {
     table: Table,
-    selection: AccessPath,
-    project: physical_plan::Projection,
+    root: LimitPlan<ProjectPlan<AccessPath>>,
     fields: Vec<NativeTextColumn>,
 }
 
-enum AccessPath {
-    Base(RowSelection),
-    Index { storage: IndexStorage, value: Value },
-}
+type AccessPath = physical_plan::TableAccess<IndexStorage>;
 
 pub(crate) struct BindingSnapshot<'a> {
     pub(crate) table: &'a Table,
@@ -88,8 +86,24 @@ impl ParameterFacts for BindingSnapshot<'_> {
     fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> { None }
 }
 
+pub(crate) fn literal_limit(query: sql_parser::query::Query<'_>) -> Result<u64, QueryError> {
+    Ok(match query.limit() {
+        None => u64::MAX,
+        Some(limit) if limit.offset.is_none() => limit.count.literal()
+            .filter(|value| matches!(value.kind, sql_parser::LiteralKind::Integer | sql_parser::LiteralKind::Unsigned))
+            .ok_or(QueryError::Unsupported)?.integer,
+        _ => return Err(QueryError::Unsupported),
+    })
+}
+
 pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPlan, QueryError> {
-    let query = node.as_query().filter(|query| query.has_only_projection_source_filter()).ok_or(QueryError::Unsupported)?;
+    let query = node.as_query().filter(|query| query.has_only_projection_source_filter_limit()).ok_or(QueryError::Unsupported)?;
+    let parallel = match query.hints() {
+        [] => false,
+        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
+        _ => return Err(QueryError::Unsupported),
+    };
+    let limit = literal_limit(query)?;
     let [source] = query.sources() else { return Err(QueryError::Unsupported); };
     let source = source.as_named_query_table().filter(|source| source.sampling.is_none()
         && source.snapshot.is_none() && source.partitions.is_empty()).ok_or(QueryError::Unsupported)?;
@@ -104,13 +118,14 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     binding.sort_by_key(|column| column.id);
     let (database, table_name) = table.names();
     let snapshot = BindingSnapshot { table: &table, columns: binding };
-    let context = QueryContext { default_database: database, ..QueryContext::default() };
+    let context = QueryContext { native_parallel_hint: parallel, default_database: database, ..QueryContext::default() };
     let bound = crate::bind_query(node, sql, context, &snapshot).map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
     let ids = columns.iter().map(|column| u64::try_from(column.id)).collect::<Result<Vec<_>, _>>()
         .map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?;
     let key_id = columns.first().filter(|column| column.key_position == 1).map(|column| column.id as u64);
     let selection = plan_access(&mut catalog, &table, &bound.filter, key_id, source.index_hints)?;
+    let selection = if parallel && matches!(selection, AccessPath::Base(RowSelection::Full)) { AccessPath::ParallelScan } else { selection };
     let mut lowering = Lowering::new(&ids);
     let filter = bound.filter.iter().map(|predicate| lowering.predicate(predicate)).collect::<Result<_, _>>()?;
     let output = RowLayout::new(bound.projection.iter().map(|item| output_column(&item.expression))
@@ -131,7 +146,9 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
         });
     }
     let expressions = lowering.finish()?;
-    Ok(ReadPlan { table, selection, project: physical_plan::Projection { expressions, filter, projection, output }, fields })
+    let project = physical_plan::Projection { expressions, filter, projection, output };
+    let root = LimitPlan { count: limit, input: ProjectPlan { input: selection, project } };
+    Ok(ReadPlan { table, root, fields })
 }
 
 fn plan_access(
@@ -245,7 +262,7 @@ pub(crate) fn choose_access(filter: &[Predicate], key_id: Option<u64>) -> RowSel
     RowSelection::Full
 }
 
-fn output_column(expression: &Expression) -> Result<ColumnDesc, QueryError> {
+pub(crate) fn output_column(expression: &Expression) -> Result<ColumnDesc, QueryError> {
     let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
     let result = |ty, nullable| Ok(ColumnDesc { ty, nullable });
@@ -275,7 +292,7 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, QueryError> {
     result(logical.ok_or(QueryError::Unsupported)?, ty.nullable)
 }
 
-fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), QueryError> {
+pub(crate) fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), QueryError> {
     Ok(match ty {
         SqlType::Null => (NativeColumnType::Other, 0, false),
         SqlType::Integer(ty) => {
@@ -298,7 +315,8 @@ pub(crate) fn matches_filter(program: &Program, filter: &[NodeId], row: &impl Ro
 
 impl ReadPlan {
     pub(crate) fn explain(self, out: &mut NativeTextResult) {
-        let (access, key) = match &self.selection {
+        let (access, key) = match &self.root.input.input {
+            AccessPath::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
             AccessPath::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
             AccessPath::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),
             AccessPath::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(storage.fact.name.as_slice())),
@@ -319,56 +337,103 @@ impl ReadPlan {
     }
 
     pub(crate) fn execute(
-        self, statement: &mut Statement<'_, '_>, mut response_budget: usize, out: &mut NativeTextResult,
+        self, statement: &mut Statement<'_, '_>, mut response_budget: usize, out: &mut NativeTextResult, closed: Option<&AtomicBool>,
     ) -> Result<(), ExecutionError> {
-        let Self { table, selection, project, fields } = self;
+        let Self { table, root, fields } = self;
+        let LimitPlan { count: limit, input: ProjectPlan { input: selection, project } } = root;
         let storage = statement.prepare_storage(&table, Access::Select)?;
-        let mut emit = |row: RowRef<'_>| {
-            if !matches_filter(&project.expressions, &project.filter, &row)? {
-                return Ok(ControlFlow::Continue(()));
+
+        let qualify = |row: RowRef<'_>, budget: &mut usize| {
+            check_open(closed)?;
+            if matches_filter(&project.expressions, &project.filter, &row)? {
+                Ok(Some(encode_row(&project, &row, budget)?))
+            } else {
+                Ok(None)
             }
-            let row_overhead = std::mem::size_of::<NativeTextRow>()
-                + std::mem::size_of::<NativeTextCell>() * project.projection.len();
-            response_budget = response_budget.checked_sub(row_overhead)
-                .ok_or(ExecutionError::ResultTooLarge)?;
-            let mut cells = Vec::with_capacity(project.output.len());
-            for value in sql_executor::project(&project, &row) {
-                let value = value.map_err(scalar_error)?;
-                let cell = match value {
-                    Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
-                    Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
-                    Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
-                    Value::Text(value, _) | Value::Binary(value) => {
-                        response_budget = response_budget.checked_sub(value.len())
-                            .ok_or(ExecutionError::ResultTooLarge)?;
-                        cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
-                        continue;
-                    }
-                    _ => return Err(ExecutionError::InvalidHandle),
-                };
-                response_budget = response_budget.checked_sub(cell.bytes.len())
-                    .ok_or(ExecutionError::ResultTooLarge)?;
-                cells.push(cell);
-            }
-            out.rows.push(NativeTextRow { cells });
-            Ok(ControlFlow::Continue(()))
         };
-        match selection {
-            AccessPath::Base(selection) => statement.visit_storage(&storage, selection, &mut emit)?,
-            AccessPath::Index { storage: index, value } => {
-                let mut keys = Vec::new();
-                statement.visit_index_keys(&storage, &index, &value, |key| {
-                    keys.push(key);
-                    Ok(ControlFlow::Continue(()))
-                })?;
-                for key in keys {
-                    statement.visit_storage(&storage, RowSelection::PrimaryKey(key), &mut emit)?;
+        if limit != 0 {
+            match selection {
+                AccessPath::ParallelScan => statement.with_parallel_scan(&storage, closed, |source| {
+                    let root = sql_executor::FilterProject { input: source, evaluate: |row: sql_scalar::OwnedRow<'_>| {
+                        if matches_filter(&project.expressions, &project.filter, &row)? {
+                            Ok(Some(encode_row(&project, &row, &mut response_budget)?))
+                        } else { Ok(None) }
+                    }};
+                    drain(root, limit, out)
+                })?,
+                AccessPath::Base(selection) => {
+                    let read = crate::native_transaction::ReadStatement::new(statement);
+                    let mut cursor = read.scan(&storage, selection)?;
+                    let source = Scan(|| loop {
+                        let Some(row) = cursor.advance()? else { return Ok(None) };
+                        if let Some(row) = qualify(row, &mut response_budget)? { return Ok(Some(row)); }
+                    });
+                    drain(source, limit, out)?;
+                }
+                AccessPath::Index { storage: index, value } => {
+                    let read = crate::native_transaction::ReadStatement::new(statement);
+                    let mut keys = read.index(&storage, &index, &value)?;
+                    let source = Scan(|| loop {
+                        check_open(closed)?;
+                        let Some(entry) = keys.advance()? else { return Ok(None) };
+                        let sql_scalar::ValueRef::Signed(key) = entry.value(1).map_err(scalar_error)? else {
+                            return Err(ExecutionError::InvalidHandle);
+                        };
+                        let mut point = read.scan(&storage, RowSelection::PrimaryKey(key))?;
+                        if let Some(row) = point.advance()? {
+                            if let Some(row) = qualify(row, &mut response_budget)? { return Ok(Some(row)); }
+                        }
+                    });
+                    drain(source, limit, out)?;
                 }
             }
         }
         out.columns = fields;
         Ok(())
     }
+}
+
+pub(crate) fn check_open(closed: Option<&AtomicBool>) -> Result<(), ExecutionError> {
+    if crate::native_connection::disconnected(closed) {
+        Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn drain(input: impl BatchSource<Row = NativeTextRow, Error = ExecutionError>, limit: u64, out: &mut NativeTextResult) -> Result<(), ExecutionError> {
+    let mut root = Limit::new(input, limit);
+    while let Some(rows) = root.next_batch(NonZeroUsize::new(64).unwrap())? {
+        out.rows.extend(rows);
+    }
+    Ok(())
+}
+
+pub(crate) fn encode_row(project: &physical_plan::Projection, row: &impl Row, response_budget: &mut usize) -> Result<NativeTextRow, ExecutionError> {
+    let row_overhead = std::mem::size_of::<NativeTextRow>()
+        + std::mem::size_of::<NativeTextCell>() * project.projection.len();
+    *response_budget = response_budget.checked_sub(row_overhead)
+        .ok_or(ExecutionError::ResultTooLarge)?;
+    let mut cells = Vec::with_capacity(project.output.len());
+    for value in sql_executor::project(project, row) {
+        let value = value.map_err(scalar_error)?;
+        let cell = match value {
+            Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
+            Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
+            Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
+            Value::Text(value, _) | Value::Binary(value) => {
+                *response_budget = response_budget.checked_sub(value.len())
+                    .ok_or(ExecutionError::ResultTooLarge)?;
+                cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
+                continue;
+            }
+            _ => return Err(ExecutionError::InvalidHandle),
+        };
+        *response_budget = response_budget.checked_sub(cell.bytes.len())
+            .ok_or(ExecutionError::ResultTooLarge)?;
+        cells.push(cell);
+    }
+    Ok(NativeTextRow { cells })
 }
 
 pub(crate) fn scalar_error(error: sql_scalar::Error) -> ExecutionError {

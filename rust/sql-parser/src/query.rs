@@ -488,6 +488,12 @@ impl<'a> Query<'a> {
         ))
     }
 
+    pub fn has_only_projection_source_filter_limit(self) -> bool {
+        self.0.children.iter().all(|node| matches!(
+            node.kind, Kind::ProjectList | Kind::FromList | Kind::Where | Kind::Limit | Kind::CommaLimit | Kind::Hints
+        ))
+    }
+
     pub fn has_only_binding_clauses(self, allow_into: bool) -> bool {
         self.0.children.iter().all(|node| {
             matches!(

@@ -29,6 +29,7 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{Access, CatalogError, NativeIndexFact, Session, Table, point_layout, row_columns, storage_column};
 
 pub mod storage;
+mod parallel;
 use storage::RowRef;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,6 +172,86 @@ impl ActiveTransaction {
     }
 }
 
+pub(crate) struct ReadStatement<'a, 'txn> {
+    inner: std::cell::RefCell<&'a mut SavepointStatement<'txn>>,
+}
+
+pub(crate) struct ReadCursor<'a> {
+    raw: UniquePtr<NativeScanRow>,
+    layout: &'a NativeRowLayout,
+    row_layout: &'a RowLayout,
+    point: Option<i64>,
+    done: bool,
+}
+
+impl ReadCursor<'_> {
+    pub(crate) fn advance(&mut self) -> Result<Option<RowRef<'_>>, ExecutionError> {
+        if self.done { return Ok(None); }
+        let mut found = false;
+        check_code(self.raw.pin_mut().advance(&mut found))?;
+        self.done = !found || self.point.is_some();
+        if !found { return Ok(None); }
+        let row = RowRef::new(self.raw.as_ref().ok_or(ExecutionError::InvalidHandle)?, self.layout, self.row_layout);
+        if let Some(key) = self.point {
+            if row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(key) {
+                return Err(INVALID_PHYSICAL_ROW);
+            }
+        }
+        Ok(Some(row))
+    }
+}
+
+impl<'a, 'txn> ReadStatement<'a, 'txn> {
+    pub(crate) fn new(statement: &'a mut Statement<'txn, '_>) -> Self {
+        Self { inner: std::cell::RefCell::new(&mut statement.inner) }
+    }
+
+    fn open<'s>(&'s self, request: &ScanRequest<'_>, layout: &'s NativeRowLayout, row_layout: &'s RowLayout)
+        -> Result<ReadCursor<'s>, ExecutionError>
+    {
+        let mut code = 0;
+        let raw = storage::open_scan(&mut self.inner.borrow_mut(), request, layout, &mut code);
+        check_code(code)?;
+        if raw.is_null() { return Err(ExecutionError::InvalidHandle); }
+        let point = match request.scan { Scan::Point(key) => Some(key), _ => None };
+        Ok(ReadCursor { raw, layout, row_layout, point, done: false })
+    }
+
+    pub(crate) fn scan<'s>(&'s self, storage: &'s StorageTable, selection: RowSelection) -> Result<ReadCursor<'s>, ExecutionError> {
+        let scan = match selection {
+            RowSelection::Full => Scan::All,
+            RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
+                Scan::Point(key_value),
+            RowSelection::PrimaryKey(_) => return Ok(ReadCursor { raw: UniquePtr::null(), layout: &storage.layout, row_layout: &storage.row_layout, point: None, done: true }),
+        };
+        let request = ScanRequest {
+            table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
+            table_version: storage.table_version, scan,
+        };
+        self.open(&request, &storage.layout, &storage.row_layout)
+    }
+
+    pub(crate) fn index<'s>(&'s self, storage: &StorageTable, index: &'s IndexStorage, value: &Value) -> Result<ReadCursor<'s>, ExecutionError> {
+        let key = match value {
+            Value::Signed(integer) => {
+                if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
+                    return Ok(ReadCursor { raw: UniquePtr::null(), layout: &index.layout, row_layout: &index.row_layout, point: None, done: true });
+                }
+                IndexKey::Signed(*integer)
+            }
+            Value::Text(bytes, _) | Value::Binary(bytes)
+                if matches!(index.layout.columns[0].data_type,
+                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi) => IndexKey::Bytes(bytes),
+            _ => return Err(ExecutionError::InvalidHandle),
+        };
+        let request = ScanRequest {
+            table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
+            table_version: index.fact.version, scan: Scan::Index(IndexRange::prefix(key)),
+        };
+        self.open(&request, &index.layout, &index.row_layout)
+    }
+}
+
 impl Statement<'_, '_> {
     pub fn insert(&mut self, table: &Table, key: i64, payload: Option<&[u8]>) -> Result<(), ExecutionError> {
         self.validate(table, Access::Insert)?;
@@ -263,36 +344,6 @@ impl Statement<'_, '_> {
         Ok(Some(IndexStorage { fact, layout, row_layout, key_column }))
     }
 
-    pub(crate) fn visit_index_keys(
-        &mut self, storage: &StorageTable, index: &IndexStorage, value: &Value,
-        mut consume: impl FnMut(i64) -> Result<ControlFlow<()>, ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let key = match value {
-            Value::Signed(integer) => {
-                if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
-                    return Ok(());
-                }
-                IndexKey::Signed(*integer)
-            }
-            Value::Text(bytes, _) | Value::Binary(bytes)
-                if matches!(index.layout.columns[0].data_type,
-                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi) => IndexKey::Bytes(bytes),
-            _ => return Err(ExecutionError::InvalidHandle),
-        };
-        let request = ScanRequest {
-            table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
-            table_version: index.fact.version, scan: Scan::Index(IndexRange::prefix(key)),
-        };
-        let result = self.visit_rows(&request, &index.layout, &index.row_layout, |row| {
-            let ValueRef::Signed(key) = row.value(1).map_err(|_| INVALID_PHYSICAL_ROW)? else {
-                return Err(INVALID_PHYSICAL_ROW);
-            };
-            consume(key)
-        });
-        self.failed |= result.is_err();
-        result
-    }
-
     pub(crate) fn prepare_storage(&mut self, table: &Table, access: Access) -> Result<StorageTable, ExecutionError> {
         self.validate(table, access)?;
         let result = self.storage_table(table, access != Access::Select);
@@ -346,17 +397,13 @@ impl Statement<'_, '_> {
         &mut self, storage: &StorageTable, selection: RowSelection,
         consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let scan = match selection {
-            RowSelection::Full => Scan::All,
-            RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
-                Scan::Point(key_value),
-            RowSelection::PrimaryKey(_) => return Ok(()),
-        };
-        let request = ScanRequest {
-            table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
-            table_version: storage.table_version, scan,
-        };
-        self.visit_rows(&request, &storage.layout, &storage.row_layout, consume)
+        let read = ReadStatement::new(self);
+        let mut cursor = read.scan(storage, selection)?;
+        let mut consume = consume;
+        while let Some(row) = cursor.advance()? {
+            if consume(row)?.is_break() { break; }
+        }
+        Ok(())
     }
 
     pub(crate) fn mutate(
@@ -403,35 +450,6 @@ impl Statement<'_, '_> {
     pub(crate) fn finish_mutation<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {
         self.failed |= result.is_err();
         result
-    }
-
-    fn visit_rows(
-        &mut self, request: &ScanRequest<'_>, layout: &NativeRowLayout, row_layout: &RowLayout,
-        mut consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let mut code = 0;
-        let mut cursor = storage::open_scan(&mut self.inner, request, layout, &mut code);
-        check_code(code)?;
-        if cursor.is_null() {
-            return Err(ExecutionError::InvalidHandle);
-        }
-        loop {
-            let mut found = false;
-            check_code(cursor.pin_mut().advance(&mut found))?;
-            if !found {
-                return Ok(());
-            }
-            let raw = cursor.as_ref().ok_or(ExecutionError::InvalidHandle)?;
-            let row = RowRef::new(raw, layout, row_layout);
-            if let Scan::Point(key) = request.scan {
-                if row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(key) {
-                    return Err(INVALID_PHYSICAL_ROW);
-                }
-            }
-            if consume(row)?.is_break() {
-                return Ok(());
-            }
-        }
     }
 
     fn load_layout(&mut self, table: &Table) -> Result<NativeRowLayout, ExecutionError> {

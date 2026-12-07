@@ -25,3 +25,19 @@ pub struct Projection {
     pub projection: Vec<NodeId>,
     pub output: RowLayout,
 }
+
+pub enum TableAccess<I> {
+    Base(RowSelection),
+    Index { storage: I, value: sql_scalar::Value },
+    ParallelScan,
+}
+
+pub struct ProjectPlan<I> {
+    pub input: I,
+    pub project: Projection,
+}
+
+pub struct LimitPlan<I> {
+    pub input: I,
+    pub count: u64,
+}

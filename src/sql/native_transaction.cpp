@@ -50,6 +50,7 @@ struct NativeScanRow::State
   storage::ObTableScanParam scan;
   ObStorageDatum key_value;
   ObSEArray<storage::DatumLookupKey, 1> keys;
+  ObObj partition_bounds[2];
   ObStorageDatum range_start[2];
   ObStorageDatum range_end[2];
   storage::DatumScanRange datum_range;
@@ -213,7 +214,7 @@ int check_bound_key(const NativeRowLayout &layout, int64_t key)
       ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
 }
 
-int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint64_t tablet_id,
+int start_snapshot_scan(const ObTxReadSnapshot &snapshot, const ObTransID &tx, int64_t seq, int64_t deadline, uint64_t table_id, uint64_t tablet_id,
     int64_t catalog_version, int64_t table_version, ObIAllocator &arena, const ObTableParam &table_param,
     storage::ObTableScanParam &scan, ObITabletScan *&service, ObNewRowIterator *&iterator)
 {
@@ -223,17 +224,26 @@ int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint
   }
   scan.tablet_id_ = ObTabletID(tablet_id);
   scan.index_id_ = table_id;
-  scan.timeout_ = statement.deadline_micros();
+  scan.timeout_ = deadline;
   scan.schema_version_ = table_version;
   scan.runtime_schema_version_ = catalog_version;
   scan.allocator_ = &arena;
   scan.scan_allocator_ = &arena;
   scan.table_param_ = &table_param;
   scan.reserved_cell_count_ = scan.column_ids_.count();
-  scan.tx_id_ = tx_desc_id(&statement.descriptor());
-  scan.tx_seq_base_ = tx_desc_seq_base(&statement.descriptor());
-  const int ret = scan.snapshot_.assign(statement.snapshot());
+  scan.tx_id_ = tx;
+  scan.tx_seq_base_ = seq;
+  const int ret = scan.snapshot_.assign(snapshot);
   return OB_SUCCESS == ret ? service->table_scan(scan, iterator) : ret;
+}
+
+int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint64_t tablet_id,
+    int64_t catalog_version, int64_t table_version, ObIAllocator &arena, const ObTableParam &table_param,
+    storage::ObTableScanParam &scan, ObITabletScan *&service, ObNewRowIterator *&iterator)
+{
+  return start_snapshot_scan(statement.snapshot(), tx_desc_id(&statement.descriptor()),
+      tx_desc_seq_base(&statement.descriptor()), statement.deadline_micros(), table_id, tablet_id,
+      catalog_version, table_version, arena, table_param, scan, service, iterator);
 }
 
 int encode_bound_cell(const NativeBoundCell &cell, ObIAllocator &arena, ObStorageDatum &key)
@@ -388,6 +398,90 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
 NativeScanRow::NativeScanRow(std::unique_ptr<State> state) noexcept
     : state_(std::move(state))
 {
+}
+
+struct ScanSnapshot::State
+{
+  ObTxReadSnapshot snapshot;
+  ObTransID tx;
+  int64_t seq;
+  int64_t deadline;
+};
+
+ScanSnapshot::ScanSnapshot(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
+ScanSnapshot::~ScanSnapshot() = default;
+
+std::unique_ptr<ScanSnapshot> capture_scan_snapshot(
+    const table_access::EngineStatement &statement, int32_t &code) noexcept
+{
+  auto state = std::unique_ptr<ScanSnapshot::State>(new (std::nothrow) ScanSnapshot::State);
+  if (!state) {
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  code = state->snapshot.assign(statement.snapshot());
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  }
+  state->tx = tx_desc_id(&statement.descriptor());
+  state->seq = tx_desc_seq_base(&statement.descriptor());
+  state->deadline = statement.deadline_micros();
+  auto result = std::unique_ptr<ScanSnapshot>(new (std::nothrow) ScanSnapshot(std::move(state)));
+  code = result ? OB_SUCCESS : OB_ALLOCATE_MEMORY_FAILED;
+  return result;
+}
+
+std::unique_ptr<NativeScanRow> ScanSnapshot::open_partition(uint64_t table, uint64_t tablet,
+    int64_t catalog_version, int64_t version, const NativeRowLayout &layout,
+    int64_t first, int64_t last, int32_t &code) const noexcept
+{
+  int64_t current = 0;
+  code = physical_schema_version(current);
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  } else if (current != catalog_version) {
+    code = OB_SCHEMA_EAGAIN;
+    return nullptr;
+  } else if (layout.key_columns != 1 || first > last) {
+    code = OB_INVALID_ARGUMENT;
+    return nullptr;
+  }
+  auto cursor = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
+  if (!cursor) {
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  code = init_row_projection(table, layout, cursor->arena, cursor->table_param, cursor->scan.column_ids_);
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  }
+  ObNewRange range;
+  range.table_id_ = table;
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+  if (first == INT64_MIN) {
+    range.start_key_.set_min_row();
+  } else {
+    code = encode_native_integer(layout.columns[0].data_type, first, cursor->partition_bounds[0]);
+    range.start_key_.assign(cursor->partition_bounds, 1);
+  }
+  if (last == INT64_MAX) {
+    range.end_key_.set_max_row();
+  } else if (code == OB_SUCCESS) {
+    code = encode_native_integer(layout.columns[0].data_type, last, cursor->partition_bounds[1]);
+    range.end_key_.assign(cursor->partition_bounds + 1, 1);
+  }
+  if (code != OB_SUCCESS || (code = cursor->scan.key_ranges_.push_back(range)) != OB_SUCCESS) {
+    return nullptr;
+  }
+  code = start_snapshot_scan(state_->snapshot, state_->tx, state_->seq, state_->deadline, table, tablet,
+      catalog_version, version, cursor->arena, cursor->table_param, cursor->scan, cursor->service, cursor->iterator);
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  }
+  auto result = std::unique_ptr<NativeScanRow>(new (std::nothrow) NativeScanRow(std::move(cursor)));
+  code = result ? OB_SUCCESS : OB_ALLOCATE_MEMORY_FAILED;
+  return result;
 }
 
 NativeScanRow::~NativeScanRow() = default;

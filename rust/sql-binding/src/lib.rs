@@ -36,6 +36,7 @@ mod native_ddl;
 mod native_mutation;
 mod native_program;
 mod native_query;
+mod native_join;
 mod native_select;
 pub mod native_transaction;
 /// Native command inputs and outputs shared with the MySQL service.
@@ -143,6 +144,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 
 #[derive(Clone, Copy)]
 pub struct QueryContext<'a> {
+    pub(crate) native_parallel_hint: bool,
     pub decimal_literals: bool,
     pub mysql_dates: bool,
     pub sql_auto_is_null: bool,
@@ -191,6 +193,7 @@ pub struct QueryContext<'a> {
 impl Default for QueryContext<'_> {
     fn default() -> Self {
         Self {
+            native_parallel_hint: false,
             decimal_literals: false,
             mysql_dates: false,
             sql_auto_is_null: false,
@@ -767,8 +770,12 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             })
         });
     }
+    let hints = match query.hints() {
+        [hint] if context.native_parallel_hint && hint.explicit_parallel_hint_degree() == Some(2) => &[][..],
+        hints => hints,
+    };
     let Some(hints) = options::bind_query_hints(
-        query.hints(), context.max_query_block_name_len, context.hidden_rowid_visible,
+        hints, context.max_query_block_name_len, context.hidden_rowid_visible,
         context.allow_stored_rowid_hint && view.inside_definition(),
     ) else {
         return Ok(None);

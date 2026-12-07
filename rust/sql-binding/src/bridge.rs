@@ -2846,6 +2846,7 @@ unsafe fn bind_statement(
     let anonymous_view_sequence = core::cell::Cell::new(modes.initial_anonymous_view_id);
     let context = StatementContext {
         query: QueryContext {
+            native_parallel_hint: false,
             decimal_literals: modes.decimal_literals,
             mysql_dates: modes.mysql_dates,
             sql_auto_is_null: modes.sql_auto_is_null,
