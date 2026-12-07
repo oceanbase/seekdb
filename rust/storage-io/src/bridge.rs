@@ -336,6 +336,7 @@ pub mod ffi {
         type PrimaryCatalogBootstrap;
         type StartupCatalog;
         type LockedPrimaryCatalog;
+        type CatalogServices;
         type RuntimeConfiguration;
         #[namespace = "oceanbase::share::schema"]
         type ObMultiVersionSchemaService;
@@ -404,7 +405,18 @@ pub mod ffi {
             self: Pin<&mut LockedPrimaryCatalog>,
             journal: &mut CatalogJournalVersions,
         ) -> i32;
-        fn start_local_services(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
+        fn services(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut CatalogServices>;
+        fn finish_catalog_bootstrap(self: Pin<&mut LockedPrimaryCatalog>);
+        fn active(self: &CatalogServices) -> bool;
+        fn ready(self: &CatalogServices) -> bool;
+        fn load_schema_status(self: Pin<&mut CatalogServices>) -> i32;
+        fn refresh_schema(self: Pin<&mut CatalogServices>, fast: bool) -> i32;
+        fn writable(self: &CatalogServices) -> bool;
+        fn ddl_started(self: &CatalogServices) -> bool;
+        fn activate_replay_ddl(self: Pin<&mut CatalogServices>) -> i32;
+        fn initialize_id_cache(self: Pin<&mut CatalogServices>) -> i32;
+        fn load_baseline(self: Pin<&mut CatalogServices>) -> i32;
+        fn mark_ready(self: Pin<&mut CatalogServices>);
         fn ddl_available(self: &LockedPrimaryCatalog) -> bool;
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
         fn refresh_catalog(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
@@ -424,7 +436,10 @@ pub mod ffi {
         fn read_startup_replay(self: &EngineRuntime, available: &mut bool, replayed: &mut u64) -> i32;
         fn finish_startup_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn check_read_clock(self: &EngineRuntime, readable: &mut bool) -> i32;
-        fn start_catalog_services(self: Pin<&mut EngineRuntime>) -> i32;
+        fn start_catalog_services(
+            self: Pin<&mut EngineRuntime>,
+            initialize: fn(Pin<&mut CatalogServices>) -> i32,
+        ) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;
         fn read_catalog_versions(self: Pin<&mut EngineRuntime>, baseline: &mut i64, refreshed: &mut i64) -> i32;
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;

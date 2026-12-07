@@ -73,12 +73,35 @@ private:
   observer::ObServer &engine_;
 };
 
+// Borrows the catalog caches and storage services during synchronous startup.
+class CatalogServices
+{
+public:
+  bool active() const noexcept;
+  bool ready() const noexcept;
+  int32_t load_schema_status() noexcept;
+  int32_t refresh_schema(bool fast) noexcept;
+  bool writable() const noexcept;
+  bool ddl_started() const noexcept;
+  int32_t activate_replay_ddl() noexcept;
+  int32_t initialize_id_cache() noexcept;
+  int32_t load_baseline() noexcept;
+  void mark_ready() noexcept;
+
+private:
+  friend class EngineRuntime;
+  friend class LockedPrimaryCatalog;
+  explicit CatalogServices(rootserver::ObLocalManagementService &service) noexcept : service_(service) {}
+  rootserver::ObLocalManagementService &service_;
+};
+
 // Valid only while the caller holds the engine's bootstrap latch.
 class LockedPrimaryCatalog
 {
 public:
   int32_t seed_catalog(CatalogJournalVersions &journal) noexcept;
-  int32_t start_local_services() noexcept;
+  CatalogServices &services() noexcept { return services_; }
+  void finish_catalog_bootstrap() noexcept;
   bool ddl_available() const noexcept;
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog(int64_t &refreshed) noexcept;
@@ -92,6 +115,7 @@ private:
   rootserver::ObLocalManagementService &service_;
   const table_access::RuntimeVariableInputs &variables_;
   RuntimeConfiguration configuration_;
+  CatalogServices services_;
 };
 
 // Borrowed only for the synchronous primary bootstrap callback on the startup thread.
@@ -155,7 +179,7 @@ public:
   int32_t read_startup_replay(bool &available, uint64_t &replayed) const noexcept;
   int32_t finish_startup_replay() noexcept;
   int32_t check_read_clock(bool &readable) const noexcept;
-  int32_t start_catalog_services() noexcept;
+  int32_t start_catalog_services(rust::Fn<int32_t(CatalogServices &)> initialize) noexcept;
   bool in_recovery() const noexcept;
   int32_t read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept;
   int32_t refresh_timezone_cache() noexcept;

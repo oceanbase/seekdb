@@ -37,9 +37,10 @@ use sql_nio::{
     CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
-    LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
-    StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
+    new_engine_runtime, CatalogJournalVersions, CatalogServices, EngineOptions, EngineRuntime,
+    EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
+    RuntimeConfiguration, StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile,
+    StorageRole,
 };
 use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
@@ -427,7 +428,8 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
         index_version: 0,
     };
     check(catalog.as_mut().seed_catalog(&mut journal))?;
-    check(catalog.as_mut().start_local_services())?;
+    check(initialize_catalog_services(catalog.as_mut().services()))?;
+    catalog.as_mut().finish_catalog_bootstrap();
     if !catalog.as_ref().ddl_available() {
         return Err(Error::Engine(-4109)); // OB_STATE_NOT_MATCH
     }
@@ -442,6 +444,51 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     advance_bootstrap_baseline(refreshed)?;
     check(catalog.as_mut().reload_baseline_cache())?;
     apply_bootstrap_configuration(catalog.configuration()).map_err(Error::Engine)
+}
+
+fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
+    const NOT_INITIALIZED: i32 = -4006; // OB_NOT_INIT
+    const INVALID_STATE: i32 = -4109; // OB_STATE_NOT_MATCH
+    if !services.active() {
+        return NOT_INITIALIZED;
+    }
+    if services.ready() {
+        return 0;
+    }
+    let status = services.as_mut().load_schema_status();
+    if status != 0 {
+        return status;
+    }
+
+    let fast = services.as_mut().refresh_schema(true);
+    if fast != 0 {
+        eprintln!("seekdb: fast catalog refresh failed with storage error {fast}");
+    }
+    let status = services.as_mut().refresh_schema(false);
+    if status != 0 {
+        return status;
+    }
+
+    let writable = services.writable();
+    if services.ddl_started() != writable {
+        return INVALID_STATE;
+    }
+    if !writable {
+        let status = services.as_mut().activate_replay_ddl();
+        if status != 0 {
+            return status;
+        }
+    }
+    let status = services.as_mut().initialize_id_cache();
+    if status != 0 {
+        return status;
+    }
+    let status = services.as_mut().load_baseline();
+    if status != 0 {
+        return status;
+    }
+    services.mark_ready();
+    0
 }
 
 fn apply_bootstrap_configuration(mut configuration: Pin<&mut RuntimeConfiguration>) -> Result<(), i32> {
@@ -543,7 +590,10 @@ fn start_service(
             }
         }
     }
-    engine_status("start catalog services", storage.as_mut().start_catalog_services())?;
+    engine_status(
+        "start catalog services",
+        storage.as_mut().start_catalog_services(initialize_catalog_services),
+    )?;
     cleanup_deadlock_history(storage.as_mut());
     let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
 

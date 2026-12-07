@@ -39,6 +39,7 @@ namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
 namespace oceanbase::share { struct DdlJournalVersions; }
 namespace oceanbase::storage_io {
+class CatalogServices;
 class LockedPrimaryCatalog;
 class PrimaryCatalogBootstrap;
 }
@@ -261,6 +262,7 @@ public:
   int purge_recyclebin_objects(int64_t purge_each_time);
   int recompile_all_views_batch(const obcall::ObRecompileAllViewsBatchArg &arg);
 private:
+  friend class storage_io::CatalogServices;
   friend class storage_io::LockedPrimaryCatalog;
   friend class storage_io::PrimaryCatalogBootstrap;
   int check_based_schema_objects(
