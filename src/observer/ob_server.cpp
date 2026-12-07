@@ -832,9 +832,6 @@ void ObServer::destroy()
       OB_DELETE(StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, standby_host_);
       standby_host_ = nullptr;
     }
-    ob_service_.destroy();
-    FLOG_INFO("ob service destroyed");
-
     FLOG_INFO("begin to destroy disk usage report task");
     disk_usage_report_task_.destroy();
     FLOG_INFO("disk usage report task destroyed");
@@ -1061,7 +1058,6 @@ bool ObServer::is_stopped()
 void ObServer::set_stop()
 {
   stop_ = true;
-  ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
   FLOG_INFO("[OBSERVER_NOTICE] observer is setted to stop");
 }
@@ -1127,18 +1123,14 @@ int ObServer::stop()
     server_runtime_controller_.stop();
     server_runtime_controller_.wait();
     FLOG_INFO("server runtime stopped");
-    FLOG_INFO("begin to stop ob_service");
     if (OB_NOT_NULL(standby_module_)) {
       (void)standby_module_->stop();
     }
-    ob_service_.stop();
-    FLOG_INFO("ob_service stopped");
 
 #ifdef __EMSCRIPTEN__
     // Module shutdown still needs IO and timer-driven GC to release storage
     // metadata. Join it before stopping the process-wide services below.
     server_runtime_controller_.wait();
-    ob_service_.wait();
 #endif
 
     FLOG_INFO("begin to stop I/O service");
