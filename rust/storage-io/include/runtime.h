@@ -20,7 +20,8 @@
 #include <memory>
 #include "rust/cxx.h"
 
-namespace oceanbase::observer { class ObServer; class ObServerSchemaUpdater; }
+namespace oceanbase::observer { class ObServer; }
+namespace oceanbase::share::schema { class ObMultiVersionSchemaService; }
 namespace oceanbase::local { struct Store; struct Schema; }
 namespace oceanbase::rootserver { class ObLocalManagementService; }
 namespace oceanbase::table_access { struct RuntimeVariableInputs; }
@@ -32,10 +33,13 @@ enum class StorageRole : uint8_t;
 struct StartupVariables;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
+struct SchemaRefreshRequests;
 
 const local::Schema &bootstrap_telemetry_schema() noexcept;
 int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
-void request_schema_cache_release(observer::ObServerSchemaUpdater *queue) noexcept;
+bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
+void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
+void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
 
 // Configuration stays in the instance's Rust LocalStore. This handle only
 // borrows that store and applies the engine-side effects of the loaded values.
@@ -108,8 +112,8 @@ public:
   int32_t configure(const EngineOptions &options,
       rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
   int32_t open(StorageRole role, const StartupVariables &variables,
-      rust::Fn<void()> prepare_log_output) noexcept;
-  observer::ObServerSchemaUpdater *schema_release_queue() const noexcept;
+      rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests) noexcept;
+  share::schema::ObMultiVersionSchemaService *schema_maintenance_cache() const noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
       rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,

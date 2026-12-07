@@ -22,6 +22,8 @@ use statistics::{
 };
 mod requests;
 mod maintenance;
+mod schema_maintenance;
+pub use schema_maintenance::{SchemaMaintenanceWorker, SchemaRefreshRequests};
 use maintenance::{
     start_memstore_maintenance, stop_memstore_maintenance, submit_local_freeze,
     submit_memstore_freeze,
@@ -310,8 +312,8 @@ pub mod ffi {
         type PrimaryCatalogBootstrap;
         type LockedPrimaryCatalog;
         type RuntimeConfiguration;
-        #[namespace = "oceanbase::observer"]
-        type ObServerSchemaUpdater;
+        #[namespace = "oceanbase::share::schema"]
+        type ObMultiVersionSchemaService;
         #[namespace = "oceanbase::local"]
         type Store = local::Store;
         #[namespace = "oceanbase::local"]
@@ -342,9 +344,12 @@ pub mod ffi {
             role: StorageRole,
             variables: &StartupVariables,
             prepare_log_output: fn(),
+            schema_requests: &SchemaRefreshRequests,
         ) -> i32;
-        fn schema_release_queue(self: &EngineRuntime) -> *mut ObServerSchemaUpdater;
-        unsafe fn request_schema_cache_release(queue: *mut ObServerSchemaUpdater);
+        fn schema_maintenance_cache(self: &EngineRuntime) -> *mut ObMultiVersionSchemaService;
+        unsafe fn cached_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> bool;
+        unsafe fn refresh_schema_cache(cache: *mut ObMultiVersionSchemaService);
+        unsafe fn release_schema_cache(cache: *mut ObMultiVersionSchemaService);
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,
@@ -418,6 +423,10 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        type SchemaRefreshRequests;
+        fn clone_handle(self: &SchemaRefreshRequests) -> Box<SchemaRefreshRequests>;
+        fn request_refresh(self: &SchemaRefreshRequests, version: i64) -> bool;
+
         fn probe_startup_layout(data_file: &[u8], redo_dir: &[u8]) -> StartupLayoutProbe;
         fn plan_startup_capacity(
             redo: bool,

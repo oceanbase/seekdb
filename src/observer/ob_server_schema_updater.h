@@ -89,6 +89,7 @@ public:
   void stop();
   void wait();
 
+  bool is_inited() const { return inited_; }
   int try_release_schema();
   int async_refresh_schema(const int64_t schema_version);
   int process_barrier(const ObServerSchemaTask &task, bool &stopped);

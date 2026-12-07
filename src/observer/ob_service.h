@@ -89,7 +89,7 @@ public:
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
-  int init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_release);
+  int init(common::ObMySQLProxy &sql_proxy, bool start_schema_updater);
   int bootstrap(const table_access::RuntimeVariableInputs &variables);
   int report_bootstrap_telemetry();
   int start();

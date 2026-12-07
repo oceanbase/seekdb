@@ -174,7 +174,7 @@ int ObService::init(common::ObMySQLProxy &sql_proxy)
   return init(sql_proxy, true);
 }
 
-int ObService::init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_release)
+int ObService::init(common::ObMySQLProxy &sql_proxy, bool start_schema_updater)
 {
   int ret = OB_SUCCESS;
   FLOG_INFO("[OBSERVICE_NOTICE] init ob_service begin");
@@ -185,7 +185,7 @@ int ObService::init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_releas
   } else if (!gctx_.is_inited()) {
     ret = OB_INVALID_ARGUMENT;
     FLOG_WARN("gctx not init", "gctx inited", gctx_.is_inited(), KR(ret));
-  } else if (OB_FAIL(schema_updater_.init(gctx_.self_addr(), gctx_.schema_service_))) {
+  } else if (start_schema_updater && OB_FAIL(schema_updater_.init(gctx_.self_addr(), gctx_.schema_service_))) {
     FLOG_WARN("client_manager_.initialize failed", "self_addr", gctx_.self_addr(), KR(ret));
   } else if (OB_ISNULL(GCTX.local_store_)) {
     ret = OB_NOT_INIT;
@@ -197,7 +197,7 @@ int ObService::init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_releas
     FLOG_WARN("init local tablet checksum operator failed", KR(ret));
   } else if (OB_FAIL(OB_TSC_TIMESTAMP.init())) {
     FLOG_WARN("init tsc timestamp failed", KR(ret));
-  } else if (schedule_schema_release && OB_FAIL(schema_release_task_.init(schema_updater_))) {
+  } else if (start_schema_updater && OB_FAIL(schema_release_task_.init(schema_updater_))) {
     FLOG_WARN("init schema release task failed", KR(ret));
   } else {
     inited_ = true;
@@ -242,12 +242,14 @@ void ObService::stop()
 
     stopped_ = true;
 
-    FLOG_INFO("begin to stop schema release task");
-    schema_release_task_.stop();
-    FLOG_INFO("schema release task stopped");
-    FLOG_INFO("begin to stop schema updater");
-    schema_updater_.stop();
-    FLOG_INFO("schema updater stopped");
+    if (schema_updater_.is_inited()) {
+      FLOG_INFO("begin to stop schema release task");
+      schema_release_task_.stop();
+      FLOG_INFO("schema release task stopped");
+      FLOG_INFO("begin to stop schema updater");
+      schema_updater_.stop();
+      FLOG_INFO("schema updater stopped");
+    }
 
   }
   FLOG_INFO("[OBSERVICE_NOTICE] observice finish stop", K_(stopped));
@@ -259,12 +261,14 @@ void ObService::wait()
   if (!inited_) {
     LOG_WARN_RET(OB_NOT_INIT, "ob_service not init", K_(inited));
   } else {
-    FLOG_INFO("begin to wait schema release task");
-    schema_release_task_.wait();
-    FLOG_INFO("wait schema release task success");
-    FLOG_INFO("begin to wait schema updater");
-    schema_updater_.wait();
-    FLOG_INFO("wait schema updater success");
+    if (schema_updater_.is_inited()) {
+      FLOG_INFO("begin to wait schema release task");
+      schema_release_task_.wait();
+      FLOG_INFO("wait schema release task success");
+      FLOG_INFO("begin to wait schema updater");
+      schema_updater_.wait();
+      FLOG_INFO("wait schema updater success");
+    }
 
   }
   FLOG_INFO("[OBSERVICE_NOTICE] wait ob_service end");
@@ -277,12 +281,14 @@ int ObService::destroy()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-    FLOG_INFO("begin to destroy schema release task");
-    schema_release_task_.destroy();
-    FLOG_INFO("schema release task destroyed");
-    FLOG_INFO("begin to destroy schema updater");
-    schema_updater_.destroy();
-    FLOG_INFO("schema updater destroyed");
+    if (schema_updater_.is_inited()) {
+      FLOG_INFO("begin to destroy schema release task");
+      schema_release_task_.destroy();
+      FLOG_INFO("schema release task destroyed");
+      FLOG_INFO("begin to destroy schema updater");
+      schema_updater_.destroy();
+      FLOG_INFO("schema updater destroyed");
+    }
 
   }
   FLOG_INFO("[OBSERVICE_NOTICE] destroy ob_service end", KR(ret));

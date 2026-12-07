@@ -15,7 +15,6 @@
 #[path = "lib.rs"]
 mod components;
 pub use components::*;
-mod schema_cache_release;
 mod startup_telemetry;
 
 use std::ffi::c_int;
@@ -41,6 +40,7 @@ use storage_io::ffi::{
     LockedPrimaryCatalog, PrimaryCatalogBootstrap, RuntimeConfiguration, StartupVariable,
     StartupVariables, StorageRole,
 };
+use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests};
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     Some(version) => version,
@@ -165,14 +165,21 @@ fn serve(
         storage.pin_mut().configure(&engine_options, configure_instance),
     )?;
     let variables = startup_variables(revision, overrides)?;
+    let schema_requests = SchemaRefreshRequests::default();
     engine_status(
         "open storage",
-        storage.pin_mut().open(role, &variables, prepare_log_output),
+        storage.pin_mut().open(role, &variables, prepare_log_output, &schema_requests),
     )?;
     // SAFETY: The worker drops before the engine on early return and is joined
     // explicitly before normal shutdown.
-    let schema_release = unsafe { schema_cache_release::Worker::start(storage.as_ref().unwrap()) }
-        .map_err(|error| format!("start schema cache release: {error}"))?;
+    let schema_maintenance = unsafe {
+        SchemaMaintenanceWorker::start(
+            storage.as_ref().unwrap(),
+            &schema_requests,
+            schema_release_interval,
+        )
+    }
+    .map_err(|error| format!("start schema maintenance: {error}"))?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
@@ -184,10 +191,19 @@ fn serve(
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
-    drop(schema_release);
+    drop(schema_maintenance);
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
+}
+
+fn schema_release_interval() -> Duration {
+    let micros = config::config::_schema_memory_recycle_interval();
+    if micros > 0 {
+        Duration::from_micros(micros as u64)
+    } else {
+        Duration::from_secs(15 * 60)
+    }
 }
 
 fn configure_instance(

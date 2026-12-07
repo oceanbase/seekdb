@@ -139,7 +139,9 @@ int set_bootstrap_parameter(const char *name, const char *value)
 class ObServer::StandbyHostAdapter final : public standby::IStandbyHost
 {
 public:
-  explicit StandbyHostAdapter(ObServer &server) : server_(server) {}
+  StandbyHostAdapter(ObServer &server, const storage_io::SchemaRefreshRequests &schema_requests)
+      : server_(server), schema_requests_(schema_requests.clone_handle())
+  {}
 
   int load_log_restore_source(
       common::ObIAllocator &allocator,
@@ -175,7 +177,8 @@ public:
     } else if (OB_FAIL(server_.schema_service_.get_schema_version_in_inner_table(
         schema_status, schema_version))) {
       LOG_WARN("failed to get latest schema version", KR(ret));
-    } else if (OB_FAIL(server_.ob_service_.submit_async_refresh_schema_task(schema_version))) {
+    } else if (!schema_requests_->request_refresh(schema_version)) {
+      ret = OB_NOT_INIT;
       LOG_WARN("failed to submit schema refresh", KR(ret), K(schema_version));
     }
     return ret;
@@ -188,6 +191,7 @@ public:
 
 private:
   ObServer &server_;
+  rust::Box<storage_io::SchemaRefreshRequests> schema_requests_;
 };
 
 sql::ObSQLSessionMgr *get_observer_sql_session_mgr()
@@ -396,17 +400,17 @@ class ObSchemaRefreshSchedulerAdapter final
     : public share::schema::ObISchemaRefreshScheduler
 {
 public:
-  explicit ObSchemaRefreshSchedulerAdapter(ObService &service)
-      : service_(service)
+  explicit ObSchemaRefreshSchedulerAdapter(const storage_io::SchemaRefreshRequests &schema_requests)
+      : schema_requests_(schema_requests.clone_handle())
   {}
 
   int schedule_refresh_at_least(const int64_t schema_version) override
   {
-    return service_.submit_async_refresh_schema_task(schema_version);
+    return schema_requests_->request_refresh(schema_version) ? OB_SUCCESS : OB_NOT_INIT;
   }
 
 private:
-  ObService &service_;
+  rust::Box<storage_io::SchemaRefreshRequests> schema_requests_;
 };
 
 static int check_need_initialize(const char *base_dir, const char *data_dir, const char *redo_dir, bool &need_initialize)
@@ -610,7 +614,8 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
 
 int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
     rust::Slice<const table_access::BootstrapVariableRow> variables,
-    rust::Fn<void()> prepare_log_output)
+    rust::Fn<void()> prepare_log_output,
+    const storage_io::SchemaRefreshRequests &schema_requests)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -661,12 +666,12 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     }
     }
     if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_schema(variables))) {
+    if (OB_FAIL(init_schema(variables, schema_requests))) {
       LOG_ERROR("init schema failed", KR(ret));
     }
     }
     if (OB_SUCC(ret)) {
-    if (FAILEDx(init_ob_service(need_initialize))) {
+    if (FAILEDx(init_ob_service(need_initialize, schema_requests))) {
       LOG_ERROR("init ob service failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(init_local_management_service(need_initialize))) {
@@ -1377,7 +1382,8 @@ int ObServer::init_server_runtime()
   return server_runtime_controller_.init(log_block_mgr_, *io_service_);
 }
 
-int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables)
+int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables,
+    const storage_io::SchemaRefreshRequests &schema_requests)
 {
   int ret = OB_SUCCESS;
   SMART_VAR(share::schema::ObSysVariableSchema, startup_variables) {
@@ -1404,7 +1410,7 @@ int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> 
     } else if (OB_ISNULL(schema_refresh_scheduler_ = OB_NEW(
         ObSchemaRefreshSchedulerAdapter,
         ObModIds::OB_SCHEMA_SERVICE,
-        ob_service_))) {
+        schema_requests))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("failed to allocate schema refresh scheduler", KR(ret));
     } else if (OB_FAIL(share::schema::ObSchemaServiceSQLImpl::build_startup_variable_schema(
@@ -1488,7 +1494,7 @@ int ObServer::init_ob_service(bool need_bootstrap)
   standby_config.bandwidth_throttle_ = &bandwidth_throttle_;
 
   if (OB_ISNULL(standby_host_ = OB_NEW(
-      StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this))) {
+      StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this, schema_requests))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("allocate standby host adapter failed", KR(ret));
   } else if (OB_ISNULL(standby_module_ = OB_NEW(
@@ -1902,7 +1908,7 @@ table_access::RuntimeVariableInputs runtime_variable_inputs(
 } // namespace
 
 int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
-    rust::Fn<void()> prepare_log_output) noexcept
+    rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests) noexcept
 {
   if (state_->phase != State::Phase::Configured) {
     return OB_STATE_NOT_MATCH;
@@ -1921,7 +1927,7 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
-      prepare_log_output);
+      prepare_log_output, schema_requests);
   if (ret == OB_SUCCESS) {
     engine.gctx_.status_ = SS_STARTING;
     state_->phase = State::Phase::Open;
@@ -1929,14 +1935,32 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
   return ret;
 }
 
-observer::ObServerSchemaUpdater *EngineRuntime::schema_release_queue() const noexcept
+share::schema::ObMultiVersionSchemaService *EngineRuntime::schema_maintenance_cache() const noexcept
 {
-  return state_->phase == State::Phase::Open ? &state_->engine.ob_service_.schema_release_queue() : nullptr;
+  return state_->phase == State::Phase::Open ? &state_->engine.schema_service_ : nullptr;
 }
 
-void request_schema_cache_release(observer::ObServerSchemaUpdater *queue) noexcept
+bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept
 {
-  (void)queue->try_release_schema();
+  const int ret = cache->get_runtime_refreshed_schema_version(version);
+  if (ret != OB_SUCCESS && ret != OB_ENTRY_NOT_EXIST) {
+    LOG_WARN("failed to read refreshed schema version", KR(ret));
+  }
+  return ret == OB_SUCCESS;
+}
+
+void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept
+{
+  THIS_WORKER.set_timeout_ts(INT64_MAX);
+  const int ret = cache->refresh_and_add_schema();
+  LOG_INFO("try to async refresh schema", KR(ret));
+}
+
+void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept
+{
+  THIS_WORKER.set_timeout_ts(INT64_MAX);
+  const int ret = cache->try_eliminate_schema_mgr();
+  LOG_INFO("try to release schema", KR(ret));
 }
 
 int32_t EngineRuntime::recover() noexcept
