@@ -1825,8 +1825,6 @@ struct EngineRuntime::State
   };
 
   observer::ObServer &engine = observer::ObServer::get_instance();
-  lib::Worker worker;
-  lib::Worker *prior_worker = lib::Worker::self_;
   Phase phase = Phase::Empty;
   bool empty_storage = false;
 };
@@ -1873,7 +1871,6 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
   if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
   } else {
     state_->phase = State::Phase::Configuring;
-    lib::Worker::set_worker_to_thread_local(&state_->worker);
     ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
     ObCurTraceId::set("Y0-0000000000000001-0-0");
     OB_LOGGER.set_log_level(settings.log_level_);
@@ -2038,14 +2035,12 @@ int32_t read_storage_ddl_version(bool bounded, int64_t timestamp, int64_t &versi
 
 void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept
 {
-  THIS_WORKER.set_timeout_ts(INT64_MAX);
   const int ret = cache->refresh_and_add_schema();
   LOG_INFO("try to async refresh schema", KR(ret));
 }
 
 void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept
 {
-  THIS_WORKER.set_timeout_ts(INT64_MAX);
   const int ret = cache->try_eliminate_schema_mgr();
   LOG_INFO("try to release schema", KR(ret));
 }
@@ -2480,7 +2475,6 @@ int32_t EngineRuntime::close() noexcept
     ret = engine.stop();
   }
   engine.destroy();
-  lib::Worker::set_worker_to_thread_local(state_->prior_worker);
   state_->phase = State::Phase::Closed;
   return ret;
 }
