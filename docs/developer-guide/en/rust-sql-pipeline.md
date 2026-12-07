@@ -27,7 +27,7 @@ The directories immediately under `rust/` group related crates. Each row below n
 | rust/path-utils | `rust/runtime/path-utils` | `path-utils` | — |
 | rust/rpc | `rust/runtime/rpc` | `rpc` | — |
 | rust/in-process | `rust/service/in-process` | `in-process` | file-io |
-| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser |
+| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser |
 | extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, sql-binding, sql-executor, sql-optimizer, sql-parser, sql-scalar, sql-types, table-access, table-scan, transactions |
 | rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, sql-parser, sql-types |
 | rust/sql-nio | `rust/service/sql-nio` | `sql-nio` | compression, config, sql-session |
@@ -39,6 +39,7 @@ The directories immediately under `rust/` group related crates. Each row below n
 | rust/sql-scalar | `rust/sql/expr` | `sql-scalar` | row-data, sql-decimal, sql-types |
 | extracted | `rust/sql/logical-plan` | `sql-logical-plan` | sql-types |
 | extracted | `rust/sql/optimizer` | `sql-optimizer` | physical-plan, row-data, sql-binding, sql-logical-plan, sql-types |
+| extracted from rust/sql-parser | `rust/sql/fulltext-query` | `fulltext-query` | — |
 | rust/sql-parser | `rust/sql/parser` | `sql-parser` | sql-types |
 | rust/physical-plan | `rust/sql/physical-plan` | `physical-plan` | sql-scalar |
 | rust/pl-runtime | `rust/sql/pl-runtime` | `pl-runtime` | row-data, sql-decimal, sql-parser, sql-scalar |
@@ -78,3 +79,12 @@ DDL, writes and prepared command handling have their own session paths. The WAL 
 * On the renamed layout at `a1f49cdb094291aea9427975348f85ecb07b686b`, the default build and the same 16 formal SQL queries and 12 controls passed. Executable SHA-256 was `1193b7b4789b4359f225a25f5fa01a8649c9c8a48deb731fe15f0c2d9a0e3bff`. The harness verified cursor counts and partition thread IDs and rechecked the executable digest. The build, dependency queries, JSONL outputs, cursor probe and hash are under `/data/1/nijia.nj/sql2-batch-acceptance/domain-layout-a1f49cdb0.ZNbvzr`. This executable still links the C++ parser interface.
 * The component tests exercise short pulls, cursor state, cancellation and teardown. The same-artifact SQL replay checks visible rows, early stopping, parallel execution and cancellation through the wire. Supplemental symbol probes under `/data/1/nijia.nj/sql2-domain-trace/574491e9b-more` hit parser, binder and projection for all three queries. JOIN hit 4 index lookups and 1,124 joined-row accesses before returning its 281 rows. The optimized ELF inlined the join pull entry.
 * Downstream suite review used `seekdb_test` revision `f3d7e8d2c0`. `vectorize/t/table_scan_das_limit_bug.test` uses indexed LIMIT/OFFSET, while `das/t/das_multi_batch_nlj_1.test` configures the C++ DAS plan and checks plans. Requested skip for these jobs on the restricted native SQL protocol path. Existing assertions remain applicable to their original execution modes. The native replay above covers the supported read cases. Downstream CI result and maintainer confirmation are pending.
+
+## Native parser cutover
+
+The parser crate owns its syntax nodes, operators, diagnostics and parse result in `rust/sql/parser/src/ast.rs` and `ast/`. The session calls its Rust entry point and the binder consumes its syntax tree directly. The full-text grammar and relevance scorer have a separate crate. Its CXX interface carries full-text terms and scores.
+
+* `7689f2da8`, `6d55cf00b`, `69ae10c5c` and `9739053cf` removed the parser CXX definitions, syntax accessors, catalog callback bridge and generated parser target. `e354a61e3` deleted the host syntax facade.
+* `917159145` integrated those changes into the canonical directory layout. `cargo metadata --offline --no-deps --format-version 1` resolves 45 workspace packages with unique names. `./build.py build //rust/sql/parser:sql_parser //rust/sql/binding:sql_binding` passed on that layout.
+* `1e7296483` removed the host DML text resolver. `df3471fe9` removed old command adapters from the product inventory while retaining schema partition binding, transaction control and PL value services. The C++ DBMS_STATS method-option parser now reports unsupported. Rust restoration remains open for the stored-procedure SQL compiler and generated-expression rebinding during ALTER. Table rename still uses the Rust trigger-source rewrite.
+* The previous whole-product reference is `77894150c`. Its default build and same-ELF wire replay passed 16 SQL cases and 12 controls. That ELF still exports the old parser. Its build, cursor trace, two result sets, ELF hash and symbol inventory are under `/data/1/nijia.nj/sql2-batch-acceptance/domain-layout-77894150c.HxNe89`.
