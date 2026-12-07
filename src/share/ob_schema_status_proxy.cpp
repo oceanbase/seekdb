@@ -228,13 +228,13 @@ int32_t SchemaStatusStorage::write(const SchemaStatusValues &status) noexcept
 
 SchemaStatusValues SchemaStatusStorage::current() const noexcept
 {
-  ObSpinRLockGuard guard(cache_.schema_status_cache_lock_);
+  SpinRLockGuard guard(cache_.schema_status_cache_lock_);
   return {cache_.schema_status_cache_.snapshot_timestamp_, cache_.schema_status_cache_.readable_schema_version_};
 }
 
 void SchemaStatusStorage::publish(const SchemaStatusValues &status) noexcept
 {
-  ObSpinWLockGuard guard(cache_.schema_status_cache_lock_);
+  SpinWLockGuard guard(cache_.schema_status_cache_lock_);
   cache_.schema_status_cache_ = schema::ObRefreshSchemaStatus(status.snapshot_timestamp,
       status.readable_schema_version);
 }
