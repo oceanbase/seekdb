@@ -430,11 +430,12 @@ pub mod ffi {
             reload_snapshot: fn(&Store) -> i32,
         ) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
-        fn prepare_startup_replay(
-            self: Pin<&mut EngineRuntime>,
+        fn read_startup_replay_target(
+            self: &EngineRuntime,
             required: &mut bool,
             target: &mut u64,
         ) -> i32;
+        fn resume_standby_promotion(self: Pin<&mut EngineRuntime>) -> i32;
         fn read_startup_replay(self: &EngineRuntime, available: &mut bool, replayed: &mut u64) -> i32;
         fn finish_startup_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn check_read_clock(self: &EngineRuntime, readable: &mut bool) -> i32;

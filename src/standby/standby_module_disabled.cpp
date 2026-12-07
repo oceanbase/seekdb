@@ -168,6 +168,13 @@ int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
   return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
 }
 
+int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  return prepare_startup_replay(required, target);
+}
+
+int StandbyModule::resume_startup_promotion() { return OB_NOT_SUPPORTED; }
+
 int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
 {
   available = false;

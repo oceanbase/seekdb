@@ -2341,12 +2341,20 @@ int32_t EngineRuntime::wait_for_replay() noexcept
   return ret;
 }
 
-int32_t EngineRuntime::prepare_startup_replay(bool &required, uint64_t &target) noexcept
+int32_t EngineRuntime::read_startup_replay_target(bool &required, uint64_t &target) const noexcept
 {
   if (state_->phase != State::Phase::Syncing) {
     return OB_STATE_NOT_MATCH;
   }
-  return state_->engine.standby_module_->prepare_startup_replay(required, target);
+  return state_->engine.standby_module_->read_startup_replay_target(required, target);
+}
+
+int32_t EngineRuntime::resume_standby_promotion() noexcept
+{
+  if (state_->phase != State::Phase::Syncing) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return state_->engine.standby_module_->resume_startup_promotion();
 }
 
 int32_t EngineRuntime::read_startup_replay(bool &available, uint64_t &replayed) const noexcept

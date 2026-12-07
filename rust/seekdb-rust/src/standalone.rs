@@ -201,12 +201,14 @@ fn serve(
             .publish_catalog(&variables, role, publish_startup_catalog),
     )?;
 
+    let standby = (replay_profile.role == ReplayRole::Standby && embedded_client_lease.is_none())
+        .then_some(&replay_profile);
     let served = (|| {
-        if replay_profile.role == ReplayRole::Standby && embedded_client_lease.is_none() {
+        if let Some(profile) = standby {
             if !schema_requests.start_standby_refresh() {
                 return Err("start standby catalog refresh: worker unavailable".into());
             }
-            if !replay_profile.resume_promotion {
+            if !profile.resume_promotion {
                 engine_status(
                     "attach standby WAL poll",
                     storage.pin_mut().attach_standby_log_poll(),
@@ -218,6 +220,7 @@ fn serve(
             initialize,
             session_overrides,
             embedded_client_lease,
+            standby,
         )
     })();
     let replication_stopped = standby_log_poll
@@ -605,6 +608,7 @@ fn start_service(
     initialize: bool,
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
+    standby: Option<&StorageReplayProfile>,
 ) -> Result<(), String> {
     engine_status(
         "start storage replay wait",
@@ -618,7 +622,7 @@ fn start_service(
     {
         return Ok(());
     }
-    if !wait_for_storage_replay(storage.as_mut())? {
+    if !wait_for_storage_replay(storage.as_mut(), standby)? {
         return Ok(());
     }
     if storage.in_recovery() {
@@ -683,13 +687,22 @@ fn catalog_reached_baseline(storage: Pin<&mut EngineRuntime>) -> bool {
     baseline >= 0 && refreshed >= baseline
 }
 
-fn wait_for_storage_replay(mut storage: Pin<&mut EngineRuntime>) -> Result<bool, String> {
+fn wait_for_storage_replay(
+    mut storage: Pin<&mut EngineRuntime>,
+    standby: Option<&StorageReplayProfile>,
+) -> Result<bool, String> {
     let mut required = false;
     let mut target = 0;
-    engine_status(
-        "read storage replay target",
-        storage.as_mut().prepare_startup_replay(&mut required, &mut target),
-    )?;
+    if let Some(profile) = standby {
+        if profile.resume_promotion {
+            engine_status("resume standby promotion", storage.as_mut().resume_standby_promotion())?;
+        } else {
+            engine_status(
+                "read storage replay target",
+                storage.read_startup_replay_target(&mut required, &mut target),
+            )?;
+        }
+    }
     if required {
         loop {
             let mut available = false;

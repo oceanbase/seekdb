@@ -56,6 +56,8 @@ public:
   int attach_log_poll();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int prepare_startup_replay(bool &required, uint64_t &target);
+  int read_startup_replay_target(bool &required, uint64_t &target);
+  int resume_startup_promotion();
   int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
@@ -130,6 +132,16 @@ int StandbyModule::wait_replay_ready(const std::function<bool()> &is_stopping)
 int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_startup_replay(required, target);
+}
+
+int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->read_startup_replay_target(required, target);
+}
+
+int StandbyModule::resume_startup_promotion()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->resume_startup_promotion();
 }
 
 int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
@@ -418,6 +430,11 @@ int StandbyModule::Impl::resume_startup_promotion_()
   return ret;
 }
 
+int StandbyModule::Impl::resume_startup_promotion()
+{
+  return is_inited_ ? resume_startup_promotion_() : OB_NOT_INIT;
+}
+
 int StandbyModule::Impl::prepare_startup_replay(bool &required, uint64_t &target)
 {
   int ret = OB_SUCCESS;
@@ -429,14 +446,25 @@ int StandbyModule::Impl::prepare_startup_replay(bool &required, uint64_t &target
     if (resume_pending_promotion_) {
       ret = resume_startup_promotion_();
     } else {
-      share::SCN target_scn;
-      if (OB_FAIL(log_sync_service_.read_startup_target(target_scn))) {
-        LOG_WARN("failed to read standby startup replay target", KR(ret));
-      } else if (target_scn.is_valid()) {
-        required = true;
-        target = target_scn.get_val_for_logservice();
-      }
+      ret = read_startup_replay_target(required, target);
     }
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  int ret = OB_SUCCESS;
+  required = false;
+  target = 0;
+  share::SCN target_scn;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(log_sync_service_.read_startup_target(target_scn))) {
+    LOG_WARN("failed to read standby startup replay target", KR(ret));
+  } else if (target_scn.is_valid()) {
+    required = true;
+    target = target_scn.get_val_for_logservice();
   }
   return ret;
 }
