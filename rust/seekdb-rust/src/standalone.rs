@@ -621,7 +621,7 @@ fn start_service(
     }
 }
 
-fn catalog_reached_baseline(mut storage: Pin<&mut EngineRuntime>) -> bool {
+fn catalog_reached_baseline(storage: Pin<&mut EngineRuntime>) -> bool {
     use table_access::catalog::{read_baseline_schema_version, UNSET_BASELINE_SCHEMA_VERSION};
 
     let mut baseline = UNSET_BASELINE_SCHEMA_VERSION;
