@@ -5209,7 +5209,24 @@ mod ffi {
 
     }
 
+    struct DigestSqlMode {
+        ansi_quotes: bool,
+        no_backslash_escapes: bool,
+        pipes_as_concat: bool,
+        high_not_precedence: bool,
+        real_as_float: bool,
+    }
+    struct DigestStackBounds { low: usize, high: usize }
+    enum DigestStatus { Ok, Empty, Argument, StackLimit, Unsupported, InvalidOutline, Syntax }
+    struct DigestText {
+        status: DigestStatus,
+        text: Vec<u8>,
+        error_start: usize,
+        error_end: usize,
+    }
     extern "Rust" {
+        fn statement_digest_text(sql: &[u8], mode: DigestSqlMode, preserve_case: bool,
+            no_unsigned_subtraction: bool, bounds: DigestStackBounds) -> DigestText;
         type TableChangeFilter;
         fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
         fn matches(self: &TableChangeFilter, code: i64, table: u64) -> bool;
@@ -15175,4 +15192,34 @@ fn apply_partition_name_policy(
         _ => Err(Error::MissingLayout),
     };
     partition_name_result(result)
+}
+
+fn statement_digest_text(
+    sql: &[u8],
+    mode: ffi::DigestSqlMode,
+    preserve_case: bool,
+    no_unsigned_subtraction: bool,
+    bounds: ffi::DigestStackBounds,
+) -> ffi::DigestText {
+    use crate::digest::DigestError;
+    use ffi::DigestStatus as Status;
+    let mode = sql_parser::SqlMode {
+        ansi_quotes: mode.ansi_quotes,
+        no_backslash_escapes: mode.no_backslash_escapes,
+        pipes_as_concat: mode.pipes_as_concat,
+        high_not_precedence: mode.high_not_precedence,
+        real_as_float: mode.real_as_float,
+    };
+    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let result = crate::digest::digest_text(sql, mode, preserve_case, no_unsigned_subtraction, bounds);
+    let (status, text, error_start, error_end) = match result {
+        Ok(text) => (Status::Ok, text, 0, 0),
+        Err(DigestError::Syntax { source, start, end }) => (Status::Syntax, source, start, end),
+        Err(DigestError::Empty) => (Status::Empty, Vec::new(), 0, 0),
+        Err(DigestError::Argument) => (Status::Argument, Vec::new(), 0, 0),
+        Err(DigestError::Stack) => (Status::StackLimit, Vec::new(), 0, 0),
+        Err(DigestError::Unsupported) => (Status::Unsupported, Vec::new(), 0, 0),
+        Err(DigestError::InvalidOutline) => (Status::InvalidOutline, Vec::new(), 0, 0),
+    };
+    ffi::DigestText { status, text, error_start, error_end }
 }
