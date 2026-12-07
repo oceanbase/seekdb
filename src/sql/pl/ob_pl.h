@@ -28,7 +28,6 @@
 #include "share/ob_errno.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/session/ob_basic_session_info.h"
-#include "sql/syntax.h"
 #include "sql/pl/ob_pl_type.h"
 #include "sql/pl/ob_pl_package_manager.h"
 #include "sql/pl/ob_pl_interface_pragma.h"
@@ -54,6 +53,7 @@ class ObResourceLimitCalculator;
 }
 namespace sql
 {
+class ParsedSql;
 class ObPsCache;
 class ObSQLSessionInfo;
 }

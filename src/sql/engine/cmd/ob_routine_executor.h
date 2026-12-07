@@ -19,7 +19,6 @@
 
 #include "lib/container/ob_vector.h"
 #include "lib/container/ob_iarray.h"
-#include "sql/syntax.h"
 #include "share/statement/ob_stmt_type.h"
 #include "src/share/schema/ob_routine_info.h"
 
