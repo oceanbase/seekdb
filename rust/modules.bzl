@@ -96,7 +96,7 @@ MODULES = {
     "pl-runtime": {
         "package": "//rust/sql/pl-runtime",
         "bridge": "src/bridge.rs",
-        "headers": ["include/pl_runtime_procedures.h", "include/pl_runtime_system_variables.h", "include/pl_runtime_time_zone.h"],
+        "headers": ["include/pl_runtime_time_zone.h"],
     },
     "sql-binding": {
         "package": "//rust/sql/sql-binding",
