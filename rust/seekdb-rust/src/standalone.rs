@@ -37,10 +37,11 @@ use sql_nio::{
     CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, CatalogJournalVersions, CatalogPublication, CatalogServices, EngineOptions,
-    EngineRuntime, EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
-    RuntimeConfiguration, StandbyBootstrapSource, StandbyReplayProgress, StartupCatalog,
-    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole, StorageStartupFacts,
+    deadlock_history_schema, new_engine_runtime, CatalogJournalVersions, CatalogPublication,
+    CatalogServices, EngineOptions, EngineRuntime, EngineSetting, LockedPrimaryCatalog,
+    PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration, StandbyBootstrapSource,
+    StandbyReplayProgress, StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile,
+    StorageRole, StorageStartupFacts,
 };
 use storage_io::{
     inspect_startup_layout, SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll,
@@ -55,7 +56,7 @@ const PID_PATH: &str = "run/seekdb.pid";
 const TIMEZONE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
-const DEADLOCK_HISTORY_BATCH_SIZE: i64 = 1024;
+const DEADLOCK_HISTORY_BATCH_SIZE: usize = 1024;
 const INVALID_CONFIGURATION: i32 = -4147;
 
 #[derive(Clone, Copy)]
@@ -740,7 +741,7 @@ fn start_service(
         "start catalog services",
         storage.as_mut().start_catalog_services(initialize_catalog_services),
     )?;
-    cleanup_deadlock_history(storage.as_mut());
+    cleanup_deadlock_history(storage.as_ref().get_ref());
     let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
 
     if !storage.in_recovery() {
@@ -929,22 +930,29 @@ fn wait_for_server_shutdown(
             next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
         }
         if Instant::now() >= next_history_cleanup {
-            cleanup_deadlock_history(storage.as_mut());
+            cleanup_deadlock_history(storage.as_ref().get_ref());
             next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
         }
     }
 }
 
-fn cleanup_deadlock_history(storage: Pin<&mut EngineRuntime>) {
+fn cleanup_deadlock_history(storage: &EngineRuntime) {
     let Ok(age) = SystemTime::now().duration_since(UNIX_EPOCH + DEADLOCK_HISTORY_RETENTION) else {
         return;
     };
     let Ok(cutoff) = i64::try_from(age.as_micros()) else {
         return;
     };
-    let code = storage.erase_deadlock_history(cutoff, DEADLOCK_HISTORY_BATCH_SIZE);
-    if code != 0 {
-        eprintln!("seekdb: expire deadlock history failed with storage error {code}");
+    let mut report_time = 0;
+    let schema = deadlock_history_schema(&mut report_time);
+    if let Err(error) = local::retention::prune_deadlock_history(
+        storage.role_store(),
+        schema,
+        report_time as usize,
+        cutoff,
+        DEADLOCK_HISTORY_BATCH_SIZE,
+    ) {
+        eprintln!("seekdb: expire deadlock history: {error:?}");
     }
 }
 

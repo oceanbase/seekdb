@@ -44,6 +44,7 @@ struct SchemaRefreshRequests;
 struct StandbyLogPoll;
 
 const local::Schema &bootstrap_telemetry_schema() noexcept;
+const local::Schema &deadlock_history_schema(uint32_t &report_time) noexcept;
 int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
 bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
 int32_t read_replayed_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;

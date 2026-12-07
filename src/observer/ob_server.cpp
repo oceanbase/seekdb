@@ -2487,6 +2487,12 @@ int32_t EngineRuntime::erase_deadlock_history(int64_t cutoff, int64_t limit) noe
   return ret == OB_SUCCESS ? history.delete_expired(cutoff, limit) : ret;
 }
 
+const local::Schema &deadlock_history_schema(uint32_t &report_time) noexcept
+{
+  report_time = share::deadlock_history::ReportTime;
+  return share::deadlock_history::schema();
+}
+
 int32_t EngineRuntime::finish_startup() noexcept
 {
   if (state_->phase != State::Phase::Replayed) {

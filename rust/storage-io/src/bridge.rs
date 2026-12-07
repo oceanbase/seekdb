@@ -369,6 +369,7 @@ pub mod ffi {
         type Store = local::Store;
         #[namespace = "oceanbase::local"]
         type Schema = local::telemetry::SchemaDescriptor;
+        fn deadlock_history_schema(report_time: &mut u32) -> &'static Schema;
         fn bootstrap_telemetry_schema() -> &'static Schema;
         fn read_bootstrap_telemetry_facts(facts: &mut BootstrapTelemetryFacts) -> i32;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
