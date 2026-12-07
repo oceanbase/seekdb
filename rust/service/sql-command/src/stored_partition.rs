@@ -16,8 +16,8 @@ use super::ffi::{
     CatalogStackBounds, PartitionOp as Op, PartitionProgram, PartitionProgramStatus as Status,
     PartitionStep, SqlTextMode,
 };
-use crate::partition_expression::{Check, Expression, Stage, check};
-use crate::partition_keys::{StoredFunctionKind, stored_function_source};
+use crate::partition_expression::{check, Check, Expression, Stage};
+use crate::partition_keys::{stored_function_source, StoredFunctionKind};
 use sql_parser::{
     BinaryOperator, LiteralKind, Node, NodeKind, ParseErrorKind, ParseMode, StackBounds,
     UnaryOperator,
@@ -50,7 +50,10 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
             }
             Visit::Input(node) => node,
         };
-        if let Some(form) = (!partition).then(|| super::schema_scalar_forms::compile(node)).flatten() {
+        if let Some(form) = (!partition)
+            .then(|| super::schema_scalar_forms::compile(node))
+            .flatten()
+        {
             let (term, operands) = form?;
             pending.push(Visit::Emit(term));
             pending.extend(operands.into_iter().rev().map(Visit::Input));
@@ -271,6 +274,30 @@ mod tests {
         assert!(plan.steps[3].operation == Op::Multiply);
         assert!(plan.steps[5].operation == Op::Call && plan.steps[5].value == b"month");
         assert!(plan.steps[6].operation == Op::Add);
+    }
+
+    #[test]
+    fn stored_generated_substring_keeps_column_and_offset() {
+        let mode = SqlTextMode {
+            ansi_quotes: false,
+            no_backslash_escapes: false,
+            pipes_as_concat: false,
+            high_not_precedence: false,
+            real_as_float: false,
+        };
+        let plan = compile_schema_column(
+            b"substring(c1,2)",
+            mode,
+            CatalogStackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+        );
+        assert!(plan.status == Status::Ok);
+        assert_eq!(plan.steps.len(), 3);
+        assert!(plan.steps[0].operation == Op::Column && plan.steps[0].value == b"c1");
+        assert!(plan.steps[1].operation == Op::Integer && plan.steps[1].integer == 2);
+        assert!(plan.steps[2].operation == Op::Call && plan.steps[2].value == b"substr");
     }
 
     #[test]
