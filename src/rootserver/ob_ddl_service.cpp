@@ -44,7 +44,9 @@
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
 #include "share/ob_core_table_cells.h"
 #include "rootserver/fork_table/ob_fork_table_util.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
+#include "sql/resolver/ob_resolver_utils.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // ObSysDDLSchedulerUtil
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
@@ -78,6 +80,9 @@
 
 namespace oceanbase
 {
+using sql::DdlSchemaUtils;
+using sql::ObResolverUtils;
+using sql::ObSchemaChecker;
 using namespace common;
 using namespace share;
 using namespace obcall;
@@ -4496,7 +4501,7 @@ int ObDDLService::assign_generated_index_name(ObCreateIndexArg &create_index_arg
         number::ObNumber::MAX_PRINTABLE_SIZE - 1);
     if (result.code != OB_SUCCESS) {
       ret = result.code;
-    } else if (OB_FAIL(sql::ObDDLResolver::report_index_name_error(result.status, first_column))) {
+    } else if (OB_FAIL(sql::DdlSchemaUtils::report_index_name_error(result.status, first_column))) {
     } else {
       ret = ob_write_string(allocator, sql::syntax_text(result.name), create_index_arg.index_name_);
     }
@@ -7424,20 +7429,20 @@ int ObDDLService::fill_column_collation(
   const ObCollationType cur_extended_type_info_collation = ObCharset::get_system_collation();
 
   if (ObStringTC == col_tc) {
-    if (OB_FAIL(ObDDLResolver::check_and_fill_column_charset_info(
+    if (OB_FAIL(DdlSchemaUtils::check_and_fill_column_charset_info(
                 column_schema, charset_type, collation_type))) {
-    } else if (OB_FAIL(ObDDLResolver::check_string_column_length(
+    } else if (OB_FAIL(DdlSchemaUtils::check_string_column_length(
                        column_schema, false))) {
     }
   } else if (ob_is_text_tc(column_schema.get_data_type())) {
-    if (OB_FAIL(ObDDLResolver::check_and_fill_column_charset_info(
+    if (OB_FAIL(DdlSchemaUtils::check_and_fill_column_charset_info(
         column_schema, table_schema.get_charset_type(), table_schema.get_collation_type()))) {
-    } else if (OB_FAIL(ObDDLResolver::check_text_column_length_and_promote(column_schema,
+    } else if (OB_FAIL(DdlSchemaUtils::check_text_column_length_and_promote(column_schema,
                        table_schema.get_table_id(), true))) {
     }
   } else if (ObEnumSetTC == col_tc) {
     int32_t length = 0;
-    if (OB_FAIL(ObDDLResolver::check_and_fill_column_charset_info(column_schema, charset_type, collation_type))) {
+    if (OB_FAIL(DdlSchemaUtils::check_and_fill_column_charset_info(column_schema, charset_type, collation_type))) {
     } else if (OB_FAIL(ObResolverUtils::check_extended_type_info(
                 allocator,
                 column_schema.get_extended_type_info(),
@@ -7478,7 +7483,7 @@ int ObDDLService::resolve_orig_default_value(ObColumnSchemaV2 &alter_column_sche
   if (OB_SUCC(ret)) {
     ObObj orig_default_value = alter_column_schema.get_orig_default_value();
     if (IS_DEFAULT_NOW_OBJ(orig_default_value) || alter_column_schema.is_default_expr_v2_column()) {
-      if (OB_FAIL(ObDDLResolver::calc_default_value(alter_column_schema,
+      if (OB_FAIL(DdlSchemaUtils::calc_default_value(alter_column_schema,
                                                     orig_default_value,
                                                     tz_info_wrap,
                                                     allocator))) {
@@ -7596,7 +7601,7 @@ int ObDDLService::resolve_timestamp_column(AlterColumnSchema *alter_column_schem
            && OB_DDL_ADD_COLUMN == alter_column_schema->alter_type_) {
           ObObj cur_default_value = new_column_schema.get_cur_default_value();
           if (IS_DEFAULT_NOW_OBJ(cur_default_value) || alter_column_schema->is_default_expr_v2_column()) {
-            if (OB_FAIL(ObDDLResolver::calc_default_value(*alter_column_schema,
+            if (OB_FAIL(DdlSchemaUtils::calc_default_value(*alter_column_schema,
                                                           cur_default_value,
                                                           tz_info_wrap,
                                                           allocator))) {
@@ -8431,7 +8436,7 @@ int ObDDLService::add_new_column_to_table_schema(
   if (OB_SUCC(ret)) {
     ObSchemaChecker schema_checker;
     if (OB_FAIL(schema_checker.init(schema_guard))) {
-    } else if (OB_FAIL(ObDDLResolver::check_default_value(
+    } else if (OB_FAIL(DdlSchemaUtils::check_default_value(
                 alter_column_schema.get_cur_default_value(),
                 tz_info_wrap, &local_session_var, allocator,
                 new_table_schema,
@@ -8713,7 +8718,7 @@ int ObDDLService::gen_alter_column_new_table_schema_offline(
                     RS_LOG(WARN, "not null column with default value null!", K(ret));
                   } else if (OB_FAIL(new_column_schema.set_cur_default_value(default_value,
                                                                              is_default_expr_v2))) {
-                  } else if (OB_FAIL(ObDDLResolver::check_default_value(new_column_schema.get_cur_default_value(),
+                  } else if (OB_FAIL(DdlSchemaUtils::check_default_value(new_column_schema.get_cur_default_value(),
                                                                         tz_info_wrap,
                                                                         &alter_table_arg.local_session_var_,
                                                                         allocator,
@@ -8951,7 +8956,7 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
     }
 
     // Extended type info is resolved in session collation type, then we convert it to
-    // system collation in ObDDLResolver::fill_extended_type_info().
+    // system collation when filling extended type information.
     bool is_all_column_exactly_same_type = true;
     const ObCollationType cur_extended_type_info_collation = ObCharset::get_system_collation();
     for(;OB_SUCC(ret) && it_begin != it_end; it_begin++) {
@@ -9054,7 +9059,7 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
                                                             origin_table_schema,
                                                             update_column_name_set))) {
             } else if (!alter_column_schema->is_generated_column()   /* Not support modify to generate columns, so there is no need to check again here */
-                      && OB_FAIL(ObDDLResolver::check_default_value(alter_column_schema->get_cur_default_value(),
+                      && OB_FAIL(DdlSchemaUtils::check_default_value(alter_column_schema->get_cur_default_value(),
                                                                     tz_info_wrap,
                                                                     NULL,
                                                                     allocator,
@@ -9174,7 +9179,7 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
                     RS_LOG(WARN, "not null column with default value null!", K(ret));
                   } else if (OB_FAIL(new_column_schema.set_cur_default_value(default_value,
                                                                              is_default_expr_v2))) {
-                  } else if (OB_FAIL(ObDDLResolver::check_default_value(new_column_schema.get_cur_default_value(),
+                  } else if (OB_FAIL(DdlSchemaUtils::check_default_value(new_column_schema.get_cur_default_value(),
                                                                         tz_info_wrap,
                                                                         &alter_table_arg.local_session_var_,
                                                                         allocator,
@@ -20220,7 +20225,7 @@ int ObDDLService::prepare_change_modify_column_online(AlterColumnSchema &alter_c
     LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, orig_column_name.length(), orig_column_name.ptr(),
                     origin_table_schema.get_table_name_str().length(),
                     origin_table_schema.get_table_name_str().ptr());
-  } else if (OB_FAIL(ObDDLResolver::check_default_value(
+  } else if (OB_FAIL(DdlSchemaUtils::check_default_value(
         alter_column_schema.get_cur_default_value(), tz_info_wrap,
         orig_column_schema->is_generated_column() ? &orig_column_schema->get_local_session_var() : NULL, allocator,
         new_table_schema, alter_column_schema, empty_expr_arr, alter_table_schema.get_sql_mode(),
@@ -20434,7 +20439,7 @@ int ObDDLService::prepare_change_modify_column_offline(AlterColumnSchema &alter_
   if (OB_SUCC(ret)) {
     /* rename column, no need to check gen col dup */
     ObSEArray<ObString, 4> empty_expr_arr;
-    if (OB_FAIL(ObDDLResolver::check_default_value(
+    if (OB_FAIL(DdlSchemaUtils::check_default_value(
           alter_column_schema.get_cur_default_value(), tz_info_wrap, &alter_table_arg.local_session_var_,
           allocator, new_table_schema, alter_column_schema, empty_expr_arr, alter_table_schema.get_sql_mode(),
           &schema_checker, nullptr, nullptr))) {

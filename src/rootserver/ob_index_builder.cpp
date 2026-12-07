@@ -23,7 +23,7 @@
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include "ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "storage/tablelock/ob_table_lock_service.h"
@@ -1567,7 +1567,7 @@ int ObIndexBuilder::generate_schema(
         ret = result.code;
         if (OB_SUCC(ret) && result.diagnostic != command::IndexKeyDiagnostic::Allowed) {
           const auto &item = arg.index_columns_.at(result.slot);
-          ret = ObDDLResolver::report_index_key_error(result.diagnostic, item.column_name_);
+          ret = sql::DdlSchemaUtils::report_index_key_error(result.diagnostic, item.column_name_);
           if (result.diagnostic == command::IndexKeyDiagnostic::InvalidColumnId) {
             const auto *column = data_schema.get_column_schema(item.column_name_);
             if (column != nullptr) {

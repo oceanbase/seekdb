@@ -24,7 +24,6 @@
 #include "rootserver/ob_tablet_catalog.h"
 #include "share/tablet/ob_tablet_info.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
 
 namespace oceanbase
 {

@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_
 #define OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_ 1
 #include "sql/resolver/ob_stmt_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include <inttypes.h>
 #include "sql/resolver/ob_resolver_utils.h"
 #include "lib/hash/ob_placement_hashset.h"
@@ -137,18 +138,9 @@ struct ObDefaultValueRes
   common::ObObjParam &value_;
 };
 
-class ObDDLResolver : public ObStmtResolver
+class ObDDLResolver : public ObStmtResolver, public DdlSchemaUtils
 {
 public:
-  enum INDEX_KEYNAME {
-    NORMAL_KEY = 0,
-    UNIQUE_KEY = 1,
-    SPATIAL_KEY = 2,
-    FTS_KEY = 3,
-    MULTI_KEY = 4,
-    MULTI_UNIQUE_KEY = 5,
-    VEC_KEY = 6,
-  };
   enum COLUMN_NODE {
     COLUMN_REF_NODE = 0,
     COLUMN_TYPE_NODE,
@@ -180,133 +172,27 @@ public:
       ObIArray<ObPartitionResolveResult> &resolve_results,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
-  static int check_text_length(ObCharsetType cs_type, ObCollationType co_type,
-                               const char *name, ObObjType &type,
-                               int32_t &length,
-                               bool need_rewrite_length,
-                               const bool is_byte_length = false);
-  static int rewrite_text_length_mysql(ObObjType &type, int32_t &length);
   // check whether the column is allowed to be primary key.
   static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
   static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
-  static int report_index_key_error(command::IndexKeyDiagnostic diagnostic, const ObString &name);
-  static int report_index_name_error(command::IndexNameStatus status, const ObString &name);
   static int check_index_prefix(
       const int32_t prefix_len,
       const share::schema::ObColumnSchemaV2 &column_schema, bool generated = false);
   int resolve_default_value(
       const peg::Node &node,
       ObDefaultValueRes &resolve_res);
-  static int check_and_fill_column_charset_info(
-      share::schema::ObColumnSchemaV2 &column,
-      const common::ObCharsetType table_charset_type,
-      const common::ObCollationType table_collation_type);
-  static int check_string_column_length(
-      const share::schema::ObColumnSchemaV2 &column,
-      const bool is_prepare_stage=false);
-  static int check_default_value_length(
-      const share::schema::ObColumnSchemaV2 &column,
-      common::ObObj &default_value);
-  static int cast_default_value(
-      ObSQLSessionInfo *session_info,
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfo *tz_info,
-      common::ObIAllocator &allocator,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      const ObSQLMode sql_mode);
-  static int print_expr_to_default_value(ObRawExpr &expr,
-                                         share::schema::ObColumnSchemaV2 &column,
-                                         ObSchemaChecker *schema_checker,
-                                         const common::ObTimeZoneInfo *tz_info);
-  static int init_empty_session(const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                const ObLocalSessionVar *local_session_var,
-                                common::ObIAllocator &allocator,
-                                share::schema::ObTableSchema &table_schema,
-                                const ObSQLMode sql_mode,
-                                ObSchemaChecker *schema_checker,
-                                ObSQLSessionInfo &session_info);
-  static int resolve_generated_column_expr(
-      ObString &expr_str,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      ObRawExpr *&expr,
-      ObRawExprFactory &expr_factory,
-      bool coltype_not_defined = false);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const ObLocalSessionVar *local_session_var,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      share::schema::ObColumnSchemaV2 *hidden_col = NULL);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const ObLocalSessionVar *local_session_var,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      bool coltype_not_defined = false);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      bool coltype_not_defined = false);
-  static int calc_default_value(
-      share::schema::ObColumnSchemaV2 &column_schema,
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      common::ObIAllocator &allocator);
   static int ob_add_ddl_dependency(const uint64_t schema_id,
                                    const ObSchemaType schema_type,
                                    const int64_t schema_version,
                                    obcall::ObDDLArg &ddl_arg);
   static int ob_add_ddl_dependency(const pl::ObPLDependencyTable & dependency_table,
                                    obcall::ObDDLArg &ddl_arg);
-  static int adjust_string_column_length_within_max(
-      share::schema::ObColumnSchemaV2 &column);
-  static int adjust_number_decimal_column_accuracy_within_max(share::schema::ObColumnSchemaV2 &column);
-  static int fill_column_with_subschema(const ObRawExpr &expr,
-                                        sql::ObSQLSessionInfo &session_info,
-                                        share::schema::ObColumnSchemaV2 &column);
 
   static int check_type_info_incremental_change(
       const share::schema::ObColumnSchemaV2 &ori_schema,
       const share::schema::ObColumnSchemaV2 &new_schema,
       bool &is_incremental);
-  static int cast_enum_or_set_default_value(
-      const share::schema::ObColumnSchemaV2 &column,
-      common::ObObjCastParams &params, common::ObObj &def_val);
   int check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements);
-  static int check_text_column_length_and_promote(share::schema::ObColumnSchemaV2 &column,
-                                                  int64_t table_id,
-                                                  const bool is_byte_length = false);
   // this func is for compatibility, the row_store_type of OB_STORE_FORMAT_COMPRESSED_MYSQL
   static int get_row_store_type(const ObStoreFormatType store_format, ObRowStoreType &row_store_type);
 
