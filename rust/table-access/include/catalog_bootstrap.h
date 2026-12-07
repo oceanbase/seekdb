@@ -32,6 +32,7 @@ struct BootstrapRowGroup;
 struct BuiltinHistoryField;
 struct BuiltinColumnDefaultFacts;
 struct BuiltinColumnDefaults;
+struct WriteField;
 
 int32_t check_bootstrap_catalog_batch() noexcept;
 
@@ -76,9 +77,10 @@ public:
   int32_t system_column_default_facts(rust::Vec<BuiltinColumnDefaultFacts> &defaults) const noexcept;
   int32_t system_catalog_rows(rust::Slice<const BuiltinColumnDefaults> defaults,
                               rust::Vec<BootstrapRowGroup> &groups) noexcept;
-  int32_t system_history_fields(uint64_t table, int64_t position,
+  int32_t system_definition_fields(uint64_t table, int64_t position,
                                 rust::Vec<BuiltinHistoryField> &fields) const noexcept;
-  int32_t write_system_catalog_rows(uint64_t table, rust::Slice<const int64_t> selection,
+  int32_t write_system_catalog_rows(uint64_t source, uint64_t destination, rust::Slice<const int64_t> selection,
+                                    rust::Slice<const WriteField> supplemental,
                                     int64_t rows_per_statement) const noexcept;
   int32_t join_system_tablets() noexcept;
   int32_t seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept;

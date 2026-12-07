@@ -55,9 +55,9 @@ private:
       const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults);
   int get_schema_pointers_(ObIArray<schema::ObTableSchema *> &schema_ptrs);
   int get_all_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info,
-                          ObLoadInnerTableSchemaInfo &info_history);
+                          ObLoadInnerTableSchemaInfo *info_history);
   int get_all_column_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info,
-      ObLoadInnerTableSchemaInfo &info_history, const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults);
+      ObLoadInnerTableSchemaInfo *info_history, const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults);
   int get_all_ddl_operation_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
   int get_all_core_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
 private:

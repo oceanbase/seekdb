@@ -836,10 +836,10 @@ int32_t CatalogBootstrap::system_catalog_rows(rust::Slice<const BuiltinColumnDef
   return OB_SUCCESS;
 }
 
-int32_t CatalogBootstrap::system_history_fields(uint64_t table, int64_t position,
+int32_t CatalogBootstrap::system_definition_fields(uint64_t table, int64_t position,
                                               rust::Vec<BuiltinHistoryField> &fields) const noexcept
 {
-  if (table != share::OB_ALL_TABLE_HISTORY_TID && table != share::OB_ALL_COLUMN_HISTORY_TID) {
+  if (table != share::OB_ALL_TABLE_TID && table != share::OB_ALL_COLUMN_TID) {
     return OB_INVALID_ARGUMENT;
   }
   for (const auto &info : state_->rows) {
@@ -867,14 +867,25 @@ int32_t CatalogBootstrap::system_history_fields(uint64_t table, int64_t position
   return OB_INVALID_ARGUMENT;
 }
 
-int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t table, rust::Slice<const int64_t> selection,
-                                                   int64_t rows_per_statement) const noexcept
+int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t source, uint64_t destination,
+    rust::Slice<const int64_t> selection, rust::Slice<const WriteField> supplemental,
+    int64_t rows_per_statement) const noexcept
 {
-  if (selection.empty() || rows_per_statement <= 0) {
+  if (selection.empty() || rows_per_statement <= 0 || supplemental.size() > 1) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const share::schema::ObTableSchema *target = nullptr;
+  for (const auto &schema : state_->schemas) {
+    if (schema.get_table_id() == destination) {
+      target = &schema;
+      break;
+    }
+  }
+  if (nullptr == target) {
     return OB_INVALID_ARGUMENT;
   }
   for (const auto &info : state_->rows) {
-    if (info.get_inner_table_id() != table) {
+    if (info.get_inner_table_id() != source) {
       continue;
     }
     common::ObArray<int64_t> indexes;
@@ -888,11 +899,9 @@ int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t table, rust::Slice<
     }
     if (ret != OB_SUCCESS) {
       return ret;
-    } else if (info.get_catalog() != nullptr && info.get_schema() != nullptr) {
-      return share::insert_bootstrap_catalog_rows(
-          *info.get_catalog(), *info.get_schema(), info.get_catalog_rows(), indexes, rows_per_statement);
     }
-    return OB_ERR_UNEXPECTED;
+    return share::insert_generated_catalog_rows(state_->schemas, *target, info.get_catalog_rows(), indexes,
+        rows_per_statement, supplemental.empty() ? nullptr : &supplemental[0]);
   }
   return OB_INVALID_ARGUMENT;
 }

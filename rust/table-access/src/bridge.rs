@@ -810,7 +810,7 @@ pub(crate) mod ffi {
             groups: &mut Vec<BootstrapRowGroup>,
         ) -> i32;
         fn check_bootstrap_catalog_batch() -> i32;
-        fn system_history_fields(
+        fn system_definition_fields(
             self: &CatalogBootstrap,
             table: u64,
             position: i64,
@@ -819,8 +819,10 @@ pub(crate) mod ffi {
         fn write_core_history_cells(cells: &[CoreHistoryCell<'_>], rows_per_statement: i64) -> i32;
         fn write_system_catalog_rows(
             self: &CatalogBootstrap,
-            table: u64,
+            source: u64,
+            destination: u64,
             selection: &[i64],
+            supplemental: &[WriteField<'_>],
             rows_per_statement: i64,
         ) -> i32;
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;

@@ -22,6 +22,8 @@
 #include "lib/container/ob_se_array.h"
 #include "share/ob_core_table_cells.h"
 
+namespace oceanbase::table_access { struct WriteField; }
+
 namespace oceanbase
 {
 namespace transaction
@@ -116,6 +118,10 @@ int insert_bootstrap_ddl_operations(DdlJournalVersions versions,
 int insert_bootstrap_catalog_rows(const common::ObIArray<schema::ObTableSchema> &catalog,
     const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
+int insert_generated_catalog_rows(const common::ObIArray<schema::ObTableSchema> &catalog,
+    const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
+    const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement,
+    const table_access::WriteField *supplemental);
 
 int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
     const common::ObIArray<schema::ObTableSchema> &catalog,

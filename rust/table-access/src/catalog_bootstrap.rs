@@ -27,7 +27,10 @@ use crate::bridge::ffi::{
     RuntimeCatalogStorage, RuntimeVariableInputs,
 };
 use crate::catalog::{publish_bootstrap_versions, DdlOperation, JournalLayout};
-use crate::{checked, CatalogTable, Error, Result, Statement};
+use crate::{checked, CatalogTable, Error, FieldValue, Result, Statement};
+
+const DELETION_FIELD: &str = "is_deleted";
+const INITIAL_DELETION: i64 = 0;
 
 pub(crate) fn provisional_system_variables(
     inputs: &RuntimeVariableInputs,
@@ -155,8 +158,8 @@ fn load_builtin_rows(
     groups: &[BootstrapRowGroup],
 ) -> Result<()> {
     use CatalogTable::{
-        ColumnDefinitions, ColumnHistory, CoreCells, DdlOperations, DdlOperationsByType,
-        TableDefinitions, TableHistory,
+        ColumnDefinitions, ColumnHistory, DdlOperations, DdlOperationsByType, TableDefinitions,
+        TableHistory,
     };
     const ROWS_PER_BATCH: usize = 1000;
     const ROWS_PER_STATEMENT: usize = 100;
@@ -185,8 +188,8 @@ fn load_builtin_rows(
         .collect::<Result<Vec<_>>>()?;
     let mut core_cells = Vec::new();
     for (table, name) in [
-        (TableHistory, "__all_table_history"),
-        (ColumnHistory, "__all_column_history"),
+        (TableDefinitions, "__all_table_history"),
+        (ColumnDefinitions, "__all_column_history"),
     ] {
         let group = groups_by_table
             .get(&(table as u64))
@@ -197,35 +200,39 @@ fn load_builtin_rows(
         checked(check_bootstrap_catalog_batch())?;
         checked(write_core_history_cells(batch, ROWS_PER_STATEMENT as i64))?;
     }
+
+    for batch in operations.chunks(ROWS_PER_BATCH) {
+        checked(check_bootstrap_catalog_batch())?;
+        journal.append_batch(batch.iter().copied(), ROWS_PER_STATEMENT)?;
+    }
+
+    let history_fields = [(DELETION_FIELD, FieldValue::Integer(INITIAL_DELETION)).into()];
     let mut selection = Vec::new();
-    for table in [
-        DdlOperations,
-        TableDefinitions,
-        TableHistory,
-        ColumnDefinitions,
-        ColumnHistory,
+    for (source, destination) in [
+        (TableDefinitions, TableDefinitions),
+        (TableDefinitions, TableHistory),
+        (ColumnDefinitions, ColumnDefinitions),
+        (ColumnDefinitions, ColumnHistory),
     ] {
-        if table == DdlOperations {
-            for batch in operations.chunks(ROWS_PER_BATCH) {
-                checked(check_bootstrap_catalog_batch())?;
-                journal.append_batch(batch.iter().copied(), ROWS_PER_STATEMENT)?;
-            }
-            continue;
-        }
         let group = groups_by_table
-            .get(&(table as u64))
+            .get(&(source as u64))
             .ok_or(Error::Unexpected)?;
+        let history = source != destination;
         selection.clear();
-        for (position, source) in group.sources.iter().enumerate() {
-            if *source == CoreCells as u64 || objects.contains_key(source) {
+        for (position, owner) in group.sources.iter().enumerate() {
+            let object = objects.get(owner).ok_or(Error::Unexpected)?;
+            if history || !object.core {
                 selection.push(i64::try_from(position).map_err(|_| Error::Unexpected)?);
             }
         }
+        let fields: &[_] = if history { &history_fields } else { &[] };
         for batch in selection.chunks(ROWS_PER_BATCH) {
             checked(check_bootstrap_catalog_batch())?;
             checked(storage.write_system_catalog_rows(
-                table as u64,
+                source as u64,
+                destination as u64,
                 batch,
+                fields,
                 ROWS_PER_STATEMENT as i64,
             ))?;
         }
@@ -260,7 +267,7 @@ fn collect_core_history(
         {
             continue;
         }
-        checked(storage.system_history_fields(
+        checked(storage.system_definition_fields(
             group.table,
             i64::try_from(position).map_err(|_| Error::Unexpected)?,
             &mut fields,
@@ -275,6 +282,15 @@ fn collect_core_history(
                 value,
             });
         }
+        cells.push(CoreHistoryCell {
+            table: name,
+            row,
+            column: DELETION_FIELD.to_owned(),
+            value: NullableBytes {
+                present: true,
+                value: INITIAL_DELETION.to_string().into_bytes(),
+            },
+        });
     }
     Ok(())
 }

@@ -68,6 +68,7 @@ struct CatalogRowBatch
   const common::ObArrayWrap<share::BootstrapCatalogRow> &rows;
   const common::ObIArray<int64_t> &selection;
   int64_t rows_per_statement;
+  const WriteField *supplemental = nullptr;
 };
 }
 
@@ -857,6 +858,24 @@ int write_projected_batch(CoreTableStatement statement, const table_access::Cata
     if (targets[0].slots.size() != static_cast<size_t>(columns.count())) {
       return OB_ERR_UNEXPECTED;
     }
+    int64_t supplemental_slot = -1;
+    if (batch.supplemental != nullptr) {
+      const auto &field = *batch.supplemental;
+      const auto *column = schema.get_column_schema(ObString(field.name.size(), field.name.data()));
+      if (field.kind != table_access::CellKind::Integer || column == nullptr
+          || !ob_is_integer_type(column->get_data_type()) || column->get_data_type() > ObIntType) {
+        return OB_INVALID_ARGUMENT;
+      }
+      for (int64_t slot = 0; slot < columns.count(); ++slot) {
+        if (columns.at(slot) == column->get_column_id() && field_slots.at(slot) < 0) {
+          supplemental_slot = slot;
+          break;
+        }
+      }
+      if (supplemental_slot < 0) {
+        return OB_INVALID_ARGUMENT;
+      }
+    }
     ObArenaAllocator arena("CatalogBoot");
     ObArenaAllocator values("CatalogField");
     using Slot = std::optional<PhysicalRowProjection>;
@@ -910,7 +929,9 @@ int write_projected_batch(CoreTableStatement statement, const table_access::Cata
       for (int64_t i = 0; OB_SUCC(ret) && i < definitions.count(); ++i) {
         const auto &column = *definitions.at(i);
         const int64_t field = field_slots.at(i);
-        if (field >= 0 && row.fields[field].name != shape.fields[field].name) {
+        if (i == supplemental_slot) {
+          data[i].set_int(batch.supplemental->integer);
+        } else if (field >= 0 && row.fields[field].name != shape.fields[field].name) {
           ret = OB_ERR_UNEXPECTED;
         } else {
           const ObObj &value = field < 0 ? column.get_cur_default_value() : row.fields[field].value;
@@ -937,6 +958,13 @@ int insert_bootstrap_catalog_rows(const ObIArray<ObTableSchema> &catalog, const 
     const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
 {
   return submit_catalog_rows(nullptr, {catalog, schema, rows, indexes, rows_per_statement});
+}
+
+int insert_generated_catalog_rows(const ObIArray<ObTableSchema> &catalog, const ObTableSchema &schema,
+    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement,
+    const table_access::WriteField *supplemental)
+{
+  return submit_catalog_rows(nullptr, {catalog, schema, rows, indexes, rows_per_statement, supplemental});
 }
 
 int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,

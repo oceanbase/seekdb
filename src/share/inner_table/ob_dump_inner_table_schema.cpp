@@ -166,17 +166,18 @@ int ObInnerTableSchemaDumper::get_inner_table_schema_info_(ObIArray<ObLoadInnerT
   int ret = OB_SUCCESS;
   ObArray<schema::ObTableSchema *> schema_ptrs;
   ObLoadInnerTableSchemaInfo info, info_history;
+  auto *legacy_history = nullptr == defaults ? &info_history : nullptr;
   infos.reset();
   if (OB_FAIL(get_schema_pointers_(schema_ptrs))) {
   } else if (nullptr == defaults && (OB_FAIL(get_all_core_table_info_(schema_ptrs, info))
       || OB_FAIL(infos.push_back(info)) || OB_FAIL(get_all_ddl_operation_info_(schema_ptrs, info))
       || OB_FAIL(infos.push_back(info)))) {
-  } else if (OB_FAIL(get_all_table_info_(schema_ptrs, info, info_history))) {
+  } else if (OB_FAIL(get_all_table_info_(schema_ptrs, info, legacy_history))) {
   } else if (OB_FAIL(infos.push_back(info))) {
-  } else if (OB_FAIL(infos.push_back(info_history))) {
-  } else if (OB_FAIL(get_all_column_info_(schema_ptrs, info, info_history, defaults))) {
+  } else if (nullptr != legacy_history && OB_FAIL(infos.push_back(info_history))) {
+  } else if (OB_FAIL(get_all_column_info_(schema_ptrs, info, legacy_history, defaults))) {
   } else if (OB_FAIL(infos.push_back(info))) {
-  } else if (OB_FAIL(infos.push_back(info_history))) {
+  } else if (nullptr != legacy_history && OB_FAIL(infos.push_back(info_history))) {
   }
   return ret;
 }
@@ -230,7 +231,7 @@ private:
 }
 
 int ObInnerTableSchemaDumper::get_all_table_info_(const ObIArray<ObTableSchema *> &schema_ptrs,
-    ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history)
+    ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo *info_history)
 {
   int ret = OB_SUCCESS;
   BootstrapCatalogFields fields(allocator_);
@@ -242,19 +243,20 @@ int ObInnerTableSchemaDumper::get_all_table_info_(const ObIArray<ObTableSchema *
     if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObTableSqlService::gen_bootstrap_table_fields(*table, fields))) {
-    } else if (!is_core_table(table->get_table_id()) && OB_FAIL(current.add(table->get_table_id(), fields))) {
-    } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
-    } else if (OB_FAIL(history.add(table->get_table_id(), fields))) {
+    } else if ((nullptr == info_history || !is_core_table(table->get_table_id()))
+        && OB_FAIL(current.add(table->get_table_id(), fields))) {
+    } else if (nullptr != info_history && (OB_FAIL(fields.add_column("is_deleted", 0))
+        || OB_FAIL(history.add(table->get_table_id(), fields)))) {
     }
   }
   if (FAILEDx(current.finish(OB_ALL_TABLE_TID, schemas_, allocator_, info))) {
-  } else if (OB_FAIL(history.finish(OB_ALL_TABLE_HISTORY_TID, schemas_, allocator_, info_history))) {
+  } else if (nullptr != info_history && OB_FAIL(history.finish(OB_ALL_TABLE_HISTORY_TID, schemas_, allocator_, *info_history))) {
   }
   return ret;
 }
 
 int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<ObTableSchema *> &schema_ptrs,
-    ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history,
+    ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo *info_history,
     const rust::Slice<const table_access::BuiltinColumnDefaults> *defaults)
 {
   int ret = OB_SUCCESS;
@@ -276,9 +278,10 @@ int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<ObTableSchema 
         } else if (OB_FAIL(nullptr == defaults
             ? ObTableSqlService::gen_bootstrap_column_fields(**iter, fields)
             : ObTableSqlService::gen_builtin_column_fields(**iter, (*defaults)[position++], fields))) {
-        } else if (!is_core_table(table->get_table_id()) && OB_FAIL(current.add(table->get_table_id(), fields))) {
-        } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
-        } else if (OB_FAIL(history.add(table->get_table_id(), fields))) {
+        } else if ((nullptr == info_history || !is_core_table(table->get_table_id()))
+            && OB_FAIL(current.add(table->get_table_id(), fields))) {
+        } else if (nullptr != info_history && (OB_FAIL(fields.add_column("is_deleted", 0))
+            || OB_FAIL(history.add(table->get_table_id(), fields)))) {
         }
       }
     }
@@ -287,7 +290,7 @@ int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<ObTableSchema 
     ret = OB_INVALID_ARGUMENT;
   }
   if (FAILEDx(current.finish(OB_ALL_COLUMN_TID, schemas_, allocator_, info))) {
-  } else if (OB_FAIL(history.finish(OB_ALL_COLUMN_HISTORY_TID, schemas_, allocator_, info_history))) {
+  } else if (nullptr != info_history && OB_FAIL(history.finish(OB_ALL_COLUMN_HISTORY_TID, schemas_, allocator_, *info_history))) {
   }
   return ret;
 }
