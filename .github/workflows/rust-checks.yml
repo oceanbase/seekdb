@@ -71,9 +71,9 @@ jobs:
 
       - name: Expose generated sources to Cargo
         run: |
-          echo "MVT_PROTO_RS=$PWD/build/bin/rust/mvt/generated/vector_tile.rs" >> "$GITHUB_ENV"
-          echo "STANDBY_PROTO_RS=$PWD/build/bin/rust/standby-rpc/generated/standbyservice.rs" >> "$GITHUB_ENV"
-          echo "CONFIG_RS=$PWD/build/bin/rust/config/generated_config.rs" >> "$GITHUB_ENV"
+          echo "MVT_PROTO_RS=$PWD/build/bin/rust/libraries/mvt/generated/vector_tile.rs" >> "$GITHUB_ENV"
+          echo "STANDBY_PROTO_RS=$PWD/build/bin/rust/replication/standby-rpc/generated/standbyservice.rs" >> "$GITHUB_ENV"
+          echo "CONFIG_RS=$PWD/build/bin/rust/runtime/config/generated_config.rs" >> "$GITHUB_ENV"
 
       - name: Rust workspace tests
         working-directory: rust

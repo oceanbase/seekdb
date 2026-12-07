@@ -10,7 +10,7 @@
     "LICENSE-MIT"
   ],
   "redistribution": "Retain the upstream license text and copyright notices.",
-  "evidence": "Cargo.lock checksum 200b9ff220857e53e184257720a14553b2f4aa02577d2ed9842d45d4b9654810; rust/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
+  "evidence": "Cargo.lock checksum 200b9ff220857e53e184257720a14553b2f4aa02577d2ed9842d45d4b9654810; rust/sql/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
   "shipped_in": [
     "engine"
   ]

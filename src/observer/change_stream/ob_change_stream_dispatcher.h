@@ -36,7 +36,7 @@
 #include "storage/blocksstable/ob_datum_row.h"     // ObDmlFlag
 #include "storage/memtable/mvcc/ob_row_data.h"     // ObRowData
 #include "observer/change_stream/ob_change_stream_fetcher.h"
-#include "rust/table-access/include/engine.h"
+#include "rust/catalog/table-access/include/engine.h"
 #include "share/schema/ob_schema_getter_guard.h"
 
 namespace oceanbase

@@ -18,7 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_load_inner_table_schema_executor.h"
-#include "rust/table-access/include/catalog_bootstrap.h"
+#include "rust/catalog/table-access/include/catalog_bootstrap.h"
 
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/utility/utility.h"

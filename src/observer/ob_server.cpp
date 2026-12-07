@@ -20,7 +20,7 @@
 #include "share/ob_debug_sync.h"
 #include "share/io_request.h"
 #include "rust/config.h"
-#include "rust/config/config_checkers.h"
+#include "rust/runtime/config/config_checkers.h"
 #include <new>
 #include "rust/startup_config.h"
 #ifndef _WIN32

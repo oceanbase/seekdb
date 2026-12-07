@@ -17,7 +17,7 @@
 
 #include "common/xml/ob_xml_parser.h"
 #include "common/xml/ob_xml_util.h"
-#include "rust/xml-parser/include/callbacks.h"
+#include "rust/libraries/xml-parser/include/callbacks.h"
 #include "rust/xml_parser.h"
 
 namespace oceanbase {

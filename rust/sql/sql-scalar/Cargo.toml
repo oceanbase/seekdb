@@ -1,0 +1,13 @@
+[package]
+name = "sql-scalar"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+cxx = ["dep:cxx"]
+
+[dependencies]
+cxx = { version = "1.0", optional = true }
+sql-decimal = { path = "../../shared/sql-decimal" }
+sql-types = { path = "../../shared/sql-types" }

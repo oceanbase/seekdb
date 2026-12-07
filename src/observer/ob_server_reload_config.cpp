@@ -18,7 +18,7 @@
 
 #include "rust/config.h"
 #include "rust/sql_nio.h"
-#include "rust/storage-io/include/runtime.h"
+#include "rust/storage/storage-io/include/runtime.h"
 #include "ob_server_reload_config.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"  // previously hidden behind the allocator_mgr.h include chain, make the dependency explicit
 #include "share/rc/ob_server_runtime.h"

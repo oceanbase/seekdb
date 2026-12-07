@@ -19,21 +19,21 @@ package(default_visibility = ["//visibility:private"])
 
 rust_modules(
     modules = MODULES,
-    generated_headers = ["//rust/config:config_checkers.h"],
+    generated_headers = ["//rust/runtime/config:config_checkers.h"],
 )
 
 filegroup(
     name = "generated_sources",
     srcs = [
         ":generated_headers",
-        "//rust/mvt:generated/vector_tile.rs",
-        "//rust/standby-rpc:generated/standbyservice.rs",
+        "//rust/libraries/mvt:generated/vector_tile.rs",
+        "//rust/replication/standby-rpc:generated/standbyservice.rs",
     ],
     visibility = ["//visibility:public"],
 )
 
 alias(
     name = "standalone_archive",
-    actual = "//rust/seekdb-rust:standalone_archive",
+    actual = "//rust/service/seekdb-rust:standalone_archive",
     visibility = ["//src/observer:__pkg__"],
 )

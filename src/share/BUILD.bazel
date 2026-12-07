@@ -1689,9 +1689,9 @@ cc_library(
     visibility = ["//src/observer:__pkg__"],
 )
 
-exports_files(["geo/ob_vector_tile.proto"], visibility = ["//rust/mvt:__pkg__"])
-exports_files(["mysql_errno.h", "ob_errno.def"], visibility = ["//rust/sql-nio:__pkg__"])
+exports_files(["geo/ob_vector_tile.proto"], visibility = ["//rust/libraries/mvt:__pkg__"])
+exports_files(["mysql_errno.h", "ob_errno.def"], visibility = ["//rust/service/sql-nio:__pkg__"])
 exports_files(
     ["system_variable/ob_system_variable_init.json"],
-    visibility = ["//rust/table-access:__pkg__"],
+    visibility = ["//rust/catalog/table-access:__pkg__"],
 )

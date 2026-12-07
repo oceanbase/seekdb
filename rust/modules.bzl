@@ -1,7 +1,7 @@
 """CXX interfaces exposed to C++ callers; Rust targets live in each crate."""
 
-load("//rust/sql-nio:features.bzl", "FEATURES")
-load("//rust/storage-io:features.bzl", IO_FEATURES = "FEATURES")
+load("//rust/service/sql-nio:features.bzl", "FEATURES")
+load("//rust/storage/storage-io:features.bzl", IO_FEATURES = "FEATURES")
 
 _CXX_TARGET_OS = {
     "@platforms//os:linux": ['target_os="linux"'],
@@ -15,6 +15,7 @@ _CXX_TARGET_OS = {
 
 MODULES = {
     "table-access": {
+        "package": "//rust/catalog/table-access",
         "bridge": "src/bridge.rs",
         "headers": [
             "include/catalog_bootstrap.h",
@@ -24,85 +25,97 @@ MODULES = {
             "include/vector_task.h",
         ],
     },
-    "file-io": {"bridge": "src/bridge.rs", "features": IO_FEATURES},
+    "file-io": {"package": "//rust/storage/file-io", "bridge": "src/bridge.rs", "features": IO_FEATURES},
     "storage-io": {
+        "package": "//rust/storage/storage-io",
         "bridge": "src/bridge.rs",
         "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h"],
         "deps": [":file_io_headers", ":local_headers"],
         "features": IO_FEATURES,
     },
-    "tmp-file": {"bridge": "src/bridge.rs"},
-    "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
-    "mvt": {"bridge": "src/bridge.rs"},
+    "tmp-file": {"package": "//rust/storage/tmp-file", "bridge": "src/bridge.rs"},
+    "wal": {"package": "//rust/replication/wal", "bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
+    "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
     "standby-rpc": {
+        "package": "//rust/replication/standby-rpc",
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],
         "exclude_platforms": ["emscripten"],
     },
     "local": {
+        "package": "//rust/runtime/local",
         "bridge": "src/bridge.rs",
         "headers": ["include/callbacks.h"],
         "deps": [":file_io_headers"],
     },
     "config": {
+        "package": "//rust/runtime/config",
         "bridge": "generated_config.rs",
         "headers": ["include/check_callback.h", "config_checkers.h"],
         "deps": [":local_headers"],
     },
-    "startup-config": {"crate": "config", "bridge": "src/startup_bridge.rs"},
-    "logger": {"bridge": "src/bridge.rs"},
-    "number-parser": {"bridge": "src/bridge.rs"},
+    "startup-config": {"package": "//rust/runtime/config", "bridge": "src/startup_bridge.rs"},
+    "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
+    "number-parser": {"package": "//rust/libraries/number-parser", "bridge": "src/bridge.rs"},
     "sql-nio": {
+        "package": "//rust/service/sql-nio",
         "bridge": "src/bridge.rs",
         "features": FEATURES,
         "platform_cfgs": _CXX_TARGET_OS,
     },
-    "regex-engine": {"bridge": "src/bridge.rs"},
-    "xml-parser": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
-    "compression": {"bridge": "src/bridge.rs"},
+    "regex-engine": {"package": "//rust/libraries/regex-engine", "bridge": "src/bridge.rs"},
+    "xml-parser": {"package": "//rust/libraries/xml-parser", "bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
+    "compression": {"package": "//rust/libraries/compression", "bridge": "src/bridge.rs"},
     "crypto": {
+        "package": "//rust/libraries/crypto",
         "bridge": "src/bridge.rs",
         "headers": ["include/sdk.h"],
-        "deps": ["//rust/crypto:sdk_headers"],
+        "deps": ["//rust/libraries/crypto:sdk_headers"],
     },
-    "spatial-covering": {"bridge": "src/bridge.rs"},
+    "spatial-covering": {"package": "//rust/libraries/spatial-covering", "bridge": "src/bridge.rs"},
     "http-client": {
+        "package": "//rust/runtime/http-client",
         "bridge": "src/bridge.rs",
         "headers": ["include/sdk.h"],
         "deps": select({
             "@platforms//os:emscripten": [],
-            "//conditions:default": ["//rust/http-client:sdk_headers"],
+            "//conditions:default": ["//rust/runtime/http-client:sdk_headers"],
         }),
         "exclude_platforms": ["emscripten"],
     },
-    "json": {"bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/json:schema_pattern"]},
-    "sql-parser": {"bridge": "src/bridge.rs"},
+    "json": {"package": "//rust/libraries/json", "bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/libraries/json:schema_pattern"]},
+    "sql-parser": {"package": "//rust/sql/sql-parser", "bridge": "src/bridge.rs"},
     "sql-command": {
+        "package": "//rust/service/sql-command",
         "bridge": "src/bridge.rs",
         "headers": ["include/command_services.h"],
         "deps": [":sql_parser_headers"],
     },
-    "sql-scalar": {"bridge": "src/bridge.rs"},
+    "sql-scalar": {"package": "//rust/sql/sql-scalar", "bridge": "src/bridge.rs"},
     "pl-runtime": {
+        "package": "//rust/sql/pl-runtime",
         "bridge": "src/bridge.rs",
         "headers": ["include/pl_runtime_procedures.h", "include/pl_runtime_system_variables.h", "include/pl_runtime_time_zone.h"],
         "deps": [":sql_parser_headers"],
     },
     "sql-binding": {
+        "package": "//rust/sql/sql-binding",
         "bridge": "src/bridge.rs",
         "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
         "deps": [":sql_parser_headers"],
     },
     "native-sql": {
-        "crate": "sql-binding",
+        "package": "//rust/sql/sql-binding",
+        
         "bridge": "src/native_bridge.rs",
         "headers": ["include/native_catalog.h", "include/native_transaction.h"],
     },
-    "uuid-generator": {"bridge": "src/bridge.rs"},
-    "math": {"bridge": "src/bridge.rs"},
-    "vector-kernels": {"bridge": "src/bridge.rs"},
-    "path-utils": {"bridge": "src/bridge.rs"},
+    "uuid-generator": {"package": "//rust/libraries/uuid-generator", "bridge": "src/bridge.rs"},
+    "math": {"package": "//rust/libraries/math", "bridge": "src/bridge.rs"},
+    "vector-kernels": {"package": "//rust/libraries/vector-kernels", "bridge": "src/bridge.rs"},
+    "path-utils": {"package": "//rust/runtime/path-utils", "bridge": "src/bridge.rs"},
     "in-process": {
+        "package": "//rust/service/in-process",
         "bridge": "src/bridge.rs",
         "headers": ["include/in_process_server.h"],
         "exclude_platforms": ["windows", "emscripten"],

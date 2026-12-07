@@ -1,0 +1,12 @@
+[package]
+name = "sql-command"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cxx = "=1.0.202"
+config = { path = "../../runtime/config" }
+sql-parser = { path = "../../sql/sql-parser" }
+sql-decimal = { path = "../../shared/sql-decimal" }
+sql-types = { path = "../../shared/sql-types" }

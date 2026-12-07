@@ -6,7 +6,7 @@
   "license": "MIT OR Apache-2.0; bundled third-party licenses and exceptions are listed in COPYRIGHT-library.html",
   "modified": "No local standard-library source patch in the native build path",
   "redistribution": "Retain the original library copyright inventory and all referenced license texts; review the target-specific third-party sections and exceptions for each final native artifact.",
-  "evidence": "rust-toolchain.toml pins 1.100.0; rust/seekdb-rust builds a staticlib; rustc --version --verbose source commit 0ef1bc386059596dada8fb65b50425aab2ea637a; COPYRIGHT-library.html and its referenced license texts copied verbatim from that installed Rust toolchain",
+  "evidence": "rust-toolchain.toml pins 1.100.0; rust/service/seekdb-rust builds a staticlib; rustc --version --verbose source commit 0ef1bc386059596dada8fb65b50425aab2ea637a; COPYRIGHT-library.html and its referenced license texts copied verbatim from that installed Rust toolchain",
   "targets": [
     "native Rust targets"
   ],

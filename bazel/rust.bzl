@@ -21,7 +21,7 @@ def rust_modules(modules, generated_headers = []):
     )
     native.alias(
         name = "archive",
-        actual = "//rust/seekdb-rust:archive",
+        actual = "//rust/service/seekdb-rust:archive",
         visibility = ["//visibility:public"],
     )
     cxx_generate(name = "_cxx_header", header = "cxx.h")
@@ -34,12 +34,12 @@ def rust_modules(modules, generated_headers = []):
     headers = ["cxx.h"] + generated_headers
     bridges = []
     for interface, module in modules.items():
-        crate = module.get("crate", interface)
+        package = module["package"]
         name = interface.replace("-", "_")
         cxx_bridge(
             name = name,
-            src = "//rust/" + crate + ":" + module["bridge"],
-            hdrs = ["//rust/" + crate + ":" + header for header in module.get("headers", [])],
+            src = package + ":" + module["bridge"],
+            hdrs = [package + ":" + header for header in module.get("headers", [])],
             deps = module.get("deps", []),
             cfgs = select({
                 platform: ['feature="%s"' % feature for feature in features]

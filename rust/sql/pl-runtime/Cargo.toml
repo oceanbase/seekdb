@@ -1,0 +1,11 @@
+[package]
+name = "pl-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sql-scalar = { path = "../sql-scalar" }
+sql-parser = { path = "../sql-parser" }
+sql-decimal = { path = "../../shared/sql-decimal" }
+cxx = "1"

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 OceanBase. SPDX-License-Identifier: Apache-2.0
 // Browser-side codec for sql-nio's uncompressed MySQL 4.1 text protocol.
-// Wire definitions: rust/sql-nio/src/{packet,response,codec}.rs.
+// Wire definitions: rust/service/sql-nio/src/{packet,response,codec}.rs.
 export const MAX_FRAME_PAYLOAD = 0xffffff;
 const DEFAULT_PACKET_LIMIT = 64 * 1024 * 1024;
 

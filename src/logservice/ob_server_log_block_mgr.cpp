@@ -19,7 +19,7 @@
 #include "ob_server_log_block_mgr.h"
 #include "share/io_request.h"
 #include "logservice/ob_log_service.h"
-#include "rust/storage-io/include/physical_files.h"
+#include "rust/storage/storage-io/include/physical_files.h"
 
 namespace oceanbase
 {
