@@ -28,6 +28,12 @@ class ObTxReadSnapshot;
 }
 
 namespace oceanbase::share { class ObSchemaStatusProxy; }
+namespace oceanbase::share::schema
+{
+class ObMultiVersionSchemaService;
+class ObTableSchema;
+}
+namespace oceanbase::common { template<typename T> class ObIArray; }
 
 namespace oceanbase::table_access
 {
@@ -52,6 +58,28 @@ private:
 };
 
 int32_t with_schema_status_storage(rust::Fn<int32_t(SchemaStatusStorage &)> work) noexcept;
+
+// Borrows the physical schema cache and optional bootstrap definitions while
+// its caller holds the schema refresh mutex.
+class CatalogRefreshStorage
+{
+public:
+  bool needs_full_rebuild() const noexcept;
+  int32_t read_target_version(int64_t &version) const noexcept;
+  int64_t refreshed_version() const noexcept;
+  int32_t apply_full() noexcept;
+  int32_t apply_incremental() noexcept;
+  int32_t publish_version(int64_t version) noexcept;
+
+private:
+  friend class share::schema::ObMultiVersionSchemaService;
+  int32_t check_cache() const noexcept;
+  CatalogRefreshStorage(share::schema::ObMultiVersionSchemaService &schema,
+      common::ObIArray<share::schema::ObTableSchema> *definitions) noexcept
+      : schema_(schema), definitions_(definitions) {}
+  share::schema::ObMultiVersionSchemaService &schema_;
+  common::ObIArray<share::schema::ObTableSchema> *definitions_;
+};
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CoreHistoryCell;

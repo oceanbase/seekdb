@@ -29,6 +29,7 @@
 #include "share/config/ob_server_config.h"
 #include "lib/atomic/atomic128.h"  // types::uint128_t/LOAD128/CAS128, previously hidden behind the ob_service.h include chain, make the dependency explicit
 #include "lib/stat/ob_diagnostic_info_guard.h"  // ObASHSetInnerSqlWaitGuard, previously hidden behind the same include chain, make the dependency explicit
+#include "lib/statistic_event/ob_stat_event.h"
 #ifdef __APPLE__
 #include <unistd.h> // For useconds_t on macOS
 #endif
@@ -1517,52 +1518,15 @@ int ObMultiVersionSchemaService::refresh_runtime_schema(
   FLOG_INFO("[REFRESH_SCHEMA] start to refresh and add runtime schema");
   const int64_t start = ObTimeUtility::current_time();
   int ret = OB_SUCCESS;
-  bool refresh_full_schema = false;
+  int64_t baseline = OB_INVALID_VERSION;
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_ISNULL(sql_proxy_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolve_runtime_baseline(baseline))) {
   } else {
-    int64_t new_published_schema_version = OB_INVALID_VERSION;
-    ObRefreshSchemaStatus refresh_schema_status;
-
-    // Read refresh_schema_status from the inner table.
-    refresh_schema_status.reset();
-
-    refresh_schema_status.snapshot_timestamp_ = OB_INVALID_TIMESTAMP;
-    refresh_schema_status.readable_schema_version_ = OB_INVALID_VERSION;
-
-    if (OB_SUCC(ret)) {
-      bool need_refresh = true;
-      int64_t baseline_schema_version = OB_INVALID_VERSION;
-      if (OB_FAIL(resolve_runtime_baseline(baseline_schema_version))) {
-      } else if (FALSE_IT(refresh_full_schema = refresh_full_schema_)) {
-      } else if (!refresh_full_schema) {
-        if (OB_FAIL(get_schema_version_in_inner_table(
-            refresh_schema_status, new_published_schema_version))) {
-        } else {
-          ObSchemaStore* schema_store = &schema_store_;
-          {
-            // The inner-table version is the version published by local DDL.
-            if (schema_store->get_refreshed_version() >= new_published_schema_version) {
-              need_refresh = false;
-            }
-          }
-        }
-      }
-
-      if (OB_SUCC(ret) && need_refresh) {
-        if (OB_FAIL(refresh_schema(refresh_schema_status, table_schemas))) {
-        }
-      }
-      int tmp_ret = OB_SUCCESS;
-      if (OB_INVALID_SCHEMA_VERSION != new_published_schema_version) {
-        if (OB_SUCCESS != (tmp_ret = set_published_schema_version(new_published_schema_version))) {
-          LOG_WARN("fail to set published schema version", KR(tmp_ret), K(new_published_schema_version));
-          ret = OB_SUCC(ret) ? tmp_ret : ret;
-        }
-      }
-    }
+    table_access::CatalogRefreshStorage storage(*this, table_schemas);
+    ret = table_access::refresh_runtime_catalog(storage);
   }
   FLOG_INFO("[REFRESH_SCHEMA] end refresh runtime schema", KR(ret),
             "cost", ObTimeUtility::current_time() - start);
@@ -2676,3 +2640,79 @@ int ObMultiVersionSchemaService::batch_fetch_tablet_to_table_history_(const ObIA
 }//end of namespace schema
 }//end of namespace share
 }//end of namespace oceanbase
+
+namespace oceanbase::table_access
+{
+using namespace common;
+using namespace share;
+using namespace share::schema;
+
+namespace
+{
+void record_catalog_refresh(int64_t start)
+{
+  EVENT_INC(REFRESH_SCHEMA_COUNT);
+  EVENT_ADD(REFRESH_SCHEMA_TIME, ObTimeUtility::current_time() - start);
+}
+}
+
+bool CatalogRefreshStorage::needs_full_rebuild() const noexcept
+{
+  return schema_.refresh_full_schema_;
+}
+
+int32_t CatalogRefreshStorage::read_target_version(int64_t &version) const noexcept
+{
+  return read_ddl_log_version(version);
+}
+
+int64_t CatalogRefreshStorage::refreshed_version() const noexcept
+{
+  return schema_.schema_store_.get_refreshed_version();
+}
+
+int32_t CatalogRefreshStorage::check_cache() const noexcept
+{
+  if (!schema_.ObServerSchemaService::check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  return ATOMIC_LOAD(&schema_.schema_mgr_for_cache_) == nullptr ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+}
+
+int32_t CatalogRefreshStorage::apply_full() noexcept
+{
+  const int64_t start = ObTimeUtility::current_time();
+  int ret = check_cache();
+  if (ret == OB_SUCCESS) {
+    ret = schema_.refresh_full_schema(ObRefreshSchemaStatus{}, definitions_);
+    if (ret == OB_SUCCESS) {
+      schema_.refresh_full_schema_ = false;
+      schema_.refresh_full_schema_present_ = true;
+      record_catalog_refresh(start);
+    }
+  }
+  return ret;
+}
+
+int32_t CatalogRefreshStorage::apply_incremental() noexcept
+{
+  const int64_t start = ObTimeUtility::current_time();
+  int ret = check_cache();
+  if (ret == OB_SUCCESS) {
+    ret = schema_.refresh_increment_schema(ObRefreshSchemaStatus{});
+    if (ret == OB_SUCCESS) {
+      record_catalog_refresh(start);
+    }
+  }
+  return ret;
+}
+
+int32_t CatalogRefreshStorage::publish_version(int64_t version) noexcept
+{
+  const int ret = schema_.set_published_schema_version(version);
+  if (ret != OB_SUCCESS) {
+    LOG_WARN("fail to set published schema version", KR(ret), K(version));
+  }
+  return ret;
+}
+} // namespace oceanbase::table_access

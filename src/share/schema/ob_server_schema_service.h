@@ -36,6 +36,8 @@
 #include "share/schema/ob_ai_model_mgr.h"
 #include "share/ob_server_status.h"
 
+namespace oceanbase::table_access { class CatalogRefreshStorage; }
+
 namespace oceanbase
 {
 namespace common
@@ -689,6 +691,7 @@ public:
   int get_refresh_schema_info(ObRefreshSchemaInfo &schema_info);
 
 protected:
+  friend class table_access::CatalogRefreshStorage;
   bool check_inner_stat() const;
   int check_stop() const;
   virtual int fallback_schema_mgr(const ObRefreshSchemaStatus &schema_status,

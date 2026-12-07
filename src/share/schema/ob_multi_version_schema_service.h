@@ -29,6 +29,7 @@
 #include "share/schema/ob_ddl_epoch.h"
 
 namespace oceanbase::storage_io { class EngineRuntime; }
+namespace oceanbase::table_access { class CatalogRefreshStorage; }
 
 namespace oceanbase
 {
@@ -296,6 +297,7 @@ protected:
 
 private:
   friend class storage_io::EngineRuntime;
+  friend class table_access::CatalogRefreshStorage;
 
   // check inner stat
   bool check_inner_stat() const;

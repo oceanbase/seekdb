@@ -797,6 +797,13 @@ pub(crate) mod ffi {
         include!("rust/table-access/include/catalog_bootstrap.h");
         type CatalogBootstrap;
         type SchemaStatusStorage;
+        type CatalogRefreshStorage;
+        fn needs_full_rebuild(self: &CatalogRefreshStorage) -> bool;
+        fn read_target_version(self: &CatalogRefreshStorage, version: &mut i64) -> i32;
+        fn refreshed_version(self: &CatalogRefreshStorage) -> i64;
+        fn apply_full(self: Pin<&mut CatalogRefreshStorage>) -> i32;
+        fn apply_incremental(self: Pin<&mut CatalogRefreshStorage>) -> i32;
+        fn publish_version(self: Pin<&mut CatalogRefreshStorage>, version: i64) -> i32;
         fn with_schema_status_storage(work: fn(Pin<&mut SchemaStatusStorage>) -> i32) -> i32;
         fn read(self: &SchemaStatusStorage, row: &mut StoredSchemaStatus) -> i32;
         fn write(self: Pin<&mut SchemaStatusStorage>, status: &SchemaStatusValues) -> i32;
@@ -966,6 +973,7 @@ pub(crate) mod ffi {
     extern "Rust" {
         type SnapshotPin;
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
+        fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
@@ -2522,6 +2530,10 @@ fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i
 
 fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
     publish(crate::catalog::resolve_cached_baseline(cached), resolved)
+}
+
+fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32 {
+    crate::catalog::refresh_runtime_catalog(storage).err().map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
