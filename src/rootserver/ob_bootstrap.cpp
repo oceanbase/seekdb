@@ -32,6 +32,7 @@
 #include "share/rc/ob_server_runtime.h"
 
 #include "rootserver/ob_table_creator.h"
+#include "rootserver/ob_ddl_service.h"
 #include "rootserver/ob_local_management_service.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "rootserver/ob_load_inner_table_schema_executor.h"
@@ -164,12 +165,9 @@ bool ObBootstrap::TableIdCompare::operator() (const ObSimpleTableSchemaV2* left,
   return bret;
 }
 
-ObBootstrap::ObBootstrap(
-    ObDDLService &ddl_service,
-    ObRuntimeDDLService &runtime_ddl_service)
+ObBootstrap::ObBootstrap(ObMultiVersionSchemaService &schema_service)
   : ObBaseBootstrap(),
-    ddl_service_(ddl_service),
-    runtime_ddl_service_(runtime_ddl_service),
+    schema_service_(schema_service),
     begin_ts_(0)
 {
 }
@@ -524,9 +522,8 @@ int ObBootstrap::construct_all_schema(ObSArray<ObTableSchema> &table_schemas, Ob
 int ObBootstrap::publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
-  ObMultiVersionSchemaService &schema_service = ddl_service_.get_schema_service();
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(schema_service.broadcast_runtime_schema(table_schemas))) {
+  } else if (OB_FAIL(schema_service_.broadcast_runtime_schema(table_schemas))) {
   } else {
     LOG_INFO("successfully published sys schema");
   }
@@ -537,10 +534,9 @@ int ObBootstrap::publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas
 int ObBootstrap::read_catalog_version(int64_t &schema_version)
 {
   int ret = OB_SUCCESS;
-  ObMultiVersionSchemaService &schema_service = ddl_service_.get_schema_service();
   ObSchemaGetterGuard guard;
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(schema_service.get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(schema_service_.get_runtime_schema_guard(guard))) {
   } else if (OB_FAIL(guard.get_schema_version(schema_version))) {
   }
   BOOTSTRAP_CHECK_SUCCESS();
@@ -571,6 +567,7 @@ int ObBootstrap::prepare_system_runtime_schema(ObServerRuntimeSchema &runtime_sc
 }
 
 int ObBootstrap::create_system_runtime(
+    ObRuntimeDDLService &runtime_ddl_service,
     const ObIArray<ObTableSchema> &table_schemas,
     rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
@@ -578,7 +575,7 @@ int ObBootstrap::create_system_runtime(
   ObServerRuntimeSchema runtime_schema;
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(prepare_system_runtime_schema(runtime_schema))) {
-  } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas, variables))) {
+  } else if (OB_FAIL(runtime_ddl_service.create_system_runtime(runtime_schema, table_schemas, variables))) {
   }
 
   LOG_INFO("create server runtime", K(ret), K(runtime_schema));
@@ -587,6 +584,7 @@ int ObBootstrap::create_system_runtime(
 }
 
 int ObBootstrap::init_system_data(
+    ObRuntimeDDLService &runtime_ddl_service,
     const ObIArray<ObTableSchema> &table_schemas,
     rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
@@ -595,7 +593,7 @@ int ObBootstrap::init_system_data(
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap create server runtime begin.");
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(create_system_runtime(table_schemas, variables))) {
+  } else if (OB_FAIL(create_system_runtime(runtime_ddl_service, table_schemas, variables))) {
   }
   if (OB_FAIL(ret)) {
     LOG_DBA_ERROR_V2(OB_BOOTSTRAP_CREATE_RUNTIME_FAIL, ret,
@@ -616,8 +614,7 @@ int ObBootstrap::set_in_bootstrap()
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat())) {
   } else {
-    ObMultiVersionSchemaService &multi_schema_service = ddl_service_.get_schema_service();
-    ObSchemaService *schema_service = multi_schema_service.get_schema_service();
+    ObSchemaService *schema_service = schema_service_.get_schema_service();
     if (OB_ISNULL(schema_service)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -922,19 +919,19 @@ int32_t CatalogBootstrap::seed_runtime_catalog(rust::Slice<const BootstrapVariab
   int ret = OB_SUCCESS;
   if (OB_FAIL(bootstrap.check_inner_stat())) {
   } else if (OB_FAIL(bootstrap.prepare_system_runtime_schema(runtime_schema))) {
-  } else if (OB_FAIL(bootstrap.runtime_ddl_service_.write_system_runtime(runtime_schema, state_->schemas,
-                                                                         variables))) {
+  } else if (OB_FAIL(rootserver::write_bootstrap_runtime_catalog(
+                 bootstrap.schema_service_, runtime_schema, state_->schemas, variables))) {
   }
   LOG_INFO("seed runtime catalog", K(ret), K(runtime_schema));
   return ret;
 }
 
-int32_t CatalogBootstrap::refresh_system_catalog() noexcept
+int32_t CatalogBootstrap::refresh_system_catalog(rootserver::ObDDLService &ddl_service) noexcept
 {
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_BEGIN,
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap refresh all schema begin.");
-  const int ret = state_->bootstrap.ddl_service_.refresh_schema(true, nullptr, &state_->schemas);
+  const int ret = ddl_service.refresh_schema(true, nullptr, &state_->schemas);
   if (ret == OB_SUCCESS) {
     LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_SUCCESS,
                     DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema success.");
@@ -947,7 +944,7 @@ int32_t CatalogBootstrap::refresh_system_catalog() noexcept
 
 int32_t CatalogBootstrap::refresh_system_catalog_once() noexcept
 {
-  return state_->bootstrap.ddl_service_.get_schema_service().refresh_and_add_schema(false, &state_->schemas);
+  return state_->bootstrap.schema_service_.refresh_and_add_schema(false, &state_->schemas);
 }
 
 } // namespace oceanbase::table_access

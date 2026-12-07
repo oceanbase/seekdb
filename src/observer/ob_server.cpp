@@ -2140,7 +2140,7 @@ LockedPrimaryCatalog::LockedPrimaryCatalog(rootserver::ObLocalManagementService 
 
 int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noexcept
 {
-  rootserver::ObBootstrap bootstrap(service_.ddl_service_, service_.runtime_ddl_service_);
+  rootserver::ObBootstrap bootstrap(service_.get_schema_service());
   share::DdlJournalVersions versions;
   const int ret = bootstrap.execute_bootstrap(versions, variables_);
   if (ret == OB_SUCCESS) {
@@ -2233,7 +2233,6 @@ int32_t StartupCatalog::open_catalog_storage() noexcept
     return OB_INIT_TWICE;
   }
   service.service_started_ = true;
-  service.runtime_ddl_service_.restart();
   return OB_SUCCESS;
 }
 

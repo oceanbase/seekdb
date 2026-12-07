@@ -390,6 +390,15 @@ int insert_initial_freeze(const RuntimeBootstrapCatalog &catalog)
   return ret;
 }
 
+int insert_initial_merge()
+{
+  int ret = OB_SUCCESS;
+  HEAP_VAR(ObGlobalMergeInfo, global_info) {
+    ret = ObGlobalMergeTableOperator::insert_global_merge_info(global_info);
+  }
+  return ret;
+}
+
 int insert_initial_srs(const RuntimeBootstrapCatalog &catalog)
 {
   int ret = OB_SUCCESS;
@@ -670,16 +679,22 @@ int ObRuntimeDDLService::write_system_runtime(share::schema::ObServerRuntimeSche
     rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   const int status = check_inner_stat();
-  if (status != OB_SUCCESS) {
-    return status;
-  }
+  return status == OB_SUCCESS
+      ? write_bootstrap_runtime_catalog(*schema_service_, runtime_schema, table_schemas, variables)
+      : status;
+}
+
+int write_bootstrap_runtime_catalog(ObMultiVersionSchemaService &schema_service,
+    ObServerRuntimeSchema &runtime_schema, const ObIArray<ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
+{
   return with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t deadline) {
     int ret = OB_SUCCESS;
     RuntimeBootstrapCatalog catalog(table_schemas, tx, deadline);
     const table_access::RuntimeCatalogStorage storage(
-        [&](int64_t &revision) { return schema_service_->gen_new_schema_version(revision); },
+        [&](int64_t &revision) { return schema_service.gen_new_schema_version(revision); },
         [&] { return insert_initial_freeze(catalog); },
-        [&] { return insert_global_merge_info_(); });
+        insert_initial_merge);
     int64_t schema_version = OB_INVALID_VERSION;
     if (OB_FAIL(with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
           return table_access::seed_runtime_catalog_in(
@@ -696,13 +711,7 @@ int ObRuntimeDDLService::write_system_runtime(share::schema::ObServerRuntimeSche
 
 int ObRuntimeDDLService::insert_global_merge_info_()
 {
-  int ret = OB_SUCCESS;
-  HEAP_VAR(ObGlobalMergeInfo, global_info) {
-    if (OB_FAIL(ObGlobalMergeTableOperator::insert_global_merge_info(global_info))) {
-    }
-  }
-
-  return ret;
+  return insert_initial_merge();
 }
 
 int ObRuntimeDDLService::init(

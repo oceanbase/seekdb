@@ -19,9 +19,12 @@
 
 #include <typeinfo>
 #include <inttypes.h>
+#include "lib/allocator/ob_allocator.h"
+#include "lib/container/ob_sarray.h"
+#include "lib/hash/ob_hashmap.h"
+#include "lib/hash/ob_hashset.h"
 #include "share/ob_define.h"
 #include "share/inner_table/ob_inner_table_schema.h"
-#include "rootserver/ob_ddl_service.h"
 #include "rust/cxx.h"
 
 namespace oceanbase::share { struct DdlJournalVersions; }
@@ -59,6 +62,7 @@ class ObSimpleTableSchemaV2;
 namespace rootserver
 {
 class ObTableCreator;
+class ObRuntimeDDLService;
 
 class ObBaseBootstrap
 {
@@ -112,8 +116,7 @@ public:
 private:
     int ret_;
   };
-  explicit ObBootstrap(ObDDLService &ddl_service,
-                       ObRuntimeDDLService &runtime_ddl_service);
+  explicit ObBootstrap(share::schema::ObMultiVersionSchemaService &schema_service);
 
   virtual ~ObBootstrap() {}
   virtual int execute_bootstrap(share::DdlJournalVersions &operation_versions,
@@ -122,7 +125,7 @@ private:
       common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   int construct_all_schema(
       common::ObSArray<share::schema::ObTableSchema> &table_schemas,
-      ObIAllocator &allocator);
+      common::ObIAllocator &allocator);
   virtual int create_sys_table_partitions(const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
 private:
   static const int64_t HEAT_BEAT_INTERVAL_US = 2 * 1000 * 1000; //2s
@@ -139,21 +142,22 @@ private:
       const common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> &table_id_to_schema);
   virtual int create_core_related_partitions();
   virtual int get_core_related_table_ids(common::hash::ObHashSet<uint64_t> &table_id_set);
-  virtual int publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas);
+  virtual int publish_sys_schema(const common::ObSArray<share::schema::ObTableSchema> &table_schemas);
   int read_catalog_version(int64_t &schema_version);
   virtual int init_global_stat();
-  virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+  virtual int init_system_data(ObRuntimeDDLService &runtime_ddl_service,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   static int prepare_system_runtime_schema(share::schema::ObServerRuntimeSchema &runtime_schema);
-  int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+  int create_system_runtime(ObRuntimeDDLService &runtime_ddl_service,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int set_in_bootstrap();
   int add_sys_table_lob_aux_table(
       uint64_t data_table_id,
-      ObIArray<ObTableSchema> &table_schemas);
+      common::ObIArray<share::schema::ObTableSchema> &table_schemas);
 private:
-  ObDDLService &ddl_service_;
-  ObRuntimeDDLService &runtime_ddl_service_;
+  share::schema::ObMultiVersionSchemaService &schema_service_;
   int64_t begin_ts_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObBootstrap);

@@ -20,7 +20,7 @@
 #include <utility>
 #include "rust/cxx.h"
 
-namespace oceanbase::rootserver { class ObBootstrap; }
+namespace oceanbase::rootserver { class ObBootstrap; class ObDDLService; }
 namespace oceanbase::share { struct DdlJournalVersions; }
 
 namespace oceanbase::table_access
@@ -55,7 +55,7 @@ private:
   std::function<int()> seed_merge_;
 };
 
-// Borrows the legacy system-catalog backend for one startup. Destruction joins
+// Borrows the physical system-catalog backend for one startup. Destruction joins
 // any tablet creator before freeing its inputs, including on an error.
 class CatalogBootstrap
 {
@@ -84,7 +84,7 @@ public:
                                     int64_t rows_per_statement) const noexcept;
   int32_t join_system_tablets() noexcept;
   int32_t seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept;
-  int32_t refresh_system_catalog() noexcept;
+  int32_t refresh_system_catalog(rootserver::ObDDLService &ddl_service) noexcept;
   int32_t refresh_system_catalog_once() noexcept;
 
 private:
