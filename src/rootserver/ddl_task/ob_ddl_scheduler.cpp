@@ -782,8 +782,8 @@ int ObDDLScheduler::activate()
         FLOG_INFO("[DDLScanTask] scan task scheduled successfully", KR(ret));
       }
 
-      // try schedule heart beat check task
-      if (OB_FAIL(ret)) {
+      // Lease expiry serves the legacy table-redefinition heartbeat producer.
+      if (OB_FAIL(ret) || rust_recovers_tasks_) {
       } else if (FALSE_IT(heart_beat_check_timer_task_exist = heart_beat_check_task_.task_exist())) {
       } else if (heart_beat_check_timer_task_exist) {
         LOG_INFO("scan task already exist, no need to push again", K(heart_beat_check_timer_task_exist));
@@ -834,7 +834,7 @@ int ObDDLScheduler::init()
              lib::is_mini_mode() ? 2 : 8))) {
   } else if (OB_FAIL(ddl_builder_.init())) {
   } else if (OB_FAIL(scan_task_.init())) {
-  } else if (OB_FAIL(heart_beat_check_task_.init())) {
+  } else if (!rust_recovers_tasks_ && OB_FAIL(heart_beat_check_task_.init())) {
   } else {
     // create() has already created dormant reentrant threads.  Activation
     // starts them after the task queue is made runnable.
