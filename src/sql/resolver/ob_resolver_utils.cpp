@@ -21,31 +21,25 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include <optional>
-#include "rust/sql_parser.h"
 #include "rust/sql_command.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 #include "share/config/ob_config_helper.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 
 #include "sql/engine/cmd/ob_load_data_parser.h"
-#include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/resolver/ob_schema_checker.h"
-#include "sql/resolver/expr/numeric_literal.h"
-#include "sql/resolver/expr/literal_decode_options.h"
-#include "sql/resolver/expr/temporal_literal_value.h"
-#include "sql/plan_cache/literal_token.h"
+#include "sql/resolver/expr/ob_raw_expr_util.h"
+#include "sql/ddl_schema_utils.h"
+#include "sql/pl/resolve_context.h"
+#include "sql/resolver/expr/schema_partition_expr.h"
 #include "sql/code_generator/ob_column_index_provider.h"
-#include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "lib/utility/utility.h"
-#include "sql/resolver/expr/ob_raw_expr_resolver_impl.h"
 #include "sql/resolver/expr/partition_expression_adapter.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/pl/ob_pl_package.h"
 #include "sql/pl/ob_pl_build.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/engine/expr/ob_datum_cast.h"
-#include "sql/resolver/dml/ob_inlist_resolver.h"
 #include "sql/engine/expr/ob_expr_cast.h"
 #include "sql/pl/ob_pl_dependency_util.h"
 
@@ -207,8 +201,6 @@ int ObResolverUtils::check_function_table_column_exist(const TableItem &table_it
   return ret;
 }
 
-
-
 int ObResolverUtils::check_json_table_column_exists(const TableItem &table_item,
                                                     ObResolverParams &params,
                                                     const ObString &column_name,
@@ -315,154 +307,7 @@ int ObResolverUtils::collect_schema_version(share::schema::ObSchemaGetterGuard &
 }
 
 namespace {
-bool is_binary_type_name(peg::TypeName name)
-{
-  using T = peg::TypeName;
-  return name == T::Binary || name == T::VarBinary || name == T::TinyBlob
-      || name == T::Blob || name == T::MediumBlob || name == T::LongBlob;
-}
 
-ObObjType type_object_type(const peg::TypeSyntax &syntax)
-{
-  using T = peg::TypeName;
-  ObObjType type = ObMaxType;
-  switch (syntax.name) {
-    case T::TinyInteger: case T::Boolean: type = ObTinyIntType; break;
-    case T::SmallInteger: type = ObSmallIntType; break;
-    case T::MediumInteger: type = ObMediumIntType; break;
-    case T::Integer: type = ObInt32Type; break;
-    case T::BigInteger: case T::Signed: type = ObIntType; break;
-    case T::Unsigned: type = ObUInt64Type; break;
-    case T::Float: type = ObFloatType; break;
-    case T::Double: type = ObDoubleType; break;
-    case T::Decimal: type = ObNumberType; break;
-    case T::Char: case T::Binary: type = ObCharType; break;
-    case T::VarChar: case T::VarBinary: type = ObVarcharType; break;
-    case T::TinyText: case T::TinyBlob: type = ObTinyTextType; break;
-    case T::Text: case T::Blob: type = ObTextType; break;
-    case T::MediumText: case T::MediumBlob: case T::String: type = ObMediumTextType; break;
-    case T::LongText: case T::LongBlob: type = ObLongTextType; break;
-    case T::Date: type = ObDateType; break;
-    case T::Time: type = ObTimeType; break;
-    case T::DateTime: type = ObDateTimeType; break;
-    case T::Timestamp: type = ObTimestampType; break;
-    case T::Year: type = ObYearType; break;
-    case T::Json: type = ObJsonType; break;
-    case T::Bit: type = ObBitType; break;
-    case T::Enum: type = ObEnumType; break;
-    case T::Set: type = ObSetType; break;
-    case T::Geometry: type = ObGeometryType; break;
-    case T::Array: case T::Vector: case T::Map: case T::SparseVector: type = ObCollectionSQLType; break;
-  }
-  if (syntax.is_unsigned || syntax.zerofill) {
-    if (type >= ObTinyIntType && type <= ObIntType) type = static_cast<ObObjType>(type + ObUTinyIntType - ObTinyIntType);
-    else if (type == ObFloatType) type = ObUFloatType;
-    else if (type == ObDoubleType) type = ObUDoubleType;
-    else if (type == ObNumberType) type = ObUNumberType;
-  }
-  return type;
-}
-
-int16_t type_scale(const peg::TypeSyntax &syntax)
-{
-  if (syntax.has_scale) return static_cast<int16_t>(std::min<uint64_t>(syntax.scale, INT16_MAX));
-  return 0;
-}
-}
-
-ObGeoType ObResolverUtils::resolve_geometry_type(peg::GeometryType type)
-{
-  switch (type) {
-    case peg::GeometryType::Geometry: return ObGeoType::GEOMETRY;
-    case peg::GeometryType::Point: return ObGeoType::POINT;
-    case peg::GeometryType::LineString: return ObGeoType::LINESTRING;
-    case peg::GeometryType::Polygon: return ObGeoType::POLYGON;
-    case peg::GeometryType::MultiPoint: return ObGeoType::MULTIPOINT;
-    case peg::GeometryType::MultiLineString: return ObGeoType::MULTILINESTRING;
-    case peg::GeometryType::MultiPolygon: return ObGeoType::MULTIPOLYGON;
-    case peg::GeometryType::GeometryCollection: return ObGeoType::GEOMETRYCOLLECTION;
-  }
-  return ObGeoType::GEOTYPEMAX;
-}
-
-int ObResolverUtils::resolve_unsigned_integer(const peg::Node &node, const char *context, uint64_t &value)
-{
-  if (node.kind() != peg::NodeKind::Int && node.kind() != peg::NodeKind::Uint
-      && node.kind() != peg::NodeKind::SampleInt) {
-    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", context);
-    return OB_INVALID_ARGUMENT;
-  }
-  value = peg::expression_literal(node).integer;
-  return OB_SUCCESS;
-}
-
-int ObResolverUtils::resolve_type_syntax(const peg::Node &node, peg::TypeSyntax &syntax)
-{
-  syntax = peg::type_syntax(node);
-  using T = peg::TypeName;
-  const bool character_length = syntax.name == T::Char || syntax.name == T::VarChar
-      || syntax.name == T::Binary || syntax.name == T::VarBinary
-      || syntax.name == T::Text || syntax.name == T::Blob;
-  for (size_t i = 0; i < syntax.parameters.size(); ++i) {
-    const auto &parameter = syntax.parameters[i];
-    if (parameter.kind() != peg::NodeKind::Number) continue;
-    const auto literal = peg::expression_literal(parameter);
-    const std::string_view text(syntax_text(literal.text).ptr(), literal.text.size());
-    if (!character_length && text.find('.') == std::string_view::npos) {
-      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
-          static_cast<int>(text.size()), text.data());
-      return OB_INVALID_ARGUMENT;
-    }
-    uint64_t value = 0;
-    for (char digit : text) {
-      if (digit == '.') break;
-      if (value > (UINT64_MAX - (digit - '0')) / 10) {
-        value = UINT64_MAX;
-        break;
-      }
-      value = value * 10 + (digit - '0');
-    }
-    if (i == 0) {
-      if (syntax.has_length) syntax.length = value;
-      if (syntax.has_precision) syntax.precision = value;
-      if (syntax.has_scale && !syntax.has_precision) syntax.scale = value;
-    } else if (syntax.has_scale) {
-      syntax.scale = value;
-    }
-  }
-  return OB_SUCCESS;
-}
-
-int ObResolverUtils::resolve_cast_type(const peg::Node &node, const ObString &spelling, ObRawExprResType &target)
-{
-  if (node.kind() != peg::NodeKind::CastType) {
-    _LOG_USER_MSG(USER_ERROR, OB_NOT_SUPPORTED, "CAST target type '%.*s' is not supported",
-        spelling.length(), spelling.ptr());
-    return OB_NOT_SUPPORTED;
-  }
-  peg::TypeSyntax syntax;
-  const int ret = resolve_type_syntax(node, syntax);
-  if (ret != OB_SUCCESS) return ret;
-  target.set_type(type_object_type(syntax));
-  target.set_collation_type(is_binary_type_name(syntax.name) ? CS_TYPE_BINARY : CS_TYPE_INVALID);
-  target.set_precision(0);
-  target.set_scale(0);
-  if (ob_is_string_tc(target.get_type())) {
-    target.set_length(!syntax.has_length || syntax.length > INT32_MAX
-        ? -1 : static_cast<int32_t>(syntax.length));
-  } else if (ob_is_numeric_type(target.get_type())) {
-    if (syntax.name == peg::TypeName::Float || syntax.name == peg::TypeName::Double || syntax.name == peg::TypeName::Decimal) {
-      target.set_precision(syntax.has_precision ? std::min<uint64_t>(syntax.precision, INT16_MAX)
-          : syntax.name == peg::TypeName::Decimal ? 10 : syntax.name == peg::TypeName::Float ? 0 : -1);
-      target.set_scale(syntax.name == peg::TypeName::Decimal ? type_scale(syntax) : -1);
-    }
-  } else if (syntax.has_scale) {
-    target.set_scale(std::min<uint64_t>(syntax.scale, INT16_MAX));
-  } else if ((syntax.name == peg::TypeName::Date || syntax.name == peg::TypeName::Year)
-             && syntax.has_length) {
-    target.set_scale(std::min<uint64_t>(syntax.length, INT16_MAX));
-  }
-  return OB_SUCCESS;
 }
 
 int32_t command::compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
@@ -471,30 +316,6 @@ int32_t command::compare_enum_set_members(int32_t collation, rust::Slice<const u
   return ObCharset::strcmp(static_cast<ObCollationType>(collation),
       reinterpret_cast<const char *>(left.data()), left.size(),
       reinterpret_cast<const char *>(right.data()), right.size());
-}
-
-int ObResolverUtils::resolve_extended_type_info(const peg::Node &type_node,
-                                               ObIAllocator &allocator,
-                                               ObIArray<ObString> &type_info_array)
-{
-  const auto members = command::bind_enum_set_members(type_node);
-  return copy_enum_set_members({members.data(), members.size()}, allocator, type_info_array);
-}
-
-int ObResolverUtils::copy_enum_set_members(rust::Slice<const command::BoundEnumSetMember> members,
-                                          ObIAllocator &allocator,
-                                          ObIArray<ObString> &type_info_array)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &member : members) {
-    const ObString source = member.binary.empty()
-        ? syntax_text(member.text)
-        : ObString(member.binary.size(), reinterpret_cast<const char *>(member.binary.data()));
-    ObString value;
-    OZ(ob_write_string(allocator, source, value));
-    OZ(type_info_array.push_back(value));
-  }
-  return ret;
 }
 
 int ObResolverUtils::enum_set_display_length(const ObIArray<ObString> &labels,
@@ -586,160 +407,62 @@ int ObResolverUtils::check_extended_type_info(ObIAllocator &alloc,
   return ret;
 }
 
-int ObResolverUtils::check_routine_exists(const ObSQLSessionInfo *session_info,
-                                          ObSchemaChecker *schema_checker,
-                                          pl::ObPLBlockNS *secondary_namespace,
-                                          const ObString &db_name,
-                                          const ObString &package_name,
-                                          const ObString &routine_name,
-                                          const share::schema::ObRoutineType routine_type,
-                                          bool &exists,
-                                          pl::ObProcType &proc_type)
+static int compatible_routine_parameter(const ObUserDefinedType *actual_param_type,
+                                             const ObUserDefinedType *formal_param_type,
+                                             bool &is_compatible)
 {
   int ret = OB_SUCCESS;
-  exists = false;
-  proc_type = pl::INVALID_PROC_TYPE;
-  if (NULL != secondary_namespace) {
-    if (OB_FAIL(secondary_namespace->check_routine_exists(db_name, package_name, routine_name,
-                                       routine_type, exists, proc_type))) {
+  is_compatible = false;
+  // Assigning One Record Variable to Another
+  // You can assign the value of one record variable to another record variable only in these cases:
+  // 1. The two variables have the same RECORD type.
+  // 2. The target variable is declared with a RECORD type, the source variable is declared with %ROWTYPE,
+  //    their fields match in number and order, and corresponding fields have the same data type.
+  // 3. For record components of composite variables, the types of the composite variables need not match.
+  if (actual_param_type->is_cursor_type() && formal_param_type->is_cursor_type()) {
+    is_compatible = true;
+  } else if (formal_param_type->is_generic_type()) {
+    if ((formal_param_type->is_generic_adt_type() || formal_param_type->is_generic_record_type())
+        && actual_param_type->is_record_type()) {
+      is_compatible = true;
+    } else if ((formal_param_type->is_generic_varray_type()
+                || formal_param_type->is_generic_v2_table_type()
+                || formal_param_type->is_generic_table_type()
+                || formal_param_type->is_generic_collection_type())
+               && actual_param_type->is_collection_type()) {
+      is_compatible = true;
     }
-  }
-  if (OB_SUCC(ret) && !exists) {
-    if (NULL == session_info || NULL == schema_checker) {
-      //PL resovler don't have session info and schema checker
-    } else {
-      if (OB_FAIL(check_routine_exists(*schema_checker,
-                                       *session_info,
-                                       db_name,
-                                       package_name,
-                                       routine_name,
-                                       routine_type,
-                                       exists))) {
-     } else if (exists) {
-       proc_type = ROUTINE_PROCEDURE_TYPE == routine_type ? pl::STANDALONE_PROCEDURE : pl::STANDALONE_FUNCTION;
-     } else { /*do nothing*/ }
-   }
+  } else if (actual_param_type->is_record_type()
+             && formal_param_type->is_record_type()
+             && !actual_param_type->is_udt_type()
+             && !formal_param_type->is_udt_type()
+             && (actual_param_type->is_rowtype_type() || formal_param_type->is_rowtype_type())) {
+    const ObRecordType *actual_r_type = static_cast<const ObRecordType *>(actual_param_type);
+    const ObRecordType *formal_r_type = static_cast<const ObRecordType *>(formal_param_type);
+    CK (OB_NOT_NULL(actual_r_type) && OB_NOT_NULL(formal_r_type));
+    OZ (actual_r_type->is_compatble(*formal_r_type, is_compatible), KPC(actual_r_type), KPC(formal_r_type));
   }
   return ret;
 }
 
-int ObResolverUtils::check_routine_exists(ObSchemaChecker &schema_checker,
-                                            const ObSQLSessionInfo &session_info,
-                                            const ObString &db_name,
-                                            const ObString &package_name,
-                                            const ObString &routine_name,
-                                            const share::schema::ObRoutineType routine_type,
-                                            bool &exists)
+static int compatible_routine_parameter(const ObPLINS &ns,
+                                             uint64_t actual_param_type_id,
+                                             uint64_t formal_param_type_id,
+                                             bool &is_compatible)
 {
   int ret = OB_SUCCESS;
-  exists = false;
-  common::ObArray<const share::schema::ObIRoutineInfo *> routines;
-  if (OB_FAIL(get_candidate_routines(schema_checker,
-                                     session_info.get_database_name(),
-                                     db_name,
-                                     package_name,
-                                     routine_name,
-                                     routine_type,
-                                     routines))) {
-  } else {
-    exists = !routines.empty();
-  }
-  return ret;
-}
+  const ObUserDefinedType *actual_param_type = nullptr;
+  const ObUserDefinedType *formal_param_type = nullptr;
+  ObArenaAllocator allocator;
+  is_compatible = false;
+  // NOTICE: do not call this function when left_type_id equal to right_type_id
+  CK (actual_param_type_id != formal_param_type_id);
 
-int ObResolverUtils::get_candidate_routines(ObSchemaChecker &schema_checker, const ObString &current_database, const ObString &db_name,
-  const ObString &package_name, const ObString &routine_name,
-  const share::schema::ObRoutineType routine_type,
-  common::ObIArray<const share::schema::ObIRoutineInfo *> &routines,
-  const pl::ObPLResolveCtx *resolve_ctx)
-{
-  int ret = OB_SUCCESS;
-
-  uint64_t package_id = OB_INVALID_ID;
-  uint64_t database_id = OB_INVALID_ID;
-  uint64_t object_db_id = OB_INVALID_ID;
-  ObString object_name;
-  ObString real_db_name;
-  OV (!routine_name.empty(), OB_INVALID_ARGUMENT, K(routine_name));
-  OV (OB_LIKELY(ROUTINE_PROCEDURE_TYPE == routine_type || ROUTINE_FUNCTION_TYPE == routine_type),
-    OB_INVALID_ARGUMENT, K(routine_type));
-
-  if (OB_SUCC(ret)) { // adjust database name for empty.
-    real_db_name = db_name;
-    if (db_name.empty()) {
-      real_db_name = current_database;
-      if (real_db_name.empty()) {
-        // ret = OB_ERR_NO_DB_SELECTED;
-        LOG_INFO("no db select",
-          K(routine_type), K(db_name), K(package_name), K(routine_name), K(ret));
-      }
-    }
-  }
-
-#define GET_STANDALONE_ROUTINE()                                                              \
-  if (OB_FAIL(ret)) {                                                                         \
-  } else if (ROUTINE_PROCEDURE_TYPE == routine_type) {                                        \
-    if (OB_FAIL(schema_checker.get_standalone_procedure_info(                                 \
-          object_db_id, object_name, routine_info))) {                             \
-      LOG_WARN("failed to get procedure info",                                                \
-            K(ret), K(real_db_name), K(routine_name), K(object_name), K(ret));  \
-    } else {                                                                                  \
-      LOG_DEBUG("success get procedure info",                                                 \
-            K(ret), K(real_db_name), K(routine_name), K(object_name), K(ret));  \
-    }                                                                                         \
-  } else {                                                                                    \
-    if (OB_FAIL(schema_checker.get_standalone_function_info(                                  \
-          object_db_id, object_name, routine_info))) {                             \
-      LOG_WARN("failed to get function info",                                                 \
-               K(ret), K(real_db_name), K(package_name), K(routine_name),       \
-               K(object_db_id), K(db_name), K(object_name), K(ret));                          \
-    }                                                                                         \
-  }                                                                                           \
-  if (OB_SUCC(ret) && NULL != routine_info) {                                                 \
-    OZ (routines.push_back(routine_info));                                                    \
-  }
-
-  if (OB_FAIL(ret)) {
-    // do nothing ...
-  } else if (package_name.empty()) { // must be standalone procedure/function.
-    const share::schema::ObRoutineInfo *routine_info = NULL;
-    OZ (schema_checker.get_database_id(real_db_name, database_id));
-    OX (object_db_id = database_id);
-    OX (object_name = routine_name);
-    if (OB_SUCC(ret)) {
-      GET_STANDALONE_ROUTINE();
-    }
-  } else { // try package routines
-    OZ (schema_checker.get_database_id(real_db_name, database_id));
-    OX (object_db_id = database_id);
-    OX (object_name = package_name);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(schema_checker.get_package_id( // try user package now!
-          object_db_id, object_name, package_id))
-        || OB_INVALID_ID == package_id) {
-      if (ObPLResolver::is_unrecoverable_error(ret)) {
-      }
-    } else { // it`s user pacakge, get package routines
-      OZ (schema_checker.get_package_routine_infos(
-        package_id, object_db_id, routine_name, routine_type, routines));
-    }
-    // try system package or udt
-    if (OB_FAIL(ret) || OB_INVALID_ID == package_id) {
-      if (ObPLResolver::is_unrecoverable_error(ret)) {
-        // do nothing
-      } else { // mysql mode only has system package
-        if (OB_FAIL(schema_checker.get_package_id( // try system pacakge
-            OB_SYS_DATABASE_NAME, package_name, package_id))
-            || OB_INVALID_ID == package_id) {
-        } else {
-          OZ (schema_checker.get_package_routine_infos(package_id, OB_SYS_DATABASE_NAME, routine_name, routine_type, routines));
-        }
-      }
-      // get routine failed, print parameters for debug.
-      if (OB_FAIL(ret) || OB_INVALID_ID == package_id) {
-      }
-    }
-  }
+  OZ (ns.get_user_type(actual_param_type_id, actual_param_type, &allocator));
+  CK (OB_NOT_NULL(actual_param_type));
+  OZ (ns.get_user_type(formal_param_type_id, formal_param_type, &allocator));
+  CK (OB_NOT_NULL(formal_param_type));
+  OZ (compatible_routine_parameter(actual_param_type, formal_param_type, is_compatible));
   return ret;
 }
 
@@ -931,7 +654,7 @@ int ObResolverUtils::check_type_match(const pl::ObPLResolveCtx &resolve_ctx,
             uint64_t element_type_id = src_coll->get_element_desc().get_udt_id();
             bool is_compatible = element_type_id == coll_type->get_element_type().get_user_type_id();
             if (!is_compatible) {
-              OZ (ObPLResolver::check_composite_compatible(
+              OZ (compatible_routine_parameter(
                 NULL == resolve_ctx.params_.secondary_namespace_
                     ? static_cast<const ObPLINS&>(resolve_ctx)
                     : static_cast<const ObPLINS&>(*resolve_ctx.params_.secondary_namespace_),
@@ -947,7 +670,7 @@ int ObResolverUtils::check_type_match(const pl::ObPLResolveCtx &resolve_ctx,
     } else {
       // Complex type TypeClass is the same, need to check compatibility
       bool is_compatible = false;
-      OZ (ObPLResolver::check_composite_compatible(
+      OZ (compatible_routine_parameter(
               NULL == resolve_ctx.params_.secondary_namespace_
                   ? static_cast<const ObPLINS &>(resolve_ctx)
                   : static_cast<const ObPLINS &>(*resolve_ctx.params_.secondary_namespace_),
@@ -1136,7 +859,6 @@ int ObResolverUtils::match_vacancy_parameters(
   const ObIRoutineInfo &routine_info, ObRoutineMatchInfo &match_info)
 {
   int ret = OB_SUCCESS;
-  SET_LOG_CHECK_MODE();
   // Handle missing parameters, if there is a default value fill with default value, otherwise throw an error
   for (int64_t i = 0; OB_SUCC(ret) && i < match_info.match_info_.count(); ++i) {
     ObIRoutineParam *routine_param = NULL;
@@ -1161,7 +883,6 @@ int ObResolverUtils::match_vacancy_parameters(
       }
     }
   }
-  CANCLE_LOG_CHECK_MODE();
   return ret;
 }
 // Handle the case where there are multiple matches
@@ -1320,244 +1041,6 @@ int ObResolverUtils::pick_routine(const pl::ObPLResolveCtx &resolve_ctx,
   const share::schema::ObIRoutineInfo *i_routine_info = NULL;
   OZ (pick_routine(resolve_ctx, expr_params, routine_infos, i_routine_info));
   OX (routine_info = static_cast<const share::schema::ObRoutineInfo*>(i_routine_info));
-  return ret;
-}
-
-int ObResolverUtils::get_routine(pl::ObPLPackageGuard &package_guard,
-                                 ObResolverParams &params,
-                                 const ObString &current_database,
-                                 const ObString &db_name,
-                                 const ObString &package_name,
-                                 const ObString &routine_name,
-                                 const share::schema::ObRoutineType routine_type,
-                                 const common::ObIArray<ObRawExpr *> &expr_params,
-                                 const ObRoutineInfo *&routine,
-                                 ObIAllocator *allocator)
-{
-  int ret = OB_SUCCESS;
-  const ObRoutineInfo *tmp_routine_info = NULL;
-  CK (OB_NOT_NULL(params.allocator_));
-  CK (OB_NOT_NULL(params.session_info_));
-  CK (OB_NOT_NULL(params.schema_checker_));
-  CK (OB_NOT_NULL(params.schema_checker_->get_schema_guard()));
-  CK (OB_NOT_NULL(GCTX.sql_proxy_));
-  if (OB_SUCC(ret)) {
-    ObPLResolveCtx resolve_ctx(*(params.allocator_),
-                               *(params.session_info_),
-                               *(params.schema_checker_->get_schema_guard()),
-                               package_guard,
-                               *(GCTX.sql_proxy_),
-                               params.is_prepare_protocol_,
-                               false, /*check mode*/
-                               true, /*sql scope*/
-                               params.param_list_);
-    resolve_ctx.params_.plan_cache_ = params.plan_cache_;
-    resolve_ctx.params_.pl_sql_runtime_ = params.pl_sql_runtime_;
-    resolve_ctx.params_.pl_engine_ = params.pl_engine_;
-    resolve_ctx.params_.srs_provider_ = params.srs_provider_;
-    resolve_ctx.params_.lob_read_service_ = params.lob_read_service_;
-    resolve_ctx.params_.secondary_namespace_ = params.secondary_namespace_;
-    resolve_ctx.params_.param_list_ = params.param_list_;
-    resolve_ctx.params_.is_execute_call_stmt_ = params.is_execute_call_stmt_;
-    OZ (get_routine(resolve_ctx,
-                    current_database,
-                    db_name,
-                    package_name,
-                    routine_name,
-                    routine_type,
-                    expr_params,
-                    tmp_routine_info));
-    if (OB_SUCC(ret)) {
-      routine = tmp_routine_info;
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::get_routine(const pl::ObPLResolveCtx &resolve_ctx,
-                                 const ObString &current_database,
-                                 const ObString &db_name,
-                                 const ObString &package_name,
-                                 const ObString &routine_name,
-                                 const share::schema::ObRoutineType routine_type,
-                                 const common::ObIArray<ObRawExpr *> &expr_params,
-                                 const ObRoutineInfo *&routine)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<const share::schema::ObIRoutineInfo *, 4> candidate_routine_infos;
-  ObSchemaChecker schema_checker;
-  routine = NULL;
-  OZ (schema_checker.init(resolve_ctx.schema_guard_, resolve_ctx.session_info_.get_server_sid()));
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(get_candidate_routines(schema_checker,
-                                     current_database,
-                                     db_name,
-                                     package_name,
-                                     routine_name,
-                                     routine_type,
-                                     candidate_routine_infos,
-                                     &resolve_ctx))) {
-  } else {
-    if (!candidate_routine_infos.empty()) {
-      CK (1 == candidate_routine_infos.count());
-      OX (routine = static_cast<const ObRoutineInfo *>(candidate_routine_infos.at(0)));
-    }
-    if (OB_SUCC(ret) && NULL == routine) {
-      ret = OB_ERR_SP_DOES_NOT_EXIST;
-      if (ROUTINE_FUNCTION_TYPE == routine_type) {
-        ret = OB_ERR_FUNCTION_UNKNOWN;
-        LOG_USER_ERROR(OB_ERR_FUNCTION_UNKNOWN, "FUNCTION", routine_name.length(), routine_name.ptr());
-      } else {
-        ret = OB_ERR_SP_DOES_NOT_EXIST;
-        LOG_USER_ERROR(OB_ERR_SP_DOES_NOT_EXIST,
-                       "procedure",
-                       package_name.empty() ? (db_name.empty() ? current_database.length() : db_name.length()) : package_name.length(),
-                       package_name.empty() ? (db_name.empty() ? current_database.ptr() : db_name.ptr()) : package_name.ptr(),
-                       routine_name.length(), routine_name.ptr());
-      }
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_sp_access_name(ObSchemaChecker &schema_checker,
-                                            const ObString &current_database,
-                                            rust::Slice<const peg::Node> names,
-                                            ObString &db_name,
-                                            ObString &package_name,
-                                            ObString &routine_name,
-                                            ObIArray<ObSchemaObjVersion> *deps)
-{
-  int ret = OB_SUCCESS;
-  if (names.empty() || names.size() > 3) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const auto text = [](const peg::Node &name) {
-      const auto name_text = name.text();
-      return syntax_text(name_text);
-    };
-    routine_name = text(names[names.size() - 1]);
-    if (names.size() == 3) {
-      db_name = text(names[0]);
-      package_name = text(names[1]);
-    } else if (names.size() == 2) {
-      const ObString qualifier = text(names[0]);
-      uint64_t database_id = OB_INVALID_ID;
-      uint64_t package_id = OB_INVALID_ID;
-      OZ (schema_checker.get_database_id(current_database, database_id));
-      if (OB_SUCC(ret)
-          && OB_SUCC(schema_checker.get_package_id(database_id, qualifier, package_id))) {
-        package_name = qualifier;
-        db_name = current_database;
-      }
-      if (OB_FAIL(ret)) {
-        if (OB_FAIL(schema_checker.get_database_id(qualifier, database_id))) {
-          const int database_error = ret;
-          if (OB_FAIL(schema_checker.get_package_id(OB_SYS_DATABASE_ID, qualifier, package_id))) {
-            ret = database_error;
-            LOG_USER_ERROR(OB_ERR_BAD_DATABASE, qualifier.length(), qualifier.ptr());
-          } else {
-            package_name = qualifier;
-            db_name = ObString::make_string(OB_SYS_DATABASE_NAME);
-          }
-        } else {
-          db_name = qualifier;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_sp_name(ObSQLSessionInfo &session_info,
-                                     rust::Slice<const peg::Node> names,
-                                     ObIAllocator &allocator,
-                                     ObString &db_name,
-                                     ObString &sp_name,
-                                     bool need_db_name)
-{
-  int ret = OB_SUCCESS;
-  ObNameCaseMode mode = OB_NAME_CASE_INVALID;
-  ObCollationType cs_type = CS_TYPE_INVALID;
-  if (names.empty() || names.size() > 2) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(session_info.get_name_case_mode(mode))) {
-  } else if (OB_FAIL(session_info.get_collation_connection(cs_type))) {
-  } else {
-    const auto &name = names[names.size() - 1];
-    const auto name_text = name.text();
-    OZ (ob_write_string(allocator, syntax_text(name_text), sp_name));
-    if (OB_FAIL(ret)) {
-    } else if (sp_name.empty() || !sp_name[0] || ' ' == sp_name[sp_name.length() - 1]) {
-      ret = OB_ER_SP_WRONG_NAME;
-      LOG_USER_ERROR(OB_ER_SP_WRONG_NAME, sp_name.length(), sp_name.ptr());
-    } else if (sp_name.length() > OB_MAX_MYSQL_PL_IDENT_LENGTH) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-    } else if (names.size() == 1) {
-      if (session_info.get_database_name().empty()) {
-        ret = OB_ERR_NO_DB_SELECTED;
-        LOG_USER_ERROR(OB_ERR_NO_DB_SELECTED);
-      } else {
-        OZ (ob_write_string(allocator, session_info.get_database_name(), db_name));
-      }
-    } else {
-      const auto &database = names[0];
-      const auto database_text = database.text();
-      OZ (ob_write_string(allocator, syntax_text(database_text), db_name));
-      OZ (ObSQLUtils::check_and_convert_db_name(cs_type, mode != OB_LOWERCASE_AND_INSENSITIVE, db_name));
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_column_ref(const peg::Node &node, const ObNameCaseMode case_mode,
-                                        ObIAllocator &allocator, ObQualifiedName &column_ref)
-{
-  int ret = OB_SUCCESS;
-  const auto parts = peg::name_parts(node);
-  const bool wildcard = peg::name_is_wildcard(node);
-  column_ref.is_star_ = wildcard;
-  const int64_t qualifiers = parts.size() - (wildcard ? 0 : 1);
-  column_ref.has_qualifier_ = qualifiers > 0;
-  if (qualifiers < 0 || qualifiers > 2) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const auto copy = [&](const peg::Node &part, ObString &out) {
-      const auto part_text = part.text();
-      return ob_write_string(allocator, syntax_text(part_text), out);
-    };
-    if (!wildcard) { OZ (copy(parts[parts.size() - 1], column_ref.col_name_)); }
-    if (qualifiers >= 1) { OZ (copy(parts[qualifiers - 1], column_ref.tbl_name_)); }
-    if (qualifiers == 2) { OZ (copy(parts[0], column_ref.database_name_)); }
-    if (OB_SUCC(ret) && case_mode == OB_LOWERCASE_AND_INSENSITIVE) {
-      ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, column_ref.database_name_);
-      ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, column_ref.tbl_name_);
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_obj_access_ref_node(ObRawExprFactory &factory,
-                                                const peg::Node &node,
-                                                ObQualifiedName &name,
-                                                const ObSQLSessionInfo &session)
-{
-  int ret = OB_SUCCESS;
-  if (node.kind() == peg::NodeKind::Ident || node.kind() == peg::NodeKind::Column) {
-    OZ(resolve_column_ref(node, OB_NAME_CASE_INVALID, factory.get_allocator(), name));
-    if (OB_SUCC(ret) && name.database_name_.empty() && name.tbl_name_.empty()) {
-      OZ(name.access_idents_.push_back(ObObjAccessIdent(name.col_name_, OB_INVALID_INDEX)));
-    }
-    ObColumnRefRawExpr *reference = nullptr;
-    OZ(factory.create_raw_expr(T_REF_COLUMN, reference));
-    OX(name.ref_expr_ = reference);
-  } else if (node.kind() == peg::NodeKind::SystemVariable || node.kind() == peg::NodeKind::GetUserVariable
-             || node.kind() == peg::NodeKind::UserVariable) {
-    const auto spelling = peg::variable_name(node);
-    ObString text;
-    OZ(ob_write_string(factory.get_allocator(), syntax_text(spelling), text));
-    OZ(name.access_idents_.push_back(ObObjAccessIdent(text)));
-  } else ret = OB_ERR_UNEXPECTED;
   return ret;
 }
 
@@ -1738,521 +1221,9 @@ stmt::StmtType ObResolverUtils::get_stmt_type_by_item_type(const ObItemType item
     return type;
 }
 
-
-
-int ObResolverUtils::set_string_val_charset(ObIAllocator &allocator,
-                                            ObObjParam &val, ObString &charset, ObObj &result_val,
-                                            bool is_strict_mode,
-                                            bool return_ret)
-{
-  int ret = OB_SUCCESS;
-  ObCharsetType charset_type = CHARSET_INVALID;
-  if (CHARSET_INVALID == (charset_type = ObCharset::charset_type(charset.trim()))) {
-    ret = OB_ERR_UNKNOWN_CHARSET;
-    LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
-  } else {
-    // use the default collation of the specified charset
-    ObCollationType collation_type = ObCharset::get_default_collation(charset_type);
-    val.set_collation_type(collation_type);
-    ObLength length = static_cast<ObLength>(ObCharset::strlen_char(val.get_collation_type(),
-          val.get_string_ptr(),
-          val.get_string_len()));
-    val.set_length(length);
-
-    //pad 0 front.
-    const ObCharsetInfo *cs = ObCharset::get_charset(collation_type);
-    if (OB_ISNULL(cs)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (cs->mbminlen > 0 && val.get_string_len() % cs->mbminlen != 0) {
-      int64_t align_offset = cs->mbminlen - val.get_string_len() % cs->mbminlen;
-      char *buf = NULL;
-      if (OB_UNLIKELY(NULL == (buf = static_cast<char*>(allocator.alloc(val.get_string_len() + align_offset))))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        MEMSET(buf, 0, align_offset);
-        MEMCPY(buf + align_offset, val.get_string_ptr(), val.get_string_len());
-        val.set_string(val.get_type(), buf, static_cast<int32_t>(val.get_string_len() + align_offset));
-      }
-    }
-    // To be consistent with MySQL error reporting, we check if the string is valid here, just a check, if invalid then report an error, no other operations are performed
-    // check_well_formed_str's ret_error parameter is true, the is_strict_mode parameter is invalid, therefore is_strict_mode is directly passed as true here
-    if (OB_SUCC(ret) && OB_FAIL(ObSQLUtils::check_well_formed_str(val, result_val, is_strict_mode, return_ret))) {
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_numeric_literal(const NumericLiteral &literal,
-                                            const NumericLiteralOptions &options,
-                                            ObIAllocator &allocator,
-                                            ObObjParam &val,
-                                            ObString &literal_prefix)
-{
-  int ret = OB_SUCCESS;
-  val.set_result_flag(NOT_NULL_FLAG);
-  switch (literal.kind) {
-    case NumericKind::Float:
-    case NumericKind::Double: {
-      const ObItemType type = literal.kind == NumericKind::Double ? T_DOUBLE : T_FLOAT;
-      int err = 0;
-      double value = 0;
-      char *endptr = NULL;
-      value = strntod(literal.text.ptr(), static_cast<int32_t>(literal.text.length()),
-                      type, &endptr, &err);
-      if (EOVERFLOW == err) {
-        literal_prefix.assign_ptr(literal.text.ptr(), static_cast<int32_t>(literal.text.length()));
-        ret = OB_ERR_ILLEGAL_VALUE_FOR_TYPE;
-        LOG_USER_ERROR(OB_ERR_ILLEGAL_VALUE_FOR_TYPE, "double", literal_prefix.length(),
-                      literal_prefix.ptr());
-      } else {
-        if (literal.kind == NumericKind::Double) {
-          val.set_double(value);
-        } else {
-          val.set_float(value);
-        }
-        val.set_length(static_cast<int16_t>(literal.text.length()));
-        ObString tmp_input(static_cast<int32_t>(literal.text.length()), literal.text.ptr());
-        _LOG_DEBUG("finish parse double from str, tmp_input=%.*s, value=%.30lf, ret=%d, type=%d, literal_prefix=%.*s",
-                   tmp_input.length(), tmp_input.ptr(), value, ret, type, literal_prefix.length(), literal_prefix.ptr());
-      }
-      val.set_param_meta(val.get_meta());
-      break;
-    }
-    case NumericKind::Unsigned:
-    case NumericKind::Integer: {
-      if (literal.kind == NumericKind::Integer) {
-        val.set_int(static_cast<int64_t>(literal.integer));
-      } else {
-        val.set_uint64(literal.integer);
-      }
-      val.set_scale(0);
-      const bool infer_decimal_integer = !options.from_pl && options.decimal_int
-          && !ObStmt::is_ddl_stmt(options.statement_type, true)
-          && !ObStmt::is_show_stmt(options.statement_type);
-      const int16_t formalized_prec = binding::integral_literal_precision(
-          static_cast<int16_t>(literal.text.length()), infer_decimal_integer, options.arithmetic,
-          options.min_integer_precision);
-      val.set_precision(formalized_prec);
-      val.set_length(static_cast<int16_t>(literal.text.length()));
-      val.set_param_meta(val.get_meta());
-      LOG_DEBUG("resolve integer constant", K(val), K(val.get_meta()), K(formalized_prec), K(options.statement_type), K(lbt()));
-      break;
-    }
-    case NumericKind::Decimal: {
-      int16_t precision = PRECISION_UNKNOWN_YET;
-      int16_t scale = SCALE_UNKNOWN_YET;
-      number::ObNumber nmb;
-      ObDecimalInt *decint = nullptr;
-      int16_t len = 0;
-      ObString tmp_string(static_cast<int32_t>(literal.text.length()), literal.text.ptr());
-      bool use_decimalint_as_result = false;
-      int tmp_ret = OB_E(EventTable::EN_ENABLE_ORA_DECINT_CONST) OB_SUCCESS;
-
-      if (options.decimal_int && !options.from_pl && OB_SUCC(tmp_ret)) {
-        // If decimal int type is enabled, T_NUMBER is parsed as decimal int
-        int32_t val_len = 0;
-        ret = wide::from_string(literal.text.ptr(), literal.text.length(), allocator, scale, precision,
-                                val_len, decint);
-        len = static_cast<int16_t>(val_len);
-        // Scientific decimal literals such as +.12e-3 have scale = 5 and
-        // precision = 2, so ObNumber is used.
-        use_decimalint_as_result = (precision <= OB_MAX_DECIMAL_POSSIBLE_PRECISION
-                                    && scale <= OB_MAX_DECIMAL_POSSIBLE_PRECISION
-                                    && scale >= 0
-                                    && precision >= scale);
-      }
-      if (use_decimalint_as_result) {
-        // do nothing, result type is decimal int
-      } else if (NULL != tmp_string.find('e') || NULL != tmp_string.find('E')) {
-        ret = nmb.from_sci(literal.text.ptr(), static_cast<int32_t>(literal.text.length()), allocator, &precision, &scale);
-        len = static_cast<int16_t>(literal.text.length());
-      } else {
-        ret = nmb.from(literal.text.ptr(), static_cast<int32_t>(literal.text.length()), allocator, &precision, &scale);
-        len = static_cast<int16_t>(literal.text.length());
-      }
-      if (OB_FAIL(ret)) {
-        if (OB_INTEGER_PRECISION_OVERFLOW == ret) {
-        } else if (OB_NUMERIC_OVERFLOW == ret) {
-          LOG_WARN("numeric overflow");
-        } else {
-        }
-      } else {
-        if (use_decimalint_as_result) {
-          val.set_decimal_int(len, scale, decint);
-          val.set_precision(precision);
-          val.set_scale(scale);
-          val.set_length(len);
-        } else {
-          val.set_number(nmb);
-          val.set_precision(precision);
-          val.set_scale(scale);
-          val.set_length(len);
-        }
-      }
-      val.set_param_meta(val.get_meta());
-      break;
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_string_literal(const ObString &text, ObObjType value_type,
-                          ObCollationType connection_collation, const ObString *charset,
-                          bool binary_introducer, ObIAllocator &allocator, ObObjParam &val)
-{
-  int ret = OB_SUCCESS;
-  val.set_string(value_type, text);
-  if (text.length() > OB_MAX_LONGTEXT_LENGTH) {
-    ret = OB_ERR_INVALID_INPUT_ARGUMENT;
-  } else if (charset == nullptr) {
-    val.set_collation_type(connection_collation);
-  } else {
-    ObString charset_name = *charset;
-    ObObj result_val;
-    ret = ObResolverUtils::set_string_val_charset(allocator, val, charset_name, result_val,
-                                                 false, binary_introducer);
-  }
-  val.set_collation_level(CS_LEVEL_COERCIBLE);
-  if (OB_SUCC(ret)) {
-    val.set_length(static_cast<ObLength>(ObCharset::strlen_char(val.get_collation_type(),
-        val.get_string_ptr(), val.get_string_len())));
-    val.set_length_semantics(LS_CHAR);
-  }
-  val.set_param_meta(val.get_meta());
-  return ret;
-}
-
-int report_invalid_temporal_literal(peg::LiteralKind kind, const ObString &text)
-{
-  const char *name = kind == peg::LiteralKind::Date ? "DATE"
-      : kind == peg::LiteralKind::Time ? "TIME" : "DATETIME";
-  ObCStringHelper helper;
-  LOG_USER_ERROR(OB_ERR_WRONG_VALUE, name, helper.convert(text));
-  return OB_ERR_WRONG_VALUE;
-}
-
-int ObResolverUtils::resolve_literal(const LiteralToken &literal,
-                                     const LiteralDecodeOptions &options,
-                                     ObIAllocator &allocator, ObObjParam &val,
-                                     ObString &literal_prefix)
-{
-  int ret = OB_SUCCESS;
-  int16_t scale = SCALE_UNKNOWN_YET;
-  val.set_result_flag(NOT_NULL_FLAG);
-  switch (literal.kind) {
-    case peg::LiteralKind::Integer:
-    case peg::LiteralKind::Unsigned:
-    case peg::LiteralKind::Decimal:
-    case peg::LiteralKind::Float: {
-      NumericLiteral numeric{
-          literal.kind == peg::LiteralKind::Integer ? NumericKind::Integer
-          : literal.kind == peg::LiteralKind::Unsigned ? NumericKind::Unsigned
-          : literal.kind == peg::LiteralKind::Decimal ? NumericKind::Decimal : NumericKind::Double,
-          literal.integer, literal.text};
-      if (options.numeric_sign != NumericSignMode::Source) {
-        const auto spelling = peg::normalize_numeric_sign(literal.kind, literal.integer,
-            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(literal.text.ptr()),
-                                      literal.text.length()), options.numeric_sign);
-        if (!spelling.valid) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          numeric.integer = spelling.integer;
-          if (!spelling.compact_text.empty()) {
-            ret = ob_write_string(allocator,
-                ObString(spelling.compact_text.size(),
-                         reinterpret_cast<const char *>(spelling.compact_text.data())), numeric.text);
-          } else if (spelling.text_offset != 0) {
-            numeric.text.assign_ptr(literal.text.ptr() + spelling.text_offset,
-                                    literal.text.length() - static_cast<int64_t>(spelling.text_offset));
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        ret = resolve_numeric_literal(numeric, options.numeric, allocator, val, literal_prefix);
-      }
-      break;
-    }
-    case peg::LiteralKind::String:
-    case peg::LiteralKind::NationalString: {
-      ObString national_charset = ObString::make_string("utf8mb4");
-      const ObString *charset = options.charset;
-      if (charset == nullptr && literal.kind == peg::LiteralKind::NationalString
-          && !literal.concatenated) {
-        charset = &national_charset;
-      }
-      ret = resolve_string_literal(literal.text, ObVarcharType, options.connection_collation,
-                                  charset, false, allocator, val);
-      break;
-    }
-    case peg::LiteralKind::Binary: {
-      if (options.charset != nullptr) {
-        ret = resolve_string_literal(literal.text, ObVarcharType, options.connection_collation,
-                                    options.charset, true, allocator, val);
-      } else if (literal.text.length() > OB_MAX_LONGTEXT_LENGTH) {
-        ret = OB_ERR_INVALID_INPUT_ARGUMENT;
-      } else {
-        ObString str_val;
-        str_val.assign_ptr(const_cast<char *>(literal.text.ptr()), static_cast<int32_t>(literal.text.length()));
-        val.set_hex_string(str_val);
-        val.set_collation_level(CS_LEVEL_COERCIBLE);
-        val.set_scale(0);
-        val.set_length(static_cast<int32_t>(literal.text.length()));
-        val.set_param_meta(val.get_meta());
-      }
-      break;
-    }
-    case peg::LiteralKind::Placeholder: {
-      if (!options.placeholder_as_int) {
-        val.set_unknown(literal.integer);
-      } else {
-        // Use a typed placeholder while parameterizing a syntax tree.
-        val.set_int(0);
-        val.set_scale(0);
-        val.set_precision(1);
-        val.set_length(1);
-      }
-      val.set_param_meta(val.get_meta());
-      break;
-    }
-    case peg::LiteralKind::Boolean: {
-      val.set_is_boolean(true);
-      val.set_bool(literal.integer == 1 ? true : false);
-      val.set_scale(0);
-      val.set_precision(1);
-      val.set_length(1);
-      val.set_param_meta(val.get_meta());
-      break;
-    }
-    case peg::LiteralKind::Date:
-    case peg::LiteralKind::Time:
-    case peg::LiteralKind::Timestamp: {
-      ObObjType type = ObTimeType;
-      const char *prefix = MYSQL_LITERAL_PREFIX_TIME;
-      if (literal.kind == peg::LiteralKind::Date) {
-        type = options.mysql_dates ? ObMySQLDateType : ObDateType;
-        prefix = LITERAL_PREFIX_DATE;
-      } else if (literal.kind == peg::LiteralKind::Timestamp) {
-        type = options.mysql_dates ? ObMySQLDateTimeType : ObDateTimeType;
-        prefix = LITERAL_PREFIX_TIMESTAMP;
-      }
-      int64_t value = 0;
-      if (OB_FAIL(decode_temporal_value(type, literal.text, options.sql_mode, value, scale))) {
-        ret = report_invalid_temporal_literal(literal.kind, literal.text);
-      } else {
-        set_temporal_value(val, type, value);
-        val.set_scale(scale);
-        val.set_param_meta(val.get_meta());
-        literal_prefix = ObString::make_string(prefix);
-      }
-      break;
-    }
-    case peg::LiteralKind::Null: {
-      if (OB_UNLIKELY(share::COMPAT_MYSQL8 == options.compat_type && literal.integer == 1)) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "\\N in MySQL8");
-      } else {
-        val.set_null();
-        val.unset_result_flag(NOT_NULL_FLAG);
-        val.set_length(0);
-        val.set_param_meta(val.get_meta());
-      }
-      break;
-    }
-    default: {
-      ret = OB_ERR_UNEXPECTED;
-      break;
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_expression_literal(const peg::Node &node,
-                                                const LiteralDecodeOptions &options,
-                                                ObIAllocator &allocator,
-                                                ObObjParam &value,
-                                                ObString &literal_prefix)
-{
-  int ret = OB_SUCCESS;
-  const auto syntax = peg::expression_literal(node);
-  LiteralToken literal{syntax.kind, syntax.integer,
-      syntax_text(syntax.text), {}, syntax.concatenated,
-      static_cast<int32_t>(syntax.first_part_length)};
-  LiteralDecodeOptions effective = options;
-  ObString charset(syntax_text(syntax.charset));
-  if (!charset.empty()) {
-    effective.charset = &charset;
-  }
-  if (!syntax.date_unit.empty()) {
-    const ObString unit(syntax_text(syntax.date_unit));
-    for (int i = DATE_UNIT_MICROSECOND; i < DATE_UNIT_MAX; ++i) {
-      if (unit == ObString::make_string(ob_date_unit_type_str(static_cast<ObDateUnitType>(i)))) {
-        literal.integer = i;
-        break;
-      }
-    }
-  }
-  if (syntax.binary_notation != peg::BinaryNotation::None) {
-    const auto bytes = peg::decode_binary_literal(syntax.text, syntax.binary_notation);
-    OZ (ob_write_string(allocator,
-        ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), literal.text, true));
-  }
-  ObObjParam decoded;
-  ObString prefix;
-  OZ (resolve_literal(literal, effective, allocator, decoded, prefix));
-  if (OB_SUCC(ret)) {
-    value = decoded;
-    OZ (ob_write_obj(allocator, decoded, value));
-    OZ (ob_write_string(allocator, prefix, literal_prefix));
-  }
-  return ret;
-}
-
 //for recursively process columns item in resolve_const_expr
 //just wrap columns process logic in resolve_const_expr
-int ObResolverUtils::resolve_columns_for_const_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns, ObResolverParams &resolve_params)
-{
-  int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(resolve_params.allocator_));
-  CK(OB_NOT_NULL(resolve_params.expr_factory_));
-  CK(OB_NOT_NULL(resolve_params.session_info_));
-  CK(OB_NOT_NULL(resolve_params.schema_checker_));
-  CK(OB_NOT_NULL(resolve_params.schema_checker_->get_schema_guard()));
-  // CK(OB_NOT_NULL(resolve_params.sql_proxy_));
-  ObArray<ObRawExpr*> real_exprs;
-  ObRawExpr* real_ref_expr = NULL;
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-    ObQualifiedName &q_name = columns.at(i);
-    if (q_name.is_sys_func()) {
-      if (OB_FAIL(q_name.access_idents_.at(0).check_param_num())) {
-      } else {
-        real_ref_expr = q_name.access_idents_.at(0).sys_func_expr_;
-      }
-    } else if (q_name.is_pl_udf()) {
-      if (OB_FAIL(ObResolverUtils::resolve_external_symbol(*resolve_params.allocator_,
-                                                           *resolve_params.expr_factory_,
-                                                           *resolve_params.session_info_,
-                                                           *resolve_params.schema_checker_->get_schema_guard(),
-                                                           resolve_params.sql_proxy_,
-                                                           &(resolve_params.external_param_info_),
-                                                           resolve_params.secondary_namespace_,
-                                                           q_name,
-                                                           columns,
-                                                           real_exprs,
-                                                           real_ref_expr,
-                                                           resolve_params.package_guard_,
-                                                           resolve_params.param_list_,
-                                                           resolve_params.is_prepare_protocol_,
-                                                           false, /*is_check_mode*/
-                                                           true /*is_sql_scope*/))) {
-        LOG_WARN_IGNORE_COL_NOTFOUND(ret, "failed to resolve var", K(q_name), K(ret));
-      }
-    } else {
-      //const expr can't use column
-      ret = OB_ERR_BAD_FIELD_ERROR;
-      ObString column_name = concat_qualified_name(q_name.database_name_,
-                                                    q_name.tbl_name_, q_name.col_name_);
-      ObString scope_name = ObString::make_string("field_list");
-      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(),
-                      scope_name.length(), scope_name.ptr());
-    }
 
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(real_exprs.push_back(real_ref_expr))) {
-      }
-    }
-    // Because obj access parameters are flattened, a(b,c) will be stored as b,c,a in columns, so after explaining one ObQualifiedName
-    // need to take the preceding ObQualifiedName and try to replace parameters
-    for (int64_t i = 0; OB_SUCC(ret) && i < real_exprs.count(); ++i) {
-      OZ (ObRawExprUtils::replace_ref_column(
-        real_ref_expr, columns.at(i).ref_expr_, real_exprs.at(i)));
-    }
-    OZ (ObRawExprUtils::replace_ref_column(expr, q_name.ref_expr_, real_ref_expr));
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_const_expr(ObResolverParams &params,
-                                        const peg::Node &node,
-                                        ObRawExpr *&const_expr,
-                                        ObIArray<ObVarInfo> *var_infos)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObQualifiedName> columns;
-  ObArray<ObSubQueryInfo> sub_query_info;
-  ObArray<ObAggFunRawExpr*> aggr_exprs;
-  ObArray<ObWinFunRawExpr*> win_exprs;
-  ObArray<ObUDFInfo> udf_info;
-  ObArray<ObVarInfo> sys_vars;
-  ObArray<ObOpRawExpr*> op_exprs;
-  ObSEArray<ObUserVarIdentRawExpr*, 1> user_var_exprs;
-  ObArray<ObInListInfo> inlist_infos;
-  ObSEArray<ObMatchFunRawExpr*, 1> match_exprs;
-  ObCollationType collation_connection = CS_TYPE_INVALID;
-  ObCharsetType character_set_connection = CHARSET_INVALID;
-  if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info));
-  } else if (OB_FAIL(params.session_info_->get_collation_connection(collation_connection))) {
-  } else if (OB_FAIL(params.session_info_->get_character_set_connection(character_set_connection))) {
-  } else {
-    ObExprResolveContext ctx(*params.expr_factory_, params.session_info_->get_timezone_info(),
-                             OB_NAME_CASE_INVALID);
-    ctx.dest_collation_ = collation_connection;
-    ctx.syntax_source_ = params.syntax_->source();
-    ctx.connection_charset_ = character_set_connection;
-    ctx.param_list_ = params.param_list_;
-    ctx.parameterization_ = params.parameterization_;
-    ctx.is_extract_param_type_ = !params.is_prepare_protocol_; //when prepare do not extract
-    ctx.schema_checker_ = params.schema_checker_;
-    ctx.session_info_ = params.session_info_;
-    ctx.secondary_namespace_ = params.secondary_namespace_;
-    ctx.query_ctx_ = params.query_ctx_;
-    ObRawExprResolverImpl expr_resolver(ctx);
-    if (OB_FAIL(params.session_info_->get_name_case_mode(ctx.case_mode_))) {
-    } else if (OB_FAIL(expr_resolver.resolve(node, const_expr, columns, sys_vars,
-                                             sub_query_info, aggr_exprs, win_exprs,
-                                             udf_info, op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
-    } else if (OB_FAIL(resolve_columns_for_const_expr(const_expr, columns, params))) {
-    } else if (sub_query_info.count() > 0) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "subqueries or stored function calls here");
-    } else if (udf_info.count() > 0) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("UDFInfo should not found be here!!!", K(ret));
-    } else if (OB_UNLIKELY(!inlist_infos.empty())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (match_exprs.count() > 0) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("fulltext search expr should not found be here", K(ret));
-    }
-
-    // Process implicit conversion for comparison operators.
-    if (OB_SUCC(ret) && op_exprs.count() > 0) {
-      if (OB_FAIL(ObRawExprUtils::resolve_op_exprs_for_comparison_implicit_cast(ctx.expr_factory_,
-                                                                  ctx.session_info_, op_exprs))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      if (T_SP_CPARAM == const_expr->get_expr_type()) {
-        ObCallParamRawExpr *call_expr = static_cast<ObCallParamRawExpr*>(const_expr);
-        CK (OB_NOT_NULL(call_expr->get_expr()));
-        OZ (call_expr->get_expr()->formalize(params.session_info_));
-      } else {
-        OZ (const_expr->formalize(params.session_info_));
-      }
-      if (OB_SUCC(ret)) {
-        if (var_infos != NULL) {
-          if (OB_FAIL(ObRawExprUtils::merge_variables(sys_vars, *var_infos))) {
-          }
-        } else {
-          params.prepare_param_count_ += ctx.prepare_param_count_; //prepare param count
-        }
-      }
-    }
-  }
-  return ret;
-}
 
 int ObResolverUtils::get_collation_type_of_names(const ObSQLSessionInfo *session_info,
                                                  const ObNameTypeClass type_class,
@@ -2616,58 +1587,6 @@ static int partition_scalar_error(const PartitionScalarResult &result, const ObI
 }
 } // namespace command
 
-int ObResolverUtils::bind_partition_scalar_expression(ObResolverParams &params,
-                                                     const peg::Node &node,
-                                                     const ObString &part_name,
-                                                     const ObPartitionFuncType part_type,
-                                                     const ObRawExpr &part_func_expr,
-                                                     ObRawExpr *&part_value_expr)
-{
-  int ret = OB_SUCCESS;
-  ObCollationType collation_connection = CS_TYPE_INVALID;
-  ObCharsetType character_set_connection = CHARSET_INVALID;
-  if (part_name.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info));
-  } else if (OB_FAIL(params.session_info_->get_collation_connection(collation_connection))) {
-  } else if (OB_FAIL(params.session_info_->get_character_set_connection(character_set_connection))) {
-  } else {
-    ObArray<ObQualifiedName> columns;
-    ObArray<ObSubQueryInfo> sub_query_info;
-    ObArray<ObVarInfo> sys_vars;
-    ObArray<ObAggFunRawExpr*> aggr_exprs;
-    ObArray<ObWinFunRawExpr*> win_exprs;
-    ObArray<ObUDFInfo> udf_info;
-    ObArray<ObOpRawExpr*> op_exprs;
-    ObSEArray<ObUserVarIdentRawExpr*, 1> user_var_exprs;
-    ObArray<ObInListInfo> inlist_infos;
-    ObSEArray<ObMatchFunRawExpr*, 1> match_exprs;
-    ObExprResolveContext ctx(*params.expr_factory_, params.session_info_->get_timezone_info(), OB_NAME_CASE_INVALID);
-    ctx.syntax_source_ = params.syntax_->source();
-    ctx.dest_collation_ = collation_connection;
-    ctx.connection_charset_ = ObCharset::charset_type_by_coll(part_func_expr.get_collation_type());
-    ctx.param_list_ = params.param_list_;
-    ctx.parameterization_ = params.parameterization_;
-    ctx.session_info_ = params.session_info_;
-    ctx.query_ctx_ = params.query_ctx_;
-    ObRawExprResolverImpl expr_resolver(ctx);
-    if (OB_FAIL(params.session_info_->get_name_case_mode(ctx.case_mode_))) {
-    } else if (OB_FAIL(expr_resolver.resolve(node, part_value_expr, columns, sys_vars,
-                                             sub_query_info, aggr_exprs, win_exprs, udf_info,
-                                             op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
-    } else {
-      command::PartitionScalarBinder binder{*params.session_info_, columns, part_func_expr,
-          part_name, part_type, part_value_expr};
-      const command::PartitionResolvedExpressionFacts facts{static_cast<size_t>(columns.count()),
-          !sub_query_info.empty(), !udf_info.empty(), !inlist_infos.empty(), !match_exprs.empty()};
-      ret = command::partition_scalar_error(command::bind_resolved_partition_scalar(binder, facts), columns);
-    }
-  }
-  return ret;
-}
-
 namespace command
 {
 struct PartitionKeyReferenceBinder
@@ -2792,125 +1711,6 @@ int ObResolverUtils::validate_rebound_partition_key(ObRawExpr &expression, ObSQL
     ObPartitionFuncType method, const ObTableSchema &table)
 {
   return command::check_partition_key(expression, session, method, table, command::PartitionKeyValidationStage::Rebound);
-}
-
-int ObResolverUtils::bind_partition_key_expression(ObResolverParams &params,
-                                            const peg::Node &node,
-                                            const ObTableSchema &tbl_schema,
-                                            ObPartitionFuncType part_func_type,
-                                            ObRawExpr *&part_expr,
-                                            ObIArray<ObString> *part_keys)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObQualifiedName> columns;
-  ObArray<ObSubQueryInfo> sub_query_info;
-  ObArray<ObVarInfo> sys_vars;
-  ObArray<ObAggFunRawExpr*> aggr_exprs;
-  ObArray<ObWinFunRawExpr*> win_exprs;
-  ObArray<ObUDFInfo> udf_info;
-  ObArray<ObString> tmp_part_keys;
-  ObArray<ObOpRawExpr*> op_exprs;
-  ObSEArray<ObUserVarIdentRawExpr*, 1> user_var_exprs;
-  ObArray<ObInListInfo> inlist_infos;
-  ObSEArray<ObMatchFunRawExpr*, 1> match_exprs;
-  ObCollationType collation_connection = CS_TYPE_INVALID;
-  ObCharsetType character_set_connection = CHARSET_INVALID;
-  //part_keys is not null, means that need output partition keys
-  ObIArray<ObString> &partition_keys = (part_keys != NULL ? *part_keys : tmp_part_keys);
-  if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info));
-  } else if (OB_FAIL(params.session_info_->get_collation_connection(collation_connection))) {
-  } else if (OB_FAIL(params.session_info_->get_character_set_connection(character_set_connection))) {
-  } else {
-    ObExprResolveContext ctx(*params.expr_factory_, params.session_info_->get_timezone_info(),
-                             OB_NAME_CASE_INVALID);
-    ctx.syntax_source_ = params.syntax_->source();
-    ctx.dest_collation_ = collation_connection;
-    ctx.connection_charset_ = character_set_connection;
-    ctx.param_list_ = params.param_list_;
-    ctx.parameterization_ = params.parameterization_;
-    ctx.session_info_ = params.session_info_;
-    ctx.query_ctx_ = params.query_ctx_;
-    ObRawExprResolverImpl expr_resolver(ctx);
-    if (OB_FAIL(params.session_info_->get_name_case_mode(ctx.case_mode_))) {
-    } else if (OB_FAIL(expr_resolver.resolve(node, part_expr, columns, sys_vars,
-                                             sub_query_info, aggr_exprs, win_exprs, udf_info,
-                                             op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
-    } else {
-      command::PartitionKeyReferenceBinder binder{*params.session_info_, columns, tbl_schema,
-          part_func_type, part_expr, partition_keys, partition_keys.count()};
-      const command::PartitionResolvedExpressionFacts facts{static_cast<size_t>(columns.count()),
-          !sub_query_info.empty(), !udf_info.empty(), !inlist_infos.empty(), !match_exprs.empty()};
-      ret = command::partition_key_binding_error(command::bind_resolved_partition_key(
-          binder, facts, command::partition_key_binding_mode(part_func_type)), columns);
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
-                                                   const ObString &expr_str,
-                                                   ObTableSchema &tbl_schema,
-                                                   ObColumnSchemaV2 &generated_column,
-                                                   ObRawExpr *&expr,
-                                                   const PureFunctionCheckStatus check_status)
-{
-  int ret = OB_SUCCESS;
-  ParsedSql syntax;
-  if (OB_ISNULL(params.allocator_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObRawExprUtils::parse_expr_node_from_str(
-                expr_str,
-                *params.allocator_, syntax))) {
-  } else if (OB_FAIL(resolve_generated_column_expr(params, *syntax.statement(), syntax.source(), tbl_schema,
-                                                   generated_column, expr,
-                                                   check_status))) {
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
-                                                   const peg::Node &node,
-                                                   const ObString &syntax_source,
-                                                   ObTableSchema &tbl_schema,
-                                                   ObColumnSchemaV2 &generated_column,
-                                                   ObRawExpr *&expr,
-                                                   const PureFunctionCheckStatus check_status)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObColumnSchemaV2 *> dummy_array;
-  OZ (resolve_generated_column_expr(params, node, syntax_source, tbl_schema, dummy_array,
-                                    generated_column, expr, check_status));
-  return ret;
-}
-
-int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
-                                                   const ObString &expr_str,
-                                                   ObTableSchema &tbl_schema,
-                                                   ObIArray<ObColumnSchemaV2 *> &resolved_cols,
-                                                   ObColumnSchemaV2 &generated_column,
-                                                   ObRawExpr *&expr,
-                                                   const PureFunctionCheckStatus check_status,
-                                                   bool coltype_not_defined)
-{
-  int ret = OB_SUCCESS;
-  ParsedSql syntax;
-  if (OB_ISNULL(params.allocator_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObRawExprUtils::parse_expr_node_from_str(
-                      expr_str,
-                      *params.allocator_, syntax))) {
-  } else if (OB_FAIL(resolve_generated_column_expr(params,
-                                                   *syntax.statement(), syntax.source(),
-                                                   tbl_schema,
-                                                   resolved_cols,
-                                                   generated_column,
-                                                   expr,
-                                                   check_status,
-                                                   coltype_not_defined))) {
-  }
-  return ret;
 }
 
 int ObResolverUtils::generate_subschema_id(ObSQLSessionInfo &session_info,
@@ -3082,7 +1882,7 @@ int32_t extract_generated_local_variables(GeneratedExpressionFinalizer &finalize
 
 int32_t serialize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept
 {
-  return ObDDLResolver::print_expr_to_default_value(*finalizer.source, finalizer.column,
+  return DdlSchemaUtils::print_expr_to_default_value(*finalizer.source, finalizer.column,
       finalizer.schema_checker, finalizer.session.get_timezone_info());
 }
 
@@ -3114,9 +1914,21 @@ static int report_generated_finalization(const GeneratedFinalizationResult &resu
 } // namespace command
 
 // Parse the list expression by first looking for dependent columns in column_schema of table_schema, if not found, then look in resolved_cols
+
+
 int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
-                                                   const peg::Node &node,
-                                                   const ObString &syntax_source,
+                                                   const ObString &expr_str,
+                                                   ObTableSchema &tbl_schema,
+                                                   ObColumnSchemaV2 &generated_column,
+                                                   ObRawExpr *&expr,
+                                                   const PureFunctionCheckStatus check_status)
+{
+  ObArray<ObColumnSchemaV2 *> columns;
+  return resolve_generated_column_expr(params, expr_str, tbl_schema, columns, generated_column, expr, check_status);
+}
+
+int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
+                                                   const ObString &expr_str,
                                                    ObTableSchema &tbl_schema,
                                                    ObIArray<ObColumnSchemaV2 *> &resolved_cols,
                                                    ObColumnSchemaV2 &generated_column,
@@ -3131,12 +1943,11 @@ int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
   if (OB_ISNULL(expr_factory) || OB_ISNULL(session_info)) {
     ret = OB_NOT_INIT;
     LOG_WARN("resolve status is invalid", K_(params.expr_factory), K(session_info));
-  } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(*expr_factory, *session_info,
-                                                                 node, syntax_source, expr, columns,
-                                                                 &tbl_schema,
-                                                                 NULL,
-                                                                 params.schema_checker_,
-                                                                 check_status))) {
+  } else if (OB_FAIL(build_schema_column_expr(*expr_factory, *session_info, expr_str,
+                                             SchemaColumnUse::Generated, expr, columns))) {
+  }
+  if (OB_SUCC(ret)) {
+    ret = ObRawExprUtils::check_deterministic(expr, check_status);
   }
   if (OB_SUCC(ret)) {
     command::GeneratedReferenceBinder binder{*session_info, tbl_schema, resolved_cols, columns, generated_column};
@@ -3157,52 +1968,6 @@ int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
   return ret;
 }
 
-// Schema loading needs syntax dependencies without an execution or expression context.
-int ObResolverUtils::resolve_generated_column_info(const ObString &expr_str,
-                                                   ObIAllocator &allocator,
-                                                   ObItemType &root_function_type,
-                                                   ObIArray<ObString> &column_names)
-{
-  int ret = OB_SUCCESS;
-  peg::ExpressionInfo info;
-  ObParser parser(allocator, 0);
-  ret = parser.inspect_expression(expr_str, info);
-  root_function_type = T_INVALID;
-  if (OB_FAIL(ret)) {
-  } else if (!info.error.empty()) {
-    ret = report_parse_error(expr_str, info.diagnostic);
-  } else {
-    for (const auto &column : info.columns) {
-      if (column.parts.size() > 1 || (column.wildcard && !column.parts.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column.wildcard || column.parts.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        const auto &name = column.parts[0];
-        ObString owned_name;
-        if (OB_FAIL(ob_write_string(allocator, syntax_text(name), owned_name))) {
-        } else if (OB_FAIL(column_names.push_back(owned_name))) {
-        }
-      }
-      if (OB_FAIL(ret)) break;
-    }
-    if (OB_SUCC(ret)) {
-      switch (peg::expression_root_function(info)) {
-        case peg::ExpressionRootFunction::JsonQuery:
-          root_function_type = T_FUN_SYS_JSON_QUERY;
-          break;
-        case peg::ExpressionRootFunction::Builtin:
-          root_function_type = ObExprOperatorFactory::get_type_by_name(syntax_text(info.function_name));
-          if (root_function_type == T_INVALID) ret = OB_ERR_FUNCTION_UNKNOWN;
-          break;
-        case peg::ExpressionRootFunction::Other:
-          break;
-      }
-    }
-  }
-  return ret;
-}
-
 ObColumnSchemaV2* ObResolverUtils::get_column_schema_from_array(
                                      ObIArray<ObColumnSchemaV2 *> &resolved_cols,
                                      const ObString &column_name)
@@ -3218,22 +1983,6 @@ ObColumnSchemaV2* ObResolverUtils::get_column_schema_from_array(
   return NULL;
 }
 
-int ObResolverUtils::resolve_default_expr_v2_column_expr(ObResolverParams &params,
-                                                      const ObString &expr_str,
-                                                      ObColumnSchemaV2 &default_expr_v2_column,
-                                                      ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  ParsedSql syntax;
-  if (OB_ISNULL(params.allocator_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObRawExprUtils::parse_expr_node_from_str(
-              expr_str,
-              *params.allocator_, syntax))) {
-  } else if (OB_FAIL(resolve_default_expr_v2_column_expr(params, *syntax.statement(), syntax.source(), default_expr_v2_column, expr))) {
-  }
-  return ret;
-}
 
 namespace command
 {
@@ -3288,35 +2037,21 @@ static int report_stored_default_binding(
 } // namespace command
 
 int ObResolverUtils::resolve_default_expr_v2_column_expr(ObResolverParams &params,
-                                                         const peg::Node &node,
-                                                         const ObString &syntax_source,
-                                                         ObColumnSchemaV2 &default_expr_v2_column,
-                                                         ObRawExpr *&expr)
+    const ObString &expr_str, ObColumnSchemaV2 &column, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   ObArray<ObQualifiedName> columns;
-  ObSQLSessionInfo *session_info = params.session_info_;
-  ObRawExprFactory *expr_factory = params.expr_factory_;
-  if (OB_ISNULL(expr_factory) || OB_ISNULL(session_info)) {
+  if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
     ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K(session_info));
-  } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(*expr_factory,
-                                                                 *session_info,
-                                                                 node, syntax_source,
-                                                                 expr,
-                                                                 columns,
-                                                                 NULL,
-                                                                 NULL,
-                                                                 params.schema_checker_,
-                                                            PureFunctionCheckStatus::DISABLE_CHECK,
-                                                                 false))) {
+  } else if (OB_FAIL(build_schema_column_expr(*params.expr_factory_, *params.session_info_, expr_str,
+                                             SchemaColumnUse::Default, expr, columns))) {
   } else {
-    command::StoredDefaultExpressionBinder binder{columns, *expr, *session_info};
-    ret = command::report_stored_default_binding(
-        binder, default_expr_v2_column, command::bind_stored_default_expression(binder));
+    command::StoredDefaultExpressionBinder binder{columns, *expr, *params.session_info_};
+    ret = command::report_stored_default_binding(binder, column, command::bind_stored_default_expression(binder));
   }
   return ret;
 }
+
 
 int ObResolverUtils::check_comment_length(
     ObSQLSessionInfo *session_info,
@@ -3515,29 +2250,6 @@ int32_t report_check_expression_error(const CheckExpressionBinder &binder, Check
   }
 }
 } // namespace command
-
-int ObResolverUtils::resolve_check_constraint_expr(
-    ObResolverParams &params,
-    const peg::Node &node,
-    const ObString &syntax_source,
-    const ObTableSchema &tbl_schema,
-    ObConstraint &constraint,
-    ObRawExpr *&expr,
-    const ObColumnSchemaV2 *column_schema,
-    ObIArray<ObQualifiedName> *res_columns)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_) || OB_ISNULL(params.schema_checker_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info), K_(params.schema_checker));
-  } else {
-    command::CheckExpressionBinder binder{params, tbl_schema, constraint, expr, column_schema, res_columns, {}, {}};
-    OZ(ObRawExprUtils::build_check_constraint_expr(
-        *params.expr_factory_, *params.session_info_, node, syntax_source, expr, binder.references));
-    OZ(command::bind_check_expression(binder, binder.references.count(), column_schema != nullptr));
-  }
-  return ret;
-}
 
 int ObResolverUtils::create_not_null_expr_str(const ObString &column_name,
                                               common::ObIAllocator &allocator,
@@ -3744,168 +2456,6 @@ int ObResolverUtils::unique_idx_covered_partition_columns(
       }
     } else { }//do nothing
   } // end for
-  return ret;
-}
-
-int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &type,
-                                              const ObString &ident_name,
-                                              ObDataType &data_type)
-{
-  using Kind = command::ColumnTypeKind;
-  using Size = command::IntegerColumnSize;
-  int ret = OB_SUCCESS;
-  ObCStringHelper identifier;
-  ObObjType object_type = ObMaxType;
-  switch (type.kind) {
-    case Kind::Integer:
-      switch (type.integer_size) {
-        case Size::Tiny: object_type = type.is_unsigned ? ObUTinyIntType : ObTinyIntType; break;
-        case Size::Small: object_type = type.is_unsigned ? ObUSmallIntType : ObSmallIntType; break;
-        case Size::Medium: object_type = type.is_unsigned ? ObUMediumIntType : ObMediumIntType; break;
-        case Size::Regular: object_type = type.is_unsigned ? ObUInt32Type : ObInt32Type; break;
-        case Size::Big: object_type = type.is_unsigned ? ObUInt64Type : ObIntType; break;
-      }
-      break;
-    case Kind::Float: object_type = type.is_unsigned ? ObUFloatType : ObFloatType; break;
-    case Kind::Double: object_type = type.is_unsigned ? ObUDoubleType : ObDoubleType; break;
-    case Kind::Decimal: object_type = ObNumberType; break;
-    case Kind::UnsignedDecimal: object_type = ObUNumberType; break;
-    case Kind::DecimalInt: object_type = ObDecimalIntType; break;
-    case Kind::Date: object_type = ObDateType; break;
-    case Kind::DateTime: object_type = ObDateTimeType; break;
-    case Kind::MySqlDate: object_type = ObMySQLDateType; break;
-    case Kind::MySqlDateTime: object_type = ObMySQLDateTimeType; break;
-    case Kind::Time: object_type = ObTimeType; break;
-    case Kind::Timestamp: object_type = ObTimestampType; break;
-    case Kind::Year: object_type = ObYearType; break;
-    case Kind::Bit: object_type = ObBitType; break;
-    case Kind::Char: object_type = ObCharType; break;
-    case Kind::Varchar: object_type = ObVarcharType; break;
-    case Kind::TinyText: object_type = ObTinyTextType; break;
-    case Kind::Text: object_type = ObTextType; break;
-    case Kind::MediumText: object_type = ObMediumTextType; break;
-    case Kind::LongText: object_type = ObLongTextType; break;
-    case Kind::Enum: object_type = ObEnumType; break;
-    case Kind::Set: object_type = ObSetType; break;
-    case Kind::CharacterLengthTooLarge:
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier.convert(ident_name), static_cast<int>(type.limit));
-      break;
-    case Kind::InvalidParameter:
-      ret = OB_INVALID_ARGUMENT;
-      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
-          static_cast<int>(type.parameter.size()), reinterpret_cast<const char *>(type.parameter.data()));
-      break;
-    case Kind::DisplayWidthTooLarge:
-      ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier.convert(ident_name), type.limit);
-      break;
-    case Kind::PrecisionTooLarge:
-      ret = OB_ERR_TOO_BIG_PRECISION;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(type.precision),
-          identifier.convert(ident_name), type.limit);
-      break;
-    case Kind::InvalidFloatingPrecision:
-      ret = OB_ERR_COLUMN_SPEC;
-      LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, ident_name.length(), ident_name.ptr());
-      break;
-    case Kind::ScaleTooLarge:
-      ret = OB_ERR_TOO_BIG_SCALE;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(type.scale),
-          identifier.convert(ident_name), type.limit);
-      break;
-    case Kind::ScaleExceedsPrecision:
-      ret = OB_ERR_M_BIGGER_THAN_D;
-      LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(ident_name));
-      break;
-    case Kind::Json: object_type = ObJsonType; break;
-    case Kind::Geometry: object_type = ObGeometryType; break;
-    case Kind::Collection: object_type = ObCollectionSQLType; break;
-    case Kind::CollectionUnsupported:
-      ret = OB_NOT_SUPPORTED;
-      if (!type.parameter.empty()) {
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, identifier.convert(syntax_text(type.parameter)));
-      }
-      break;
-    case Kind::CollectionVarcharLength:
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, "varchar", static_cast<int>(type.limit));
-      break;
-    case Kind::InvalidCollection:
-      ret = OB_ERR_UNEXPECTED;
-      break;
-    case Kind::Other:
-      ret = OB_ERR_ILLEGAL_TYPE;
-      break;
-  }
-  if (OB_SUCC(ret)) {
-    data_type.set_obj_type(object_type);
-    const auto &character = type.character;
-    if (type.kind == Kind::Json || type.kind == Kind::Geometry || type.kind == Kind::Collection) {
-      data_type.set_length(0);
-      data_type.set_scale(type.scale);
-      if (type.kind == Kind::Json) {
-        data_type.set_charset_type(CHARSET_UTF8MB4);
-        data_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      } else {
-        data_type.set_charset_type(CHARSET_BINARY);
-        data_type.set_collation_type(type.kind == Kind::Geometry ? CS_TYPE_BINARY : CS_TYPE_INVALID);
-      }
-    } else if (!character.present) {
-      data_type.set_precision(type.precision);
-      data_type.set_scale(type.scale);
-      data_type.set_zero_fill(type.zerofill);
-    } else {
-      if (character.set_length) {
-        data_type.set_length(character.length);
-      }
-      if (ob_is_text_tc(object_type)) {
-        data_type.set_scale(type.scale);
-      }
-      if (character.binary_encoding) {
-        data_type.set_charset_type(CHARSET_BINARY);
-        data_type.set_collation_type(CS_TYPE_BINARY);
-      } else {
-        ObCharsetType charset = CHARSET_INVALID;
-        ObCollationType collation = CS_TYPE_INVALID;
-        const ObString charset_name(syntax_text(character.charset));
-        const ObString collation_name(syntax_text(character.collation));
-        if (character.has_charset && CHARSET_INVALID == (charset = ObCharset::charset_type(charset_name))) {
-          ret = OB_ERR_UNKNOWN_CHARSET;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset_name.length(), charset_name.ptr());
-        } else if (character.has_collation && CS_TYPE_INVALID == (collation = ObCharset::collation_type(collation_name))) {
-          ret = OB_ERR_UNKNOWN_COLLATION;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, collation_name.length(), collation_name.ptr());
-        } else if (character.length_error_limit > 0) {
-          ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier.convert(ident_name), character.length_error_limit);
-        } else {
-          data_type.set_charset_type(charset);
-          data_type.set_collation_type(collation);
-          data_type.set_binary_collation(character.binary_collation);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
-                                       const ObString &ident_name,
-                                       ObDataType &data_type,
-                                       bool is_for_pl_type,
-                                       bool enable_decimal_int_type,
-                                       bool enable_mysql_compatible_dates,
-                                       bool convert_real_type_to_decimal,
-                                       ObGeoType *geometry_type)
-{
-  const command::ColumnTypeOptions options{enable_decimal_int_type, convert_real_type_to_decimal,
-                                            enable_mysql_compatible_dates, is_for_pl_type};
-  const auto bound = command::bind_column_type(type_node, options);
-  const int ret = apply_bound_column_type(bound, ident_name, data_type);
-  if (OB_SUCCESS == ret && geometry_type != nullptr) {
-    *geometry_type = static_cast<ObGeoType>(bound.geometry_subtype);
-  }
   return ret;
 }
 
@@ -4477,108 +3027,6 @@ int ObResolverUtils::set_parallel_info(sql::ObSQLSessionInfo &session_info,
   return ret;
 }
 
-int ObResolverUtils::resolve_external_symbol(common::ObIAllocator &allocator,
-                                             sql::ObRawExprFactory &expr_factory,
-                                             sql::ObSQLSessionInfo &session_info,
-                                             share::schema::ObSchemaGetterGuard &schema_guard,
-                                             common::ObMySQLProxy *sql_proxy,
-                                             ExternalParams *extern_param_info,
-                                             pl::ObPLBlockNS *ns,
-                                             ObQualifiedName &q_name,
-                                             ObIArray<ObQualifiedName> &columns,
-                                             ObIArray<ObRawExpr*> &real_exprs,
-                                             ObRawExpr *&expr,
-                                             pl::ObPLPackageGuard *package_guard,
-                                             const ParamStore *params,
-                                             bool is_prepare_protocol,
-                                             bool is_check_mode,
-                                             bool is_sql_scope,
-                                             ObIArray<ObSchemaObjVersion> *dep_tbl)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == package_guard) {
-    // patch bugfix from 42x: 55397384
-    if (NULL != session_info.get_cur_exec_ctx()
-        && NULL != session_info.get_cur_exec_ctx()->get_sql_ctx()) { // bypass tmp ObExecContext
-      OZ (session_info.get_cur_exec_ctx()->get_package_guard(package_guard));
-      CK (OB_NOT_NULL(package_guard));
-    } else {
-      ret = OB_ERR_SP_UNDECLARED_VAR;
-      if (q_name.access_idents_.count() >= 0) {
-        ret = OB_ERR_SP_UNDECLARED_VAR;
-        LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR,
-                       q_name.access_idents_.at(0).access_name_.length(),
-                       q_name.access_idents_.at(0).access_name_.ptr());
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_SUCC(ret)) {
-      pl::ObPLResolver pl_resolver(allocator,
-                                  session_info,
-                                  schema_guard,
-                                  *package_guard,
-                                  NULL == sql_proxy ? (NULL == ns ? *GCTX.sql_proxy_ : ns->get_external_ns()->get_resolve_ctx().sql_proxy_) : *sql_proxy,
-                                  session_info.get_cur_exec_ctx()->get_plan_cache(),
-                                  session_info.get_cur_exec_ctx()->get_pl_sql_runtime(),
-                                  session_info.get_cur_exec_ctx()->get_pl_engine(),
-                                  session_info.get_cur_exec_ctx()->get_srs_provider(),
-                                  session_info.get_cur_exec_ctx()->get_lob_read_service(),
-                                  expr_factory,
-                                  NULL == ns ? NULL : ns->get_external_ns()->get_parent_ns(),
-                                  is_prepare_protocol,
-                                  is_check_mode,
-                                  is_sql_scope,
-                                  params/*param store*/,
-                                  extern_param_info);
-      HEAP_VAR(pl::ObPLFunctionAST, func_ast, allocator) {
-        if (OB_FAIL(pl::ObPLBuilder::init_anonymous_ast(func_ast,
-                                                        allocator,
-                                                        session_info,
-                                                        *session_info.get_cur_exec_ctx()->get_plan_cache(),
-                                                        session_info.get_cur_exec_ctx()->get_srs_provider(),
-                                                        session_info.get_cur_exec_ctx()->get_lob_read_service(),
-                                                        NULL == sql_proxy ? (NULL == ns ? *GCTX.sql_proxy_ : ns->get_external_ns()->get_resolve_ctx().sql_proxy_) : *sql_proxy,
-                                                        schema_guard,
-                                                        *package_guard,
-                                                        params,
-                                                        false))) {
-        } else if (OB_FAIL(pl_resolver.init(func_ast))) {
-        } else if (NULL != ns) {
-          pl_resolver.get_current_namespace() = *ns;
-        }
-
-        if (OB_SUCC(ret)) {
-          ObPLDependencyGuard switch_guard(&pl_resolver.get_external_ns(), pl_resolver.get_current_namespace().get_external_ns());
-          if (OB_FAIL(pl_resolver.resolve_qualified_name(q_name, columns, real_exprs, func_ast, expr))) {
-            if (is_check_mode) {
-              LOG_INFO("failed to resolve var", K(q_name), K(ret));
-            } else {
-              LOG_WARN_IGNORE_COL_NOTFOUND(ret, "failed to resolve var", K(q_name), K(ret));
-            }
-          } else if (OB_ISNULL(expr)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!expr->is_const_raw_expr()
-                      && !expr->is_obj_access_expr()
-                      && !expr->is_sys_func_expr()
-                      && !expr->is_udf_expr()
-                      && T_FUN_PL_GET_CURSOR_ATTR != expr->get_expr_type()) {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_WARN("expr type is invalid", K(expr->get_expr_type()));
-          }
-          if (OB_SUCC(ret) && OB_NOT_NULL(dep_tbl)) {
-            for (int64_t i = 0; OB_SUCC(ret) && i < func_ast.get_dependency_table().count(); ++i) {
-              OZ (dep_tbl->push_back(func_ast.get_dependency_table().at(i)));
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObResolverUtils::revert_external_param_info(ExternalParams &param_infos, ObRawExprFactory &expr_factory, ObRawExpr *expr)
 {
   int ret = OB_SUCCESS;
@@ -4776,18 +3224,6 @@ int ObResolverUtils::check_select_item_subquery(ObSelectStmt &stmt,
     }
   }
   return ret;
-}
-
-int ObResolverUtils::set_direction_by_mode(const peg::Node &sort_node, OrderItem &order_item)
-{
-  const bool descending = peg::sort_direction(sort_node) == peg::SortDirection::Descending;
-  const auto nulls = peg::sort_null_placement(sort_node);
-  const bool nulls_first = nulls == peg::NullPlacement::First
-      || (nulls == peg::NullPlacement::Default && !descending);
-  order_item.order_type_ = descending
-      ? (nulls_first ? NULLS_FIRST_DESC : NULLS_LAST_DESC)
-      : (nulls_first ? NULLS_FIRST_ASC : NULLS_LAST_ASC);
-  return OB_SUCCESS;
 }
 
 int ObResolverUtils::uv_check_select_item_subquery(const TableItem &table_item,
@@ -5070,37 +3506,6 @@ ObString ObResolverUtils::get_stmt_type_string(stmt::StmtType stmt_type)
           stmt_type_string[stmt::get_stmt_type_idx(stmt_type)] : ObString::make_empty_string());
 }
 
-int ObResolverUtils::get_select_into_clause(const peg::Node &query,
-                                                peg::IntoKind &kind,
-                                                rust::Slice<const peg::Node> &variables,
-                                                bool top_level)
-{
-  int ret = OB_SUCCESS;
-  kind = peg::IntoKind::Absent;
-  if (query.kind() == peg::NodeKind::Select) {
-    const auto operands = peg::query_set_operands(query);
-    if (operands.empty()) {
-      kind = peg::query_into_kind(query);
-      variables = peg::query_into_variables(query);
-    } else {
-      for (size_t i = 0; OB_SUCC(ret) && i < operands.size(); ++i) {
-        peg::IntoKind child_kind = peg::IntoKind::Absent;
-        rust::Slice<const peg::Node> child_variables;
-        OZ (SMART_CALL(get_select_into_clause(operands[i], child_kind, child_variables, false)));
-        if (OB_SUCC(ret) && child_kind != peg::IntoKind::Absent) {
-          if (top_level && i + 1 == operands.size()) {
-            kind = child_kind;
-            variables = child_variables;
-          } else {
-            ret = OB_ERR_SET_USAGE;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObResolverUtils::check_duplicated_column(ObSelectStmt &select_stmt,
                                              bool can_skip/*default false*/)
 {
@@ -5272,76 +3677,6 @@ int ObResolverUtils::check_secure_path(const common::ObString &secure_file_priv,
   return ret;
 }
 
-double ObResolverUtils::strntod(const char *str, size_t str_len,
-                                ObItemType type, char **endptr, int *err)
-{
-  double result = 0.0;
-  if ((ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str,
-                    str_len,"BINARY_DOUBLE_NAN", strlen("BINARY_DOUBLE_NAN")) == 0)
-            || (ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str,
-                    str_len, "BINARY_FLOAT_NAN", strlen("BINARY_FLOAT_NAN")) == 0)
-            || (ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str,
-                    str_len, "-BINARY_FLOAT_NAN", strlen("-BINARY_FLOAT_NAN")) == 0)
-            || (ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str,
-                    str_len, "-BINARY_DOUBLE_NAN", strlen("-BINARY_DOUBLE_NAN")) == 0)) {
-    result = NAN;
-  } else if ((ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str, str_len,
-                            "BINARY_DOUBLE_INFINITY", strlen("BINARY_DOUBLE_INFINITY")) == 0)
-           || (ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str, str_len,
-                            "BINARY_FLOAT_INFINITY", strlen("BINARY_FLOAT_INFINITY")) == 0)) {
-    result = INFINITY;
-  } else if ((ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str, str_len,
-                            "-BINARY_DOUBLE_INFINITY", strlen("-BINARY_DOUBLE_INFINITY")) == 0)
-           || (ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, str, str_len,
-                            "-BINARY_FLOAT_INFINITY", strlen("-BINARY_FLOAT_INFINITY")) == 0)) {
-    result = -INFINITY;
-  } else {
-    result = ObCharset::strntodv2(str, str_len, endptr, err);
-  }
-  return result;
-}
-
-
-int ObResolverUtils::resolve_default_value_and_expr_from_select_item(const SelectItem &select_item,
-                                                                     ColumnItem &column_item,
-                                                                     const ObSelectStmt *stmt)
-{
-  int ret = OB_SUCCESS;
-  ObColumnRefRawExpr *column_expr = NULL;
-  ColumnItem *tmp_column_item = NULL;
-  if (OB_ISNULL(select_item.expr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (select_item.expr_->is_column_ref_expr()) {
-    if (NULL == (column_expr = static_cast<ObColumnRefRawExpr *>(select_item.expr_))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (NULL == (tmp_column_item = stmt->get_column_item_by_id(column_expr->get_table_id(), column_expr->get_column_id()))) {
-      ret = OB_ERR_BAD_FIELD_ERROR;
-    } else {
-      column_item.set_default_value(tmp_column_item->default_value_);
-      column_item.set_default_value_expr(tmp_column_item->default_value_expr_);
-    }
-  } else if (select_item.expr_->is_win_func_expr()) {
-    const ObWinFunRawExpr *win_expr = reinterpret_cast<const ObWinFunRawExpr*>(select_item.expr_);
-    if (T_WIN_FUN_RANK == win_expr->get_func_type() ||
-        T_WIN_FUN_DENSE_RANK == win_expr->get_func_type() ||
-        T_WIN_FUN_ROW_NUMBER == win_expr->get_func_type()) {
-      ObObj temp_default;
-      temp_default.set_uint64(0);
-      column_item.set_default_value(temp_default);
-    } else if (T_WIN_FUN_CUME_DIST == win_expr->get_func_type() ||
-               T_WIN_FUN_PERCENT_RANK == win_expr->get_func_type()) {
-      ObObj temp_default;
-      temp_default.set_double(0);
-      column_item.set_default_value(temp_default);
-    } else {
-      //do nothing
-    }
-  } else {
-    //do nothing
-  }
-  return ret;
-}
-
 int ObResolverUtils::check_whether_assigned(const ObDMLStmt *stmt,
                                             const common::ObIArray<ObAssignment> &assigns,
                                             uint64_t table_id,
@@ -5466,163 +3801,6 @@ bool ObResolverUtils::in_updatable_view_path(const TableItem &table_item,
     }
   }
   return in_path;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-int ObResolverUtils::resolver_param(ObPlanCacheCtx &pc_ctx,
-                                    ObSQLSessionInfo &session,
-                                    const ParamStore &phy_ctx_params,
-                                    const stmt::StmtType stmt_type,
-                                    const ObCharsetType param_charset_type,
-                                    const ObBitSet<> &neg_param_index,
-                                    const ObBitSet<> &not_param_index,
-                                    const ObBitSet<> &must_be_positive_idx,
-                                    const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                    const ObPCParam *pc_param,
-                                    const int64_t param_idx,
-                                    const bool enable_mysql_compatible_dates,
-                                    ObObjParam &obj_param,
-                                    bool &is_param,
-                                    const bool enable_decimal_int)
-{
-  int ret = OB_SUCCESS;
-  const LiteralToken *literal = nullptr;
-  ObString literal_prefix;
-  obj_param.reset();
-  if (OB_ISNULL(pc_param) || OB_ISNULL(literal = pc_param->literal_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (not_param_index.has_member(param_idx)) {
-    is_param = false;
-    SQL_PC_LOG(TRACE, "not_param", K(param_idx), K(literal->text));
-  } else {
-    ObString charset_name;
-    const ObString *charset = nullptr;
-    if ((literal->kind == peg::LiteralKind::Binary || literal->kind == peg::LiteralKind::String)
-        && param_charset_type != CHARSET_INVALID) {
-      charset_name = ObString::make_string(ObCharset::charset_name(param_charset_type));
-      charset = &charset_name;
-    }
-    if (literal->kind == peg::LiteralKind::Placeholder) {
-      const int64_t idx = static_cast<int64_t>(literal->integer);
-      CK (idx >= 0 && idx < phy_ctx_params.count());
-      OX (obj_param.set_is_boolean(phy_ctx_params.at(idx).is_boolean()));
-    }
-    const LiteralDecodeOptions options{{stmt_type, enable_decimal_int, false,
-        fmt_int_or_ch_decint_idx.has_member(param_idx), session.get_min_const_integer_precision()},
-        static_cast<ObCollationType>(session.get_local_collation_connection()),
-        session.get_timezone_info(), session.get_sql_mode(), share::COMPAT_MYSQL57,
-        enable_mysql_compatible_dates, false, charset,
-        neg_param_index.has_member(param_idx) ? NumericSignMode::CompactNegative : NumericSignMode::Source};
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(resolve_literal(*literal, options, pc_ctx.allocator_, obj_param, literal_prefix))) {
-    } else if (FALSE_IT(obj_param.set_raw_text_info(static_cast<int32_t>(pc_param->source_offset_),
-                                                   literal->source.length()))) {
-    } else if (ob_is_numeric_type(obj_param.get_type()) && must_be_positive_idx.has_member(param_idx)
-               && !obj_param.is_boolean() && obj_param.is_integer_type()
-               && !peg::integer_literal_is_nonnegative(obj_param.get_int(),
-                   rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(literal->text.ptr()),
-                                             literal->text.length()))) {
-      ret = OB_ERR_UNEXPECTED;
-      pc_ctx.should_add_plan_ = false;
-    }
-    is_param = true;
-    LOG_DEBUG("is_param", K(param_idx), K(obj_param), K(literal->text));
-  }
-  return ret;
-}
-
-
-
-int ObResolverUtils::fast_get_param_type(const peg::Node &node,
-                                         const ParameterBinding *binding,
-                                         const ParamStore *param_store,
-                                         const ObCollationType connect_collation,
-                                         const ObCollationType nchar_collation,
-                                         const ObCollationType server_collation,
-                                         const bool enable_decimal_int,
-                                         ObIAllocator &alloc,
-                                         ObObjType &obj_type,
-                                         ObCollationType &coll_type,
-                                         ObCollationLevel &coll_level)
-{
-  int ret = OB_SUCCESS;
-  if (binding != nullptr || node.kind() == peg::NodeKind::Parameter) {
-    const int64_t parameter_index = binding != nullptr ? binding->parameter_index : peg::placeholder_index(node);
-    if (OB_ISNULL(param_store) || parameter_index < 0 || parameter_index >= param_store->count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObObjMeta &meta = param_store->at(parameter_index).get_param_meta();
-      obj_type = meta.get_type();
-      coll_type = meta.get_collation_type();
-      coll_level = meta.get_collation_level();
-    }
-  } else if (peg::is_literal(node)) {
-    const auto literal = peg::expression_literal(node);
-    coll_type = CS_TYPE_BINARY;
-    coll_level = CS_LEVEL_NUMERIC;
-    switch (literal.kind) {
-      case peg::LiteralKind::String:
-      case peg::LiteralKind::NationalString: {
-        obj_type = ObVarcharType;
-        coll_level = CS_LEVEL_COERCIBLE;
-        if (literal.text.size() > OB_MAX_LONGTEXT_LENGTH) {
-          ret = OB_ERR_INVALID_INPUT_ARGUMENT;
-        } else if (!literal.charset.empty()) {
-          ObString charset(syntax_text(literal.charset));
-          coll_type = ObCharset::get_default_collation(ObCharset::charset_type(charset.trim()));
-        } else {
-          coll_type = literal.kind == peg::LiteralKind::NationalString && !literal.concatenated
-              ? CS_TYPE_UTF8MB4_GENERAL_CI : connect_collation;
-        }
-        break;
-      }
-      case peg::LiteralKind::Integer: obj_type = ObIntType; break;
-      case peg::LiteralKind::Unsigned: obj_type = ObUInt64Type; break;
-      case peg::LiteralKind::Float: obj_type = ObDoubleType; break;
-      case peg::LiteralKind::Boolean: obj_type = ObTinyIntType; break;
-      case peg::LiteralKind::Binary: obj_type = ObHexStringType; break;
-      case peg::LiteralKind::Null: obj_type = ObNullType; break;
-      case peg::LiteralKind::Date: obj_type = ObDateType; break;
-      case peg::LiteralKind::Time: obj_type = ObTimeType; break;
-      case peg::LiteralKind::Timestamp: obj_type = ObDateTimeType; break;
-      case peg::LiteralKind::Decimal: {
-        bool use_decimal_int = false;
-        const int event_ret = OB_E(EventTable::EN_ENABLE_ORA_DECINT_CONST) OB_SUCCESS;
-        if (event_ret == OB_SUCCESS && enable_decimal_int) {
-          int16_t precision = PRECISION_UNKNOWN_YET;
-          int16_t scale = SCALE_UNKNOWN_YET;
-          int32_t length = 0;
-          ObDecimalInt *decimal = nullptr;
-          OZ (wide::from_string(syntax_text(literal.text).ptr(), literal.text.size(), alloc,
-                               scale, precision, length, decimal));
-          use_decimal_int = precision <= OB_MAX_DECIMAL_POSSIBLE_PRECISION
-              && scale <= OB_MAX_DECIMAL_POSSIBLE_PRECISION && scale >= 0
-              && precision >= scale && precision <= OB_MAX_NUMBER_PRECISION;
-        }
-        obj_type = use_decimal_int ? ObDecimalIntType : ObNumberType;
-        break;
-      }
-      default: ret = OB_ERR_UNEXPECTED; break;
-    }
-    if (OB_SUCC(ret) && (obj_type == ObMaxType || coll_type == CS_TYPE_INVALID
-                        || coll_level == CS_LEVEL_INVALID)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
 }
 
 int ObResolverUtils::create_values_table_query(ObSQLSessionInfo *session_info,

@@ -22,7 +22,7 @@
 #include "sql/engine/cmd/ob_user_cmd_executor.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/resolver/dcl/access_privilege_stmt.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 #include "share/ob_debug_sync.h"
 
 namespace oceanbase::sql

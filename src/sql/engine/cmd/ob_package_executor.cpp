@@ -20,7 +20,7 @@
 #include "query/command/ob_root_command_service.h"
 #include "sql/resolver/ddl/ob_create_package_stmt.h"
 #include "sql/engine/ob_exec_context.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase
 {

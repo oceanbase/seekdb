@@ -27,7 +27,7 @@
 #include "data_plane/scheduler/ob_dag_warning_history.h"
 #include "sql/pl/pl_cache/ob_pl_cache_mgr.h"
 #include "sql/plan_cache/ob_ps_cache.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase
 {

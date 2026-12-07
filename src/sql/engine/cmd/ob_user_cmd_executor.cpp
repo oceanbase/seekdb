@@ -27,7 +27,7 @@
 #include "sql/resolver/dcl/ob_set_password_stmt.h"
 #include "sql/resolver/dcl/role_membership_stmt.h"
 #include "sql/engine/ob_exec_context.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase
 {
