@@ -58,6 +58,9 @@ public:
   int prepare_startup_replay(bool &required, uint64_t &target);
   int read_startup_replay_target(bool &required, uint64_t &target);
   int resume_startup_promotion();
+  int prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us);
+  int prepare_primary_storage(int64_t deadline_us);
+  int publish_primary_storage();
   int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
@@ -142,6 +145,21 @@ int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
 int StandbyModule::resume_startup_promotion()
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->resume_startup_promotion();
+}
+
+int StandbyModule::prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_promotion_replay(cutover_scn, deadline_us);
+}
+
+int StandbyModule::prepare_primary_storage(int64_t deadline_us)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_primary_storage(deadline_us);
+}
+
+int StandbyModule::publish_primary_storage()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->publish_primary_storage();
 }
 
 int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
@@ -433,6 +451,45 @@ int StandbyModule::Impl::resume_startup_promotion_()
 int StandbyModule::Impl::resume_startup_promotion()
 {
   return is_inited_ ? resume_startup_promotion_() : OB_NOT_INIT;
+}
+
+int StandbyModule::Impl::prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  share::SCN target;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(target.convert_for_logservice(cutover_scn))) {
+  } else {
+    ret = log_sync_service_.prepare_persisted_promotion(target, deadline_us);
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::prepare_primary_storage(int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ObStandbyRoleTransitionService::prepare_primary_storage(deadline_us))) {
+  } else {
+    host_->reset_max_id_cache();
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::publish_primary_storage()
+{
+  int ret = OB_SUCCESS;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (!share::server_is_write_enabled()
+             && OB_FAIL(ObStandbyRoleTransitionService::publish_primary_storage())) {
+  } else {
+    standby_profile_ = false;
+    resume_pending_promotion_ = false;
+  }
+  return ret;
 }
 
 int StandbyModule::Impl::prepare_startup_replay(bool &required, uint64_t &target)

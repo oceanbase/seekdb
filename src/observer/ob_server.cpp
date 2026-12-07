@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "lib/file/path_operations.h"
+#include "share/ob_debug_sync.h"
 #include "share/io_request.h"
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
@@ -2349,12 +2350,41 @@ int32_t EngineRuntime::read_startup_replay_target(bool &required, uint64_t &targ
   return state_->engine.standby_module_->read_startup_replay_target(required, target);
 }
 
-int32_t EngineRuntime::resume_standby_promotion() noexcept
+const local::Store &EngineRuntime::role_store() const noexcept
+{
+  return state_->engine.local_store_.handle();
+}
+
+int32_t EngineRuntime::prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us) noexcept
 {
   if (state_->phase != State::Phase::Syncing) {
     return OB_STATE_NOT_MATCH;
   }
-  return state_->engine.standby_module_->resume_startup_promotion();
+  return state_->engine.standby_module_->prepare_promotion_replay(cutover_scn, deadline_us);
+}
+
+int32_t EngineRuntime::prepare_primary_storage(int64_t deadline_us) noexcept
+{
+  if (state_->phase != State::Phase::Syncing) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return state_->engine.standby_module_->prepare_primary_storage(deadline_us);
+}
+
+int32_t EngineRuntime::after_promotion_commit() noexcept
+{
+  if (state_->phase != State::Phase::Syncing) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return DEBUG_SYNC(common::AFTER_STANDBY_PRIMARY_ROLE_COMMITTED);
+}
+
+int32_t EngineRuntime::publish_primary_storage() noexcept
+{
+  if (state_->phase != State::Phase::Syncing) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return state_->engine.standby_module_->publish_primary_storage();
 }
 
 int32_t EngineRuntime::read_startup_replay(bool &available, uint64_t &replayed) const noexcept

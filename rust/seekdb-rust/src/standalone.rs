@@ -221,6 +221,7 @@ fn serve(
             session_overrides,
             embedded_client_lease,
             standby,
+            (&schema_requests, &standby_log_poll),
         )
     })();
     let replication_stopped = standby_log_poll
@@ -609,6 +610,7 @@ fn start_service(
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
     standby: Option<&StorageReplayProfile>,
+    recovery_workers: (&SchemaRefreshRequests, &StandbyLogPoll),
 ) -> Result<(), String> {
     engine_status(
         "start storage replay wait",
@@ -622,7 +624,7 @@ fn start_service(
     {
         return Ok(());
     }
-    if !wait_for_storage_replay(storage.as_mut(), standby)? {
+    if !wait_for_storage_replay(storage.as_mut(), standby, recovery_workers)? {
         return Ok(());
     }
     if storage.in_recovery() {
@@ -690,12 +692,13 @@ fn catalog_reached_baseline(storage: Pin<&mut EngineRuntime>) -> bool {
 fn wait_for_storage_replay(
     mut storage: Pin<&mut EngineRuntime>,
     standby: Option<&StorageReplayProfile>,
+    recovery_workers: (&SchemaRefreshRequests, &StandbyLogPoll),
 ) -> Result<bool, String> {
     let mut required = false;
     let mut target = 0;
     if let Some(profile) = standby {
         if profile.resume_promotion {
-            engine_status("resume standby promotion", storage.as_mut().resume_standby_promotion())?;
+            resume_standby_promotion(storage.as_mut(), recovery_workers)?;
         } else {
             engine_status(
                 "read storage replay target",
@@ -728,6 +731,46 @@ fn wait_for_storage_replay(
     }
     engine_status("finish storage replay", storage.finish_startup_replay())?;
     Ok(true)
+}
+
+// Only the startup thread can operate on this engine before replay completes.
+// No SQL or replication listener can concurrently change the durable role.
+fn resume_standby_promotion(
+    mut storage: Pin<&mut EngineRuntime>,
+    (schema_refresh, log_poll): (&SchemaRefreshRequests, &StandbyLogPoll),
+) -> Result<(), String> {
+    use config::config::{internal_sql_execute_timeout, server_role_state, update_server_role_state};
+
+    let role = server_role_state().ok_or("standby promotion intent is missing")?;
+    if role == RoleState::stable(Role::Primary) {
+        return engine_status("publish committed primary storage", storage.publish_primary_storage());
+    }
+    let Some((Role::Primary, cutover)) = role.transition() else {
+        return Err("standby promotion intent is invalid".into());
+    };
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?;
+    let deadline_us = i64::try_from(now.as_micros())
+        .map_err(|error| error.to_string())?
+        .saturating_add(internal_sql_execute_timeout());
+    engine_status(
+        "prepare standby promotion replay",
+        storage.as_mut().prepare_promotion_replay(cutover.get(), deadline_us),
+    )?;
+
+    let log_stopped = log_poll.stop();
+    schema_refresh.stop_standby_refresh();
+    schema_refresh.wait_standby_refresh();
+    if !log_stopped {
+        return Err("standby log worker did not stop cleanly".to_owned());
+    }
+
+    engine_status("prepare primary storage", storage.as_mut().prepare_primary_storage(deadline_us))?;
+    let store = storage.role_store().kv().map_err(|error| format!("open role store: {error}"))?;
+    update_server_role_state(store, RoleState::stable(Role::Primary))
+        .map_err(|error| format!("commit primary role: {error}"))?;
+    engine_status("after primary role commit", storage.as_mut().after_promotion_commit())?;
+    engine_status("publish primary storage", storage.publish_primary_storage())
 }
 
 fn wait_until_ready(mut ready: impl FnMut() -> bool) -> io::Result<bool> {

@@ -46,6 +46,8 @@ public:
   void destroy();
   int execute(const share::ObTenantRoleTransitionOp op, const bool is_verify) override;
   int resume_pending_promotion();
+  static int prepare_primary_storage(int64_t deadline_us);
+  static int publish_primary_storage();
 
 private:
   lib::ObMutex lock_;

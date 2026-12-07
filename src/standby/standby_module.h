@@ -49,6 +49,9 @@ public:
   int prepare_startup_replay(bool &required, uint64_t &target);
   int read_startup_replay_target(bool &required, uint64_t &target);
   int resume_startup_promotion();
+  int prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us);
+  int prepare_primary_storage(int64_t deadline_us);
+  int publish_primary_storage();
   int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();

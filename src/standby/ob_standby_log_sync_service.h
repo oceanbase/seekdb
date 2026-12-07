@@ -53,6 +53,7 @@ public:
   int prepare_promotion(const bool is_failover, share::SCN &target_scn);
   void cancel_promotion_preparation();
   int prepare_persisted_promotion(const share::SCN &target_scn);
+  int prepare_persisted_promotion(const share::SCN &target_scn, int64_t deadline_us);
   int set_startup_target_scn(const share::SCN &target_scn);
   int wait_startup_replay(const std::function<bool()> &is_stopping);
   int wait_external_startup_replay(const std::function<bool()> &is_stopping);
@@ -72,7 +73,6 @@ private:
   int validate_switch_to_primary_(const bool is_failover);
   int prepare_promotion_(const bool is_failover, share::SCN &target_scn);
   void cancel_promotion_preparation_();
-  int prepare_persisted_promotion_(const share::SCN &target_scn);
   int set_startup_target_scn_(const share::SCN &target_scn);
   int wait_startup_replay_(const std::function<bool()> &is_stopping, bool require_timer);
   int read_startup_target_(share::SCN &target, bool require_timer);

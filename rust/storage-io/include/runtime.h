@@ -178,7 +178,11 @@ public:
   bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;
   int32_t read_startup_replay_target(bool &required, uint64_t &target) const noexcept;
-  int32_t resume_standby_promotion() noexcept;
+  const local::Store &role_store() const noexcept;
+  int32_t prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us) noexcept;
+  int32_t prepare_primary_storage(int64_t deadline_us) noexcept;
+  int32_t after_promotion_commit() noexcept;
+  int32_t publish_primary_storage() noexcept;
   int32_t read_startup_replay(bool &available, uint64_t &replayed) const noexcept;
   int32_t finish_startup_replay() noexcept;
   int32_t check_read_clock(bool &readable) const noexcept;

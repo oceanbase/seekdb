@@ -435,7 +435,15 @@ pub mod ffi {
             required: &mut bool,
             target: &mut u64,
         ) -> i32;
-        fn resume_standby_promotion(self: Pin<&mut EngineRuntime>) -> i32;
+        fn role_store(self: &EngineRuntime) -> &Store;
+        fn prepare_promotion_replay(
+            self: Pin<&mut EngineRuntime>,
+            cutover_scn: u64,
+            deadline_us: i64,
+        ) -> i32;
+        fn prepare_primary_storage(self: Pin<&mut EngineRuntime>, deadline_us: i64) -> i32;
+        fn after_promotion_commit(self: Pin<&mut EngineRuntime>) -> i32;
+        fn publish_primary_storage(self: Pin<&mut EngineRuntime>) -> i32;
         fn read_startup_replay(self: &EngineRuntime, available: &mut bool, replayed: &mut u64) -> i32;
         fn finish_startup_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn check_read_clock(self: &EngineRuntime, readable: &mut bool) -> i32;

@@ -174,6 +174,9 @@ int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
 }
 
 int StandbyModule::resume_startup_promotion() { return OB_NOT_SUPPORTED; }
+int StandbyModule::prepare_promotion_replay(uint64_t, int64_t) { return OB_NOT_SUPPORTED; }
+int StandbyModule::prepare_primary_storage(int64_t) { return OB_NOT_SUPPORTED; }
+int StandbyModule::publish_primary_storage() { return OB_NOT_SUPPORTED; }
 
 int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
 {

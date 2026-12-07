@@ -162,7 +162,7 @@ int ObStandbyLogSyncService::validate_switch_to_primary(const bool is_failover)
 int ObStandbyLogSyncService::prepare_persisted_promotion(
     const share::SCN &target_scn)
 {
-  return prepare_persisted_promotion_(target_scn);
+  return prepare_persisted_promotion(target_scn, 0);
 }
 
 int ObStandbyLogSyncService::set_startup_target_scn(const share::SCN &target_scn)
@@ -777,17 +777,16 @@ int ObStandbyLogSyncService::prepare_promotion_(
   return ret;
 }
 
-int ObStandbyLogSyncService::prepare_persisted_promotion_(
-    const share::SCN &target_scn)
+int ObStandbyLogSyncService::prepare_persisted_promotion(
+    const share::SCN &target_scn, const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard sync_guard(sync_lock_);
   share::SCN local_end_scn;
   share::SCN local_sync_scn;
-  const int64_t deadline_us = THIS_WORKER.is_timeout_ts_valid()
-      ? THIS_WORKER.get_timeout_ts()
+  const int64_t replay_deadline = deadline_us != 0 ? deadline_us
+      : THIS_WORKER.is_timeout_ts_valid() ? THIS_WORKER.get_timeout_ts()
       : common::ObTimeUtility::current_time() + config_->operation_timeout_us_;
-
   if (!target_scn.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid persisted promotion target", KR(ret), K(target_scn));
@@ -806,7 +805,7 @@ int ObStandbyLogSyncService::prepare_persisted_promotion_(
     }
   }
 
-  if (OB_SUCC(ret) && OB_FAIL(wait_local_replay_(deadline_us))) {
+  if (OB_SUCC(ret) && OB_FAIL(wait_local_replay_(replay_deadline))) {
     LOG_WARN("failed to wait local replay before promotion", KR(ret), K(target_scn));
   } else if (OB_SUCC(ret)
              && OB_FAIL(get_local_progress(local_end_scn, local_sync_scn))) {
