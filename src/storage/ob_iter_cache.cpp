@@ -89,7 +89,7 @@ void ObIterCache::free(ObIterCacheType type, void *ptr)
 void *iter_alloc(ObIterCacheType type, int64_t size)
 {
   void *ptr = nullptr;
-  sql::ObSQLSessionInfo *session = THIS_WORKER.get_session();
+  auto *session = lib::Worker::registered_session();
   if (OB_NOT_NULL(session)) {
     ObIterCache *cache = static_cast<ObIterCache *>(
         query::ObSessionAccess::get_iter_cache(session));
@@ -108,7 +108,7 @@ void iter_free(ObIterCacheType type, void *ptr)
   if (OB_ISNULL(ptr)) {
     return;
   }
-  sql::ObSQLSessionInfo *session = THIS_WORKER.get_session();
+  auto *session = lib::Worker::registered_session();
   if (OB_NOT_NULL(session)) {
     ObIterCache *cache = static_cast<ObIterCache *>(
         query::ObSessionAccess::get_iter_cache(session));

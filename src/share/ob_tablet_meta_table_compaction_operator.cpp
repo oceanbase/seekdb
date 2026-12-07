@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE
+#include "lib/worker.h"
 #include "rust/config.h"
 #include "ob_tablet_meta_table_compaction_operator.h"
 #include "share/tablet/ob_tablet_table_operator.h"
@@ -230,7 +231,7 @@ int ObTabletMetaTableCompactionOperator::get_estimated_timeout_us(
       store, tablet_count))) {
   } else {
     estimated_timeout_us = tablet_count * 1000L; // 1ms for each tablet
-    estimated_timeout_us = MAX(estimated_timeout_us, THIS_WORKER.get_timeout_remain());
+    estimated_timeout_us = MAX(estimated_timeout_us, lib::Worker::remaining_timeout_for_thread());
     estimated_timeout_us = MIN(estimated_timeout_us, 3LL * 3600 * 1000 * 1000L);
     estimated_timeout_us = MAX(estimated_timeout_us, config::rpc_timeout());
   }

@@ -94,6 +94,7 @@ public:
   OB_INLINE void set_ntp_offset(int64_t offset) { ntp_offset_ = offset; }
   OB_INLINE int64_t get_ntp_offset() const { return ntp_offset_; }
   int64_t get_timeout_remain() const;
+  static int64_t remaining_timeout_for_thread();
   bool is_timeout() const;
 
   // check wait is disabled if f is true
@@ -102,6 +103,10 @@ public:
 
   OB_INLINE void set_session(sql::ObSQLSessionInfo* session) { session_ = session; }
   OB_INLINE sql::ObSQLSessionInfo *get_session() { return session_; }
+  static sql::ObSQLSessionInfo *registered_session()
+  {
+    return self_ != nullptr ? self_->get_session() : nullptr;
+  }
 
 public:
   static LogReductionMode get_log_reduction_mode();

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include "lib/worker.h"
 #include "rust/config.h"
 #include "ob_micro_block_cache.h"
 #include "src/storage/meta_mem/ob_tablet_pointer.h"
@@ -842,7 +843,7 @@ int ObIMicroBlockCache::prefetch(
     read_info.io_desc_.set_sys_module_id(ObIOModule::MICRO_BLOCK_CACHE_IO);
     read_info.offset_ = idx_row.get_block_offset();
     read_info.size_ = idx_row.get_block_size();
-    read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
+    read_info.io_timeout_ms_ = max(lib::Worker::remaining_timeout_for_thread() / 1000, 0);
 
     if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
       STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));
@@ -878,7 +879,7 @@ int ObIMicroBlockCache::prefetch(
   read_info.io_desc_.set_sys_module_id(ObIOModule::MICRO_BLOCK_CACHE_IO);
   read_info.offset_ = offset;
   read_info.size_ = size;
-  read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
+  read_info.io_timeout_ms_ = max(lib::Worker::remaining_timeout_for_thread() / 1000, 0);
 
   if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
     STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));

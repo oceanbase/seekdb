@@ -94,6 +94,12 @@ int64_t Worker::get_timeout_remain() const
   return timeout_ts_ - ObTimeUtility::current_time();
 }
 
+int64_t Worker::remaining_timeout_for_thread()
+{
+  const auto *worker = self_;
+  return worker != nullptr ? worker->get_timeout_remain() : INT64_MAX - ObTimeUtility::current_time();
+}
+
 bool Worker::is_timeout() const
 {
   // The deadline must be compared against the precise clock: ObClockGenerator::getClock()
