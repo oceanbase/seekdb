@@ -2776,7 +2776,7 @@ void CatalogRefreshStorage::restore_cache_version(int64_t version) noexcept
   if (cache != nullptr) {
     cache->set_schema_version(version);
   } else {
-    LOG_ERROR("schema cache missing after incremental refresh failure", K(version));
+    LOG_ERROR_RET(OB_ERR_UNEXPECTED, "schema cache missing after incremental refresh failure", K(version));
   }
 }
 
