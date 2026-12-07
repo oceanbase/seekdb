@@ -1256,14 +1256,8 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_dml_0",
         language = "c++",
         srcs = [
-            "src/sql/resolver/dml/ob_aggr_expr_push_up_analyzer.cpp",
-            "src/sql/resolver/dml/ob_column_namespace_checker.cpp",
-            "src/sql/resolver/dml/ob_default_value_utils.cpp",
-            "src/sql/resolver/dml/ob_del_upd_resolver.cpp",
             "src/sql/resolver/dml/ob_del_upd_stmt.cpp",
-            "src/sql/resolver/dml/ob_delete_resolver.cpp",
             "src/sql/resolver/dml/ob_delete_stmt.cpp",
-            "src/sql/resolver/dml/ob_dml_resolver.cpp",
             "src/sql/resolver/dml/ob_dml_stmt.cpp",
         ],
     ),
@@ -1271,21 +1265,13 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_dml_statements",
         language = "c++",
         srcs = [
-            "src/sql/resolver/dml/ob_group_by_checker.cpp",
-            "src/sql/resolver/dml/ob_insert_resolver.cpp",
             "src/sql/resolver/dml/ob_insert_stmt.cpp",
             "src/sql/resolver/dml/ob_raw_expr_sets.cpp",
-            "src/sql/resolver/dml/ob_select_resolver.cpp",
-            "src/sql/resolver/dml/select_into_resolver.cpp",
             "src/sql/resolver/dml/ob_select_stmt.cpp",
             "src/sql/resolver/dml/ob_sql_hint.cpp",
             "src/sql/resolver/dml/ob_stmt_expr_visitor.cpp",
             "src/sql/resolver/dml/ob_hint.cpp",
-            "src/sql/resolver/dml/ob_standard_group_checker.cpp",
-            "src/sql/resolver/dml/ob_update_resolver.cpp",
             "src/sql/resolver/dml/ob_update_stmt.cpp",
-            "src/sql/resolver/dml/ob_view_table_resolver.cpp",
-            "src/sql/resolver/dml/ob_inlist_resolver.cpp",
         ],
     ),
     struct(
@@ -1306,7 +1292,6 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_expr_impl",
         language = "c++",
         srcs = [
-            "src/sql/resolver/expr/ob_raw_expr_resolver_impl.cpp",
             "src/sql/resolver/expr/temporal_literal_value.cpp",
         ],
     ),
@@ -1457,6 +1442,8 @@ SQL_STANDALONE_SOURCES = [
     "src/sql/engine/expr/ob_expr_array_sort.cpp",
     "src/sql/engine/expr/ob_expr_in.cpp",
     "src/sql/engine/expr/ob_expr_mul.cpp",
+    "src/sql/resolver/expr/schema_partition_expr.cpp",
+    "src/sql/resolver/expr/schema_scalar_forms.cpp",
 ]
 
 SQL_EXTRA_SOURCES = [

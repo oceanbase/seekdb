@@ -91,6 +91,25 @@ typedef struct ObJtColBaseInfo
    K_(output_column_idx), K_(col_name), K_(path), K_(parent_id), K_(id));
 } ObJtColBaseInfo;
 
+struct ObDmlJtColDef
+{
+  ObDmlJtColDef()
+    : col_base_info_(),
+      table_id_(common::OB_INVALID_ID),
+      regular_cols_(),
+      nested_cols_(),
+      error_expr_(nullptr),
+      empty_expr_(nullptr) {}
+
+  ObJtColBaseInfo col_base_info_;
+  int64_t table_id_;
+  common::ObSEArray<ObDmlJtColDef*, 4, common::ModulePageAllocator, true> regular_cols_;
+  common::ObSEArray<ObDmlJtColDef*, 4, common::ModulePageAllocator, true> nested_cols_;
+  ObRawExpr* error_expr_;
+  ObRawExpr* empty_expr_;
+  TO_STRING_KV(K_(col_base_info));
+};
+
 typedef struct ObJsonTableDef {
   ObJsonTableDef() 
     : all_cols_(),

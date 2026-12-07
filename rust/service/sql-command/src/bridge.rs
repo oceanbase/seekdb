@@ -3998,6 +3998,30 @@ mod ffi {
         status: PartitionFunctionStatus,
         kind: BoundPartitionFunction,
     }
+    enum PartitionOp {
+        Column, Integer, Unsigned, Decimal, Double, String, NationalString, Binary, Null, Boolean,
+        Date, Time, Timestamp, DateUnit, Tuple, Call, Add, Subtract, Multiply, IntegerDivide, Modulo,
+        Positive, Negative, LogicalNot, BitwiseNot,
+        Divide, BitOr, BitAnd, BitXor, ShiftLeft, ShiftRight, Concat, Equal, NullSafeEqual, NotEqual, Less, LessEqual, Greater, GreaterEqual, LogicalAnd, LogicalOr, LogicalXor,
+        SimpleCase, SearchedCase, Is, IsNot, CastSigned, CastUnsigned, CastDecimal, CastFloat, CastDouble,
+        CastJson, CastDate, CastTime, CastDateTime, CastYear, CastChar, CastBinary, CastVarBinary,
+    }
+    #[derive(Default)]
+    struct SchemaCastType { length: i32, precision: i16, scale: i16 }
+    struct PartitionStep {
+        cast: SchemaCastType,
+        operation: PartitionOp,
+        arity: usize,
+        integer: u64,
+        value: Vec<u8>,
+        charset: String,
+    }
+    enum PartitionProgramStatus { Ok, Syntax, StackLimit, InvalidExpression, OutOfMemory }
+    struct PartitionProgram {
+        status: PartitionProgramStatus,
+        steps: Vec<PartitionStep>,
+    }
+
     enum StoredPartitionFunctionKind { Hash, ExplicitKey, Other }
     struct StoredPartitionFunctionSource { text: Vec<u8>, allocation_failed: bool }
 
@@ -5261,6 +5285,9 @@ mod ffi {
         error_end: usize,
     }
     extern "Rust" {
+        fn compile_schema_column(source: &[u8], mode: SqlTextMode, bounds: CatalogStackBounds) -> PartitionProgram;
+        fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SqlTextMode,
+                                    bounds: CatalogStackBounds) -> PartitionProgram;
         fn ddl_text_prefix(sql: &[u8], mode: SqlTextMode, bounds: SqlTextStackBounds) -> DdlTextPrefix;
         fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: SqlTextMode) -> OutlineText;
         fn statement_digest_text(sql: &[u8], mode: SqlTextMode, preserve_case: bool,
@@ -15357,6 +15384,7 @@ impl From<ffi::SqlTextMode> for sql_parser::SqlMode {
     }
 }
 
+
 fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ffi::OutlineText {
     use crate::catalog_outline::OutlineError;
     let (status, text) = match crate::catalog_outline::render(sql, hint, mode.into()) {
@@ -15366,6 +15394,13 @@ fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ff
     };
     ffi::OutlineText { status, text }
 }
+
+#[path = "schema_scalar_forms.rs"]
+mod schema_scalar_forms;
+#[path = "stored_partition.rs"]
+mod stored_partition;
+use stored_partition::{compile_schema_column, compile_stored_partition};
+
 
 fn ddl_text_prefix(sql: &[u8], mode: ffi::SqlTextMode, bounds: ffi::SqlTextStackBounds) -> ffi::DdlTextPrefix {
     if sql_parser::is_single_statement(sql) {
