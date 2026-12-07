@@ -159,7 +159,7 @@ int ObInnerTableSchemaDumper::get_catalog_row_groups(ObIArray<ObLoadInnerTableSc
 }
 
 int ObInnerTableSchemaDumper::get_inner_table_schema_info_(ObIArray<ObLoadInnerTableSchemaInfo> &infos,
-    const bool include_ddl_operations)
+    const bool include_legacy_rows)
 {
   int ret = OB_SUCCESS;
   ObArray<schema::ObTableSchema *> schema_ptrs;
@@ -171,9 +171,8 @@ int ObInnerTableSchemaDumper::get_inner_table_schema_info_(ObIArray<ObLoadInnerT
     &ObInnerTableSchemaDumper::get_all_column_info_,
   };
   if (OB_FAIL(get_schema_pointers_(schema_ptrs))) {
-  } else if (OB_FAIL(get_all_core_table_info_(schema_ptrs, info))) {
-  } else if (OB_FAIL(infos.push_back(info))) {
-  } else if (include_ddl_operations && (OB_FAIL(get_all_ddl_operation_info_(schema_ptrs, info))
+  } else if (include_legacy_rows && (OB_FAIL(get_all_core_table_info_(schema_ptrs, info))
+      || OB_FAIL(infos.push_back(info)) || OB_FAIL(get_all_ddl_operation_info_(schema_ptrs, info))
       || OB_FAIL(infos.push_back(info)))) {
   } else {
     for (int64_t i = 0; i < ARRAYSIZEOF(func_table_column) && OB_SUCC(ret); i++) {

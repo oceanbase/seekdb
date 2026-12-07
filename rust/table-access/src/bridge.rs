@@ -482,6 +482,21 @@ pub(crate) mod ffi {
         sources: Vec<u64>,
     }
 
+    struct BuiltinHistoryField {
+        name: String,
+        kind: CellKind,
+        integer: i64,
+        unsigned_value: u64,
+        bytes: Vec<u8>,
+    }
+
+    struct CoreHistoryCell<'a> {
+        table: &'a str,
+        row: i64,
+        column: String,
+        value: NullableBytes,
+    }
+
     struct OutlineRecord {
         id: u64,
         version: i64,
@@ -772,6 +787,13 @@ pub(crate) mod ffi {
             groups: &mut Vec<BootstrapRowGroup>,
         ) -> i32;
         fn check_bootstrap_catalog_batch() -> i32;
+        fn system_history_fields(
+            self: &CatalogBootstrap,
+            table: u64,
+            position: i64,
+            fields: &mut Vec<BuiltinHistoryField>,
+        ) -> i32;
+        fn write_core_history_cells(cells: &[CoreHistoryCell<'_>], rows_per_statement: i64) -> i32;
         fn write_system_catalog_rows(
             self: &CatalogBootstrap,
             table: u64,

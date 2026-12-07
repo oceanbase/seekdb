@@ -21,9 +21,10 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use crate::bridge::ffi::{
-    check_bootstrap_catalog_batch, prepare_next_transaction_id, BootstrapRowGroup,
-    BootstrapVariableRow, BuiltinDefinition, BuiltinObjectKind, CatalogBootstrap,
-    RuntimeCatalogStorage, RuntimeVariableInputs,
+    check_bootstrap_catalog_batch, prepare_next_transaction_id, write_core_history_cells,
+    BootstrapRowGroup, BootstrapVariableRow, BuiltinDefinition, BuiltinObjectKind,
+    CatalogBootstrap, CellKind, CoreHistoryCell, NullableBytes, RuntimeCatalogStorage,
+    RuntimeVariableInputs,
 };
 use crate::catalog::{publish_bootstrap_versions, DdlOperation, JournalLayout};
 use crate::{checked, CatalogTable, Error, Result, Statement};
@@ -169,9 +170,22 @@ fn load_builtin_rows(
         .iter()
         .map(builtin_ddl_operation)
         .collect::<Result<Vec<_>>>()?;
+    let mut core_cells = Vec::new();
+    for (table, name) in [
+        (TableHistory, "__all_table_history"),
+        (ColumnHistory, "__all_column_history"),
+    ] {
+        let group = groups_by_table
+            .get(&(table as u64))
+            .ok_or(Error::Unexpected)?;
+        collect_core_history(storage, group, name, &objects, &mut core_cells)?;
+    }
+    for batch in core_cells.chunks(ROWS_PER_BATCH) {
+        checked(check_bootstrap_catalog_batch())?;
+        checked(write_core_history_cells(batch, ROWS_PER_STATEMENT as i64))?;
+    }
     let mut selection = Vec::new();
     for table in [
-        CoreCells,
         DdlOperations,
         TableDefinitions,
         TableHistory,
@@ -215,6 +229,68 @@ fn load_builtin_rows(
         .map(|object| object.version)
         .max();
     publish_bootstrap_versions(core.unwrap_or_default(), system.unwrap_or_default())
+}
+
+fn collect_core_history(
+    storage: &CatalogBootstrap,
+    group: &BootstrapRowGroup,
+    name: &'static str,
+    objects: &HashMap<u64, &BuiltinDefinition>,
+    cells: &mut Vec<CoreHistoryCell<'static>>,
+) -> Result<()> {
+    let mut row = 0;
+    let mut fields = Vec::new();
+    for (position, source) in group.sources.iter().enumerate() {
+        if !objects
+            .get(source)
+            .is_some_and(|definition| definition.core)
+        {
+            continue;
+        }
+        checked(storage.system_history_fields(
+            group.table,
+            i64::try_from(position).map_err(|_| Error::Unexpected)?,
+            &mut fields,
+        ))?;
+        row += 1;
+        for field in fields.drain(..) {
+            let value = encode_core_history_field(
+                field.kind,
+                field.integer,
+                field.unsigned_value,
+                field.bytes,
+            )?;
+            cells.push(CoreHistoryCell {
+                table: name,
+                row,
+                column: field.name,
+                value,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn encode_core_history_field(
+    kind: CellKind,
+    integer: i64,
+    unsigned: u64,
+    bytes: Vec<u8>,
+) -> Result<NullableBytes> {
+    let value = match kind {
+        CellKind::Null => Vec::new(),
+        CellKind::Bytes => bytes,
+        CellKind::Integer => integer.to_string().into_bytes(),
+        CellKind::Unsigned => unsigned.to_string().into_bytes(),
+        // Unlike the physical cell timestamp, this is a catalog field payload.
+        CellKind::Extended => b"now(6)".to_vec(),
+        CellKind::Timestamp => format!("usec_to_time({integer})").into_bytes(),
+        _ => return Err(Error::Unsupported),
+    };
+    Ok(NullableBytes {
+        present: kind != CellKind::Null,
+        value,
+    })
 }
 
 fn builtin_ddl_operation(object: &BuiltinDefinition) -> Result<DdlOperation<'static>> {

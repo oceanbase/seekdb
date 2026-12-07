@@ -780,6 +780,57 @@ int32_t CatalogBootstrap::system_catalog_rows(rust::Vec<BootstrapRowGroup> &grou
   return OB_SUCCESS;
 }
 
+int32_t CatalogBootstrap::system_history_fields(uint64_t table, int64_t position,
+                                              rust::Vec<BuiltinHistoryField> &fields) const noexcept
+{
+  if (table != share::OB_ALL_TABLE_HISTORY_TID && table != share::OB_ALL_COLUMN_HISTORY_TID) {
+    return OB_INVALID_ARGUMENT;
+  }
+  for (const auto &info : state_->rows) {
+    if (info.get_inner_table_id() != table) {
+      continue;
+    }
+    if (position < 0 || position >= info.get_row_count()) {
+      return OB_INVALID_ARGUMENT;
+    }
+    const auto rows = info.get_catalog_rows();
+    const auto &row = rows.at(position);
+    fields.reserve(row.count);
+    for (int64_t i = 0; i < row.count; ++i) {
+      const auto &field = row.fields[i];
+      const auto &value = field.value;
+      BuiltinHistoryField out{};
+      out.name = rust::String(field.name);
+      if (value.is_null()) {
+        out.kind = CellKind::Null;
+      } else if (value.is_string_type()) {
+        const auto bytes = value.get_string();
+        out.kind = CellKind::Bytes;
+        out.bytes.reserve(bytes.length());
+        for (int32_t j = 0; j < bytes.length(); ++j) {
+          out.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[j]));
+        }
+      } else if (value.is_int()) {
+        out.kind = CellKind::Integer;
+        out.integer = value.get_int();
+      } else if (value.is_uint64()) {
+        out.kind = CellKind::Unsigned;
+        out.unsigned_value = value.get_uint64();
+      } else if (value.is_timestamp()) {
+        out.kind = CellKind::Timestamp;
+        out.integer = value.get_timestamp();
+      } else if (value.is_ext() && value.get_ext() == ObActionFlag::OP_DEFAULT_NOW_FLAG) {
+        out.kind = CellKind::Extended;
+      } else {
+        return OB_NOT_SUPPORTED;
+      }
+      fields.push_back(std::move(out));
+    }
+    return OB_SUCCESS;
+  }
+  return OB_INVALID_ARGUMENT;
+}
+
 int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t table, rust::Slice<const int64_t> selection,
                                                    int64_t rows_per_statement) const noexcept
 {
@@ -801,8 +852,6 @@ int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t table, rust::Slice<
     }
     if (ret != OB_SUCCESS) {
       return ret;
-    } else if (table == share::OB_ALL_CORE_TABLE_TID) {
-      return share::insert_core_table_bootstrap_rows(info.get_core_rows(), indexes, rows_per_statement);
     } else if (info.get_catalog() != nullptr && info.get_schema() != nullptr) {
       return share::insert_bootstrap_catalog_rows(
           *info.get_catalog(), *info.get_schema(), info.get_catalog_rows(), indexes, rows_per_statement);

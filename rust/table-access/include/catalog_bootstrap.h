@@ -29,6 +29,7 @@ namespace oceanbase::table_access
 struct BootstrapVariableRow;
 struct BuiltinDefinition;
 struct BootstrapRowGroup;
+struct BuiltinHistoryField;
 
 int32_t check_bootstrap_catalog_batch() noexcept;
 
@@ -71,6 +72,8 @@ public:
   int32_t start_system_tablets() noexcept;
   int32_t load_system_definitions() noexcept;
   int32_t system_catalog_rows(rust::Vec<BootstrapRowGroup> &groups) noexcept;
+  int32_t system_history_fields(uint64_t table, int64_t position,
+                                rust::Vec<BuiltinHistoryField> &fields) const noexcept;
   int32_t write_system_catalog_rows(uint64_t table, rust::Slice<const int64_t> selection,
                                     int64_t rows_per_statement) const noexcept;
   int32_t join_system_tablets() noexcept;

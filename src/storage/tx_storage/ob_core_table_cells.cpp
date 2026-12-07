@@ -1532,6 +1532,31 @@ using namespace data_plane;
 using namespace share;
 using namespace share::schema;
 
+int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept
+{
+  if (cells.empty() || rows_per_statement <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObArenaAllocator arena("CoreHistCells");
+  ObArrayWrap<CoreTableBootstrapRow> rows;
+  ObArray<int64_t> indexes;
+  int ret = rows.allocate_array(arena, cells.size());
+  if (OB_SUCC(ret)) {
+    ret = indexes.reserve(cells.size());
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < cells.size(); ++i) {
+    const auto &cell = cells[i];
+    const auto &bytes = cell.value.value;
+    // Empty bytes have a non-null pointer in the storage row.
+    const char *value = bytes.empty() ? "" : reinterpret_cast<const char *>(bytes.data());
+    rows.at(i) = {ObString(cell.table.size(), cell.table.data()), cell.row,
+        ObString(cell.column.size(), cell.column.data()),
+        cell.value.present ? ObString(bytes.size(), value) : ObString()};
+    ret = indexes.push_back(i);
+  }
+  return ret == OB_SUCCESS ? insert_core_table_bootstrap_rows(rows, indexes, rows_per_statement) : ret;
+}
+
 struct EngineTransaction::State
 {
   PhysicalCoreTransaction owner;

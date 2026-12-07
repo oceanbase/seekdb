@@ -31,6 +31,8 @@ namespace oceanbase::table_access
 {
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
+struct CoreHistoryCell;
+int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept;
 struct CatalogRowBatch;
 struct CatalogLayout;
 struct WriteProjection;
