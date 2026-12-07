@@ -37,7 +37,7 @@ const FIELDS: &[&str] = &[
     "ddl_stmt_str",
 ];
 
-pub(crate) struct Task<'row> {
+pub(crate) struct Task {
     pub created: i64,
     pub id: i64,
     pub parent: i64,
@@ -45,7 +45,7 @@ pub(crate) struct Task<'row> {
     pub schema_version: u64,
     pub target: u64,
     pub kind: i64,
-    pub trace: &'row [u8],
+    pub trace: Vec<u8>,
     pub status: i64,
     pub snapshot: u64,
     pub version: i64,
@@ -83,9 +83,15 @@ fn decode_payload(encoded: Option<&[u8]>) -> Result<Vec<u8>> {
 }
 
 /// Scan the persisted records in one committed snapshot.
-pub(crate) fn visit(mut consume: impl FnMut(Task<'_>) -> Result<()>) -> Result<()> {
+pub(crate) fn visit(mut consume: impl FnMut(Task) -> Result<()>) -> Result<()> {
     read_transaction(|statement| {
         statement.scan(TABLE, FIELDS, |row| {
+            let trace_bytes = row.bytes(7)?.ok_or(Error::NullValue)?;
+            let mut trace = Vec::new();
+            trace
+                .try_reserve_exact(trace_bytes.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            trace.extend_from_slice(trace_bytes);
             consume(Task {
                 created: row.timestamp_micros(0)?.ok_or(Error::NullValue)?,
                 id: integer(&row, 1)?,
@@ -94,7 +100,7 @@ pub(crate) fn visit(mut consume: impl FnMut(Task<'_>) -> Result<()>) -> Result<(
                 schema_version: integer(&row, 4)? as u64,
                 target: integer(&row, 5)? as u64,
                 kind: integer(&row, 6)?,
-                trace: row.bytes(7)?.ok_or(Error::NullValue)?,
+                trace,
                 status: integer(&row, 8)?,
                 snapshot: row.unsigned(9)?.ok_or(Error::NullValue)?,
                 version: integer(&row, 10)?,
@@ -105,6 +111,37 @@ pub(crate) fn visit(mut consume: impl FnMut(Task<'_>) -> Result<()>) -> Result<(
             })
         })
     })
+}
+
+pub(crate) fn recover(
+    mut validate: impl FnMut(&Task) -> Result<()>,
+    write_enabled: impl FnOnce() -> bool,
+    mut published_version: impl FnMut() -> Result<u64>,
+    mut schedule: impl FnMut(&Task) -> Result<()>,
+) -> Result<()> {
+    let mut tasks = Vec::new();
+    // Finish the snapshot and validate every row before any task is dispatched.
+    // A malformed later row must prevent partial recovery of the batch.
+    visit(|task| {
+        validate(&task)?;
+        tasks.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        tasks.push(task);
+        Ok(())
+    })?;
+    if write_enabled() {
+        for task in &tasks {
+            let result = published_version().and_then(|version| {
+                if task.schema_version > version {
+                    return Ok(());
+                }
+                with_recovery_lock(task.id, || schedule(task))
+            });
+            if let Err(error) = result {
+                eprintln!("seekdb: recover persisted DDL task {}: {}", task.id, error.code());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A recovered task must still exist and be locked when handed to the scheduler.

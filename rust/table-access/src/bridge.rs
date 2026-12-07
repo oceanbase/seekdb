@@ -856,6 +856,11 @@ pub(crate) mod ffi {
         fn consume(self: &DdlTaskSink, record: &DdlTaskRecord) -> i32;
         type DdlTaskAction;
         fn recover(self: &DdlTaskAction) -> i32;
+        type DdlRecoveryTarget;
+        fn write_enabled(self: &DdlRecoveryTarget) -> bool;
+        fn published_version(self: &DdlRecoveryTarget, version: &mut i64) -> i32;
+        fn validate(self: &DdlRecoveryTarget, record: &DdlTaskRecord) -> i32;
+        fn dispatch(self: &DdlRecoveryTarget, record: &DdlTaskRecord) -> i32;
 
         include!("rust/table-access/include/vector_task.h");
         type VectorTaskSink;
@@ -1141,6 +1146,7 @@ pub(crate) mod ffi {
         fn accept(self: &mut RowVisitor, cells: &[ReadCell], done: &mut bool) -> i32;
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn visit_ddl_recovery_tasks(sink: &DdlTaskSink) -> i32;
+        fn recover_ddl_tasks(target: &DdlRecoveryTarget) -> i32;
         fn with_ddl_recovery_lock(task_id: i64, action: &DdlTaskAction) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn archive_vector_task_batch(moved: &mut usize) -> i32;
@@ -2812,9 +2818,9 @@ fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mu
     }
 }
 
-fn visit_ddl_recovery_tasks(sink: &ffi::DdlTaskSink) -> i32 {
-    crate::ddl_tasks::visit(|task| {
-        checked(sink.consume(&ffi::DdlTaskRecord {
+impl<'a> From<&'a crate::ddl_tasks::Task> for ffi::DdlTaskRecord<'a> {
+    fn from(task: &'a crate::ddl_tasks::Task) -> Self {
+        Self {
             created: task.created,
             id: task.id,
             parent: task.parent,
@@ -2822,7 +2828,7 @@ fn visit_ddl_recovery_tasks(sink: &ffi::DdlTaskSink) -> i32 {
             schema_version: task.schema_version,
             target: task.target,
             kind: task.kind,
-            trace: task.trace,
+            trace: &task.trace,
             status: task.status,
             snapshot: task.snapshot,
             version: task.version,
@@ -2830,8 +2836,27 @@ fn visit_ddl_recovery_tasks(sink: &ffi::DdlTaskSink) -> i32 {
             execution: task.execution,
             message: &task.message,
             statement: &task.statement,
-        }))
-    })
+        }
+    }
+}
+
+fn visit_ddl_recovery_tasks(sink: &ffi::DdlTaskSink) -> i32 {
+    crate::ddl_tasks::visit(|task| checked(sink.consume(&(&task).into())))
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn recover_ddl_tasks(target: &ffi::DdlRecoveryTarget) -> i32 {
+    crate::ddl_tasks::recover(
+        |task| checked(target.validate(&task.into())),
+        || target.write_enabled(),
+        || {
+            let mut version = 0;
+            checked(target.published_version(&mut version))?;
+            u64::try_from(version).map_err(|_| Error::InvalidData)
+        },
+        |task| checked(target.dispatch(&task.into())),
+    )
     .err()
     .map_or(0, Error::code)
 }

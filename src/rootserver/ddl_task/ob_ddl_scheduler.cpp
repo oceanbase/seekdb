@@ -638,7 +638,8 @@ int ObDDLScheduler::DDLScanTask::schedule()
 void ObDDLScheduler::DDLScanTask::runTimerTask()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObSysDDLSchedulerUtil::recover_task())) {
+  if (OB_FAIL(ddl_scheduler_.recover_persisted_tasks())) {
+    LOG_WARN("recover persisted DDL tasks failed", KR(ret));
   }
 
   if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_dictionary())) {
@@ -2275,6 +2276,19 @@ int ObDDLScheduler::insert_task_record(
   return ret;
 }
 
+int ObDDLScheduler::recover_persisted_tasks()
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  auto *schema_service = GCTX.schema_service_;
+  if (schema_service == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const table_access::DdlRecoveryTarget target(*this, *schema_service);
+  return table_access::recover_ddl_tasks(target);
+}
+
 int ObDDLScheduler::recover_task()
 {
   int ret = OB_SUCCESS;
@@ -3183,3 +3197,29 @@ int ObDDLScheduler::update_ddl_task_active_time(const ObDDLTaskID &task_id)
 
 } // end namespace rootserver
 } // end namespace oceanbase
+
+namespace oceanbase::table_access
+{
+bool DdlRecoveryTarget::write_enabled() const noexcept
+{
+  return share::server_is_write_enabled();
+}
+
+int32_t DdlRecoveryTarget::published_version(int64_t &version) const noexcept
+{
+  return schema_service_.get_runtime_schema_version(version);
+}
+
+int32_t DdlRecoveryTarget::validate(const DdlTaskRecord &row) const noexcept
+{
+  rootserver::ObDDLTaskRecord record;
+  return rootserver::decode_ddl_recovery_record(row, record);
+}
+
+int32_t DdlRecoveryTarget::dispatch(const DdlTaskRecord &row) const noexcept
+{
+  rootserver::ObDDLTaskRecord record;
+  const int ret = rootserver::decode_ddl_recovery_record(row, record);
+  return ret == common::OB_SUCCESS ? scheduler_.schedule_ddl_task(record) : ret;
+}
+} // namespace oceanbase::table_access
