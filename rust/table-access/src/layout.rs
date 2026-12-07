@@ -42,6 +42,78 @@ pub struct CatalogBatch {
     pub constraints: Vec<(u64, Vec<relations::Constraint>)>,
 }
 
+pub(crate) enum Preloaded<P> {
+    Missing,
+    Unpartitioned,
+    Partitioned(P),
+}
+
+pub(crate) struct Reload<P> {
+    pub read_layouts: bool,
+    pub owners: Vec<u64>,
+    pub partitions: Vec<P>,
+}
+
+pub(crate) fn select_reload<P>(
+    ids: &[u64],
+    bootstrap: bool,
+    mut preloaded: impl FnMut(u64) -> Preloaded<P>,
+) -> Result<Reload<P>> {
+    let mut reload = Reload {
+        read_layouts: !bootstrap,
+        owners: Vec::new(),
+        partitions: Vec::new(),
+    };
+    // Schema-fetch dependencies, including their indexes and LOB tables,
+    // are all inside the reserved inner-table ID interval.
+    const FIRST_NON_INNER_TABLE_ID: u64 = 200_000;
+    for &id in ids {
+        if (1..FIRST_NON_INNER_TABLE_ID).contains(&id) {
+            continue;
+        }
+        let layout = if bootstrap { preloaded(id) } else { Preloaded::Unpartitioned };
+        if matches!(layout, Preloaded::Missing) {
+            continue;
+        }
+        reload.owners.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        reload.owners.push(id);
+        if let Preloaded::Partitioned(partition) = layout {
+            reload.partitions.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            reload.partitions.push(partition);
+        }
+    }
+    Ok(reload)
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+
+    #[test]
+    fn reload_reads_preloaded_relations_only_during_bootstrap() {
+        let ids = [1, 1_000, 50_001, 102_000, 199_999, 200_000, 200_001, 200_002];
+        let ordinary = select_reload::<u64>(&ids, false, |_| panic!("ordinary reload reads layouts")).unwrap();
+        assert!(ordinary.read_layouts);
+        assert_eq!(ordinary.owners, [200_000, 200_001, 200_002]);
+        assert!(ordinary.partitions.is_empty());
+
+        let mut looked_up = Vec::new();
+        let bootstrap = select_reload(&ids, true, |id| {
+            looked_up.push(id);
+            match id {
+                200_000 => Preloaded::Unpartitioned,
+                200_001 => Preloaded::Partitioned(id),
+                _ => Preloaded::Missing,
+            }
+        })
+        .unwrap();
+        assert!(!bootstrap.read_layouts);
+        assert_eq!(looked_up, [200_000, 200_001, 200_002]);
+        assert_eq!(bootstrap.owners, [200_000, 200_001]);
+        assert_eq!(bootstrap.partitions, [200_001]);
+    }
+}
+
 /// Read one publication batch at the same physical snapshot. During bootstrap
 /// layouts are supplied by the caller and only their dependent rows are read.
 pub fn read_batch(

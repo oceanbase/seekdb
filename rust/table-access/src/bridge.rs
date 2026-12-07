@@ -227,6 +227,13 @@ pub(crate) mod ffi {
         template_flags: i64,
     }
 
+    struct CatalogReloadSelection {
+        read: bool,
+        read_layouts: bool,
+        owners: Vec<u64>,
+        partitions: Vec<PartitionOwner>,
+    }
+
     struct CatalogPartition {
         id: i64,
         version: i64,
@@ -838,6 +845,8 @@ pub(crate) mod ffi {
         include!("rust/table-access/include/catalog_bootstrap.h");
         type CatalogBootstrap;
         type SchemaStatusStorage;
+        type PreloadedCatalog;
+        fn table_layout(self: &PreloadedCatalog, id: u64, partition: &mut PartitionOwner, partitioned: &mut bool) -> bool;
         type JournalReplayStorage;
         fn len(self: &JournalReplayStorage) -> usize;
         fn operation_code(self: &JournalReplayStorage, index: usize) -> i64;
@@ -1148,6 +1157,9 @@ pub(crate) mod ffi {
             relation_owners: &[u64],
             preloaded_partitions: &[PartitionOwner],
             result: &mut CatalogBatchRecord,
+        ) -> i32;
+        fn select_catalog_reload(
+            ids: &[u64], bootstrap: bool, layouts: &PreloadedCatalog, selection: &mut CatalogReloadSelection,
         ) -> i32;
         fn read_committed_partition_topologies(
             deadline: i64,
@@ -1481,6 +1493,34 @@ fn read_committed_catalog_batch(
                     rows: rows.into_iter().map(Into::into).collect(),
                 })
                 .collect();
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+fn select_catalog_reload(
+    ids: &[u64],
+    bootstrap: bool,
+    layouts: &ffi::PreloadedCatalog,
+    selection: &mut ffi::CatalogReloadSelection,
+) -> i32 {
+    match crate::layout::select_reload(ids, bootstrap, |id| {
+        let mut partition = ffi::PartitionOwner { table: id, truncate_version: 0, level: 0, template_flags: 0 };
+        let mut partitioned = false;
+        if !layouts.table_layout(id, &mut partition, &mut partitioned) {
+            crate::layout::Preloaded::Missing
+        } else if partitioned {
+            crate::layout::Preloaded::Partitioned(partition)
+        } else {
+            crate::layout::Preloaded::Unpartitioned
+        }
+    }) {
+        Ok(reload) => {
+            selection.read = reload.read_layouts || !reload.owners.is_empty();
+            selection.read_layouts = reload.read_layouts;
+            selection.owners = reload.owners;
+            selection.partitions = reload.partitions;
             0
         }
         Err(error) => error.code(),

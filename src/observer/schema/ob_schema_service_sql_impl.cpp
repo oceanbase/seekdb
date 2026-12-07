@@ -829,33 +829,26 @@ int load_catalog_batch(int64_t cutoff, rust::Slice<const uint64_t> ids, bool boo
     ObIAllocator &allocator, ObArray<ObTableSchema *> &schemas)
 {
   int ret = OB_SUCCESS;
-  ObSEArray<uint64_t, 16> owners;
-  ObSEArray<table_access::PartitionOwner, 10> preloaded_partitions;
-  for (auto id : ids) {
-    if (is_inner_table(id) || is_schema_fetch_dependency_table(id)) {
-      continue;
+  const auto lookup = [](void *context, uint64_t id, table_access::PartitionOwner &partition, bool &partitioned) noexcept {
+    auto &layouts = *static_cast<ObArray<ObTableSchema *> *>(context);
+    const auto *table = ObSchemaRetrieveUtils::find_table_schema(id, layouts);
+    partitioned = table != nullptr && table->is_user_partition_table();
+    if (partitioned) {
+      partition = {id, table->get_truncate_version(), table->get_part_level(), table->get_sub_part_template_flags()};
     }
-    auto *preloaded = bootstrap ? ObSchemaRetrieveUtils::find_table_schema(id, schemas) : nullptr;
-    if (bootstrap && preloaded == nullptr) {
-      continue;
-    }
-    if (OB_FAIL(owners.push_back(id))) {
-      break;
-    }
-    if (preloaded != nullptr && preloaded->is_user_partition_table() &&
-        OB_FAIL(preloaded_partitions.push_back({id, preloaded->get_truncate_version(),
-            preloaded->get_part_level(), preloaded->get_sub_part_template_flags()}))) {
-      break;
-    }
-  }
-  if (OB_SUCC(ret) && (!bootstrap || !owners.empty())) {
+    return table != nullptr;
+  };
+  const table_access::PreloadedCatalog preloaded(&schemas, lookup);
+  table_access::CatalogReloadSelection selection;
+  if (OB_FAIL(table_access::select_catalog_reload(ids, bootstrap, preloaded, selection))) {
+  } else if (selection.read) {
     ObTimeoutCtx timeout;
     table_access::CatalogBatchRecord catalog;
-    const auto layout_ids = bootstrap ? rust::Slice<const uint64_t>() : ids;
+    const auto layout_ids = selection.read_layouts ? ids : rust::Slice<const uint64_t>();
     if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
     } else if (OB_FAIL(table_access::read_committed_catalog_batch(timeout.get_abs_timeout(), cutoff,
-        layout_ids, {owners.get_data(), static_cast<size_t>(owners.count())},
-        {preloaded_partitions.get_data(), static_cast<size_t>(preloaded_partitions.count())}, catalog))) {
+        layout_ids, {selection.owners.data(), selection.owners.size()},
+        {selection.partitions.data(), selection.partitions.size()}, catalog))) {
       LOG_WARN("read committed catalog batch failed", KR(ret), K(cutoff));
     } else if (OB_FAIL(append_catalog_table_layouts(catalog.layouts, allocator, schemas))) {
     } else if (OB_FAIL(append_catalog_topologies(catalog.topologies, schemas))) {

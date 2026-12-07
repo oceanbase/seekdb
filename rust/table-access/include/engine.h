@@ -137,6 +137,25 @@ private:
   State &state_;
 };
 
+struct PartitionOwner;
+
+// Supplies the layout data already owned by the engine during bootstrap.
+class PreloadedCatalog
+{
+public:
+  using Lookup = bool (*)(void *, uint64_t, PartitionOwner &, bool &) noexcept;
+
+  PreloadedCatalog(void *context, Lookup lookup) noexcept : context_(context), lookup_(lookup) {}
+  bool table_layout(uint64_t id, PartitionOwner &partition, bool &partitioned) const noexcept
+  {
+    return lookup_(context_, id, partition, partitioned);
+  }
+
+private:
+  void *context_;
+  Lookup lookup_;
+};
+
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CoreHistoryCell;
 int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept;
