@@ -12,226 +12,89 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Plan single-table modifications using the common binder and scalar evaluator.
+//! Adapt session catalog and transaction handles to the SQL write pipeline.
 
-use std::ops::ControlFlow;
+use sql_binding::{QueryContext, StatementContext, WriteKind};
+use sql_parser::Node;
+use sql_types::CollationCoercibility;
 
-use sql_parser::{Node, NodeKind};
-use row_data::OwnedRow;
-use sql_scalar::{NodeId, Program};
-use sql_types::{CollationCoercibility, SqlType};
-
-use crate::native_bridge::ffi::{NativeColumnDefinition, NativeMutation};
 use crate::native_catalog::{Access, Session, Table};
-use sql_codegen::Lowering;
-use crate::native_query::{BindingSnapshot, QueryError, binding_column, binding_error, matches_filter, scalar_error};
-use crate::native_transaction::{ExecutionError, RowSelection, Statement, StorageTable};
-use crate::native_transaction::storage::logical_type;
-use sql_binding::{BoundInsertSource, InsertRow};
-use sql_binding::AssignmentValue;
-use sql_binding::{BoundStatement, Expression, QueryContext, StatementContext};
+use crate::native_query::{binding_column, binding_error, BindingSnapshot, QueryError};
+use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
 
 pub(crate) struct MutationPlan {
     table: Table,
     access: Access,
-    program: Program,
-    selection: RowSelection,
-    condition: Vec<NodeId>,
-    mutation: Mutation,
-}
-
-struct Assignment {
-    slot: usize,
-    value: NodeId,
-}
-
-enum Mutation {
-    Insert { rows: Vec<Vec<Assignment>> },
-    Update { assignments: Vec<Assignment> },
-    Delete,
+    write: physical_plan::write::PhysicalWrite,
 }
 
 pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<MutationPlan, QueryError> {
-    let (source, access, has_filter) = match node.kind() {
-        NodeKind::Insert => (node.plain_values_target().ok_or(QueryError::Unsupported)?.0, Access::Insert, false),
-        NodeKind::Update => {
-            let update = node.as_update().filter(|update| update.has_only_source_assignments_filter())
-                .ok_or(QueryError::Unsupported)?;
-            let [source] = update.sources() else { return Err(QueryError::Unsupported); };
-            (source.as_named_table().ok_or(QueryError::Unsupported)?, Access::Update, update.filter().is_some())
-        }
-        NodeKind::Delete => {
-            let delete = node.as_delete().ok_or(QueryError::Unsupported)?;
-            let [source] = delete.sources() else { return Err(QueryError::Unsupported); };
-            if delete.targets().len() != 0 || delete.order().len() != 0 || delete.limit().is_some()
-                || node.with_clause().definitions().len() != 0 {
-                return Err(QueryError::Unsupported);
-            }
-            (source.as_named_table().ok_or(QueryError::Unsupported)?, Access::Delete, delete.filter().is_some())
-        }
-        _ => return Err(QueryError::Unsupported),
+    let target = sql_binding::write_target(node).ok_or(QueryError::Unsupported)?;
+    let access = match target.kind {
+        WriteKind::Insert => Access::Insert,
+        WriteKind::Update => Access::Update,
+        WriteKind::Delete => Access::Delete,
     };
     let mut catalog = session.catalog()?;
-    let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), access)?;
+    let source = &target.source;
+    let table = catalog.resolve(
+        source.database.map(Node::as_text),
+        source.name.as_text(),
+        access,
+    )?;
     let mut columns = catalog.columns(&table)?;
     columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
-    let mut binding = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
+    let mut binding = columns
+        .iter()
+        .map(binding_column)
+        .collect::<Result<Vec<_>, _>>()?;
     binding.sort_by_key(|column| column.id);
-    let ids = columns.iter().map(|column| column.id as u64).collect::<Vec<_>>();
-    let types = columns.iter().map(|column| logical_type(column.data_type, column.size, CollationCoercibility::Implicit))
-        .collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
-    let snapshot = BindingSnapshot { table: &table, columns: binding };
+    let columns = columns
+        .iter()
+        .map(|column| {
+            Some(sql_codegen::WriteColumn {
+                id: column.id as u64,
+                ty: logical_type(
+                    column.data_type,
+                    column.size,
+                    CollationCoercibility::Implicit,
+                )?,
+                has_current_default: column.storage.has_current_default,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(QueryError::Unsupported)?;
+    let snapshot = BindingSnapshot {
+        table: &table,
+        columns: binding,
+    };
     let context = StatementContext {
         query: QueryContext::for_session(table.names().0, false),
         safe_updates: false,
     };
-    let bound = sql_binding::bind_statement(node, sql, context, &snapshot)
-        .map_err(binding_error)?.ok_or(QueryError::Unsupported)?;
-    let mut lowering = Lowering::new(&ids);
-    let mut filter = Vec::new();
-    let mut select = RowSelection::Full;
-    let mutation = match bound {
-        BoundStatement::Insert(insert) if insert.duplicate_update.is_none() => {
-            let Some(BoundInsertSource::Rows(input)) = insert.source else { return Err(QueryError::Unsupported); };
-            if input.column_order.iter().copied().ne(0..insert.columns.len()) {
-                return Err(QueryError::Unsupported);
-            }
-            let mut rows = Vec::with_capacity(input.rows.len());
-            for values in input.rows {
-                let assignments = match values {
-                    InsertRow::Values(assignments) => assignments,
-                    InsertRow::Defaults => Vec::new(),
-                    InsertRow::Error { error, .. } => return Err(binding_error(error)),
-                };
-                let values = insert.columns.iter().map(|col| col.id).zip(assignments);
-                let mut row = Vec::new();
-                for (column, value) in values {
-                    row.push(lower_assignment(&mut lowering, &columns, &types, column, value)?);
-                }
-                if columns.iter().enumerate().any(|(slot, column)| {
-                    column.storage.has_current_default && !row.iter().any(|assignment| assignment.slot == slot)
-                }) {
-                    return Err(QueryError::Unsupported);
-                }
-                rows.push(row);
-            }
-            Mutation::Insert { rows }
-        }
-        BoundStatement::Update(update) => {
-            let predicates = predicate_list(update.filter.map_err(binding_error)?, has_filter)?;
-            select = sql_optimizer::primary_key_lookup(&predicates, ids.first().copied())
-                .map_or(RowSelection::Full, RowSelection::PrimaryKey);
-            filter = predicates.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
-            let mut seen = std::collections::HashSet::new();
-            let mut assignments = Vec::new();
-            for assignment in update.assignments {
-                let bound = lower_assignment(&mut lowering, &columns, &types, assignment.target.id, assignment.value)?;
-                if !seen.insert(bound.slot) {
-                    return Err(QueryError::Unsupported);
-                }
-                assignments.push(bound);
-            }
-            Mutation::Update { assignments }
-        }
-        BoundStatement::Delete(delete) => {
-            let predicates = predicate_list(delete.filter.map_err(binding_error)?, has_filter)?;
-            select = sql_optimizer::primary_key_lookup(&predicates, ids.first().copied())
-                .map_or(RowSelection::Full, RowSelection::PrimaryKey);
-            filter = predicates.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
-            Mutation::Delete
-        }
-        _ => return Err(QueryError::Unsupported),
-    };
-    Ok(MutationPlan { table, access, program: lowering.finish()?, selection: select, condition: filter, mutation })
-}
-
-fn lower_assignment(
-    lowering: &mut Lowering<'_>, columns: &[NativeColumnDefinition], types: &[SqlType], column: u64, value: AssignmentValue,
-) -> Result<Assignment, QueryError> {
-    let slot = columns.iter().position(|definition| definition.id as u64 == column)
+    let write = target
+        .bind(node, sql, context, &snapshot)
+        .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
-    let expression = match value {
-        AssignmentValue::Default if columns[slot].storage.has_current_default => return Err(QueryError::Unsupported),
-        AssignmentValue::Default => Expression::Null,
-        AssignmentValue::Scalar(expr) => expr,
-    };
-    let value = lowering.assignment(&expression, types[slot])?;
-    Ok(Assignment { slot, value })
+    let write = sql_codegen::generate_write(write, &columns)?;
+    Ok(MutationPlan {
+        table,
+        access,
+        write,
+    })
 }
 
-fn predicate_list(
-    filter: Option<Vec<sql_binding::Predicate>>, has_filter: bool,
-) -> Result<Vec<sql_binding::Predicate>, QueryError> {
-    match filter {
-        Some(filter) => Ok(filter),
-        None if has_filter => Err(QueryError::Unsupported),
-        None => Ok(Vec::new()),
-    }
-}
 impl MutationPlan {
-    pub(crate) fn execute(self, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
+    pub(crate) fn execute(
+        self,
+        statement: &mut Statement<'_, '_>,
+    ) -> Result<(u64, u64), ExecutionError> {
         let storage = statement.prepare_storage(&self.table, self.access)?;
-        let result = self.execute_in(statement, &storage);
+        let result = sql_executor::execute_write(
+            self.write,
+            &mut crate::native_transaction::writer::WriteStatement(statement),
+            &storage,
+        );
         statement.record_failure(result)
-    }
-
-    fn execute_in(self, statement: &mut Statement<'_, '_>, storage: &StorageTable) -> Result<(u64, u64), ExecutionError> {
-        let Self { program, selection, condition, mutation, .. } = self;
-        let rows = match mutation {
-            Mutation::Insert { rows } => {
-                let mut affected = 0;
-                for assignments in rows {
-                    let mut row = OwnedRow::nulls(storage.row_layout());
-                    for assignment in assignments {
-                        let value = program.evaluate(assignment.value, &[]).map_err(scalar_error)?;
-                        row.set(assignment.slot, value).map_err(scalar_error)?;
-                    }
-                    statement.mutate(storage, NativeMutation::Insert, &[], row.values(), &[])?;
-                    affected += 1;
-                }
-                return Ok((affected, affected));
-            }
-            _ => {
-                let mut rows = Vec::new();
-                statement.visit_storage(storage, selection, |row| {
-                    if matches_filter(&program, &condition, &row)? {
-                        // The cursor must release its scan before writes can use these images.
-                        rows.push(OwnedRow::materialize(storage.row_layout(), &row).map_err(scalar_error)?);
-                    }
-                    Ok(ControlFlow::Continue(()))
-                })?;
-                rows
-            }
-        };
-        let matched = rows.len() as u64;
-        let mut changed = 0;
-        match mutation {
-            Mutation::Delete => {
-                for row in rows {
-                    statement.mutate(storage, NativeMutation::Delete, row.values(), &[], &[])?;
-                }
-                changed = matched;
-            }
-            Mutation::Update { assignments } => {
-                let ids = assignments.iter().map(|assignment| storage.column_id(assignment.slot)).collect::<Vec<_>>();
-                for before in rows {
-                    let mut after = before.clone();
-                    for assignment in &assignments {
-                        let value = program.evaluate_row(assignment.value, &after).map_err(scalar_error)?;
-                        after.set(assignment.slot, value).map_err(scalar_error)?;
-                    }
-                    let (before, after) = (before.values(), after.values());
-                    changed += u64::from(before != after);
-                    if before[0] == after[0] {
-                        statement.mutate(storage, NativeMutation::Update, before, after, &ids)?;
-                    } else {
-                        statement.mutate(storage, NativeMutation::Delete, before, &[], &[])?;
-                        statement.mutate(storage, NativeMutation::Insert, &[], after, &[])?;
-                    }
-                }
-            }
-            Mutation::Insert { .. } => return Err(ExecutionError::InvalidHandle),
-        }
-        Ok((matched, changed))
     }
 }

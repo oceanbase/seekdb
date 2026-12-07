@@ -18,8 +18,7 @@ use physical_plan::ReadSource;
 use crate::select::Plan;
 
 use sql_parser::{IndexHintKind, Node};
-use row_data::{Row, Value};
-use sql_scalar::{NodeId, Program};
+use row_data::Value;
 use sql_types::{IntegerType, SqlType};
 
 use catalog_metadata::{self as catalog, ColumnType, ColumnVisibility, RelationLookup, TableName};
@@ -190,10 +189,6 @@ pub(crate) fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), Qu
         SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
         _ => return Err(QueryError::Unsupported),
     })
-}
-
-pub(crate) fn matches_filter(program: &Program, filter: &[NodeId], row: &impl Row) -> Result<bool, ExecutionError> {
-    program.matches_filter(filter, row).map_err(scalar_error)
 }
 
 impl Plan {

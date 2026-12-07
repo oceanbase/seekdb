@@ -1303,3 +1303,6 @@ pub fn integral_literal_precision(
         minimum.max(precision)
     }
 }
+
+mod native_write;
+pub use native_write::{write_target, WriteKind};

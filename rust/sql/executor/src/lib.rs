@@ -143,3 +143,6 @@ mod tests {
         assert_eq!(reads, 6);
     }
 }
+
+mod write;
+pub use write::{execute_write, StatementWriter};

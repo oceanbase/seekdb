@@ -1,0 +1,152 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{query::NamedTable, Node, NodeKind};
+
+use crate::{
+    BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
+    Predicate, StatementContext,
+};
+use sql_logical_plan::{Assignment, LogicalWrite};
+
+pub enum WriteKind {
+    Insert,
+    Update,
+    Delete,
+}
+
+pub struct WriteTarget<'sql> {
+    pub source: NamedTable<'sql>,
+    pub kind: WriteKind,
+    has_filter: bool,
+}
+
+pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
+    let (source, kind, has_filter) = match node.kind() {
+        NodeKind::Insert => (node.plain_values_target()?.0, WriteKind::Insert, false),
+        NodeKind::Update => {
+            let update = node
+                .as_update()
+                .filter(|update| update.has_only_source_assignments_filter())?;
+            let [source] = update.sources() else {
+                return None;
+            };
+            (
+                source.as_named_table()?,
+                WriteKind::Update,
+                update.filter().is_some(),
+            )
+        }
+        NodeKind::Delete => {
+            let delete = node.as_delete()?;
+            let [source] = delete.sources() else {
+                return None;
+            };
+            if delete.targets().len() != 0
+                || delete.order().len() != 0
+                || delete.limit().is_some()
+                || node.with_clause().definitions().len() != 0
+            {
+                return None;
+            }
+            (
+                source.as_named_table()?,
+                WriteKind::Delete,
+                delete.filter().is_some(),
+            )
+        }
+        _ => return None,
+    };
+    Some(WriteTarget {
+        source,
+        kind,
+        has_filter,
+    })
+}
+
+impl WriteTarget<'_> {
+    pub fn bind<'sql, C: CatalogSnapshot + ParameterFacts>(
+        &self,
+        node: &'sql Node,
+        sql: &'sql [u8],
+        context: StatementContext<'sql>,
+        catalog: &C,
+    ) -> Result<Option<LogicalWrite>, BindError<C::Error>> {
+        let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
+            return Ok(None);
+        };
+        let filter = |filter: Option<Vec<Predicate>>| match filter {
+            Some(filter) => Some(filter),
+            None if self.has_filter => None,
+            None => Some(Vec::new()),
+        };
+        Ok(Some(match bound {
+            BoundStatement::Insert(insert) if insert.duplicate_update.is_none() => {
+                let Some(BoundInsertSource::Rows(input)) = insert.source else {
+                    return Ok(None);
+                };
+                if input
+                    .column_order
+                    .iter()
+                    .copied()
+                    .ne(0..insert.columns.len())
+                {
+                    return Ok(None);
+                }
+                let mut rows = Vec::with_capacity(input.rows.len());
+                for values in input.rows {
+                    let assignments = match values {
+                        InsertRow::Values(assignments) => assignments,
+                        InsertRow::Defaults => Vec::new(),
+                        InsertRow::Error { error, .. } => return Err(error),
+                    };
+                    rows.push(
+                        insert
+                            .columns
+                            .iter()
+                            .map(|col| col.id)
+                            .zip(assignments)
+                            .map(|(column, value)| Assignment { column, value })
+                            .collect(),
+                    );
+                }
+                LogicalWrite::Insert(rows)
+            }
+            BoundStatement::Update(update) => {
+                let Some(filter) = filter(update.filter?) else {
+                    return Ok(None);
+                };
+                let assignments = update
+                    .assignments
+                    .into_iter()
+                    .map(|assignment| Assignment {
+                        column: assignment.target.id,
+                        value: assignment.value,
+                    })
+                    .collect();
+                LogicalWrite::Update {
+                    filter,
+                    assignments,
+                }
+            }
+            BoundStatement::Delete(delete) => {
+                let Some(filter) = filter(delete.filter?) else {
+                    return Ok(None);
+                };
+                LogicalWrite::Delete { filter }
+            }
+            _ => return Ok(None),
+        }))
+    }
+}

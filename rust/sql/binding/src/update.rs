@@ -42,10 +42,7 @@ impl BoundAssignment {
     }
 }
 
-pub enum AssignmentValue {
-    Default,
-    Scalar(Expression),
-}
+pub use sql_logical_plan::AssignmentValue;
 
 pub(crate) struct AssignmentInput<'sql> {
     target: &'sql [Node],
