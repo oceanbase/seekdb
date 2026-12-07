@@ -36,7 +36,7 @@
 #include "sql/sql_text.h"
 #include "share/ob_encryption_util.h"
 #include "share/geo/ob_srs_provider.h"
-#include "sql/resolver/ddl/ob_create_view_resolver.h"
+#include "sql/resolver/ddl/view_columns.h"
 #include "query/ob_sql_name_service.h"
 extern "C" {
 #include "share/schema/ob_schema_struct.h"  // relocated-definition owner
@@ -2886,7 +2886,7 @@ int ObSQLUtils::async_recompile_view(const share::schema::ObTableSchema &old_vie
       } else if (OB_FAIL(new_view_schema.delete_all_view_columns())) {
       } else if (OB_ISNULL(select_stmt->get_ref_obj_table())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObCreateViewResolver::add_column_infos(*select_stmt,
+      } else if (OB_FAIL(add_view_column_infos(*select_stmt,
                                                                 new_view_schema,
                                                                 alloc,
                                                                 session_info,

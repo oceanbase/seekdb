@@ -15,14 +15,16 @@
  */
 
 #define USING_LOG_PREFIX STORAGE_FTS
+#include "sql/generated_dependencies.h"
 #include "ob_fts_index_builder_util.h"
 #include "rust/sql_command.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include <inttypes.h>
 #include "ob_index_builder_util.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 #include "data_plane/fts/dict/ob_gen_dic_loader.h"
 #include "data_plane/fts/dict/ob_dic_lock_service.h"
 #include "share/ob_server_struct.h"
@@ -2066,7 +2068,7 @@ int ObFtsIndexBuilderUtil::get_index_column_ids_for_fts(
     ObItemType root_expr_type = T_INVALID;
     ObSEArray<ObString, 8> col_names;
     col_names.set_attr(ObMemAttr("FtsIdxColNa"));
-    if (OB_FAIL(ObResolverUtils::resolve_generated_column_info(col_def, allocator, root_expr_type, col_names))) {
+    if (OB_FAIL(sql::read_generated_dependencies(col_def, allocator, root_expr_type, col_names))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < col_names.count(); ++i) {
         const ObColumnSchemaV2 *col_schema = nullptr;
@@ -2088,7 +2090,7 @@ int ObFtsIndexBuilderUtil::check_fulltext_index_allowed(
   int ret = OB_SUCCESS;
   if (OB_ISNULL(index_arg) || !data_schema.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (static_cast<int64_t>(ObDDLResolver::INDEX_KEYNAME::FTS_KEY) == index_arg->index_key_) {
+  } else if (static_cast<int64_t>(sql::DdlSchemaUtils::INDEX_KEYNAME::FTS_KEY) == index_arg->index_key_) {
     ObCollationType collation_type = CS_TYPE_INVALID;
     for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
       const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
@@ -2121,7 +2123,7 @@ int ObFtsIndexBuilderUtil::check_supportability_for_building_index(
   int ret = OB_SUCCESS;
   if (OB_ISNULL(index_arg) || OB_ISNULL(data_schema)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (static_cast<int64_t>(ObDDLResolver::INDEX_KEYNAME::FTS_KEY) == index_arg->index_key_) {
+  } else if (static_cast<int64_t>(sql::DdlSchemaUtils::INDEX_KEYNAME::FTS_KEY) == index_arg->index_key_) {
     ObCharsetType charset_type = CHARSET_INVALID;
     for (int64_t i = 0; OB_SUCC(ret) && i < index_arg->index_columns_.count(); ++i) {
       const ObString &column_name = index_arg->index_columns_.at(i).column_name_;
@@ -2468,37 +2470,10 @@ int ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column(
     ObColumnSchemaV2 *&gen_col,
     ObColumnSchemaV2 *&budy_col)
 {
-  int ret = OB_SUCCESS;
-  sql::ParsedSql syntax;
-  if (OB_FAIL(ObRawExprUtils::parse_expr_node_from_str(sort_item.column_name_, expr_factory.get_allocator(), syntax))) {
-  } else if (OB_ISNULL(syntax.statement())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = build_and_generate_multivalue_column(allocator, sort_item, *syntax.statement(),
-        syntax.source(), expr_factory, session_info, table_schema, schema_checker,
-        force_rebuild, gen_col, budy_col);
-  }
-  return ret;
-}
-
-int ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column(
-    ObIAllocator &allocator,
-    ObColumnSortItem &sort_item,
-    const sql::peg::Node &expression,
-    const ObString &source,
-    ObRawExprFactory &expr_factory,
-    const ObSQLSessionInfo &session_info,
-    ObTableSchema &table_schema,
-    sql::ObSchemaChecker *schema_checker,
-    bool force_rebuild,
-    ObColumnSchemaV2 *&gen_col,
-    ObColumnSchemaV2 *&budy_col)
-{
   INIT_SUCC(ret);
   ObRawExpr *expr = nullptr;
   if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(nullptr,
-                                                   expression,
-                                                   source,
+                                                   sort_item.column_name_,
                                                    expr_factory,
                                                    session_info,
                                                    table_schema,
