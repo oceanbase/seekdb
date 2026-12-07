@@ -66,22 +66,6 @@ public:
 
   virtual int resolve(const peg::Node &statement);
 
-  static int add_column_infos(ObSelectStmt &select_stmt,
-                              ObTableSchema &table_schema,
-                              common::ObIAllocator &alloc,
-                              sql::ObSQLSessionInfo &session_info,
-                              const common::ObIArray<ObString> &column_list,
-                              const common::ObIArray<ObString> &comment_list);
-  static int fill_column_meta_infos(const ObRawExpr &expr,
-                                    const ObCharsetType charset_type,
-                                    const uint64_t table_id,
-                                    sql::ObSQLSessionInfo &session_info,
-                                    ObColumnSchemaV2 &column);
-  static int resolve_column_default_value(const sql::ObSelectStmt *select_stmt,
-                                        const sql::SelectItem &select_item,
-                                        share::schema::ObColumnSchemaV2 &column_schema,
-                                        common::ObIAllocator &alloc,
-                                        sql::ObSQLSessionInfo &session_info);
 private:
   struct CtePrivileges
   {

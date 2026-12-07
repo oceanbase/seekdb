@@ -53,7 +53,6 @@ namespace sql
 {
 class ObSchemaChecker;
 namespace command { struct BoundColumnType; struct BoundEnumSetMember; }
-struct LiteralToken;
 struct LiteralDecodeOptions;
 struct NumericLiteral;
 struct NumericLiteralOptions;
@@ -339,10 +338,6 @@ public:
       const share::schema::ObTableSchema &table_schema,
       bool require_primary_key,
       common::ObIArray<const share::schema::ObColumnSchemaV2 *> &columns);
-  static int build_partition_key_expr(ObResolverParams &params,
-                                      const share::schema::ObTableSchema &table_schema,
-                                      ObRawExpr *&partition_key_expr,
-                                      common::ObIArray<ObQualifiedName> *qualified_names);
   static int validate_rebound_partition_key(ObRawExpr &expression, ObSQLSessionInfo &session,
       share::schema::ObPartitionFuncType method, const share::schema::ObTableSchema &table);
   static bool is_partition_range_column_type(const common::ObObjType type);
