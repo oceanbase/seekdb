@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "lib/worker.h"
 #include "rust/config.h"
 #include "rust/sql_command.h"
 #include <inttypes.h>
@@ -1025,7 +1026,8 @@ ObSchema::~ObSchema()
 common::ObIAllocator *ObSchema::get_allocator()
 {
   if (NULL == allocator_) {
-    if (!THIS_WORKER.has_req_flag()) {
+    auto *worker = lib::Worker::self_;
+    if (worker == nullptr || !worker->has_req_flag()) {
       if (NULL == (allocator_ = OB_NEW(ObArenaAllocator, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA))) {
         LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Fail to new allocator.");
       } else {
@@ -1034,7 +1036,7 @@ common::ObIAllocator *ObSchema::get_allocator()
     } else if (NULL!= schema_stack_allocator()) {
       allocator_ = schema_stack_allocator();
     } else {
-      allocator_ = &THIS_WORKER.get_allocator();
+      allocator_ = &worker->get_allocator();
     }
   }
   return allocator_;
