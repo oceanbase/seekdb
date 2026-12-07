@@ -179,6 +179,21 @@ int ObStandbyLogSyncService::wait_external_startup_replay(
   return wait_startup_replay_(is_stopping, false);
 }
 
+int ObStandbyLogSyncService::read_startup_target(share::SCN &target)
+{
+  return read_startup_target_(target, false);
+}
+
+int ObStandbyLogSyncService::read_startup_progress(share::SCN &replayed)
+{
+  int ret = get_fatal_error_();
+  if (OB_SUCC(ret)) {
+    share::SCN end_scn;
+    ret = get_local_progress(end_scn, replayed);
+  }
+  return ret;
+}
+
 int ObStandbyLogSyncService::get_local_progress(
     share::SCN &end_scn,
     share::SCN &sync_scn)
@@ -317,17 +332,11 @@ int ObStandbyLogSyncService::set_startup_target_scn_(const share::SCN &target_sc
   return ret;
 }
 
-int ObStandbyLogSyncService::wait_startup_replay_(
-    const std::function<bool()> &is_stopping, const bool require_timer)
+int ObStandbyLogSyncService::read_startup_target_(
+    share::SCN &target_scn, const bool require_timer)
 {
   int ret = OB_SUCCESS;
-  share::SCN target_scn;
-  share::SCN end_scn;
-  share::SCN sync_scn;
-  if (!is_stopping) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("startup replay wait requires a stop predicate", KR(ret));
-  } else {
+  {
     lib::ObMutexGuard guard(lock_);
     if (OB_FAIL(guard.get_ret())) {
       LOG_WARN("failed to lock standby log sync service", KR(ret));
@@ -341,11 +350,27 @@ int ObStandbyLogSyncService::wait_startup_replay_(
   }
 
   if (OB_SUCC(ret) && !target_scn.is_valid()) {
+    share::SCN sync_scn;
     if (OB_FAIL(get_local_progress(target_scn, sync_scn))) {
       LOG_WARN("failed to capture restart replay target", KR(ret));
     }
   }
+  return ret;
+}
 
+int ObStandbyLogSyncService::wait_startup_replay_(
+    const std::function<bool()> &is_stopping, const bool require_timer)
+{
+  int ret = OB_SUCCESS;
+  share::SCN target_scn;
+  share::SCN end_scn;
+  share::SCN sync_scn;
+  if (!is_stopping) {
+    ret = OB_INVALID_ARGUMENT;
+    LOG_WARN("startup replay wait requires a stop predicate", KR(ret));
+  } else {
+    ret = read_startup_target_(target_scn, require_timer);
+  }
   while (OB_SUCC(ret) && !is_stopping()) {
     if (OB_SUCCESS != (ret = get_fatal_error_())) {
       LOG_WARN("standby log import failed during startup replay", KR(ret));

@@ -138,6 +138,20 @@ int StandbyModule::wait_replay_ready(const std::function<bool()> &)
   return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
 }
 
+int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  required = false;
+  target = 0;
+  return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
+}
+
+int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  available = false;
+  replayed = 0;
+  return OB_NOT_SUPPORTED;
+}
+
 } // namespace standby
 } // namespace oceanbase
 

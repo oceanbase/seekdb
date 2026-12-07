@@ -431,10 +431,9 @@ fn start_service(
     {
         return Ok(());
     }
-    engine_status(
-        "wait for storage replay",
-        storage.as_mut().wait_for_replay(),
-    )?;
+    if !wait_for_storage_replay(storage.as_mut())? {
+        return Ok(());
+    }
     if storage.in_recovery() {
         loop {
             let mut readable = false;
@@ -481,6 +480,40 @@ fn start_service(
     } else {
         serve_clients(storage, session_overrides, embedded_client_lease, next_history_cleanup)
     }
+}
+
+fn wait_for_storage_replay(mut storage: Pin<&mut EngineRuntime>) -> Result<bool, String> {
+    let mut required = false;
+    let mut target = 0;
+    engine_status(
+        "read storage replay target",
+        storage.as_mut().prepare_startup_replay(&mut required, &mut target),
+    )?;
+    if required {
+        loop {
+            let mut available = false;
+            let mut replayed = 0;
+            engine_status(
+                "read storage replay progress",
+                storage.read_startup_replay(&mut available, &mut replayed),
+            )?;
+            if available && replayed >= target {
+                break;
+            }
+            if wait_for_shutdown_signal(Duration::from_millis(100))
+                .map_err(|error| format!("wait for storage replay: {error}"))?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    if wait_for_shutdown_signal(Duration::ZERO)
+        .map_err(|error| format!("wait for storage replay: {error}"))?
+    {
+        return Ok(false);
+    }
+    engine_status("finish storage replay", storage.finish_startup_replay())?;
+    Ok(true)
 }
 
 fn wait_until_ready(mut ready: impl FnMut() -> bool) -> io::Result<bool> {

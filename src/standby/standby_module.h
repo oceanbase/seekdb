@@ -41,6 +41,8 @@ public:
       const std::function<int()> &report_bootstrap);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
+  int prepare_startup_replay(bool &required, uint64_t &target);
+  int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
 

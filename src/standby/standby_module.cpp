@@ -50,12 +50,15 @@ public:
       const std::function<int()> &report_bootstrap);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
+  int prepare_startup_replay(bool &required, uint64_t &target);
+  int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
 
 private:
   int bootstrap_standby_();
   int activate_current_role_();
+  int resume_startup_promotion_();
   int start_listener_if_enabled_();
 
   bool is_inited_;
@@ -109,6 +112,16 @@ int StandbyModule::start()
 int StandbyModule::wait_replay_ready(const std::function<bool()> &is_stopping)
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->wait_replay_ready(is_stopping);
+}
+
+int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_startup_replay(required, target);
+}
+
+int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->read_startup_replay(available, replayed);
 }
 
 int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
@@ -357,14 +370,54 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
     if (!resume_pending_promotion_
         && OB_FAIL(log_sync_service_.wait_external_startup_replay(is_stopping))) {
       LOG_WARN("failed to wait standby startup replay", KR(ret));
-    } else if (resume_pending_promotion_
-               && OB_FAIL(role_transition_service_.resume_pending_promotion())) {
-      LOG_WARN("failed to resume persisted standby promotion", KR(ret));
     } else if (resume_pending_promotion_) {
-      standby_profile_ = false;
-      resume_pending_promotion_ = false;
+      ret = resume_startup_promotion_();
     }
   }
+  return ret;
+}
+
+int StandbyModule::Impl::resume_startup_promotion_()
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(role_transition_service_.resume_pending_promotion())) {
+    LOG_WARN("failed to resume persisted standby promotion", KR(ret));
+  } else {
+    standby_profile_ = false;
+    resume_pending_promotion_ = false;
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  int ret = OB_SUCCESS;
+  required = false;
+  target = 0;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (!config_.embedded_mode_ && standby_profile_) {
+    if (resume_pending_promotion_) {
+      ret = resume_startup_promotion_();
+    } else {
+      share::SCN target_scn;
+      if (OB_FAIL(log_sync_service_.read_startup_target(target_scn))) {
+        LOG_WARN("failed to read standby startup replay target", KR(ret));
+      } else if (target_scn.is_valid()) {
+        required = true;
+        target = target_scn.get_val_for_logservice();
+      }
+    }
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  share::SCN replayed_scn;
+  const int ret = log_sync_service_.read_startup_progress(replayed_scn);
+  available = ret == OB_SUCCESS && replayed_scn.is_valid();
+  replayed = available ? replayed_scn.get_val_for_logservice() : 0;
   return ret;
 }
 

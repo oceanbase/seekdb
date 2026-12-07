@@ -56,6 +56,8 @@ public:
   int set_startup_target_scn(const share::SCN &target_scn);
   int wait_startup_replay(const std::function<bool()> &is_stopping);
   int wait_external_startup_replay(const std::function<bool()> &is_stopping);
+  int read_startup_target(share::SCN &target);
+  int read_startup_progress(share::SCN &replayed);
   static int get_local_progress(share::SCN &end_scn, share::SCN &sync_scn);
 
   void runTimerTask() override;
@@ -73,6 +75,7 @@ private:
   int prepare_persisted_promotion_(const share::SCN &target_scn);
   int set_startup_target_scn_(const share::SCN &target_scn);
   int wait_startup_replay_(const std::function<bool()> &is_stopping, bool require_timer);
+  int read_startup_target_(share::SCN &target, bool require_timer);
   int get_source_addr_(common::ObAddr &source_addr) const;
   int load_source_snapshot_(
       common::ObIAllocator &allocator,
