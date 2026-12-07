@@ -772,8 +772,9 @@ int ObDDLScheduler::activate()
     if (OB_FAIL(rootserver::ObServerThreadHelper::switch_to_leader())) {
     } else if (OB_FAIL(ddl_builder_.start())) {
     } else {
-      // try schedule ddl scan task
-      if (FALSE_IT(scan_timer_task_exist = scan_task_.task_exist())) {
+      if (rust_recovers_tasks_) {
+        // The Rust service owns recovery and does not preload the legacy dictionary.
+      } else if (FALSE_IT(scan_timer_task_exist = scan_task_.task_exist())) {
       } else if (scan_timer_task_exist) {
         FLOG_INFO("scan task already exist, no need to push again", K(scan_timer_task_exist));
       } else if (OB_FAIL(scan_task_.schedule())) {
