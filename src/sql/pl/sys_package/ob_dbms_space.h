@@ -95,9 +95,6 @@ public:
   static int check_stats_valid(const OptStats &opt_stats, bool &is_valid);
 private:
 
-  static int parse_ddl_sql(ObExecContext &ctx,
-                           const ObString &ddl_sql,
-                           ObCreateIndexStmt *&stmt);
 
   static int extract_info_from_stmt(ObExecContext &ctx,
                                     ObCreateIndexStmt *stmt,
