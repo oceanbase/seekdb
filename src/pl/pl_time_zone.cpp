@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "common/timezone/ob_time_convert.h"
+#include "common/timezone/ob_timezone_info.h"
 #include "rust/pl_runtime.h"
 
 namespace oceanbase::pl
