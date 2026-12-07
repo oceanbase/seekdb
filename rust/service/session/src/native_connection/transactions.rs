@@ -1,0 +1,79 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
+use crate::native_catalog::Session;
+use sql_parser::TransactionCommand;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+impl NativeConnection {
+    pub(super) fn transaction_command(&mut self, command: TransactionCommand, timeout: Duration)
+        -> Option<Reply>
+    {
+        let reply = match command {
+            TransactionCommand::Begin => {
+                if let Some(transaction) = self.transaction.take() {
+                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
+                        return Some(execution_error(error));
+                    }
+                }
+                match ActiveTransaction::begin(&self.session, timeout) {
+                    Ok(transaction) => {
+                        self.transaction = Some(transaction);
+                        reply(Code::Ok)
+                    }
+                    Err(error) => execution_error(error),
+                }
+            }
+            TransactionCommand::Commit => match self.transaction.take() {
+                Some(transaction) => finish(commit_open_connection(transaction, self.closed.as_deref())),
+                None => reply(Code::Ok),
+            },
+            TransactionCommand::Rollback => match self.transaction.take() {
+                Some(transaction) => finish(transaction.rollback()),
+                None => reply(Code::Ok),
+            },
+            _ => return None,
+        };
+        Some(reply)
+    }
+}
+
+pub(super) fn with_transaction<T>(
+    session: &Session, active: &mut Option<ActiveTransaction>, autocommit: bool, timeout: Duration,
+    closed: Option<&AtomicBool>,
+    operation: impl FnOnce(&mut ActiveTransaction) -> Result<T, ExecutionError>,
+) -> Result<T, ExecutionError> {
+    if let Some(transaction) = active {
+        return operation(transaction);
+    }
+    let mut transaction = ActiveTransaction::begin(session, timeout)?;
+    if !autocommit {
+        return operation(active.insert(transaction));
+    }
+    let result = operation(&mut transaction)?;
+    commit_open_connection(transaction, closed)?;
+    Ok(result)
+}
+
+pub(super) fn commit_open_connection(
+    transaction: ActiveTransaction, closed: Option<&AtomicBool>,
+) -> Result<(), ExecutionError> {
+    if super::disconnected(closed) {
+        transaction.rollback()?;
+        return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
+    }
+    transaction.commit()
+}

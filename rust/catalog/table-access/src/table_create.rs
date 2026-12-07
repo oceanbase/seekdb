@@ -309,3 +309,48 @@ fn insert_fields(
             .insert_catalog_fields(layouts, &fields),
     )
 }
+
+/// Commit the catalog relation and its tablet before refreshing the runtime snapshot.
+pub fn publish_relation(
+    deadline: i64,
+    lock_base: Option<impl FnOnce(&mut transactions::SavepointStatement<'_>) -> Result<()>>,
+    stage_relation: impl FnOnce(&mut transactions::SavepointStatement<'_>, u64, u64) -> Result<()>,
+    before_commit: impl FnOnce() -> Result<()>,
+    refresh: impl FnOnce(i64) -> Result<()>,
+) -> Result<()> {
+    // Keep the base tablet locked until the committed index is visible to writers.
+    let barrier = if let Some(lock_base) = lock_base {
+        let mut transaction = transactions::WriteTransaction::begin(deadline)?;
+        let mut statement = transaction.savepoint_statement()?;
+        let result = lock_base(&mut statement);
+        let finished = statement.finish(result.is_ok());
+        // Preserve the lock error when cleanup of an aborted statement also fails.
+        result?;
+        finished?;
+        Some(transaction)
+    } else {
+        None
+    };
+    // A queued tablet cleanup can outlive a failed publish. Reserve fresh IDs first.
+    let mut identifiers = transactions::WriteTransaction::begin(deadline)?;
+    let (id, tablet) = crate::catalog::reserve_relation_ids(
+        &mut Statement::from_handle(identifiers.statement()?),
+    )?;
+    identifiers.commit()?;
+    let mut transaction = transactions::WriteTransaction::begin(deadline)?;
+    let mut statement = transaction.savepoint_statement()?;
+    let result = stage_relation(&mut statement, id, tablet);
+    statement.finish(result.is_ok())?;
+    result?;
+    if let Err(error) = before_commit() {
+        transaction.rollback()?;
+        return Err(error);
+    }
+    transaction.commit()?;
+    let published = crate::read_transaction(crate::catalog::committed_schema_version)?;
+    let result = refresh(published);
+    if let Some(barrier) = barrier {
+        barrier.rollback()?;
+    }
+    result
+}

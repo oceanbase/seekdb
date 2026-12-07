@@ -12,10 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use table_access::{read_transaction, CatalogTable, Error, ProjectedRow};
+//! Read column history through the catalog transaction and select visible definitions.
 
-use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativeStorageColumn};
-use crate::native_catalog::{latest_catalog_rows, CatalogError};
+use catalog_metadata::column_history::ColumnKind;
+use crate::{CatalogTable, Error, ProjectedRow};
+
+pub enum ColumnHistoryError {
+    Storage(Error),
+    InvalidRevision,
+    Missing,
+}
+
+pub struct ColumnDefinition {
+    pub id: i64,
+    pub name: Vec<u8>,
+    pub data_type: ColumnKind,
+    pub size: u32,
+    pub key_position: i64,
+    pub nullable: bool,
+    pub visible: bool,
+    pub generated: bool,
+    pub not_null_relied: bool,
+    pub not_null_validated: bool,
+    pub not_null_enabled: bool,
+    pub storage: ColumnStorage,
+}
+
+pub struct ColumnStorage {
+    pub id: u64,
+    pub precision: i16,
+    pub scale: i16,
+    pub descending: bool,
+    pub autoincrement: bool,
+    pub skip_index_attr: u64,
+    pub has_original_default: bool,
+    pub original_default: Vec<u8>,
+    pub has_current_default: bool,
+    pub current_default_is_expression: bool,
+    pub current_default: Vec<u8>,
+}
 
 const GENERATED: i64 = (1 << 0) | (1 << 1);
 const DEFAULT_EXPRESSION: i64 = 1 << 3;
@@ -28,13 +63,13 @@ const NOT_NULL_RELIES: i64 = 1 << 16;
 struct Revision {
     id: i64,
     version: i64,
-    definition: Option<NativeColumnDefinition>,
+    definition: Option<ColumnDefinition>,
 }
 
-pub(crate) fn columns(
+pub fn columns(
     table: u64,
     version: i64,
-) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
+) -> core::result::Result<Vec<ColumnDefinition>, ColumnHistoryError> {
     const FIELDS: &[&str] = &[
         "column_id",
         "schema_version",
@@ -57,7 +92,7 @@ pub(crate) fn columns(
         "cur_default_value",
         "cur_default_value_v2",
     ];
-    let history = read_transaction(|statement| {
+    let history = crate::read_transaction(|statement| {
         let table = i64::try_from(table)
             .ok()
             .filter(|id| *id != 0)
@@ -81,10 +116,11 @@ pub(crate) fn columns(
         })?;
         Ok(history)
     })
-    .map_err(|error| CatalogError::Engine(error.code()))?;
-    let latest = latest_catalog_rows(version, history, |row| (row.id, row.version))?;
+    .map_err(ColumnHistoryError::Storage)?;
+    let latest = catalog_metadata::revision::latest_rows(version, history, |row| (row.id, row.version))
+        .map_err(|_| ColumnHistoryError::InvalidRevision)?;
     if latest.is_empty() {
-        return Err(CatalogError::StaleCatalog);
+        return Err(ColumnHistoryError::Missing);
     }
     Ok(latest
         .into_values()
@@ -95,9 +131,9 @@ pub(crate) fn columns(
 fn decode_definition(
     id: i64,
     row: &ProjectedRow<'_>,
-) -> table_access::Result<NativeColumnDefinition> {
+) -> crate::Result<ColumnDefinition> {
     let name = row.bytes(3)?.ok_or(Error::Unexpected)?.to_vec();
-    let data_type = catalog_type(integer(row, 4)?, integer(row, 5)?);
+    let data_type = catalog_metadata::column_history::column_kind(integer(row, 4)?, integer(row, 5)?);
     let size = integer(row, 6)?.max(0) as u32;
     let key_position = integer(row, 7)?;
     let nullable = integer(row, 8)? != 0;
@@ -120,7 +156,7 @@ fn decode_definition(
     let current_default = default(19, 18)?;
     let not_null = flags & NOT_NULL != 0;
 
-    Ok(NativeColumnDefinition {
+    Ok(ColumnDefinition {
         id,
         name,
         data_type,
@@ -132,16 +168,12 @@ fn decode_definition(
         not_null_relied: not_null && flags & NOT_NULL_RELIES != 0,
         not_null_validated: not_null && flags & NOT_NULL_VALIDATED != 0,
         not_null_enabled: not_null && flags & NOT_NULL_ENABLED != 0,
-        storage: NativeStorageColumn {
+        storage: ColumnStorage {
             id: id as u64,
-            data_type,
-            size,
             precision,
             scale,
             descending,
             autoincrement,
-            nullable_for_read: false,
-            nullable_for_write: false,
             skip_index_attr,
             has_original_default: original_default.is_some(),
             original_default: original_default.unwrap_or_default().to_vec(),
@@ -152,36 +184,6 @@ fn decode_definition(
     })
 }
 
-fn integer(row: &ProjectedRow<'_>, index: usize) -> table_access::Result<i64> {
+fn integer(row: &ProjectedRow<'_>, index: usize) -> crate::Result<i64> {
     row.integer(index)?.ok_or(Error::Unexpected)
-}
-
-fn catalog_type(column_type: i64, collation: i64) -> NativeColumnType {
-    if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
-        return NativeColumnType::signed_column(width).0;
-    }
-    // These are the physical type and collation IDs in __all_column_history.
-    match (column_type, collation) {
-        (22, 63) => NativeColumnType::Varbinary,
-        (22, 45) => NativeColumnType::Utf8mb4GeneralCi,
-        _ => NativeColumnType::Other,
-    }
-}
-
-pub(crate) fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> {
-    use sql_types::{IntegerType::*, IntegerWidth::*};
-
-    Some(match physical_id {
-        1 => Signed(Bits8),
-        2 => Signed(Bits16),
-        3 => Signed(Bits24),
-        4 => Signed(Bits32),
-        5 => Signed(Bits64),
-        6 => Unsigned(Bits8),
-        7 => Unsigned(Bits16),
-        8 => Unsigned(Bits24),
-        9 => Unsigned(Bits32),
-        10 => Unsigned(Bits64),
-        _ => return None,
-    })
 }

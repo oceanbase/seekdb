@@ -22,6 +22,7 @@ mod constraint;
 pub mod catalog;
 mod cte;
 mod defaults;
+pub mod ddl;
 mod delete;
 mod grouping;
 mod insert;

@@ -20,8 +20,8 @@ use sql_binding::{ParameterFacts, ParameterLookup, ProjectionTemplate, QueryCont
 use sql_parser::{JoinKind, Node};
 
 use crate::native_catalog::{name_matches, Access, Catalog, CatalogError, Session, Table};
-use crate::native_join;
-use crate::native_query::{self, binding_column, binding_error, QueryError};
+use super::{join, single_table};
+use super::{binding::{binding_column, binding_error}, output::TextEncoder, QueryError};
 
 pub(crate) struct Plan {
     pub root: physical_plan::PhysicalQuery<Table, crate::native_transaction::IndexStorage>,
@@ -40,7 +40,7 @@ impl Plan {
         out.rows = sql_executor::execute(
             self.root,
             &mut reader,
-            &mut native_query::TextEncoder(budget),
+            &mut TextEncoder(budget),
         )?;
         out.columns = self.fields;
         Ok(())
@@ -139,7 +139,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
         [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
         _ => return Err(QueryError::Unsupported),
     };
-    native_query::literal_limit(query)?;
+    single_table::literal_limit(query)?;
     let mut catalog = session.catalog()?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
@@ -173,11 +173,11 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
     match bound.sources.single_root() {
         Some(Source::Table(_)) => {
             let [input]: [Input; 1] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
-            native_query::plan(&mut catalog, input, index_hints, bound, parallel)
+            single_table::plan(&mut catalog, input, index_hints, bound, parallel)
         }
         Some(Source::Join { .. }) => {
             let pair = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
-            native_join::plan(&mut catalog, pair, bound)
+            join::plan(&mut catalog, pair, bound)
         }
         None => Err(QueryError::Unsupported),
     }

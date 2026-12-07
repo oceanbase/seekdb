@@ -75,7 +75,7 @@ fn decode_catalog_integer_defaults(
 ) -> ffi::CatalogIntegerDefaultStatus {
     use ffi::CatalogIntegerDefaultStatus;
 
-    let Some(kind) = crate::native_columns::catalog_integer_type(i64::from(physical_type)) else {
+    let Some(kind) = catalog_metadata::column_history::catalog_integer_type(i64::from(physical_type)) else {
         return CatalogIntegerDefaultStatus::Invalid;
     };
     let stored = StoredDefaults {

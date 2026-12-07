@@ -2175,6 +2175,7 @@ dependencies = [
 name = "table-access"
 version = "0.1.0"
 dependencies = [
+ "catalog-metadata",
  "cxx",
  "json",
  "sql-decimal",

@@ -17,7 +17,7 @@ use sql_parser::{Node, NodeKind};
 use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
+    BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
     Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };

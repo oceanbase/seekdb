@@ -14,19 +14,14 @@
 
 //! Native SQL connection, statement orchestration and engine adapters.
 
-mod native_select;
-mod native_join;
 pub mod native_transaction;
 mod native_principal;
 pub mod native_catalog;
 mod native_bridge;
 mod native_session_variables;
 mod native_connection;
+mod statement;
 mod native_auth;
-mod native_columns;
-mod native_mutation;
-mod native_query;
-mod native_ddl;
 mod connection_id;
 mod core_history;
 mod runtime_settings;
@@ -43,5 +38,3 @@ pub mod native_client {
     pub use crate::native_connection::NativeConnection;
     pub use crate::native_session_variables::{SessionDefaults, SessionOverrides};
 }
-
-mod select;

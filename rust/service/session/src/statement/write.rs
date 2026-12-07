@@ -19,7 +19,7 @@ use sql_parser::Node;
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
-use crate::native_query::{binding_column, binding_error, BindingSnapshot, QueryError};
+use super::{binding::{binding_column, binding_error, BindingSnapshot}, QueryError};
 use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
 
 pub(crate) struct MutationPlan {

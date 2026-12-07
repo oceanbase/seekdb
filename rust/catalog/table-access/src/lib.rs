@@ -16,6 +16,7 @@
 
 mod bridge;
 pub mod catalog;
+pub mod columns;
 mod catalog_bootstrap;
 pub mod catalog_insert;
 mod catalog_publication;

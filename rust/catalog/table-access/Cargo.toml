@@ -6,6 +6,7 @@ publish = false
 description = "Transactional access to internal tables on the database storage engine"
 
 [dependencies]
+catalog-metadata = { path = "../metadata" }
 cxx = "1"
 json = { path = "../../libraries/json" }
 sql-decimal = { path = "../../shared/sql-decimal" }

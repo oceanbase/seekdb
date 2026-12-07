@@ -1,0 +1,190 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bind the table and index syntax accepted by the native SQL service.
+
+use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
+use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
+
+#[derive(Debug)]
+pub enum ColumnError { Unsupported, UnknownColumn }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColumnKind { Signed(IntegerWidth), Varbinary, Utf8mb4 }
+
+pub struct Column {
+    pub name: Vec<u8>,
+    pub kind: ColumnKind,
+    pub size: u32,
+    pub key: bool,
+    pub nullable: bool,
+}
+
+pub struct CreateIndex<'a> {
+    pub database: Option<&'a [u8]>,
+    pub table: &'a [u8],
+    pub name: &'a [u8],
+    pub column: Vec<u8>,
+    pub if_not_exists: bool,
+}
+
+pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
+    let index = node.create_index()?;
+    let mut keys = index.columns();
+    let key = keys.next()?;
+    let key_name = key.plain_name?;
+    if index.kind != IndexKind::Normal || index.method != IndexMethod::Default || index.partition.is_some()
+        || !index.hints.is_empty() || !index.options().is_empty() || index.name.database.is_some()
+        || keys.len() != 0 || key.prefix.is_some() || key.explicit_direction
+    {
+        return None;
+    }
+    Some(CreateIndex {
+        database: index.table.database.map(Node::as_text),
+        table: index.table.table.as_text(),
+        name: index.name.table.as_text(),
+        column: key_name.to_vec(),
+        if_not_exists: index.if_not_exists,
+    })
+}
+
+pub fn create_table(node: &Node) -> Option<sql_parser::CreateTableSyntax<'_>> {
+    let ddl = node.create_table()?;
+    validate_table_options(&ddl).ok()?;
+    Some(ddl)
+}
+
+fn validate_table_options(ddl: &sql_parser::CreateTableSyntax<'_>) -> Result<(), ColumnError> {
+    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
+        || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
+            Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
+            && !matches!(option.table_encoding_option(),
+                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text())))
+    {
+        return Err(ColumnError::Unsupported);
+    }
+    Ok(())
+}
+
+pub fn bind_columns(elements: &[Node]) -> Result<Vec<Column>, ColumnError> {
+    let mut columns: Vec<Column> = Vec::new();
+    let mut explicit_nullable = Vec::new();
+    let mut table_primary = None;
+    for item in elements {
+        if let Some(key) = item.table_primary_key() {
+            let [name] = key.names else { return Err(ColumnError::Unsupported); };
+            if key.hash || key.comment.is_some() || table_primary.replace(name.as_text()).is_some() {
+                return Err(ColumnError::Unsupported);
+            }
+            continue;
+        }
+        let column = item.as_column_definition().ok_or(ColumnError::Unsupported)?;
+        if column.generation != ColumnGeneration::None || column.position != ColumnPosition::None {
+            return Err(ColumnError::Unsupported);
+        }
+        let [name] = sql_parser::name_parts(column.name) else { return Err(ColumnError::Unsupported); };
+        let name = name.as_text();
+        if columns.iter().any(|column| catalog_metadata::name_matches(false, &column.name, name)) {
+            return Err(ColumnError::Unsupported);
+        }
+        let syntax = sql_parser::expression::type_syntax(column.data_type);
+        let (kind, size) = match sql_parser::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+            Some(integer) => {
+                let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
+                let kind = ColumnKind::Signed(width);
+                let size = sql_types::column::integer_display_precision(integer.ty) as u32;
+                (kind, integer.declared_display_width.map_or(size, |width| width as u32))
+            }
+            None => {
+                if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
+                    || syntax.length > u64::from(BinaryStringType::MAX_VARBINARY_BYTES)
+                {
+                    return Err(ColumnError::Unsupported);
+                }
+                let kind = match syntax.name {
+                    TypeName::VarBinary => ColumnKind::Varbinary,
+                    TypeName::VarChar if !syntax.binary
+                        && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
+                        && (!syntax.has_collation || native_collation(syntax.collation)) => ColumnKind::Utf8mb4,
+                    _ => return Err(ColumnError::Unsupported),
+                };
+                (kind, syntax.length as u32)
+            }
+        };
+        let mut key = false;
+        let mut nullable = true;
+        let mut allow_null = false;
+        for attribute in column.attributes {
+            match attribute.kind() {
+                NodeKind::NotNull if !allow_null => nullable = false,
+                NodeKind::Nullable if nullable => allow_null = true,
+                NodeKind::ColumnPrimaryKey if !key => key = true,
+                NodeKind::Collation if kind == ColumnKind::Utf8mb4 && native_collation(attribute.as_text()) => (),
+                _ => return Err(ColumnError::Unsupported),
+            }
+        }
+        explicit_nullable.push(allow_null);
+        columns.push(Column {
+            name: name.to_vec(), kind, size, key, nullable,
+        });
+    }
+    if let Some(name) = table_primary {
+        if columns.iter().any(|column| column.key) {
+            return Err(ColumnError::Unsupported);
+        }
+        columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
+            .ok_or(ColumnError::UnknownColumn)?.key = true;
+    }
+    if columns.iter().filter(|column| column.key).count() != 1 {
+        return Err(ColumnError::Unsupported);
+    }
+    for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
+        if column.key {
+            if explicit_null || !matches!(column.kind, ColumnKind::Signed(_)) {
+                return Err(ColumnError::Unsupported);
+            }
+            column.nullable = false;
+        }
+    }
+    Ok(columns)
+}
+
+fn native_collation(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"utf8mb4_general_ci")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
+        for sql in [
+            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE utf8mb4_general_ci NULL, number INT PRIMARY KEY, raw VARBINARY(20), delta SMALLINT)".as_slice(),
+            b"CREATE TABLE shipments (units SMALLINT, ref BIGINT, data VARBINARY(10), note VARCHAR(15), PRIMARY KEY(ref))".as_slice(),
+        ] {
+            let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+                StackBounds { low: 0, high: usize::MAX }).unwrap();
+            let ddl = parsed.root().create_table().unwrap();
+            validate_table_options(&ddl).unwrap_or_else(|_| {
+                panic!("cannot admit table definition {}", String::from_utf8_lossy(sql))
+            });
+            let columns = bind_columns(ddl.elements)
+                .unwrap_or_else(|_| panic!("cannot bind {}", String::from_utf8_lossy(sql)));
+            assert_eq!(columns.len(), 4);
+            assert!(columns[1].key && !columns[1].nullable);
+        }
+    }
+}

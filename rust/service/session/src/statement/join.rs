@@ -16,11 +16,11 @@
 
 
 use physical_plan::ReadSource;
-use crate::select::Plan;
+use super::select::Plan;
 
 use crate::native_bridge::ffi::{NativePointColumn, NativeTextColumn};
 use crate::native_catalog::Catalog;
-use crate::native_query::{wire_type, QueryError};
+use super::{output::wire_type, QueryError};
 use crate::native_transaction::Statement;
 use sql_logical_plan::{
     Expression, RelationId,
@@ -28,7 +28,7 @@ use sql_logical_plan::{
 };
 
 pub(crate) fn plan(
-    catalog: &mut Catalog<'_>, [outer, inner]: [crate::select::Input; 2],
+    catalog: &mut Catalog<'_>, [outer, inner]: [super::select::Input; 2],
     bound: sql_logical_plan::LogicalQuery<'_>,
 ) -> Result<Plan, QueryError> {
     let optimized = sql_optimizer::optimize_join(

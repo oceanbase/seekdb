@@ -14,9 +14,8 @@
 
 //! Rust name binding and authorization over published schema facts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};
 
@@ -359,7 +358,7 @@ impl Catalog<'_, EngineSnapshot> {
         &self, id: u64, version: i64,
     ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
         self.ensure_current()?;
-        let columns = crate::native_columns::columns(id, version)?;
+        let columns = columns::columns(id, version)?;
         self.ensure_current()?;
         Ok(columns)
     }
@@ -367,26 +366,9 @@ impl Catalog<'_, EngineSnapshot> {
 
 pub(crate) fn latest_catalog_rows<T>(
     version: i64, history: Vec<T>, identity: impl Fn(&T) -> (i64, i64),
-) -> Result<BTreeMap<i64, T>, CatalogError> {
-    let mut latest = BTreeMap::new();
-    for row in history {
-        let (id, revision) = identity(&row);
-        if id <= 0 || revision <= 0 {
-            return Err(CatalogError::InvalidSnapshot);
-        }
-        if revision > version {
-            continue;
-        }
-        if let Some(previous) = latest.get(&id) {
-            match identity(previous).1.cmp(&revision) {
-                std::cmp::Ordering::Greater => continue,
-                std::cmp::Ordering::Equal => return Err(CatalogError::InvalidSnapshot),
-                std::cmp::Ordering::Less => {}
-            }
-        }
-        latest.insert(id, row);
-    }
-    Ok(latest)
+) -> Result<std::collections::BTreeMap<i64, T>, CatalogError> {
+    catalog_metadata::revision::latest_rows(version, history, identity)
+        .map_err(|_| CatalogError::InvalidSnapshot)
 }
 
 pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
@@ -529,13 +511,7 @@ fn privileges_for(principal: &Principal, database: &[u8], table: Option<&[u8]>) 
     principal.privileges | catalog_metadata::grants::for_object(&principal.grants, database, table)
 }
 
-pub(crate) fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
-    if sensitive {
-        name == other
-    } else {
-        sql_types::collation::compare_no_pad(TextCollation::Utf8mb4GeneralCi, name, other).is_eq()
-    }
-}
+pub(crate) use catalog_metadata::name_matches;
 
 fn valid_identifier(name: &[u8]) -> bool {
     !name.is_empty() && std::str::from_utf8(name).is_ok() && !name.contains(&0)
@@ -742,3 +718,5 @@ pub(crate) fn current_catalog_version() -> Result<i64, CatalogError> {
     table_access::read_transaction(table_access::catalog::committed_schema_version)
         .map_err(|error| CatalogError::Engine(error.code()))
 }
+
+mod columns;

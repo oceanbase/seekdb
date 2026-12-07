@@ -14,6 +14,7 @@
 
 //! Catalog relation metadata and historical record interpretation.
 
+pub mod column_history;
 pub mod grants;
 pub mod integer_defaults;
 pub mod revision;
@@ -62,4 +63,12 @@ pub struct Column {
     pub auto_increment: bool,
     pub generated: bool,
     pub ty: ColumnType,
+}
+
+pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
+    if sensitive {
+        name == other
+    } else {
+        sql_types::collation::compare_no_pad(sql_types::TextCollation::Utf8mb4GeneralCi, name, other).is_eq()
+    }
 }

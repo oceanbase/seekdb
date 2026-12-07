@@ -13,12 +13,15 @@
 // limitations under the License.
 
 use super::{
-    check_code, ExecutionError, IndexStorage, ReadCursor, ReadStatement, RowSelection, StorageTable,
+    check_code, signed_value_fits, ExecutionError, IndexStorage, ReadCursor, ReadStatement,
+    RowSelection, Statement, StorageTable, INVALID_PHYSICAL_ROW,
 };
-use crate::native_bridge::ffi::{capture_scan_snapshot, ScanSnapshot};
+use crate::native_bridge::ffi::{capture_scan_snapshot, NativeColumnType, NativeRowLayout, ScanSnapshot};
+use super::storage::{self, RowRef};
+use table_scan::{IndexKey, IndexRange, Scan, ScanRequest};
 use crate::native_catalog::{Access, Table};
 use cxx::UniquePtr;
-use row_data::{Row, RowLayout, Value};
+use row_data::{Row, RowLayout, Value, ValueRef};
 use sql_executor::{Cursor, PartitionReader, StatementReader};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
@@ -135,5 +138,84 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
             table,
             closed: self.closed,
         })
+    }
+}
+
+impl ReadCursor<'_> {
+    pub(crate) fn advance(&mut self) -> Result<Option<RowRef<'_>>, ExecutionError> {
+        if crate::native_connection::disconnected(self.closed) {
+            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
+        }
+        if self.done { return Ok(None); }
+        let mut found = false;
+        check_code(self.raw.pin_mut().advance(&mut found))?;
+        self.done = !found || self.point.is_some();
+        if !found { return Ok(None); }
+        let row = RowRef::new(self.raw.as_ref().ok_or(ExecutionError::InvalidHandle)?, self.layout, self.row_layout);
+        if let Some(key) = self.point {
+            if row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(key) {
+                return Err(INVALID_PHYSICAL_ROW);
+            }
+        }
+        Ok(Some(row))
+    }
+}
+
+impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
+    pub(crate) fn new(statement: &'a mut Statement<'txn, 'session>, closed: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+        Self { statement: std::cell::RefCell::new(statement), closed, prepared_layout: None }
+    }
+
+    pub(crate) fn for_prepared_point(
+        statement: &'a mut Statement<'txn, 'session>,
+        closed: Option<&'a std::sync::atomic::AtomicBool>,
+        layout: &'a NativeRowLayout,
+    ) -> Self {
+        Self { prepared_layout: Some(layout), ..Self::new(statement, closed) }
+    }
+
+    fn open<'s>(&'s self, request: &ScanRequest<'_>, layout: &'s NativeRowLayout, row_layout: &'s RowLayout)
+        -> Result<ReadCursor<'s>, ExecutionError>
+    {
+        let mut code = 0;
+        let raw = storage::open_scan(&mut self.statement.borrow_mut().inner, request, layout, &mut code);
+        check_code(code)?;
+        if raw.is_null() { return Err(ExecutionError::InvalidHandle); }
+        let point = match request.scan { Scan::Point(key) => Some(key), _ => None };
+        Ok(ReadCursor { closed: self.closed, raw, layout, row_layout, point, done: false })
+    }
+
+    pub(crate) fn scan<'s>(&'s self, storage: &'s StorageTable, selection: RowSelection) -> Result<ReadCursor<'s>, ExecutionError> {
+        let scan = match selection {
+            RowSelection::Full => Scan::All,
+            RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
+                Scan::Point(key_value),
+            RowSelection::PrimaryKey(_) => return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &storage.layout, row_layout: &storage.row_layout, point: None, done: true }),
+        };
+        let request = ScanRequest {
+            table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
+            table_version: storage.table_version, scan,
+        };
+        self.open(&request, &storage.layout, &storage.row_layout)
+    }
+
+    pub(crate) fn index<'s>(&'s self, storage: &StorageTable, index: &'s IndexStorage, value: &Value) -> Result<ReadCursor<'s>, ExecutionError> {
+        let key = match value {
+            Value::Signed(integer) => {
+                if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
+                    return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &index.layout, row_layout: &index.row_layout, point: None, done: true });
+                }
+                IndexKey::Signed(*integer)
+            }
+            Value::Text(bytes, _) | Value::Binary(bytes)
+                if matches!(index.layout.columns[0].data_type,
+                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi) => IndexKey::Bytes(bytes),
+            _ => return Err(ExecutionError::InvalidHandle),
+        };
+        let request = ScanRequest {
+            table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
+            table_version: index.fact.version, scan: Scan::Index(IndexRange::prefix(key)),
+        };
+        self.open(&request, &index.layout, &index.row_layout)
     }
 }

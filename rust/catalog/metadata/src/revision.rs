@@ -48,3 +48,30 @@ impl<T> Revision<T> {
         self.0 = Some((version, decode()));
     }
 }
+
+#[derive(Debug)]
+pub struct InvalidRevision;
+
+pub fn latest_rows<T>(
+    version: i64, history: Vec<T>, identity: impl Fn(&T) -> (i64, i64),
+) -> Result<std::collections::BTreeMap<i64, T>, InvalidRevision> {
+    let mut latest = std::collections::BTreeMap::new();
+    for row in history {
+        let (id, revision) = identity(&row);
+        if id <= 0 || revision <= 0 {
+            return Err(InvalidRevision);
+        }
+        if revision > version {
+            continue;
+        }
+        if let Some(previous) = latest.get(&id) {
+            match identity(previous).1.cmp(&revision) {
+                std::cmp::Ordering::Greater => continue,
+                std::cmp::Ordering::Equal => return Err(InvalidRevision),
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        latest.insert(id, row);
+    }
+    Ok(latest)
+}

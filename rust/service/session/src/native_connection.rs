@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
+use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -27,13 +27,15 @@ use crate::native_bridge::ffi::{
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
-use crate::native_ddl;
-use crate::native_mutation;
+use crate::statement::{ddl, explain, select, write, QueryError};
 use sql_codegen::ProgramError;
-use crate::native_query::{self, QueryError};
-use crate::native_select::{PointBindError, PointSelect, bind_point_select};
+use crate::statement::prepared::{PointBindError, PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
+
+mod session_commands;
+mod transactions;
+use transactions::{commit_open_connection, with_transaction};
 
 enum PreparedStatement {
     Projection,
@@ -113,31 +115,10 @@ impl NativeConnection {
         let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
         let timeout = self.variables.timeout(timeout_us);
-        match sql_parser::transaction_command(transaction) {
-            TransactionCommand::Begin => {
-                if let Some(transaction) = self.transaction.take() {
-                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
-                        return execution_error(error);
-                    }
-                }
-                match ActiveTransaction::begin(&self.session, timeout) {
-                    Ok(transaction) => {
-                        self.transaction = Some(transaction);
-                        reply(Code::Ok)
-                    }
-                    Err(error) => execution_error(error),
-                }
-            }
-            TransactionCommand::Commit => match self.transaction.take() {
-                Some(transaction) => finish(commit_open_connection(transaction, self.closed.as_deref())),
-                None => reply(Code::Ok),
-            },
-            TransactionCommand::Rollback => match self.transaction.take() {
-                Some(transaction) => finish(transaction.rollback()),
-                None => reply(Code::Ok),
-            },
-            _ => self.execute_sql(sql, timeout, StackBounds { low, high }, response_budget, out),
+        if let Some(reply) = self.transaction_command(sql_parser::transaction_command(transaction), timeout) {
+            return reply;
         }
+        self.execute_sql(sql, timeout, StackBounds { low, high }, response_budget, out)
     }
 
     fn execute_sql(
@@ -148,48 +129,16 @@ impl NativeConnection {
             return reply(Code::Syntax);
         };
         let root = parsed.root();
-        if let Some((charset, collation)) = sql_parser::set_names(root) {
-            // Admission pins the native connection's UTF-8 profile. Only a
-            // declaration of that same profile is supported here.
-            return if charset.eq_ignore_ascii_case(b"utf8mb4")
-                && collation.is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_general_ci"))
-            {
-                reply(Code::Ok)
-            } else {
-                reply(Code::Unsupported)
-            };
-        }
-        if root.kind() == NodeKind::VariableSet {
-            let next = match self.variables.change(root, self.defaults) {
-                Ok(next) => next,
-                Err(error) => return variable_error(error),
-            };
-            if !self.variables.autocommit && next.autocommit {
-                if let Some(transaction) = self.transaction.take() {
-                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
-                        return execution_error(error);
-                    }
-                }
-            }
-            self.variables = next;
-            return reply(Code::Ok);
-        }
-        if let Some(result) = self.variables.project(root, sql) {
-            return match result {
-                Ok(result) => {
-                    *out = result;
-                    reply(Code::Ok)
-                }
-                Err(error) => variable_error(error),
-            };
+        if let Some(reply) = self.session_command(root, sql, out) {
+            return reply;
         }
         let explained = root.explained_select();
         if root.kind() == NodeKind::Select || explained.is_some() {
             let select = explained.unwrap_or(root);
-            let plan = crate::select::prepare(&self.session, select, sql);
+            let plan = select::prepare(&self.session, select, sql);
             let plan = match plan {
                 Ok(plan) if explained.is_some() => {
-                    return plan.explain(out).map_or_else(query_error, |_| reply(Code::Ok));
+                    return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok));
                 }
                 Ok(plan) => plan,
                 Err(error) => return query_error(error),
@@ -203,8 +152,8 @@ impl NativeConnection {
             }));
         }
         if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex) {
-            let bound = if root.kind() == NodeKind::CreateTable { native_ddl::bind_create(&self.session, root, sql) }
-                else { native_ddl::bind_create_index(&self.session, root, sql) };
+            let bound = if root.kind() == NodeKind::CreateTable { ddl::bind_create(&self.session, root, sql) }
+                else { ddl::bind_create_index(&self.session, root, sql) };
             let request = match bound {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
@@ -215,11 +164,11 @@ impl NativeConnection {
                 }
             }
             let Some(request) = request else { return reply(Code::Ok); };
-            let code = native_ddl::publish_native_table(&request, self.closed.as_deref());
+            let code = ddl::publish_native_table(&request, self.closed.as_deref());
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };
         }
-        let plan = match native_mutation::bind(&self.session, sql, root) {
+        let plan = match write::bind(&self.session, sql, root) {
             Ok(plan) => plan,
             Err(error) => return query_error(error),
         };
@@ -355,7 +304,7 @@ fn query_error(error: QueryError) -> Reply {
         QueryError::Catalog(error) => query_catalog_error(error),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),
         QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported) => reply(Code::Unsupported),
-        QueryError::Program(ProgramError::Evaluation(error)) => execution_error(native_query::scalar_error(error)),
+        QueryError::Program(ProgramError::Evaluation(error)) => execution_error(crate::native_transaction::scalar_error(error)),
     }
 }
 
@@ -389,7 +338,7 @@ fn point_read(
         &mut statement, closed, &plan.layout,
     );
     let result = sql_executor::execute_point(
-        &plan.plan, key, &mut reader, &mut crate::native_select::BinaryPointEncoder,
+        &plan.plan, key, &mut reader, &mut crate::statement::prepared::BinaryPointEncoder,
     ).map(|row| {
         if let Some(row) = row {
             *out = row;
@@ -397,33 +346,6 @@ fn point_read(
     });
     let result = statement.record_failure(result);
     result.and(statement.finish())
-}
-
-fn with_transaction<T>(
-    session: &Session, active: &mut Option<ActiveTransaction>, autocommit: bool, timeout: Duration,
-    closed: Option<&AtomicBool>,
-    operation: impl FnOnce(&mut ActiveTransaction) -> Result<T, ExecutionError>,
-) -> Result<T, ExecutionError> {
-    if let Some(transaction) = active {
-        return operation(transaction);
-    }
-    let mut transaction = ActiveTransaction::begin(session, timeout)?;
-    if !autocommit {
-        return operation(active.insert(transaction));
-    }
-    let result = operation(&mut transaction)?;
-    commit_open_connection(transaction, closed)?;
-    Ok(result)
-}
-
-fn commit_open_connection(
-    transaction: ActiveTransaction, closed: Option<&AtomicBool>,
-) -> Result<(), ExecutionError> {
-    if disconnected(closed) {
-        transaction.rollback()?;
-        return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-    }
-    transaction.commit()
 }
 
 pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {
