@@ -622,22 +622,18 @@ fn start_service(
 }
 
 fn catalog_reached_baseline(storage: Pin<&mut EngineRuntime>) -> bool {
-    use table_access::catalog::{read_baseline_schema_version, UNSET_BASELINE_SCHEMA_VERSION};
+    use table_access::catalog::{resolve_cached_baseline, UNSET_BASELINE_SCHEMA_VERSION};
 
     let mut baseline = UNSET_BASELINE_SCHEMA_VERSION;
     let mut refreshed = UNSET_BASELINE_SCHEMA_VERSION;
     if storage.read_catalog_progress(&mut baseline, &mut refreshed) != 0 {
         return false;
     }
-    if baseline == UNSET_BASELINE_SCHEMA_VERSION {
-        let Ok(durable) = read_baseline_schema_version() else {
-            return false;
-        };
-        if durable == UNSET_BASELINE_SCHEMA_VERSION
-            || storage.publish_catalog_baseline(durable, &mut baseline) != 0
-        {
-            return false;
-        }
+    let Ok(resolved) = resolve_cached_baseline(baseline) else {
+        return false;
+    };
+    if resolved > baseline && storage.publish_catalog_baseline(resolved, &mut baseline) != 0 {
+        return false;
     }
     baseline >= 0 && refreshed >= baseline
 }

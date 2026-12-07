@@ -868,6 +868,15 @@ pub fn read_baseline_schema_version() -> Result<i64> {
     })
 }
 
+/// Resolve a missing cache entry without changing the shared cache on read failure.
+pub fn resolve_cached_baseline(cached: i64) -> Result<i64> {
+    if cached == UNSET_BASELINE_SCHEMA_VERSION {
+        read_baseline_schema_version()
+    } else {
+        Ok(cached)
+    }
+}
+
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
     for (name, version) in [

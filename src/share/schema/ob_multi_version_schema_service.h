@@ -299,6 +299,7 @@ private:
 
   // check inner stat
   bool check_inner_stat() const;
+  int resolve_runtime_baseline(int64_t &version);
 
   int init_original_schema();
   int init_system_runtime_user_schema(const ObSysVariableSchema &startup_variables);

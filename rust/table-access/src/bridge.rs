@@ -965,6 +965,7 @@ pub(crate) mod ffi {
     }
     extern "Rust" {
         type SnapshotPin;
+        fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
@@ -2517,6 +2518,10 @@ fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i
     crate::catalog::record_bootstrap_completion(version, data_version, index_version)
         .err()
         .map_or(0, Error::code)
+}
+
+fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
+    publish(crate::catalog::resolve_cached_baseline(cached), resolved)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {

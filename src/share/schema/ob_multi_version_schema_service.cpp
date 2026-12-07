@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include <inttypes.h>
 #include "ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -1457,7 +1458,7 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
         // and it needs to be judged in the schema_refresh_mutex_lock
         // 
         int64_t baseline_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(get_baseline_schema_version(true/*auto_update*/, baseline_schema_version))) {
+        if (OB_FAIL(resolve_runtime_baseline(baseline_schema_version))) {
         } else if (baseline_schema_version < 0) {
           // still in bootstrap phase, refresh schema is not allowed
           ret = OB_OP_NOT_ALLOW;
@@ -1534,7 +1535,7 @@ int ObMultiVersionSchemaService::refresh_runtime_schema(
     if (OB_SUCC(ret)) {
       bool need_refresh = true;
       int64_t baseline_schema_version = OB_INVALID_VERSION;
-      if (OB_FAIL(get_baseline_schema_version(true/*auto_update*/, baseline_schema_version))) {
+      if (OB_FAIL(resolve_runtime_baseline(baseline_schema_version))) {
       } else if (FALSE_IT(refresh_full_schema = refresh_full_schema_)) {
       } else if (!refresh_full_schema) {
         if (OB_FAIL(get_schema_version_in_inner_table(
@@ -2200,6 +2201,16 @@ int ObMultiVersionSchemaService::update_baseline_schema_version(
     } else {
       schema_store_.update_baseline_schema_version(baseline_schema_version);
     }
+  }
+  return ret;
+}
+
+int ObMultiVersionSchemaService::resolve_runtime_baseline(int64_t &version)
+{
+  const int ret = table_access::resolve_catalog_baseline(schema_store_.get_baseline_schema_version(), version);
+  if (ret == OB_SUCCESS) {
+    schema_store_.update_baseline_schema_version(version);
+    version = schema_store_.get_baseline_schema_version();
   }
   return ret;
 }
