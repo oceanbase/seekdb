@@ -26,6 +26,7 @@
 #include "observer/ob_server.h"
 #include "observer/ob_server_utils.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "storage/blocksstable/ob_storage_cache_suite.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include "storage/tmp_file/tmp_file_service.h"
@@ -135,9 +136,9 @@ bool RuntimeConfiguration::engine_initialized() const noexcept
   return engine_.get_gctx().is_inited();
 }
 
-int32_t RuntimeConfiguration::reload_storage_role() noexcept
+int32_t RuntimeConfiguration::reload_bloom_filter_threshold(int64_t threshold) noexcept
 {
-  return engine_.reload_config();
+  return OB_STORE_CACHE.set_bf_cache_miss_count_threshold(threshold);
 }
 
 void RuntimeConfiguration::reload_memory_and_temporary_storage() noexcept

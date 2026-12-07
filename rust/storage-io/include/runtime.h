@@ -59,7 +59,7 @@ public:
   bool check_engine_parameter(rust::Str name, rust::Str value) const noexcept;
   int32_t prepare_engine() noexcept;
   bool engine_initialized() const noexcept;
-  int32_t reload_storage_role() noexcept;
+  int32_t reload_bloom_filter_threshold(int64_t threshold) noexcept;
   void reload_memory_and_temporary_storage() noexcept;
   int32_t validate_io_threads() const noexcept;
   void set_engine_diagnostics(bool statistics, bool trace_log) noexcept;
@@ -188,7 +188,7 @@ public:
   int32_t refresh_timezone_cache() noexcept;
   int32_t erase_deadlock_history(int64_t cutoff, int64_t limit) noexcept;
   int32_t finish_startup() noexcept;
-  int32_t listen_for_replication() noexcept;
+  int32_t configure_replication_listener(bool enabled) noexcept;
   int32_t close() noexcept;
 
 private:

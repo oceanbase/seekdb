@@ -356,7 +356,7 @@ pub mod ffi {
         fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
         fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
         fn engine_initialized(self: &RuntimeConfiguration) -> bool;
-        fn reload_storage_role(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn reload_bloom_filter_threshold(self: Pin<&mut RuntimeConfiguration>, threshold: i64) -> i32;
         fn reload_memory_and_temporary_storage(self: Pin<&mut RuntimeConfiguration>);
         fn validate_io_threads(self: &RuntimeConfiguration) -> i32;
         fn set_engine_diagnostics(self: Pin<&mut RuntimeConfiguration>, statistics: bool, trace_log: bool);
@@ -448,7 +448,7 @@ pub mod ffi {
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;
         fn erase_deadlock_history(self: Pin<&mut EngineRuntime>, cutoff: i64, limit: i64) -> i32;
         fn finish_startup(self: Pin<&mut EngineRuntime>) -> i32;
-        fn listen_for_replication(self: Pin<&mut EngineRuntime>) -> i32;
+        fn configure_replication_listener(self: Pin<&mut EngineRuntime>, enabled: bool) -> i32;
         fn close(self: Pin<&mut EngineRuntime>) -> i32;
     }
 

@@ -101,5 +101,10 @@ int StandbyModule::start_listener()
   return nullptr == impl_ ? OB_NOT_INIT : impl_->start_listener();
 }
 
+int StandbyModule::start_listener(bool enabled)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->start_listener(enabled);
+}
+
 } // namespace standby
 } // namespace oceanbase

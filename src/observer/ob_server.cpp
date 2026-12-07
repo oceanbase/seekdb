@@ -2446,13 +2446,13 @@ int32_t EngineRuntime::finish_startup() noexcept
   return OB_SUCCESS;
 }
 
-int32_t EngineRuntime::listen_for_replication() noexcept
+int32_t EngineRuntime::configure_replication_listener(bool enabled) noexcept
 {
   if (state_->phase != State::Phase::Ready) {
     return OB_STATE_NOT_MATCH;
   }
   auto &engine = state_->engine;
-  return engine.standby_module_->start_listener();
+  return engine.standby_module_->start_listener(enabled);
 }
 
 int32_t EngineRuntime::close() noexcept

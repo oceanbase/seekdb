@@ -543,7 +543,9 @@ fn reload_engine_configuration(mut configuration: Pin<&mut RuntimeConfiguration>
     let initialized = configuration.as_ref().get_ref().engine_initialized();
     if initialized {
         reload_logger();
-        let _ = configuration.as_mut().reload_storage_role();
+        let _ = configuration
+            .as_mut()
+            .reload_bloom_filter_threshold(values::bf_cache_miss_count_threshold());
         if !reload_native_listener() {
             eprintln!("seekdb: invalid TCP keepalive parameters");
         }
@@ -714,7 +716,11 @@ fn serve_clients(
     if !error.is_empty() {
         return Err(format!("start SQL listener: {error}"));
     }
-    engine_status("start log replication listener", storage.as_mut().listen_for_replication())?;
+    let replication_enabled = embedded_client_lease.is_none() && config::config::enable_rpc_service();
+    engine_status(
+        "start log replication listener",
+        storage.as_mut().configure_replication_listener(replication_enabled),
+    )?;
     publish_server_ready();
     wait_for_server_shutdown(storage, embedded_client_lease, next_history_cleanup)
         .map_err(|error| format!("wait for shutdown: {error}"))

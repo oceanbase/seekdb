@@ -49,6 +49,7 @@ public:
   int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
+  int start_listener(bool enabled);
 
 private:
   class Impl;

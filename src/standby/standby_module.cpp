@@ -58,12 +58,15 @@ public:
   int read_startup_replay(bool &available, uint64_t &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
+  int start_listener(bool enabled);
 
 private:
   int bootstrap_standby_();
   int activate_current_role_();
   int resume_startup_promotion_();
+  int start_listener_locked_(bool enabled);
   int start_listener_if_enabled_();
+  int configure_transport_locked_(bool enabled);
 
   bool is_inited_;
   bool standby_profile_;
@@ -455,15 +458,26 @@ int StandbyModule::Impl::reload_config(const bool rpc_service_enabled)
 
 int StandbyModule::Impl::start_listener()
 {
-  int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(listener_lock_);
+  return start_listener_locked_(!config_.embedded_mode_ && config_.rpc_service_enabled_);
+}
+
+int StandbyModule::Impl::start_listener(bool enabled)
+{
+  lib::ObMutexGuard guard(listener_lock_);
+  return start_listener_locked_(enabled);
+}
+
+int StandbyModule::Impl::start_listener_locked_(bool enabled)
+{
+  int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
     listener_ready_ = true;
-    if (OB_FAIL(start_listener_if_enabled_())) {
+    if (OB_FAIL(configure_transport_locked_(enabled))) {
       LOG_WARN("failed to start configured standby RPC service", KR(ret),
-          K(config_.rpc_service_enabled_));
+          K(enabled));
     }
   }
   return ret;
@@ -471,8 +485,13 @@ int StandbyModule::Impl::start_listener()
 
 int StandbyModule::Impl::start_listener_if_enabled_()
 {
+  return configure_transport_locked_(!config_.embedded_mode_ && config_.rpc_service_enabled_);
+}
+
+int StandbyModule::Impl::configure_transport_locked_(bool enabled)
+{
   int ret = OB_SUCCESS;
-  if (config_.embedded_mode_ || !config_.rpc_service_enabled_) {
+  if (!enabled) {
     host_->publish_rpc_cert_expire_time(0);
   } else if (nullptr == rpc_server_) {
     ret = OB_ERR_UNEXPECTED;

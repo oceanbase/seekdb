@@ -122,6 +122,11 @@ public:
     return ret;
   }
 
+  int start_listener(bool)
+  {
+    return start_listener();
+  }
+
   int reload_config(const bool)
   {
     return is_inited_ ? OB_SUCCESS : OB_NOT_INIT;
