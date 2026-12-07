@@ -834,38 +834,40 @@ pub fn advance_bootstrap_baseline(refreshed: i64) -> Result<()> {
 
 /// Read and validate the durable baseline from the global catalog row.
 pub fn read_baseline_schema_version() -> Result<i64> {
+    crate::read_transaction(baseline_schema_version)
+}
+
+pub(crate) fn baseline_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
     const EMPTY_RESULT: i32 = -4165;
-    crate::read_transaction(|statement| {
-        let mut row_id = None;
-        let mut baseline = None;
-        statement.scan_text_prefix(
-            CatalogTable::CoreCells,
-            GLOBAL_STAT.as_bytes(),
-            &["row_id", "column_name", "column_value"],
-            |row| {
-                let id = row.integer(0)?.ok_or(Error::InvalidData)?;
-                if id <= 0 || row_id.replace(id).is_some_and(|previous| previous != id) {
-                    return Err(Error::Unexpected);
+    let mut row_id = None;
+    let mut baseline = None;
+    statement.scan_text_prefix(
+        CatalogTable::CoreCells,
+        GLOBAL_STAT.as_bytes(),
+        &["row_id", "column_name", "column_value"],
+        |row| {
+            let id = row.integer(0)?.ok_or(Error::InvalidData)?;
+            if id <= 0 || row_id.replace(id).is_some_and(|previous| previous != id) {
+                return Err(Error::Unexpected);
+            }
+            if row.text_equals(1, BASELINE_SCHEMA_VERSION.as_bytes())? {
+                let version = bootstrap_integer(Some(row.bytes(2)?.ok_or(Error::NullValue)?))?;
+                if baseline.replace(version).is_some() {
+                    return Err(Error::InvalidData);
                 }
-                if row.text_equals(1, BASELINE_SCHEMA_VERSION.as_bytes())? {
-                    let version = bootstrap_integer(Some(row.bytes(2)?.ok_or(Error::NullValue)?))?;
-                    if baseline.replace(version).is_some() {
-                        return Err(Error::InvalidData);
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        if row_id.is_none() {
-            return Err(Error::Engine(EMPTY_RESULT));
-        }
-        let version = baseline.ok_or(Error::NullValue)?;
-        if version < UNSET_BASELINE_SCHEMA_VERSION {
-            Err(Error::Unexpected)
-        } else {
-            Ok(version)
-        }
-    })
+            }
+            Ok(())
+        },
+    )?;
+    if row_id.is_none() {
+        return Err(Error::Engine(EMPTY_RESULT));
+    }
+    let version = baseline.ok_or(Error::NullValue)?;
+    if version < UNSET_BASELINE_SCHEMA_VERSION {
+        Err(Error::Unexpected)
+    } else {
+        Ok(version)
+    }
 }
 
 /// Resolve a missing cache entry without changing the shared cache on read failure.

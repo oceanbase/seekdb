@@ -157,6 +157,9 @@ private:
 };
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
+enum class VectorIndexFamily : uint8_t;
+int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
+    bool &asynchronous) noexcept;
 struct CoreHistoryCell;
 int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept;
 struct CatalogRowBatch;

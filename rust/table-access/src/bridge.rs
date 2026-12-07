@@ -827,6 +827,14 @@ pub(crate) mod ffi {
         Remove,
     }
 
+    #[derive(PartialEq, Eq)]
+    #[repr(u8)]
+    enum VectorIndexFamily {
+        Hnsw,
+        Ivf,
+        Spiv,
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/ddl_task.h");
         type DdlTaskSink;
@@ -848,6 +856,7 @@ pub(crate) mod ffi {
         type SchemaStatusStorage;
         type PreloadedCatalog;
         fn table_layout(self: &PreloadedCatalog, id: u64, partition: &mut PartitionOwner, partitioned: &mut bool) -> bool;
+        fn decode_vector_storage_mode(family: VectorIndexFamily, parameters: &[u8], asynchronous: &mut bool) -> i32;
         type JournalReplayStorage;
         fn len(self: &JournalReplayStorage) -> usize;
         fn operation_code(self: &JournalReplayStorage, index: usize) -> i64;
@@ -1060,6 +1069,7 @@ pub(crate) mod ffi {
         type SnapshotPin;
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
+        fn read_async_vector_presence(version: i64, present: &mut bool) -> i32;
         fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
         fn apply_catalog_replay_keys(storage: Pin<&mut CatalogDeltaStorage>) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
@@ -2657,6 +2667,11 @@ fn new_publication_epoch() -> Box<PublicationEpoch> {
 
 fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32 {
     crate::catalog_refresh::refresh_runtime_catalog(storage).err().map_or(0, Error::code)
+}
+
+fn read_async_vector_presence(version: i64, present: &mut bool) -> i32 {
+    *present = false;
+    publish(crate::vector_catalog::read_async_presence(version), present)
 }
 
 fn collect_catalog_replay_keys(storage: Pin<&mut ffi::JournalReplayStorage>, reverse: bool) -> i32 {

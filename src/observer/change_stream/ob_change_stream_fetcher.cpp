@@ -42,6 +42,29 @@
 #include "storage/tx/ob_ts_mgr.h"
 #include <algorithm>
 
+namespace oceanbase::table_access
+{
+int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
+    bool &asynchronous) noexcept
+{
+  using share::ObVectorIndexType;
+  ObVectorIndexType type;
+  switch (family) {
+    case VectorIndexFamily::Hnsw: type = ObVectorIndexType::VIT_HNSW_INDEX; break;
+    case VectorIndexFamily::Ivf: type = ObVectorIndexType::VIT_IVF_INDEX; break;
+    case VectorIndexFamily::Spiv: type = ObVectorIndexType::VIT_SPIV_INDEX; break;
+    default: return common::OB_INVALID_ARGUMENT;
+  }
+  const common::ObString bytes(static_cast<int32_t>(parameters.size()), reinterpret_cast<const char *>(parameters.data()));
+  share::ObVectorIndexParam parsed;
+  const int ret = share::ObVectorIndexUtil::parser_params_from_string(bytes, type, parsed, false);
+  if (ret == common::OB_SUCCESS) {
+    asynchronous = parsed.sync_mode_async_;
+  }
+  return ret;
+}
+}  // namespace oceanbase::table_access
+
 namespace oceanbase
 {
 namespace share
@@ -641,7 +664,7 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     // Already prepared exactly this runtime schema version.
   } else {
     bool has_async = false;
-    if (OB_FAIL(check_has_async_index_tables_(runtime_schema_version, has_async))) {
+    if (OB_FAIL(table_access::read_async_vector_presence(runtime_schema_version, has_async))) {
       LOG_WARN("CSFetcher: fail to check async indexes for exact schema",
                KR(ret), K(runtime_schema_version));
       publish_schema_error_(ret);

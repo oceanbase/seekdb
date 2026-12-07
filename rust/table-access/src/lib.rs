@@ -35,6 +35,7 @@ mod snapshot_pin;
 pub mod table_create;
 pub mod tables;
 pub mod timezone;
+mod vector_catalog;
 pub mod vector_tasks;
 mod watermark;
 
