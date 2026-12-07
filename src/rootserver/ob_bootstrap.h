@@ -20,7 +20,7 @@
 #include <typeinfo>
 #include <inttypes.h>
 #include "lib/allocator/ob_allocator.h"
-#include "lib/container/ob_sarray.h"
+#include "lib/container/ob_array_serialization.h"
 #include "lib/hash/ob_hashmap.h"
 #include "lib/hash/ob_hashset.h"
 #include "share/ob_define.h"
