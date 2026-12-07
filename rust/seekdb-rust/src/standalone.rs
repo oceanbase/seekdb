@@ -53,7 +53,6 @@ const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 const PID_PATH: &str = "run/seekdb.pid";
-const TIMEZONE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 const DEADLOCK_HISTORY_BATCH_SIZE: usize = 1024;
@@ -750,14 +749,6 @@ fn start_service(
         if !catalog_ready {
             return Ok(());
         }
-        let timezone_ready = wait_until_ready(|| {
-            table_access::timezone::take_refresh_request();
-            storage.as_mut().refresh_timezone_cache() == 0
-        })
-        .map_err(|error| format!("wait for initial time zone catalog: {error}"))?;
-        if !timezone_ready {
-            return Ok(());
-        }
     }
 
     engine_status("finish storage startup", storage.as_mut().finish_startup())?;
@@ -899,38 +890,29 @@ fn serve_clients(
         storage.as_mut().configure_replication_listener(replication_enabled),
     )?;
     publish_server_ready();
-    wait_for_server_shutdown(storage, embedded_client_lease, next_history_cleanup)
+    wait_for_server_shutdown(&storage, embedded_client_lease, next_history_cleanup)
         .map_err(|error| format!("wait for shutdown: {error}"))
 }
 
 fn wait_for_server_shutdown(
-    mut storage: Pin<&mut EngineRuntime>,
+    storage: &EngineRuntime,
     embedded_client_lease: Option<&File>,
     mut next_history_cleanup: Instant,
 ) -> io::Result<()> {
-    let mut next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
     loop {
         if let Some(lease) = embedded_client_lease {
             if try_lock_embedded_client_lease(lease)? {
                 return Ok(());
             }
         }
-        let delay = next_refresh
-            .min(next_history_cleanup)
+        let delay = next_history_cleanup
             .saturating_duration_since(Instant::now())
             .min(Duration::from_secs(1));
         if wait_for_shutdown_signal(delay)? {
             return Ok(());
         }
-        if table_access::timezone::take_refresh_request() || Instant::now() >= next_refresh {
-            let code = storage.as_mut().refresh_timezone_cache();
-            if code != 0 {
-                eprintln!("seekdb: refresh time zone catalog failed with storage error {code}");
-            }
-            next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
-        }
         if Instant::now() >= next_history_cleanup {
-            cleanup_deadlock_history(storage.as_ref().get_ref());
+            cleanup_deadlock_history(storage);
             next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
         }
     }
