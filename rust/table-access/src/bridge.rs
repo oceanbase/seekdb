@@ -460,6 +460,27 @@ pub(crate) mod ffi {
         flags: i64,
     }
 
+    enum BuiltinObjectKind {
+        Table,
+        View,
+        LocalIndex,
+        GlobalIndex,
+    }
+
+    struct BuiltinDefinition {
+        id: u64,
+        version: i64,
+        database: u64,
+        kind: BuiltinObjectKind,
+        core: bool,
+        system: bool,
+    }
+
+    struct BootstrapRowGroup {
+        table: u64,
+        sources: Vec<u64>,
+    }
+
     struct OutlineRecord {
         id: u64,
         version: i64,
@@ -738,7 +759,18 @@ pub(crate) mod ffi {
         fn prepare_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn publish_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
-        fn load_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn system_catalog_rows(
+            self: Pin<&mut CatalogBootstrap>,
+            definitions: &mut Vec<BuiltinDefinition>,
+            groups: &mut Vec<BootstrapRowGroup>,
+        ) -> i32;
+        fn check_bootstrap_catalog_batch() -> i32;
+        fn write_system_catalog_rows(
+            self: &CatalogBootstrap,
+            table: u64,
+            selection: &[i64],
+            rows_per_statement: i64,
+        ) -> i32;
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
         fn refresh_system_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;

@@ -510,7 +510,7 @@ fn append_tablet_history(
 }
 
 /// One DDL journal record. Text fields retain the caller's bytes.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct DdlOperation<'a> {
     pub version: i64,
     pub kind: i64,

@@ -150,28 +150,32 @@ int ObInnerTableSchemaDumper::get_schema_pointers_(
 
 int ObInnerTableSchemaDumper::get_inner_table_schema_info(ObIArray<ObLoadInnerTableSchemaInfo> &infos)
 {
+  return get_inner_table_schema_info_(infos, true);
+}
+
+int ObInnerTableSchemaDumper::get_catalog_row_groups(ObIArray<ObLoadInnerTableSchemaInfo> &infos)
+{
+  return get_inner_table_schema_info_(infos, false);
+}
+
+int ObInnerTableSchemaDumper::get_inner_table_schema_info_(ObIArray<ObLoadInnerTableSchemaInfo> &infos,
+    const bool include_ddl_operations)
+{
   int ret = OB_SUCCESS;
   ObArray<schema::ObTableSchema *> schema_ptrs;
   ObLoadInnerTableSchemaInfo info, info_history;
   infos.reset();
-  int (ObInnerTableSchemaDumper::*func[])(const ObIArray<schema::ObTableSchema *> &, ObLoadInnerTableSchemaInfo &) = {
-    &ObInnerTableSchemaDumper::get_all_core_table_info_,
-    &ObInnerTableSchemaDumper::get_all_ddl_operation_info_,
-  };
   int (ObInnerTableSchemaDumper::*func_table_column[])(const ObIArray<schema::ObTableSchema *> &, ObLoadInnerTableSchemaInfo &,
        ObLoadInnerTableSchemaInfo &) = {
     &ObInnerTableSchemaDumper::get_all_table_info_,
     &ObInnerTableSchemaDumper::get_all_column_info_,
   };
   if (OB_FAIL(get_schema_pointers_(schema_ptrs))) {
+  } else if (OB_FAIL(get_all_core_table_info_(schema_ptrs, info))) {
+  } else if (OB_FAIL(infos.push_back(info))) {
+  } else if (include_ddl_operations && (OB_FAIL(get_all_ddl_operation_info_(schema_ptrs, info))
+      || OB_FAIL(infos.push_back(info)))) {
   } else {
-    for (int64_t i = 0; i < ARRAYSIZEOF(func) && OB_SUCC(ret); i++) {
-      if (OB_ISNULL(func[i])) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL((this->*(func[i]))(schema_ptrs, info))) {
-      } else if (OB_FAIL(infos.push_back(info))) {
-      }
-    }
     for (int64_t i = 0; i < ARRAYSIZEOF(func_table_column) && OB_SUCC(ret); i++) {
       if (OB_ISNULL(func_table_column[i])) {
         ret = OB_ERR_UNEXPECTED;

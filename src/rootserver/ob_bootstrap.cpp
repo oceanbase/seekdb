@@ -643,6 +643,7 @@ struct CatalogBootstrap::State
   share::DdlJournalVersions &journal;
   common::ObArenaAllocator arena;
   common::ObSArray<share::schema::ObTableSchema> schemas;
+  common::ObArray<share::ObLoadInnerTableSchemaInfo> rows;
   rootserver::ObPartitionCreator tablets;
 };
 
@@ -710,6 +711,68 @@ int32_t CatalogBootstrap::start_system_tablets() noexcept
 int32_t CatalogBootstrap::load_system_definitions() noexcept
 {
   return state_->bootstrap.load_all_schema(state_->schemas);
+}
+
+int32_t CatalogBootstrap::system_catalog_rows(rust::Vec<BuiltinDefinition> &definitions,
+                                            rust::Vec<BootstrapRowGroup> &groups) noexcept
+{
+  share::ObInnerTableSchemaDumper dumper(state_->schemas, state_->arena);
+  const int ret = dumper.get_catalog_row_groups(state_->rows);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  for (const auto &schema : state_->schemas) {
+    const auto id = schema.get_table_id();
+    auto kind = BuiltinObjectKind::Table;
+    if (schema.is_index_table()) {
+      kind = schema.is_global_index_table() ? BuiltinObjectKind::GlobalIndex : BuiltinObjectKind::LocalIndex;
+    } else if (schema.is_view_table()) {
+      kind = BuiltinObjectKind::View;
+    }
+    definitions.push_back({id, schema.get_schema_version(), schema.get_database_id(), kind,
+        is_core_table(id), is_sys_table(id)});
+  }
+  for (const auto &info : state_->rows) {
+    BootstrapRowGroup group{info.get_inner_table_id(), {}};
+    group.sources.reserve(info.get_row_count());
+    for (int64_t i = 0; i < info.get_row_count(); ++i) {
+      group.sources.push_back(info.get_source_table_id(i));
+    }
+    groups.push_back(std::move(group));
+  }
+  return OB_SUCCESS;
+}
+
+int32_t CatalogBootstrap::write_system_catalog_rows(uint64_t table, rust::Slice<const int64_t> selection,
+                                                   int64_t rows_per_statement) const noexcept
+{
+  if (selection.empty() || rows_per_statement <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  for (const auto &info : state_->rows) {
+    if (info.get_inner_table_id() != table) {
+      continue;
+    }
+    common::ObArray<int64_t> indexes;
+    int ret = indexes.reserve(selection.size());
+    for (const auto index : selection) {
+      if (index < 0 || index >= info.get_row_count()) {
+        return OB_INVALID_ARGUMENT;
+      } else if (OB_SUCC(ret)) {
+        ret = indexes.push_back(index);
+      }
+    }
+    if (ret != OB_SUCCESS) {
+      return ret;
+    } else if (table == share::OB_ALL_CORE_TABLE_TID) {
+      return share::insert_core_table_bootstrap_rows(info.get_core_rows(), indexes, rows_per_statement);
+    } else if (info.get_catalog() != nullptr && info.get_schema() != nullptr) {
+      return share::insert_bootstrap_catalog_rows(
+          *info.get_catalog(), *info.get_schema(), info.get_catalog_rows(), indexes, rows_per_statement);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+  return OB_INVALID_ARGUMENT;
 }
 
 int32_t CatalogBootstrap::join_system_tablets() noexcept

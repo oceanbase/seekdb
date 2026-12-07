@@ -45,7 +45,9 @@ public:
   ObInnerTableSchemaDumper(ObIArray<schema::ObTableSchema> &schemas, ObIAllocator &allocator) :
     schemas_(schemas), allocator_(allocator) {}
   int get_inner_table_schema_info(ObIArray<ObLoadInnerTableSchemaInfo> &infos);
+  int get_catalog_row_groups(ObIArray<ObLoadInnerTableSchemaInfo> &infos);
 private:
+  int get_inner_table_schema_info_(ObIArray<ObLoadInnerTableSchemaInfo> &infos, bool include_ddl_operations);
   int get_schema_pointers_(ObIArray<schema::ObTableSchema *> &schema_ptrs);
   int get_all_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info,
                           ObLoadInnerTableSchemaInfo &info_history);

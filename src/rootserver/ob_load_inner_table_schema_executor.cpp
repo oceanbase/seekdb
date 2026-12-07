@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_load_inner_table_schema_executor.h"
+#include "rust/table-access/include/catalog_bootstrap.h"
 
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/utility/utility.h"
@@ -186,5 +187,14 @@ int ObLoadInnerTableSchemaExecutor::execute()
   return ret;
 }
 
+}
+
+namespace table_access
+{
+int32_t check_bootstrap_catalog_batch() noexcept
+{
+  DEBUG_SYNC(common::LOAD_INNER_TABLE_SCHEMA);
+  return rootserver::ERRSIM_LOAD_INNER_TABLE_SCHEMA;
+}
 }
 }
