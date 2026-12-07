@@ -770,14 +770,20 @@ int32_t EngineStatement::lock_runtime_ddl(int64_t timeout_us) noexcept
   params.access_mode_ = tx.get_tx_access_mode();
   params.isolation_ = tx.get_isolation_level();
 
-  ObLockObjRequest request;
-  request.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
-  request.obj_id_ = 1;
-  request.owner_id_.set_default();
+  ObLockID runtime;
+  int ret = runtime.set(ObLockOBJType::OBJ_TYPE_RUNTIME, 1);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  ObLockObjsRequest request;
+  ret = request.objs_.push_back(runtime);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
   request.lock_mode_ = EXCLUSIVE;
   request.op_type_ = IN_TRANS_COMMON_LOCK;
   request.timeout_us_ = timeout_us < remaining ? timeout_us : remaining;
-  const int ret = service->lock(tx, params, request);
+  ret = service->lock(tx, params, request);
   if (ret == OB_SUCCESS) {
     mark_storage_written();
   }
