@@ -120,6 +120,7 @@ struct CatalogDeltaStorage::State
   ObSchemaMgr &manager;
   int64_t version;
   const ObServerSchemaService::AllSchemaKeys &keys;
+  int (*check_consistency)(ObSchemaMgr &) noexcept;
   std::optional<ObServerSchemaService::AllSimpleIncrementSchema> fetched;
 };
 
@@ -152,7 +153,7 @@ int32_t CatalogDeltaStorage::apply_full_table_definitions() noexcept
 int32_t CatalogDeltaStorage::verify_cache() noexcept
 {
   state_.fetched.reset();
-  return state_.manager.rebuild_schema_meta_if_not_consistent();
+  return state_.check_consistency(state_.manager);
 }
 }  // namespace oceanbase::table_access
 
@@ -2264,7 +2265,11 @@ int ObServerSchemaService::apply_catalog_keys(ObMySQLProxy &sql_client,
                                               int64_t schema_version,
                                               const AllSchemaKeys &keys)
 {
-  table_access::CatalogDeltaStorage::State state{*this, sql_client, schema_status, schema_mgr, schema_version, keys, {}};
+  const auto check_consistency = [](ObSchemaMgr &manager) noexcept {
+    return manager.rebuild_schema_meta_if_not_consistent();
+  };
+  table_access::CatalogDeltaStorage::State state{
+      *this, sql_client, schema_status, schema_mgr, schema_version, keys, check_consistency, {}};
   table_access::CatalogDeltaStorage storage(state);
   return table_access::apply_catalog_replay_keys(storage);
 }
