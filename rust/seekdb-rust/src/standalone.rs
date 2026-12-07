@@ -23,6 +23,8 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::role_state::{Role, RoleState, StartupRecovery};
@@ -38,11 +40,11 @@ use sql_nio::{
     CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    deadlock_history_schema, new_engine_runtime, CatalogJournalVersions, CatalogPublication,
-    CatalogServices, EngineOptions, EngineRuntime, EngineSetting, LockedPrimaryCatalog,
-    PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration, StandbyBootstrapSource,
-    StandbyReplayProgress, StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile,
-    StorageRole, StorageStartupFacts,
+    deadlock_history_schema, new_engine_runtime, run_persisted_ddl_recovery, CatalogJournalVersions,
+    CatalogPublication, CatalogServices, EngineOptions, EngineRuntime, EngineSetting,
+    LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
+    StandbyBootstrapSource, StandbyReplayProgress, StartupCatalog, StartupVariable,
+    StartupVariables, StorageReplayProfile, StorageRole, StorageStartupFacts,
 };
 use storage_io::{
     inspect_startup_layout, SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll,
@@ -57,6 +59,7 @@ const PID_PATH: &str = "run/seekdb.pid";
 const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 const DEADLOCK_HISTORY_BATCH_SIZE: usize = 1024;
+const DDL_RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const INVALID_CONFIGURATION: i32 = -4147;
 
 #[derive(Clone, Copy)]
@@ -956,9 +959,28 @@ fn serve_clients(
         "start log replication listener",
         storage.as_mut().configure_replication_listener(replication_enabled),
     )?;
-    publish_server_ready();
-    wait_for_server_shutdown(&storage, embedded_client_lease, next_history_cleanup)
-        .map_err(|error| format!("wait for shutdown: {error}"))
+    // The scoped worker finishes any in-flight catalog transaction before
+    // serve_clients returns and the startup thread can close the engine.
+    thread::scope(|scope| {
+        let (stop, stopping) = mpsc::sync_channel::<()>(0);
+        let worker = thread::Builder::new()
+            .name("ddl-recovery".into())
+            .spawn_scoped(scope, move || {
+                while stopping.recv_timeout(DDL_RECOVERY_INTERVAL) == Err(RecvTimeoutError::Timeout) {
+                    let status = run_persisted_ddl_recovery();
+                    if status != 0 {
+                        eprintln!("seekdb: recover persisted DDL tasks: storage error {status}");
+                    }
+                }
+            })
+            .map_err(|error| format!("start DDL recovery worker: {error}"))?;
+        publish_server_ready();
+        let served = wait_for_server_shutdown(&storage, embedded_client_lease, next_history_cleanup)
+            .map_err(|error| format!("wait for shutdown: {error}"));
+        drop(stop);
+        let joined = worker.join().map_err(|_| "DDL recovery worker panicked".to_owned());
+        served.and(joined)
+    })
 }
 
 fn wait_for_server_shutdown(

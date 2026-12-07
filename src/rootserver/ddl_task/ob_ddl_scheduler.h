@@ -283,6 +283,8 @@ public:
       const ObDDLTaskRecord &task_record);
   int recover_task();
   int recover_persisted_tasks();
+  // Called by the standalone startup thread before the log stream activates.
+  void handoff_recovery_to_rust() { rust_recovers_tasks_ = true; }
   int remove_inactive_ddl_task();
 
   int destroy_task();
@@ -616,6 +618,7 @@ private:
   static const int64_t ALLOC_PAGE_SIZE = common::OB_MALLOC_NORMAL_BLOCK_SIZE;
   bool is_inited_;
   bool is_stop_;
+  bool rust_recovers_tasks_ = false;
   DDLIdling idler_;
   common::ObConcurrentFIFOAllocator allocator_;
   ObDDLTaskQueue task_queue_;

@@ -36,6 +36,7 @@
 #include <cstdio>
 #include "observer/ob_server.h"
 #include "rootserver/ob_bootstrap.h"
+#include "rootserver/ddl_task/ob_ddl_scheduler.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_core_table_cells.h"
 #include "lib/alloc/alloc_func.h"
@@ -1969,8 +1970,14 @@ int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVari
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
       prepare_log_output, schema_requests, standby_log_poll);
   if (ret == OB_SUCCESS) {
-    engine.gctx_.status_ = SS_STARTING;
-    state_->phase = State::Phase::Open;
+    auto *scheduler = engine.ddl_scheduler();
+    if (scheduler == nullptr) {
+      ret = OB_NOT_INIT;
+    } else {
+      scheduler->handoff_recovery_to_rust();
+      engine.gctx_.status_ = SS_STARTING;
+      state_->phase = State::Phase::Open;
+    }
   }
   return ret;
 }
@@ -2512,6 +2519,21 @@ int32_t EngineRuntime::configure_replication_listener(bool enabled) noexcept
   }
   auto &engine = state_->engine;
   return engine.standby_module_->start_listener(enabled);
+}
+
+int32_t run_persisted_ddl_recovery() noexcept
+{
+  int ret = share::check_server_runtime_ready();
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  SERVER_MODULE_SCOPE {
+    auto *scheduler = share::server_service<rootserver::ObDDLScheduler>();
+    if (scheduler != nullptr) {
+      return scheduler->recover_persisted_tasks();
+    }
+  }
+  return OB_NOT_INIT;
 }
 
 int32_t EngineRuntime::close() noexcept

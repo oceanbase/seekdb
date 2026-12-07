@@ -115,10 +115,13 @@ pub(crate) fn visit(mut consume: impl FnMut(Task) -> Result<()>) -> Result<()> {
 
 pub(crate) fn recover(
     mut validate: impl FnMut(&Task) -> Result<()>,
-    write_enabled: impl FnOnce() -> bool,
+    write_enabled: impl Fn() -> bool,
     mut published_version: impl FnMut() -> Result<u64>,
     mut schedule: impl FnMut(&Task) -> Result<()>,
 ) -> Result<()> {
+    if !write_enabled() {
+        return Ok(());
+    }
     let mut tasks = Vec::new();
     // Finish the snapshot and validate every row before any task is dispatched.
     // A malformed later row must prevent partial recovery of the batch.

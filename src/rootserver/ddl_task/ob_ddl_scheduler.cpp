@@ -638,8 +638,7 @@ int ObDDLScheduler::DDLScanTask::schedule()
 void ObDDLScheduler::DDLScanTask::runTimerTask()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ddl_scheduler_.recover_persisted_tasks())) {
-    LOG_WARN("recover persisted DDL tasks failed", KR(ret));
+  if (!ddl_scheduler_.rust_recovers_tasks_ && OB_FAIL(ObSysDDLSchedulerUtil::recover_task())) {
   }
 
   if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_dictionary())) {

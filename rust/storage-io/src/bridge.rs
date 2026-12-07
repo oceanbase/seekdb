@@ -496,6 +496,7 @@ pub mod ffi {
         fn erase_deadlock_history(self: Pin<&mut EngineRuntime>, cutoff: i64, limit: i64) -> i32;
         fn finish_startup(self: Pin<&mut EngineRuntime>) -> i32;
         fn configure_replication_listener(self: Pin<&mut EngineRuntime>, enabled: bool) -> i32;
+        fn run_persisted_ddl_recovery() -> i32;
         fn close(self: Pin<&mut EngineRuntime>) -> i32;
     }
 

@@ -213,4 +213,6 @@ private:
 };
 
 std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept;
+// Called by the joined Rust maintenance worker while the engine is open.
+int32_t run_persisted_ddl_recovery() noexcept;
 } // namespace oceanbase::storage_io
