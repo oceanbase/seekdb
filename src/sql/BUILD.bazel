@@ -142,7 +142,6 @@ cc_library(
         "//rust:compression_headers",
         "//rust:config_headers",
         "//src/sql/optimizer:optimizer_public_headers",
-        "//rust:sql_parser_headers",
         "//src/sql/resolver/prepare:resolver_prepare_public_headers",
     ],
     implementation_deps = [
@@ -168,7 +167,6 @@ cc_library(
     deps = [
         ":sql_runtime_interface",
         "//src/sql/optimizer:optimizer_internal_headers",
-        "//rust:sql_parser_headers",
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
@@ -219,7 +217,7 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
     "//rust:sql_command_headers",
-    "//rust:sql_parser_headers",
+    "//rust:fulltext_query_headers",
     "//rust:sql_scalar_headers",
     "//rust:pl_runtime_headers",
     "//rust:sql_binding_headers",
