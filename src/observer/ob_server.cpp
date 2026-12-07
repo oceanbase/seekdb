@@ -2220,12 +2220,14 @@ int32_t LockedPrimaryCatalog::allocate_revision(int64_t &revision) noexcept
   return service_.get_schema_service().gen_new_schema_version(revision);
 }
 
-int32_t LockedPrimaryCatalog::refresh_catalog(int64_t &refreshed) noexcept
+int32_t LockedPrimaryCatalog::refresh_catalog_once() noexcept
 {
-  const int ret = service_.ddl_service_.refresh_schema();
-  return ret == OB_SUCCESS
-      ? service_.get_schema_service().get_runtime_refreshed_schema_version(refreshed)
-      : ret;
+  return service_.get_schema_service().refresh_and_add_schema();
+}
+
+int32_t LockedPrimaryCatalog::publish_catalog_refresh(int64_t &refreshed) noexcept
+{
+  return service_.get_schema_service().publish_local_schema_refresh(true, refreshed);
 }
 
 CatalogStartupFacts StartupCatalog::facts() const noexcept

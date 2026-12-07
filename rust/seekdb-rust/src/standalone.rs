@@ -441,11 +441,36 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
         return Err(Error::Unexpected);
     }
     record_bootstrap_completion(revision, journal.data_version, journal.index_version)?;
-    let mut refreshed = 0;
-    check(catalog.as_mut().refresh_catalog(&mut refreshed))?;
+    let refreshed = refresh_bootstrap_catalog(catalog.as_mut())?;
     advance_bootstrap_baseline(refreshed)?;
     read_baseline_schema_version()?;
     apply_bootstrap_configuration(catalog.configuration()).map_err(Error::Engine)
+}
+
+fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<i64> {
+    use table_access::Error;
+
+    const CANCELED: i32 = -4072; // OB_CANCELED
+    const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+    while catalog.as_mut().services().ddl_started() {
+        let status = catalog.as_mut().refresh_catalog_once();
+        if status == 0 {
+            if !catalog.as_mut().services().ddl_started() {
+                break;
+            }
+            let mut refreshed = 0;
+            let status = catalog.as_mut().publish_catalog_refresh(&mut refreshed);
+            return if status == 0 { Ok(refreshed) } else { Err(Error::Engine(status)) };
+        }
+        eprintln!("seekdb: bootstrap catalog refresh failed with storage error {status}");
+        if wait_for_shutdown_signal(RETRY_INTERVAL).map_err(|error| {
+            eprintln!("seekdb: bootstrap catalog shutdown wait failed: {error}");
+            Error::Unexpected
+        })? {
+            break;
+        }
+    }
+    Err(Error::Engine(CANCELED))
 }
 
 fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
