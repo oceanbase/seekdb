@@ -138,6 +138,7 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         ParseMode::Routine => grammar::sql::routine_body(text, mode, pl, budget, diagnostics),
         ParseMode::Trigger => grammar::sql::trigger(text, mode, pl, budget, diagnostics),
         ParseMode::Statistics => grammar::sql::statistics_options(text, mode, pl, budget, diagnostics),
+        ParseMode::ExpressionList => grammar::sql::expression_list(text, mode, pl, budget, diagnostics),
         ParseMode::Expression | ParseMode::PlExpression => grammar::sql::expression(text, mode, pl, budget, diagnostics),
         ParseMode::Sql | ParseMode::RoutineDefinition | ParseMode::PlSql => grammar::sql::query(text, mode, pl, budget, diagnostics),
         }.map(|root| (root, pl))

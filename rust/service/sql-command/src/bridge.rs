@@ -3240,7 +3240,28 @@ mod ffi {
         id: u64,
     }
 
-    struct CheckRenameReference {
+    struct StoredExpressionColumn {
+        name: Vec<u8>,
+        start: usize,
+        end: usize,
+        qualified: bool,
+    }
+    struct CatalogStackBounds { low: usize, high: usize }
+    enum StoredExpressionForm { Check, PartitionKeys }
+    enum StoredExpressionStatus { Ok, Syntax, StackLimit, InvalidReference }
+    struct StoredExpressionText {
+        source: Vec<u8>,
+        columns: Vec<StoredExpressionColumn>,
+        status: StoredExpressionStatus,
+        error_start: usize,
+        error_end: usize,
+    }
+    struct RenamedExpression {
+        code: i32,
+        renamed: bool,
+        text: Vec<u8>,
+    }
+    struct ColumnRenameReference {
         renamed: bool,
         qualified: bool,
     }
@@ -4557,9 +4578,9 @@ mod ffi {
         fn find_stored_check_column(writer: &CheckRefillWriter, reference: usize) -> CheckCatalogColumn;
         fn store_stored_check_ids(writer: Pin<&mut CheckRefillWriter>, slot: usize, ids: &[u64]) -> i32;
         fn refill_stored_not_null(writer: Pin<&mut CheckRefillWriter>, slot: usize) -> i32;
-        type CheckRenameCatalog;
-        fn read_check_rename_reference(catalog: &CheckRenameCatalog, slot: usize) -> CheckRenameReference;
-        fn bind_check_rename_column(catalog: &CheckRenameCatalog, slot: usize) -> i32;
+        type ColumnRenameCatalog;
+        fn read_column_rename_reference(catalog: &ColumnRenameCatalog, slot: usize) -> ColumnRenameReference;
+        fn bind_catalog_rename_column(catalog: &ColumnRenameCatalog, slot: usize) -> i32;
         type CheckRenameWriter;
         fn stored_check_has_expression(writer: &CheckRenameWriter, slot: usize) -> bool;
         fn stored_check_matches_drop(writer: &CheckRenameWriter, slot: usize, dropped: usize) -> bool;
@@ -5517,7 +5538,8 @@ mod ffi {
         fn plan_new_column_checks(catalog: &CheckRefillCatalog, count: usize) -> CheckRefillPlan;
         fn refill_new_column_checks(writer: Pin<&mut CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32;
         fn refill_table_checks(writer: Pin<&mut CheckRefillWriter>, count: usize) -> i32;
-        fn bind_check_rename_references(catalog: &CheckRenameCatalog, count: usize) -> CheckRenameStatus;
+        fn read_catalog_expression(source: &[u8], form: StoredExpressionForm, mode: SqlTextMode, bounds: CatalogStackBounds) -> StoredExpressionText;
+        fn rename_expression_columns(catalog: &ColumnRenameCatalog, check: &StoredExpressionText, new_name: &[u8]) -> RenamedExpression;
         fn rewrite_renamed_checks(
             writer: Pin<&mut CheckRenameWriter>, count: usize, drop_count: usize, persist: bool,
         ) -> i32;
@@ -9143,16 +9165,67 @@ fn refill_table_checks(writer: Pin<&mut ffi::CheckRefillWriter>, count: usize) -
         .map_or_else(check_catalog_error, |()| 0)
 }
 
-fn bind_check_rename_references(catalog: &ffi::CheckRenameCatalog, count: usize) -> ffi::CheckRenameStatus {
-    use crate::check_constraint::{bind_renamed_check, RenameReference};
-    let references = (0..count).map(|slot| {
-        let fact = ffi::read_check_rename_reference(catalog, slot);
+fn read_catalog_expression(source: &[u8], form: ffi::StoredExpressionForm, mode: ffi::SqlTextMode, bounds: ffi::CatalogStackBounds) -> ffi::StoredExpressionText {
+    use ffi::StoredExpressionStatus as Status;
+    let mut result = ffi::StoredExpressionText {
+        source: Vec::new(), columns: Vec::new(), status: Status::Ok, error_start: 0, error_end: 0,
+    };
+    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let entry = if form == ffi::StoredExpressionForm::PartitionKeys {
+        sql_parser::ParseMode::ExpressionList
+    } else {
+        sql_parser::ParseMode::Expression
+    };
+    match sql_parser::parse(source, mode.into(), entry, bounds) {
+        Ok(parsed) => {
+            result.source = if parsed.expanded_sql().is_empty() { source } else { parsed.expanded_sql() }.to_vec();
+            parsed.column_occurrences(|name, qualified| {
+                if let Some(name) = name {
+                    let span = name.span();
+                    result.columns.push(ffi::StoredExpressionColumn {
+                        name: name.as_text().to_vec(), start: span.start, end: span.end, qualified,
+                    });
+                } else {
+                    result.status = Status::InvalidReference;
+                }
+            });
+        }
+        Err(error) => {
+            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
+            result.source = if error.expanded_sql.is_empty() { source.to_vec() } else { error.expanded_sql };
+            result.error_start = error.diagnostic.span.start;
+            result.error_end = error.diagnostic.span.end;
+        }
+    }
+    result
+}
+
+fn rename_expression_columns(catalog: &ffi::ColumnRenameCatalog, check: &ffi::StoredExpressionText,
+    new_name: &[u8]) -> ffi::RenamedExpression {
+    use crate::check_constraint::{bind_renamed_check, renamed_expression_sql, RenameReference};
+    let mut ranges = Vec::new();
+    let references = check.columns.iter().enumerate().map(|(slot, column)| {
+        let fact = ffi::read_column_rename_reference(catalog, slot);
+        if fact.renamed {
+            ranges.push((column.start, column.end));
+        }
         RenameReference { renamed: fact.renamed, qualified: fact.qualified }
     });
-    match bind_renamed_check(references, |slot| service_result(ffi::bind_check_rename_column(catalog, slot))) {
-        Ok(renamed) => ffi::CheckRenameStatus { code: 0, renamed },
-        Err(error) => ffi::CheckRenameStatus { code: check_catalog_error(error), renamed: false },
+    let mut result = ffi::RenamedExpression { code: 0, renamed: false, text: Vec::new() };
+    match bind_renamed_check(references, |slot| service_result(ffi::bind_catalog_rename_column(catalog, slot))) {
+        Ok(true) => {
+            ranges.sort_unstable();
+            if let Some(sql) = renamed_expression_sql(&check.source, ranges, new_name) {
+                result.renamed = true;
+                result.text = sql;
+            } else {
+                result.code = ERR_UNEXPECTED;
+            }
+        }
+        Ok(false) => {}
+        Err(error) => result.code = check_catalog_error(error),
     }
+    result
 }
 
 struct CheckRenameWire<'a>(Pin<&'a mut ffi::CheckRenameWriter>);

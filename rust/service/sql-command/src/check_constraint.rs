@@ -528,8 +528,8 @@ pub(crate) fn refill_table<C: CatalogRefill>(
                 let mut ids = Vec::new();
                 for reference in 0..count {
                     ids.push(catalog.column_id(reference).map_err(CatalogError::Service)?);
-                    catalog.store_column_ids(slot, &ids).map_err(CatalogError::Service)?;
                 }
+                catalog.store_column_ids(slot, &ids).map_err(CatalogError::Service)?;
             }
             StoredKind::NotNull => catalog.refill_not_null(slot).map_err(CatalogError::Service)?,
             StoredKind::Other => (),
@@ -556,6 +556,30 @@ pub(crate) fn bind_renamed_check<E>(
         bind_column(slot).map_err(CatalogError::Service)?;
     }
     Ok(renamed)
+}
+
+pub(crate) fn renamed_expression_sql(
+    source: &[u8],
+    references: impl IntoIterator<Item = (usize, usize)>,
+    new_name: &[u8],
+) -> Option<Vec<u8>> {
+    let mut sql = Vec::new();
+    let mut pos = 0;
+    for (start, end) in references {
+        sql.extend_from_slice(source.get(pos..start)?);
+        source.get(start..end)?;
+        sql.push(b'`');
+        for &byte in new_name {
+            if byte == b'`' {
+                sql.push(b'`');
+            }
+            sql.push(byte);
+        }
+        sql.push(b'`');
+        pos = end;
+    }
+    sql.extend_from_slice(source.get(pos..)?);
+    Some(sql)
 }
 
 pub(crate) trait RenameChecks {
@@ -779,6 +803,70 @@ pub(crate) fn admit_constraint_move<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_only_checked_columns_and_preserves_literals_and_other_identifiers() {
+        use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+        let source = br#"(`Old` > 0 AND abs(OLD) < other) OR other = 'OLD' /* OLD */"#;
+        let parsed = parse(source, SqlMode::default(), ParseMode::Expression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let mut names = Vec::new();
+        let mut changes = Vec::new();
+        parsed.column_occurrences(|name, qualified| {
+            let name = name.unwrap();
+            assert!(!qualified);
+            names.push(name.as_text().to_vec());
+            if name.as_text().eq_ignore_ascii_case(b"old") {
+                changes.push((name.span().start, name.span().end));
+            }
+        });
+        assert_eq!(names, [b"Old".as_slice(), b"OLD", b"other", b"other"]);
+        let renamed = renamed_expression_sql(source, changes, b"c`ol").unwrap();
+        assert_eq!(renamed, br#"(`c``ol` > 0 AND abs(`c``ol`) < other) OR other = 'OLD' /* OLD */"#);
+    }
+
+    #[test]
+    fn renames_partition_expression_lists_using_the_configured_identifier_quotes() {
+        use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+        let sql = br#"year("a,b"), coalesce(`part`, 0), "a,b""#;
+        let mode = SqlMode { ansi_quotes: true, ..SqlMode::default() };
+        let parsed = parse(sql, mode, ParseMode::ExpressionList, StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let mut references = Vec::new();
+        let mut renamed = Vec::new();
+        parsed.column_occurrences(|name, qualified| {
+            assert!(!qualified);
+            let column = name.unwrap();
+            references.push(column.as_text().to_vec());
+            if column.as_text() == b"a,b" {
+                renamed.push((column.span().start, column.span().end));
+            }
+        });
+        assert_eq!(references, [b"a,b".as_slice(), b"part", b"a,b"]);
+        assert_eq!(renamed_expression_sql(sql, renamed, b"new").unwrap(),
+            b"year(`new`), coalesce(`part`, 0), `new`");
+        assert!(parse(b"year(a),", mode, ParseMode::ExpressionList,
+            StackBounds { low: 0, high: usize::MAX }).is_err());
+    }
+
+    #[test]
+    fn failed_check_rebinding_keeps_constraint_column_ids_intact() {
+        struct Refill(Vec<u64>);
+        impl CatalogRefill for Refill {
+            type Error = ();
+            fn kind(&self, _: usize) -> Option<StoredKind> { Some(StoredKind::Check) }
+            fn read_references(&mut self, _: usize) -> Result<usize, ()> { Ok(2) }
+            fn references_new_column(&self) -> bool { false }
+            fn column_id(&self, slot: usize) -> Result<u64, ()> { [18].get(slot).copied().ok_or(()) }
+            fn store_column_ids(&mut self, _: usize, ids: &[u64]) -> Result<(), ()> {
+                self.0 = ids.to_vec();
+                Ok(())
+            }
+            fn refill_not_null(&mut self, _: usize) -> Result<(), ()> { Ok(()) }
+        }
+        let mut writer = Refill(vec![11, 19]);
+        assert!(refill_table(&mut writer, 1).is_err());
+        assert_eq!(writer.0, [11, 19]);
+    }
 
     #[test]
     fn cross_database_move_checks_check_names_before_foreign_keys() {

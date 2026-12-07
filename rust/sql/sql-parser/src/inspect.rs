@@ -49,18 +49,32 @@ pub fn expression_root_function(info: &ExpressionInfo) -> ExpressionRootFunction
 }
 
 fn collect_columns(node: &Node, columns: &mut Vec<ColumnReference>) {
+    visit_columns(node, |node| {
+        columns.push(ColumnReference {
+            parts: node.children.iter()
+                .filter(|child| child.kind == Kind::Ident)
+                .map(|child| child.text.as_str().to_owned())
+                .collect(),
+            wildcard: node.children.iter().any(|child| child.kind == Kind::Star),
+        });
+    });
+}
+
+impl crate::Parsed {
+    /// Visit the last identifier of each stored expression reference, including repeated occurrences.
+    pub fn column_occurrences(&self, mut visit: impl FnMut(Option<&Node>, bool)) {
+        visit_columns(self.root(), |column| {
+            let parts = column.column_path().unwrap_or_default();
+            visit(parts.last(), parts.len() > 1);
+        });
+    }
+}
+
+fn visit_columns(node: &Node, mut visit: impl FnMut(&Node)) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         if node.kind == Kind::Column {
-            columns.push(ColumnReference {
-                parts: node
-                    .children
-                    .iter()
-                    .filter(|child| child.kind == Kind::Ident)
-                    .map(|child| child.text.as_str().to_owned())
-                    .collect(),
-                wildcard: node.children.iter().any(|child| child.kind == Kind::Star),
-            });
+            visit(node);
         }
         pending.extend(node.children.iter().rev());
     }

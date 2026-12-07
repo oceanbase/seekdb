@@ -46,6 +46,7 @@ pub enum ParseMode {
     Trigger,
     Statistics,
     Expression,
+    ExpressionList,
     RoutineDefinition,
     PlSql,
     PlExpression,
