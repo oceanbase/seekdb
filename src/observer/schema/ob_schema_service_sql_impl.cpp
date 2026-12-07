@@ -376,13 +376,14 @@ static int collect_core_revisions(const CoreTableScan &scan, const char *name,
   });
 }
 
-static int fill_core_column_defaults(const CoreTableRow &row, ObColumnSchemaV2 &column,
+template <typename Row>
+static int fill_catalog_column_defaults(const Row &row, ObColumnSchemaV2 &column,
     ColumnType type)
 {
   if (!ob_is_integer_type(type) || column.is_default_expr_v2_column()) {
     return fill_column_schema_default_value(row, column, type);
   }
-  const auto read = [&](const char *name, sql::binding::CoreDefaultBytes &field) {
+  const auto read = [&](const char *name, sql::binding::CatalogDefaultBytes &field) {
     ObString bytes;
     const int ret = row.get_varchar(name, bytes);
     if (ret == OB_SUCCESS) {
@@ -392,7 +393,7 @@ static int fill_core_column_defaults(const CoreTableRow &row, ObColumnSchemaV2 &
     return ret == OB_ERR_NULL_VALUE ? OB_SUCCESS : ret;
   };
   int ret = OB_SUCCESS;
-  sql::binding::CoreIntegerDefaultFields fields{};
+  sql::binding::CatalogIntegerDefaultFields fields{};
   if (OB_FAIL(read("orig_default_value", fields.original))
       || OB_FAIL(read("cur_default_value", fields.current))
       || OB_FAIL(read("orig_default_value_v2", fields.original_v2))
@@ -400,9 +401,9 @@ static int fill_core_column_defaults(const CoreTableRow &row, ObColumnSchemaV2 &
     return ret;
   }
 
-  sql::binding::CoreIntegerDefault original{}, current{};
-  using Status = sql::binding::CoreIntegerDefaultStatus;
-  switch (sql::binding::decode_core_integer_defaults(type, fields, original, current)) {
+  sql::binding::CatalogIntegerDefault original{}, current{};
+  using Status = sql::binding::CatalogIntegerDefaultStatus;
+  switch (sql::binding::decode_catalog_integer_defaults(type, fields, original, current)) {
     case Status::Invalid:
       return OB_INVALID_DATA;
     case Status::OutOfRange:
@@ -412,7 +413,7 @@ static int fill_core_column_defaults(const CoreTableRow &row, ObColumnSchemaV2 &
     default:
       return OB_ERR_UNEXPECTED;
   }
-  const auto encode = [&](const sql::binding::CoreIntegerDefault &value) {
+  const auto encode = [&](const sql::binding::CatalogIntegerDefault &value) {
     ObObj obj;
     if (!value.present) {
       obj.set_null();
@@ -465,7 +466,7 @@ int ObSchemaServiceSQLImpl::load_core_table_schemas(
     if (OB_FAIL(collect_core_revisions(scan, OB_ALL_COLUMN_HISTORY_TNAME, *columns, column_rows,
         [](const CoreTableRow &row, ObColumnSchemaV2 &column, bool &deleted) {
           return ObSchemaRetrieveUtils::fill_column_schema(
-              true, row, column, deleted, fill_core_column_defaults);
+              true, row, column, deleted, fill_catalog_column_defaults<CoreTableRow>);
         }, [](const ObColumnSchemaV2 &column) { return column.get_column_id(); }))) {
     } else {
       for (size_t slot : columns->visible_columns()) {
@@ -572,7 +573,7 @@ int materialize_catalog_column(const table_access::ColumnLayoutRecord &row, ObCo
   const auto default_type = column.is_generated_column() ? ObVarcharType : type;
   if (OB_FAIL(column.set_column_name(catalog_string(row.column_name)))) {
   } else if (OB_FAIL(column.set_comment(catalog_string(row.comment)))) {
-  } else if (OB_FAIL(fill_column_schema_default_value(defaults, column, default_type))) {
+  } else if (OB_FAIL(fill_catalog_column_defaults(defaults, column, default_type))) {
   } else if (column.is_enum_or_set() || column.is_collection()) {
     int64_t pos = 0;
     const auto encoded = catalog_string(row.extended_type_info.value);

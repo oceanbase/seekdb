@@ -15,7 +15,7 @@
 use crate::connection_id::ConnectionId;
 use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
-use crate::core_integer_defaults::{DecodeError, IntegerDefault, StoredDefaults};
+use crate::catalog_integer_defaults::{DecodeError, IntegerDefault, StoredDefaults};
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
     Box::new(RuntimeSettingsHistory::new(upper))
@@ -67,16 +67,16 @@ fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory> {
     Box::new(CoreSchemaHistory::as_of(upper))
 }
 
-fn decode_core_integer_defaults(
+fn decode_catalog_integer_defaults(
     physical_type: i32,
-    fields: &ffi::CoreIntegerDefaultFields<'_>,
-    original: &mut ffi::CoreIntegerDefault,
-    current: &mut ffi::CoreIntegerDefault,
-) -> ffi::CoreIntegerDefaultStatus {
-    use ffi::CoreIntegerDefaultStatus;
+    fields: &ffi::CatalogIntegerDefaultFields<'_>,
+    original: &mut ffi::CatalogIntegerDefault,
+    current: &mut ffi::CatalogIntegerDefault,
+) -> ffi::CatalogIntegerDefaultStatus {
+    use ffi::CatalogIntegerDefaultStatus;
 
     let Some(kind) = crate::native_columns::catalog_integer_type(i64::from(physical_type)) else {
-        return CoreIntegerDefaultStatus::Invalid;
+        return CatalogIntegerDefaultStatus::Invalid;
     };
     let stored = StoredDefaults {
         original: fields.original.as_option(),
@@ -88,20 +88,20 @@ fn decode_core_integer_defaults(
         Ok((original_value, current_value)) => {
             *original = original_value.into();
             *current = current_value.into();
-            CoreIntegerDefaultStatus::Ok
+            CatalogIntegerDefaultStatus::Ok
         }
-        Err(DecodeError::Invalid) => CoreIntegerDefaultStatus::Invalid,
-        Err(DecodeError::OutOfRange) => CoreIntegerDefaultStatus::OutOfRange,
+        Err(DecodeError::Invalid) => CatalogIntegerDefaultStatus::Invalid,
+        Err(DecodeError::OutOfRange) => CatalogIntegerDefaultStatus::OutOfRange,
     }
 }
 
-impl<'a> ffi::CoreDefaultBytes<'a> {
+impl<'a> ffi::CatalogDefaultBytes<'a> {
     fn as_option(&self) -> Option<&'a [u8]> {
         self.present.then_some(self.bytes)
     }
 }
 
-impl From<Option<IntegerDefault>> for ffi::CoreIntegerDefault {
+impl From<Option<IntegerDefault>> for ffi::CatalogIntegerDefault {
     fn from(value: Option<IntegerDefault>) -> Self {
         let mut output = Self {
             present: value.is_some(),
@@ -376,25 +376,25 @@ pub(crate) mod ffi {
         autocommit: i8,
     }
 
-    struct CoreDefaultBytes<'a> {
+    struct CatalogDefaultBytes<'a> {
         present: bool,
         bytes: &'a [u8],
     }
 
-    struct CoreIntegerDefaultFields<'a> {
-        original: CoreDefaultBytes<'a>,
-        current: CoreDefaultBytes<'a>,
-        original_v2: CoreDefaultBytes<'a>,
-        current_v2: CoreDefaultBytes<'a>,
+    struct CatalogIntegerDefaultFields<'a> {
+        original: CatalogDefaultBytes<'a>,
+        current: CatalogDefaultBytes<'a>,
+        original_v2: CatalogDefaultBytes<'a>,
+        current_v2: CatalogDefaultBytes<'a>,
     }
 
-    struct CoreIntegerDefault {
+    struct CatalogIntegerDefault {
         present: bool,
         signed_value: i64,
         unsigned_value: u64,
     }
 
-    enum CoreIntegerDefaultStatus {
+    enum CatalogIntegerDefaultStatus {
         Ok,
         Invalid,
         OutOfRange,
@@ -420,12 +420,12 @@ pub(crate) mod ffi {
                            deleted: bool, slot: &mut usize) -> bool;
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
-        fn decode_core_integer_defaults(
+        fn decode_catalog_integer_defaults(
             physical_type: i32,
-            fields: &CoreIntegerDefaultFields<'_>,
-            original: &mut CoreIntegerDefault,
-            current: &mut CoreIntegerDefault,
-        ) -> CoreIntegerDefaultStatus;
+            fields: &CatalogIntegerDefaultFields<'_>,
+            original: &mut CatalogIntegerDefault,
+            current: &mut CatalogIntegerDefault,
+        ) -> CatalogIntegerDefaultStatus;
 
         type ConnectionId;
         fn acquire_connection_id() -> Box<ConnectionId>;
