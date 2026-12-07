@@ -27,8 +27,8 @@ mod standby_log_poll;
 pub use standby_log_poll::StandbyLogPoll;
 pub use schema_maintenance::{SchemaMaintenanceWorker, SchemaRefreshRequests};
 use maintenance::{
-    start_memstore_maintenance, stop_memstore_maintenance, submit_local_freeze,
-    submit_memstore_freeze,
+    quiesce_compaction_freezes, request_compaction_freeze, start_memstore_maintenance,
+    stop_memstore_maintenance, submit_local_freeze, submit_memstore_freeze,
 };
 use crate::Request;
 use blocks::{new_block_owner, BlockOwner};
@@ -357,6 +357,7 @@ pub mod ffi {
 
         fn run_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64);
         fn run_local_freeze(generation: u64, log_stream: bool);
+        fn freeze_compaction_memstores() -> i32;
     }
 
     unsafe extern "C++" {
@@ -707,6 +708,8 @@ pub mod ffi {
         type Request;
         fn start_memstore_maintenance() -> bool;
         fn stop_memstore_maintenance() -> bool;
+        fn request_compaction_freeze() -> i32;
+        fn quiesce_compaction_freezes();
         fn submit_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64) -> FreezeSubmission;
         fn submit_local_freeze(generation: u64, log_stream: bool) -> FreezeSubmission;
         fn new_service_handle() -> Box<ServiceHandle>;

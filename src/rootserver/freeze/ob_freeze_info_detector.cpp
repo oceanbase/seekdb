@@ -21,12 +21,12 @@
 
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
 #include "rootserver/freeze/ob_snapshot_gc_scn_renewer.h"
-#include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_root_utils.h"
 #include "share/ob_global_merge_table_operator.h"
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_thread_idling.h"
 #include "share/rc/ob_server_runtime.h"
+#include "rust/storage_io.h"
 
 namespace oceanbase
 {
@@ -177,11 +177,9 @@ void ObMajorMergeInfoDetector::resume()
 
 int ObMajorMergeInfoDetector::try_minor_freeze()
 {
-  int ret = OB_SUCCESS;
-  obcall::ObMinorFreezeArg arg;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->root_minor_freeze(arg))) {
-  } else {
-    LOG_INFO("succ to execute root_minor_freeze rpc", KR(ret), K(arg));
+  const int ret = storage_io::request_compaction_freeze();
+  if (ret != OB_SUCCESS && ret != OB_CANCELED) {
+    LOG_WARN("compaction memstore freeze failed", KR(ret));
   }
   return ret;
 }

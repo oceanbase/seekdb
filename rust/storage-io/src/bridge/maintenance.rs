@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Mutex, RwLock};
 use std::thread;
 
 use super::ffi::{self, FreezeSubmission, MemstoreFreezeKind};
@@ -33,12 +33,16 @@ enum FreezeRequest {
 struct Worker {
     sender: mpsc::SyncSender<FreezeRequest>,
     thread: thread::JoinHandle<()>,
+    compaction_open: bool,
 }
 
 // The physical memstore starts one worker per process. It stops the producer
 // and joins this worker before stopping the log stream or its dependencies.
 static RUNNING: Mutex<Option<Worker>> = Mutex::new(None);
 static LIFECYCLE: Mutex<()> = Mutex::new(());
+// A synchronous compaction request can queue more physical work. Keep its
+// drain guard independent of the queue so the worker can finish that work.
+static COMPACTION_REQUESTS: RwLock<()> = RwLock::new(());
 
 pub(super) fn start_memstore_maintenance() -> bool {
     let _lifecycle = LIFECYCLE.lock().unwrap();
@@ -67,8 +71,28 @@ pub(super) fn start_memstore_maintenance() -> bool {
     else {
         return false;
     };
-    *state = Some(Worker { sender, thread });
+    *state = Some(Worker { sender, thread, compaction_open: true });
     true
+}
+
+pub(super) fn request_compaction_freeze() -> i32 {
+    const CANCELED: i32 = -4072; // OB_CANCELED
+    let _request = COMPACTION_REQUESTS.read().unwrap();
+    let open = RUNNING.lock().unwrap().as_ref().is_some_and(|worker| worker.compaction_open);
+    if open { ffi::freeze_compaction_memstores() } else { CANCELED }
+}
+
+pub(super) fn quiesce_compaction_freezes() {
+    let _lifecycle = LIFECYCLE.lock().unwrap();
+    drain_compaction_freezes();
+}
+
+// Call with LIFECYCLE held to keep startup from reopening admission.
+fn drain_compaction_freezes() {
+    if let Some(worker) = RUNNING.lock().unwrap().as_mut() {
+        worker.compaction_open = false;
+    }
+    drop(COMPACTION_REQUESTS.write().unwrap());
 }
 
 pub(super) fn submit_memstore_freeze(
@@ -99,8 +123,9 @@ fn enqueue(request: FreezeRequest) -> FreezeSubmission {
 
 pub(super) fn stop_memstore_maintenance() -> bool {
     let _lifecycle = LIFECYCLE.lock().unwrap();
+    drain_compaction_freezes();
     let worker = RUNNING.lock().unwrap().take();
-    if let Some(Worker { sender, thread }) = worker {
+    if let Some(Worker { sender, thread, .. }) = worker {
         drop(sender);
         thread.join().is_ok()
     } else {

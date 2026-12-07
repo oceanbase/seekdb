@@ -63,6 +63,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/ob_server_options.h"
 #include "rust/table_access.h"
+#include "rust/storage_io.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/storage/ob_deadlock_event_history_table_storage.h"
 #include "share/ob_schema_status_proxy.h"
@@ -1117,6 +1118,7 @@ int ObServer::stop(bool manage_logger)
     //ObPartitionScheduler::get_instance().stop_merge();
     //FLOG_INFO("partition scheduler stopped", KR(ret));
 
+    storage_io::quiesce_compaction_freezes();
     FLOG_INFO("begin to stop server storage meta service");
     STORAGE_META_SERVICE.stop();
     FLOG_INFO("server storage meta service stopped");
@@ -2226,7 +2228,6 @@ int32_t CatalogServices::initialize_id_cache() noexcept
 void CatalogServices::mark_ready() noexcept
 {
   service_.local_services_ready_ = true;
-  service_.root_minor_freeze_.start();
 }
 
 bool LockedPrimaryCatalog::ddl_available() const noexcept

@@ -154,6 +154,19 @@ static int do_mds_table_freeze_(const ObMemstoreFreezeArg &arg)
 
 namespace oceanbase::storage_io
 {
+int32_t freeze_compaction_memstores() noexcept
+{
+  auto *freezer = share::server_service<storage::ObMemstoreFreezer>();
+  if (freezer == nullptr) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  if (freezer->exist_ls_freezing()) {
+    return common::OB_SUCCESS;
+  }
+  const int ret = freezer->freeze_all(storage::ObFreezeSourceFlag::USER_MINOR_FREEZE);
+  return ret == common::OB_ENTRY_EXIST ? common::OB_SUCCESS : ret;
+}
+
 void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept
 {
   storage::ObMemstoreFreezeArg arg;

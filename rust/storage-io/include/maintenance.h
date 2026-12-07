@@ -21,4 +21,5 @@ namespace oceanbase::storage_io
 enum class MemstoreFreezeKind : uint8_t;
 void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept;
 void run_local_freeze(uint64_t generation, bool log_stream) noexcept;
+int32_t freeze_compaction_memstores() noexcept;
 }
