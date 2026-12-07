@@ -996,6 +996,17 @@ int ObPluginVectorIndexLoadScheduler::resume_task_executors()
   return ret; 
 }
 
+void ObPluginVectorIndexLoadScheduler::check_can_schedule()
+{
+  for (int i = 0; i < ObVectorTaskScheduleType::SCHEDULE_MAX; i++) {
+    can_schedule_[i] = (ObTimeUtility::fast_current_time() - last_schedule_time_[i] > schedule_interval[i]);
+  }
+  if (OB_NOT_NULL(vector_index_service_) && vector_index_service_->consume_manual_task_wakeup()) {
+    can_schedule_[ObVectorTaskScheduleType::ADAPTER_MAINTENANCE] = true;
+    can_schedule_[ObVectorTaskScheduleType::HNSW_OPTIMIZE] = true;
+  }
+}
+
 void ObPluginVectorIndexLoadScheduler::run_task()
 {
   ObCurTraceId::init(GCTX.self_addr());

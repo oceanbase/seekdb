@@ -176,6 +176,19 @@ int ObHybridVectorRefreshTask::do_work()
       }
       case ObHybridVectorRefreshTaskStatus::WAITING_EMBEDDING:
       {
+        if (OB_NOT_NULL(task_ctx->embedding_task_)) {
+          const int64_t max_wait_loops = 200;
+          for (int64_t i = 0; i < max_wait_loops && !task_ctx->embedding_task_->is_completed(); ++i) {
+            bool is_cancel = false;
+            if (OB_SUCC(ObVecIndexAsyncTaskUtil::check_task_is_cancel(ctx_, is_cancel)) && is_cancel) {
+              break;
+            }
+            if (vector_index_service->get_vec_async_task_handle().is_stopped()) {
+              break;
+            }
+            ob_usleep(10LL * 1000);
+          }
+        }
         if (OB_ISNULL(task_ctx->adp_guard_.get_adatper())) {
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(after_embedding(*task_ctx->adp_guard_.get_adatper()))) {

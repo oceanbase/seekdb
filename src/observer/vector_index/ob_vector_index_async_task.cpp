@@ -312,8 +312,8 @@ int ObVecTaskManager::process_task()
   }
   while (OB_SUCC(ret) && !task_ids_.empty()) {
     if (OB_FAIL(check_task_status())) {
-    } else {
-      ob_usleep(1LL * 1000 * 1000);
+    } else if (!task_ids_.empty()) {
+      ob_usleep(100LL * 1000);
     }
 
     if (REACH_TIME_INTERVAL(10 * 60L * 1000000)) {
@@ -361,6 +361,12 @@ int ObVecTaskManager::create_task()
   }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::insert_new_task(task_ctx_array))) {
+  } else {
+    ObPluginVectorIndexService *vector_index_service =
+        ::oceanbase::share::server_service<::oceanbase::share::ObPluginVectorIndexService>();
+    if (OB_NOT_NULL(vector_index_service)) {
+      vector_index_service->signal_manual_task_wakeup();
+    }
   }
   return ret;
 }

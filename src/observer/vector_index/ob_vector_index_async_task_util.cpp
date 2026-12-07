@@ -873,9 +873,22 @@ void ObVecIndexAsyncTaskHandler::handle(void *task)
       ret = OB_ERR_UNEXPECTED;
     }
   }
+  bool is_manual_task = false;
+  if (OB_NOT_NULL(async_task) && OB_NOT_NULL(async_task->get_task_ctx())) {
+    is_manual_task =
+        (async_task->get_task_ctx()->task_status_.trigger_type_
+         == ObVecIndexAsyncTaskTriggerType::OB_VEC_TRIGGER_MANUAL);
+  }
   if (OB_NOT_NULL(async_task) 
       && (async_task->get_task_type() != ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING || async_task->all_finished())) {
     update_processing_task_count(false);
+  }
+  if (is_manual_task) {
+    ObPluginVectorIndexService *vector_index_service =
+        ::oceanbase::share::server_service<::oceanbase::share::ObPluginVectorIndexService>();
+    if (OB_NOT_NULL(vector_index_service)) {
+      vector_index_service->signal_manual_task_wakeup();
+    }
   }
   // free memory
   if (OB_NOT_NULL(async_task)) {

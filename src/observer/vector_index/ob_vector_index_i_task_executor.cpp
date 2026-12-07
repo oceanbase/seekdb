@@ -166,8 +166,32 @@ int ObVecITaskExecutor::start_task()
         }
       }
     }
+    bool has_manual_finished = false;
+    for (int64_t i = 0; i < task_ctx_array.count(); ++i) {
+      if (OB_NOT_NULL(task_ctx_array.at(i))
+          && task_ctx_array.at(i)->task_status_.trigger_type_
+             == ObVecIndexAsyncTaskTriggerType::OB_VEC_TRIGGER_MANUAL) {
+        has_manual_finished = true;
+        break;
+      }
+    }
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(clear_task_ctxs(task_opt, task_ctx_array))) {
+    } else if (has_manual_finished && OB_NOT_NULL(GCTX.sql_proxy_)) {
+      int tmp_ret = OB_SUCCESS;
+      const int64_t batch_size = 1024L;
+      int64_t move_rows = 0;
+      ObMySQLTransaction trans;
+      if (OB_TMP_FAIL(trans.start(GCTX.sql_proxy_))) {
+      } else if (OB_TMP_FAIL(ObVecIndexAsyncTaskUtil::move_task_to_history_table(
+                     batch_size, trans, move_rows))) {
+      }
+      if (trans.is_started()) {
+        int end_ret = trans.end(OB_SUCCESS == tmp_ret);
+        if (OB_SUCCESS != end_ret) {
+          LOG_WARN("fail to commit move manual vector task to history", K(tmp_ret), K(end_ret));
+        }
+      }
     }
   }
   return ret;

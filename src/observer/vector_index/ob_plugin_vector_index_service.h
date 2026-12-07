@@ -306,7 +306,8 @@ public:
     memory_context_(NULL),
     all_vsag_use_mem_(NULL),
     vec_async_task_sched_(nullptr),
-    is_vec_async_task_started_(false)
+    is_vec_async_task_started_(false),
+    manual_task_wakeup_(false)
   {}
   virtual ~ObPluginVectorIndexService();
   int init(schema::ObMultiVersionSchemaService *schema_service,
@@ -423,6 +424,8 @@ public:
   }
   lib::MemoryContext &get_memory_context() { return memory_context_; }
   uint64_t *get_all_vsag_use_mem() { return all_vsag_use_mem_; }
+  void signal_manual_task_wakeup() { ATOMIC_STORE(&manual_task_wakeup_, true); }
+  bool consume_manual_task_wakeup() { return ATOMIC_BCAS(&manual_task_wakeup_, true, false); }
 
   TO_STRING_KV(K_(is_inited), KP_(schema_service), KP_(ls_service));
 private:
@@ -446,6 +449,7 @@ private:
   uint64_t *all_vsag_use_mem_;
   ObVecAsyncTaskScheduler *vec_async_task_sched_;
   bool is_vec_async_task_started_;
+  bool manual_task_wakeup_;
   ObPluginVectorIndexMgr *single_index_mgr_;
   ObVecIndexAsyncTaskHandler vec_async_task_handle_;
   ObKmeansBuildTaskHandler kmeans_build_task_handler_;

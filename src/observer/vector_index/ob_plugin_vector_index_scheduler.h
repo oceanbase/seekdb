@@ -289,11 +289,7 @@ private:
   int start_task_executors();
   int resume_task_executors();
   bool can_schedule(ObVectorTaskScheduleType task_type) { return can_schedule_[task_type]; }
-  void check_can_schedule() { 
-    for (int i = 0; i < ObVectorTaskScheduleType::SCHEDULE_MAX; i++) {
-      can_schedule_[i] = (ObTimeUtility::fast_current_time() - last_schedule_time_[i] > schedule_interval[i]); 
-    }
-  }
+  void check_can_schedule();
   void schedule_finish() { 
     for (int i = 0; i < ObVectorTaskScheduleType::SCHEDULE_MAX; i++) {
       if (can_schedule_[i]) {
