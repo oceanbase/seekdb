@@ -1777,6 +1777,7 @@ struct EngineRuntime::State
     Recovered,
     Published,
     Syncing,
+    ReplayCaughtUp,
     Replayed,
     Ready,
     Closed,
@@ -2138,9 +2139,30 @@ int32_t EngineRuntime::wait_for_replay() noexcept
   auto &engine = state_->engine;
   if (OB_FAIL(engine.standby_module_->wait_replay_ready([&engine]() { return engine.stop_; }))) {
     LOG_WARN("standby startup replay did not become ready", KR(ret));
-  } else if (OB_FAIL(engine.local_management_service_.start_runtime_dependent_services())) {
-    LOG_ERROR("fail to start runtime dependent local services", KR(ret));
   } else {
+    state_->phase = State::Phase::ReplayCaughtUp;
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::check_read_clock(bool &readable) const noexcept
+{
+  if (state_->phase != State::Phase::ReplayCaughtUp) {
+    return OB_STATE_NOT_MATCH;
+  }
+  share::SCN snapshot;
+  const int ret = state_->engine.read_timestamp_service()->latest_read_scn(snapshot);
+  readable = ret == OB_SUCCESS && snapshot.is_valid_and_not_min();
+  return ret == OB_EAGAIN ? OB_SUCCESS : ret;
+}
+
+int32_t EngineRuntime::start_catalog_services() noexcept
+{
+  if (state_->phase != State::Phase::ReplayCaughtUp) {
+    return OB_STATE_NOT_MATCH;
+  }
+  const int ret = state_->engine.local_management_service_.start_runtime_dependent_services();
+  if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Replayed;
   }
   return ret;

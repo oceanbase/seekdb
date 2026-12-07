@@ -379,6 +379,8 @@ pub mod ffi {
         ) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
+        fn check_read_clock(self: &EngineRuntime, readable: &mut bool) -> i32;
+        fn start_catalog_services(self: Pin<&mut EngineRuntime>) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;
         fn read_catalog_versions(self: Pin<&mut EngineRuntime>, baseline: &mut i64, refreshed: &mut i64) -> i32;
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;

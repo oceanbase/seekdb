@@ -122,6 +122,8 @@ public:
       rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;
+  int32_t check_read_clock(bool &readable) const noexcept;
+  int32_t start_catalog_services() noexcept;
   bool in_recovery() const noexcept;
   int32_t read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept;
   int32_t refresh_timezone_cache() noexcept;

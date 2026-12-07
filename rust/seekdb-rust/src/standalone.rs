@@ -430,6 +430,21 @@ fn start_service(
         "wait for storage replay",
         storage.as_mut().wait_for_replay(),
     )?;
+    if storage.in_recovery() {
+        loop {
+            let mut readable = false;
+            engine_status("check storage read clock", storage.check_read_clock(&mut readable))?;
+            if readable {
+                break;
+            }
+            if wait_for_shutdown_signal(Duration::from_millis(10))
+                .map_err(|error| format!("wait for storage read clock: {error}"))?
+            {
+                return Ok(());
+            }
+        }
+    }
+    engine_status("start catalog services", storage.as_mut().start_catalog_services())?;
     cleanup_deadlock_history(storage.as_mut());
     let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
 
