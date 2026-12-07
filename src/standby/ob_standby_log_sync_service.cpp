@@ -17,13 +17,16 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "standby/ob_standby_log_sync_service.h"
+#include <new>
 #include "lib/ob_errno.h"
 #include "lib/oblog/ob_log.h"
+#include "lib/profile/ob_trace_id.h"
 #include "lib/time/ob_time_utility.h"
 #include "lib/worker.h"
 #include "logservice/ob_log_handler.h"
 #include "logservice/ob_log_service.h"
 #include "logservice/replayservice/ob_log_replay_service.h"
+#include "rust/standby_rpc.h"
 #include "share/ob_debug_sync.h"
 #include "share/log/types/log_define.h"
 #include "share/rc/ob_server_runtime.h"
@@ -493,6 +496,48 @@ int ObStandbyLogSyncService::sync_once_(
   return ret;
 }
 
+int ObStandbyLogSyncService::append_source_batch_(const common::ObString &source)
+{
+  int ret = OB_SUCCESS;
+  wal::LSN start_lsn;
+  logservice::ObLogHandler *log_handler = nullptr;
+  if (OB_SUCCESS != (ret = get_fatal_error_())) {
+  } else if (OB_FAIL(get_log_handler(log_handler))) {
+  } else if (OB_FAIL(log_handler->get_end_lsn(start_lsn))) {
+    LOG_WARN("failed to get local standby log import position", KR(ret));
+  } else {
+    common::ObCurTraceId::TraceId trace = *common::ObCurTraceId::get_trace_id();
+    if (trace.get()[0] == 0) {
+      trace.init(config_->self_addr_);
+    }
+    char trace_text[common::OB_MAX_TRACE_ID_BUFFER_SIZE]{};
+    trace.to_string(trace_text, sizeof(trace_text));
+    auto batch = rpc::fetch_wal_batch(
+        {source.ptr(), static_cast<size_t>(source.length())},
+        config_->rpc_tls_enabled_, start_lsn.val_, trace_text);
+    if (OB_FAIL(batch.code)) {
+      LOG_WARN("failed to fetch standby logs", KR(ret), K(source), K(start_lsn));
+    } else if (!batch.groups.empty()) {
+      wal::ImportedGroups groups;
+      try {
+        groups.reserve(batch.groups.size());
+        for (auto &group : batch.groups) {
+          groups.emplace_back(std::move(group));
+        }
+      } catch (const std::bad_alloc &) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      }
+      if (OB_SUCC(ret) && OB_FAIL(log_handler->append_imported_groups(groups))) {
+        LOG_WARN("failed to append fetched standby log groups", KR(ret), K(groups.size()));
+      }
+    }
+    if (is_fatal_sync_error(ret)) {
+      record_fatal_error_(ret);
+    }
+  }
+  return ret;
+}
+
 int ObStandbyLogSyncService::wait_local_replay_(const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
@@ -786,8 +831,6 @@ void ObStandbyLogSyncService::poll_import_once() noexcept
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard sync_guard(sync_lock_);
-  common::ObAddr source_addr;
-  bool made_progress = false;
   bool should_sync = false;
   if (OB_FAIL(sync_guard.get_ret())) {
     LOG_WARN("failed to serialize standby log sync", KR(ret));
@@ -800,19 +843,28 @@ void ObStandbyLogSyncService::poll_import_once() noexcept
     }
   }
 
-  if (OB_SUCC(ret) && should_sync && OB_FAIL(get_source_addr_(source_addr))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else if (REACH_TIME_INTERVAL(10 * 1000 * 1000L)) {
-      LOG_WARN("standby log source is not usable", KR(ret));
-    }
-  } else if (OB_SUCC(ret) && should_sync
-             && OB_FAIL(DEBUG_SYNC(common::BEFORE_STANDBY_LOG_SYNC_FETCH))) {
-    LOG_WARN("standby log fetch paused by debug sync", KR(ret), K(source_addr));
-  } else if (OB_SUCC(ret) && should_sync && OB_FAIL(sync_once_(source_addr, made_progress))) {
-    if (REACH_TIME_INTERVAL(10 * 1000 * 1000L)) {
-      LOG_WARN("standby log sync round failed", KR(ret), K(source_addr),
-          "fatal_error", get_fatal_error_());
+  if (OB_SUCC(ret) && should_sync) {
+    common::ObArenaAllocator allocator("StandbySource");
+    common::ObString source;
+    if (OB_FAIL(host_->load_log_restore_source(allocator, source))) {
+      LOG_WARN("failed to load standby log source", KR(ret));
+    } else if (!source.empty()) {
+      const auto selected = rpc::select_wal_source(
+          {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())});
+      const common::ObString endpoint = common::ObString::make_string(selected.address.c_str());
+      if (OB_FAIL(selected.code)) {
+        if (REACH_TIME_INTERVAL(10 * 1000 * 1000L)) {
+          LOG_WARN("standby log source is not usable", KR(ret));
+        }
+      } else if (!endpoint.empty()) {
+        if (OB_FAIL(DEBUG_SYNC(common::BEFORE_STANDBY_LOG_SYNC_FETCH))) {
+          LOG_WARN("standby log fetch paused by debug sync", KR(ret), K(endpoint));
+        } else if (OB_FAIL(append_source_batch_(endpoint))
+                   && REACH_TIME_INTERVAL(10 * 1000 * 1000L)) {
+          LOG_WARN("standby log sync round failed", KR(ret), K(endpoint),
+              "fatal_error", get_fatal_error_());
+        }
+      }
     }
   }
 }

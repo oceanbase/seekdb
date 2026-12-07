@@ -76,7 +76,19 @@ pub mod ffi {
         present: bool,
         error: i32,
     }
+    struct WalSource {
+        address: String,
+        code: i32,
+    }
+    struct FetchedWalBatch {
+        groups: Vec<ImportedGroup>,
+        code: i32,
+    }
     unsafe extern "C++" {
+        include!("rust/wal.h");
+        #[namespace = "oceanbase::wal::wal_rs"]
+        type ImportedGroup = wal::ImportedGroup;
+
         include!("rust/standby-rpc/include/service.h");
         type Service;
         fn dispatch(
@@ -89,6 +101,10 @@ pub mod ffi {
         fn report_call(report: &CallReport);
     }
     extern "Rust" {
+        fn select_wal_source(source: &[u8]) -> WalSource;
+        fn fetch_wal_batch(source: &str, tls: bool, start_lsn: u64, trace: &str)
+            -> FetchedWalBatch;
+
         type ClientHandle;
         fn create_client(address: &str, tls: bool) -> Result<Box<ClientHandle>>;
         type ServerHandle;
@@ -116,6 +132,7 @@ pub mod ffi {
         fn wait_closed(self: &Writer);
     }
 }
+use crate::wal_pull::{fetch_wal_batch, select_wal_source};
 use crate::{
     create_client, resize_buffer, start_server, ClientHandle, ClientStream, ServerHandle, Writer,
 };

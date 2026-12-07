@@ -85,6 +85,7 @@ private:
       const common::ObAddr &source_addr,
       StandbyPromotionBoundary &boundary);
   int sync_once_(const common::ObAddr &source_addr, bool &made_progress);
+  int append_source_batch_(const common::ObString &source);
   int wait_local_replay_(const int64_t deadline_us);
   int get_fatal_error_() const;
   void record_fatal_error_(const int error);

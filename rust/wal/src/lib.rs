@@ -17,5 +17,9 @@ mod env;
 mod format;
 mod stream;
 
+pub use bridge::ImportedGroup;
 pub use env::Env;
 pub use stream::{Cursor, Next, Stream};
+
+// Physical fetches can carry a group with a header and file-tail padding.
+pub const MAX_IMPORTED_GROUP_BYTES: usize = format::MAX_LOG_BODY_SIZE + 4096 + 4096;

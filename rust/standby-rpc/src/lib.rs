@@ -16,6 +16,7 @@
 
 mod bridge;
 mod control;
+mod wal_pull;
 use control::*;
 #[allow(non_camel_case_types)]
 mod protocol {
