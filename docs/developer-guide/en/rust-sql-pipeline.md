@@ -1,0 +1,77 @@
+# Rust workspace and the native SELECT pipeline
+
+The directories immediately under `rust/` group related crates. Each row below names an actual crate directory containing a Cargo manifest and a Bazel package. The first column gives its location at `4a34a55a5`. Cargo package names remain stable when a source directory moves. The manifest graph contains no duplicate local package names. The runtime configuration crate retains its existing name.
+
+| Previous crate directory | Current crate directory | Cargo package | Direct production workspace dependencies |
+|---|---|---|---|
+| bazel/prost-codegen | `bazel/prost-codegen` | `prost-codegen` | — |
+| extracted | `rust/catalog/metadata` | `catalog-metadata` | sql-types |
+| rust/table-access | `rust/catalog/table-access` | `table-access` | json, sql-decimal, sql-types, table-scan, transactions |
+| rust/compression | `rust/libraries/compression` | `compression` | — |
+| rust/crypto | `rust/libraries/crypto` | `crypto` | — |
+| rust/json | `rust/libraries/json` | `json` | — |
+| rust/math | `rust/libraries/math` | `math` | — |
+| rust/mvt | `rust/libraries/mvt` | `mvt` | — |
+| rust/number-parser | `rust/libraries/number-parser` | `number-parser` | — |
+| rust/regex-engine | `rust/libraries/regex-engine` | `regex-engine` | — |
+| rust/spatial-covering | `rust/libraries/spatial-covering` | `spatial-covering` | — |
+| rust/uuid-generator | `rust/libraries/uuid-generator` | `uuid-generator` | — |
+| rust/vector-kernels | `rust/libraries/vector-kernels` | `vector-kernels` | — |
+| rust/xml-parser | `rust/libraries/xml-parser` | `xml-parser` | — |
+| rust/standby-rpc | `rust/replication/standby-rpc` | `standby-rpc` | rpc |
+| rust/wal | `rust/replication/wal` | `wal` | file-io |
+| rust/config | `rust/runtime/config` | `config` | kv, local |
+| rust/http-client | `rust/runtime/http-client` | `http-client` | — |
+| rust/local | `rust/runtime/local` | `local` | file-io, kv |
+| rust/logger | `rust/runtime/logger` | `logger` | file-io |
+| rust/path-utils | `rust/runtime/path-utils` | `path-utils` | — |
+| rust/rpc | `rust/runtime/rpc` | `rpc` | — |
+| rust/in-process | `rust/service/in-process` | `in-process` | file-io |
+| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-kernels, wal, xml-parser |
+| extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, sql-binding, sql-executor, sql-optimizer, sql-parser, sql-scalar, sql-types, table-access, table-scan, transactions |
+| rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, sql-parser, sql-types |
+| rust/sql-nio | `rust/service/sql-nio` | `sql-nio` | compression, config, sql-session |
+| extracted | `rust/shared/row-data` | `row-data` | sql-decimal, sql-types |
+| rust/sql-decimal | `rust/shared/sql-decimal` | `sql-decimal` | — |
+| rust/sql-types | `rust/shared/sql-types` | `sql-types` | sql-decimal |
+| rust/sql-binding | `rust/sql/binding` | `sql-binding` | catalog-metadata, json, logger, sql-decimal, sql-logical-plan, sql-parser, sql-scalar, sql-types |
+| rust/sql-executor | `rust/sql/executor` | `sql-executor` | physical-plan, row-data, sql-scalar |
+| rust/sql-scalar | `rust/sql/expr` | `sql-scalar` | row-data, sql-decimal, sql-types |
+| extracted | `rust/sql/logical-plan` | `sql-logical-plan` | sql-types |
+| extracted | `rust/sql/optimizer` | `sql-optimizer` | physical-plan, row-data, sql-binding, sql-logical-plan, sql-types |
+| rust/sql-parser | `rust/sql/parser` | `sql-parser` | sql-types |
+| rust/physical-plan | `rust/sql/physical-plan` | `physical-plan` | sql-scalar |
+| rust/pl-runtime | `rust/sql/pl-runtime` | `pl-runtime` | row-data, sql-decimal, sql-parser, sql-scalar |
+| rust/file-io | `rust/storage/file-io` | `file-io` | — |
+| rust/kv | `rust/storage/kv` | `kv` | file-io |
+| rust/storage-io | `rust/storage/storage-io` | `storage-io` | file-io, local |
+| extracted | `rust/storage/table-scan` | `table-scan` | row-data, sql-types |
+| rust/tmp-file | `rust/storage/tmp-file` | `tmp-file` | file-io |
+| extracted | `rust/transaction/transactions` | `transactions` | — |
+
+## Production calls and data
+
+All paths in the following table start at `rust/`. Files under `src/` are Rust modules within the named crate. For example, `SELECT k FROM persistent_boundary WHERE id=5` takes the following route over the MySQL protocol.
+
+| Caller | Callee module | Input → output |
+|---|---|---|
+| `service/sql-nio/src/native_dispatch.rs::dispatch` | `service/session/src/native_connection.rs::native_query`, then `execute_sql` | COM_QUERY payload and authenticated connection → SQL bytes and session SQL mode |
+| `NativeConnection::execute_sql` | `sql/parser/src/parser.rs::parse` | bytes, mode and stack bounds → `Result<Parsed, ParseFailure>` containing the syntax root or diagnostic |
+| `service/session/src/select.rs::prepare` | `Input::resolve`, `service/session/src/native_catalog.rs`, then `sql/binding::bind_query` | parsed table references and session database → authorized table metadata → `BoundQuery` with resolved columns and sources |
+| `bind_query` | `sql/binding/src/logical_plan.rs`, `sql/logical-plan/src/lib.rs`, `sql/binding/src/optimizer.rs` | bound expressions and predicates → logical source graph with relation and column identities and normalized predicates |
+| `select::prepare` | `service/session/src/native_query.rs` or `native_join.rs` → `sql/optimizer/src/lib.rs::plan_table` or `plan_join` | bound query, eligible index handles and projection metadata → `physical_plan::PhysicalQuery` and result column descriptors |
+| `select::Plan::execute` | `sql/executor/src/execute.rs::execute` | physical Limit/Project/read tree, statement reader and encoder → instantiated operators and pulled batches |
+| Cursor, filter and project operators | `sql/expr` and `shared/row-data` | typed scalar program over a borrowed `Row` → predicate truth and projected values |
+| Point, scan, index join and partition operators | `service/session/src/native_transaction/reader.rs` and `storage.rs` | `StatementReader` requests → statement/cursor handles, `table_scan::ScanRequest`, borrowed rows |
+| Session statement adapter | `transaction/transactions`, `catalog/table-access`, storage engine CXX | savepoint and read snapshot → primary-key/secondary-index/partition storage operations |
+| `Plan::execute` → `native_dispatch::reply_to_query` | `service/sql-nio/src/native_dispatch.rs` | `NativeTextResult` metadata and encoded rows → MySQL response |
+
+The recursive bound expression and query definitions and the predicate rewrite module still live in the binding crate. The logical-plan crate owns relation IDs, resolved column references and the relational source graph. The optimizer chooses access paths and constructs physical read trees. Session modules retain authorization, index eligibility and wire metadata. The executor owns cursor lifetime and consumes the physical tree. Storage can convert a borrowed shared value into a physical write cell without linking SQL. The transaction crate owns savepoints and rollback and has no need to decode a row.
+
+DDL, writes and prepared command handling have their own session paths. The WAL polling worker that depends on engine handles still lives under `storage/storage-io/src/bridge/standby_log_poll.rs`. Their behavior is outside this SELECT replay.
+
+## Build and replay record
+
+* `eb770c5a9` moved the original crate sources and build inputs together. `1bcff7728` separated the shared row representation from scalar evaluation. `574491e9b` connected the bound read graph to the shared physical executor and moved catalog and transaction ownership.
+* The default `./build.py build seekdb` produced a Linux RelWithDebInfo executable stamped `574491e9b0a455f252a1ce0dcc8eaf5c1c57cd2c`, SHA-256 `45432adb4b9d9b442e0143d90d217426370f71e71e003149466b1f8f1f362bd5`. The immutable copy under `/data/1/nijia.nj/sql2-batch-acceptance/domain-layout-574491e9b.oYE81D` passed 16 protocol queries and 12 M11 controls byte-for-byte against the retained baseline. The point lookup advanced once, LIMIT 0 never advanced the cursor, indexed LIMIT 1 advanced twice, and join LIMIT 1 advanced three times. Two parallel workers advanced 141 and 142 times including EOF; cancellation stopped both. The harness checked the binary digest after replay.
+* After the four SQL crate directories were renamed, `cargo build --offline -p transactions -p table-scan -p storage-io -p table-access -p sql-executor` passed. The Bazel query `kind("rust_library", deps(//rust/sql/executor:sql_executor)) intersect //rust/...` returned executor, physical-plan, expr, row-data, sql-types and sql-decimal. These checks cover library compilation and the dependency graph.

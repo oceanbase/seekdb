@@ -2165,6 +2165,7 @@ dependencies = [
 name = "table-scan"
 version = "0.1.0"
 dependencies = [
+ "row-data",
  "sql-types",
 ]
 

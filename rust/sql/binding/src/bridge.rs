@@ -1487,7 +1487,7 @@ pub(crate) mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type StackBounds = sql_parser::StackBounds;
 
-        include!("rust/sql/sql-binding/include/catalog_reader.h");
+        include!("rust/sql/binding/include/catalog_reader.h");
         type CatalogReader;
         fn has_stored_function(self: &CatalogReader, database: &[u8], name: &[u8]) -> bool;
         fn read_table_partition_ids(self: &CatalogReader, id: u64, name: &[u8], ids: &mut Vec<u64>) -> i32;
@@ -1512,7 +1512,7 @@ pub(crate) mod ffi {
             projection: &Node,
         ) -> ProjectionTemplateBinding;
 
-        include!("rust/sql/sql-binding/include/temporal_converter.h");
+        include!("rust/sql/binding/include/temporal_converter.h");
         fn convert_temporal_literal(
             kind: TemporalLiteralKind,
             text: &[u8],

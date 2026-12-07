@@ -625,12 +625,7 @@ pub(crate) fn backfill_native_index(
 }
 
 fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
-    let cell = match value.as_ref() {
-        ValueRef::Null => Cell::Null,
-        ValueRef::Signed(integer) => Cell::Signed(integer),
-        ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) => Cell::Bytes(bytes),
-        _ => return Err(ExecutionError::InvalidHandle),
-    };
+    let cell = Cell::try_from(value.as_ref()).map_err(|_| ExecutionError::InvalidHandle)?;
     Ok(to_write_cell(cell))
 }
 

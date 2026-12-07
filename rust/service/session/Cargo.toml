@@ -11,12 +11,12 @@ sql-optimizer = { path = "../../sql/optimizer" }
 table-scan = { path = "../../storage/table-scan" }
 row-data = { path = "../../shared/row-data" }
 cxx = "=1.0.202"
-sql-binding = { path = "../../sql/sql-binding" }
+sql-binding = { path = "../../sql/binding" }
 physical-plan = { path = "../../sql/physical-plan" }
-sql-executor = { path = "../../sql/sql-executor" }
+sql-executor = { path = "../../sql/executor" }
 logger = { path = "../../runtime/logger" }
-sql-parser = { path = "../../sql/sql-parser" }
-sql-scalar = { path = "../../sql/sql-scalar" }
+sql-parser = { path = "../../sql/parser" }
+sql-scalar = { path = "../../sql/expr" }
 sql-types = { path = "../../shared/sql-types" }
 table-access = { path = "../../catalog/table-access" }
 

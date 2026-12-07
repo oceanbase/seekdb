@@ -10,7 +10,7 @@ sql-logical-plan = { path = "../logical-plan" }
 json = { path = "../../libraries/json" }
 logger = { path = "../../runtime/logger" }
 cxx = "=1.0.202"
-sql-parser = { path = "../sql-parser" }
+sql-parser = { path = "../parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
-sql-scalar = { path = "../sql-scalar" }
+sql-scalar = { path = "../expr" }
 sql-types = { path = "../../shared/sql-types" }

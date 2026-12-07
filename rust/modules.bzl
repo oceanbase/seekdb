@@ -86,14 +86,14 @@ MODULES = {
         "exclude_platforms": ["emscripten"],
     },
     "json": {"package": "//rust/libraries/json", "bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/libraries/json:schema_pattern"]},
-    "sql-parser": {"package": "//rust/sql/sql-parser", "bridge": "src/bridge.rs"},
+    "sql-parser": {"package": "//rust/sql/parser", "bridge": "src/bridge.rs"},
     "sql-command": {
         "package": "//rust/service/sql-command",
         "bridge": "src/bridge.rs",
         "headers": ["include/command_services.h"],
         "deps": [":sql_parser_headers"],
     },
-    "sql-scalar": {"package": "//rust/sql/sql-scalar", "bridge": "src/bridge.rs"},
+    "sql-scalar": {"package": "//rust/sql/expr", "bridge": "src/bridge.rs"},
     "pl-runtime": {
         "package": "//rust/sql/pl-runtime",
         "bridge": "src/bridge.rs",
@@ -101,7 +101,7 @@ MODULES = {
         "deps": [":sql_parser_headers"],
     },
     "sql-binding": {
-        "package": "//rust/sql/sql-binding",
+        "package": "//rust/sql/binding",
         "bridge": "src/bridge.rs",
         "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
         "deps": [":sql_parser_headers"],

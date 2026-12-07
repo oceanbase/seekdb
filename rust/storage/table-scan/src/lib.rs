@@ -25,6 +25,20 @@ pub enum Cell<'row> {
     Bytes(&'row [u8]),
 }
 
+impl<'row> TryFrom<row_data::ValueRef<'row>> for Cell<'row> {
+    type Error = row_data::Error;
+
+    fn try_from(value: row_data::ValueRef<'row>) -> Result<Self, Self::Error> {
+        use row_data::ValueRef;
+        match value {
+            ValueRef::Null => Ok(Self::Null),
+            ValueRef::Signed(integer) => Ok(Self::Signed(integer)),
+            ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) => Ok(Self::Bytes(bytes)),
+            _ => Err(row_data::Error::InvalidRow),
+        }
+    }
+}
+
 /// Decode the engine's normalized in-memory signed value, shared by its
 /// supported physical signed integer column widths.
 pub fn decode_signed(bytes: &[u8]) -> Option<i64> {

@@ -25,11 +25,11 @@ number-parser = { path = "../../libraries/number-parser" }
 config = { path = "../../runtime/config" }
 local = { path = "../../runtime/local" }
 in-process = { path = "../in-process" }
-sql-parser = { path = "../../sql/sql-parser" }
+sql-parser = { path = "../../sql/parser" }
 sql-command = { path = "../sql-command" }
-sql-scalar = { path = "../../sql/sql-scalar", features = ["cxx"] }
+sql-scalar = { path = "../../sql/expr", features = ["cxx"] }
 pl-runtime = { path = "../../sql/pl-runtime" }
-sql-binding = { path = "../../sql/sql-binding" }
+sql-binding = { path = "../../sql/binding" }
 sql-session = { path = "../session" }
 regex-engine = { path = "../../libraries/regex-engine" }
 xml-parser = { path = "../../libraries/xml-parser" }

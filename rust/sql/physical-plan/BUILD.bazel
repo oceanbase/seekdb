@@ -7,6 +7,6 @@ rust_library(
     srcs = ["src/lib.rs"],
     edition = "2021",
     deps = [
-        "//rust/sql/sql-scalar:sql_scalar",
+        "//rust/sql/expr:sql_scalar",
     ],
 )

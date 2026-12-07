@@ -5,4 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-sql-scalar = { path = "../sql-scalar" }
+sql-scalar = { path = "../expr" }
