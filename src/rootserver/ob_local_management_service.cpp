@@ -346,7 +346,7 @@ int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVaria
     FLOG_INFO("try to get local-service lock in execute_bootstrap");
     ObLatchWGuard guard(bootstrap_lock_, ObLatchIds::RS_BOOTSTRAP_LOCK);
     FLOG_INFO("success to get local-service lock in execute_bootstrap");
-    ObBootstrap bootstrap(*schema_service_);
+    ObBootstrap bootstrap(ddl_service_, runtime_ddl_service_);
     share::DdlJournalVersions operation_versions;
     if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions, variables))) {
     }

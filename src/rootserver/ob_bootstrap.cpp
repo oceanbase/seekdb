@@ -172,6 +172,13 @@ ObBootstrap::ObBootstrap(ObMultiVersionSchemaService &schema_service)
 {
 }
 
+ObBootstrap::ObBootstrap(ObDDLService &ddl_service, ObRuntimeDDLService &runtime_ddl_service)
+    : ObBootstrap(ddl_service.get_schema_service())
+{
+  legacy_ddl_service_ = &ddl_service;
+  legacy_runtime_ddl_service_ = &runtime_ddl_service;
+}
+
 int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions,
     const table_access::RuntimeVariableInputs &variables)
 {
@@ -567,15 +574,16 @@ int ObBootstrap::prepare_system_runtime_schema(ObServerRuntimeSchema &runtime_sc
 }
 
 int ObBootstrap::create_system_runtime(
-    ObRuntimeDDLService &runtime_ddl_service,
     const ObIArray<ObTableSchema> &table_schemas,
     rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
   ObServerRuntimeSchema runtime_schema;
   if (OB_FAIL(check_inner_stat())) {
+  } else if (legacy_runtime_ddl_service_ == nullptr) {
+    ret = OB_NOT_INIT;
   } else if (OB_FAIL(prepare_system_runtime_schema(runtime_schema))) {
-  } else if (OB_FAIL(runtime_ddl_service.create_system_runtime(runtime_schema, table_schemas, variables))) {
+  } else if (OB_FAIL(legacy_runtime_ddl_service_->create_system_runtime(runtime_schema, table_schemas, variables))) {
   }
 
   LOG_INFO("create server runtime", K(ret), K(runtime_schema));
@@ -584,7 +592,6 @@ int ObBootstrap::create_system_runtime(
 }
 
 int ObBootstrap::init_system_data(
-    ObRuntimeDDLService &runtime_ddl_service,
     const ObIArray<ObTableSchema> &table_schemas,
     rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
@@ -593,7 +600,7 @@ int ObBootstrap::init_system_data(
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap create server runtime begin.");
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(create_system_runtime(runtime_ddl_service, table_schemas, variables))) {
+  } else if (OB_FAIL(create_system_runtime(table_schemas, variables))) {
   }
   if (OB_FAIL(ret)) {
     LOG_DBA_ERROR_V2(OB_BOOTSTRAP_CREATE_RUNTIME_FAIL, ret,
@@ -926,12 +933,14 @@ int32_t CatalogBootstrap::seed_runtime_catalog(rust::Slice<const BootstrapVariab
   return ret;
 }
 
-int32_t CatalogBootstrap::refresh_system_catalog(rootserver::ObDDLService &ddl_service) noexcept
+int32_t CatalogBootstrap::refresh_system_catalog() noexcept
 {
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_BEGIN,
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap refresh all schema begin.");
-  const int ret = ddl_service.refresh_schema(true, nullptr, &state_->schemas);
+  auto *ddl_service = state_->bootstrap.legacy_ddl_service_;
+  const int ret = ddl_service == nullptr ? OB_NOT_INIT :
+      ddl_service->refresh_schema(true, nullptr, &state_->schemas);
   if (ret == OB_SUCCESS) {
     LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_SUCCESS,
                     DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema success.");

@@ -20,7 +20,7 @@
 #include <utility>
 #include "rust/cxx.h"
 
-namespace oceanbase::rootserver { class ObBootstrap; class ObDDLService; }
+namespace oceanbase::rootserver { class ObBootstrap; }
 namespace oceanbase::share { struct DdlJournalVersions; }
 
 namespace oceanbase::table_access
@@ -84,7 +84,7 @@ public:
                                     int64_t rows_per_statement) const noexcept;
   int32_t join_system_tablets() noexcept;
   int32_t seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept;
-  int32_t refresh_system_catalog(rootserver::ObDDLService &ddl_service) noexcept;
+  int32_t refresh_system_catalog() noexcept;
   int32_t refresh_system_catalog_once() noexcept;
 
 private:

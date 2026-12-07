@@ -62,6 +62,7 @@ class ObSimpleTableSchemaV2;
 namespace rootserver
 {
 class ObTableCreator;
+class ObDDLService;
 class ObRuntimeDDLService;
 
 class ObBaseBootstrap
@@ -117,6 +118,7 @@ private:
     int ret_;
   };
   explicit ObBootstrap(share::schema::ObMultiVersionSchemaService &schema_service);
+  ObBootstrap(ObDDLService &ddl_service, ObRuntimeDDLService &runtime_ddl_service);
 
   virtual ~ObBootstrap() {}
   virtual int execute_bootstrap(share::DdlJournalVersions &operation_versions,
@@ -145,12 +147,10 @@ private:
   virtual int publish_sys_schema(const common::ObSArray<share::schema::ObTableSchema> &table_schemas);
   int read_catalog_version(int64_t &schema_version);
   virtual int init_global_stat();
-  virtual int init_system_data(ObRuntimeDDLService &runtime_ddl_service,
-      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+  virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   static int prepare_system_runtime_schema(share::schema::ObServerRuntimeSchema &runtime_schema);
-  int create_system_runtime(ObRuntimeDDLService &runtime_ddl_service,
-      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+  int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int set_in_bootstrap();
   int add_sys_table_lob_aux_table(
@@ -158,6 +158,8 @@ private:
       common::ObIArray<share::schema::ObTableSchema> &table_schemas);
 private:
   share::schema::ObMultiVersionSchemaService &schema_service_;
+  ObDDLService *legacy_ddl_service_ = nullptr;
+  ObRuntimeDDLService *legacy_runtime_ddl_service_ = nullptr;
   int64_t begin_ts_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObBootstrap);
