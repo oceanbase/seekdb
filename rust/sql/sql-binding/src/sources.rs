@@ -78,14 +78,14 @@ pub(crate) enum JsonTableName {
     Duplicate,
 }
 
-pub(crate) struct JsonTableColumn<S, N> {
-    pub syntax: S,
+pub(crate) struct JsonTableColumn<'sql> {
+    pub syntax: &'sql Node,
     pub id: i32,
     pub parent: i32,
     pub output: usize,
     pub end: usize,
     pub kind: sql_parser::JsonColumnKind,
-    pub name: N,
+    pub name: &'sql [u8],
     pub name_quoted: bool,
     pub name_status: JsonTableName,
 }
@@ -94,34 +94,13 @@ pub struct BoundJsonTable<'sql> {
     pub(crate) name: &'sql [u8],
     pub(crate) document: Expression,
     pub(crate) path: &'sql Node,
-    pub(crate) columns: Vec<JsonTableColumn<&'sql Node, &'sql [u8]>>,
-}
-
-pub struct JsonTableDefinition {
-    pub(crate) path: Node,
-    pub(crate) columns: Vec<JsonTableColumn<Node, Vec<u8>>>,
-}
-
-impl JsonTableColumn<&Node, &[u8]> {
-    pub(crate) fn into_owned(self) -> JsonTableColumn<Node, Vec<u8>> {
-        JsonTableColumn {
-            syntax: self.syntax.copy_subtree(),
-            id: self.id,
-            parent: self.parent,
-            output: self.output,
-            end: self.end,
-            kind: self.kind,
-            name: self.name.to_vec(),
-            name_quoted: self.name_quoted,
-            name_status: self.name_status,
-        }
-    }
+    pub(crate) columns: Vec<JsonTableColumn<'sql>>,
 }
 
 pub(crate) fn bind_json_table_columns(
     table: &Node,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Vec<JsonTableColumn<&Node, &[u8]>> {
+) -> Vec<JsonTableColumn<'_>> {
     use sql_parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
     use sql_parser::query::identifier_is_quoted;
     use sql_parser::JsonColumnKind;
@@ -130,7 +109,7 @@ pub(crate) fn bind_json_table_columns(
         nodes: &'sql [Node],
         parent: i32,
         output: &mut usize,
-        layout: &mut Vec<JsonTableColumn<&'sql Node, &'sql [u8]>>,
+        layout: &mut Vec<JsonTableColumn<'sql>>,
         names_equal: &impl Fn(&[u8], &[u8]) -> bool,
     ) {
         for syntax in nodes {
@@ -1021,7 +1000,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     }))
 }
 
-fn json_table_column_type(column: &JsonTableColumn<&Node, &[u8]>) -> ColumnType {
+fn json_table_column_type(column: &JsonTableColumn<'_>) -> ColumnType {
     use sql_parser::{JsonColumnKind, TypeName};
     use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
 
