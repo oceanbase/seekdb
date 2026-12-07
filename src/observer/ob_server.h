@@ -277,6 +277,7 @@ public:
 private:
   friend class storage_io::EngineRuntime;
   friend class storage_io::PrimaryCatalogBootstrap;
+  friend class storage_io::StartupCatalog;
   friend class storage_io::RuntimeConfiguration;
   void set_stop();
   int stop();

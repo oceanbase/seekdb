@@ -2162,9 +2162,45 @@ int32_t LockedPrimaryCatalog::reload_baseline_cache() noexcept
   return share::read_baseline_schema_version(service_.baseline_schema_version_);
 }
 
-int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
-    rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,
-    rust::Fn<int32_t(const local::Store &, bool)> report_bootstrap) noexcept
+CatalogStartupFacts StartupCatalog::facts() const noexcept
+{
+  return {
+    engine_.need_bootstrap_,
+    engine_.is_log_dir_empty(),
+    share::server_role() == share::ObServerRole::STANDBY_ROLE,
+    engine_.standby_module_->supports_standby(),
+    engine_.gctx_.is_embedded_mode(),
+  };
+}
+
+const local::Store &StartupCatalog::store() const noexcept
+{
+  return engine_.local_store_.handle();
+}
+
+int32_t StartupCatalog::activate_storage_role() noexcept
+{
+  return engine_.standby_module_->activate_storage_role();
+}
+
+int32_t StartupCatalog::restore_standby_catalog() noexcept
+{
+  return engine_.standby_module_->restore_standby_catalog();
+}
+
+int32_t StartupCatalog::commit_bootstrap_metadata() noexcept
+{
+  const int ret = STORAGE_META_SERVICE.commit_bootstrap();
+  if (ret == OB_SUCCESS) {
+    FLOG_INFO("bootstrap storage metadata committed");
+  } else {
+    LOG_ERROR("failed to commit bootstrap storage metadata", KR(ret));
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, StorageRole boot_role,
+    rust::Fn<int32_t(StorageRole, StartupCatalog &)> publish) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
     return OB_STATE_NOT_MATCH;
@@ -2176,14 +2212,17 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
     inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
   }
   auto &engine = state_->engine;
-  const int ret = engine.complete_catalog_bootstrap([&] {
-    PrimaryCatalogBootstrap bootstrap(engine, inputs);
-    return initialize_primary(engine.is_log_dir_empty(), bootstrap);
-  }, [&] {
-    return report_bootstrap(engine.local_store_.handle(), engine.gctx_.is_embedded_mode());
-  });
-  if (ret == OB_SUCCESS) {
-    state_->phase = State::Phase::Published;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(engine.local_management_service_.start_service())) {
+    LOG_ERROR("fail to start local management services", KR(ret));
+  } else {
+    FLOG_INFO("success to start local management services");
+    PrimaryCatalogBootstrap primary(engine, inputs);
+    StartupCatalog bootstrap(engine, primary);
+    if (OB_SUCC(ret = publish(boot_role, bootstrap))) {
+      engine.need_bootstrap_ = false;
+      state_->phase = State::Phase::Published;
+    }
   }
   return ret;
 }

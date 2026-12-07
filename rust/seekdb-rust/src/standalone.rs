@@ -39,7 +39,7 @@ use sql_nio::{
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
     LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
-    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
+    StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
 };
 use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
@@ -188,11 +188,9 @@ fn serve(
     )?;
     engine_status(
         "publish system catalog",
-        storage.pin_mut().publish_catalog(
-            &variables,
-            initialize_primary_catalog,
-            startup_telemetry::report,
-        ),
+        storage
+            .pin_mut()
+            .publish_catalog(&variables, role, publish_startup_catalog),
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
@@ -212,13 +210,8 @@ fn select_storage_replay_profile(
     standby_supported: bool,
     profile: &mut StorageReplayProfile,
 ) -> i32 {
-    let fallback = if boot_role == StorageRole::Standby {
-        Role::Standby
-    } else {
-        Role::Primary
-    };
     let recovery = config::config::server_role_state()
-        .unwrap_or_else(|| RoleState::stable(fallback))
+        .unwrap_or_else(|| RoleState::stable(boot_role_from_options(boot_role)))
         .startup_recovery();
     if !standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
         eprintln!("seekdb: binary without standby support cannot restore this server role");
@@ -248,6 +241,59 @@ fn select_storage_replay_profile(
         },
         resume_promotion,
     };
+    0
+}
+
+fn boot_role_from_options(boot_role: StorageRole) -> Role {
+    if boot_role == StorageRole::Standby {
+        Role::Standby
+    } else {
+        Role::Primary
+    }
+}
+
+fn publish_startup_catalog(boot_role: StorageRole, mut catalog: Pin<&mut StartupCatalog>) -> i32 {
+    let facts = catalog.facts();
+    if !facts.standby_supported && boot_role != StorageRole::Primary {
+        eprintln!("seekdb: standby role requires a standby-enabled binary");
+        return -4007; // OB_NOT_SUPPORTED
+    }
+    if facts.needs_bootstrap {
+        let store = match catalog.store().kv() {
+            Ok(store) => store,
+            Err(error) => return invalid_configuration(error),
+        };
+        let initial_role = RoleState::stable(boot_role_from_options(boot_role));
+        if let Err(error) = config::config::update_server_role_state(store, initial_role) {
+            return configuration_error(error);
+        }
+        let status = if facts.standby {
+            catalog.as_mut().restore_standby_catalog()
+        } else {
+            let status = catalog.as_mut().activate_storage_role();
+            if status != 0 {
+                return status;
+            }
+            initialize_primary_catalog(facts.empty_redo, catalog.as_mut().primary())
+        };
+        if status != 0 {
+            return status;
+        }
+    }
+
+    let telemetry = startup_telemetry::report(catalog.store(), facts.embedded);
+    if telemetry != 0 {
+        eprintln!("seekdb: startup telemetry failed with storage error {telemetry}");
+    }
+    if !facts.needs_bootstrap || facts.standby {
+        let status = catalog.as_mut().activate_storage_role();
+        if status != 0 {
+            return status;
+        }
+    }
+    if facts.needs_bootstrap {
+        return catalog.commit_bootstrap_metadata();
+    }
     0
 }
 

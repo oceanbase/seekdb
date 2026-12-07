@@ -48,6 +48,8 @@ public:
   int prepare_storage_replay();
   static constexpr bool supports_standby() { return true; }
   int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
+  int activate_storage_role() { return is_inited_ ? activate_current_role_() : OB_NOT_INIT; }
+  int restore_standby_catalog() { return is_inited_ ? bootstrap_standby_() : OB_NOT_INIT; }
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);
   int start();

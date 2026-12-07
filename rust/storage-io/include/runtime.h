@@ -33,6 +33,7 @@ struct EngineOptions;
 enum class StorageRole : uint8_t;
 struct StorageReplayProfile;
 struct StartupVariables;
+struct CatalogStartupFacts;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
 struct SchemaRefreshRequests;
@@ -108,6 +109,27 @@ private:
   const table_access::RuntimeVariableInputs &variables_;
 };
 
+// Scoped to the synchronous Rust startup coordinator. The engine owns the
+// catalog latch, the configuration store and physical bootstrap operations.
+class StartupCatalog
+{
+public:
+  CatalogStartupFacts facts() const noexcept;
+  const local::Store &store() const noexcept;
+  PrimaryCatalogBootstrap &primary() noexcept { return primary_; }
+  int32_t activate_storage_role() noexcept;
+  int32_t restore_standby_catalog() noexcept;
+  int32_t commit_bootstrap_metadata() noexcept;
+
+private:
+  friend class EngineRuntime;
+  StartupCatalog(observer::ObServer &engine, PrimaryCatalogBootstrap &primary) noexcept
+      : engine_(engine), primary_(primary)
+  {}
+  observer::ObServer &engine_;
+  PrimaryCatalogBootstrap &primary_;
+};
+
 // A process owns one physical runtime. Keep and use this handle on its startup
 // thread, where the engine attaches its thread-local worker.
 class EngineRuntime
@@ -123,9 +145,8 @@ public:
   int32_t recover(StorageRole boot_role,
       rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
           select_replay_profile) noexcept;
-  int32_t publish_catalog(const StartupVariables &variables,
-      rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,
-      rust::Fn<int32_t(const local::Store &, bool)> report_bootstrap) noexcept;
+  int32_t publish_catalog(const StartupVariables &variables, StorageRole boot_role,
+      rust::Fn<int32_t(StorageRole, StartupCatalog &)> publish) noexcept;
   int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
       rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;

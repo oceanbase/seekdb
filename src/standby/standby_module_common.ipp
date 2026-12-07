@@ -70,6 +70,16 @@ int StandbyModule::apply_storage_replay(share::ObServerRole::Role role, bool res
   return nullptr == impl_ ? OB_NOT_INIT : impl_->apply_storage_replay(role, resume_promotion);
 }
 
+int StandbyModule::activate_storage_role()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->activate_storage_role();
+}
+
+int StandbyModule::restore_standby_catalog()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->restore_standby_catalog();
+}
+
 int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
 {
   return prepare_service_start(need_bootstrap, bootstrap_primary, {});

@@ -95,6 +95,14 @@ pub mod ffi {
         resume_promotion: bool,
     }
 
+    struct CatalogStartupFacts {
+        needs_bootstrap: bool,
+        empty_redo: bool,
+        standby: bool,
+        standby_supported: bool,
+        embedded: bool,
+    }
+
     struct StartupVariables {
         collation: i64,
         defaults: Vec<StartupVariable>,
@@ -326,6 +334,7 @@ pub mod ffi {
         #[namespace = "oceanbase::standby"]
         type IStandbyLogRound;
         type PrimaryCatalogBootstrap;
+        type StartupCatalog;
         type LockedPrimaryCatalog;
         type RuntimeConfiguration;
         #[namespace = "oceanbase::share::schema"]
@@ -377,9 +386,15 @@ pub mod ffi {
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,
             variables: &StartupVariables,
-            initialize_primary: fn(bool, Pin<&mut PrimaryCatalogBootstrap>) -> i32,
-            report_bootstrap: fn(&Store, bool) -> i32,
+            boot_role: StorageRole,
+            publish: fn(StorageRole, Pin<&mut StartupCatalog>) -> i32,
         ) -> i32;
+        fn facts(self: &StartupCatalog) -> CatalogStartupFacts;
+        fn store(self: &StartupCatalog) -> &Store;
+        fn primary(self: Pin<&mut StartupCatalog>) -> Pin<&mut PrimaryCatalogBootstrap>;
+        fn activate_storage_role(self: Pin<&mut StartupCatalog>) -> i32;
+        fn restore_standby_catalog(self: Pin<&mut StartupCatalog>) -> i32;
+        fn commit_bootstrap_metadata(self: Pin<&mut StartupCatalog>) -> i32;
         fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
         fn with_catalog_lock(
             self: Pin<&mut PrimaryCatalogBootstrap>,

@@ -86,6 +86,9 @@ public:
     return OB_SUCCESS;
   }
 
+  int activate_storage_role() { return is_inited_ ? OB_SUCCESS : OB_NOT_INIT; }
+  int restore_standby_catalog() { return OB_NOT_SUPPORTED; }
+
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap)
   {
