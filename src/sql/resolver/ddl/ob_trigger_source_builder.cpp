@@ -192,13 +192,13 @@ static int read_stored_trigger(const ObTriggerInfo &trigger, pl::runtime::Stored
 {
   using namespace pl::runtime;
   const ObString source = trigger.get_trigger_body();
-  return run_parser<TriggerStackBounds>([&](TriggerStackBounds bounds, bool &stack_limit) -> int {
+  return run_parser<StoredStackBounds>([&](StoredStackBounds bounds, bool &stack_limit) -> int {
     result = pl::runtime::read_stored_trigger({reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
-        read_parser_mode<TriggerTextMode>(trigger.get_sql_mode()), bounds);
+        read_parser_mode<StoredTextMode>(trigger.get_sql_mode()), bounds);
     switch (result.status) {
-      case TriggerTextStatus::Ok: return OB_SUCCESS;
-      case TriggerTextStatus::Empty: return OB_ERR_EMPTY_QUERY;
-      case TriggerTextStatus::StackLimit:
+      case StoredTextStatus::Ok: return OB_SUCCESS;
+      case StoredTextStatus::Empty: return OB_ERR_EMPTY_QUERY;
+      case StoredTextStatus::StackLimit:
         stack_limit = true;
         return OB_SIZE_OVERFLOW;
       default: return report_parse_error(ObString(result.source.size(), reinterpret_cast<const char *>(result.source.data())), result.error_start, result.error_end);

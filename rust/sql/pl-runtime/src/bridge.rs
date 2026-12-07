@@ -25,24 +25,9 @@ use std::sync::Arc;
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
 mod ffi {
     unsafe extern "C++" {
-        include!("rust/sql/pl-runtime/include/pl_runtime_procedures.h");
-        include!("rust/sql/pl-runtime/include/pl_runtime_system_variables.h");
         include!("rust/sql/pl-runtime/include/pl_runtime_time_zone.h");
         #[namespace = "oceanbase::common"]
         type ObTimeZoneInfo;
-        #[namespace = "oceanbase::pl"]
-        type NativeSqlPrepareContext;
-        #[namespace = "oceanbase::pl"]
-        type ObPLBlockNS;
-        fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
-        fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
-        fn lookup_package_cursor(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageCursor;
-        fn package_cursor_declared(scope: &ObPLBlockNS, name: &[u8]) -> bool;
-        fn overload_cast_supported(source: &RoutineType, target: &RoutineType, source_decimal_int: bool) -> bool;
-        fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> SqlArgumentType;
-        fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
-        fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
-        fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
 
@@ -730,25 +715,34 @@ mod ffi {
         invalid_item_code: i32,
     }
 
-    struct TriggerTextMode {
+    struct StoredTextMode {
         ansi_quotes: bool,
         no_backslash_escapes: bool,
         pipes_as_concat: bool,
         high_not_precedence: bool,
         real_as_float: bool,
     }
-    struct TriggerStackBounds {
+    struct StoredStackBounds {
         low: usize,
         high: usize,
     }
-    enum TriggerTextStatus {
+    enum StoredTextStatus {
         Ok,
         Empty,
         Invalid,
         StackLimit,
     }
+    struct RoutineDisplayText {
+        status: StoredTextStatus,
+        parameters: Vec<u8>,
+        body: Vec<u8>,
+        geometry: u32,
+        error_start: usize,
+        error_end: usize,
+        error_source: Vec<u8>,
+    }
     struct StoredTriggerText {
-        status: TriggerTextStatus,
+        status: StoredTextStatus,
         table_start: usize,
         table_end: usize,
         body_start: usize,
@@ -758,7 +752,8 @@ mod ffi {
         source: Vec<u8>,
     }
     extern "Rust" {
-        fn read_stored_trigger(sql: &[u8], mode: TriggerTextMode, bounds: TriggerStackBounds) -> StoredTriggerText;
+        fn read_routine_display(sql: &[u8], mode: StoredTextMode, bounds: StoredStackBounds) -> RoutineDisplayText;
+        fn read_stored_trigger(sql: &[u8], mode: StoredTextMode, bounds: StoredStackBounds) -> StoredTriggerText;
         type PreparedRoutine;
         type Runtime;
 
@@ -1768,8 +1763,8 @@ fn cancel(runtime: &mut Runtime, frame: u64) -> ffi::StepResult {
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 
-fn read_stored_trigger(sql: &[u8], mode: ffi::TriggerTextMode, bounds: ffi::TriggerStackBounds) -> ffi::StoredTriggerText {
-    use ffi::TriggerTextStatus as Status;
+fn read_stored_trigger(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> ffi::StoredTriggerText {
+    use ffi::StoredTextStatus as Status;
     let sql = &sql[..sql_parser::normalized_sql_length(sql)];
     let mut result = ffi::StoredTriggerText {
         status: Status::Empty,
@@ -1784,14 +1779,7 @@ fn read_stored_trigger(sql: &[u8], mode: ffi::TriggerTextMode, bounds: ffi::Trig
     if sql.is_empty() {
         return result;
     }
-    let mode = sql_parser::SqlMode {
-        ansi_quotes: mode.ansi_quotes,
-        no_backslash_escapes: mode.no_backslash_escapes,
-        pipes_as_concat: mode.pipes_as_concat,
-        high_not_precedence: mode.high_not_precedence,
-        real_as_float: mode.real_as_float,
-    };
-    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let (mode, bounds) = stored_parse_options(mode, bounds);
     match sql_parser::parse(sql, mode, sql_parser::ParseMode::Trigger, bounds) {
         Ok(parsed) => {
             let source = parsed.expanded_sql();
@@ -1821,4 +1809,33 @@ fn read_stored_trigger(sql: &[u8], mode: ffi::TriggerTextMode, bounds: ffi::Trig
         }
     }
     result
+}
+
+fn stored_parse_options(mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> (sql_parser::SqlMode, sql_parser::StackBounds) {
+    let mode = sql_parser::SqlMode {
+        ansi_quotes: mode.ansi_quotes,
+        no_backslash_escapes: mode.no_backslash_escapes,
+        pipes_as_concat: mode.pipes_as_concat,
+        high_not_precedence: mode.high_not_precedence,
+        real_as_float: mode.real_as_float,
+    };
+    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    (mode, bounds)
+}
+
+fn read_routine_display(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> ffi::RoutineDisplayText {
+    use ffi::StoredTextStatus as Status;
+    let (mode, bounds) = stored_parse_options(mode, bounds);
+    match crate::routine_display::read(sql, mode, bounds) {
+        Ok(text) => ffi::RoutineDisplayText {
+            status: Status::Ok, parameters: text.parameters, body: text.body, geometry: text.geometry,
+            error_start: 0, error_end: 0, error_source: Vec::new(),
+        },
+        Err(error) => ffi::RoutineDisplayText {
+            status: if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Invalid },
+            parameters: Vec::new(), body: Vec::new(), geometry: 31,
+            error_start: error.diagnostic.span.start, error_end: error.diagnostic.span.end,
+            error_source: if error.expanded_sql.is_empty() { sql.to_vec() } else { error.expanded_sql },
+        },
+    }
 }

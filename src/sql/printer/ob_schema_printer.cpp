@@ -15,7 +15,10 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
-#include "sql/syntax.h"
+#include "rust/pl_runtime.h"
+#include "rust/sql_command.h"
+#include "sql/parse_diagnostic.h"
+#include "sql/parser_stack.h"
 #include "sql/printer/ob_schema_printer.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
@@ -2296,7 +2299,7 @@ int ObSchemaPrinter::print_database_definiton(const uint64_t database_id,
 }
 
 int ObSchemaPrinter::print_routine_param_type(const ObRoutineParam *param,
-                                              const peg::Node *param_type,
+                                              uint32_t geometry_type,
                                               char *buf,
                                               const int64_t &buf_len,
                                               int64_t &pos,
@@ -2390,8 +2393,8 @@ int ObSchemaPrinter::print_routine_param_type(const ObRoutineParam *param,
     char type_str[OB_MAX_SYS_PARAM_NAME_LENGTH];
     MEMSET(type_str, 0, OB_MAX_SYS_PARAM_NAME_LENGTH);
     if (ObGeometryTC == param->get_param_type().get_type_class()) {
-      CK (OB_NOT_NULL(param_type));
-      OX (sub_type = static_cast<uint64_t>(sql::ObResolverUtils::resolve_geometry_type(peg::type_syntax(*param_type).geometry)));
+      CK (geometry_type != static_cast<uint32_t>(ObGeoType::GEOTYPEMAX));
+      OX (sub_type = geometry_type);
     }
     OZ (ob_sql_type_str(type_str,
                         OB_MAX_SYS_PARAM_NAME_LENGTH,
@@ -2445,7 +2448,7 @@ int ObSchemaPrinter::print_routine_definition_param_v1(const ObRoutineInfo &rout
       }
     }
 
-    OZ (print_routine_param_type(param, NULL, buf, buf_len, pos, tz_info));
+    OZ (print_routine_param_type(param, static_cast<uint32_t>(ObGeoType::GEOTYPEMAX), buf, buf_len, pos, tz_info));
 
     if (OB_SUCC(ret) && !param->get_default_value().empty()) {
       OZ (databuff_printf(buf,
@@ -2502,7 +2505,7 @@ int ObSchemaPrinter::print_routine_definition_v1(const ObRoutineInfo *routine_in
     const ObRoutineParam *routine_param = NULL;
     OZ (databuff_printf(buf, buf_len, pos, " RETURNS"));
     OX (routine_param = static_cast<const ObRoutineParam*>(routine_info->get_ret_info()));
-    OZ (print_routine_param_type(routine_param, nullptr, buf, buf_len, pos, tz_info));
+    OZ (print_routine_param_type(routine_param, static_cast<uint32_t>(ObGeoType::GEOTYPEMAX), buf, buf_len, pos, tz_info));
   }
   if (OB_SUCC(ret)) {
     if (routine_info->is_no_sql()) {
@@ -2543,8 +2546,7 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
   }
 
   if (OB_SUCC(ret)) {
-    ObArenaAllocator allocator;
-    sql::ParsedSql parse_result;
+    pl::runtime::RoutineDisplayText text;
     const ObString &routine_body = routine_info->get_routine_body();
     CK(!routine_body.empty());
 
@@ -2554,14 +2556,26 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
     } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
                || routine_info->get_routine_body().prefix_match_ci("function")) {
       use_v1 = false;
-      sql::ObParser parser(allocator, exec_env.get_sql_mode());
-      OZ (parser.parse_routine_definition(routine_body, parse_result));
+      using namespace pl::runtime;
+      ret = sql::run_parser<StoredStackBounds>([&](StoredStackBounds bounds, bool &stack_limit) -> int {
+        text = read_routine_display(
+            {reinterpret_cast<const uint8_t *>(routine_body.ptr()), static_cast<size_t>(routine_body.length())},
+            sql::read_parser_mode<StoredTextMode>(exec_env.get_sql_mode()), bounds);
+        if (text.status == StoredTextStatus::Ok) return OB_SUCCESS;
+        if (text.status == StoredTextStatus::StackLimit) {
+          stack_limit = true;
+          return OB_SIZE_OVERFLOW;
+        }
+        return sql::report_parse_error(
+            ObString(text.error_source.size(), reinterpret_cast<const char *>(text.error_source.data())),
+            text.error_start, text.error_end);
+      });
     }
 
     if (OB_SUCC(ret) && !use_v1) {
       if (OB_FAIL(print_routine_definition_v2_mysql(
                     *routine_info,
-                    parse_result,
+                    text,
                     exec_env,
                     buf,
                     buf_len,
@@ -2581,7 +2595,7 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
 
 int ObSchemaPrinter::print_routine_definition_v2_mysql(
     const ObRoutineInfo &routine_info,
-    const sql::ParsedSql &syntax,
+    const pl::runtime::RoutineDisplayText &text,
     const ObExecEnv &exec_env,
     char* buf,
     const int64_t& buf_len,
@@ -2595,8 +2609,7 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
   ObString user_name;
   ObString host_name;
 
-  const peg::Node *create_node = syntax.statement();
-  ObString body;
+  const ObString body(text.body.size(), reinterpret_cast<const char *>(text.body.data()));
 
   bool is_ansi_quote = false;
   IS_ANSI_QUOTES(exec_env.get_sql_mode(), is_ansi_quote);
@@ -2606,10 +2619,6 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
 
   // use quote or not is determined by SQL_QUOTE_SHOW_CREATE variable of the SHOW CREATE statement execution
   const char *quote = sql_quote_show_create_ ? quote_char : "";
-
-  CK (OB_NOT_NULL(create_node));
-  CK (create_node->kind() == peg::NodeKind::CreateProcedure || create_node->kind() == peg::NodeKind::CreateFunction);
-  OX (body = syntax.source(peg::routine_body(*create_node)));
 
   OX (priv_user = routine_info.get_priv_user());
   OX (user_name = priv_user.split_on('@'));
@@ -2636,8 +2645,7 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
       K(buf), K(buf_len), K(routine_info));
 
   if (OB_SUCC(ret)) {
-    const ObString parameters = peg::routine_parameters(*create_node).empty() ? ObString()
-        : syntax.source(peg::routine_parameter_list(*create_node));
+    const ObString parameters(text.parameters.size(), reinterpret_cast<const char *>(text.parameters.data()));
     OZ (databuff_printf(buf, buf_len, pos, "(%.*s)", parameters.length(), parameters.ptr()));
   }
 
@@ -2646,7 +2654,7 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
     OZ (databuff_printf(buf, buf_len, pos, " RETURNS"));
     OX (return_type =
            static_cast<const ObRoutineParam *>(routine_info.get_ret_info()));
-    OZ (print_routine_param_type(return_type, &peg::routine_return_type(*create_node), buf, buf_len, pos, tz_info),
+    OZ (print_routine_param_type(return_type, text.geometry, buf, buf_len, pos, tz_info),
         K(buf), K(buf_len), K(routine_info));
   }
 
@@ -2844,48 +2852,11 @@ int ObSchemaPrinter::print_identifier(char* buf,
                                       int64_t& pos,
                                       const ObString &ident) const
 {
-  int ret = OB_SUCCESS;
-  bool require_quotes = false;
-  const char* format_str = "%.*s";
-  if (sql_quote_show_create_) {
-    format_str = "`%.*s`";
-    require_quotes = true;
-  } else if (OB_FAIL(ObSQLUtils::print_identifier_require_quotes(CS_TYPE_UTF8MB4_GENERAL_CI,
-                                                                 ident,
-                                                                 require_quotes))) {
-  } else if (!require_quotes) {
-    format_str = "%.*s";
-  } else {
-    format_str = "`%.*s`";
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (!require_quotes || (require_quotes && !ansi_quotes_)) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, format_str, ident.length(), 
-                                ident.empty() ? "" : ident.ptr()))){
-    }
-  } else {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "\""))) {
-    }
-    for (int64_t index = 0; OB_SUCC(ret) && !ident.empty() && index < ident.length(); ++index) {
-      if (ident[index] == '"') {
-        if (OB_FAIL(databuff_printf(buf, buf_len, pos, "\"\""))) {
-        }
-      } else if (ident[index] == '`' && 
-                 index + 1 < ident.length() &&
-                 ident[index + 1] == '`') {
-        if (OB_FAIL(databuff_printf(buf, buf_len, pos, "`"))) {
-        } else {
-          ++index;
-        }
-      } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%c", ident[index]))) {
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(databuff_printf(buf, buf_len, pos, "\""))) {
-      SHARE_SCHEMA_LOG(WARN, "fail to print indentifer", K(ret));
-    }
-  }
-  return ret;
+  const auto rendered = sql::command::format_schema_identifier(
+      {reinterpret_cast<const uint8_t *>(ident.ptr()), static_cast<size_t>(ident.length())},
+      sql_quote_show_create_, ansi_quotes_);
+  return databuff_printf(buf, buf_len, pos, "%.*s", static_cast<int>(rendered.size()),
+                         reinterpret_cast<const char *>(rendered.data()));
 }
 
 int ObSchemaPrinter::print_view_define_str(char* buf,

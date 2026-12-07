@@ -20,8 +20,9 @@
 #include "share/ob_define.h"
 #include "lib/container/ob_iarray.h"
 #include "share/schema/ob_schema_struct.h"
-#include "sql/syntax.h"
 #include "share/schema/ob_table_schema.h"
+
+namespace oceanbase::pl::runtime { struct RoutineDisplayText; }
 
 namespace oceanbase
 {
@@ -296,14 +297,14 @@ public:
                                int64_t& pos,
                                const common::ObTimeZoneInfo *tz_info) const;
   int print_routine_definition_v2_mysql(const ObRoutineInfo &routine_info,
-                                const sql::ParsedSql &syntax,
+                                const pl::runtime::RoutineDisplayText &text,
                                 const sql::ObExecEnv &exec_env,
                                 char* buf,
                                 const int64_t& buf_len,
                                 int64_t& pos,
                                 const common::ObTimeZoneInfo *tz_info) const;
   int print_routine_param_type(const ObRoutineParam *param,
-                               const sql::peg::Node *param_type,
+                               uint32_t geometry_type,
                                char *buf,
                                const int64_t &buf_len,
                                int64_t &pos,

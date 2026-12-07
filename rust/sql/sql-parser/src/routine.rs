@@ -283,6 +283,8 @@ pub enum StandaloneRoutineKind {
 }
 
 pub struct RoutineDefinitionSyntax<'a> {
+    pub parameters: Option<&'a Node>,
+    pub body: &'a Node,
     pub kind: StandaloneRoutineKind,
     pub name: &'a Node,
     pub definer: Option<crate::AccountIdentity<'a>>,
@@ -298,6 +300,8 @@ impl Node {
             _ => return None,
         };
         Some(RoutineDefinitionSyntax {
+            parameters: (!self.children[2].children.is_empty()).then_some(&self.children[2]),
+            body: self.children.last()?,
             kind,
             name: routine_name(self),
             definer: routine_has_definer(self).then(|| crate::access::account_identity(routine_definer(self))),

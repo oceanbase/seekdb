@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::schema_identifier::format_schema_identifier;
 use crate::constraint_snapshot::{self, SnapshotPhase, SnapshotWaitError};
 use crate::ddl_history::{is_table_ddl_operation, TableChangeFilter};
 use crate::ddl_parallelism::{self, ParallelHint};
@@ -5227,6 +5228,7 @@ mod ffi {
     extern "Rust" {
         fn statement_digest_text(sql: &[u8], mode: DigestSqlMode, preserve_case: bool,
             no_unsigned_subtraction: bool, bounds: DigestStackBounds) -> DigestText;
+        fn format_schema_identifier(ident: &[u8], quote: bool, ansi_quotes: bool) -> Vec<u8>;
         type TableChangeFilter;
         fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
         fn matches(self: &TableChangeFilter, code: i64, table: u64) -> bool;
@@ -15193,6 +15195,7 @@ fn apply_partition_name_policy(
     };
     partition_name_result(result)
 }
+
 
 fn statement_digest_text(
     sql: &[u8],
