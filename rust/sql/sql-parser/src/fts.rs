@@ -12,18 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::SearchOccurrence;
+use crate::ast::SearchOccurrence;
 
 const MAX_DEPTH: usize = 128;
 
-enum SearchValue {
+#[derive(Debug)]
+pub enum SearchValue {
     Term(String),
     List(Vec<SearchNode>),
 }
 
+#[derive(Debug)]
 pub struct SearchNode {
-    value: SearchValue,
-    occurrence: SearchOccurrence,
+    pub value: SearchValue,
+    pub occurrence: SearchOccurrence,
 }
 
 impl SearchNode {
@@ -45,29 +47,6 @@ impl SearchNode {
         self
     }
 
-    pub fn is_term(&self) -> bool {
-        matches!(self.value, SearchValue::Term(_))
-    }
-
-    pub fn text(&self) -> &str {
-        match &self.value { SearchValue::Term(text) => text, SearchValue::List(_) => "" }
-    }
-
-    pub fn children(&self) -> &[Self] {
-        match &self.value { SearchValue::List(children) => children, SearchValue::Term(_) => &[] }
-    }
-
-    pub fn occurrence(&self) -> SearchOccurrence { self.occurrence }
-}
-
-pub struct SearchTree {
-    root: SearchNode,
-    error: String,
-}
-
-impl SearchTree {
-    pub fn root(&self) -> &SearchNode { &self.root }
-    pub fn error(&self) -> &str { &self.error }
 }
 
 peg::parser! {
@@ -98,18 +77,8 @@ peg::parser! {
     }
 }
 
-pub fn parse_search_query(input: &[u8]) -> Box<SearchTree> {
-    let parsed = std::str::from_utf8(input)
-        .map_err(|error| error.to_string())
-        .and_then(|input| search::query(input).map_err(|error| error.to_string()));
-    Box::new(match parsed {
-        Ok(children) => SearchTree {
-            root: SearchNode::list(children),
-            error: String::new(),
-        },
-        Err(error) => SearchTree {
-            root: SearchNode::list(vec![]),
-            error,
-        },
-    })
+pub fn parse_search_query(input: &[u8]) -> Result<SearchNode, String> {
+    let input = std::str::from_utf8(input).map_err(|error| error.to_string())?;
+    let children = search::query(input).map_err(|error| error.to_string())?;
+    Ok(SearchNode::list(children))
 }

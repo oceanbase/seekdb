@@ -171,12 +171,12 @@ pub fn identifier_requires_quotes(input: &[u8]) -> bool {
 }
 
 pub fn normalize_numeric_sign(
-    kind: crate::bridge::ffi::LiteralKind,
+    kind: crate::ast::LiteralKind,
     integer: u64,
     text: &[u8],
-    mode: crate::bridge::ffi::NumericSignMode,
-) -> crate::bridge::ffi::NumericSignResult {
-    use crate::bridge::ffi::{LiteralKind, NumericSignMode, NumericSignResult};
+    mode: crate::ast::NumericSignMode,
+) -> crate::ast::NumericSignResult {
+    use crate::ast::{LiteralKind, NumericSignMode, NumericSignResult};
     let mut result = NumericSignResult {
         valid: true,
         integer,
@@ -218,7 +218,6 @@ pub fn normalize_numeric_sign(
                 }
             }
         }
-        _ => unreachable!("unknown numeric sign mode"),
     }
     result
 }
@@ -286,7 +285,7 @@ pub(crate) fn decode_string_into(text: &[u8], no_backslash_escapes: bool, result
 
 pub fn decode_binary_literal(
     text: &[u8],
-    notation: crate::bridge::ffi::BinaryNotation,
+    notation: crate::ast::BinaryNotation,
 ) -> Vec<u8> {
     let mut result = Vec::new();
     decode_binary_into(text, notation, &mut result);
@@ -295,10 +294,10 @@ pub fn decode_binary_literal(
 
 pub(crate) fn decode_binary_into(
     text: &[u8],
-    notation: crate::bridge::ffi::BinaryNotation,
+    notation: crate::ast::BinaryNotation,
     result: &mut Vec<u8>,
 ) {
-    use crate::bridge::ffi::BinaryNotation;
+    use crate::ast::BinaryNotation;
     let bits = match notation {
         BinaryNotation::Hex => 4,
         BinaryNotation::Bit => 1,

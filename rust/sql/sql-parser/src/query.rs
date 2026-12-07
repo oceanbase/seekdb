@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{
-    WindowDistributionOptions, AggregationSort, AliasForm, ExplainDisplay, ExplainFormat, IndexHintKind, InsertSource,
-    JoinCondition, JoinKind, MergeDirection, ParallelPolicy, PlanCachePolicy,
-    ReadConsistency, SampleMethod, SampleScope, SetOperator,
+use crate::ast::{
+    AliasForm, IndexHintKind, InsertSource,
+    JoinCondition, JoinKind, ParallelPolicy, SampleMethod, SampleScope, SetOperator,
 };
-pub use crate::bridge::ffi::{NullPlacement, SortDirection};
+pub use crate::ast::{NullPlacement, SortDirection};
 use crate::node::{Kind, Node};
 
 #[derive(Clone, Copy)]
@@ -407,7 +406,6 @@ impl Node {
                 JoinCondition::On => JoinConstraint::On(join_predicate(self)),
                 JoinCondition::Using => JoinConstraint::Using(join_columns(self)),
                 JoinCondition::Natural => JoinConstraint::Natural,
-                _ => unreachable!(),
             },
         })
     }
@@ -689,10 +687,6 @@ pub(crate) struct RelationReferences<'a> {
     current: Option<&'a Node>,
 }
 
-pub(crate) fn relation_references(query: &Node) -> Box<RelationReferences<'_>> {
-    Box::new(new_relation_references(query))
-}
-
 fn new_relation_references(query: &Node) -> RelationReferences<'_> {
     RelationReferences {
         pending: vec![query],
@@ -732,38 +726,6 @@ fn required(node: &Node, kind: Kind) -> &Node {
 
 pub(crate) fn explain_statement(explain: &Node) -> &Node {
     explain.children.last().unwrap()
-}
-pub(crate) fn explain_format(explain: &Node) -> ExplainFormat {
-    explain
-        .children
-        .iter()
-        .find_map(|node| match node.kind {
-            Kind::ExplainBasic => Some(ExplainFormat::Basic),
-            Kind::ExplainOutline => Some(ExplainFormat::Outline),
-            Kind::ExplainExtended => Some(ExplainFormat::Extended),
-            Kind::ExplainExtendedNoAddr => Some(ExplainFormat::ExtendedNoAddr),
-            Kind::ExplainPartitions => Some(ExplainFormat::Partitions),
-            Kind::ExplainPlanRegress => Some(ExplainFormat::PlanRegress),
-            Kind::ExplainTraditional => Some(ExplainFormat::Traditional),
-            Kind::ExplainJson => Some(ExplainFormat::Json),
-            _ => None,
-        })
-        .unwrap_or(ExplainFormat::Default)
-}
-pub(crate) fn explain_display(explain: &Node) -> ExplainDisplay {
-    if child(explain, Kind::ExplainPretty).is_some() {
-        ExplainDisplay::Pretty
-    } else if child(explain, Kind::ExplainPrettyColor).is_some() {
-        ExplainDisplay::PrettyColor
-    } else {
-        ExplainDisplay::Default
-    }
-}
-pub(crate) fn explain_has_into_table(explain: &Node) -> bool {
-    child(explain, Kind::ExplainIntoTable).is_some()
-}
-pub(crate) fn explain_into_table(explain: &Node) -> &Node {
-    &required(explain, Kind::ExplainIntoTable).children[0]
 }
 pub(crate) fn explain_has_statement_id(explain: &Node) -> bool {
     child(explain, Kind::ExplainStatementId).is_some()
@@ -832,9 +794,6 @@ pub(crate) fn query_hints(query: &Node) -> &[Node] {
 pub(crate) fn query_ctes(query: &Node) -> &[Node] {
     list(query, Kind::WithClause)
 }
-pub(crate) fn query_recursive(query: &Node) -> bool {
-    child(query, Kind::WithClause).is_some_and(|with| with.value != 0)
-}
 fn set(query: &Node) -> Option<&Node> {
     query.children.iter().find(|child| {
         matches!(
@@ -866,7 +825,7 @@ pub(crate) fn into(query: &Node) -> Option<&Node> {
         )
     })
 }
-pub fn query_into_variables(query: &Node) -> &[Node] {
+pub(crate) fn query_into_variables(query: &Node) -> &[Node] {
     into(query).map_or(&[], |into| list(into, Kind::IntoVariableList))
 }
 pub(crate) fn query_approximate(query: &Node) -> bool {
@@ -880,9 +839,6 @@ pub(crate) fn vector_parameter_name(parameter: &Node) -> &str {
 }
 pub(crate) fn vector_parameter_value(parameter: &Node) -> &Node {
     &parameter.children[1]
-}
-pub(crate) fn query_ignore(query: &Node) -> bool {
-    child(query, Kind::Ignore).is_some()
 }
 pub(crate) fn query_assignments(query: &Node) -> &[Node] {
     list(query, Kind::AssignList)
@@ -981,9 +937,6 @@ pub(crate) fn insert_query(insert: &Node) -> &Node {
     &child(insert, Kind::InsertQuery)
         .unwrap_or_else(|| required(insert, Kind::InsertAliasedRows)).children[0]
 }
-pub(crate) fn insert_row_alias_table(insert: &Node) -> &Node {
-    &query_sources(insert_query(insert))[0]
-}
 pub(crate) fn insert_rows(insert: &Node) -> &[Node] {
     list(insert, Kind::InsertRows)
 }
@@ -992,9 +945,6 @@ pub(crate) fn insert_assignments(insert: &Node) -> &[Node] {
 }
 pub(crate) fn insert_on_duplicate(insert: &Node) -> &[Node] {
     list(insert, Kind::DuplicateKeyAssignments)
-}
-pub(crate) fn insert_replace(insert: &Node) -> bool {
-    child(insert, Kind::Replace).is_some()
 }
 pub fn row_elements(row: &Node) -> &[Node] {
     &row.children
@@ -1274,9 +1224,6 @@ fn query_block(hint: &Node) -> Option<&Node> {
         None
     }
 }
-pub(crate) fn hint_has_query_block(hint: &Node) -> bool {
-    query_block(hint).is_some()
-}
 pub fn hint_query_block(hint: &Node) -> &Node {
     query_block(hint).unwrap()
 }
@@ -1336,73 +1283,6 @@ pub(crate) fn hint_table_has_query_block(table: &Node) -> bool {
 pub(crate) fn hint_table_query_block(table: &Node) -> &Node {
     &table.children[1]
 }
-pub(crate) fn hint_filter_table(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_filter_left_tables(hint: &Node) -> &[Node] {
-    if hint.children[2].kind == Kind::Missing { &[] } else { &hint.children[2..3] }
-}
-pub(crate) fn hint_filter_has_pushdown_table(hint: &Node) -> bool {
-    hint.children[3].kind != Kind::Missing
-}
-pub(crate) fn hint_filter_pushdown_table(hint: &Node) -> &Node {
-    &hint.children[3]
-}
-pub(crate) fn hint_leading(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_leading_group(group: &Node) -> &[Node] {
-    &group.children
-}
-pub(crate) fn hint_query_block_groups(hint: &Node) -> &[Node] {
-    list(hint, Kind::HintQbGroups)
-}
-pub(crate) fn hint_query_block_names(group: &Node) -> &[Node] {
-    &group.children
-}
-pub(crate) fn hint_subquery_names(hint: &Node) -> &[Node] {
-    list(hint, Kind::HintQbNames)
-}
-pub(crate) fn hint_distribution_methods(hint: &Node) -> &[Node] {
-    match hint.kind {
-        Kind::PqSet | Kind::PqSubquery => list(hint, Kind::DistributeMethods),
-        Kind::PqDistribute if hint.children[2].kind != Kind::Missing => &hint.children[2..4],
-        Kind::PqGroupBy | Kind::PqDistinct => &hint.children[1..2],
-        _ => &[],
-    }
-}
-pub(crate) fn hint_window_distributions(hint: &Node) -> &[Node] {
-    &hint.children[1..]
-}
-pub(crate) fn window_distribution_indexes(option: &Node) -> &[Node] {
-    &option.children[1..]
-}
-pub(crate) fn window_distribution_method(option: &Node) -> Kind {
-    option.children[0].kind
-}
-pub(crate) fn window_distribution_options(option: &Node) -> WindowDistributionOptions {
-    WindowDistributionOptions {
-        partition_sort: option.value & 1 != 0,
-        pushdown: option.value & 2 != 0,
-        topn: option.value & 4 != 0,
-    }
-}
-pub(crate) fn hint_has_target(hint: &Node) -> bool {
-    hint.children
-        .get(1)
-        .is_some_and(|target| target.kind == Kind::Ident)
-}
-pub(crate) fn hint_target(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_aggregation_sort(hint: &Node) -> AggregationSort {
-    match hint.value {
-        0 => AggregationSort::Normal,
-        1 => AggregationSort::Partition,
-        u64::MAX => AggregationSort::Default,
-        _ => unreachable!(),
-    }
-}
 impl Node {
     pub fn explicit_parallel_hint_degree(&self) -> Option<i64> {
         (self.kind == Kind::Parallel && hint_parallel_policy(self) == ParallelPolicy::Explicit)
@@ -1421,19 +1301,7 @@ pub(crate) fn hint_parallel_policy(hint: &Node) -> ParallelPolicy {
 pub(crate) fn hint_parallel_degree(hint: &Node) -> &Node {
     hint.children.last().unwrap()
 }
-pub(crate) fn hint_dop_fragment(hint: &Node) -> &Node {
-    &hint.children[0]
-}
-pub(crate) fn hint_dop_degree(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_allocation_targets(hint: &Node) -> &[Node] {
-    &hint.children
-}
 pub fn hint_timeout(hint: &Node) -> &Node {
-    &hint.children[0]
-}
-pub(crate) fn hint_frozen_version(hint: &Node) -> &Node {
     &hint.children[0]
 }
 pub(crate) fn hint_log_level(hint: &Node) -> &[u8] {
@@ -1442,30 +1310,8 @@ pub(crate) fn hint_log_level(hint: &Node) -> &[u8] {
 pub(crate) fn hint_load_batch_size(hint: &Node) -> &Node {
     &hint.children[0]
 }
-pub(crate) fn hint_topk_minimum(hint: &Node) -> &Node {
-    &hint.children[0]
-}
-pub(crate) fn hint_topk_precision(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_sampling_level(hint: &Node) -> &Node {
-    &hint.children[if hint.kind == Kind::TableDynamicSampling {
-        2
-    } else {
-        0
-    }]
-}
-pub(crate) fn hint_has_sampling_blocks(hint: &Node) -> bool {
-    hint.kind == Kind::TableDynamicSampling && hint.children[3].kind != Kind::Missing
-}
-pub(crate) fn hint_sampling_blocks(hint: &Node) -> &Node {
-    &hint.children[3]
-}
 pub(crate) fn hint_index_name(hint: &Node) -> &Node {
     &hint.children[2]
-}
-pub(crate) fn hint_index_names(hint: &Node) -> &[Node] {
-    list(hint, Kind::Names)
 }
 pub(crate) fn hint_has_index_prefix(hint: &Node) -> bool {
     hint.children[3].kind != Kind::Missing
@@ -1473,49 +1319,12 @@ pub(crate) fn hint_has_index_prefix(hint: &Node) -> bool {
 pub(crate) fn hint_index_prefix(hint: &Node) -> &Node {
     &hint.children[3]
 }
-pub(crate) fn hint_has_condition(hint: &Node) -> bool {
-    hint.children[1].kind != Kind::Missing
-}
-pub(crate) fn hint_condition(hint: &Node) -> &Node {
-    &hint.children[1]
-}
-pub(crate) fn hint_merge_direction(hint: &Node) -> MergeDirection {
-    if !hint_has_target(hint) {
-        MergeDirection::Default
-    } else if hint.value == 1 {
-        MergeDirection::LessThan
-    } else {
-        MergeDirection::GreaterThan
-    }
-}
-pub(crate) fn hint_read_consistency(hint: &Node) -> ReadConsistency {
-    match hint.value {
-        2 => ReadConsistency::Frozen,
-        3 => ReadConsistency::Weak,
-        4 => ReadConsistency::Strong,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn hint_plan_cache_policy(hint: &Node) -> PlanCachePolicy {
-    match hint.value {
-        1 => PlanCachePolicy::None,
-        2 => PlanCachePolicy::Default,
-        _ => unreachable!(),
-    }
-}
 pub(crate) fn hint_parameter_name(hint: &Node) -> &Node {
     &hint.children[0]
 }
 pub(crate) fn hint_parameter_value(hint: &Node) -> &Node {
     &hint.children[1]
 }
-pub(crate) fn hint_has_sort_method(hint: &Node) -> bool {
-    hint.children[2].kind != Kind::Missing
-}
-pub(crate) fn hint_sort_method(hint: &Node) -> &Node {
-    &hint.children[2]
-}
-
 impl Node {
     pub fn index_vector_parameters(&self) -> impl Iterator<Item = crate::VectorIndexParameter<'_>> {
         self.children.iter().map(|parameter| {

@@ -5,14 +5,13 @@
 
 `src/grammar.rs` 定义 SQL、PL、表达式和统计选项语法。Rust 拥有语法树、源码范围、
 占位符编号、语句拆分、参数化规则、批量 SQL 改写和全文检索语法。
-`src/lib.rs` 导出 Rust 接口，`src/bridge.rs` 提供 CXX 接口；不依赖 C++ 引擎或回调。
+`src/ast/` 定义原生 Rust 语法类型，`src/lib.rs` 导出解析接口。
 
-C++ 直接读取 Rust 持有的语法树，负责会话信息、名称绑定、引擎值构造和计划缓存。
-PL 名称解析后的绑定作为数据传回 Rust 完成 SQL 改写。
-缓存命中只运行快速扫描，不完整解析；完整解析失败直接报错。
+Rust 调用方通过 `parse` 获取 `Result<Parsed, ParseFailure>`。成功时通过
+`Parsed::root` 读取语法树，失败时通过 `ParseFailure::diagnostic` 读取源码范围和预期语法。
 
 ```sh
-./build.py build -j32 //src/observer:seekdb
+cargo test -p sql-parser
 ```
 
 TODO：对照历史 Bison/Flex 规则审计语法覆盖，并补充组合差分验证。

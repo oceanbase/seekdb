@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi;
-pub(crate) use ffi::NodeKind as Kind;
+use crate::ast;
+pub(crate) use ast::NodeKind as Kind;
 
 pub(crate) fn valid_function_name(name: &str) -> bool {
     !["any", "some", "value", "unknown", "hybrid_search", "unnest"]
@@ -72,8 +72,8 @@ impl Drop for Node {
 
 #[derive(Clone)]
 pub(crate) enum Operator {
-    Unary(ffi::UnaryOperator),
-    Binary(ffi::BinaryOperator),
+    Unary(ast::UnaryOperator),
+    Binary(ast::BinaryOperator),
 }
 
 pub(crate) const MAX_DEPTH: usize = 1024;
@@ -222,7 +222,7 @@ impl Node {
 
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
-    pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
+    pub fn span(&self) -> ast::Span { ast::Span { start: self.start, end: self.end } }
 
     pub(crate) fn unparenthesized(&self) -> &Self {
         let mut node = self;
@@ -232,7 +232,7 @@ impl Node {
         node
     }
 
-    pub fn literal(&self) -> Option<ffi::ExpressionLiteral<'_>> {
+    pub fn literal(&self) -> Option<ast::ExpressionLiteral<'_>> {
         let node = self.unparenthesized();
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
     }
@@ -269,7 +269,7 @@ impl Node {
                 crate::expression::predicate_subject(node),
                 crate::expression::predicate_negated(node),
             )),
-            Kind::IsNull if crate::expression::aggregate_quantifier(node) == ffi::AggregateQuantifier::Default => {
+            Kind::IsNull if crate::expression::aggregate_quantifier(node) == ast::AggregateQuantifier::Default => {
                 let [subject] = crate::expression::call_arguments(node) else { return None; };
                 Some((subject, false))
             }
@@ -277,7 +277,7 @@ impl Node {
         }
     }
 
-    pub fn binary_expression(&self) -> Option<(ffi::BinaryOperator, &Self, &Self)> {
+    pub fn binary_expression(&self) -> Option<(ast::BinaryOperator, &Self, &Self)> {
         let node = self.unparenthesized();
         (node.kind == Kind::Binary).then(|| {
             (
@@ -291,19 +291,19 @@ impl Node {
     pub fn numeric_signs(&self) -> Option<crate::UnaryResolution<'_>> {
         let node = self.unparenthesized();
         let unary = node.as_unary()?;
-        matches!(unary.operator(), ffi::UnaryOperator::Plus | ffi::UnaryOperator::Minus)
+        matches!(unary.operator(), ast::UnaryOperator::Plus | ast::UnaryOperator::Minus)
             .then(|| crate::resolve_unary(node, None))
     }
 
     pub fn logical_negation(&self) -> Option<&Self> {
-        self.negated_operand(ffi::UnaryOperator::LogicalNot)
+        self.negated_operand(ast::UnaryOperator::LogicalNot)
     }
 
     pub fn bitwise_negation(&self) -> Option<&Self> {
-        self.negated_operand(ffi::UnaryOperator::BitwiseNot)
+        self.negated_operand(ast::UnaryOperator::BitwiseNot)
     }
 
-    fn negated_operand(&self, operator: ffi::UnaryOperator) -> Option<&Self> {
+    fn negated_operand(&self, operator: ast::UnaryOperator) -> Option<&Self> {
         let node = self.unparenthesized();
         (node.kind == Kind::Unary && node.unary_operator() == operator)
             .then(|| crate::expression::unary_operand(node))
@@ -321,7 +321,7 @@ impl Node {
 
     pub fn membership_list(&self) -> Option<(&Self, &[Self], bool)> {
         let node = self.unparenthesized();
-        (node.kind == Kind::In && crate::expression::membership_source(node) == ffi::MembershipSource::Expressions)
+        (node.kind == Kind::In && crate::expression::membership_source(node) == ast::MembershipSource::Expressions)
             .then(|| (
                 crate::expression::predicate_subject(node),
                 crate::expression::membership_expressions(node),
@@ -342,7 +342,7 @@ impl Node {
     pub fn membership_subquery(&self) -> Option<(&Self, &Self, bool)> {
         let node = self.unparenthesized();
         (node.kind == Kind::In
-            && crate::expression::membership_source(node) == ffi::MembershipSource::Query)
+            && crate::expression::membership_source(node) == ast::MembershipSource::Query)
             .then(|| (crate::expression::predicate_subject(node),
                 crate::expression::membership_query(node),
                 crate::expression::predicate_negated(node)))
@@ -695,10 +695,10 @@ impl Node {
             );
         }
         let operator = match op {
-            "+" => ffi::UnaryOperator::Plus,
-            "-" => ffi::UnaryOperator::Minus,
-            "!" | "not" => ffi::UnaryOperator::LogicalNot,
-            "~" => ffi::UnaryOperator::BitwiseNot,
+            "+" => ast::UnaryOperator::Plus,
+            "-" => ast::UnaryOperator::Minus,
+            "!" | "not" => ast::UnaryOperator::LogicalNot,
+            "~" => ast::UnaryOperator::BitwiseNot,
             _ => unreachable!(),
         };
         let mut node = Self::new(Kind::Unary, vec![value]).text(op.into());
@@ -713,32 +713,32 @@ impl Node {
 
     pub(crate) fn binary_operands(op: String, operands: Vec<Self>) -> Self {
         let operator = match op.as_str() {
-            "+" => ffi::BinaryOperator::Add,
-            "-" => ffi::BinaryOperator::Subtract,
-            "*" => ffi::BinaryOperator::Multiply,
-            "/" => ffi::BinaryOperator::Divide,
-            "div" => ffi::BinaryOperator::IntegerDivide,
-            "%" | "mod" => ffi::BinaryOperator::Modulo,
-            "|" => ffi::BinaryOperator::BitOr,
-            "&" => ffi::BinaryOperator::BitAnd,
-            "^" => ffi::BinaryOperator::BitXor,
-            "<<" => ffi::BinaryOperator::ShiftLeft,
-            ">>" => ffi::BinaryOperator::ShiftRight,
-            "concat" => ffi::BinaryOperator::Concat,
-            "=" => ffi::BinaryOperator::Equal,
-            "<=>" => ffi::BinaryOperator::NullSafeEqual,
-            "!=" | "<>" => ffi::BinaryOperator::NotEqual,
-            "<" => ffi::BinaryOperator::Less,
-            "<=" => ffi::BinaryOperator::LessEqual,
-            ">" => ffi::BinaryOperator::Greater,
-            ">=" => ffi::BinaryOperator::GreaterEqual,
-            "and" => ffi::BinaryOperator::LogicalAnd,
-            "or" => ffi::BinaryOperator::LogicalOr,
-            "xor" => ffi::BinaryOperator::LogicalXor,
-            "like" => ffi::BinaryOperator::Like,
-            "not like" => ffi::BinaryOperator::NotLike,
-            "regexp" => ffi::BinaryOperator::Regexp,
-            "not regexp" => ffi::BinaryOperator::NotRegexp,
+            "+" => ast::BinaryOperator::Add,
+            "-" => ast::BinaryOperator::Subtract,
+            "*" => ast::BinaryOperator::Multiply,
+            "/" => ast::BinaryOperator::Divide,
+            "div" => ast::BinaryOperator::IntegerDivide,
+            "%" | "mod" => ast::BinaryOperator::Modulo,
+            "|" => ast::BinaryOperator::BitOr,
+            "&" => ast::BinaryOperator::BitAnd,
+            "^" => ast::BinaryOperator::BitXor,
+            "<<" => ast::BinaryOperator::ShiftLeft,
+            ">>" => ast::BinaryOperator::ShiftRight,
+            "concat" => ast::BinaryOperator::Concat,
+            "=" => ast::BinaryOperator::Equal,
+            "<=>" => ast::BinaryOperator::NullSafeEqual,
+            "!=" | "<>" => ast::BinaryOperator::NotEqual,
+            "<" => ast::BinaryOperator::Less,
+            "<=" => ast::BinaryOperator::LessEqual,
+            ">" => ast::BinaryOperator::Greater,
+            ">=" => ast::BinaryOperator::GreaterEqual,
+            "and" => ast::BinaryOperator::LogicalAnd,
+            "or" => ast::BinaryOperator::LogicalOr,
+            "xor" => ast::BinaryOperator::LogicalXor,
+            "like" => ast::BinaryOperator::Like,
+            "not like" => ast::BinaryOperator::NotLike,
+            "regexp" => ast::BinaryOperator::Regexp,
+            "not regexp" => ast::BinaryOperator::NotRegexp,
             _ => unreachable!(),
         };
         let mut node = Self::new(Kind::Binary, operands).text(op);
@@ -746,14 +746,14 @@ impl Node {
         node
     }
 
-    pub(crate) fn unary_operator(&self) -> ffi::UnaryOperator {
+    pub(crate) fn unary_operator(&self) -> ast::UnaryOperator {
         match self.operator {
             Some(Operator::Unary(operator)) => operator,
             _ => unreachable!(),
         }
     }
 
-    pub(crate) fn binary_operator(&self) -> ffi::BinaryOperator {
+    pub(crate) fn binary_operator(&self) -> ast::BinaryOperator {
         match self.operator {
             Some(Operator::Binary(operator)) => operator,
             _ => unreachable!(),

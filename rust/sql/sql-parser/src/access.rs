@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{
+use crate::ast::{
     AccessOptions, AccountIdentity, AccountKind, AccountLimits, AccountNameForm, AuthenticationKind,
     Privilege, PrivilegeObject, PrivilegeScope, PrivilegeTarget, RoleSelection, TlsMode, TlsField, TlsOption, TlsRequirement,
 };
@@ -350,7 +350,6 @@ fn credential_account(account: &Node) -> UserCreationInput<'_> {
             AuthenticationKind::Absent => CredentialSyntax::Absent,
             AuthenticationKind::Plaintext => CredentialSyntax::Plaintext(account_password(account)),
             AuthenticationKind::Encoded => CredentialSyntax::Encoded(account_password(account)),
-            _ => unreachable!("validated account credential"),
         },
     }
 }
@@ -492,10 +491,6 @@ fn authentication(spec: &Node) -> Option<&Node> {
     })
 }
 
-fn plugin(spec: &Node) -> Option<&Node> {
-    authentication(spec).and_then(|auth| child(auth, Kind::AuthenticationPlugin))
-}
-
 pub(crate) fn account_identity(principal: &Node) -> AccountIdentity<'_> {
     let name = &principal.children[0];
     let host = &principal.children[1];
@@ -556,14 +551,6 @@ pub(crate) fn account_authentication(spec: &Node) -> AuthenticationKind {
 
 pub(crate) fn account_password(spec: &Node) -> &[u8] {
     authentication(spec).map_or(&[][..], |auth| child(auth, Kind::Password).unwrap().text.as_bytes())
-}
-
-pub(crate) fn account_has_plugin(spec: &Node) -> bool {
-    plugin(spec).is_some()
-}
-
-pub(crate) fn account_plugin(spec: &Node) -> &[u8] {
-    plugin(spec).map_or(&[][..], |plugin| plugin.children[0].text.as_bytes())
 }
 
 pub(crate) fn privilege_name(privilege: &Node) -> &[u8] {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{PlPrefix, StatementClass, StatementInfo, StatementSplits, TransactionCommand};
+use crate::ast::{PlPrefix, StatementClass, StatementInfo, StatementSplits, TransactionCommand};
 use crate::lex::{identifier, quoted_end, space};
 use crate::{budget::Budget, grammar, ParseErrorKind, SqlMode, StackBounds};
 

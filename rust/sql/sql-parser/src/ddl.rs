@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    bridge::ffi::{ViewCheck, ViewDefinition},
+    ast::{ViewCheck, ViewDefinition},
     node::Node,
 };
 
@@ -66,7 +66,7 @@ impl Node {
     }
 }
 
-use crate::bridge::ffi::{
+use crate::ast::{
     AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
     PartitionKind, TableDefinition,
@@ -108,8 +108,8 @@ impl Outline {
     }
 }
 
-pub(crate) fn outline_definition(node: &Node) -> crate::bridge::ffi::OutlineDefinition<'_> {
-    use crate::bridge::ffi::{OutlineDefinition, OutlineSource};
+pub(crate) fn outline_definition(node: &Node) -> crate::ast::OutlineDefinition<'_> {
+    use crate::ast::{OutlineDefinition, OutlineSource};
     let source = if node.kind == Kind::DropOutline {
         OutlineSource::None
     } else if node.children[1].kind == Kind::String {
@@ -170,7 +170,7 @@ impl Node {
         let mutation = match self.kind {
             Kind::CreateOutline => OutlineMutation::Create {
                 replace: definition.replace,
-                source: if definition.source == crate::bridge::ffi::OutlineSource::SqlId {
+                source: if definition.source == crate::ast::OutlineSource::SqlId {
                     OutlineSyntaxSource::SqlId {
                         id: outline_sql_id(self),
                         hint: outline_hint(self),

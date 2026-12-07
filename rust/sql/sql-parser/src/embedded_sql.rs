@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use crate::bridge::ffi::{
+use crate::ast::{
     AliasForm, EmbeddedSql, SqlReference, SqlReferenceKind as Role, SqlSymbol, SqlSymbolBinding,
 };
 use crate::inspect::{embedded_sql_references, syntax_literals};
@@ -340,12 +340,6 @@ pub fn uses_arithmetic_operands(expression: &Node, matches_operand: impl Fn(&Nod
     found
 }
 
-pub fn uses_arithmetic_parameters(expression: &Node, parameters: &[usize]) -> bool {
-    uses_arithmetic_operands(expression, |node| {
-        node.kind() == Kind::Parameter && parameters.contains(&crate::expression::placeholder_index(node))
-    })
-}
-
 fn synthetic_scalar_projection(expression: &Node) -> Option<&Node> {
     let [projection] = crate::query::query_projection(expression) else { return None };
     Some(projection_expression(projection))
@@ -379,7 +373,7 @@ fn pl_scalar_syntax(
     scope: PlScalarScope<'_>,
     mut accepts_function: impl FnMut(&Node, &str) -> bool,
 ) -> Option<PlScalarSyntax> {
-    use crate::bridge::ffi::BinaryOperator;
+    use crate::ast::BinaryOperator;
     use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
 
     let root = expression.unparenthesized();

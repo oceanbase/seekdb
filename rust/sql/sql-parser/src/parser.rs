@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{grammar, node::{Kind, Node}, prefix::{normalized_sql_length, classify_statement}, ParseMode, SqlMode};
-use crate::bridge::ffi::ParseErrorKind;
+use crate::ast::ParseErrorKind;
 use crate::{budget::Budget, ParseFailure, Span, StackBounds};
 use crate::diagnostic::Diagnostics;
 
@@ -34,8 +34,8 @@ struct Parameters {
 impl Parsed {
     pub fn root(&self) -> &Node { &self.root }
     pub fn expanded_sql(&self) -> &[u8] { &self.expanded_sql }
-    pub fn original_span(&self, node: &Node) -> crate::bridge::ffi::Span {
-        crate::bridge::ffi::Span {
+    pub fn original_span(&self, node: &Node) -> crate::ast::Span {
+        crate::ast::Span {
             start: node.start.saturating_sub(self.source_prefix),
             end: node.end.saturating_sub(self.source_prefix),
         }
@@ -53,6 +53,22 @@ impl Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expression_returns_operator_tree_or_diagnostic_span() {
+        let parse_expression = |sql: &[u8]| {
+            parse(sql, SqlMode::default(), ParseMode::Expression, StackBounds { low: 0, high: usize::MAX })
+        };
+        let parsed = parse_expression(b"1 + 2 * 3").unwrap();
+        let (add, left, right) = parsed.root().binary_expression().unwrap();
+        assert_eq!(add, crate::BinaryOperator::Add);
+        assert_eq!(left.span().end, 1);
+        assert_eq!(right.binary_expression().unwrap().0, crate::BinaryOperator::Multiply);
+        let failure = parse_expression(b"1 +").err().expect("missing right operand");
+        assert_eq!(failure.kind, ParseErrorKind::Syntax);
+        assert_eq!(failure.diagnostic.span.start, 3);
+        assert!(!failure.diagnostic.expected.is_empty());
+    }
 
     #[test]
     fn classifies_sensitive_routine_calls() {
@@ -103,14 +119,13 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         diagnostics.clear();
         let pl = matches!(parse_mode, ParseMode::Routine | ParseMode::Trigger | ParseMode::RoutineDefinition
             | ParseMode::PlSql | ParseMode::PlExpression)
-            || (parse_mode == ParseMode::Sql && classify_statement(text, mode).pl != crate::bridge::ffi::PlPrefix::None);
+            || (parse_mode == ParseMode::Sql && classify_statement(text, mode).pl != crate::ast::PlPrefix::None);
         match parse_mode {
         ParseMode::Routine => grammar::sql::routine_body(text, mode, pl, budget, diagnostics),
         ParseMode::Trigger => grammar::sql::trigger(text, mode, pl, budget, diagnostics),
         ParseMode::Statistics => grammar::sql::statistics_options(text, mode, pl, budget, diagnostics),
         ParseMode::Expression | ParseMode::PlExpression => grammar::sql::expression(text, mode, pl, budget, diagnostics),
         ParseMode::Sql | ParseMode::RoutineDefinition | ParseMode::PlSql => grammar::sql::query(text, mode, pl, budget, diagnostics),
-        _ => unreachable!("unknown parser entry point"),
         }.map(|root| (root, pl))
     };
     let mut expanded_sql = Vec::new();
