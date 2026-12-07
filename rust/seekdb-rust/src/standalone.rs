@@ -42,7 +42,7 @@ use sql_nio::{
 use storage_io::ffi::{
     deadlock_history_schema, new_engine_runtime, run_persisted_ddl_recovery, CatalogJournalVersions,
     CatalogPublication, CatalogServices, EngineOptions, EngineRuntime, EngineSetting,
-    LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
+    PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
     StandbyBootstrapSource, StandbyReplayProgress, StartupCatalog, StartupVariable,
     StartupVariables, StorageReplayProfile, StorageRole, StorageStartupFacts,
 };
@@ -609,10 +609,10 @@ fn initialize_primary_catalog(
     if status != 0 {
         return status;
     }
-    bootstrap.with_catalog_lock(complete_primary_bootstrap)
+    complete_primary_bootstrap(bootstrap)
 }
 
-fn complete_primary_bootstrap(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> i32 {
+fn complete_primary_bootstrap(mut catalog: Pin<&mut PrimaryCatalogBootstrap>) -> i32 {
     logger::log::info!(target: "SHARE", "cluster bootstrap begin");
     let result = if catalog.as_mut().services().writable() {
         table_access::catalog::set_catalog_role_active(true);
@@ -638,7 +638,7 @@ fn complete_primary_bootstrap(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> i3
     status
 }
 
-fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<()> {
+fn publish_primary_catalog(mut catalog: Pin<&mut PrimaryCatalogBootstrap>) -> table_access::Result<()> {
     use table_access::catalog::{
         advance_bootstrap_baseline, read_baseline_schema_version, record_bootstrap_completion,
     };
@@ -669,7 +669,7 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     apply_bootstrap_configuration(catalog.configuration()).map_err(Error::Engine)
 }
 
-fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<i64> {
+fn refresh_bootstrap_catalog(mut catalog: Pin<&mut PrimaryCatalogBootstrap>) -> table_access::Result<i64> {
     use table_access::Error;
 
     const CANCELED: i32 = -4072; // OB_CANCELED
@@ -711,7 +711,6 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
     if !table_access::catalog::catalog_role_active() {
         table_access::catalog::set_catalog_role_active(true);
     }
-    services.mark_ready();
     0
 }
 

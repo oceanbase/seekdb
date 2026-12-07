@@ -44,7 +44,6 @@
 #include "lib/alloc/alloc_func.h"
 #include "lib/allocator/ob_jemalloc.h"
 #include "lib/cpu/ob_cpu_topology.h"
-#include "rootserver/ob_ddl_service_launcher.h"
 #include "share/ob_autoincrement_service.h"
 #include "observer/ob_req_time_service.h"
 #include "observer/omt/ob_ai_service.h"
@@ -1436,7 +1435,7 @@ int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> 
         || OB_NOT_NULL(max_id_cache_adapter_)) {
       ret = OB_INIT_TWICE;
     } else if (OB_FAIL(schema_publish_signal_.init())) {
-    } else if (OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
+    } else if (!rust_manages_catalog_lifecycle_ && OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
         rootserver::ObMaxIdCacheAdapter,
         ObModIds::OB_SCHEMA_SERVICE,
         local_management_service_))) {
@@ -2093,7 +2092,8 @@ int32_t EngineRuntime::recover(StorageRole boot_role,
 
 PrimaryCatalogBootstrap::PrimaryCatalogBootstrap(observer::ObServer &engine,
     const table_access::RuntimeVariableInputs &variables) noexcept
-    : engine_(engine), variables_(variables)
+    : engine_(engine), schema_(engine.get_schema_service()), variables_(variables),
+      configuration_(engine), services_(schema_)
 {
 }
 
@@ -2107,23 +2107,7 @@ int32_t PrimaryCatalogBootstrap::create_log_stream() noexcept
   return service->create_ls();
 }
 
-int32_t PrimaryCatalogBootstrap::with_catalog_lock(
-    rust::Fn<int32_t(LockedPrimaryCatalog &)> publish) noexcept
-{
-  auto &service = engine_.local_management_service_;
-  common::ObLatchWGuard guard(service.bootstrap_lock_, common::ObLatchIds::RS_BOOTSTRAP_LOCK);
-  LockedPrimaryCatalog catalog(service, engine_, variables_);
-  return publish(catalog);
-}
-
-LockedPrimaryCatalog::LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
-    observer::ObServer &engine, const table_access::RuntimeVariableInputs &variables) noexcept
-    : service_(service), schema_(engine.get_schema_service()), variables_(variables),
-      configuration_(engine), services_(service, schema_)
-{
-}
-
-int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noexcept
+int32_t PrimaryCatalogBootstrap::seed_catalog(CatalogJournalVersions &journal) noexcept
 {
   rootserver::ObBootstrap bootstrap(schema_);
   share::DdlJournalVersions versions;
@@ -2139,12 +2123,7 @@ int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noex
   return ret;
 }
 
-void LockedPrimaryCatalog::finish_catalog_bootstrap() noexcept
-{
-  service_.need_bootstrap_ = false;
-}
-
-int32_t LockedPrimaryCatalog::clear_bootstrap_mode() noexcept
+int32_t PrimaryCatalogBootstrap::clear_bootstrap_mode() noexcept
 {
   auto *schema = schema_.get_schema_service();
   if (schema == nullptr) {
@@ -2159,21 +2138,6 @@ StorageFormatVersion storage_format_version() noexcept
   constexpr uint64_t version = DATA_CURRENT_VERSION;
   return {OB_VSN_MAJOR(version), OB_VSN_MINOR(version),
           OB_VSN_MAJOR_PATCH(version), OB_VSN_MINOR_PATCH(version)};
-}
-
-bool CatalogServices::active() const noexcept
-{
-  return service_.inited_ && service_.service_started_;
-}
-
-bool CatalogServices::ready() const noexcept
-{
-  return service_.local_services_ready_;
-}
-
-int32_t CatalogServices::refresh_schema(bool fast) noexcept
-{
-  return service_.refresh_schema(fast);
 }
 
 int32_t CatalogServices::refresh_startup_schema(int64_t timeout_us) noexcept
@@ -2203,64 +2167,19 @@ bool CatalogServices::writable() const noexcept
   return share::server_is_write_enabled();
 }
 
-bool CatalogServices::ddl_started() const noexcept
-{
-  return rootserver::ObDDLServiceLauncher::is_ddl_service_started();
-}
-
-int32_t CatalogServices::activate_replay_ddl() noexcept
-{
-  int ret = OB_ERR_UNEXPECTED;
-  SERVER_MODULE_SCOPE {
-    auto *launcher = share::server_service<rootserver::ObDDLServiceLauncher>();
-    if (launcher != nullptr) {
-      ret = launcher->activate();
-    }
-  }
-  return ret;
-}
-
-int32_t CatalogServices::initialize_id_cache() noexcept
-{
-  return service_.max_id_cache_mgr_.init(&service_.sql_proxy_);
-}
-
-void CatalogServices::mark_ready() noexcept
-{
-  service_.local_services_ready_ = true;
-}
-
-bool LockedPrimaryCatalog::ddl_available() const noexcept
-{
-  return service_.is_ddl_allowed();
-}
-
-int32_t LockedPrimaryCatalog::allocate_revision(int64_t &revision) noexcept
+int32_t PrimaryCatalogBootstrap::allocate_revision(int64_t &revision) noexcept
 {
   return schema_.gen_new_schema_version(revision);
 }
 
-int32_t LockedPrimaryCatalog::refresh_catalog_once() noexcept
+int32_t PrimaryCatalogBootstrap::refresh_catalog_once() noexcept
 {
   return schema_.refresh_and_add_schema();
 }
 
-int32_t LockedPrimaryCatalog::confirmed_catalog_version(int64_t &refreshed) const noexcept
+int32_t PrimaryCatalogBootstrap::confirmed_catalog_version(int64_t &refreshed) const noexcept
 {
   return schema_.get_runtime_refreshed_schema_version(refreshed);
-}
-
-int32_t StartupCatalog::open_catalog_storage() noexcept
-{
-  auto &service = engine_.local_management_service_;
-  if (!service.inited_) {
-    return OB_NOT_INIT;
-  }
-  if (service.service_started_) {
-    return OB_INIT_TWICE;
-  }
-  service.service_started_ = true;
-  return OB_SUCCESS;
 }
 
 CatalogStartupFacts StartupCatalog::facts() const noexcept
@@ -2457,7 +2376,7 @@ int32_t EngineRuntime::start_catalog_services(rust::Fn<int32_t(CatalogServices &
     return OB_STATE_NOT_MATCH;
   }
   auto &engine = state_->engine;
-  CatalogServices catalog(engine.local_management_service_, engine.get_schema_service());
+  CatalogServices catalog(engine.get_schema_service());
   const int ret = initialize(catalog);
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Replayed;

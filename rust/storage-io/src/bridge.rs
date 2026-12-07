@@ -369,7 +369,6 @@ pub mod ffi {
         type IStandbyLogRound;
         type PrimaryCatalogBootstrap;
         type StartupCatalog;
-        type LockedPrimaryCatalog;
         type CatalogServices;
         type RuntimeConfiguration;
         #[namespace = "oceanbase::share::schema"]
@@ -452,24 +451,19 @@ pub mod ffi {
         ) -> i32;
         fn commit_bootstrap_metadata(self: Pin<&mut StartupCatalog>) -> i32;
         fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
-        fn with_catalog_lock(
-            self: Pin<&mut PrimaryCatalogBootstrap>,
-            publish: fn(Pin<&mut LockedPrimaryCatalog>) -> i32,
-        ) -> i32;
         fn seed_catalog(
-            self: Pin<&mut LockedPrimaryCatalog>,
+            self: Pin<&mut PrimaryCatalogBootstrap>,
             journal: &mut CatalogJournalVersions,
         ) -> i32;
-        fn services(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut CatalogServices>;
-        fn clear_bootstrap_mode(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
+        fn services(self: Pin<&mut PrimaryCatalogBootstrap>) -> Pin<&mut CatalogServices>;
+        fn clear_bootstrap_mode(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
         fn storage_format_version() -> StorageFormatVersion;
         fn refresh_startup_schema(self: Pin<&mut CatalogServices>, timeout_us: i64) -> i32;
         fn writable(self: &CatalogServices) -> bool;
-        fn mark_ready(self: Pin<&mut CatalogServices>);
-        fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
-        fn refresh_catalog_once(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
-        fn confirmed_catalog_version(self: &LockedPrimaryCatalog, refreshed: &mut i64) -> i32;
-        fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
+        fn allocate_revision(self: Pin<&mut PrimaryCatalogBootstrap>, revision: &mut i64) -> i32;
+        fn refresh_catalog_once(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
+        fn confirmed_catalog_version(self: &PrimaryCatalogBootstrap, refreshed: &mut i64) -> i32;
+        fn configuration(self: Pin<&mut PrimaryCatalogBootstrap>) -> Pin<&mut RuntimeConfiguration>;
         fn attach_standby_log_poll(self: Pin<&mut EngineRuntime>) -> i32;
         fn start_replay_wait(
             self: Pin<&mut EngineRuntime>,

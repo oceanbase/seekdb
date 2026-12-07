@@ -24,7 +24,6 @@ namespace oceanbase::observer { class ObServer; }
 namespace oceanbase::standby { class IStandbyLogRound; }
 namespace oceanbase::share::schema { class ObMultiVersionSchemaService; }
 namespace oceanbase::local { struct Store; struct Schema; }
-namespace oceanbase::rootserver { class ObLocalManagementService; }
 namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
 namespace oceanbase::storage_io
@@ -78,80 +77,54 @@ public:
 
 private:
   friend class EngineRuntime;
-  friend class LockedPrimaryCatalog;
+  friend class PrimaryCatalogBootstrap;
   explicit RuntimeConfiguration(observer::ObServer &engine) noexcept : engine_(engine) {}
   observer::ObServer &engine_;
 };
 
-// Borrows the catalog caches and storage services during synchronous startup.
+// Borrows the physical catalog cache during synchronous startup.
 class CatalogServices
 {
 public:
-  bool active() const noexcept;
-  bool ready() const noexcept;
-  int32_t refresh_schema(bool fast) noexcept;
   int32_t refresh_startup_schema(int64_t timeout_us) noexcept;
   bool writable() const noexcept;
-  bool ddl_started() const noexcept;
-  int32_t activate_replay_ddl() noexcept;
-  int32_t initialize_id_cache() noexcept;
-  void mark_ready() noexcept;
 
 private:
   friend class EngineRuntime;
-  friend class LockedPrimaryCatalog;
-  CatalogServices(rootserver::ObLocalManagementService &service,
-      share::schema::ObMultiVersionSchemaService &schema) noexcept : service_(service), schema_(schema) {}
-  rootserver::ObLocalManagementService &service_;
+  friend class PrimaryCatalogBootstrap;
+  explicit CatalogServices(share::schema::ObMultiVersionSchemaService &schema) noexcept : schema_(schema) {}
   share::schema::ObMultiVersionSchemaService &schema_;
 };
 
-// Valid only while the caller holds the engine's bootstrap latch.
-class LockedPrimaryCatalog
+// Exclusive borrow within the synchronous startup callback, before listeners.
+class PrimaryCatalogBootstrap
 {
 public:
+  int32_t create_log_stream() noexcept;
   int32_t seed_catalog(CatalogJournalVersions &journal) noexcept;
   CatalogServices &services() noexcept { return services_; }
-  void finish_catalog_bootstrap() noexcept;
   int32_t clear_bootstrap_mode() noexcept;
-  bool ddl_available() const noexcept;
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog_once() noexcept;
   int32_t confirmed_catalog_version(int64_t &refreshed) const noexcept;
   RuntimeConfiguration &configuration() noexcept { return configuration_; }
 
 private:
-  friend class PrimaryCatalogBootstrap;
-  LockedPrimaryCatalog(rootserver::ObLocalManagementService &service, observer::ObServer &engine,
+  friend class EngineRuntime;
+  PrimaryCatalogBootstrap(observer::ObServer &engine,
       const table_access::RuntimeVariableInputs &variables) noexcept;
-  rootserver::ObLocalManagementService &service_;
+  observer::ObServer &engine_;
   share::schema::ObMultiVersionSchemaService &schema_;
   const table_access::RuntimeVariableInputs &variables_;
   RuntimeConfiguration configuration_;
   CatalogServices services_;
 };
 
-// Borrowed only for the synchronous primary bootstrap callback on the startup thread.
-class PrimaryCatalogBootstrap
-{
-public:
-  int32_t create_log_stream() noexcept;
-  int32_t with_catalog_lock(rust::Fn<int32_t(LockedPrimaryCatalog &)> publish) noexcept;
-
-private:
-  friend class EngineRuntime;
-  PrimaryCatalogBootstrap(observer::ObServer &engine,
-      const table_access::RuntimeVariableInputs &variables) noexcept;
-  observer::ObServer &engine_;
-  const table_access::RuntimeVariableInputs &variables_;
-};
-
 // Scoped to the synchronous Rust startup coordinator. The engine owns the
-// catalog latch, the configuration store and physical bootstrap operations.
+// configuration store and physical bootstrap operations.
 class StartupCatalog
 {
 public:
-  int32_t open_catalog_storage() noexcept;
   CatalogStartupFacts facts() const noexcept;
   const local::Store &store() const noexcept;
   PrimaryCatalogBootstrap &primary() noexcept { return primary_; }
