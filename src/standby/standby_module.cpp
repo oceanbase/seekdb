@@ -53,6 +53,7 @@ public:
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);
   int start();
+  int attach_log_poll();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int prepare_startup_replay(bool &required, uint64_t &target);
   int read_startup_replay(bool &available, uint64_t &replayed);
@@ -114,6 +115,11 @@ int StandbyModule::wait()
 int StandbyModule::start()
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->start();
+}
+
+int StandbyModule::attach_log_poll()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->attach_log_poll();
 }
 
 int StandbyModule::wait_replay_ready(const std::function<bool()> &is_stopping)
@@ -377,6 +383,11 @@ int StandbyModule::Impl::start()
     LOG_WARN("failed to start standby log poll", KR(ret), K(config_.boot_role_));
   }
   return ret;
+}
+
+int StandbyModule::Impl::attach_log_poll()
+{
+  return is_inited_ ? host_->start_standby_log_poll(log_sync_service_) : OB_NOT_INIT;
 }
 
 int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopping)

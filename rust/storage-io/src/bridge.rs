@@ -387,6 +387,7 @@ pub mod ffi {
             self: Pin<&mut EngineRuntime>,
             boot_role: StorageRole,
             select_replay_profile: fn(&Store, StorageRole, bool, &mut StorageReplayProfile) -> i32,
+            profile: &mut StorageReplayProfile,
         ) -> i32;
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,
@@ -422,6 +423,7 @@ pub mod ffi {
         fn refresh_catalog_once(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
         fn confirmed_catalog_version(self: &LockedPrimaryCatalog, refreshed: &mut i64) -> i32;
         fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
+        fn attach_standby_log_poll(self: Pin<&mut EngineRuntime>) -> i32;
         fn start_replay_wait(
             self: Pin<&mut EngineRuntime>,
             reload_engine: fn(Pin<&mut RuntimeConfiguration>) -> i32,

@@ -184,9 +184,15 @@ fn serve(
         )
     }
     .map_err(|error| format!("start schema maintenance: {error}"))?;
+    let mut replay_profile = StorageReplayProfile {
+        role: ReplayRole::Primary,
+        resume_promotion: false,
+    };
     engine_status(
         "recover storage",
-        storage.pin_mut().recover(role, select_storage_replay_profile),
+        storage
+            .pin_mut()
+            .recover(role, select_storage_replay_profile, &mut replay_profile),
     )?;
     engine_status(
         "publish system catalog",
@@ -195,7 +201,25 @@ fn serve(
             .publish_catalog(&variables, role, publish_startup_catalog),
     )?;
 
-    let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
+    let served = (|| {
+        if replay_profile.role == ReplayRole::Standby && embedded_client_lease.is_none() {
+            if !schema_requests.start_standby_refresh() {
+                return Err("start standby catalog refresh: worker unavailable".into());
+            }
+            if !replay_profile.resume_promotion {
+                engine_status(
+                    "attach standby WAL poll",
+                    storage.pin_mut().attach_standby_log_poll(),
+                )?;
+            }
+        }
+        start_service(
+            storage.pin_mut(),
+            initialize,
+            session_overrides,
+            embedded_client_lease,
+        )
+    })();
     let replication_stopped = standby_log_poll
         .stop()
         .then_some(())

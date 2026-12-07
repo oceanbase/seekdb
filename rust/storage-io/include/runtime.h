@@ -156,8 +156,7 @@ private:
   PrimaryCatalogBootstrap &primary_;
 };
 
-// A process owns one physical runtime. Keep and use this handle on its startup
-// thread, where the engine attaches its thread-local worker.
+// A process owns one physical runtime. Keep this handle on its startup thread.
 class EngineRuntime
 {
 public:
@@ -170,9 +169,10 @@ public:
   share::schema::ObMultiVersionSchemaService *schema_maintenance_cache() const noexcept;
   int32_t recover(StorageRole boot_role,
       rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
-          select_replay_profile) noexcept;
+          select_replay_profile, StorageReplayProfile &profile) noexcept;
   int32_t publish_catalog(const StartupVariables &variables, StorageRole boot_role,
       rust::Fn<int32_t(StorageRole, StartupCatalog &)> publish) noexcept;
+  int32_t attach_standby_log_poll() noexcept;
   int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
       rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;

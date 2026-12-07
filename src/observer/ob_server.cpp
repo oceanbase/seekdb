@@ -2044,7 +2044,7 @@ void run_standby_log_round(standby::IStandbyLogRound *importer) noexcept
 
 int32_t EngineRuntime::recover(StorageRole boot_role,
     rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
-        select_replay_profile) noexcept
+        select_replay_profile, StorageReplayProfile &profile) noexcept
 {
   if (state_->phase != State::Phase::Open) {
     return OB_STATE_NOT_MATCH;
@@ -2052,7 +2052,6 @@ int32_t EngineRuntime::recover(StorageRole boot_role,
   state_->phase = State::Phase::Recovering;
   auto &engine = state_->engine;
   int ret = OB_SUCCESS;
-  StorageReplayProfile profile{};
   if (OB_FAIL(engine.prepare_storage_recovery())) {
   } else if (OB_FAIL(select_replay_profile(engine.local_store_.handle(), boot_role,
                           engine.standby_module_->supports_standby(), profile))) {
@@ -2291,6 +2290,14 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, Storag
   return ret;
 }
 
+int32_t EngineRuntime::attach_standby_log_poll() noexcept
+{
+  if (state_->phase != State::Phase::Published) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return state_->engine.standby_module_->attach_log_poll();
+}
+
 int32_t EngineRuntime::start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
     rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept
 {
@@ -2300,8 +2307,7 @@ int32_t EngineRuntime::start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &
   }
   auto &engine = state_->engine;
   RuntimeConfiguration configuration(engine);
-  if (OB_FAIL(engine.standby_module_->start())) {
-  } else if (OB_FAIL(reload_engine(configuration))) {
+  if (OB_FAIL(reload_engine(configuration))) {
   } else {
     engine.stop_ = false;
     engine.has_stopped_ = false;
