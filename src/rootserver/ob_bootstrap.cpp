@@ -168,7 +168,7 @@ bool ObBootstrap::TableIdCompare::operator() (const ObSimpleTableSchemaV2* left,
 ObBootstrap::ObBootstrap(ObMultiVersionSchemaService &schema_service)
   : ObBaseBootstrap(),
     schema_service_(schema_service),
-    begin_ts_(0)
+    begin_ts_(ObTimeUtility::current_time())
 {
 }
 

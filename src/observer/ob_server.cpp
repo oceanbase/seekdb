@@ -2125,7 +2125,11 @@ int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noex
 {
   rootserver::ObBootstrap bootstrap(schema_);
   share::DdlJournalVersions versions;
-  const int ret = bootstrap.execute_bootstrap(versions, variables_);
+  table_access::CatalogBootstrap storage(bootstrap, versions);
+  const int ret = storage.valid()
+      ? table_access::bootstrap_system_catalog(
+          storage, OB_CORE_SCHEMA_VERSION, config::internal_sql_execute_timeout(), variables_)
+      : OB_ALLOCATE_MEMORY_FAILED;
   if (ret == OB_SUCCESS) {
     journal.data_version = versions.data;
     journal.index_version = versions.index;
