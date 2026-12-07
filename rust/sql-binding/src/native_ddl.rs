@@ -135,8 +135,11 @@ fn persist_native_table(request: &NativeCreateTable, deadline: i64, closed: Opti
             let mut transaction = table_access::WriteTransaction::begin(deadline)?;
             let mut statement = transaction.savepoint_statement()?;
             let code = lock_native_index_base(table_access::point_adapter::statement(&mut statement), request.index_base_id);
-            statement.finish(code == 0)?;
+            let finished = statement.finish(code == 0);
+            // A victim is already aborted. Savepoint cleanup must still run,
+            // but its abort status must not replace the lock operation's error.
             check(code)?;
+            finished?;
             Some(transaction)
         } else {
             None
