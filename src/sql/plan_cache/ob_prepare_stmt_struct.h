@@ -159,9 +159,6 @@ public:
   const ObPsSqlKey& get_sql_key() const { return ps_key_; }
   inline const common::ObString &get_ps_sql() const { return ps_key_.ps_sql_; }
   inline const common::ObString &get_no_param_sql() const { return no_param_sql_; }
-  inline const common::ObIArray<int64_t> &get_raw_params_idx() const
-  { return raw_params_idx_; }
-  inline const common::ObIArray<ObPCParam *> &get_fixed_raw_params() const { return raw_params_; }
   inline const ObPsSqlMeta &get_ps_sql_meta() const { return ps_sql_meta_; }
   inline bool can_direct_use_param() const { return can_direct_use_param_; }
   inline void set_can_direct_use_param(bool v) { can_direct_use_param_ = v; }
@@ -182,12 +179,6 @@ public:
   int get_convert_size(int64_t &cv_size) const;
   int assign_raw_sql(const common::ObString &raw_sql);
   int assign_no_param_sql(const common::ObString &no_param_sql);
-  int assign_fixed_raw_params(const common::ObIArray<int64_t> &param_idxs,
-                              const common::ObIArray<ObPCParam *> &raw_params);
-  int deep_copy_fixed_raw_params(const common::ObIArray<int64_t> &param_idxs,
-                                 const common::ObIArray<ObPCParam *> &raw_params);
-  int add_fixed_raw_param(const ObPCParam &source);
-
   void set_item_and_info_size(int64_t size) { item_and_info_size_ = size; }
   int64_t get_item_and_info_size() { return item_and_info_size_; }
 
@@ -256,13 +247,6 @@ private:
   common::ObString no_param_sql_;
   bool is_sensitive_sql_;
   common::ObString raw_sql_;
-  // raw_params_ records constants other than question mark in raw prepare sql
-  // raw_params_idx_ records the offset of the constants in raw_params_ in param_store
-  // E.g: prepare stmt from 'select 3 + ? + 2 from dual';
-  // raw_params_: 3, 2
-  // raw_params_idx_: 0, 2
-  ObFixedArray<ObPCParam *, common::ObIAllocator> raw_params_;
-  ObFixedArray<int64_t, common::ObIAllocator> raw_params_idx_;
   stmt::StmtType literal_stmt_type_;
   ObPsCache *memory_owner_;
   int64_t accounted_size_;
@@ -422,8 +406,6 @@ struct PsCacheInfoCtx
     normalized_sql_(),
     raw_sql_(),
     no_param_sql_(),
-    raw_params_(NULL),
-    fixed_param_idx_(NULL),
     stmt_type_(stmt::T_NONE) {}
 
 
@@ -441,8 +423,6 @@ struct PsCacheInfoCtx
   common::ObString normalized_sql_;
   common::ObString raw_sql_;
   common::ObString no_param_sql_;
-  common::ObIArray<ObPCParam*> *raw_params_;
-  common::ObIArray<int64_t> *fixed_param_idx_;
   stmt::StmtType stmt_type_;
 };
 

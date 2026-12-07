@@ -21,7 +21,6 @@
 #include "share/ob_truncated_string.h"
 #include "sql/plan_cache/ob_plan_cache_callback.h"
 #include "sql/pl/pl_cache/ob_pl_cache_mgr.h"
-#include "sql/plan_cache/ob_values_table_compression.h"
 #include "query/plan_cache/ob_plan_cache_access_service.h"
 #include "share/rc/ob_server_runtime.h"
 

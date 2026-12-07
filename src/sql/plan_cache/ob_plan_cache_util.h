@@ -44,7 +44,6 @@ class ObObj;
 
 namespace sql
 {
-struct LiteralToken;
 class ObPCVSet;
 class ObPhysicalPlan;
 struct ObSqlCtx;
@@ -259,12 +258,11 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  const LiteralToken *literal_ = nullptr;
   int64_t source_offset_ = 0;
   int64_t sql_position_ = 0;
   ParamProperty flag_ = INVALID_PARAM;
 
-  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
+  TO_STRING_KV(K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo

@@ -78,51 +78,6 @@ public:
   int match(ObPlanCacheCtx &pc_ctx,
             const common::ObIArray<PCVSchemaObj> &schema_array,
             bool &is_same);
-  // Convert parameterized parameters of fast parser to ObObjParam
-  static int resolver_params(ObPlanCacheCtx &pc_ctx,
-                             stmt::StmtType stmt_type,
-                             const ObIArray<ObCharsetType> &param_charset_type,
-                             const ObBitSet<> &neg_param_index,
-                             const ObBitSet<> &not_param_index,
-                             const ObBitSet<> &must_be_positive_idx,
-                             const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                             ObIArray<ObPCParam *> &raw_params,
-                             ParamStore *obj_params);
-
-  int resolve_multi_stmt_params(ObPlanCacheCtx &pc_ctx);
-
-  int before_resolve_array_params(ObPlanCacheCtx &pc_ctx, int64_t query_num, int64_t param_num, ParamStore *&ab_params);
-
-  static int check_multi_stmt_param_type(ObPlanCacheCtx &pc_ctx,
-                                         const stmt::StmtType stmt_type,
-                                         const ObIArray<ObCharsetType> &param_charset_type,
-                                         const ObBitSet<> &neg_param_index_,
-                                         const ObBitSet<> &not_param_index,
-                                         const ObBitSet<> &must_be_positive_idx,
-                                         const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                         ParamStore &param_store);
-
-  static int resolve_insert_multi_values_param(ObPlanCacheCtx &pc_ctx,
-                                               const stmt::StmtType stmt_type,
-                                               const ObIArray<ObCharsetType> &param_charset_type,
-                                               const ObBitSet<> &neg_param_index_,
-                                               const ObBitSet<> &not_param_index,
-                                               const ObBitSet<> &must_be_positive_idx,
-                                               const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                               int64_t params_num,
-                                               ParamStore &param_store);
-
-  static int check_multi_stmt_not_param_value(
-                                const ObIArray<ObFastParserResult> &multi_stmt_fp_results,
-                                const ObIArray<NotParamInfo> &not_param_info,
-                                bool &is_same);
-  static int check_insert_multi_values_param(ObPlanCacheCtx &pc_ctx, bool &is_same);
-  static int check_not_param_value(const ObIArray<ObPCParam *> &raw_params,
-                                   const ObIArray<NotParamInfo> &not_param_info,
-                                   bool &is_same);
-  static int check_not_param_value(const ObFastParserResult &fp_result,
-                                   const ObIArray<NotParamInfo> &not_param_info,
-                                   bool &is_same);
   static int get_one_group_params(int64_t pos, const ParamStore &src_params, ParamStore &dst_params);
 
   int match_all_params_info(ObPlanSet *batch_plan_set,
