@@ -66,9 +66,20 @@ int ObLockWaitMgr::server_module_init(
   return lock_wait_mgr->init(session_service, repost_service);
 }
 
+int ObLockWaitMgr::server_module_init(ObLockWaitMgr *&lock_wait_mgr)
+{
+  return lock_wait_mgr->init_(nullptr, nullptr);
+}
+
 int ObLockWaitMgr::init(
     query::ObIDeadlockSessionService &session_service,
     data_plane::ObILockWaitService &repost_service)
+{
+  return init_(&session_service, &repost_service);
+}
+
+int ObLockWaitMgr::init_(query::ObIDeadlockSessionService *session_service,
+                        data_plane::ObILockWaitService *repost_service)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -76,8 +87,8 @@ int ObLockWaitMgr::init(
     TRANS_LOG(WARN, "ob lock wait mgr already init", K(ret), K(is_inited_));
   } else if (OB_FAIL(row_holder_mapper_.init())) {
   } else {
-    session_service_ = &session_service;
-    repost_service_ = &repost_service;
+    session_service_ = session_service;
+    repost_service_ = repost_service;
     share::ObThreadPool::set_run_wrapper(share::server_runtime());
     last_check_session_idle_ts_ = ObClockGenerator::getClock();
     total_wait_node_ = 0;
@@ -185,7 +196,8 @@ bool ObLockWaitMgr::post_process(bool need_retry, bool& need_wait)
     if (0 != hold_key) {
       wakeup(hold_key);
     }
-    if (need_retry) {
+    // Parking a request requires an owner that can run it again after wakeup.
+    if (need_retry && repost_service_ != nullptr) {
       if ((need_wait = node->need_wait())) {
         int tmp_ret = OB_SUCCESS;
         if (OB_LIKELY(ObDeadLockDetectorMgr::is_deadlock_enabled())) {
@@ -442,7 +454,7 @@ ObLink* ObLockWaitMgr::check_timeout()
       } else {
         // do nothing
       }
-      if (need_check_session && iter->sessid_ != 0) { // when lock wait in dag worker, session is not exist
+      if (need_check_session && iter->sessid_ != 0 && session_service_ != nullptr) {
         int ret = OB_SUCCESS;
         query::ObDeadlockSessionGuard guard(*session_service_);
         query::ObLockWaitSessionFacts session_facts;

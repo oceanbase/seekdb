@@ -1045,7 +1045,6 @@ int ObServer::obs_construct_modules()
     ::oceanbase::share::bind_server_service<rootserver::ObLocalManagementService>(
         &local_management_service_);
     ::oceanbase::share::bind_server_service<observer::ObService>(&ob_service_);
-    ::oceanbase::share::bind_server_service<sql::ObSQLSessionMgr>(&session_mgr_);
     ::oceanbase::share::bind_server_service<omt::ObServerRuntimeController>(
         &server_runtime_controller_);
     ::oceanbase::share::bind_server_service<data_plane::ObIDiskReport>(
@@ -1156,8 +1155,7 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(compaction::ObCompactionProgressMgr::server_module_init(mods_compaction_progress_mgr_))) { SERVER_LOG(WARN, "mods_compaction_progress_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(compaction::ObServerCompactionEventHistory::server_module_init(mods_server_compaction_event_history_))) { SERVER_LOG(WARN, "mods_server_compaction_event_history_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(storage::ObTabletStatMgr::server_module_init(mods_tablet_stat_mgr_))) { SERVER_LOG(WARN, "mods_tablet_stat_mgr_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(memtable::ObLockWaitMgr::server_module_init(
-      mods_lock_wait_mgr_, session_mgr_, *this))) {
+  if (OB_SUCC(ret) && OB_FAIL(memtable::ObLockWaitMgr::server_module_init(mods_lock_wait_mgr_))) {
     SERVER_LOG(WARN, "mods_lock_wait_mgr_ fail", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(ObTableLockService::server_module_init(mods_table_lock_service_))) {
@@ -1230,9 +1228,6 @@ int ObServer::obs_init_modules()
       *mods_ddl_service_launcher_,
       *mods_plugin_vector_index_service_))) {
     SERVER_LOG(WARN, "ls_runtime_adapter_ init failed", KR(ret));
-  }
-  if (OB_SUCC(ret)) {
-    session_mgr_.bind_lifecycle_services(nullptr, debug_sync_broadcaster_);
   }
   return ret;
 }

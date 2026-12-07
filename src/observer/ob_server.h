@@ -312,6 +312,7 @@ private:
   int init_ob_service(bool need_bootstrap);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
+  int init_storage_index_hooks();
   int init_global_context();
   int parse_role(const common::ObString &role);
   int init_px_target_mgr();

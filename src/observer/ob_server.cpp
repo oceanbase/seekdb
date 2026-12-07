@@ -672,8 +672,8 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     if (OB_SUCC(ret) && OB_FAIL(init_local_management_service(need_initialize))) {
       LOG_ERROR("init local management service failed", KR(ret));
     }
-    if (OB_SUCC(ret) && OB_FAIL(init_sql())) {
-      LOG_ERROR("init sql failed", KR(ret));
+    if (OB_SUCC(ret) && OB_FAIL(init_storage_index_hooks())) {
+      LOG_ERROR("init storage index hooks failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(tablet_operator_.init(&local_store_))) {
       LOG_ERROR("tablet table operator init failed", KR(ret));
@@ -804,11 +804,6 @@ void ObServer::destroy()
     }
     ob_service_.destroy();
     FLOG_INFO("ob service destroyed");
-
-    FLOG_INFO("begin to destroy session manager");
-    session_mgr_.destroy();
-    FLOG_INFO("session manager destroyed");
-
 
     FLOG_INFO("begin to destroy disk usage report task");
     disk_usage_report_task_.destroy();
@@ -1529,22 +1524,22 @@ int ObServer::init_sql()
 
   LOG_INFO("init sql");
   if (OB_FAIL(session_mgr_.init())) {
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ObRbMemMgr::init_memory_hook())) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ObPluginVectorIndexUtils::set_vsag_logger())) {
-    }
+  } else if (OB_FAIL(init_storage_index_hooks())) {
   }
 
   if (OB_SUCC(ret)) {
     LOG_INFO("init sql done");
   } else {
     LOG_ERROR("init sql fail", KR(ret));
+  }
+  return ret;
+}
+
+int ObServer::init_storage_index_hooks()
+{
+  int ret = ObRbMemMgr::init_memory_hook();
+  if (OB_SUCC(ret)) {
+    ret = ObPluginVectorIndexUtils::set_vsag_logger();
   }
   return ret;
 }
