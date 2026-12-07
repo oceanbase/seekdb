@@ -1,0 +1,19 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "row_data",
+    crate_root = "src/lib.rs",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2021",
+    deps = [
+        "//rust/shared/sql-decimal:sql_decimal",
+        "//rust/shared/sql-types:sql_types",
+    ],
+)
+
+rust_test(
+    name = "row_data_test",
+    crate = ":row_data",
+)

@@ -607,16 +607,16 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
-        CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
+        CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
         SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Offset(i32);
     impl TimestampTimeZone for Offset {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> {
             Ok(self.0)
         }
-        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
             Ok(self.0)
         }
     }
@@ -683,11 +683,11 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
 
     struct Gap;
     impl TimestampTimeZone for Gap {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> {
             Ok(0)
         }
-        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
-            Err(Error::InvalidTemporal)
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
+            Err(row_data::Error::InvalidTemporal)
         }
     }
 
@@ -730,17 +730,17 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
-        CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
+        CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
         IntegerType, IntegerWidth, SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
     };
 
     struct FallBack;
     impl TimestampTimeZone for FallBack {
-        fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
+        fn offset_at_utc(&self, seconds: i64) -> Result<i32, row_data::Error> {
             Ok(if seconds < 1_730_613_600 { -14_400 } else { -18_000 })
         }
-        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
-            Err(Error::InvalidTemporal)
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
+            Err(row_data::Error::InvalidTemporal)
         }
     }
 
@@ -2841,11 +2841,11 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
 
     struct Zone { offset: i32, reject_local: bool }
     impl TimestampTimeZone for Zone {
-        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> {
             Ok(self.offset)
         }
-        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
-            if self.reject_local { Err(Error::InvalidTemporal) } else { Ok(self.offset) }
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
+            if self.reject_local { Err(row_data::Error::InvalidTemporal) } else { Ok(self.offset) }
         }
     }
 

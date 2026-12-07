@@ -12,17 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, OverflowPolicy, SqlCollation, TextType, Value, ValueRef};
+use crate::{EnumSetInner, Error, OverflowPolicy, SqlCollation, TextType, Value, ValueRef};
 use sql_types::{EnumSetKind, EnumSetType};
 use std::cmp::Ordering;
 use std::sync::Arc;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EnumSetInner {
-    pub kind: EnumSetKind,
-    pub numeric: u64,
-    pub label: Arc<[u8]>,
-}
 
 pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: OverflowPolicy) -> Result<Value, Error> {
     match value {

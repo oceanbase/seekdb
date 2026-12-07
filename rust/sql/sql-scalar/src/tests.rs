@@ -535,45 +535,6 @@ fn bit_division_retains_the_out_of_range_condition_for_negative_quotients() {
 }
 
 #[test]
-fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
-    let owned = {
-        let row_bytes = vec![0, 255];
-        let view = ValueRef::Binary(&row_bytes);
-        assert_eq!(
-            view.compare_for_ordering(ValueRef::Null, NullOrder::First),
-            Ok(Ordering::Greater)
-        );
-        assert_eq!(
-            view.compare_for_ordering(ValueRef::Null, NullOrder::Last),
-            Ok(Ordering::Less)
-        );
-        assert_eq!(
-            view.compare(ValueRef::Binary(&[0, 254])),
-            Ok(Ordering::Greater)
-        );
-        view.into_owned()
-    };
-
-    assert_eq!(owned, Value::Binary(Arc::from([0, 255])));
-    assert_eq!(
-        ValueRef::Null.compare_for_ordering(ValueRef::Null, NullOrder::Last),
-        Ok(Ordering::Equal)
-    );
-}
-
-#[test]
-fn sql_ordering_can_equate_distinct_text_bytes() {
-    let text_type = TextType {
-        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
-        coercibility: CollationCoercibility::Implicit,
-    };
-    let left = ValueRef::Text(b"A ", text_type);
-    let right = ValueRef::Text(b"a", text_type);
-    assert_eq!(left.compare_for_ordering(right, NullOrder::First), Ok(Ordering::Equal));
-    assert_ne!(left.into_owned(), right.into_owned());
-}
-
-#[test]
 fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces() {
     use crate::TextCollation::Utf8mb4Bin;
     use std::cmp::Ordering::{Equal, Greater, Less};
@@ -608,13 +569,6 @@ fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
     assert_eq!(value.display(), DecimalDisplay::FixedScale(0));
     assert_eq!(value.compare(&Decimal::from_sql_text(b"-0.000310").unwrap()), Ordering::Equal);
     assert_eq!(Decimal::from_sql_text(b"0.00").unwrap().to_sql_text(), "0.00");
-}
-
-#[test]
-fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
-    assert_eq!(ValueRef::Float32(-0.0).compare(ValueRef::Float32(0.0)), Ok(Ordering::Equal));
-    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(f64::INFINITY)), Ok(Ordering::Greater));
-    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(-f64::NAN)), Ok(Ordering::Equal));
 }
 
 #[test]
@@ -711,21 +665,6 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     values[1] = Value::Float64(9_007_199_254_740_992.0);
     assert_eq!(program.evaluate(6, &values), Ok(Value::Signed(1)));
     assert_eq!(program.evaluate(7, &values), Ok(Value::Signed(1)));
-}
-
-#[test]
-fn calendar_zero_values_and_nulls_have_separate_ordering() {
-    let zero = ValueRef::Temporal(Temporal::Date(None));
-    let before_epoch = ValueRef::Temporal(Temporal::Date(Some(-1)));
-    assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
-    assert_eq!(zero.compare_for_ordering(ValueRef::Null, NullOrder::First), Ok(Ordering::Greater));
-    assert_eq!(Temporal::Time(-1).compare(Temporal::Time(0)), Some(Ordering::Less));
-    let zero_month = CalendarDate { year: 2026, month: 0, day: 15 };
-    let invalid_day = CalendarDate { year: 2026, month: 2, day: 31 };
-    assert_eq!(Temporal::CalendarDate(zero_month).compare(Temporal::CalendarDate(invalid_day)), Some(Ordering::Less));
-    let datetime = CalendarDateTime { date: invalid_day, ..CalendarDateTime::default() };
-    let later = CalendarDateTime { microsecond: 1, ..datetime };
-    assert_eq!(Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)), Some(Ordering::Less));
 }
 
 #[test]
@@ -882,4 +821,81 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     assert_eq!(program.evaluate(2, &[value("a  ")]), Ok(value("a ")));
     assert_eq!(program.evaluate(1, &[value("中😀a")]), Err(Error::ValueTooLong));
     assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
+}
+
+mod rows {
+    use std::cell::Cell;
+
+    use crate::{
+        BinaryOp, BinaryStringType, CollationCoercibility, IntegerType, IntegerWidth, Node, Program,
+    };
+
+    use crate::{ColumnDesc, OwnedRow, Row, RowLayout, SqlType, Value, ValueRef};
+    use row_data::Error;
+
+    struct BorrowedRow<'row> {
+        row: &'row OwnedRow<'row>,
+        reads: &'row Cell<[usize; 2]>,
+    }
+
+    impl Row for BorrowedRow<'_> {
+        fn layout(&self) -> &RowLayout {
+            self.row.layout()
+        }
+
+        fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error> {
+            let mut reads = self.reads.get();
+            *reads.get_mut(slot).ok_or(Error::MissingInput)? += 1;
+            self.reads.set(reads);
+            self.row.value(slot)
+        }
+    }
+
+    #[test]
+    fn bound_input_reads_only_referenced_slots() {
+        let layout = RowLayout::new(vec![
+            ColumnDesc {
+                ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits16)),
+                nullable: true,
+            },
+            ColumnDesc {
+                ty: SqlType::Varbinary(BinaryStringType {
+                    max_bytes: 32768,
+                    coercibility: CollationCoercibility::Implicit,
+                }),
+                nullable: true,
+            },
+        ]);
+        let payload = vec![b'x'; 32768];
+        let mut row = OwnedRow::new(
+            &layout,
+            vec![Value::Signed(7), Value::Binary(payload.into())],
+        )
+        .unwrap();
+        let expr = Program::prepare(vec![
+            Node::Input(0),
+            Node::Constant(Value::Signed(1)),
+            Node::Binary(BinaryOp::AddSigned, 0, 1),
+            Node::Input(1),
+        ])
+        .unwrap();
+        let reads = Cell::new([0, 0]);
+        let borrowed = BorrowedRow {
+            row: &row,
+            reads: &reads,
+        };
+        assert_eq!(expr.evaluate_row(2, &borrowed), Ok(Value::Signed(8)));
+        assert_eq!(reads.get(), [1, 0]);
+        assert_eq!(expr.evaluate_row(2, &row), Ok(Value::Signed(8)));
+        assert_eq!(expr.evaluate_row(3, &borrowed), Ok(row.values()[1].clone()));
+        assert_eq!(reads.get(), [1, 1]);
+
+        row.set(0, Value::Null).unwrap();
+        assert_eq!(expr.evaluate_row(2, &row), Ok(Value::Null));
+        assert_eq!(row.value(2), Err(Error::MissingInput));
+        assert!(matches!(
+            OwnedRow::new(&layout, vec![Value::Null]),
+            Err(Error::InvalidRow)
+        ));
+    }
 }

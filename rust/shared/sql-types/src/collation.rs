@@ -131,7 +131,7 @@ struct WeightTable {
 
 // Compile the existing charset weights into a Rust table so C++ and Rust share one source.
 static GENERAL_WEIGHTS: WeightTable = read_general_weights(include_bytes!(
-    "../../../src/oblib/lib/charset/ob_ctype_utf8_tab.h"
+    "../../../../src/oblib/lib/charset/ob_ctype_utf8_tab.h"
 ));
 
 const fn read_general_weights(source: &[u8]) -> WeightTable {

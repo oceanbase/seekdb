@@ -11,7 +11,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     crate_features = ["cxx"],
-    deps = all_crate_deps(normal = True) + ["//rust/shared/sql-decimal:sql_decimal", "//rust/shared/sql-types:sql_types"],
+    deps = all_crate_deps(normal = True) + ["//rust/shared/row-data:row_data", "//rust/shared/sql-decimal:sql_decimal", "//rust/shared/sql-types:sql_types"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
 )

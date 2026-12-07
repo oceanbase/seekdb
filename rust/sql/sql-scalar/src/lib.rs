@@ -21,311 +21,110 @@ use std::sync::Arc;
 mod bridge;
 use sql_types::collation;
 
-/// Compare identifiers or other text whose trailing bytes are significant.
-pub fn compare_text_no_pad(collation: sql_types::TextCollation, left: &[u8], right: &[u8]) -> std::cmp::Ordering {
-    collation::compare_no_pad(collation, left, right)
-}
-
 mod enumset;
-mod row;
-mod temporal;
-pub use row::{ColumnDesc, OwnedRow, Row, RowLayout};
+pub use row_data::{
+    CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
+    NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TemporalContext, TimestampTimeZone,
+    Truth, Value, ValueRef,
+};
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
     SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
-pub use enumset::EnumSetInner;
-pub use temporal::{
-    CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
-    TemporalContext, TimestampTimeZone,
-};
 
-/// An owned scalar payload for evaluation or as input to a typed write.
-/// The slot's logical type carries width and nullability, even for NULL.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Null,
-    Signed(i64),
-    Unsigned(u64),
-    Bit(u64),
-    Float32(f32),
-    Float64(f64),
-    Temporal(Temporal),
-    Decimal(Arc<Decimal>),
-    Enum(u16),
-    Set(u64),
-    EnumSetInner(Arc<EnumSetInner>),
-    Binary(Arc<[u8]>),
-    Text(Arc<[u8]>, TextType),
-    /// A document in SeekDB's binary JSON format.
-    Json(Arc<[u8]>),
-    /// Spatial well-known binary, including its spatial reference header.
-    Geometry(Arc<[u8]>),
-}
-
-impl Value {
-    pub fn as_ref(&self) -> ValueRef<'_> {
-        match self {
-            Self::Null => ValueRef::Null,
-            Self::Signed(value) => ValueRef::Signed(*value),
-            Self::Unsigned(value) => ValueRef::Unsigned(*value),
-            Self::Bit(value) => ValueRef::Bit(*value),
-            Self::Float32(value) => ValueRef::Float32(*value),
-            Self::Float64(value) => ValueRef::Float64(*value),
-            Self::Temporal(value) => ValueRef::Temporal(*value),
-            Self::Decimal(value) => ValueRef::Decimal(value),
-            Self::Enum(value) => ValueRef::Enum(*value),
-            Self::Set(value) => ValueRef::Set(*value),
-            Self::EnumSetInner(value) => ValueRef::EnumSetInner(value),
-            Self::Binary(value) => ValueRef::Binary(value),
-            Self::Text(value, collation) => ValueRef::Text(value, *collation),
-            Self::Json(value) => ValueRef::Json(value),
-            Self::Geometry(value) => ValueRef::Geometry(value),
-        }
-    }
-
-    pub fn truth(&self) -> Result<Truth, Error> {
-        self.as_ref().truth()
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
-/// An inline scalar or variable-width payload borrowed from its row or value.
-/// Use [`Self::into_owned`] to retain the payload beyond that borrow.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ValueRef<'a> {
-    Null,
-    Signed(i64),
-    Unsigned(u64),
-    Bit(u64),
-    Float32(f32),
-    Float64(f64),
-    Temporal(Temporal),
-    Decimal(&'a Decimal),
-    Enum(u16),
-    Set(u64),
-    EnumSetInner(&'a EnumSetInner),
-    Binary(&'a [u8]),
-    Text(&'a [u8], TextType),
-    Json(&'a [u8]),
-    Geometry(&'a [u8]),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NullOrder {
-    First,
-    Last,
-}
-
-impl ValueRef<'_> {
-    pub fn into_owned(self) -> Value {
-        match self {
-            Self::Null => Value::Null,
-            Self::Signed(value) => Value::Signed(value),
-            Self::Unsigned(value) => Value::Unsigned(value),
-            Self::Bit(value) => Value::Bit(value),
-            Self::Float32(value) => Value::Float32(value),
-            Self::Float64(value) => Value::Float64(value),
-            Self::Temporal(value) => Value::Temporal(value),
-            Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
-            Self::Enum(value) => Value::Enum(value),
-            Self::Set(value) => Value::Set(value),
-            Self::EnumSetInner(value) => Value::EnumSetInner(Arc::new(value.clone())),
-            Self::Binary(value) => Value::Binary(Arc::from(value)),
-            Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
-            Self::Json(value) => Value::Json(Arc::from(value)),
-            Self::Geometry(value) => Value::Geometry(Arc::from(value)),
-        }
-    }
-
-    pub fn truth(self) -> Result<Truth, Error> {
-        match self {
-            Self::Null => Ok(Truth::Unknown),
-            Self::Signed(value) => Ok(Truth::from(value != 0)),
-            Self::Unsigned(value) | Self::Bit(value) => Ok(Truth::from(value != 0)),
-            Self::Float32(value) => Ok(Truth::from(value != 0.0)),
-            Self::Float64(value) => Ok(Truth::from(value != 0.0)),
-            Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
+fn compare_with_collation(
+    left: ValueRef<'_>,
+    right: ValueRef<'_>,
+    collation: Option<TextCollation>,
+) -> Result<Ordering, Error> {
+    match collation {
+        None => Ok(left.compare(right)?),
+        Some(collation) => match (left, right) {
+            (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
             _ => Err(Error::TypeMismatch),
-        }
-    }
-
-    /// Compare resolved non-NULL values. Arithmetic coercion and NULL placement
-    /// belong to the consuming operator.
-    pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
-        Ok(match (self, right) {
-            (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
-            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
-                left.cmp(&right)
-            }
-            (Self::Signed(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
-                compare_signed_unsigned(left, right)
-            }
-            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Signed(right)) => {
-                compare_signed_unsigned(right, left).reverse()
-            }
-            (Self::Float32(left), ValueRef::Float32(right)) => {
-                compare_float(f64::from(left), f64::from(right))
-            }
-            (Self::Float64(left), ValueRef::Float64(right)) => compare_float(left, right),
-            (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
-            (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
-            (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
-            (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
-                match ty.collation {
-                    SqlCollation::Native(collation) => collation::compare(collation, left, right),
-                    SqlCollation::Other(_) => return Err(Error::TypeMismatch),
-                }
-            }
-            _ => return Err(Error::TypeMismatch),
-        })
-    }
-
-    /// Compare SQL sort keys with explicit NULL placement. Text collation can
-    /// order two different byte sequences as equal.
-    pub fn compare_for_ordering(
-        self,
-        right: ValueRef<'_>,
-        nulls: NullOrder,
-    ) -> Result<Ordering, Error> {
-        let null_order = match nulls {
-            NullOrder::First => Ordering::Less,
-            NullOrder::Last => Ordering::Greater,
-        };
-        match (self, right) {
-            (Self::Null, ValueRef::Null) => Ok(Ordering::Equal),
-            (Self::Null, _) => Ok(null_order),
-            (_, ValueRef::Null) => Ok(null_order.reverse()),
-            _ => self.compare(right),
-        }
-    }
-
-    fn compare_with_collation(
-        self,
-        right: ValueRef<'_>,
-        collation: Option<TextCollation>,
-    ) -> Result<Ordering, Error> {
-        match collation {
-            None => self.compare(right),
-            Some(collation) => match (self, right) {
-                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
-                _ => Err(Error::TypeMismatch),
-            },
-        }
-    }
-
-    fn to_double(self) -> Result<f64, Error> {
-        match self {
-            Self::Signed(value) => Ok(value as f64),
-            Self::Unsigned(value) | Self::Bit(value) | Self::Set(value) => Ok(value as f64),
-            Self::Enum(value) => Ok(f64::from(value)),
-            Self::Float32(value) => Ok(f64::from(value)),
-            Self::Float64(value) => Ok(value),
-            Self::Decimal(value) => value.to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
-            _ => Err(Error::TypeMismatch),
-        }
-    }
-
-    fn equals_in_choice(
-        self,
-        right: ValueRef<'_>,
-        collation: Option<TextCollation>,
-        fixed_scale: Option<u8>,
-        zone: Option<&dyn TimestampTimeZone>,
-    ) -> Result<bool, Error> {
-        if let Some(scale) = fixed_scale {
-            return Ok(self.compare_fixed_double(right, scale)?.is_eq());
-        }
-        use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
-        Ok(match (self, right) {
-            (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
-                compare_float(self.to_double()?, right.to_double()?).is_eq()
-            }
-            (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
-                Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-            }
-            (Unsigned(value) | Bit(value), DecimalValue(decimal))
-            | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
-                Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-            }
-            (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare_in_choice(right, zone)?.is_eq(),
-            _ => self.compare_with_collation(right, collation)?.is_eq(),
-        })
-    }
-
-    fn compare_fixed_double(self, right: ValueRef<'_>, scale: u8) -> Result<Ordering, Error> {
-        const POWERS: [f64; 31] = [
-            1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
-            1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25,
-            1e26, 1e27, 1e28, 1e29, 1e30, 1e31,
-        ];
-        let tolerance = 5.0 / POWERS.get(usize::from(scale)).ok_or(Error::TypeMismatch)?;
-        let left = self.to_double()?;
-        let right = right.to_double()?;
-        Ok(if (left - right).abs() < tolerance { Ordering::Equal } else { compare_float(left, right) })
-    }
-
-    fn compare_bound(
-        self,
-        bound: ValueRef<'_>,
-        collation: Option<TextCollation>,
-        fixed_scale: Option<u8>,
-    ) -> Result<Ordering, Error> {
-        match fixed_scale {
-            Some(scale) => self.compare_fixed_double(bound, scale),
-            None => self.compare_with_collation(bound, collation),
-        }
-    }
-
-    fn integer_bits(self) -> Result<u64, Error> {
-        match self {
-            Self::Signed(value) => Ok(value as u64),
-            Self::Unsigned(value) | Self::Bit(value) => Ok(value),
-            _ => Err(Error::TypeMismatch),
-        }
+        },
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Truth {
-    False,
-    True,
-    Unknown,
+fn equals_in_choice(
+    left: ValueRef<'_>,
+    right: ValueRef<'_>,
+    collation: Option<TextCollation>,
+    fixed_scale: Option<u8>,
+    zone: Option<&dyn TimestampTimeZone>,
+) -> Result<bool, Error> {
+    if let Some(scale) = fixed_scale {
+        return Ok(compare_fixed_double(left, right, scale)?.is_eq());
+    }
+    use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+    Ok(match (left, right) {
+        (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
+            ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?.is_eq()
+        }
+        (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
+            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+        }
+        (Unsigned(value) | Bit(value), DecimalValue(decimal))
+        | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
+            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+        }
+        (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?.is_eq(),
+        _ => compare_with_collation(left, right, collation)?.is_eq(),
+    })
 }
 
-impl Truth {
-    fn negated(self) -> Self {
-        match self {
-            Self::False => Self::True,
-            Self::True => Self::False,
-            Self::Unknown => Self::Unknown,
-        }
+fn compare_fixed_double(left: ValueRef<'_>, right: ValueRef<'_>, scale: u8) -> Result<Ordering, Error> {
+    const POWERS: [f64; 31] = [
+        1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
+        1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25,
+        1e26, 1e27, 1e28, 1e29, 1e30, 1e31,
+    ];
+    let tolerance = 5.0 / POWERS.get(usize::from(scale)).ok_or(Error::TypeMismatch)?;
+    let left = left.to_double()?;
+    let right = right.to_double()?;
+    Ok(if (left - right).abs() < tolerance { Ordering::Equal } else { ValueRef::Float64(left).compare(ValueRef::Float64(right))? })
+}
+
+fn compare_bound(
+    left: ValueRef<'_>,
+    bound: ValueRef<'_>,
+    collation: Option<TextCollation>,
+    fixed_scale: Option<u8>,
+) -> Result<Ordering, Error> {
+    match fixed_scale {
+        Some(scale) => compare_fixed_double(left, bound, scale),
+        None => compare_with_collation(left, bound, collation),
     }
 }
 
-impl From<bool> for Truth {
-    fn from(value: bool) -> Self {
-        if value {
-            Self::True
-        } else {
-            Self::False
-        }
+fn compare_temporal_in_choice(
+    left: Temporal,
+    right: Temporal,
+    zone: Option<&dyn TimestampTimeZone>,
+) -> Result<Ordering, Error> {
+    // Two distinct UTC instants can have the same local time after a clock change.
+    if let Some(ordering) = left.compare(right) {
+        return Ok(ordering);
     }
-}
-
-impl From<Truth> for Value {
-    fn from(truth: Truth) -> Self {
-        match truth {
-            Truth::False => Self::Signed(0),
-            Truth::True => Self::Signed(1),
-            Truth::Unknown => Self::Null,
-        }
-    }
+    let dates = match (left, right) {
+        (Temporal::CalendarDate(_) | Temporal::CalendarDateTime(_), _)
+        | (_, Temporal::CalendarDate(_) | Temporal::CalendarDateTime(_)) => DateRepresentation::Calendar,
+        _ => DateRepresentation::Epoch,
+    };
+    let precision = FractionalSecondsPrecision::new(u64::from(FractionalSecondsPrecision::MAX))
+        .expect("maximum fractional precision is valid");
+    let as_datetime = |value: Temporal| {
+        value.assign(
+            TemporalType::DateTime(precision),
+            FractionalSecondsMode::Round,
+            dates,
+            TemporalContext { time_zone: zone, ..TemporalContext::default() },
+            OverflowPolicy::Error,
+        )?.ok_or(Error::InvalidTemporal)
+    };
+    as_datetime(left)?.compare(as_datetime(right)?).ok_or(Error::TypeMismatch)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -377,6 +176,20 @@ pub enum Error {
         width: IntegerWidth,
         value: u64,
     },
+}
+
+impl From<row_data::Error> for Error {
+    fn from(error: row_data::Error) -> Self {
+        match error {
+            row_data::Error::InvalidRow => Self::InvalidRow,
+            row_data::Error::MissingInput => Self::MissingInput,
+            row_data::Error::TypeMismatch => Self::TypeMismatch,
+            row_data::Error::FloatOutOfRange => Self::FloatOutOfRange,
+            row_data::Error::InvalidTemporal => Self::InvalidTemporal,
+            row_data::Error::MissingStatementTimestamp => Self::InvalidProgram,
+            row_data::Error::UnexpectedTimeZoneTransition => Self::UnexpectedTimeZoneTransition,
+        }
+    }
 }
 
 pub fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
@@ -476,12 +289,6 @@ fn floating_to_integer(
         return Err(Error::FloatOutOfRange);
     }
     cast_integer(target, &value, overflow)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OverflowPolicy {
-    Clamp,
-    Error,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -718,9 +525,9 @@ impl BinaryOp {
             }
             Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
             CompareText(op, collation) => {
-                op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)
+                op.test(compare_with_collation(left.as_ref(), right.as_ref(), Some(collation))?)
             }
-            CompareFixedDouble(op, scale) => op.test(left.as_ref().compare_fixed_double(right.as_ref(), scale)?),
+            CompareFixedDouble(op, scale) => op.test(compare_fixed_double(left.as_ref(), right.as_ref(), scale)?),
             Bitwise(op) => {
                 let left = left.as_ref().integer_bits()?;
                 let right = right.as_ref().integer_bits()?;
@@ -825,18 +632,6 @@ impl BinaryOp {
         };
         Ok(Truth::from(predicate).into())
     }
-}
-
-fn compare_signed_unsigned(left: i64, right: u64) -> Ordering {
-    match u64::try_from(left) {
-        Ok(left) => left.cmp(&right),
-        Err(_) => Ordering::Less,
-    }
-}
-
-fn compare_float(left: f64, right: f64) -> Ordering {
-    left.partial_cmp(&right)
-        .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
 }
 
 fn checked_floating_range(
@@ -1270,7 +1065,7 @@ impl Program {
     }
 
     pub fn evaluate_row(&self, root: NodeId, row: &impl Row) -> Result<Value, Error> {
-        self.evaluate_input(root, &|slot| row.value(slot).map(ValueRef::into_owned), TemporalContext::default())
+        self.evaluate_input(root, &|slot| Ok(row.value(slot)?.into_owned()), TemporalContext::default())
     }
 
     fn evaluate_input(
@@ -1344,9 +1139,9 @@ impl Program {
                 let upper = child(*upper)?;
                 let value = value.as_ref();
                 let result = if (!lower.is_null()
-                    && value.compare_bound(lower.as_ref(), *collation, fixed_scales[0])?.is_lt())
+                    && compare_bound(value, lower.as_ref(), *collation, fixed_scales[0])?.is_lt())
                     || (!upper.is_null()
-                        && value.compare_bound(upper.as_ref(), *collation, fixed_scales[1])?.is_gt())
+                        && compare_bound(value, upper.as_ref(), *collation, fixed_scales[1])?.is_gt())
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {
@@ -1366,8 +1161,8 @@ impl Program {
                     let member = child(id)?;
                     if member.is_null() {
                         contains_null = true;
-                    } else if value.as_ref().equals_in_choice(
-                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
+                    } else if equals_in_choice(
+                        value.as_ref(), member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
                     )? {
                         return Ok(Truth::from(!*negated).into());
                     }
@@ -1401,7 +1196,7 @@ impl Program {
             }
             Node::ToDouble(id) => match child(*id)? {
                 Value::Null => Ok(Value::Null),
-                value => value.as_ref().to_double().map(Value::Float64),
+                value => Ok(Value::Float64(value.as_ref().to_double()?)),
             },
             Node::ToFloat { input, overflow } => {
                 assign_floating(child(*input)?, FloatingType::SINGLE, *overflow)
@@ -1622,8 +1417,8 @@ impl Program {
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
-                        Some((selector, collation)) => selector.as_ref()
-                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
+                        Some((selector, collation)) => equals_in_choice(
+                            selector.as_ref(), condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
                     };
                     if matches {
                         selected = Some(value);

@@ -142,35 +142,7 @@ impl Temporal {
         })
     }
 
-    pub(crate) fn compare_in_choice(
-        self,
-        right: Self,
-        zone: Option<&dyn TimestampTimeZone>,
-    ) -> Result<Ordering, Error> {
-        // Two distinct UTC instants can have the same local time after a clock change.
-        if let Some(ordering) = self.compare(right) {
-            return Ok(ordering);
-        }
-        let dates = match (self, right) {
-            (Self::CalendarDate(_) | Self::CalendarDateTime(_), _)
-            | (_, Self::CalendarDate(_) | Self::CalendarDateTime(_)) => DateRepresentation::Calendar,
-            _ => DateRepresentation::Epoch,
-        };
-        let precision = FractionalSecondsPrecision::new(u64::from(FractionalSecondsPrecision::MAX))
-            .expect("maximum fractional precision is valid");
-        let as_datetime = |value: Self| {
-            value.assign(
-                TemporalType::DateTime(precision),
-                FractionalSecondsMode::Round,
-                dates,
-                TemporalContext { time_zone: zone, ..TemporalContext::default() },
-                OverflowPolicy::Error,
-            )?.ok_or(Error::InvalidTemporal)
-        };
-        as_datetime(self)?.compare(as_datetime(right)?).ok_or(Error::TypeMismatch)
-    }
-
-    pub(crate) fn assign(
+    pub fn assign(
         self,
         target: TemporalType,
         mode: FractionalSecondsMode,
@@ -316,7 +288,7 @@ fn parse_clock(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)
 }
 
 fn local_datetime_from_time(duration: i64, context: TemporalContext<'_>) -> Result<i64, Error> {
-    let now = context.statement_timestamp.ok_or(Error::InvalidProgram)?;
+    let now = context.statement_timestamp.ok_or(Error::MissingStatementTimestamp)?;
     let local = shift_by_zone(now, context.time_zone, true)?;
     let days = local / MICROS_PER_DAY;
     // The SQL TIME cast uses truncating division, then subtracts a day for a negative quotient.

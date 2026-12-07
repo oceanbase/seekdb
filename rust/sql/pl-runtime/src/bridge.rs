@@ -2561,22 +2561,22 @@ fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i
 }
 
 impl ffi::ObTimeZoneInfo {
-    fn offset_at(&self, seconds: i64, from_utc: bool) -> Result<i32, sql_scalar::Error> {
+    fn offset_at(&self, seconds: i64, from_utc: bool) -> Result<i32, row_data::Error> {
         let mut offset = 0;
         match ffi::time_zone_offset(self, seconds, from_utc, &mut offset) {
             ffi::TimeZoneLookup::Found => Ok(offset),
-            ffi::TimeZoneLookup::InvalidLocalTime => Err(sql_scalar::Error::InvalidTemporal),
-            _ => Err(sql_scalar::Error::TypeMismatch),
+            ffi::TimeZoneLookup::InvalidLocalTime => Err(row_data::Error::InvalidTemporal),
+            _ => Err(row_data::Error::TypeMismatch),
         }
     }
 }
 
-impl sql_scalar::TimestampTimeZone for ffi::ObTimeZoneInfo {
-    fn offset_at_utc(&self, seconds: i64) -> Result<i32, sql_scalar::Error> {
+impl row_data::TimestampTimeZone for ffi::ObTimeZoneInfo {
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, row_data::Error> {
         self.offset_at(seconds, true)
     }
 
-    fn offset_at_local(&self, seconds: i64) -> Result<i32, sql_scalar::Error> {
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, row_data::Error> {
         self.offset_at(seconds, false)
     }
 }

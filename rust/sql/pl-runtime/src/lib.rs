@@ -411,7 +411,7 @@ impl Frame {
                 otherwise,
             } => {
                 let condition = eval(*condition)
-                    .and_then(|value| value.truth())
+                    .and_then(|value| Ok(value.truth()?))
                     .map_err(Fault::Scalar)?;
                 if condition != Truth::True {
                     next = *otherwise;
