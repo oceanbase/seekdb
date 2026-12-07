@@ -20,6 +20,7 @@
 #include "rust/config.h"
 #include "ob_tx_data_allocator.h"
 #include "lib/alloc/alloc_func.h"
+#include "lib/worker.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -93,7 +94,7 @@ int ObTxDataOpAllocator::init()
 
 void *ObTxDataOpAllocator::alloc(const int64_t size)
 {
-  int64_t abs_expire_time = THIS_WORKER.get_timeout_ts();
+  const int64_t abs_expire_time = lib::Worker::deadline_for_thread();
   void * buf = alloc(size, abs_expire_time);
   if (OB_NOT_NULL(buf)) {
     local_alloc_size_ += size;
