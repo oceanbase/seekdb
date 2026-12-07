@@ -2322,41 +2322,6 @@ int ObDDLResolver::init_empty_session(const common::ObTimeZoneInfoWrap &tz_info_
   return ret;
 }
 
-int ObDDLResolver::reformat_generated_column_expr(ObObj &default_value,
-                                                  const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                                  const ObLocalSessionVar &local_session_var,
-                                                  ObIAllocator &allocator,
-                                                  ObTableSchema &table_schema,
-                                                  ObColumnSchemaV2 &column,
-                                                  const ObSQLMode sql_mode,
-                                                  ObSchemaChecker *schema_checker)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObColumnSchemaV2 *> dummy_array;
-  ObString expr_str;
-  ObRawExpr *expr = NULL;
-  ObRawExprFactory expr_factory(allocator);
-  SMART_VARS_3((ObSQLSessionInfo, empty_session), (ObExecContext, exec_ctx, allocator),
-               (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
-    LinkExecCtxGuard link_guard(empty_session, exec_ctx);
-    if (OB_FAIL(init_empty_session(tz_info_wrap,
-                                   &local_session_var,
-                                   allocator,
-                                   table_schema,
-                                   sql_mode,
-                                   schema_checker,
-                                   empty_session))) {
-    } else if (FALSE_IT(exec_ctx.set_physical_plan_ctx(&phy_plan_ctx))) {
-    } else if (FALSE_IT(exec_ctx.set_my_session(&empty_session))) {
-    } else if (OB_FAIL(default_value.get_string(expr_str))) {
-    } else if (OB_FAIL(resolve_generated_column_expr(expr_str, allocator, table_schema, dummy_array, column,
-                                          &empty_session, schema_checker, expr, expr_factory))) {
-    }
-    exec_ctx.set_physical_plan_ctx(NULL);
-  }
-  return ret;
-}
-
 
 int ObDDLResolver::resolve_generated_column_expr(ObString &expr_str,
                                        ObIAllocator &allocator,

@@ -9460,16 +9460,10 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
           case OB_DDL_MODIFY_COLUMN: {
             orig_column_schema = new_table_schema.get_column_schema(orig_column_name);
             ObColumnNameHashWrapper orig_column_key(orig_column_name);
-            if (alter_column_schema->is_generated_column()
-                && OB_FAIL(ObDDLResolver::reformat_generated_column_expr(
-                                                alter_column_schema->get_cur_default_value(),
-                                                tz_info_wrap,
-                                                orig_column_schema->get_local_session_var(),
-                                                allocator,
-                                                new_table_schema,
-                                                *alter_column_schema,
-                                                alter_table_schema.get_sql_mode(),
-                                                &schema_checker))) {
+            if (alter_column_schema->is_generated_column()) {
+              // TODO: Rebind the stored expression against the altered schema in Rust.
+              ret = OB_NOT_SUPPORTED;
+              LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modifying a generated column expression");
             } else if (OB_FAIL(pre_check_orig_column_schema(*alter_column_schema,
                                                             origin_table_schema,
                                                             update_column_name_set))) {
@@ -20840,11 +20834,10 @@ int ObDDLService::prepare_change_modify_column_offline(AlterColumnSchema &alter_
   }
   if (OB_FAIL(ret)) {
     // do nothing
-  } else if (alter_column_schema.is_generated_column()
-             && OB_FAIL(ObDDLResolver::reformat_generated_column_expr(
-               alter_column_schema.get_cur_default_value(), tz_info_wrap, alter_table_arg.local_session_var_,
-               allocator, new_table_schema, alter_column_schema, alter_table_schema.get_sql_mode(),
-               &schema_checker))) {
+  } else if (alter_column_schema.is_generated_column()) {
+    // TODO: Rebind the stored expression against the altered schema in Rust.
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modifying a generated column expression");
   } else if (OB_FAIL(pre_check_orig_column_schema(alter_column_schema, origin_table_schema,
                                                   update_column_name_set))) {
   } else if ((need_update_default || need_update_local_var)

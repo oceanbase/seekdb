@@ -225,14 +225,6 @@ public:
                                 const ObSQLMode sql_mode,
                                 ObSchemaChecker *schema_checker,
                                 ObSQLSessionInfo &session_info);
-  static int reformat_generated_column_expr(ObObj &default_value,
-                                            const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                            const ObLocalSessionVar &local_session_var,
-                                            common::ObIAllocator &allocator,
-                                            share::schema::ObTableSchema &table_schema,
-                                            share::schema::ObColumnSchemaV2 &column,
-                                            const ObSQLMode sql_mode,
-                                            ObSchemaChecker *schema_checker);
   static int resolve_generated_column_expr(
       ObString &expr_str,
       common::ObIAllocator &allocator,
