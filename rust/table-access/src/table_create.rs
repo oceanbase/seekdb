@@ -199,6 +199,10 @@ pub fn stage(statement: &mut Statement<'_>, relation: &Relation<'_>) -> Result<(
     let mut previous = zero;
     for (slot, column) in relation.columns.iter().enumerate() {
         let (data_type, collation) = column.kind.catalog_type();
+        let length = match column.kind {
+            ColumnKind::Signed(_) => 0,
+            ColumnKind::Varbinary | ColumnKind::Utf8mb4 => i64::from(column.length),
+        };
         let id = Integer(integer_id(column.id)?);
         let rowkey_position = if is_index {
             slot as i64 + 1
@@ -214,7 +218,7 @@ pub fn stage(statement: &mut Statement<'_>, relation: &Relation<'_>) -> Result<(
             ("index_position", Integer(i64::from(is_index && slot == 0))),
             ("partition_key_position", zero),
             ("data_type", Integer(data_type)),
-            ("data_length", Integer(i64::from(column.length))),
+            ("data_length", Integer(length)),
             ("data_precision", absent),
             ("data_scale", absent),
             ("zero_fill", zero),
