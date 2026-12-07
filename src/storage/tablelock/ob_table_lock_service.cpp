@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "rust/table_access.h"
 #include "data_plane/tablelock/ob_table_lock.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tablelock/ob_table_lock_local_executor.h"
@@ -377,8 +378,18 @@ int ObTableLockService::server_module_init(
   return lock_service->init(session_service);
 }
 
+int ObTableLockService::server_module_init(ObTableLockService *&lock_service)
+{
+  return lock_service->init_(nullptr);
+}
+
 int ObTableLockService::init(
     query::ObIDeadlockSessionService &session_service)
+{
+  return init_(&session_service);
+}
+
+int ObTableLockService::init_(query::ObIDeadlockSessionService *session_service)
 {
   int ret = OB_SUCCESS;
 
@@ -388,7 +399,7 @@ int ObTableLockService::init(
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid argument", K(ret), K(GCTX.self_addr()));
   } else {
-    session_service_ = &session_service;
+    session_service_ = session_service;
     is_inited_ = true;
   }
 
@@ -1129,16 +1140,12 @@ int ObTableLockService::batch_pre_check_lock_(ObTableLockCtx &ctx,
 
 int ObTableLockService::deal_with_deadlock_(ObTableLockCtx &ctx)
 {
-  int ret = OB_SUCCESS;
-  const uint32_t sess_id = ctx.tx_desc_->get_session_id();
-  if (OB_ISNULL(session_service_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = ObTransDeadlockDetectorAdapter::kill_tx(*session_service_, sess_id);
+  // This lock task selected its own transaction as the victim and still
+  // owns the descriptor. A Rust connection consumes the lock error directly.
+  if (session_service_ == nullptr) {
+    return data_plane::abort_transaction_for_error(*ctx.tx_desc_, OB_DEAD_LOCK);
   }
-  if (!OB_SUCC(ret)) {
-  }
-  return ret;
+  return ObTransDeadlockDetectorAdapter::kill_tx(*session_service_, ctx.tx_desc_->get_session_id());
 }
 
 int ObTableLockService::get_table_partition_level_(const ObTableID table_id,

@@ -1160,14 +1160,8 @@ int ObServer::obs_init_modules()
       mods_lock_wait_mgr_, session_mgr_, *this))) {
     SERVER_LOG(WARN, "mods_lock_wait_mgr_ fail", KR(ret));
   }
-  if (OB_SUCC(ret) &&
-      (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()) ||
-       OB_FAIL(ObTableLockService::server_module_init(
-           mods_table_lock_service_, *::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>())))) {
-    if (OB_SUCC(ret)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    SERVER_LOG(WARN, "mods_table_lock_service_ fail", KR(ret), KP(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()));
+  if (OB_SUCC(ret) && OB_FAIL(ObTableLockService::server_module_init(mods_table_lock_service_))) {
+    SERVER_LOG(WARN, "mods_table_lock_service_ fail", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(rootserver::ObPrimaryMajorFreezeService::server_module_init(mods_primary_major_freeze_service_))) { SERVER_LOG(WARN, "mods_primary_major_freeze_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(rootserver::ObRestoreMajorFreezeService::server_module_init(mods_restore_major_freeze_service_))) { SERVER_LOG(WARN, "mods_restore_major_freeze_service_ fail", KR(ret)); }

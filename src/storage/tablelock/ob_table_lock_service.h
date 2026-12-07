@@ -234,6 +234,7 @@ public:
   static int server_module_init(
       ObTableLockService* &lock_service,
       query::ObIDeadlockSessionService &session_service);
+  static int server_module_init(ObTableLockService *&lock_service);
   int start();
   void stop();
   void wait();
@@ -433,6 +434,7 @@ private:
                       const ObLockSet &lock_set);
   int batch_pre_check_lock_(ObTableLockCtx &ctx,
                             const ObLockSet &lock_set);
+  int init_(query::ObIDeadlockSessionService *session_service);
   // used by deadlock detector.
   int deal_with_deadlock_(ObTableLockCtx &ctx);
   int get_table_partition_level_(const ObTableID table_id, ObPartitionLevel &part_level);
