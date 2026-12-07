@@ -3240,6 +3240,17 @@ mod ffi {
         id: u64,
     }
 
+    enum GeneratedDependencyStatus { Ok, Syntax, StackLimit, QualifiedColumn, MissingColumn }
+    struct GeneratedDependencies {
+        columns: Vec<String>,
+        function: String,
+        json_query: bool,
+        status: GeneratedDependencyStatus,
+        error_source: Vec<u8>,
+        error_start: usize,
+        error_end: usize,
+    }
+
     struct StoredExpressionColumn {
         name: Vec<u8>,
         start: usize,
@@ -3987,6 +3998,30 @@ mod ffi {
         status: PartitionFunctionStatus,
         kind: BoundPartitionFunction,
     }
+    enum PartitionOp {
+        Column, Integer, Unsigned, Decimal, Double, String, NationalString, Binary, Null, Boolean,
+        Date, Time, Timestamp, DateUnit, Tuple, Call, Add, Subtract, Multiply, IntegerDivide, Modulo,
+        Positive, Negative, LogicalNot, BitwiseNot,
+        Divide, BitOr, BitAnd, BitXor, ShiftLeft, ShiftRight, Concat, Equal, NullSafeEqual, NotEqual, Less, LessEqual, Greater, GreaterEqual, LogicalAnd, LogicalOr, LogicalXor,
+        SimpleCase, SearchedCase, Is, IsNot, CastSigned, CastUnsigned, CastDecimal, CastFloat, CastDouble,
+        CastJson, CastDate, CastTime, CastDateTime, CastYear, CastChar, CastBinary, CastVarBinary,
+    }
+    #[derive(Default)]
+    struct SchemaCastType { length: i32, precision: i16, scale: i16 }
+    struct PartitionStep {
+        cast: SchemaCastType,
+        operation: PartitionOp,
+        arity: usize,
+        integer: u64,
+        value: Vec<u8>,
+        charset: String,
+    }
+    enum PartitionProgramStatus { Ok, Syntax, StackLimit, InvalidExpression, OutOfMemory }
+    struct PartitionProgram {
+        status: PartitionProgramStatus,
+        steps: Vec<PartitionStep>,
+    }
+
     enum StoredPartitionFunctionKind { Hash, ExplicitKey, Other }
     struct StoredPartitionFunctionSource { text: Vec<u8>, allocation_failed: bool }
 
@@ -5250,6 +5285,9 @@ mod ffi {
         error_end: usize,
     }
     extern "Rust" {
+        fn compile_schema_column(source: &[u8], mode: SqlTextMode, bounds: CatalogStackBounds) -> PartitionProgram;
+        fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SqlTextMode,
+                                    bounds: CatalogStackBounds) -> PartitionProgram;
         fn ddl_text_prefix(sql: &[u8], mode: SqlTextMode, bounds: SqlTextStackBounds) -> DdlTextPrefix;
         fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: SqlTextMode) -> OutlineText;
         fn statement_digest_text(sql: &[u8], mode: SqlTextMode, preserve_case: bool,
@@ -5538,6 +5576,7 @@ mod ffi {
         fn plan_new_column_checks(catalog: &CheckRefillCatalog, count: usize) -> CheckRefillPlan;
         fn refill_new_column_checks(writer: Pin<&mut CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32;
         fn refill_table_checks(writer: Pin<&mut CheckRefillWriter>, count: usize) -> i32;
+        fn generated_dependencies(source: &[u8], bounds: CatalogStackBounds) -> GeneratedDependencies;
         fn read_catalog_expression(source: &[u8], form: StoredExpressionForm, mode: SqlTextMode, bounds: CatalogStackBounds) -> StoredExpressionText;
         fn rename_expression_columns(catalog: &ColumnRenameCatalog, check: &StoredExpressionText, new_name: &[u8]) -> RenamedExpression;
         fn rewrite_renamed_checks(
@@ -9163,6 +9202,40 @@ fn refill_new_column_checks(writer: Pin<&mut ffi::CheckRefillWriter>, slots: &[u
 fn refill_table_checks(writer: Pin<&mut ffi::CheckRefillWriter>, count: usize) -> i32 {
     crate::check_constraint::refill_table(&mut CheckRefillWire(writer), count)
         .map_or_else(check_catalog_error, |()| 0)
+}
+
+fn generated_dependencies(source: &[u8], bounds: ffi::CatalogStackBounds) -> ffi::GeneratedDependencies {
+    use ffi::GeneratedDependencyStatus as Status;
+    use sql_parser::ExpressionRootFunction;
+    let mut result = ffi::GeneratedDependencies {
+        columns: Vec::new(), function: String::new(), json_query: false, status: Status::Ok,
+        error_source: Vec::new(), error_start: 0, error_end: 0,
+    };
+    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    match sql_parser::inspect_expression(source, Default::default(), bounds) {
+        Ok(info) => {
+            match sql_parser::expression_root_function(&info) {
+                ExpressionRootFunction::JsonQuery => result.json_query = true,
+                ExpressionRootFunction::Builtin => result.function = info.function_name,
+                ExpressionRootFunction::Other => {}
+            }
+            for column in info.columns {
+                let mut names = column.parts.into_iter();
+                match (names.next(), names.next(), column.wildcard) {
+                    (Some(name), None, false) => result.columns.push(name),
+                    (Some(_), _, _) => { result.status = Status::QualifiedColumn; break; }
+                    (None, _, _) => { result.status = Status::MissingColumn; break; }
+                }
+            }
+        }
+        Err(error) => {
+            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
+            result.error_start = error.diagnostic.span.start;
+            result.error_end = error.diagnostic.span.end;
+            result.error_source = error.expanded_sql;
+        }
+    }
+    result
 }
 
 fn read_catalog_expression(source: &[u8], form: ffi::StoredExpressionForm, mode: ffi::SqlTextMode, bounds: ffi::CatalogStackBounds) -> ffi::StoredExpressionText {
@@ -15311,6 +15384,7 @@ impl From<ffi::SqlTextMode> for sql_parser::SqlMode {
     }
 }
 
+
 fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ffi::OutlineText {
     use crate::catalog_outline::OutlineError;
     let (status, text) = match crate::catalog_outline::render(sql, hint, mode.into()) {
@@ -15320,6 +15394,13 @@ fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ff
     };
     ffi::OutlineText { status, text }
 }
+
+#[path = "schema_scalar_forms.rs"]
+mod schema_scalar_forms;
+#[path = "stored_partition.rs"]
+mod stored_partition;
+use stored_partition::{compile_schema_column, compile_stored_partition};
+
 
 fn ddl_text_prefix(sql: &[u8], mode: ffi::SqlTextMode, bounds: ffi::SqlTextStackBounds) -> ffi::DdlTextPrefix {
     if sql_parser::is_single_statement(sql) {

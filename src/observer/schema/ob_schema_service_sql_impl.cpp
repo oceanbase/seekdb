@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "sql/generated_dependencies.h"
 #include "rust/config.h"
 #include "rust/native_sql.h"
 #include "rust/table_access.h"
@@ -3367,7 +3368,7 @@ int ObSchemaRetrieveUtils::cascaded_generated_column(ObTableSchema &table_schema
     }
 
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(ObResolverUtils::resolve_generated_column_info(col_def, allocator,
+      if (OB_FAIL(sql::read_generated_dependencies(col_def, allocator,
           root_expr_type, columns_names))) {
       } else if (T_FUN_SYS_VEC_IVF_CENTER_ID == root_expr_type) {
         column.add_column_flag(GENERATED_VEC_IVF_CENTER_ID_COLUMN_FLAG);

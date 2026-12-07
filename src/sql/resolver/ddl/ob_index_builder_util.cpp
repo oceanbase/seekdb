@@ -21,7 +21,7 @@
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/session/ob_local_session_var.h"
 namespace oceanbase
@@ -934,8 +934,10 @@ int ObIndexBuilderUtil::generate_prefix_column(
     if (OB_ISNULL(old_column = data_schema.get_column_schema(sort_item.column_name_))) {
       ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
       LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-    } else if (OB_FAIL(sql::ObDDLResolver::check_index_prefix(
-        sort_item.prefix_len_, *old_column, old_column->is_generated_column()))) {
+    } else if (OB_FAIL(sql::DdlSchemaUtils::report_index_key_error(
+        command::index_prefix_column(sort_item.prefix_len_, old_column->get_data_length(),
+            old_column->get_data_type_class() == ObStringTC, old_column->get_data_type_class() == ObTextTC,
+            old_column->is_generated_column()), old_column->get_column_name_str()))) {
     } else if (OB_FAIL(databuff_printf(col_name_buf, OB_MAX_COLUMN_NAMES_LENGTH, name_pos, "__substr%d_%" PRId64 "",
                                        sort_item.prefix_len_, old_column->get_column_id()))) {
     } else if ((prefix_col = data_schema.get_column_schema(ObString(name_pos, col_name_buf))) != NULL) {
