@@ -2949,9 +2949,15 @@ int ObServerSchemaService::refresh_increment_all_schema_(
       const int64_t &local_schema_version,
       ObSchemaMgr *&schema_mgr_for_cache)
 {
-  int ret = OB_SUCCESS;
   const int64_t fetch_version = std::max(core_schema_version, schema_version_in_inner_table);
-  
+  return apply_catalog_log_window(schema_status, sql_client, local_schema_version,
+      fetch_version, schema_mgr_for_cache);
+}
+
+int ObServerSchemaService::apply_catalog_log_window(const ObRefreshSchemaStatus &schema_status,
+    ObMySQLProxy &sql_client, int64_t from, int64_t through, ObSchemaMgr *&schema_mgr_for_cache)
+{
+  int ret = OB_SUCCESS;
   ObSchemaService::SchemaOperationSetWithAlloc schema_operations;
   if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -2959,22 +2965,21 @@ int ObServerSchemaService::refresh_increment_all_schema_(
   } else if (OB_ISNULL(schema_mgr_for_cache)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObSchemaService::read_ddl_operations(schema_status,
-          local_schema_version, fetch_version, schema_operations))) {
+          from, through, schema_operations))) {
   } else if (schema_operations.count() > 0) {
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
       if (OB_FAIL(replay_log(*schema_mgr_for_cache, schema_operations, all_keys))) {
       } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status,
-              *schema_mgr_for_cache, fetch_version, all_keys))){
+              *schema_mgr_for_cache, through, all_keys))){
       }
     }
   }
   if (OB_SUCC(ret)) {
-    schema_mgr_for_cache->set_schema_version(fetch_version);
+    schema_mgr_for_cache->set_schema_version(through);
     if (OB_FAIL(publish_schema())) {
     } else {
-      LOG_INFO("change schema version", K(schema_status),
-          K(schema_version_in_inner_table), K(core_schema_version));
+      LOG_INFO("change schema version", K(schema_status), K(from), K(through));
     }
   }
   return ret;

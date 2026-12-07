@@ -40,6 +40,7 @@ namespace oceanbase::table_access
 
 struct SchemaStatusValues;
 struct StoredSchemaStatus;
+struct CatalogIncrementalState;
 
 // Available only during the synchronous callback while the persistence lock
 // is held. Cache readers can still take the independent cache lock.
@@ -68,7 +69,18 @@ public:
   int32_t read_target_version(int64_t &version) const noexcept;
   int64_t refreshed_version() const noexcept;
   int32_t apply_full() noexcept;
-  int32_t apply_incremental() noexcept;
+  int32_t begin_incremental(CatalogIncrementalState &state) const noexcept;
+  int32_t check_refresh_running() const noexcept;
+  int64_t refresh_clock_micros() const noexcept;
+  int32_t read_catalog_versions(int64_t &core, int64_t &system) const noexcept;
+  int32_t read_core_version(int64_t &core) const noexcept;
+  int32_t read_system_changes(int64_t from, int64_t through, bool &changed) const noexcept;
+  int32_t apply_core_version(int64_t version) noexcept;
+  int32_t apply_system_version(int64_t version) noexcept;
+  int32_t apply_catalog_delta(int64_t from, int64_t through) noexcept;
+  int32_t read_cache_version(int64_t &version) const noexcept;
+  void restore_cache_version(int64_t version) noexcept;
+  void record_incremental_success(int64_t started_at) noexcept;
   int32_t publish_version(int64_t version) noexcept;
 
 private:

@@ -132,6 +132,12 @@ fn seek_index_page(
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
 pub(crate) mod ffi {
+    struct CatalogIncrementalState {
+        local_version: i64,
+        bootstrap_floor: i64,
+        deadline: i64,
+    }
+
     struct SchemaStatusValues {
         snapshot_timestamp: i64,
         readable_schema_version: i64,
@@ -802,7 +808,18 @@ pub(crate) mod ffi {
         fn read_target_version(self: &CatalogRefreshStorage, version: &mut i64) -> i32;
         fn refreshed_version(self: &CatalogRefreshStorage) -> i64;
         fn apply_full(self: Pin<&mut CatalogRefreshStorage>) -> i32;
-        fn apply_incremental(self: Pin<&mut CatalogRefreshStorage>) -> i32;
+        fn begin_incremental(self: &CatalogRefreshStorage, state: &mut CatalogIncrementalState) -> i32;
+        fn check_refresh_running(self: &CatalogRefreshStorage) -> i32;
+        fn refresh_clock_micros(self: &CatalogRefreshStorage) -> i64;
+        fn read_catalog_versions(self: &CatalogRefreshStorage, core: &mut i64, system: &mut i64) -> i32;
+        fn read_core_version(self: &CatalogRefreshStorage, core: &mut i64) -> i32;
+        fn read_system_changes(self: &CatalogRefreshStorage, from: i64, through: i64, changed: &mut bool) -> i32;
+        fn apply_core_version(self: Pin<&mut CatalogRefreshStorage>, version: i64) -> i32;
+        fn apply_system_version(self: Pin<&mut CatalogRefreshStorage>, version: i64) -> i32;
+        fn apply_catalog_delta(self: Pin<&mut CatalogRefreshStorage>, from: i64, through: i64) -> i32;
+        fn read_cache_version(self: &CatalogRefreshStorage, version: &mut i64) -> i32;
+        fn restore_cache_version(self: Pin<&mut CatalogRefreshStorage>, version: i64);
+        fn record_incremental_success(self: Pin<&mut CatalogRefreshStorage>, started_at: i64);
         fn publish_version(self: Pin<&mut CatalogRefreshStorage>, version: i64) -> i32;
         fn with_schema_status_storage(work: fn(Pin<&mut SchemaStatusStorage>) -> i32) -> i32;
         fn read(self: &SchemaStatusStorage, row: &mut StoredSchemaStatus) -> i32;
@@ -2533,7 +2550,7 @@ fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
 }
 
 fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32 {
-    crate::catalog::refresh_runtime_catalog(storage).err().map_or(0, Error::code)
+    crate::catalog_refresh::refresh_runtime_catalog(storage).err().map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {

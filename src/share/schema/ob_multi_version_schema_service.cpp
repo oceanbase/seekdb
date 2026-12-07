@@ -2694,17 +2694,95 @@ int32_t CatalogRefreshStorage::apply_full() noexcept
   return ret;
 }
 
-int32_t CatalogRefreshStorage::apply_incremental() noexcept
+int32_t CatalogRefreshStorage::begin_incremental(CatalogIncrementalState &state) const noexcept
 {
-  const int64_t start = ObTimeUtility::current_time();
   int ret = check_cache();
   if (ret == OB_SUCCESS) {
-    ret = schema_.refresh_increment_schema(ObRefreshSchemaStatus{});
-    if (ret == OB_SUCCESS) {
-      record_catalog_refresh(start);
-    }
+    ret = read_cache_version(state.local_version);
+  }
+  if (ret == OB_SUCCESS) {
+    state.bootstrap_floor = OB_CORE_SCHEMA_VERSION + 1;
+    ret = ObShareUtil::get_abs_timeout(ObServerSchemaService::MAX_FETCH_SCHEMA_TIMEOUT_US, state.deadline);
   }
   return ret;
+}
+
+int32_t CatalogRefreshStorage::check_refresh_running() const noexcept
+{
+  return schema_.check_stop();
+}
+
+int64_t CatalogRefreshStorage::refresh_clock_micros() const noexcept
+{
+  return ObTimeUtility::current_time();
+}
+
+int32_t CatalogRefreshStorage::read_catalog_versions(int64_t &core, int64_t &system) const noexcept
+{
+  auto *service = schema_.schema_service_;
+  return service == nullptr ? OB_ERR_UNEXPECTED : service->get_core_and_sys_version(core, system);
+}
+
+int32_t CatalogRefreshStorage::read_core_version(int64_t &core) const noexcept
+{
+  if (!schema_.ObServerSchemaService::check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  return schema_.schema_service_->get_core_version(core);
+}
+
+int32_t CatalogRefreshStorage::read_system_changes(int64_t from, int64_t through, bool &changed) const noexcept
+{
+  return schema_.check_sys_schema_change(ObRefreshSchemaStatus{}, from, through, changed);
+}
+
+int32_t CatalogRefreshStorage::apply_core_version(int64_t version) noexcept
+{
+  int64_t temporary_version = OB_INVALID_VERSION;
+  const int status = ObSchemaService::gen_core_temp_version(version, temporary_version);
+  bool changed = false;
+  return status == OB_SUCCESS ? schema_.try_fetch_publish_core_schemas(
+      ObRefreshSchemaStatus{}, version, temporary_version, changed) : status;
+}
+
+int32_t CatalogRefreshStorage::apply_system_version(int64_t version) noexcept
+{
+  int64_t temporary_version = OB_INVALID_VERSION;
+  const int status = ObSchemaService::gen_sys_temp_version(version, temporary_version);
+  bool changed = false;
+  return status == OB_SUCCESS ? schema_.try_fetch_publish_sys_schemas(
+      ObRefreshSchemaStatus{}, version, temporary_version, *schema_.sql_proxy_, changed, nullptr) : status;
+}
+
+int32_t CatalogRefreshStorage::apply_catalog_delta(int64_t from, int64_t through) noexcept
+{
+  ObSchemaMgr *cache = nullptr;
+  return schema_.apply_catalog_log_window(ObRefreshSchemaStatus{}, *schema_.sql_proxy_, from, through, cache);
+}
+
+int32_t CatalogRefreshStorage::read_cache_version(int64_t &version) const noexcept
+{
+  const auto *cache = ATOMIC_LOAD(&schema_.schema_mgr_for_cache_);
+  if (cache == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  version = cache->get_schema_version();
+  return OB_SUCCESS;
+}
+
+void CatalogRefreshStorage::restore_cache_version(int64_t version) noexcept
+{
+  auto *cache = ATOMIC_LOAD(&schema_.schema_mgr_for_cache_);
+  if (cache != nullptr) {
+    cache->set_schema_version(version);
+  } else {
+    LOG_ERROR("schema cache missing after incremental refresh failure", K(version));
+  }
+}
+
+void CatalogRefreshStorage::record_incremental_success(int64_t started_at) noexcept
+{
+  record_catalog_refresh(started_at);
 }
 
 int32_t CatalogRefreshStorage::publish_version(int64_t version) noexcept

@@ -775,6 +775,8 @@ private:
       const int64_t &schema_version_in_inner_table,
       const int64_t &local_schema_version,
       ObSchemaMgr *&schema_mgr_for_cache);
+  int apply_catalog_log_window(const ObRefreshSchemaStatus &schema_status,
+      ObMySQLProxy &sql_client, int64_t from, int64_t through, ObSchemaMgr *&schema_mgr_for_cache);
   int refresh_runtime_full_schema(
       common::ObMySQLProxy &sql_client,
       const ObRefreshSchemaStatus &schema_status,

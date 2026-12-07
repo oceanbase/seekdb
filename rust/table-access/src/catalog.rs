@@ -20,7 +20,6 @@ use crate::{
 };
 
 use std::collections::HashMap;
-use std::pin::Pin;
 
 const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
@@ -876,29 +875,6 @@ pub fn resolve_cached_baseline(cached: i64) -> Result<i64> {
     } else {
         Ok(cached)
     }
-}
-
-pub(crate) fn refresh_runtime_catalog(mut storage: Pin<&mut crate::ffi::CatalogRefreshStorage>) -> Result<()> {
-    if storage.needs_full_rebuild() {
-        return crate::checked(storage.apply_full());
-    }
-
-    const UNSET_TARGET: i64 = -1;
-    let mut target = UNSET_TARGET;
-    crate::checked(storage.read_target_version(&mut target))?;
-    let applied = if target > storage.refreshed_version() {
-        crate::checked(storage.as_mut().apply_incremental())
-    } else {
-        Ok(())
-    };
-    if target == UNSET_TARGET {
-        return applied;
-    }
-
-    // Publication records the observed journal tail even if cache application
-    // failed. In that case the application error is still the result.
-    let published = crate::checked(storage.publish_version(target));
-    applied.and(published)
 }
 
 /// Each version becomes durable before the following one is attempted.
