@@ -44,6 +44,47 @@ namespace share
 {
 namespace schema
 {
+CatalogPublicationSignal::CatalogPublicationSignal() noexcept
+    : state_(table_access::new_publication_epoch())
+{}
+
+CatalogPublicationSignal::~CatalogPublicationSignal() = default;
+
+int CatalogPublicationSignal::init() noexcept
+{
+  return state_->open();
+}
+
+void CatalogPublicationSignal::destroy() noexcept
+{
+  state_->close();
+}
+
+bool CatalogPublicationSignal::is_inited() const noexcept
+{
+  return state_->is_open();
+}
+
+int64_t CatalogPublicationSignal::current_epoch() const noexcept
+{
+  return state_->current();
+}
+
+void CatalogPublicationSignal::notify_schema_published() noexcept
+{
+  state_->advance();
+}
+
+void CatalogPublicationSignal::wake_waiters() noexcept
+{
+  state_->advance();
+}
+
+int CatalogPublicationSignal::wait_after(int64_t &observed_epoch, uint64_t timeout_ms) noexcept
+{
+  return state_->wait_after(observed_epoch, timeout_ms);
+}
+
 // Defined in observer/omt/ob_server_runtime_controller.cpp from the schema-slot configuration.
 int64_t get_max_schema_slot_num_for_add_schema(const int64_t default_val);
 
@@ -980,7 +1021,7 @@ int ObMultiVersionSchemaService::init(
     const int64_t init_version_count,
     ObSchemaService &schema_backend,
     ObISchemaRefreshScheduler &schema_refresh_scheduler,
-    ObSchemaPublishSignal &schema_publish_signal,
+    CatalogPublicationSignal &schema_publish_signal,
     const ObSysVariableSchema &startup_variables)
 {
   int ret = OB_SUCCESS;

@@ -361,7 +361,7 @@ private:
   // The Oceanbase schema relating to.
   share::schema::ObSchemaServiceSQLImpl *schema_service_sql_impl_;
   share::schema::ObMultiVersionSchemaService &schema_service_;
-  share::schema::ObSchemaPublishSignal schema_publish_signal_;
+  share::schema::CatalogPublicationSignal schema_publish_signal_;
   ObSchemaRefreshSchedulerAdapter *schema_refresh_scheduler_;
   rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 

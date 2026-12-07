@@ -51,7 +51,7 @@ namespace share
 namespace schema
 {
 
-class ObSchemaPublishSignal;
+class CatalogPublicationSignal;
 
 class ObISchemaRefreshScheduler
 {
@@ -149,7 +149,7 @@ public:
       const int64_t init_version_count,
       ObSchemaService &schema_backend,
       ObISchemaRefreshScheduler &schema_refresh_scheduler,
-      ObSchemaPublishSignal &schema_publish_signal,
+      CatalogPublicationSignal &schema_publish_signal,
       const ObSysVariableSchema &startup_variables);
 
 
@@ -380,7 +380,7 @@ private:
 
   bool init_;
   ObISchemaRefreshScheduler *schema_refresh_scheduler_;
-  ObSchemaPublishSignal *schema_publish_signal_;
+  CatalogPublicationSignal *schema_publish_signal_;
   mutable lib::ObMutex schema_refresh_mutex_;//assert only one thread can refresh schema
   ObSchemaCache schema_cache_;
   ObSchemaMgrCache schema_mgr_cache_;

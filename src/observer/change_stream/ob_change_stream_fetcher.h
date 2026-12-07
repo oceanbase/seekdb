@@ -47,7 +47,7 @@ namespace share
 {
 namespace schema
 {
-class ObSchemaPublishSignal;
+class CatalogPublicationSignal;
 }
 
 /// Interval for refreshing the in-memory min_dep_lsn (us).
@@ -165,7 +165,7 @@ public:
   int init(
       ObCSDispatcher *dispatcher,
       wal::Env &wal_env,
-      schema::ObSchemaPublishSignal &schema_publish_signal,
+      schema::CatalogPublicationSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
   int start();
   void stop();
@@ -257,7 +257,7 @@ private:
   int64_t pending_ready_schema_version_;
   ObCSAsyncSchemaState async_schema_state_;
   transaction::ObTransID current_processing_tx_id_;
-  schema::ObSchemaPublishSignal *schema_publish_signal_;
+  schema::CatalogPublicationSignal *schema_publish_signal_;
   int64_t observed_schema_publish_epoch_;
   common::ObThreadCond schema_state_cond_; // Protects async_schema_state_ and wakes refresh waiters.
 };

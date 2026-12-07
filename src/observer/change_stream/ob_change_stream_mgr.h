@@ -31,7 +31,7 @@ namespace share
 {
 namespace schema
 {
-class ObSchemaPublishSignal;
+class CatalogPublicationSignal;
 }
 
 /// Process-wide Change Stream manager.
@@ -46,12 +46,12 @@ public:
   static int server_module_init(
       ObChangeStreamMgr *&mgr,
       wal::Env &wal_env,
-      schema::ObSchemaPublishSignal &schema_publish_signal,
+      schema::CatalogPublicationSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
 
   int init(
       wal::Env &wal_env,
-      schema::ObSchemaPublishSignal &schema_publish_signal,
+      schema::CatalogPublicationSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
   int start();
   void stop();
