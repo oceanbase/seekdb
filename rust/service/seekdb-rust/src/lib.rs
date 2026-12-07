@@ -33,6 +33,7 @@ pub use sql_nio as network;
 #[cfg(not(target_family = "wasm"))]
 pub use standby_rpc;
 pub use sql_command;
+pub use fulltext_query;
 pub use sql_parser;
 pub use sql_scalar;
 pub use sql_binding;

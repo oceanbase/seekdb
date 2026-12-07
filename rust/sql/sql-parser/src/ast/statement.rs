@@ -103,14 +103,6 @@ pub struct StatementSplits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SearchOccurrence {
-    Optional,
-    Required,
-    Excluded,
-    Alternative,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AccountKind {
     Named,
     Current,

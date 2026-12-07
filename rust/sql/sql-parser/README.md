@@ -4,7 +4,8 @@
 支持 ANSI_QUOTES、NO_BACKSLASH_ESCAPES、PIPES_AS_CONCAT、HIGH_NOT_PRECEDENCE、REAL_AS_FLOAT。
 
 `src/grammar.rs` 定义 SQL、PL、表达式和统计选项语法。Rust 拥有语法树、源码范围、
-占位符编号、语句拆分、参数化规则、批量 SQL 改写和全文检索语法。
+占位符编号、语句拆分、参数化规则和批量 SQL 改写。全文布尔查询由相邻的
+`fulltext-query` crate 编译为检索评分程序。
 `src/ast/` 定义原生 Rust 语法类型，`src/lib.rs` 导出解析接口。
 
 Rust 调用方通过 `parse` 获取 `Result<Parsed, ParseFailure>`。成功时通过

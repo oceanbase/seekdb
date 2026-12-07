@@ -26,7 +26,6 @@ mod defaults;
 mod diagnostic;
 mod embedded_sql;
 pub mod expression;
-mod fts;
 // PEG adds framework arguments to rules with explicit parsing state.
 #[allow(clippy::too_many_arguments)]
 mod grammar;
@@ -42,7 +41,7 @@ mod scan;
 
 pub use ast::{
     SqlMode, ScanOptions, LiteralKind, Literal, ValuesPosition,
-    ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, ColumnReference, ExpressionInfo, ExpressionRootFunction, StatementSplits, StackBounds, ParseMode, ParseErrorKind, SearchOccurrence,
+    ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, ColumnReference, ExpressionInfo, ExpressionRootFunction, StatementSplits, StackBounds, ParseMode, ParseErrorKind,
     AccountKind, AccountNameForm, AccountIdentity,
     AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, SetOperator, AliasForm,
@@ -88,7 +87,6 @@ pub use batch::{compress_insert, compress_values, restore_parameter_sql};
 pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint};
 pub use parameterize::{projection_names, resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
 pub use scan::scan_sql;
-pub use fts::{parse_search_query, SearchNode, SearchValue};
 pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands, ParameterDefaultExpression, PlSqlExpression};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
