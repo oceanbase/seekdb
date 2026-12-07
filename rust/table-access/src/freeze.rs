@@ -30,7 +30,6 @@ pub(crate) fn record(
 ) -> Result<(u64, i64)> {
     const RETRY: i32 = -4023; // OB_EAGAIN
     const MAX_SCN: u64 = (1 << 62) - 1;
-    const FREEZE_LAYOUT_VERSION: i64 = 1; // Core layout used for reads of __all_freeze_info.
     write_transaction(|statement| {
         checked(statement.engine.as_mut().lock_runtime_ddl(lock_timeout_us))?;
         let watermark = {
@@ -51,10 +50,12 @@ pub(crate) fn record(
         }
         let mut schema_version = 0;
         checked(ffi::read_freeze_schema_version(scn, &mut schema_version))?;
+        let table = CatalogTable::FreezeInfo;
+        let layout = crate::tables::live_table_version(&statement.reader(), table)?;
         let now = FieldValue::TimestampMicros(timestamp_micros()?);
         statement.insert_tuple(
-            CatalogTable::FreezeInfo,
-            FREEZE_LAYOUT_VERSION,
+            table,
+            layout,
             [
                 ("frozen_scn", FieldValue::Unsigned(scn)),
                 ("schema_version", FieldValue::Integer(schema_version)),
