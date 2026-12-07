@@ -27,7 +27,7 @@
 #include "share/schema/ob_table_schema.h"
 #include "sql/resolver/dml/ob_select_stmt.h"
 #include "sql/resolver/dml/ob_del_upd_stmt.h"
-#include "sql/syntax.h"
+#include "rust/cxx.h"
 #include "sql/session/ob_sql_session_info.h"
 #include "sql/pl/ob_pl.h"
 #include "sql/pl/ob_pl_stmt.h"
@@ -41,6 +41,7 @@
     }\
   } while(0);
 
+
 namespace oceanbase
 {
 namespace pl
@@ -51,7 +52,6 @@ class ObPLRoutineInfo;
 namespace sql
 {
 class ObSchemaChecker;
-namespace peg { struct Node; }
 namespace command { struct BoundColumnType; struct BoundEnumSetMember; }
 struct LiteralToken;
 struct LiteralDecodeOptions;
@@ -166,12 +166,6 @@ public:
                                     bool is_called_in_sql = false,
                                     ObIArray<uint64_t> *dep_db_array = NULL);
 
-  static int resolve_extended_type_info(const peg::Node &type_node,
-                                        common::ObIAllocator &allocator,
-                                        ObIArray<ObString>& type_info_array);
-  static int copy_enum_set_members(rust::Slice<const command::BoundEnumSetMember> members,
-                                   common::ObIAllocator &allocator,
-                                   ObIArray<ObString> &type_info_array);
   // Convert members from the source collation before applying the declaration rules.
   static int enum_set_display_length(const common::ObIArray<common::ObString> &labels,
                                      common::ObCollationType collation,
@@ -185,30 +179,6 @@ public:
                                       ObCollationType cs_type,
                                       ObSQLMode sql_mode,
                                       int32_t &display_length);
-  static int get_candidate_routines(ObSchemaChecker &schema_checker,
-                              const ObString &current_database,
-                              const ObString &db_name,
-                              const ObString &package_name,
-                              const ObString &routine_name,
-                              const share::schema::ObRoutineType routine_type,
-                              common::ObIArray<const share::schema::ObIRoutineInfo *> &routines,
-                              const pl::ObPLResolveCtx *resolve_ctx = NULL);
-  static int check_routine_exists(const ObSQLSessionInfo *session_info,
-                                  ObSchemaChecker *schema_checker,
-                                  pl::ObPLBlockNS *secondary_namespace,
-                                  const ObString &db_name,
-                                  const ObString &package_name,
-                                  const ObString &routine_name,
-                                  const share::schema::ObRoutineType routine_type,
-                                  bool &exists,
-                                  pl::ObProcType &proc_type);
-  static int check_routine_exists(ObSchemaChecker &schema_checker,
-                                  const ObSQLSessionInfo &session_info,
-                                  const ObString &db_name,
-                                  const ObString &package_name,
-                                  const ObString &routine_name,
-                                  const share::schema::ObRoutineType routine_type,
-                                  bool &exists);
   static int match_best_routine(const common::ObIArray<const share::schema::ObRoutineInfo *> &routines,
                                 const common::ObIArray<ObRawExpr *> &expr_params,
                                 const share::schema::ObRoutineInfo *&routine);
@@ -250,44 +220,7 @@ public:
                    const common::ObIArray<sql::ObRawExpr *> &expr_params,
                    const common::ObIArray<const share::schema::ObIRoutineInfo *> &routine_infos,
                    const share::schema::ObRoutineInfo *&routine_info);
-  static int get_routine(pl::ObPLPackageGuard &package_guard,
-                         ObResolverParams &params,
-                         const ObString &current_database,
-                         const ObString &db_name,
-                         const ObString &package_name,
-                         const ObString &routine_name,
-                         const share::schema::ObRoutineType routine_type,
-                         const common::ObIArray<ObRawExpr *> &expr_params,
-                         const share::schema::ObRoutineInfo *&routine,
-                         ObIAllocator *allocator = NULL);
-  static int get_routine(const pl::ObPLResolveCtx &resolve_ctx,
-                         const ObString &current_database,
-                         const ObString &db_name,
-                         const ObString &package_name,
-                         const ObString &routine_name,
-                         const share::schema::ObRoutineType routine_type,
-                         const common::ObIArray<ObRawExpr *> &expr_params,
-                         const share::schema::ObRoutineInfo *&routine);
-  static int resolve_sp_access_name(ObSchemaChecker &schema_checker,
-                                    const ObString& current_database,
-                                    rust::Slice<const peg::Node> names,
-                                    ObString &db_name,
-                                    ObString &package_name,
-                                    ObString &routine_name,
-                                    ObIArray<ObSchemaObjVersion> *deps = nullptr);
-  static int resolve_sp_name(ObSQLSessionInfo &session_info,
-                             rust::Slice<const peg::Node> names,
-                             common::ObIAllocator &allocator,
-                             ObString &db_name,
-                             ObString &sp_name,
-                             bool need_db_name = true);
 
-  static int resolve_column_ref(const peg::Node &node, const common::ObNameCaseMode mode,
-                                common::ObIAllocator &allocator, ObQualifiedName &column_ref);
-  static int resolve_obj_access_ref_node(ObRawExprFactory &expr_factory,
-                                         const peg::Node &node,
-                                         ObQualifiedName &q_name,
-                                         const ObSQLSessionInfo &session_info);
 
   static int set_parallel_info(sql::ObSQLSessionInfo &session_info,
                                share::schema::ObSchemaGetterGuard &schema_guard,
@@ -297,23 +230,6 @@ public:
   // Wait for sys package to be loaded if not ready yet
   // Returns OB_SCHEMA_EAGAIN if waiting succeeded and retry is needed, OB_SUCCESS if no waiting needed or already ready
 
-  static int resolve_external_symbol(common::ObIAllocator &allocator,
-                                     sql::ObRawExprFactory &expr_factory,
-                                     sql::ObSQLSessionInfo &session_info,
-                                     share::schema::ObSchemaGetterGuard &schema_guard,
-                                     common::ObMySQLProxy *sql_proxy,
-                                     ExternalParams *extern_param_info,
-                                     pl::ObPLBlockNS *ns,
-                                     ObQualifiedName &q_name,
-                                     ObIArray<ObQualifiedName> &columns,
-                                     ObIArray<ObRawExpr*> &real_exprs,
-                                     ObRawExpr *&expr,
-                                     pl::ObPLPackageGuard *package_guard,
-                                     const ParamStore *params,
-                                     bool is_prepare_protocol = false,
-                                     bool is_check_mode = false,
-                                     bool is_sql_scope = false,
-                                     ObIArray<ObSchemaObjVersion> *dep_tbl = nullptr);
   static int resolve_external_param_info(ExternalParams &param_info,
                                          const ObSQLSessionInfo &session_info,
                                          ObRawExprFactory &expr_factory,
@@ -337,25 +253,8 @@ public:
    */
 
   static stmt::StmtType get_stmt_type_by_item_type(const ObItemType item_type);
-  static int resolve_string_literal(const common::ObString &text, common::ObObjType value_type,
-                                    common::ObCollationType connection_collation,
-                                    const common::ObString *charset, bool binary_introducer,
-                                    common::ObIAllocator &allocator, common::ObObjParam &val);
-  static int resolve_expression_literal(const peg::Node &node,
-                                         const LiteralDecodeOptions &options,
-                                         common::ObIAllocator &allocator,
-                                         common::ObObjParam &value,
-                                         common::ObString &literal_prefix);
-  static int resolve_literal(const LiteralToken &literal,
-                             const LiteralDecodeOptions &options,
-                             common::ObIAllocator &allocator,
-                             common::ObObjParam &val,
-                             common::ObString &literal_prefix);
-  static int resolve_numeric_literal(const NumericLiteral &literal,
-                                     const NumericLiteralOptions &options,
-                                     common::ObIAllocator &allocator,
-                                     common::ObObjParam &val,
-                                     common::ObString &literal_prefix);
+
+
 
   /**
    * resolve expr_const, @see sql_parser.y
@@ -370,34 +269,9 @@ public:
    */
 
 
-  static int set_string_val_charset(ObIAllocator &allocator,
-                                    ObObjParam &val, 
-                                    ObString &charset, 
-                                    ObObj &result_val, 
-                                    bool is_strict_mode, 
-                                    bool return_ret);
 
-  static int resolve_unsigned_integer(const peg::Node &node, const char *context, uint64_t &value);
-  static int resolve_type_syntax(const peg::Node &node, peg::TypeSyntax &syntax);
-  static int resolve_cast_type(const peg::Node &node, const common::ObString &spelling, ObRawExprResType &target);
-  static common::ObGeoType resolve_geometry_type(peg::GeometryType type);
-  static int apply_bound_column_type(const command::BoundColumnType &type,
-                                     const common::ObString &ident_name,
-                                     common::ObDataType &data_type);
-  static int resolve_data_type(const peg::Node &type_node,
-                               const common::ObString &ident_name,
-                               common::ObDataType &data_type,
-                               const bool is_for_pl_type,
-                               const bool enable_decimal_int_type,
-                               const bool enable_mysql_compatible_dates,
-                               const bool convert_real_type_to_decimal = false,
-                               common::ObGeoType *geometry_type = nullptr);
 
-  static int resolve_columns_for_const_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns, ObResolverParams &resolve_params);
-  static int resolve_const_expr(ObResolverParams &params,
-                                const peg::Node &node,
-                                ObRawExpr *&const_expr,
-                                common::ObIArray<ObVarInfo> *var_infos);
+
 
   //check unique indx cover partition column
   static int check_unique_index_cover_partition_column(const share::schema::ObTableSchema &table_schema,
@@ -426,18 +300,6 @@ public:
                                const ObQualifiedName &q_name,
                                const ObColumnRefRawExpr &col_ref,
                                bool &is_hit);
-  static int bind_partition_scalar_expression(ObResolverParams &params,
-                                              const peg::Node &node,
-                                              const common::ObString &part_name,
-                                              const share::schema::ObPartitionFuncType part_type,
-                                              const ObRawExpr &part_func_expr,
-                                              ObRawExpr *&part_value_expr);
-  static int bind_partition_key_expression(ObResolverParams &params,
-                                          const peg::Node &node,
-                                          const share::schema::ObTableSchema &tbl_schema,
-                                          share::schema::ObPartitionFuncType part_func_type,
-                                          ObRawExpr *&part_expr,
-                                          common::ObIArray<common::ObString> *part_keys);
   static int resolve_generated_column_expr(ObResolverParams &params,
                                            const common::ObString &expr_str,
                                            share::schema::ObTableSchema &tbl_schema,
@@ -446,14 +308,6 @@ public:
                                            const PureFunctionCheckStatus
                                             check_status = DISABLE_CHECK);
   static int resolve_generated_column_expr(ObResolverParams &params,
-                                           const peg::Node &node,
-                                           const common::ObString &syntax_source,
-                                           share::schema::ObTableSchema &tbl_schema,
-                                           share::schema::ObColumnSchemaV2 &generated_column,
-                                           ObRawExpr *&expr,
-                                           const PureFunctionCheckStatus
-                                             check_status = DISABLE_CHECK);
-  static int resolve_generated_column_expr(ObResolverParams &params,
                                            const common::ObString &expr_str,
                                            share::schema::ObTableSchema &tbl_schema,
                                            ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
@@ -462,30 +316,11 @@ public:
                                            const PureFunctionCheckStatus
                                              check_status = DISABLE_CHECK,
                                            bool coltype_not_defined = false);
-  static int resolve_generated_column_expr(ObResolverParams &params,
-                                           const peg::Node &node,
-                                           const common::ObString &syntax_source,
-                                           share::schema::ObTableSchema &tbl_schema,
-                                           ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
-                                           share::schema::ObColumnSchemaV2 &generated_column,
-                                           ObRawExpr *&expr,
-                                           const PureFunctionCheckStatus
-                                             check_status = DISABLE_CHECK,
-                                           bool coltype_not_defined = false);
-  static int resolve_generated_column_info(const common::ObString &expr_str,
-                                           ObIAllocator &allocator,
-                                           ObItemType &root_function_type,
-                                           common::ObIArray<common::ObString> &column_names);
   static share::schema::ObColumnSchemaV2* get_column_schema_from_array(
     ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
     const common::ObString &column_name);
   static int resolve_default_expr_v2_column_expr(ObResolverParams &params,
                                                  const common::ObString &expr_str,
-                                                 share::schema::ObColumnSchemaV2 &default_expr_v2_column,
-                                                 ObRawExpr *&expr);
-  static int resolve_default_expr_v2_column_expr(ObResolverParams &params,
-                                                 const peg::Node &node,
-                                           const common::ObString &syntax_source,
                                                  share::schema::ObColumnSchemaV2 &default_expr_v2_column,
                                                  ObRawExpr *&expr);
   static int resolve_constraint_expr(ObResolverParams &params,
@@ -498,15 +333,6 @@ public:
                                   int64_t *str_len,
                                   const int64_t max_len);
   static int check_user_variable_length(char *str, int64_t str_len);
-  static int resolve_check_constraint_expr(
-             ObResolverParams &params,
-             const peg::Node &node,
-      const common::ObString &syntax_source,
-             const share::schema::ObTableSchema &tbl_schema,
-             share::schema::ObConstraint &constraint,
-             ObRawExpr *&expr,
-             const share::schema::ObColumnSchemaV2 *column_schema = NULL,
-             ObIArray<ObQualifiedName> *res_columns = NULL);
   static int create_not_null_expr_str(const ObString &column_name, common::ObIAllocator &allocator,
                                       ObString &expr_str);
   static int bind_implicit_partition_key_columns(
@@ -572,7 +398,6 @@ public:
       const share::schema::ObColumnSchemaV2 *column = NULL);
   static int get_columns_name_from_index_table_schema(const share::schema::ObTableSchema &index_table_schema,
                                                       ObIArray<ObString> &index_columns_name);
-  static int set_direction_by_mode(const peg::Node &sort_node, OrderItem &order_item);
   // Check non-updatable view shapes which are forbidden for DML statements:
   //    aggregate
   //    distinct
@@ -620,16 +445,9 @@ public:
 
   static common::ObString get_stmt_type_string(stmt::StmtType stmt_type);
 
-  static int get_select_into_clause(const peg::Node &query,
-                                        peg::IntoKind &kind,
-                                        rust::Slice<const peg::Node> &variables,
-                                        bool top_level);
   static int check_duplicated_column(ObSelectStmt &select_stmt, bool can_skip = false);
   static int check_secure_path(const common::ObString &secure_file_priv, const common::ObString &full_path);
   // get column item's default value. Use select item's expr to find the original column.
-  static int resolve_default_value_and_expr_from_select_item(const SelectItem &s_item,
-                                                             ColumnItem &c_item,
-                                                             const ObSelectStmt *stmt);
   static int check_whether_assigned(const ObDMLStmt *stmt,
                                     const common::ObIArray<ObAssignment> &assigns,
                                     uint64_t table_id,
@@ -674,32 +492,6 @@ public:
                                             ObSQLSessionInfo &session_info,
                                             ObDataTypeCastParams &dtc_params);
   static bool is_expr_can_be_used_in_table_function(const ObRawExpr &expr);
-  static int resolver_param(ObPlanCacheCtx &pc_ctx,
-                            ObSQLSessionInfo &session,
-                            const ParamStore &phy_ctx_params,
-                            const stmt::StmtType stmt_type,
-                            const ObCharsetType param_charset_type,
-                            const ObBitSet<> &neg_param_index,
-                            const ObBitSet<> &not_param_index,
-                            const ObBitSet<> &must_be_positive_idx,
-                            const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                            const ObPCParam *pc_param,
-                            const int64_t param_idx,
-                            const bool enable_mysql_compatible_dates,
-                            ObObjParam &obj_param,
-                            bool &is_param,
-                            const bool enable_decimal_int);
-  static int fast_get_param_type(const peg::Node &parse_node,
-                                 const ParameterBinding *binding,
-                                 const ParamStore *param_store,
-                                 const ObCollationType connect_collation,
-                                 const ObCollationType nchar_collation,
-                                 const ObCollationType server_collation,
-                                 const bool enable_decimal_int,
-                                 ObIAllocator &alloc,
-                                 ObObjType &obj_type,
-                                 ObCollationType &coll_type,
-                                 ObCollationLevel &coll_level);
   static int create_values_table_query(ObSQLSessionInfo *session_info,
                                        ObIAllocator *allocator,
                                        ObRawExprFactory *expr_factory,
@@ -718,8 +510,7 @@ public:
                                          const common::ObString &object_name);
 private:
 
-  static double strntod(const char *str, size_t str_len, ObItemType type,
-                        char **endptr, int *err);
+
 private:
   static const common::ObString stmt_type_string[];
 
