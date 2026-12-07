@@ -662,10 +662,6 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     }
   }
 
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(init_tz_info_mgr())) {
-      LOG_ERROR("init tz_info_mgr failed", KR(ret));
-    }
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
