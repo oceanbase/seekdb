@@ -18,6 +18,7 @@
 #define OCEANBASE_STANDBY_STANDBY_MODULE_H_
 
 #include <stdint.h>
+#include <stddef.h>
 #include <functional>
 #include "standby/standby_host.h"
 
@@ -40,6 +41,7 @@ public:
   int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
   int activate_storage_role();
   int restore_standby_catalog();
+  int copy_standby_catalog(const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);

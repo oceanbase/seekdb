@@ -2252,9 +2252,10 @@ int32_t StartupCatalog::activate_storage_role() noexcept
   return engine_.standby_module_->activate_storage_role();
 }
 
-int32_t StartupCatalog::restore_standby_catalog() noexcept
+int32_t StartupCatalog::copy_standby_catalog(
+    rust::Slice<const uint8_t> source_ip, uint16_t port, uint64_t &source_end) noexcept
 {
-  return engine_.standby_module_->restore_standby_catalog();
+  return engine_.standby_module_->copy_standby_catalog(source_ip.data(), source_ip.size(), port, source_end);
 }
 
 int32_t StartupCatalog::commit_bootstrap_metadata() noexcept
@@ -2269,7 +2270,8 @@ int32_t StartupCatalog::commit_bootstrap_metadata() noexcept
 }
 
 int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, StorageRole boot_role,
-    rust::Fn<int32_t(StorageRole, StartupCatalog &)> publish) noexcept
+    rust::Fn<int32_t(StorageRole, StartupCatalog &, CatalogPublication &)> publish,
+    CatalogPublication &publication) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
     return OB_STATE_NOT_MATCH;
@@ -2283,7 +2285,7 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, Storag
   auto &engine = state_->engine;
   PrimaryCatalogBootstrap primary(engine, inputs);
   StartupCatalog bootstrap(engine, primary);
-  const int ret = publish(boot_role, bootstrap);
+  const int ret = publish(boot_role, bootstrap, publication);
   if (ret == OB_SUCCESS) {
     engine.need_bootstrap_ = false;
     state_->phase = State::Phase::Published;

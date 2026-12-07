@@ -54,25 +54,37 @@ int ObStandbyBootstrapService::bootstrap(
 {
   int ret = OB_SUCCESS;
   common::ObAddr primary_addr;
+  source_end_scn.reset();
+  if (OB_FAIL(check_bootstrap_source(param, primary_addr))) {
+    LOG_ERROR("invalid standby bootstrap source", KR(ret), K(primary_addr));
+  } else {
+    ret = copy_baseline(primary_addr, param.bandwidth_throttle_, *param.restore_config_, source_end_scn);
+  }
+  return ret;
+}
+
+int ObStandbyBootstrapService::copy_baseline(
+    const common::ObAddr &source,
+    common::ObInOutBandwidthThrottle *bandwidth_throttle,
+    const StandbyConfig &restore_config,
+    share::SCN &source_end_scn)
+{
+  int ret = OB_SUCCESS;
   share::SCN restore_checkpoint_scn;
   wal::BaseInfo wal_base_info;
   storage::ObStandbySSTableCopier copier;
   source_end_scn.reset();
 
-  if (OB_FAIL(check_bootstrap_source(param, primary_addr))) {
-    LOG_ERROR("invalid standby bootstrap source", KR(ret), K(primary_addr));
-  }
-
-  if (OB_FAIL(ret)) {
+  if (!source.is_valid() || bandwidth_throttle == nullptr || !restore_config.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
   } else {
     SERVER_MODULE_SCOPE {
-      if (OB_FAIL(copier.init(
-          primary_addr, param.bandwidth_throttle_, *param.restore_config_))) {
-        LOG_WARN("failed to init standby sstable copier", KR(ret), K(primary_addr));
+      if (OB_FAIL(copier.init(source, bandwidth_throttle, restore_config))) {
+        LOG_WARN("failed to init standby sstable copier", KR(ret), K(source));
       } else if (OB_FAIL(copier.prepare_replay_base(
                      restore_checkpoint_scn, wal_base_info, source_end_scn))) {
-        LOG_WARN("failed to prepare standby replay base", KR(ret), K(primary_addr));
-      } else if (OB_FAIL(create_sys_ls_(param, wal_base_info, restore_checkpoint_scn))) {
+        LOG_WARN("failed to prepare standby replay base", KR(ret), K(source));
+      } else if (OB_FAIL(create_sys_ls_(wal_base_info, restore_checkpoint_scn))) {
         LOG_WARN("failed to create standby restore sys ls", KR(ret));
       } else if (OB_FAIL(copier.copy(restore_checkpoint_scn))) {
         LOG_WARN("failed to copy standby sstable baseline", KR(ret));
@@ -82,10 +94,10 @@ int ObStandbyBootstrapService::bootstrap(
 
   if (OB_SUCC(ret)) {
     LOG_INFO("standby restore sys ls initialized and sstable baseline copied",
-        K(primary_addr), K(restore_checkpoint_scn));
+        K(source), K(restore_checkpoint_scn), K(source_end_scn));
   } else {
     LOG_WARN("standby restore sys ls bootstrap did not finish",
-        KR(ret), K(primary_addr), K(restore_checkpoint_scn));
+        KR(ret), K(source), K(restore_checkpoint_scn));
   }
   return ret;
 }
@@ -117,7 +129,6 @@ int ObStandbyBootstrapService::check_bootstrap_source(
 }
 
 int ObStandbyBootstrapService::create_sys_ls_(
-    const ObStandbyBootstrapParam &param,
     const wal::BaseInfo &wal_base_info,
     const share::SCN &restore_checkpoint_scn)
 {
@@ -126,10 +137,7 @@ int ObStandbyBootstrapService::create_sys_ls_(
   logservice::ObLogService *log_service = nullptr;
 
   LOG_INFO("create empty LS for standby");
-  if (!param.is_standby_cluster_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("create_sys_tenant_ls_if_not_exists called but not standby cluster", KR(ret));
-  } else if (OB_ISNULL(ls_service = share::server_service<storage::ObLSService>())) {
+  if (OB_ISNULL(ls_service = share::server_service<storage::ObLSService>())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("ls_service is null");
   } else if (OB_ISNULL(log_service = share::server_service<logservice::ObLogService>())) {

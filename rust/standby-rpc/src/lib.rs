@@ -18,6 +18,7 @@ mod bridge;
 mod control;
 mod wal_pull;
 mod wal_source;
+pub use wal_pull::parse_restore_source;
 use control::*;
 #[allow(non_camel_case_types)]
 mod protocol {

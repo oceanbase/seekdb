@@ -31,7 +31,7 @@ pub(super) fn select_wal_source(source: &[u8]) -> WalSource {
         ipv6: false,
         code: 0,
     };
-    match parse_source(source) {
+    match parse_restore_source(source) {
         Ok(Some(address)) => {
             match address.ip() {
                 IpAddr::V4(ip) => selected.ip[..4].copy_from_slice(&ip.octets()),
@@ -49,7 +49,8 @@ pub(super) fn select_wal_source(source: &[u8]) -> WalSource {
     selected
 }
 
-fn parse_source(source: &[u8]) -> Result<Option<SocketAddr>, i32> {
+/// Select the configured literal address used for standby restore and WAL pulls.
+pub fn parse_restore_source(source: &[u8]) -> Result<Option<SocketAddr>, i32> {
     let source = std::str::from_utf8(source)
         .map_err(|_| INVALID_ARGUMENT)?
         .trim_matches(|ch: char| ch.is_ascii_whitespace());

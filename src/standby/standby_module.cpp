@@ -50,6 +50,7 @@ public:
   int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
   int activate_storage_role() { return is_inited_ ? activate_current_role_() : OB_NOT_INIT; }
   int restore_standby_catalog() { return is_inited_ ? bootstrap_standby_() : OB_NOT_INIT; }
+  int copy_standby_catalog(const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);
   int start();
@@ -125,6 +126,12 @@ int StandbyModule::start()
 int StandbyModule::attach_log_poll()
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->attach_log_poll();
+}
+
+int StandbyModule::copy_standby_catalog(
+    const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end)
+{
+  return impl_ == nullptr ? OB_NOT_INIT : impl_->copy_standby_catalog(ip, ip_size, port, source_end);
 }
 
 int StandbyModule::wait_replay_ready(const std::function<bool()> &is_stopping)
@@ -382,6 +389,40 @@ int StandbyModule::Impl::bootstrap_standby_()
   }
 
   FLOG_INFO("[OBSERVICE_NOTICE] bootstrap standby end", KR(ret));
+  return ret;
+}
+
+int StandbyModule::Impl::copy_standby_catalog(
+    const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  if (ip == nullptr || port == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  common::ObAddr source;
+  if (ip_size == 4) {
+    const uint32_t address = (uint32_t{ip[0]} << 24) | (uint32_t{ip[1]} << 16)
+        | (uint32_t{ip[2]} << 8) | uint32_t{ip[3]};
+    source.set_ipv4_addr(static_cast<int32_t>(address), port);
+  } else if (ip_size == 16) {
+    source.set_ipv6_addr(ip, port);
+  } else {
+    return OB_INVALID_ARGUMENT;
+  }
+
+  int ret = OB_SUCCESS;
+  share::SCN source_end_scn;
+  // A local timestamp ahead of the source WAL would make the restored LS skip history.
+  if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
+  } else if (OB_FAIL(ObStandbyBootstrapService::copy_baseline(
+      source, config_.bandwidth_throttle_, config_, source_end_scn))) {
+  } else if (!source_end_scn.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    source_end = source_end_scn.get_val_for_logservice();
+  }
   return ret;
 }
 

@@ -156,6 +156,11 @@ int StandbyModule::start() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
 
 int StandbyModule::attach_log_poll() { return OB_NOT_SUPPORTED; }
 
+int StandbyModule::copy_standby_catalog(const uint8_t *, size_t, uint16_t, uint64_t &)
+{
+  return OB_NOT_SUPPORTED;
+}
+
 int StandbyModule::wait_replay_ready(const std::function<bool()> &)
 {
   return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;

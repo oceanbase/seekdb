@@ -103,6 +103,11 @@ pub mod ffi {
         embedded: bool,
     }
 
+    struct CatalogPublication {
+        has_standby_target: bool,
+        standby_target: u64,
+    }
+
     struct StartupVariables {
         collation: i64,
         defaults: Vec<StartupVariable>,
@@ -393,14 +398,20 @@ pub mod ffi {
             self: Pin<&mut EngineRuntime>,
             variables: &StartupVariables,
             boot_role: StorageRole,
-            publish: fn(StorageRole, Pin<&mut StartupCatalog>) -> i32,
+            publish: fn(StorageRole, Pin<&mut StartupCatalog>, &mut CatalogPublication) -> i32,
+            publication: &mut CatalogPublication,
         ) -> i32;
         fn open_catalog_storage(self: Pin<&mut StartupCatalog>) -> i32;
         fn facts(self: &StartupCatalog) -> CatalogStartupFacts;
         fn store(self: &StartupCatalog) -> &Store;
         fn primary(self: Pin<&mut StartupCatalog>) -> Pin<&mut PrimaryCatalogBootstrap>;
         fn activate_storage_role(self: Pin<&mut StartupCatalog>) -> i32;
-        fn restore_standby_catalog(self: Pin<&mut StartupCatalog>) -> i32;
+        fn copy_standby_catalog(
+            self: Pin<&mut StartupCatalog>,
+            source_ip: &[u8],
+            port: u16,
+            source_end: &mut u64,
+        ) -> i32;
         fn commit_bootstrap_metadata(self: Pin<&mut StartupCatalog>) -> i32;
         fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
         fn with_catalog_lock(

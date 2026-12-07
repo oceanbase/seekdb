@@ -37,8 +37,8 @@ use sql_nio::{
     CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, CatalogJournalVersions, CatalogServices, EngineOptions, EngineRuntime,
-    EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
+    new_engine_runtime, CatalogJournalVersions, CatalogPublication, CatalogServices, EngineOptions,
+    EngineRuntime, EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
     RuntimeConfiguration, StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile,
     StorageRole,
 };
@@ -54,6 +54,12 @@ const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 6
 const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 const DEADLOCK_HISTORY_BATCH_SIZE: i64 = 1024;
 const INVALID_CONFIGURATION: i32 = -4147;
+
+#[derive(Clone, Copy)]
+enum StandbyStartup {
+    CatchUp { bootstrap_target: Option<u64> },
+    ResumePromotion,
+}
 
 // Linux CRT calls this symbol from the same archive as the Rust service, so
 // physical C++ code and the standalone process share one Rust runtime.
@@ -194,21 +200,28 @@ fn serve(
             .pin_mut()
             .recover(role, select_storage_replay_profile, &mut replay_profile),
     )?;
+    let mut publication = CatalogPublication { has_standby_target: false, standby_target: 0 };
     engine_status(
         "publish system catalog",
         storage
             .pin_mut()
-            .publish_catalog(&variables, role, publish_startup_catalog),
+            .publish_catalog(&variables, role, publish_startup_catalog, &mut publication),
     )?;
 
     let standby = (replay_profile.role == ReplayRole::Standby && embedded_client_lease.is_none())
-        .then_some(&replay_profile);
+        .then_some(if replay_profile.resume_promotion {
+            StandbyStartup::ResumePromotion
+        } else {
+            StandbyStartup::CatchUp {
+                bootstrap_target: publication.has_standby_target.then_some(publication.standby_target),
+            }
+        });
     let served = (|| {
-        if let Some(profile) = standby {
+        if let Some(startup) = standby {
             if !schema_requests.start_standby_refresh() {
                 return Err("start standby catalog refresh: worker unavailable".into());
             }
-            if !profile.resume_promotion {
+            if matches!(startup, StandbyStartup::CatchUp { .. }) {
                 engine_status(
                     "attach standby WAL poll",
                     storage.pin_mut().attach_standby_log_poll(),
@@ -282,7 +295,11 @@ fn boot_role_from_options(boot_role: StorageRole) -> Role {
     }
 }
 
-fn publish_startup_catalog(boot_role: StorageRole, mut catalog: Pin<&mut StartupCatalog>) -> i32 {
+fn publish_startup_catalog(
+    boot_role: StorageRole,
+    mut catalog: Pin<&mut StartupCatalog>,
+    publication: &mut CatalogPublication,
+) -> i32 {
     let status = catalog.as_mut().open_catalog_storage();
     if status != 0 {
         return status;
@@ -302,7 +319,7 @@ fn publish_startup_catalog(boot_role: StorageRole, mut catalog: Pin<&mut Startup
             return configuration_error(error);
         }
         let status = if facts.standby {
-            catalog.as_mut().restore_standby_catalog()
+            copy_standby_catalog(catalog.as_mut(), publication)
         } else {
             let status = catalog.as_mut().activate_storage_role();
             if status != 0 {
@@ -329,6 +346,38 @@ fn publish_startup_catalog(boot_role: StorageRole, mut catalog: Pin<&mut Startup
         return catalog.commit_bootstrap_metadata();
     }
     0
+}
+
+fn copy_standby_catalog(
+    mut catalog: Pin<&mut StartupCatalog>,
+    publication: &mut CatalogPublication,
+) -> i32 {
+    let source = config::config::log_restore_source();
+    let endpoint = match standby_rpc::parse_restore_source(source.as_bytes()) {
+        Ok(Some(endpoint)) => endpoint,
+        Ok(None) => {
+            eprintln!("seekdb: standby log source is not configured for bootstrap");
+            return -4002; // OB_INVALID_ARGUMENT
+        }
+        Err(code) => {
+            eprintln!("seekdb: invalid standby log source for bootstrap ({code})");
+            return code;
+        }
+    };
+    let mut source_end = 0;
+    let status = match endpoint.ip() {
+        std::net::IpAddr::V4(ip) => {
+            catalog.as_mut().copy_standby_catalog(&ip.octets(), endpoint.port(), &mut source_end)
+        }
+        std::net::IpAddr::V6(ip) => {
+            catalog.as_mut().copy_standby_catalog(&ip.octets(), endpoint.port(), &mut source_end)
+        }
+    };
+    if status == 0 {
+        publication.has_standby_target = true;
+        publication.standby_target = source_end;
+    }
+    status
 }
 
 fn schema_release_interval() -> Duration {
@@ -609,7 +658,7 @@ fn start_service(
     initialize: bool,
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
-    standby: Option<&StorageReplayProfile>,
+    standby: Option<StandbyStartup>,
     recovery_workers: (&SchemaRefreshRequests, &StandbyLogPoll),
 ) -> Result<(), String> {
     engine_status(
@@ -691,22 +740,27 @@ fn catalog_reached_baseline(storage: Pin<&mut EngineRuntime>) -> bool {
 
 fn wait_for_storage_replay(
     mut storage: Pin<&mut EngineRuntime>,
-    standby: Option<&StorageReplayProfile>,
+    standby: Option<StandbyStartup>,
     recovery_workers: (&SchemaRefreshRequests, &StandbyLogPoll),
 ) -> Result<bool, String> {
-    let mut required = false;
-    let mut target = 0;
-    if let Some(profile) = standby {
-        if profile.resume_promotion {
+    let target = match standby {
+        Some(StandbyStartup::ResumePromotion) => {
             resume_standby_promotion(storage.as_mut(), recovery_workers)?;
-        } else {
-            engine_status(
-                "read storage replay target",
-                storage.read_startup_replay_target(&mut required, &mut target),
-            )?;
+            None
         }
-    }
-    if required {
+        Some(StandbyStartup::CatchUp { bootstrap_target: Some(target) }) => Some(target),
+        Some(StandbyStartup::CatchUp { bootstrap_target: None }) => {
+            let mut available = false;
+            let mut target = 0;
+            engine_status(
+                "read storage replay target on restart",
+                storage.read_startup_replay_target(&mut available, &mut target),
+            )?;
+            available.then_some(target)
+        }
+        None => None,
+    };
+    if let Some(target) = target {
         loop {
             let mut available = false;
             let mut replayed = 0;

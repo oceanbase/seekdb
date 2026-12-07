@@ -34,6 +34,7 @@ enum class StorageRole : uint8_t;
 struct StorageReplayProfile;
 struct StartupVariables;
 struct CatalogStartupFacts;
+struct CatalogPublication;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
 struct SchemaRefreshRequests;
@@ -144,7 +145,8 @@ public:
   const local::Store &store() const noexcept;
   PrimaryCatalogBootstrap &primary() noexcept { return primary_; }
   int32_t activate_storage_role() noexcept;
-  int32_t restore_standby_catalog() noexcept;
+  int32_t copy_standby_catalog(rust::Slice<const uint8_t> source_ip, uint16_t port,
+      uint64_t &source_end) noexcept;
   int32_t commit_bootstrap_metadata() noexcept;
 
 private:
@@ -171,7 +173,8 @@ public:
       rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
           select_replay_profile, StorageReplayProfile &profile) noexcept;
   int32_t publish_catalog(const StartupVariables &variables, StorageRole boot_role,
-      rust::Fn<int32_t(StorageRole, StartupCatalog &)> publish) noexcept;
+      rust::Fn<int32_t(StorageRole, StartupCatalog &, CatalogPublication &)> publish,
+      CatalogPublication &publication) noexcept;
   int32_t attach_standby_log_poll() noexcept;
   int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
       rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;

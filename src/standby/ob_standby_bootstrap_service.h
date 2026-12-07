@@ -52,9 +52,12 @@ public:
   static int check_bootstrap_source(
       const ObStandbyBootstrapParam &param,
       common::ObAddr &primary_addr);
+  static int copy_baseline(const common::ObAddr &source,
+      common::ObInOutBandwidthThrottle *bandwidth_throttle,
+      const StandbyConfig &restore_config,
+      share::SCN &source_end_scn);
 private:
   static int create_sys_ls_(
-      const ObStandbyBootstrapParam &param,
       const wal::BaseInfo &wal_base_info,
       const share::SCN &restore_checkpoint_scn);
 };
