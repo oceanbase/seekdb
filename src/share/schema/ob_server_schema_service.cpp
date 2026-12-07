@@ -111,6 +111,49 @@ int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, 
   }
   return OB_ERR_UNEXPECTED;
 }
+
+struct CatalogDeltaStorage::State
+{
+  ObServerSchemaService &service;
+  common::ObMySQLProxy &sql;
+  const ObRefreshSchemaStatus &status;
+  ObSchemaMgr &manager;
+  int64_t version;
+  const ObServerSchemaService::AllSchemaKeys &keys;
+  std::optional<ObServerSchemaService::AllSimpleIncrementSchema> fetched;
+};
+
+bool CatalogDeltaStorage::available() const noexcept
+{
+  return state_.service.check_inner_stat();
+}
+
+int32_t CatalogDeltaStorage::load_runtime_variables() noexcept
+{
+  return state_.service.add_sys_variable_schemas_to_cache(state_.keys.new_sys_variable_keys_, state_.sql);
+}
+
+int32_t CatalogDeltaStorage::fetch_definitions() noexcept
+{
+  return state_.service.fetch_increment_schemas(
+      state_.status, state_.keys, state_.version, state_.sql, state_.fetched.emplace());
+}
+
+int32_t CatalogDeltaStorage::apply_definitions() noexcept
+{
+  return state_.service.apply_increment_schema_to_cache(state_.keys, *state_.fetched, state_.manager);
+}
+
+int32_t CatalogDeltaStorage::apply_full_table_definitions() noexcept
+{
+  return state_.service.update_non_sys_schemas_in_cache_(state_.manager, state_.fetched->non_sys_tables_);
+}
+
+int32_t CatalogDeltaStorage::verify_cache() noexcept
+{
+  state_.fetched.reset();
+  return state_.manager.rebuild_schema_meta_if_not_consistent();
+}
 }  // namespace oceanbase::table_access
 
 namespace oceanbase
@@ -2215,6 +2258,17 @@ APPLY_SCHEMA_TO_CACHE_IMPL(ObPrivMgr, obj_mysql_priv, ObObjMysqlPriv, ObjMysqlPr
 APPLY_SCHEMA_TO_CACHE_IMPL(ObMockFKParentTableMgr, mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
 APPLY_SCHEMA_TO_CACHE_IMPL(ObSchemaMgr, ai_model, ObAiModelSchema, AiModelKeys);
 
+int ObServerSchemaService::apply_catalog_keys(ObMySQLProxy &sql_client,
+                                              const ObRefreshSchemaStatus &schema_status,
+                                              ObSchemaMgr &schema_mgr,
+                                              int64_t schema_version,
+                                              const AllSchemaKeys &keys)
+{
+  table_access::CatalogDeltaStorage::State state{*this, sql_client, schema_status, schema_mgr, schema_version, keys, {}};
+  table_access::CatalogDeltaStorage storage(state);
+  return table_access::apply_catalog_replay_keys(storage);
+}
+
 int ObServerSchemaService::update_schema_mgr(ObMySQLProxy &sql_client,
                                              const ObRefreshSchemaStatus &schema_status,
                                              ObSchemaMgr &schema_mgr,
@@ -2322,7 +2376,7 @@ int ObServerSchemaService::fallback_schema_mgr(
             schema_status, start_ver, end_ver, schema_operations))) {
         } else if (schema_operations.count() > 0) {
           if (OB_FAIL(replay_catalog_log(schema_mgr, schema_operations, all_keys, is_fallback))) {
-          } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
+          } else if (OB_FAIL(apply_catalog_keys(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
           }
         }
       }
@@ -3062,7 +3116,7 @@ int ObServerSchemaService::apply_catalog_log_window(const ObRefreshSchemaStatus 
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
       if (OB_FAIL(replay_catalog_log(*schema_mgr_for_cache, schema_operations, all_keys, false))) {
-      } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status,
+      } else if (OB_FAIL(apply_catalog_keys(sql_client, schema_status,
               *schema_mgr_for_cache, through, all_keys))){
       }
     }

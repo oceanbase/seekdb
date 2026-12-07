@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::ffi::{JournalReplayKind, JournalReplayStorage};
-use crate::{checked, Result};
+use crate::ffi::{CatalogDeltaStorage, JournalReplayKind, JournalReplayStorage};
+use crate::{checked, Error, Result};
 use sql_types::is_table_ddl_operation;
 use std::pin::Pin;
+
+const CACHE_UNAVAILABLE: Error = Error::Engine(-4014);
 
 fn classify(code: i64) -> JournalReplayKind {
     use JournalReplayKind as Kind;
@@ -58,6 +60,17 @@ pub(crate) fn collect_keys(mut storage: Pin<&mut JournalReplayStorage>, reverse:
         checked(storage.collect_non_system_tables())?;
     }
     Ok(())
+}
+
+pub(crate) fn apply_keys(mut storage: Pin<&mut CatalogDeltaStorage>) -> Result<()> {
+    if !storage.available() {
+        return Err(CACHE_UNAVAILABLE);
+    }
+    checked(storage.as_mut().load_runtime_variables())?;
+    checked(storage.as_mut().fetch_definitions())?;
+    checked(storage.as_mut().apply_definitions())?;
+    checked(storage.as_mut().apply_full_table_definitions())?;
+    checked(storage.verify_cache())
 }
 
 #[cfg(test)]

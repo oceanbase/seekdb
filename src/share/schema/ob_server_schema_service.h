@@ -37,6 +37,7 @@
 #include "share/ob_server_status.h"
 
 namespace oceanbase::table_access {
+class CatalogDeltaStorage;
 class CatalogRefreshStorage;
 class JournalReplayStorage;
 }
@@ -694,6 +695,7 @@ public:
   int get_refresh_schema_info(ObRefreshSchemaInfo &schema_info);
 
 protected:
+  friend class table_access::CatalogDeltaStorage;
   friend class table_access::CatalogRefreshStorage;
   friend class table_access::JournalReplayStorage;
   bool check_inner_stat() const;
@@ -857,6 +859,11 @@ private:
       const ObSchemaMgr &schema_mgr,
       const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
       AllSchemaKeys &schema_keys);
+  int apply_catalog_keys(common::ObMySQLProxy &sql_client,
+                         const ObRefreshSchemaStatus &schema_status,
+                         ObSchemaMgr &schema_mgr,
+                         int64_t schema_version,
+                         const AllSchemaKeys &keys);
   int update_schema_mgr(common::ObMySQLProxy &sql_client,
                         const ObRefreshSchemaStatus &schema_status,
                         ObSchemaMgr &schema_mgr,

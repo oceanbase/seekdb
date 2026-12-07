@@ -114,6 +114,24 @@ private:
   State &state_;
 };
 
+// Holds the engine-owned staging objects for a single cache update.
+class CatalogDeltaStorage
+{
+public:
+  bool available() const noexcept;
+  int32_t load_runtime_variables() noexcept;
+  int32_t fetch_definitions() noexcept;
+  int32_t apply_definitions() noexcept;
+  int32_t apply_full_table_definitions() noexcept;
+  int32_t verify_cache() noexcept;
+
+private:
+  friend class share::schema::ObServerSchemaService;
+  struct State;
+  explicit CatalogDeltaStorage(State &state) noexcept : state_(state) {}
+  State &state_;
+};
+
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CoreHistoryCell;
 int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept;

@@ -832,6 +832,13 @@ pub(crate) mod ffi {
         fn prepare_keys(self: Pin<&mut JournalReplayStorage>) -> i32;
         fn collect_key(self: Pin<&mut JournalReplayStorage>, index: usize, kind: JournalReplayKind, reverse: bool) -> i32;
         fn collect_non_system_tables(self: Pin<&mut JournalReplayStorage>) -> i32;
+        type CatalogDeltaStorage;
+        fn available(self: &CatalogDeltaStorage) -> bool;
+        fn load_runtime_variables(self: Pin<&mut CatalogDeltaStorage>) -> i32;
+        fn fetch_definitions(self: Pin<&mut CatalogDeltaStorage>) -> i32;
+        fn apply_definitions(self: Pin<&mut CatalogDeltaStorage>) -> i32;
+        fn apply_full_table_definitions(self: Pin<&mut CatalogDeltaStorage>) -> i32;
+        fn verify_cache(self: Pin<&mut CatalogDeltaStorage>) -> i32;
         type CatalogRefreshStorage;
         fn needs_full_rebuild(self: &CatalogRefreshStorage) -> bool;
         fn read_target_version(self: &CatalogRefreshStorage, version: &mut i64) -> i32;
@@ -1021,6 +1028,7 @@ pub(crate) mod ffi {
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
         fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
+        fn apply_catalog_replay_keys(storage: Pin<&mut CatalogDeltaStorage>) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
@@ -2585,6 +2593,10 @@ fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32
 
 fn collect_catalog_replay_keys(storage: Pin<&mut ffi::JournalReplayStorage>, reverse: bool) -> i32 {
     crate::catalog_replay::collect_keys(storage, reverse).err().map_or(0, Error::code)
+}
+
+fn apply_catalog_replay_keys(storage: Pin<&mut ffi::CatalogDeltaStorage>) -> i32 {
+    crate::catalog_replay::apply_keys(storage).err().map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
