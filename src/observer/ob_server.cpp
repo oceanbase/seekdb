@@ -171,17 +171,27 @@ public:
   {
     int ret = OB_SUCCESS;
     int64_t schema_version = OB_INVALID_VERSION;
-    share::schema::ObRefreshSchemaStatus schema_status;
-    if (OB_FAIL(server_.schema_status_proxy_.get_refresh_schema_status(schema_status))) {
-      LOG_WARN("failed to get schema refresh status", KR(ret));
-    } else if (OB_FAIL(server_.schema_service_.get_schema_version_in_inner_table(
-        schema_status, schema_version))) {
-      LOG_WARN("failed to get latest schema version", KR(ret));
+    if (OB_FAIL(storage_io::read_replayed_schema_version(&server_.schema_service_, schema_version))) {
     } else if (!schema_requests_->request_refresh(schema_version)) {
       ret = OB_NOT_INIT;
       LOG_WARN("failed to submit schema refresh", KR(ret), K(schema_version));
     }
     return ret;
+  }
+
+  int start_standby_schema_refresh() override
+  {
+    return schema_requests_->start_standby_refresh() ? OB_SUCCESS : OB_NOT_INIT;
+  }
+
+  void stop_standby_schema_refresh() override
+  {
+    schema_requests_->stop_standby_refresh();
+  }
+
+  void wait_standby_schema_refresh() override
+  {
+    schema_requests_->wait_standby_refresh();
   }
 
   int report_bootstrap_telemetry() override
@@ -1949,6 +1959,22 @@ bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, in
     LOG_WARN("failed to read refreshed schema version", KR(ret));
   }
   return ret == OB_SUCCESS;
+}
+
+int32_t read_replayed_schema_version(
+    share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto *status_proxy = cache->get_schema_status_proxy();
+  share::schema::ObRefreshSchemaStatus schema_status;
+  if (OB_ISNULL(status_proxy)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(status_proxy->get_refresh_schema_status(schema_status))) {
+    LOG_WARN("failed to get schema refresh status", KR(ret));
+  } else if (OB_FAIL(cache->get_schema_version_in_inner_table(schema_status, version))) {
+    LOG_WARN("failed to get latest schema version", KR(ret));
+  }
+  return ret;
 }
 
 void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept

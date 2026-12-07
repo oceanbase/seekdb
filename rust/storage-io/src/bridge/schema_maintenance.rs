@@ -13,14 +13,16 @@
 // limitations under the License.
 
 use super::ffi::{
-    cached_schema_version, refresh_schema_cache, release_schema_cache, EngineRuntime,
-    ObMultiVersionSchemaService,
+    cached_schema_version, read_replayed_schema_version, refresh_schema_cache,
+    release_schema_cache, EngineRuntime, ObMultiVersionSchemaService,
 };
 use std::io;
 use std::ptr::NonNull;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+const STANDBY_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Default)]
 pub struct SchemaRefreshRequests {
@@ -36,12 +38,22 @@ struct Inbox {
 #[derive(Default)]
 struct Pending {
     refresh_at_least: Option<i64>,
+    standby: StandbyPoll,
     closed: bool,
+}
+
+#[derive(Default)]
+enum StandbyPoll {
+    #[default]
+    Disabled,
+    Scheduled(Instant),
+    Running { stop: bool },
 }
 
 enum Task {
     Refresh(i64),
     Release,
+    PollStandby,
 }
 
 impl SchemaRefreshRequests {
@@ -60,6 +72,45 @@ impl SchemaRefreshRequests {
         }
         true
     }
+
+    pub fn start_standby_refresh(&self) -> bool {
+        let mut pending = self.inbox.pending.lock().unwrap();
+        if pending.closed || matches!(pending.standby, StandbyPoll::Running { stop: true }) {
+            return false;
+        }
+        if matches!(pending.standby, StandbyPoll::Disabled) {
+            pending.standby = StandbyPoll::Scheduled(Instant::now() + STANDBY_REFRESH_INTERVAL);
+            self.inbox.wake.notify_all();
+        }
+        true
+    }
+
+    pub fn stop_standby_refresh(&self) {
+        let mut pending = self.inbox.pending.lock().unwrap();
+        pending.stop_standby();
+        self.inbox.wake.notify_all();
+    }
+
+    pub fn wait_standby_refresh(&self) {
+        let pending = self.inbox.pending.lock().unwrap();
+        drop(
+            self.inbox
+                .wake
+                .wait_while(pending, |state| {
+                    matches!(state.standby, StandbyPoll::Running { .. })
+                })
+                .unwrap(),
+        );
+    }
+}
+
+impl Pending {
+    fn stop_standby(&mut self) {
+        self.standby = match self.standby {
+            StandbyPoll::Running { .. } => StandbyPoll::Running { stop: true },
+            StandbyPoll::Disabled | StandbyPoll::Scheduled(_) => StandbyPoll::Disabled,
+        };
+    }
 }
 
 impl Inbox {
@@ -69,22 +120,41 @@ impl Inbox {
             if pending.closed {
                 return None;
             }
-            let remaining = release_at.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            let now = Instant::now();
+            if release_at <= now {
                 return Some(Task::Release);
+            }
+            let mut wake_at = release_at;
+            if let StandbyPoll::Scheduled(standby_at) = pending.standby {
+                if standby_at <= now {
+                    pending.standby = StandbyPoll::Running { stop: false };
+                    return Some(Task::PollStandby);
+                }
+                wake_at = wake_at.min(standby_at);
             }
             if let Some(version) = pending.refresh_at_least.take() {
                 return Some(Task::Refresh(version));
             }
-            (pending, _) = self.wake.wait_timeout(pending, remaining).unwrap();
+            (pending, _) = self.wake.wait_timeout(pending, wake_at - now).unwrap();
         }
+    }
+
+    fn finish_standby_poll(&self) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.standby = if matches!(pending.standby, StandbyPoll::Running { stop: false }) {
+            StandbyPoll::Scheduled(Instant::now() + STANDBY_REFRESH_INTERVAL)
+        } else {
+            StandbyPoll::Disabled
+        };
+        self.wake.notify_all();
     }
 
     fn close(&self) {
         let mut pending = self.pending.lock().unwrap();
         pending.closed = true;
         pending.refresh_at_least = None;
-        self.wake.notify_one();
+        pending.stop_standby();
+        self.wake.notify_all();
     }
 }
 
@@ -100,14 +170,23 @@ impl SchemaCache {
         // SAFETY: Only the maintenance thread contacts this live engine cache
         // through this handle, and the worker is joined before engine shutdown.
         unsafe {
-            match task {
-                Task::Refresh(target) => {
-                    let mut cached = 0;
-                    if cached_schema_version(cache, &mut cached) && target > cached {
-                        refresh_schema_cache(cache);
-                    }
+            let target = match task {
+                Task::Refresh(target) => target,
+                Task::Release => {
+                    release_schema_cache(cache);
+                    return;
                 }
-                Task::Release => release_schema_cache(cache),
+                Task::PollStandby => {
+                    let mut target = 0;
+                    if read_replayed_schema_version(cache, &mut target) != 0 {
+                        return;
+                    }
+                    target
+                }
+            };
+            let mut cached = 0;
+            if cached_schema_version(cache, &mut cached) && target > cached {
+                refresh_schema_cache(cache);
             }
         }
     }
@@ -138,9 +217,12 @@ impl SchemaMaintenanceWorker {
                 let mut release_at = Instant::now() + release_interval();
                 while let Some(task) = worker_inbox.next(release_at) {
                     let is_release = matches!(task, Task::Release);
+                    let is_standby_poll = matches!(task, Task::PollStandby);
                     cache.run(task);
                     if is_release {
                         release_at = Instant::now() + release_interval();
+                    } else if is_standby_poll {
+                        worker_inbox.finish_standby_poll();
                     }
                 }
             })?;

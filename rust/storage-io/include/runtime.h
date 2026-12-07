@@ -38,6 +38,7 @@ struct SchemaRefreshRequests;
 const local::Schema &bootstrap_telemetry_schema() noexcept;
 int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
 bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
+int32_t read_replayed_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
 void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
 void release_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept;
 

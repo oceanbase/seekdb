@@ -348,6 +348,7 @@ pub mod ffi {
         ) -> i32;
         fn schema_maintenance_cache(self: &EngineRuntime) -> *mut ObMultiVersionSchemaService;
         unsafe fn cached_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> bool;
+        unsafe fn read_replayed_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> i32;
         unsafe fn refresh_schema_cache(cache: *mut ObMultiVersionSchemaService);
         unsafe fn release_schema_cache(cache: *mut ObMultiVersionSchemaService);
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
@@ -428,6 +429,9 @@ pub mod ffi {
         type SchemaRefreshRequests;
         fn clone_handle(self: &SchemaRefreshRequests) -> Box<SchemaRefreshRequests>;
         fn request_refresh(self: &SchemaRefreshRequests, version: i64) -> bool;
+        fn start_standby_refresh(self: &SchemaRefreshRequests) -> bool;
+        fn stop_standby_refresh(self: &SchemaRefreshRequests);
+        fn wait_standby_refresh(self: &SchemaRefreshRequests);
 
         fn probe_startup_layout(data_file: &[u8], redo_dir: &[u8]) -> StartupLayoutProbe;
         fn plan_startup_capacity(

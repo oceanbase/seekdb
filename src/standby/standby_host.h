@@ -90,6 +90,9 @@ public:
 
   virtual void reset_max_id_cache() = 0;
   virtual int refresh_schema() = 0;
+  virtual int start_standby_schema_refresh() = 0;
+  virtual void stop_standby_schema_refresh() = 0;
+  virtual void wait_standby_schema_refresh() = 0;
 
   virtual int report_bootstrap_telemetry() = 0;
 };

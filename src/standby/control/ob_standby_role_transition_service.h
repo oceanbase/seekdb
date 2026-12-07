@@ -25,7 +25,6 @@ namespace oceanbase
 namespace standby
 {
 class ObStandbyLogSyncService;
-class ObStandbySchemaRefreshTrigger;
 class IStandbyHost;
 class StandbyStateStore;
 struct StandbyConfig;
@@ -36,13 +35,11 @@ public:
   ObStandbyRoleTransitionService()
       : lock_(),
         log_sync_service_(nullptr),
-        schema_refresh_trigger_(nullptr),
         state_store_(nullptr),
         operation_timeout_us_(0),
         host_(nullptr)
   {}
   int init(ObStandbyLogSyncService &log_sync_service,
-           ObStandbySchemaRefreshTrigger &schema_refresh_trigger,
            StandbyStateStore &state_store,
            const StandbyConfig &config,
            IStandbyHost &host);
@@ -53,7 +50,6 @@ public:
 private:
   lib::ObMutex lock_;
   ObStandbyLogSyncService *log_sync_service_;
-  ObStandbySchemaRefreshTrigger *schema_refresh_trigger_;
   StandbyStateStore *state_store_;
   int64_t operation_timeout_us_;
   IStandbyHost *host_;

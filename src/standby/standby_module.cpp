@@ -21,7 +21,6 @@
 #include "lib/lock/ob_mutex.h"
 #include "lib/oblog/ob_log.h"
 #include "standby/ob_standby_bootstrap_service.h"
-#include "standby/ob_standby_schema_refresh_trigger.h"
 #include "standby/control/ob_standby_timestamp_provider.h"
 #include "standby/control/ob_standby_role_transition_service.h"
 #include "standby/control/standby_state_store.h"
@@ -68,7 +67,6 @@ private:
   IStandbyHost *host_;
   StandbyStateStore state_store_;
   RpcServer *rpc_server_;
-  ObStandbySchemaRefreshTrigger schema_refresh_trigger_;
   ObStandbyLogSyncService log_sync_service_;
   ObStandbyRoleTransitionService role_transition_service_;
 };
@@ -83,7 +81,6 @@ StandbyModule::Impl::Impl()
     host_(nullptr),
     state_store_(),
     rpc_server_(nullptr),
-    schema_refresh_trigger_(),
     log_sync_service_(),
     role_transition_service_()
 {
@@ -134,16 +131,12 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
   } else if (OB_FAIL(create_and_register_standby_rpc_service(
       *rpc_server_, config_, state_store_, *host_))) {
     LOG_WARN("failed to register standby RPC service", KR(ret));
-  } else if (OB_FAIL(schema_refresh_trigger_.init(config_, *host_))) {
-    LOG_WARN("failed to init standby schema refresh trigger", KR(ret));
   } else if (OB_FAIL(log_sync_service_.init(config_, *host_))) {
     LOG_WARN("failed to init standby log sync service", KR(ret));
-    schema_refresh_trigger_.destroy();
   } else if (OB_FAIL(role_transition_service_.init(
-      log_sync_service_, schema_refresh_trigger_, state_store_, config_, *host_))) {
+      log_sync_service_, state_store_, config_, *host_))) {
     LOG_WARN("failed to init standby role transition service", KR(ret));
     log_sync_service_.destroy();
-    schema_refresh_trigger_.destroy();
   } else {
     share::bind_server_service<share::IServerRoleStateProvider>(&state_store_);
     share::bind_server_service<share::ObITenantRoleTransitionService>(&role_transition_service_);
@@ -164,7 +157,6 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
 int StandbyModule::Impl::stop()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   {
     lib::ObMutexGuard guard(listener_lock_);
     listener_ready_ = false;
@@ -176,11 +168,8 @@ int StandbyModule::Impl::stop()
   if (OB_FAIL(log_sync_service_.stop())) {
     LOG_WARN("failed to stop standby log sync service", KR(ret));
   }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger_.stop())) {
-    LOG_WARN("failed to stop standby schema refresh trigger", KR(tmp_ret));
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
+  if (nullptr != host_) {
+    host_->stop_standby_schema_refresh();
   }
   return ret;
 }
@@ -188,15 +177,11 @@ int StandbyModule::Impl::stop()
 int StandbyModule::Impl::wait()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   if (OB_FAIL(log_sync_service_.wait())) {
     LOG_WARN("failed to wait standby log sync service", KR(ret));
   }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger_.wait())) {
-    LOG_WARN("failed to wait standby schema refresh trigger", KR(tmp_ret));
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
+  if (nullptr != host_) {
+    host_->wait_standby_schema_refresh();
   }
   return ret;
 }
@@ -209,7 +194,6 @@ void StandbyModule::Impl::destroy()
   (void)stop();
   (void)wait();
   log_sync_service_.destroy();
-  schema_refresh_trigger_.destroy();
   if (share::server_service<share::ObITenantRoleTransitionService>() == &role_transition_service_) {
     share::unbind_server_service<share::ObITenantRoleTransitionService>();
   }
@@ -358,8 +342,9 @@ int StandbyModule::Impl::start()
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (standby_profile_ && OB_FAIL(schema_refresh_trigger_.start())) {
-    LOG_WARN("failed to start standby schema refresh trigger", KR(ret));
+  } else if (standby_profile_ && !config_.embedded_mode_
+             && OB_FAIL(host_->start_standby_schema_refresh())) {
+    LOG_WARN("failed to start standby schema refresh", KR(ret));
   } else if (standby_profile_ && !resume_pending_promotion_ && !config_.embedded_mode_
              && OB_FAIL(log_sync_service_.start())) {
     LOG_WARN("failed to start standby log sync service", KR(ret), K(config_.boot_role_));
