@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{
-    AggregateQuantifier, BinaryNotation, BinaryOperator, ComparisonQuantifier, ExpressionLiteral,
+use crate::ast::{
+    AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
-    JsonScalars, JsonWrapper, LiteralKind, LogicalOperand, MembershipSource, NthOrigin, NullTreatment, OdbcAction, TypeName,
+    JsonScalars, JsonWrapper, LiteralKind, MembershipSource, NthOrigin, NullTreatment, OdbcAction, TypeName,
     TypeSyntax, UnaryOperator, VariableScope, VectorMetric,
 };
 use crate::node::{Kind, Node};
@@ -178,7 +178,7 @@ impl Node {
         } else {
             OdbcAction::Expression
         };
-        Self::new(Kind::OdbcEscape, vec![operand]).value(action.repr as u64).expression(start, end)
+        Self::new(Kind::OdbcEscape, vec![operand]).value(action as u64).expression(start, end)
     }
 
     pub fn as_binary(&self) -> Option<Binary<'_>> {
@@ -234,20 +234,6 @@ pub(crate) fn odbc_operand(expression: &Node) -> &Node {
         operand = parenthesized_expression(operand);
     }
     operand
-}
-
-pub(crate) fn odbc_action(expression: &Node) -> OdbcAction {
-    let operand = odbc_operand(expression);
-    if !matches!(operand.kind, Kind::String | Kind::NationalString | Kind::Parameter | Kind::CharsetLiteral) {
-        return OdbcAction::Expression;
-    }
-    match expression.value {
-        0 => OdbcAction::Expression,
-        1 => OdbcAction::Date,
-        2 => OdbcAction::Time,
-        3 => OdbcAction::Timestamp,
-        _ => unreachable!(),
-    }
 }
 
 pub(crate) fn is_literal(expression: &Node) -> bool {
@@ -363,24 +349,6 @@ pub(crate) fn binary_left(expression: &Node) -> &Node {
 pub(crate) fn binary_right(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn logical_operands(expression: &Node) -> Vec<LogicalOperand<'_>> {
-    let operator = binary_operator(expression);
-    let mut operands = Vec::new();
-    let mut pending = vec![expression];
-    while let Some(mut node) = pending.pop() {
-        while node.kind == Kind::Parenthesized {
-            node = parenthesized_expression(node);
-        }
-        if node.kind == Kind::Binary && binary_operator(node) == operator {
-            pending.push(binary_right(node));
-            pending.push(binary_left(node));
-        } else {
-            operands.push(LogicalOperand { node });
-        }
-    }
-    operands
-}
-
 pub(crate) fn like_has_escape(expression: &Node) -> bool {
     expression.children.len() == 3
 }
@@ -443,13 +411,6 @@ pub fn membership_expressions(expression: &Node) -> &[Node] {
 }
 pub(crate) fn membership_query(expression: &Node) -> &Node {
     &expression.children[1]
-}
-pub(crate) fn quantified_comparison(expression: &Node) -> ComparisonQuantifier {
-    if expression.kind == Kind::All {
-        ComparisonQuantifier::All
-    } else {
-        ComparisonQuantifier::Any
-    }
 }
 pub(crate) fn quantified_query(expression: &Node) -> &Node {
     &expression.children[0]
@@ -526,16 +487,16 @@ pub(crate) fn call_arguments(mut call: &Node) -> &[Node] {
         };
     }
 }
-pub(crate) fn weight_string_definition(call: &Node) -> crate::bridge::ffi::WeightStringDefinition<'_> {
+pub(crate) fn weight_string_definition(call: &Node) -> crate::ast::WeightStringDefinition<'_> {
     let cast_type = child(call, Kind::WeightStringType);
-    crate::bridge::ffi::WeightStringDefinition {
+    crate::ast::WeightStringDefinition {
         length: cast_type.map_or(&[], |node| node.children.as_slice()),
         binary: cast_type.is_some_and(|node| node.value != 0),
         levels: list(call, Kind::WeightStringLevels),
     }
 }
-pub(crate) fn weight_string_level(level: &Node) -> crate::bridge::ffi::WeightStringLevel<'_> {
-    crate::bridge::ffi::WeightStringLevel {
+pub(crate) fn weight_string_level(level: &Node) -> crate::ast::WeightStringLevel<'_> {
+    crate::ast::WeightStringLevel {
         numbers: &level.children,
         descending: level.value & 1 != 0,
         reverse: level.value & 2 != 0,
@@ -1419,12 +1380,6 @@ pub(crate) fn frame_bound_unit(bound: &Node) -> &Node {
 }
 pub(crate) fn lambda_parameters(lambda: &Node) -> &[Node] {
     &lambda.children[0].children
-}
-pub(crate) fn lambda_parameter_index(lambda: &Node, name: &[u8]) -> i64 {
-    lambda.lambda_parameter(name).map_or(-1, |index| index as i64)
-}
-pub(crate) fn lambda_has_duplicate_parameters(lambda: &Node) -> bool {
-    lambda.has_duplicate_lambda_parameters()
 }
 pub(crate) fn lambda_body(lambda: &Node) -> &Node {
     &lambda.children[1]

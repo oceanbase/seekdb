@@ -13,20 +13,12 @@
 // limitations under the License.
 
 use crate::{
-    bridge::ffi::{
-        CacheKind, DiagnosticsParameter, ShowFilter, TransactionAccess, TransactionIsolation,
-        TransactionSetting, TransactionOptions, VariableScope,
+    ast::{
+        CacheKind, TransactionAccess, TransactionIsolation,
+        TransactionSetting, VariableScope,
     },
     node::{Kind, Node},
 };
-
-pub(crate) fn prepared_source(node: &Node) -> &Node {
-    &node.children[0]
-}
-
-pub(crate) fn execution_arguments(node: &Node) -> &[Node] {
-    &node.children
-}
 
 pub struct TableLockInput<'a> {
     pub table: &'a Node,
@@ -71,22 +63,6 @@ impl Node {
     }
 }
 
-pub(crate) fn transaction_options(node: &Node) -> TransactionOptions {
-    let mut options = TransactionOptions {
-        consistent_snapshot: false,
-        access: TransactionAccess::Default,
-    };
-    for option in &node.children {
-        match option.kind {
-            Kind::ConsistentSnapshot => options.consistent_snapshot = true,
-            Kind::ReadOnly => options.access = TransactionAccess::ReadOnly,
-            Kind::ReadWrite => options.access = TransactionAccess::ReadWrite,
-            _ => {}
-        }
-    }
-    options
-}
-
 pub(crate) fn transaction_setting(statement: &Node) -> TransactionSetting {
     let characteristics = &statement.children[1].children;
     TransactionSetting {
@@ -116,9 +92,6 @@ pub(crate) fn transaction_setting(statement: &Node) -> TransactionSetting {
     }
 }
 
-pub(crate) fn empty_query_has_comment(statement: &Node) -> bool {
-    statement.value != 0
-}
 pub(crate) fn freeze_is_major(statement: &Node) -> bool {
     statement.children[0].value == 1
 }
@@ -322,128 +295,6 @@ pub(crate) fn tracepoint_value(option: &Node) -> &Node {
     &option.children[0]
 }
 
-pub(crate) fn show_full(statement: &Node) -> bool {
-    match statement.kind {
-        Kind::ShowTables => statement.children[2].value & 1 != 0,
-        Kind::ShowColumns | Kind::ShowProcesslist => statement.children[0].value & 1 != 0,
-        _ => false,
-    }
-}
-pub(crate) fn show_database_status(statement: &Node) -> bool {
-    statement.value != 0
-}
-pub(crate) fn show_count(statement: &Node) -> bool {
-    matches!(statement.kind, Kind::ShowWarnings | Kind::ShowErrors) && statement.value != 0
-}
-pub(crate) fn show_extended(statement: &Node) -> bool {
-    match statement.kind {
-        Kind::ShowTables => statement.children[2].value & 2 != 0,
-        Kind::ShowColumns => statement.children[0].value & 2 != 0,
-        Kind::ShowIndexes => statement.children[3].value != 0,
-        _ => false,
-    }
-}
-pub(crate) fn show_global(statement: &Node) -> bool {
-    matches!(statement.kind, Kind::ShowVariables | Kind::ShowStatus) && statement.children[0].value == 1
-}
-pub(crate) fn show_if_not_exists(statement: &Node) -> bool {
-    statement.kind == Kind::ShowCreateDatabase && statement.children[0].kind != Kind::Missing
-}
-fn show_database_clause(statement: &Node) -> Option<&Node> {
-    let database = match statement.kind {
-        Kind::ShowTables | Kind::ShowTableStatus | Kind::ShowProcedureStatus
-        | Kind::ShowFunctionStatus | Kind::ShowTriggers => &statement.children[0],
-        Kind::ShowColumns => &statement.children[2],
-        Kind::ShowIndexes => &statement.children[1],
-        Kind::ShowCreateDatabase => return Some(&statement.children[1]),
-        _ => return None,
-    };
-    if database.kind == Kind::Missing {
-        None
-    } else {
-        Some(&database.children[0])
-    }
-}
-pub(crate) fn show_has_database(statement: &Node) -> bool {
-    show_database_clause(statement).is_some()
-}
-pub(crate) fn show_database(statement: &Node) -> &Node {
-    show_database_clause(statement).unwrap()
-}
-pub(crate) fn show_object(statement: &Node) -> &Node {
-    &statement.children[usize::from(statement.kind == Kind::ShowColumns)]
-}
-pub(crate) fn check_tables(statement: &Node) -> &[Node] {
-    &statement.children
-}
-fn show_condition(statement: &Node) -> Option<&Node> {
-    let condition = match statement.kind {
-        Kind::ShowTables | Kind::ShowTableStatus | Kind::ShowVariables | Kind::ShowStatus
-        | Kind::ShowProcedureStatus | Kind::ShowFunctionStatus | Kind::ShowTriggers => {
-            &statement.children[1]
-        }
-        Kind::ShowColumns => &statement.children[3],
-        Kind::ShowIndexes => &statement.children[2],
-        Kind::ShowParameters | Kind::ShowCharset | Kind::ShowCollation | Kind::ShowDatabases | Kind::ShowTrace => {
-            &statement.children[0]
-        }
-        _ => return None,
-    };
-    if condition.kind == Kind::Missing {
-        None
-    } else {
-        Some(condition)
-    }
-}
-pub(crate) fn show_filter(statement: &Node) -> ShowFilter {
-    match show_condition(statement).map(|condition| condition.kind) {
-        None => ShowFilter::None,
-        Some(Kind::Where) => ShowFilter::Where,
-        Some(Kind::LikeClause) => ShowFilter::Like,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn show_trace_format(statement: &Node) -> &[u8] {
-    statement.children[1].text.as_bytes()
-}
-pub(crate) fn show_runtime_selector(statement: &Node) -> crate::bridge::ffi::RuntimeSelector<'_> {
-    let selector = &statement.children[1];
-    crate::bridge::ffi::RuntimeSelector {
-        marker: selector.text.as_bytes(),
-        target: selector.children.first().map_or(&[][..], |target| target.text.as_bytes()),
-    }
-}
-pub(crate) fn show_filter_expression(statement: &Node) -> &Node {
-    &show_condition(statement).unwrap().children[0]
-}
-pub(crate) fn show_like_pattern(statement: &Node) -> &Node {
-    &show_condition(statement).unwrap().children[0]
-}
-pub(crate) fn show_like_escape(statement: &Node) -> &Node {
-    &show_condition(statement).unwrap().children[1]
-}
-pub(crate) fn show_has_account(statement: &Node) -> bool {
-    statement.children[0].kind != Kind::Missing
-}
-pub(crate) fn show_account_name(statement: &Node) -> &[u8] {
-    statement.children[0].children[0].text.as_bytes()
-}
-pub(crate) fn show_account_has_host(statement: &Node) -> bool {
-    statement.children[0].children[1].kind != Kind::Missing
-}
-pub(crate) fn show_account_host(statement: &Node) -> &[u8] {
-    statement.children[0].children[1].text.as_bytes()
-}
-pub(crate) fn show_has_limit(statement: &Node) -> bool {
-    statement.children[0].kind != Kind::Missing
-}
-pub(crate) fn show_limit_offset(statement: &Node) -> u64 {
-    statement.children[0].children[0].value
-}
-pub(crate) fn show_limit_count(statement: &Node) -> u64 {
-    statement.children[0].children[1].value
-}
-
 #[derive(Clone, Copy)]
 pub enum GlobalAssignmentScope {
     Global,
@@ -544,10 +395,6 @@ pub(crate) fn diagnostics_stacked(statement: &Node) -> bool {
     statement.children[1].value == 0
 }
 
-pub(crate) fn diagnostics_has_condition(statement: &Node) -> bool {
-    statement.children[2].kind != Kind::Missing
-}
-
 pub(crate) fn diagnostics_condition(statement: &Node) -> &Node {
     &statement.children[2]
 }
@@ -558,20 +405,4 @@ pub(crate) fn diagnostics_items(statement: &Node) -> &[Node] {
 
 pub(crate) fn diagnostics_target(item: &Node) -> &Node {
     &item.children[0]
-}
-
-pub(crate) fn diagnostics_item_name(item: &Node) -> &[u8] {
-    item.children[1].text.as_bytes()
-}
-
-pub(crate) fn diagnostics_parameter(parameter: &Node) -> DiagnosticsParameter {
-    let local_index = parameter.text.as_str().strip_prefix(':').and_then(|name| name.parse::<i64>().ok());
-    match local_index {
-        Some(local_index) if local_index >= 0 => DiagnosticsParameter {
-            valid: true,
-            bind_index: crate::expression::placeholder_index(parameter),
-            local_index,
-        },
-        _ => DiagnosticsParameter { valid: false, bind_index: 0, local_index: 0 },
-    }
 }

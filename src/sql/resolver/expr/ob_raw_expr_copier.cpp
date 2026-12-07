@@ -341,3 +341,15 @@ int ObRawExprCopier::get_copied_exprs(ObIArray<std::pair<ObRawExpr *, ObRawExpr 
   }
   return ret;
 }
+
+int CopySchemaExpr::check_need_copy(const ObRawExpr *old_expr, ObRawExpr *&new_expr)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(old_expr)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (old_expr->is_column_ref_expr()) {
+    new_expr = const_cast<ObRawExpr *>(old_expr);
+  } else if (OB_FAIL(ObRawExprCopier::check_need_copy(old_expr, new_expr))) {
+  }
+  return ret;
+}

@@ -15,12 +15,13 @@
  */
 
 #define USING_LOG_PREFIX PL
+#include "sql/pl/resolve_context.h"
+#include "sql/ob_spi.h"
 #include "rust/config.h"
 #include "ob_pl_type.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
 #include "pl/ob_pl_package.h"
 #include "sql/engine/expr/ob_lob_result_materializer.h"
-#include "sql/resolver/ob_stmt_resolver.h"
 #include "sql/pl/ob_pl_stmt.h"
 #include "pl/ob_pl_dependency_util.h"
 #include "share/schema/ob_routine_info.h"
@@ -58,57 +59,6 @@ DEF_TO_STRING(ObPLDataType)
     J_KV(K(pl_type));
   }
   return pos;
-}
-
-int ObPLDataType::get_table_type_by_name(uint64_t owner_id,
-                                         const ObString &table,
-                                         const ObString &type,
-                                         ObIAllocator &allocator,
-                                         sql::ObSQLSessionInfo &session_info,
-                                         share::schema::ObSchemaGetterGuard &schema_guard,
-                                         bool is_rowtype,
-                                         ObPLDataType &pl_type,
-                                         ObIArray<ObSchemaObjVersion> *deps)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *table_info = NULL;
-  ObPLPackageGuard dummy_guard{};
-  ObMySQLProxy dummy_proxy;
-  ObPLResolveCtx ctx(allocator, session_info, schema_guard, dummy_guard, dummy_proxy, false);
-  OZ (schema_guard.get_table_schema( owner_id, table, false, table_info));
-  if (OB_SUCC(ret) && OB_ISNULL(table_info)) {
-    ret = OB_TABLE_NOT_EXIST;
-  }
-  if (is_rowtype) {
-    CK (type.empty());
-    CK (OB_NOT_NULL(table_info));
-    OX (pl_type.set_user_type_id(PL_RECORD_TYPE, table_info->get_table_id()));
-    OX (pl_type.set_type_from(PL_TYPE_ATTR_ROWTYPE));
-  } else {
-    ObRecordType *record_type = NULL;
-    const ObPLDataType *member_type = NULL;
-    CK (!type.empty());
-    OZ (ObPLResolver::build_record_type_by_schema(ctx, table_info, record_type));
-    CK (OB_NOT_NULL(record_type));
-    int64_t i = 0;
-    for (; OB_SUCC(ret) && i < record_type->get_member_count(); ++i) {
-      const ObString *record_name = record_type->get_record_member_name(i);
-      CK (OB_NOT_NULL(record_name));
-      if (OB_SUCC(ret) && 0 == record_name->case_compare(type)) {
-        CK (OB_NOT_NULL(member_type = record_type->get_record_member_type(i)));
-        OX (pl_type = *member_type);
-        OX (pl_type.set_type_from(PL_TYPE_ATTR_TYPE));
-        break;
-      }
-    }
-    if (OB_SUCC(ret) && i == record_type->get_member_count()) {
-      ret = OB_ERR_COLUMN_NOT_FOUND;
-    }
-  }
-  if (OB_SUCC(ret) && OB_NOT_NULL(deps)) {
-    OZ (ObPLResolver::collect_dep_info_by_schema(ctx, table_info, *deps));
-  }
-  return ret;
 }
 
 int ObPLDataType::transform_from_iparam(const ObRoutineParam *iparam,
@@ -150,15 +100,9 @@ int ObPLDataType::transform_from_iparam(const ObRoutineParam *iparam,
     
     switch (type) {
       case SP_EXTERN_TAB: {
-        OZ (get_table_type_by_name(iparam->get_type_owner(),
-                                   iparam->get_type_name(),
-                                   ObString(""),
-                                   allocator,
-                                   session_info,
-                                   schema_guard,
-                                   true,
-                                   pl_type,
-                                   deps));
+        // TODO: Bind table-backed stored routine parameter types in the Rust compiler.
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Table-backed stored routine parameter types");
         break;
       }
       case SP_EXTERN_LOCAL_VAR : {

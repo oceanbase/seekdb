@@ -31,8 +31,6 @@
 #include "sql/plan_cache/ob_i_lib_cache_context.h"
 #include "sql/ob_sql_utils.h"
 #include "sql/plan_cache/ob_plan_cache_util.h"
-#include "sql/resolver/parameterization_result.h"
-#include "sql/syntax.h"
 
 namespace oceanbase
 {
@@ -235,7 +233,6 @@ public:
   common::ObSEArray<ObPCParam *, 16> raw_params_;
   common::ObFixedArray<const common::ObObjParam *, common::ObIAllocator> parameterized_params_;
   ParamStore *cache_params_;
-  ObQuestionMarkCtx question_mark_ctx_;
   int64_t values_token_pos_; // for insert values
   common::ObSEArray<ObValuesTokenPos, 4> values_tokens_; // for values table
   common::ObSEArray<ObArrayPCParam *, 4, common::ModulePageAllocator, true> array_params_;
@@ -251,7 +248,6 @@ public:
   }
   void reset_question_mark_ctx()
   {
-    question_mark_ctx_ = {};
   }
   int assign(const ObFastParserResult &other)
   {
@@ -259,7 +255,6 @@ public:
     pc_key_ = other.pc_key_;
     parameterized_params_.set_allocator(&inner_alloc_);
     cache_params_ = other.cache_params_;
-    question_mark_ctx_ = other.question_mark_ctx_;
     if (OB_FAIL(raw_params_.assign(other.raw_params_))) {
     } else if (OB_FAIL(parameterized_params_.assign(other.parameterized_params_))) {
     } else if (OB_FAIL(values_tokens_.assign(other.values_tokens_))) {
@@ -321,19 +316,6 @@ struct SelectItemParamInfo
                K(common::ObString(name_len_, paramed_field_name_)));
 };
 
-struct SyntaxIdentityHash
-{
-  int operator()(const peg::Node *node, uint64_t &hash) const
-  {
-    hash = reinterpret_cast<uintptr_t>(node);
-    return common::OB_SUCCESS;
-  }
-};
-
-// Projection identities are borrowed only during this compilation, never stored in the plan cache.
-using SelectItemParamInfoMap = common::hash::ObHashMap<const peg::Node *, SelectItemParamInfo,
-    common::hash::NoPthreadDefendMode, SyntaxIdentityHash, std::equal_to<const peg::Node *>>;
-
 typedef common::ObFixedArray<ObPCParam *, common::ObIAllocator> ObRawParams;
 typedef common::ObFixedArray<ObRawParams *, common::ObIAllocator> ObRawParams2DArray;
 
@@ -376,7 +358,6 @@ struct ObPlanCacheCtx : public ObILibCacheCtx
       not_param_var_(allocator),
       param_charset_type_(allocator),
       normal_parse_const_cnt_(0),
-      select_item_param_infos_(),
       should_add_plan_(true),
       begin_commit_stmt_(false),
       must_be_positive_index_(),
@@ -481,8 +462,6 @@ void set_need_retry_add_plan(bool v) { need_retry_add_plan_ = v; }
   ObSqlTraits sql_traits_;
   int64_t normal_parse_const_cnt_;
   // select item parameterized information
-  ParameterizationResult parameterization_;
-  SelectItemParamInfoMap select_item_param_infos_;
   // According to some information when get plan fails, determine whether the newly generated plan should be added to plan cache
   bool should_add_plan_;
   // Record whether it is a begin/commit statement, used to optimize some path calls

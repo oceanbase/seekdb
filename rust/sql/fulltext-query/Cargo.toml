@@ -1,0 +1,9 @@
+[package]
+name = "fulltext-query"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cxx = "=1.0.202"
+peg = "=0.8.6"

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include "sql/syntax.h"
+#include "sql/routine_display.h"
 #include "observer/virtual_table/ob_mysql_proc_table.h"
 #include <inttypes.h>
 
@@ -100,14 +100,13 @@ int ObMySQLProcTable::inner_get_next_row(common::ObNewRow *&row)
                 user_name.assign_ptr(username_buf, static_cast<int32_t>(buf_size - 1));
               }
 
-              common::ObArenaAllocator local_allocator;
-              sql::ParsedSql syntax;
+              pl::runtime::RoutineDisplayText text;
 
               if (OB_FAIL(ret)) {
                 // do nothing
               } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
                          || routine_info->get_routine_body().prefix_match_ci("function")) {
-                if (OB_FAIL(sql::ObParser(local_allocator, exec_env.get_sql_mode()).parse_routine_definition(routine_info->get_routine_body(), syntax))) {
+                if (OB_FAIL(sql::read_catalog_routine(routine_info->get_routine_body(), exec_env.get_sql_mode(), text))) {
                 }
               }
 
@@ -140,8 +139,8 @@ int ObMySQLProcTable::inner_get_next_row(common::ObNewRow *&row)
                       type_is_lob = tmp_column_schema->get_meta_type().is_lob();
                     }
 
-                    if (nullptr != syntax.statement()) {
-                      const ObString param_text = syntax.source(sql::peg::routine_parameter_list(*syntax.statement()));
+                    if (!text.body.empty()) {
+                      const ObString param_text = sql::syntax_text(text.parameters);
                       ObString value_str;
                       if (OB_FAIL(ob_write_string(
                                       *allocator_,
@@ -293,8 +292,8 @@ int ObMySQLProcTable::inner_get_next_row(common::ObNewRow *&row)
                   }
                   case (BODY):
                   case (BODY_UTF8): {
-                    if (nullptr != syntax.statement()) {
-                      const ObString body_text = syntax.source(sql::peg::routine_body(*syntax.statement()));
+                    if (!text.body.empty()) {
+                      const ObString body_text = sql::syntax_text(text.body);
                       ObString value_str;
                       if (OB_FAIL(ob_write_string(*allocator_,
                                                   ObString(min(OB_MAX_VARCHAR_LENGTH,

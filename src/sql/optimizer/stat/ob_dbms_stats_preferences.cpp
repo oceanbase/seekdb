@@ -20,7 +20,10 @@
 #include "share/ob_dml_sql_splicer.h"
 #include "share/ob_sql_client_decorator.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
-#include "sql/syntax.h"
+#include "rust/pl_runtime.h"
+#include "sql/parse_diagnostic.h"
+#include "sql/parser_stack.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase {
 using namespace sql;
@@ -694,12 +697,13 @@ int ObMethodOptPrefs::check_pref_value_validity(ObTableStatParam *param/*default
     }
   } else if (is_global_prefs() && OB_FAIL(check_global_method_opt_prefs_value_validity(pvalue_))) {
   } else {
-    ObParser parser(*allocator_,
-                    session_info_->get_sql_mode());
-    ParseMode parse_mode = METHOD_OPT_MODE;
-    ParsedSql syntax;
-    if (OB_FAIL(parser.parse(pvalue_, syntax, parse_mode))) {
-    } else {/*do nothing*/}
+    using namespace pl::runtime;
+    ret = run_parser<StoredStackBounds>([&](StoredStackBounds bounds, bool &stack_limit) -> int {
+      const auto status = validate_statistics_method(sql_bytes(pvalue_),
+          read_parser_mode<StoredTextMode>(session_info_->get_sql_mode()), bounds);
+      stack_limit = status == StoredTextStatus::StackLimit;
+      return status == StoredTextStatus::Ok ? OB_SUCCESS : OB_ERR_DBMS_STATS_PL;
+    });
     if (OB_FAIL(ret)) {
       ret = OB_ERR_DBMS_STATS_PL;
       LOG_USER_ERROR(OB_ERR_DBMS_STATS_PL, "Cannot parse for clause");

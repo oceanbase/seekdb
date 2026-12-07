@@ -241,77 +241,6 @@ pub fn routine_sql_statement(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn package_declarations(node: &Node) -> &[Node] {
-    let index = if node.kind == Kind::Package { 2 } else { 1 };
-    &node.children[index].children
-}
-
-pub(crate) fn package_has_initialization(node: &Node) -> bool {
-    node.kind == Kind::PackageBody && node.children[2].kind != Kind::Missing
-}
-
-pub(crate) fn package_initialization(node: &Node) -> &Node {
-    &node.children[2]
-}
-
-pub(crate) fn subprogram_declaration(node: &Node) -> &Node {
-    &node.children[0]
-}
-
-pub(crate) fn subprogram_definition(node: &Node) -> &Node {
-    &node.children[1]
-}
-
-pub(crate) fn subprogram_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-
-pub(crate) fn subprogram_parameters(node: &Node) -> &[Node] {
-    &node.children[1].children
-}
-
-pub(crate) fn subprogram_return_type(node: &Node) -> &Node {
-    &node.children[2]
-}
-
-pub(crate) fn routine_parameter_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-
-pub(crate) fn routine_parameter_type(node: &Node) -> &Node {
-    &node.children[1]
-}
-
-pub(crate) fn routine_parameter_input(node: &Node) -> bool {
-    node.value != 1
-}
-
-pub(crate) fn routine_parameter_output(node: &Node) -> bool {
-    node.value != 0
-}
-
-pub(crate) fn routine_parameter_has_default(node: &Node) -> bool {
-    node.children
-        .get(2)
-        .is_some_and(|value| value.kind != Kind::Missing)
-}
-
-pub(crate) fn routine_parameter_default(node: &Node) -> &Node {
-    &node.children[2].children[0]
-}
-
-pub(crate) fn interface_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-
-pub(crate) fn row_type_names(node: &Node) -> &[Node] {
-    let names = &node.children[0].children[0].children;
-    &names[names
-        .iter()
-        .position(|part| part.kind != Kind::Missing)
-        .unwrap()..]
-}
-
 pub(crate) fn routine_characteristics(node: &Node) -> &[Node] {
     let index = match node.kind {
         Kind::CreateProcedure => 3,
@@ -326,8 +255,8 @@ pub(crate) fn routine_invoker_rights(node: &Node) -> bool {
     node.value != 0
 }
 
-pub(crate) fn routine_data_access(node: &Node) -> crate::bridge::ffi::RoutineDataAccess {
-    use crate::bridge::ffi::RoutineDataAccess;
+pub(crate) fn routine_data_access(node: &Node) -> crate::ast::RoutineDataAccess {
+    use crate::ast::RoutineDataAccess;
     match node.value {
         0 => RoutineDataAccess::ContainsSql,
         1 => RoutineDataAccess::NoSql,
@@ -354,6 +283,9 @@ pub enum StandaloneRoutineKind {
 }
 
 pub struct RoutineDefinitionSyntax<'a> {
+    pub parameter_list: &'a Node,
+    pub has_parameters: bool,
+    pub body: &'a Node,
     pub kind: StandaloneRoutineKind,
     pub name: &'a Node,
     pub definer: Option<crate::AccountIdentity<'a>>,
@@ -369,6 +301,9 @@ impl Node {
             _ => return None,
         };
         Some(RoutineDefinitionSyntax {
+            parameter_list: &self.children[2],
+            has_parameters: !self.children[2].children.is_empty(),
+            body: self.children.last()?,
             kind,
             name: routine_name(self),
             definer: routine_has_definer(self).then(|| crate::access::account_identity(routine_definer(self))),
@@ -437,10 +372,6 @@ fn routine_definer(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub fn routine_body(node: &Node) -> &Node {
-    node.children.last().unwrap()
-}
-
 #[derive(Clone, Copy)]
 struct VisibleQueryScope {
     index: usize,
@@ -465,7 +396,7 @@ fn has_sql_qualifier(scopes: &[QueryScope<'_>], mut visible: Option<VisibleQuery
 
 /// Find uses that need access to a procedural record beyond forwarding it whole.
 pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
-    use crate::bridge::ffi::InsertSource;
+    use crate::ast::InsertSource;
     use crate::query::{
         cte_query, insert_on_duplicate, insert_query, insert_source, insert_target, name_parts,
         query_qualifier_names, relation_name, table_alias, table_has_alias, table_lateral, table_source,
@@ -554,10 +485,6 @@ pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
         pending.extend(node.children.iter().map(|child| (child, scope)));
     }
     false
-}
-
-pub(crate) fn routine_parameters(node: &Node) -> &[Node] {
-    &node.children[2].children
 }
 
 pub(crate) fn routine_return_type(node: &Node) -> &Node {
@@ -676,6 +603,16 @@ pub enum TriggerSyntax<'a> {
 }
 
 impl Node {
+    /// Table identifier and executable body in a catalog's stored TRIGGER source.
+    pub fn stored_trigger_spans(&self) -> Option<(crate::Span, crate::Span)> {
+        if self.kind != Kind::TriggerSource {
+            return None;
+        }
+        let definition = trigger_definition(self);
+        let table = crate::name_parts(trigger_table(definition)).last()?;
+        Some((table.span(), trigger_body(definition).span()))
+    }
+
     pub fn trigger_command(&self) -> Option<TriggerSyntax<'_>> {
         match self.kind {
             Kind::CreateTrigger => {
@@ -744,7 +681,7 @@ pub(crate) fn trigger_after(node: &Node) -> bool {
     node.value != 0
 }
 
-pub(crate) fn trigger_event(node: &Node) -> crate::bridge::ffi::NodeKind {
+pub(crate) fn trigger_event(node: &Node) -> crate::ast::NodeKind {
     node.children[0].kind
 }
 
@@ -766,8 +703,4 @@ pub(crate) fn trigger_if_not_exists(node: &Node) -> bool {
 
 pub(crate) fn trigger_if_exists(node: &Node) -> bool {
     node.value != 0
-}
-
-pub(crate) fn routine_parameter_list(node: &Node) -> &Node {
-    &node.children[2]
 }

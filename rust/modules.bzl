@@ -27,6 +27,7 @@ MODULES = {
             "include/vector_task.h",
         ],
     },
+    "fulltext-query": {"package": "//rust/sql/fulltext-query", "bridge": "src/bridge.rs"},
     "file-io": {"package": "//rust/storage/file-io", "bridge": "src/bridge.rs", "features": IO_FEATURES},
     "storage-io": {
         "package": "//rust/storage/storage-io",
@@ -86,25 +87,21 @@ MODULES = {
         "exclude_platforms": ["emscripten"],
     },
     "json": {"package": "//rust/libraries/json", "bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/libraries/json:schema_pattern"]},
-    "sql-parser": {"package": "//rust/sql/parser", "bridge": "src/bridge.rs"},
     "sql-command": {
         "package": "//rust/service/sql-command",
         "bridge": "src/bridge.rs",
         "headers": ["include/command_services.h"],
-        "deps": [":sql_parser_headers"],
     },
     "sql-scalar": {"package": "//rust/sql/expr", "bridge": "src/bridge.rs"},
     "pl-runtime": {
         "package": "//rust/sql/pl-runtime",
         "bridge": "src/bridge.rs",
-        "headers": ["include/pl_runtime_procedures.h", "include/pl_runtime_system_variables.h", "include/pl_runtime_time_zone.h"],
-        "deps": [":sql_parser_headers"],
+        "headers": ["include/pl_runtime_time_zone.h"],
     },
     "sql-binding": {
         "package": "//rust/sql/binding",
         "bridge": "src/bridge.rs",
-        "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
-        "deps": [":sql_parser_headers"],
+        "headers": ["include/temporal_converter.h"],
     },
     "native-sql": {
         "package": "//rust/service/session",

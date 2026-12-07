@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include <optional>
@@ -540,11 +541,9 @@ int ObDMLResolver::reset_calc_part_id_param_exprs(ObRawExpr *&expr,
         ObRawExpr *subpart_expr = get_stmt()->get_subpart_expr(tbl_id, ref_id);
         ObRawExpr *new_part_expr = NULL;
         ObRawExpr *new_subpart_expr = NULL;
-        if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                     part_expr,
+        if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(part_expr,
                                      new_part_expr))) {
-        } else if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                            subpart_expr,
+        } else if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(subpart_expr,
                                             new_subpart_expr))) {
         } else if (OB_FAIL(ObRawExprUtils::build_calc_part_id_expr(*params_.expr_factory_,
                                                                    *params_.session_info_,
@@ -8182,34 +8181,6 @@ int ObDMLResolver::resolve_qb_name_list(rust::Slice<const peg::Node> names, ObIA
   return ret;
 }
 
-class CopySchemaExpr : public ObRawExprCopier
-{
-public:
-  CopySchemaExpr(ObRawExprFactory &expr_factory) :
-    ObRawExprCopier(expr_factory)
-  {}
-
-  int check_need_copy(const ObRawExpr *old_expr, ObRawExpr *&new_expr) override
-  {
-    int ret = OB_SUCCESS;
-    if (OB_ISNULL(old_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (old_expr->is_column_ref_expr()) {
-      new_expr = const_cast<ObRawExpr *>(old_expr);
-    } else if (OB_FAIL(ObRawExprCopier::check_need_copy(old_expr, new_expr))) {
-    }
-    return ret;
-  }
-};
-
-int ObDMLResolver::copy_schema_expr(ObRawExprFactory &factory,
-                                    ObRawExpr *expr,
-                                    ObRawExpr *&new_expr)
-{
-  CopySchemaExpr copier(factory);
-  return copier.copy(expr, new_expr);
-}
-
 int ObDMLResolver::find_table_index_infos(const ObString &dst_index_name,
                                           const TableItem *table_item,
                                           bool &find_it,
@@ -9012,8 +8983,7 @@ int ObDMLResolver::resolve_values_table_for_insert(const peg::Node &table_node,
                                                                            column_id))) {
               ret = OB_ERR_UNEXPECTED;
             } else if (table_info.values_desc_.at(j)->is_generated_column()) {
-              if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                            column_item->expr_->get_dependant_expr(),
+              if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(column_item->expr_->get_dependant_expr(),
                                             expr))) {
               } else if (expr->has_flag(CNT_COLUMN)) {
                 if (OB_FAIL(replace_column_ref(cur_values_vector, table_info.values_desc_, expr))) {
@@ -9406,8 +9376,7 @@ int ObDMLResolver::build_row_for_empty_values(ObIArray<ObRawExpr*> &values_vecto
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("fail to get column item", K(column_id));
       } else if (OB_UNLIKELY(item->expr_->is_generated_column())) {
-        if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                     item->expr_->get_dependant_expr(),
+        if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(item->expr_->get_dependant_expr(),
                                      expr))) {
         } else if (expr->has_flag(CNT_COLUMN)) {
           if (OB_FAIL(replace_column_ref(values_vector, table_info.values_desc_, expr))) {

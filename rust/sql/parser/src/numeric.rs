@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{LiteralKind, UnaryOperator};
+use crate::ast::{LiteralKind, UnaryOperator};
 use crate::expression::{is_literal, parenthesized_expression, unary_operand, unary_operator};
 use crate::node::{Kind, Node};
 

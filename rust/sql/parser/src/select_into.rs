@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    bridge::ffi::IntoKind,
+    ast::IntoKind,
     node::{Kind, Node},
     query::{child, into, list},
 };

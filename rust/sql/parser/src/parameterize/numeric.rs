@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::ParameterEffects;
-use crate::bridge::ffi::{LiteralKind, ParameterLoweringKind, UnaryOperator};
+use crate::ast::{LiteralKind, ParameterLoweringKind, UnaryOperator};
 use crate::expression::expression_literal;
 use crate::node::{Kind, Node};
 use crate::numeric::{negative_operand, negative_unsigned_kind, NegativeOperand, UnaryPath};

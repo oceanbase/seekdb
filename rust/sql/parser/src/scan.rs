@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{Literal, LiteralKind as Kind, ScanOptions, ScanResult, ValuesPosition};
+use crate::ast::{Literal, LiteralKind as Kind, ScanOptions, ScanResult, ValuesPosition};
 use crate::lex::{decode_string_into, identifier, quoted_end, space};
 
 pub fn scan_sql(input: &[u8], options: ScanOptions) -> ScanResult {
@@ -315,8 +315,8 @@ impl Scanner<'_> {
         let content_start = self.result.literal_text.len();
         crate::lex::decode_binary_into(
             &self.sql[begin..end],
-            if hex { crate::bridge::ffi::BinaryNotation::Hex }
-            else { crate::bridge::ffi::BinaryNotation::Bit },
+            if hex { crate::ast::BinaryNotation::Hex }
+            else { crate::ast::BinaryNotation::Bit },
             &mut self.result.literal_text,
         );
         self.pos = end + usize::from(quoted);

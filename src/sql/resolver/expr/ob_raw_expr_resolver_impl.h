@@ -58,7 +58,6 @@ public:
   int check_first_node(const peg::Node &node);
   int resolve_window_spec(const peg::Node &specification, const ObString &window_name,
                           ObWinFunRawExpr &window);
-  static bool should_not_contain_window_clause(const ObItemType func_type);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObRawExprResolverImpl);
   int do_recursive_resolve(const peg::Node &node,

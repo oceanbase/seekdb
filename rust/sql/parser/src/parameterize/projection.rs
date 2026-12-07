@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::ParameterEffects;
-use crate::bridge::ffi::{
+use crate::ast::{
     LiteralKind, ParameterError, ParameterOrigin, ParameterProjection, ParameterToken,
     ProjectionNames,
 };

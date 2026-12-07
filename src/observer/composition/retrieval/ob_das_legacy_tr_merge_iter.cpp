@@ -18,7 +18,6 @@
 #include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
 #include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
-#include "rust/sql_parser.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_text_retrieval_engine.h"
 #include "sql/das/ob_das_ir_define.h"
 
@@ -1005,20 +1004,9 @@ int ObDASLegacyTRMergeIter::build_query_tokens(const ObDASIRScanCtDef *ir_ctdef,
     }
 
     if (OB_SUCC(ret)) {
-      const auto parsed = peg::parse_search_query(rust::Slice<const uint8_t>(
-          reinterpret_cast<const uint8_t *>(str_dest.ptr()), str_dest.length()));
-      if (!parsed->error().empty()) {
-        ret = OB_ERR_PARSER_SYNTAX;
-      } else if (!parsed->root().children().empty()) {
-        ObFtsEvalNode *parant_node =nullptr;
-        hash::ObHashMap<ObString, int32_t> tokens_map;
-        const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-        if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-        } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, parsed->root(), cs_type, alloc, query_tokens, tokens_map, has_duplicate_boolean_tokens))) {
-        } else {
-          root_node = parant_node;
-        }
-      }
+      hash::ObHashMap<ObString, int32_t> tokens_map;
+      ret = ObFtsEvalNode::compile_query(str_dest, cs_type, alloc, query_tokens, tokens_map,
+                                         has_duplicate_boolean_tokens, &root_node);
     }
   } else {
     // TODO: FTParseHelper currently does not support deduplicate tokens

@@ -1206,33 +1206,6 @@ private:
   int check_generated_column_modify_authority(
       const share::schema::ObColumnSchemaV2 &old_column_schema,
       const share::schema::AlterColumnSchema &alter_column_schema);
-  int update_generated_column_schema(
-      const share::schema::AlterColumnSchema &alter_column_schema,
-      const share::schema::ObColumnSchemaV2 &orig_column_schema,
-      const share::schema::ObTableSchema &origin_table_schema,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const share::ObLocalSessionVar *local_session_var,
-      share::schema::ObTableSchema &new_table_schema,
-      const bool need_update_default_value,
-      const bool need_update_session_var,
-      ObDDLOperator *ddl_operator = NULL,
-      common::ObMySQLTransaction *trans = NULL);
-  int modify_generated_column_default_value(share::schema::ObColumnSchemaV2 &generated_column,
-                                            common::ObString &column_name,
-                                            const common::ObString &new_column_name,
-                                            const share::schema::ObTableSchema &table_schema,
-                                            const common::ObTimeZoneInfo &tz_info);
-  int modify_generated_column_local_vars(ObColumnSchemaV2 &generated_column,
-                                        const common::ObString &column_name,
-                                        const ObObjType origin_type,
-                                        const AlterColumnSchema &new_column_schema,
-                                        const ObTableSchema &table_schema,
-                                        const share::ObLocalSessionVar *local_session_var);
-  int modify_depend_column_type(sql::ObRawExpr *expr,
-                                const ObString &column_name,
-                                const AlterColumnSchema &alter_column_schema,
-                                sql::ObSQLSessionInfo &session);
-
   int modify_part_func_expr(const share::schema::ObTableSchema &orig_table_schema,
                             const share::schema::ObColumnSchemaV2 &orig_column_schema,
                             const share::schema::AlterColumnSchema &alter_column_schema,

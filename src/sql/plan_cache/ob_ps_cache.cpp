@@ -429,8 +429,6 @@ int ObPsCache::get_or_add_stmt_info(const PsCacheInfoCtx &info_ctx,
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(info_ctx.normalized_sql_.ptr())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(info_ctx.raw_params_) || OB_ISNULL(info_ctx.fixed_param_idx_)) {
-    ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ref_stmt_info(ps_item->get_ps_stmt_id(), ref_ps_info))) {
     if (OB_HASH_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
@@ -449,8 +447,6 @@ int ObPsCache::get_or_add_stmt_info(const PsCacheInfoCtx &info_ctx,
         // do nothing
       } else if (OB_FAIL(tmp_stmt_info.assign_no_param_sql(info_ctx.no_param_sql_))) {
       } else if (OB_FAIL(tmp_stmt_info.assign_raw_sql(info_ctx.raw_sql_))) {
-      } else if (OB_FAIL(tmp_stmt_info.assign_fixed_raw_params(*info_ctx.fixed_param_idx_,
-                                                               *info_ctx.raw_params_))) {
       } else if (OB_FAIL(fill_ps_stmt_info(result, info_ctx.param_cnt_,
                                            tmp_stmt_info))) {
       } else if (OB_FAIL(add_stmt_info(*ps_item, tmp_stmt_info, ref_ps_info))) {

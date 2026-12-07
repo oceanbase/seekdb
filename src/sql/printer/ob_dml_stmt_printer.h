@@ -18,7 +18,6 @@
 #define OCEANBASE_SRC_SQL_OB_DML_STMT_PRINTER_H_
 
 #include "sql/resolver/dml/ob_dml_stmt.h"
-#include "sql/resolver/dml/ob_dml_resolver.h"
 #include "sql/printer/ob_raw_expr_printer.h"
 #include "share/schema/ob_schema_struct.h"
 

@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "common/mysqlclient/ob_mysql_proxy.h"
+#include "common/mysqlclient/ob_mysql_result.h"
 #include "rust/config.h"
 #include "rust/sql_command.h"
 #include <inttypes.h>
@@ -24,7 +26,6 @@
 #include "rootserver/ob_tablet_catalog.h"
 #include "share/tablet/ob_tablet_info.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
 
 namespace oceanbase
 {

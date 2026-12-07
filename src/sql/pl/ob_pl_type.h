@@ -461,15 +461,6 @@ public:
                                          const ObPLBlockNS &current_ns) const;
 
   int convert(ObPLResolveCtx &ctx, ObObj *&src, ObObj *&dst) const;
-  static int get_table_type_by_name(uint64_t owner_id,
-                                  const ObString &table,
-                                  const ObString &type,
-                                  common::ObIAllocator &allocator,
-                                  sql::ObSQLSessionInfo &session_info,
-                                  share::schema::ObSchemaGetterGuard &schema_guard,
-                                  bool is_rowtype,
-                                  ObPLDataType &pl_type,
-                                  ObIArray<share::schema::ObSchemaObjVersion> *deps);
   static int transform_from_iparam(const share::schema::ObRoutineParam *iparam,
                                   share::schema::ObSchemaGetterGuard &schema_guard,
                                   sql::ObSQLSessionInfo &session_info,

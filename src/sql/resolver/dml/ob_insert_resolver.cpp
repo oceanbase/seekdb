@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/resolver/dml/ob_insert_resolver.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
@@ -511,7 +512,7 @@ int ObInsertResolver::materialize_insert_value(ObRawExpr *expr, const ObColumnRe
     auto *item = stmt->get_column_item_by_id(table_info.table_id_, column.get_column_id());
     CK(OB_NOT_NULL(item));
     if (OB_SUCC(ret) && column.is_generated_column()) {
-      OZ(copy_schema_expr(*params_.expr_factory_, item->expr_->get_dependant_expr(), expr));
+      OZ(CopySchemaExpr(*params_.expr_factory_).copy(item->expr_->get_dependant_expr(), expr));
     } else {
       OZ(defaults.resolve_default_expr(*item, expr, T_INSERT_SCOPE));
     }
@@ -560,8 +561,7 @@ int ObInsertResolver::build_row_for_empty_brackets(ObArray<ObRawExpr*> &value_ro
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("fail to get column item", K(column_id));
       } else if (OB_UNLIKELY(item->expr_->is_generated_column())) {
-        if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                     item->expr_->get_dependant_expr(),
+        if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(item->expr_->get_dependant_expr(),
                                      expr))) {
         } else if (expr->has_flag(CNT_COLUMN)) {
           if (OB_FAIL(replace_column_ref(value_row, expr))) {

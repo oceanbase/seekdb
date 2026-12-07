@@ -2708,6 +2708,7 @@ peg::parser! {
                 }
             ) { method }
         pub rule statistics_options() -> Node = _ methods:stats_method()+ (";" _)* { Node::new(Kind::StatsOptions,methods) }
+        pub rule expression_list() -> Node = _ values:expr_list(0) { Node::new(Kind::ExprList, values) }
         pub rule expression() -> Node = _ value:expr(0) { value }
         rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(kw("basic") { Kind::ExplainBasic } / kw("outline") { Kind::ExplainOutline }

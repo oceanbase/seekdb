@@ -14,10 +14,19 @@
 
 #pragma once
 
-#include <cstdint>
+#include "lib/string/ob_string.h"
 #include "rust/cxx.h"
 
-namespace oceanbase::pl::runtime
+namespace oceanbase::sql {
+inline rust::Slice<const uint8_t> sql_bytes(const common::ObString &sql)
 {
-bool system_variable_exists(rust::Slice<const std::uint8_t> name) noexcept;
+  return {reinterpret_cast<const uint8_t *>(sql.ptr()), static_cast<size_t>(sql.length())};
 }
+
+template <typename Text>
+inline common::ObString syntax_text(const Text &text)
+{
+  return common::ObString(text.size(), reinterpret_cast<const char *>(text.data()));
+}
+
+} // namespace oceanbase::sql

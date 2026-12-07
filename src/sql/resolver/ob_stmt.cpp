@@ -17,7 +17,10 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_stmt.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
-#include "sql/syntax.h"
+#include "rust/sql_command.h"
+#include "sql/parse_diagnostic.h"
+#include "sql/parser_stack.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase
 {
@@ -77,22 +80,15 @@ int ObStmt::set_stmt_id()
 
 int ObStmt::get_first_stmt(common::ObString &first_stmt)
 {
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
-  ObSEArray<ObString, 1> queries;
-  ObMPParseStat parse_stat;
-  ObParser parser(allocator, DEFAULT_MYSQL_MODE);
-  if (OB_ISNULL(query_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(parser.split_multiple_stmt(query_ctx_->get_sql_stmt(), queries, parse_stat,
-                                         true /* return the first stmt */))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 == queries.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    first_stmt = queries.at(0);
-  }
-  return ret;
+  if (OB_ISNULL(query_ctx_)) return OB_ERR_UNEXPECTED;
+  const ObString &source = query_ctx_->get_sql_stmt();
+  return run_parser<command::SqlTextStackBounds>([&](command::SqlTextStackBounds bounds, bool &stack_limit) -> int {
+    const auto prefix = command::ddl_text_prefix(sql_bytes(source), read_parser_mode<command::SqlTextMode>(DEFAULT_MYSQL_MODE), bounds);
+    stack_limit = prefix.stack_limit;
+    if (!prefix.available || stack_limit) return OB_ERR_UNEXPECTED;
+    first_stmt.assign_ptr(source.ptr(), prefix.length);
+    return OB_SUCCESS;
+  });
 }
 
 ObStmt::~ObStmt()

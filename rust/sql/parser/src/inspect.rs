@@ -12,27 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::{
-    self,
-    ffi::{ColumnReference, ExpressionInfo, ExpressionRootFunction, ParseMode},
-};
+use crate::ast::{self, ColumnReference, ExpressionInfo, ExpressionRootFunction, ParseMode};
 use crate::node::{Kind, Node};
-use crate::{ParseErrorKind, SqlMode, StackBounds};
+use crate::{ParseFailure, SqlMode, StackBounds};
 
-pub(crate) fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds) -> ExpressionInfo {
-    let parsed = match crate::parser::parse(sql, mode, ParseMode::Expression, bounds) {
-        Ok(parsed) => parsed,
-        Err(error) => return ExpressionInfo {
-            root_kind: Kind::Missing,
-            cast_array: false,
-            function_name: String::new(),
-            qualified_function: false,
-            columns: Vec::new(),
-            error: error.message,
-            diagnostic: error.diagnostic,
-            error_kind: error.kind,
-        },
-    };
+pub fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds) -> Result<ExpressionInfo, ParseFailure> {
+    let parsed = crate::parse(sql, mode, ParseMode::Expression, bounds)?;
     let mut root = parsed.root();
     while root.kind == Kind::Parenthesized {
         root = &root.children[0];
@@ -43,16 +28,13 @@ pub(crate) fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds)
     };
     let mut columns = Vec::new();
     collect_columns(root, &mut columns);
-    ExpressionInfo {
+    Ok(ExpressionInfo {
         root_kind: root.kind,
         cast_array: root.kind == Kind::Cast && crate::expression::cast_array(root),
         function_name,
         qualified_function: !crate::expression::call_qualifiers(root).is_empty(),
         columns,
-        error: String::new(),
-        diagnostic: Default::default(),
-        error_kind: ParseErrorKind::Syntax,
-    }
+    })
 }
 
 pub fn expression_root_function(info: &ExpressionInfo) -> ExpressionRootFunction {
@@ -67,26 +49,40 @@ pub fn expression_root_function(info: &ExpressionInfo) -> ExpressionRootFunction
 }
 
 fn collect_columns(node: &Node, columns: &mut Vec<ColumnReference>) {
+    visit_columns(node, |node| {
+        columns.push(ColumnReference {
+            parts: node.children.iter()
+                .filter(|child| child.kind == Kind::Ident)
+                .map(|child| child.text.as_str().to_owned())
+                .collect(),
+            wildcard: node.children.iter().any(|child| child.kind == Kind::Star),
+        });
+    });
+}
+
+impl crate::Parsed {
+    /// Visit the last identifier of each stored expression reference, including repeated occurrences.
+    pub fn column_occurrences(&self, mut visit: impl FnMut(Option<&Node>, bool)) {
+        visit_columns(self.root(), |column| {
+            let parts = column.column_path().unwrap_or_default();
+            visit(parts.last(), parts.len() > 1);
+        });
+    }
+}
+
+fn visit_columns(node: &Node, mut visit: impl FnMut(&Node)) {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
         if node.kind == Kind::Column {
-            columns.push(ColumnReference {
-                parts: node
-                    .children
-                    .iter()
-                    .filter(|child| child.kind == Kind::Ident)
-                    .map(|child| child.text.as_str().to_owned())
-                    .collect(),
-                wildcard: node.children.iter().any(|child| child.kind == Kind::Star),
-            });
+            visit(node);
         }
         pending.extend(node.children.iter().rev());
     }
 }
 
-pub fn embedded_sql_references(statement: &Node) -> Vec<bridge::ffi::SqlReference<'_>> {
-    fn visit<'a>(node: &'a Node, bound: &mut Vec<&'a str>, references: &mut Vec<bridge::ffi::SqlReference<'a>>) {
-        use bridge::ffi::{SqlReference, SqlReferenceKind as Role};
+pub fn embedded_sql_references(statement: &Node) -> Vec<ast::SqlReference<'_>> {
+    fn visit<'a>(node: &'a Node, bound: &mut Vec<&'a str>, references: &mut Vec<ast::SqlReference<'a>>) {
+        use ast::{SqlReference, SqlReferenceKind as Role};
         if node.kind == Kind::Lambda {
             let outer = bound.len();
             bound.extend(crate::expression::lambda_parameters(node).iter().map(|name| name.text.as_str()));
@@ -162,58 +158,10 @@ pub fn embedded_sql_references(statement: &Node) -> Vec<bridge::ffi::SqlReferenc
     references
 }
 
-pub(crate) fn query_has_mixed_string_array(node: &Node) -> bool {
-    fn literal_kind(mut node: &Node) -> Option<crate::bridge::ffi::LiteralKind> {
-        use crate::bridge::ffi::{LiteralKind, UnaryOperator};
-        while node.kind == Kind::Parenthesized {
-            node = crate::expression::parenthesized_expression(node);
-        }
-        if node.kind == Kind::Unary
-            && matches!(
-                crate::expression::unary_operator(node),
-                UnaryOperator::Plus | UnaryOperator::Minus
-            )
-        {
-            return literal_kind(crate::expression::unary_operand(node)).filter(|kind| {
-                matches!(
-                    *kind,
-                    LiteralKind::Integer
-                        | LiteralKind::Unsigned
-                        | LiteralKind::Decimal
-                        | LiteralKind::Float
-                )
-            });
-        }
-        if node.kind == Kind::CharsetLiteral {
-            Some(LiteralKind::String)
-        } else if crate::expression::is_literal(node) {
-            Some(crate::expression::expression_literal(node).kind)
-        } else {
-            None
-        }
-    }
-    if node.kind == Kind::ArrayLiteral {
-        use crate::bridge::ffi::LiteralKind;
-        let mut string = false;
-        let mut scalar = false;
-        for value in crate::expression::call_arguments(node) {
-            match literal_kind(value) {
-                Some(LiteralKind::String | LiteralKind::NationalString) => string = true,
-                Some(LiteralKind::Null | LiteralKind::Placeholder) | None => {}
-                Some(_) => scalar = true,
-            }
-        }
-        if string && scalar {
-            return true;
-        }
-    }
-    node.children.iter().any(query_has_mixed_string_array)
-}
-
-pub fn syntax_literals(syntax: &Node) -> Vec<bridge::ffi::LiteralReference<'_>> {
-    fn collect<'a>(node: &'a Node, literals: &mut Vec<bridge::ffi::LiteralReference<'a>>) {
+pub fn syntax_literals(syntax: &Node) -> Vec<ast::LiteralReference<'_>> {
+    fn collect<'a>(node: &'a Node, literals: &mut Vec<ast::LiteralReference<'a>>) {
         if crate::expression::is_literal(node) {
-            literals.push(bridge::ffi::LiteralReference { node });
+            literals.push(ast::LiteralReference { node });
         } else {
             for child in &node.children {
                 collect(child, literals);

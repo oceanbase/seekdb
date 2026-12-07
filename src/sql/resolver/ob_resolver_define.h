@@ -40,6 +40,7 @@ class ObIRootCommandService;
 }
 namespace sql
 {
+class ParameterizationResult;
 class ObIPLSqlRuntime;
 class ObMaintainDepInfoTaskQueue;
 enum ObStmtScope
@@ -335,7 +336,6 @@ struct ObResolverParams
        param_list_(NULL),
        parameterization_(nullptr),
        syntax_(nullptr),
-       select_item_param_infos_(NULL),
        prepare_param_count_(0),
        external_param_info_(),
        sql_proxy_(NULL),
@@ -405,7 +405,6 @@ public:
   const ParameterizationResult *parameterization_;
   const ParsedSql *syntax_;
   binding::HybridSearchQueries *hybrid_search_queries_ = nullptr;
-  const SelectItemParamInfoMap *select_item_param_infos_;
   int64_t prepare_param_count_;
   ExternalParams external_param_info_;
   common::ObMySQLProxy *sql_proxy_;

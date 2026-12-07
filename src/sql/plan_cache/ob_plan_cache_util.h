@@ -29,8 +29,6 @@
 #include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/syntax.h"
-#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -260,12 +258,11 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  const LiteralToken *literal_ = nullptr;
   int64_t source_offset_ = 0;
   int64_t sql_position_ = 0;
   ParamProperty flag_ = INVALID_PARAM;
 
-  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
+  TO_STRING_KV(K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo

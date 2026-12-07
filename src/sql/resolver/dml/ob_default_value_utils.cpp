@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
@@ -958,8 +959,7 @@ int ObDefaultValueUtils::build_default_expr_for_generated_column(const ColumnIte
   if (OB_ISNULL(column.expr_) || OB_ISNULL(stmt_) || OB_ISNULL(params_)
       || OB_ISNULL(params_->expr_factory_) || OB_ISNULL(column.expr_->get_dependant_expr())) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObDMLResolver::copy_schema_expr(*params_->expr_factory_,
-                                                     column.expr_->get_dependant_expr(),
+  } else if (OB_FAIL(CopySchemaExpr(*params_->expr_factory_).copy(column.expr_->get_dependant_expr(),
                                                      expr))) {
   }
   return ret;

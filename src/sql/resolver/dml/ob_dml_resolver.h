@@ -295,9 +295,6 @@ public:
   }
   ObIArray<ObExecParamRawExpr*> *get_query_ref_exec_params() { return query_ref_exec_params_; }
   int build_heap_table_hidden_pk_expr(ObRawExpr *&expr, const ObColumnRefRawExpr *ref_expr);
-  static int copy_schema_expr(ObRawExprFactory &factory,
-                              ObRawExpr *expr,
-                              ObRawExpr *&new_expr);
 
 
   ObDMLStmt *get_stmt();

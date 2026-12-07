@@ -16,11 +16,20 @@
 
 #pragma once
 
-namespace oceanbase::sql
-{
-namespace peg { struct Node; }
-struct ObResolverParams;
-class ObStmt;
+#include "lib/container/ob_iarray.h"
+#include <cstdint>
 
-int resolve_prepared_command(const peg::Node &node, ObResolverParams &params, ObStmt *&stmt);
+namespace oceanbase::sql {
+namespace command {
+enum class PartitionOp : uint8_t;
+struct PartitionStep;
 }
+class ObRawExpr;
+class ObRawExprFactory;
+class ObSQLSessionInfo;
+
+bool is_schema_scalar_form(command::PartitionOp operation);
+int schema_scalar_form(const command::PartitionStep &step, ObRawExprFactory &factory,
+                       ObSQLSessionInfo &session, const common::ObIArray<ObRawExpr *> &values,
+                       int64_t begin, ObRawExpr *&out);
+} // namespace oceanbase::sql

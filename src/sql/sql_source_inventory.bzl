@@ -238,8 +238,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/engine/cmd/ob_index_executor.cpp",
             "src/sql/engine/cmd/ob_kill_executor.cpp",
             "src/sql/engine/cmd/ob_load_data_file_reader.cpp",
-            "src/sql/engine/cmd/ob_load_data_executor.cpp",
-            "src/sql/engine/cmd/ob_load_data_impl.cpp",
             "src/sql/engine/cmd/ob_load_data_parser.cpp",
             "src/sql/engine/cmd/ob_load_data_utils.cpp",
             "src/sql/engine/cmd/ob_lock_table_executor.cpp",
@@ -1189,7 +1187,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/plan_cache/ob_ps_cache.cpp",
             "src/sql/plan_cache/ob_ps_cache_callback.cpp",
             "src/sql/plan_cache/ob_ps_sql_utils.cpp",
-            "src/sql/plan_cache/ob_sql_parameterization.cpp",
             "src/sql/plan_cache/ob_i_lib_cache_node.cpp",
             "src/sql/plan_cache/ob_i_lib_cache_object.cpp",
             "src/sql/plan_cache/ob_lib_cache_key_creator.cpp",
@@ -1218,7 +1215,6 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_resolver_0",
         language = "c++",
         srcs = [
-            "src/sql/resolver/ob_resolver.cpp",
             "src/sql/resolver/ob_resolver_utils.cpp",
             "src/sql/resolver/ob_schema_checker.cpp",
             "src/sql/resolver/ob_stmt.cpp",
@@ -1240,7 +1236,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/cmd/ob_get_diagnostics_resolver.cpp",
             "src/sql/resolver/cmd/ob_get_diagnostics_stmt.cpp",
             "src/sql/resolver/cmd/ob_kill_resolver.cpp",
-            "src/sql/resolver/cmd/load_data_resolver.cpp",
             "src/sql/resolver/cmd/table_comparison_command.cpp",
             "src/sql/resolver/cmd/ob_load_data_stmt.cpp",
             "src/sql/resolver/cmd/ob_set_names_resolver.cpp",
@@ -1283,10 +1278,8 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/ddl/ob_create_table_resolver.cpp",
             "src/sql/resolver/ddl/ob_create_table_stmt.cpp",
             "src/sql/resolver/ddl/ob_create_view_resolver.cpp",
-            "src/sql/resolver/ddl/outline_resolver.cpp",
             "src/sql/resolver/ddl/ob_ddl_resolver.cpp",
             "src/sql/resolver/ddl/ob_ddl_stmt.cpp",
-            "src/sql/resolver/ddl/ob_explain_resolver.cpp",
             "src/sql/resolver/ddl/ob_explain_stmt.cpp",
         ],
     ),
@@ -1380,7 +1373,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/resolver/prepare/ob_deallocate_stmt.cpp",
             "src/sql/resolver/prepare/ob_execute_stmt.cpp",
             "src/sql/resolver/prepare/ob_prepare_stmt.cpp",
-            "src/sql/resolver/prepare/prepared_command_resolver.cpp",
         ],
     ),
     struct(
@@ -1504,8 +1496,8 @@ SQL_SIMD_UNITY_GROUPS = [
 ]
 
 SQL_STANDALONE_SOURCES = [
-    "src/sql/syntax.cpp",
-    "src/sql/plan_cache/fast_parse.cpp",
+    "src/sql/parse_diagnostic.cpp",
+    "src/sql/resolver/ddl/ob_trigger_source_builder.cpp",
     "src/sql/engine/aggregate/ob_aggregate_processor.cpp",
     "src/sql/engine/expr/ob_expr_add.cpp",
     "src/sql/engine/expr/ob_expr_array_sort.cpp",

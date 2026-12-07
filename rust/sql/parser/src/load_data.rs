@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::{
-    bridge::ffi::{
-        LoadDataDefinition, LoadDuplicate, LoadFormatKind, LoadLocation,
+    ast::{
+        LoadDuplicate, LoadFormatKind,
     },
     node::{Kind, Node},
     query::{assignment_target, assignment_value, child, list},
@@ -144,33 +144,6 @@ impl Node {
                 (assignment_target(assignment), assignment_value(assignment))
             })
         })
-    }
-}
-
-pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
-    let filename = &child(node, Kind::LoadFile).unwrap().children[0];
-    let compression = child(node, Kind::LoadCompression).map(|n| &n.children[0]);
-    let charset = child(node, Kind::LoadCharset).map(|n| &n.children[0]);
-    LoadDataDefinition {
-        table: child(node, Kind::Relation).unwrap(),
-        location: if child(node, Kind::LoadLocal).is_some() {
-            LoadLocation::Client
-        } else {
-            LoadLocation::Server
-        },
-        has_compression: compression.is_some(),
-        compression: compression.map_or(&[][..], |n| n.text.as_bytes()),
-        default_charset: charset.is_none_or(|n| n.kind == Kind::Default),
-        charset: charset.map_or(&[][..], |n| n.text.as_bytes()),
-        input_fields: node.load_data_input_fields().unwrap(),
-        assignments: list(node, Kind::AssignList),
-        partitions: node.load_partitions().unwrap(),
-        hints: node.load_hints().unwrap(),
-        contains_sensitive_data: filename
-            .text
-            .as_bytes()
-            .windows(9)
-            .any(|part| part.eq_ignore_ascii_case(b"access_id")),
     }
 }
 

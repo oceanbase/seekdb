@@ -16,7 +16,6 @@
 
 #ifndef OCEANBASE_SQL_RESOLVER_EXPR_RAW_EXPR_
 #define OCEANBASE_SQL_RESOLVER_EXPR_RAW_EXPR_
-#include "sql/resolver/parameterization_result.h"
 #include "share/ob_define.h"
 #include "lib/container/ob_bit_set.h"
 #include "lib/string/ob_string.h"
@@ -32,7 +31,7 @@
 #include "sql/resolver/expr/ob_expr_info_flag.h"
 #include "sql/session/ob_system_variable.h"
 #include "lib/worker.h"
-#include "sql/syntax.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "sql/resolver/ob_resolver_define.h"
 #include "sql/engine/expr/ob_expr_operator.h"
 #include "sql/engine/expr/ob_expr_operator_factory.h"
@@ -1580,19 +1579,8 @@ public:
 };
 
 class ObQueryRefRawExpr;
-struct ObSubQueryInfo
-{
-  ObSubQueryInfo()
-  {
-    sub_query_ = NULL;
-    ref_expr_ = NULL;
-  }
-  TO_STRING_KV(K_(ref_expr));
-
-  const peg::Node *sub_query_;
-  ObQueryRefRawExpr *ref_expr_;
-  ObExprInfo parents_expr_info_;
-};
+struct ObSubQueryInfo;
+class ParameterizationResult;
 class ObAggFunRawExpr;
 class ObPseudoColumnRawExpr;
 class ObOpRawExpr;
@@ -4680,6 +4668,7 @@ public:
 class ObWinFunRawExpr : public ObRawExpr, public ObWindow
 {
 public:
+  static bool should_not_contain_window_clause(ObItemType function);
   ObWinFunRawExpr()
     : ObRawExpr(),
       ObWindow(),

@@ -21,7 +21,7 @@ use projection::parameter_template;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::bridge::ffi::*;
+use crate::ast::*;
 use crate::expression::*;
 use crate::ddl::{outline_definition, outline_statement, outline_target};
 use crate::inspect::syntax_literals;
@@ -36,12 +36,6 @@ type Result<T> = std::result::Result<T, ParameterError>;
 #[derive(Default)]
 pub struct ParameterEffects {
     by_node: HashMap<*const Node, NodeEffect>,
-}
-
-// SAFETY: CXX exports this opaque Rust type from the parser bridge.
-unsafe impl cxx::ExternType for ParameterEffects {
-    type Id = cxx::type_id!("oceanbase::sql::peg::ParameterEffects");
-    type Kind = cxx::kind::Opaque;
 }
 
 #[derive(Default)]
@@ -69,14 +63,6 @@ impl ParameterEffects {
 
     pub fn lowering(&self, node: &Node) -> Option<&ParameterLowering> {
         self.by_node.get(&(node as *const Node))?.lowering.as_ref()
-    }
-
-    pub(crate) fn parameter_binding(&self, node: &Node) -> &[ParameterBinding] {
-        self.binding(node).map_or(&[], std::slice::from_ref)
-    }
-
-    pub(crate) fn numeric_lowering(&self, node: &Node) -> &[ParameterLowering] {
-        self.lowering(node).map_or(&[], std::slice::from_ref)
     }
 
     fn bind(&mut self, node: &Node, binding: ParameterBinding) {
@@ -742,7 +728,7 @@ fn empty_result() -> Parameterization<'static> {
     Parameterization {
         tokens: Vec::new(),
         bindings: Vec::new(),
-        effects: Box::default(),
+        effects: ParameterEffects::default(),
         projections: Vec::new(),
         user_variables: Vec::new(),
         unchecked_placeholders: Vec::new(),

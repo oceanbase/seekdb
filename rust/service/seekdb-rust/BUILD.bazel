@@ -17,6 +17,7 @@ _DEPS = all_crate_deps(normal = True) + [
     "//rust/libraries/number-parser:number_parser",
     "//rust/service/sql-nio:sql_nio",
     "//rust/service/sql-command:sql_command",
+    "//rust/sql/fulltext-query:fulltext_query",
     "//rust/sql/parser:sql_parser",
     "//rust/sql/expr:sql_scalar",
     "//rust/sql/pl-runtime:pl_runtime",

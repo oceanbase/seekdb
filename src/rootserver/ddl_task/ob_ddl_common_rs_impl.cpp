@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SHARE
 
+#include "share/system_variable/ob_system_variable_alias.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
@@ -34,7 +35,7 @@
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 #include "rootserver/ob_local_management_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 
 #include "sql/ob_sql_utils.h"
 #include "sql/engine/px/ob_px_dtl_msg.h"
@@ -229,7 +230,7 @@ int ObDDLTaskUtil::construct_domain_index_arg(ObSchemaGetterGuard &schema_guard,
     }
     if (index_schema->is_fts_index()) {
       create_index_arg.index_option_.parser_name_ = index_schema->get_parser_name_str();
-      create_index_arg.index_key_ = ObDDLResolver::INDEX_KEYNAME::FTS_KEY;
+      create_index_arg.index_key_ = sql::DdlSchemaUtils::INDEX_KEYNAME::FTS_KEY;
     }
   }
   return ret;

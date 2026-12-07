@@ -677,7 +677,7 @@ impl TableAlteration {
 #[cfg(test)]
 mod dependency_tests {
     use super::*;
-    use sql_parser::{ColumnReference, ParseDiagnostic, ParseErrorKind};
+    use sql_parser::ColumnReference;
 
     struct Catalog {
         bad_builtin: bool,
@@ -713,9 +713,6 @@ mod dependency_tests {
                     parts: vec![(*name).into()],
                     wildcard: false,
                 }).collect(),
-                error: String::new(),
-                diagnostic: ParseDiagnostic::default(),
-                error_kind: ParseErrorKind::Syntax,
             })
         }
 

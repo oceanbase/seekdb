@@ -18,7 +18,7 @@
 #define OCEANBASE_SRC_PL_OB_PL_RESOLVER_H_
 
 #include "ob_pl_stmt.h"
-#include "sql/syntax.h"
+#include "sql/pl/resolve_context.h"
 #include "sql/ob_spi.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "query/engine/expr/ob_item_type.h"
@@ -71,59 +71,6 @@ using sql::ObRawExpr;
 using sql::ObConstRawExpr;
 namespace pl
 {
-class ObPLPackageGuard;
-class ObPLResolveCtx : public ObPLINS
-{
-public:
-  ObPLResolveCtx(common::ObIAllocator &allocator,
-                 sql::ObSQLSessionInfo &session_info,
-                 share::schema::ObSchemaGetterGuard &schema_guard,
-                 ObPLPackageGuard &package_guard,
-                 common::ObMySQLProxy &sql_proxy,
-                 bool is_ps,
-                 bool is_check_mode = false,
-                 bool is_sql_scope_ = false,
-                 const ParamStore *param_list = NULL,
-                 sql::ExternalParams *extern_param_info = NULL,
-                 TgTimingEvent tg_timing_event = TgTimingEvent::TG_TIMING_EVENT_INVALID,
-                 bool need_add_pl_cache = true) :
-        allocator_(allocator),
-        session_info_(session_info),
-        schema_guard_(schema_guard),
-        package_guard_(package_guard),
-        sql_proxy_(sql_proxy),
-        params_(),
-        is_prepare_protocol_(is_ps),
-        is_check_mode_(is_check_mode),
-        is_sql_scope_(is_sql_scope_),
-        extern_param_info_(extern_param_info),
-        need_add_pl_cache_(need_add_pl_cache)
-  {
-    params_.param_list_ = param_list;
-    params_.tg_timing_event_ = tg_timing_event;
-  }
-  virtual ~ObPLResolveCtx() {
-  }
-
-  virtual int get_user_type(uint64_t type_id,
-                            const ObUserDefinedType *&user_type,
-                            ObIAllocator *allocator = NULL) const;
-
-  common::ObIAllocator &allocator_;
-  sql::ObSQLSessionInfo &session_info_;
-  share::schema::ObSchemaGetterGuard &schema_guard_;
-  ObPLPackageGuard &package_guard_;
-  common::ObMySQLProxy &sql_proxy_;
-  sql::ObResolverParams params_;
-  bool is_prepare_protocol_;
-  bool is_check_mode_;
-  bool is_sql_scope_; // Indicates whether the expression parsing request comes from a pure SQL statement
-  sql::ExternalParams *extern_param_info_;
-  bool need_add_pl_cache_; // indicate if this pl object need add into pl cache when re_compile
-  ObSEArray<const ObUserDefinedType *, 32> type_buffer_;
-  ObPLEnumSetCtx *enum_set_ctx_;
-};
-
 // Borrowed services; the SQL request or compilation unit owns all outputs.
 struct PLExprResolveContext
 {

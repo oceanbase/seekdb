@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX PL
 
+#include "sql/pl/resolve_context.h"
+#include "sql/ob_spi.h"
 #include "ob_pl_user_type.h"
 #include "query/protocol/ob_mysql_protocol_util.h"
 #include "pl/ob_pl_package.h"

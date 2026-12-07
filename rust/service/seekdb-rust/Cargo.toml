@@ -25,6 +25,7 @@ number-parser = { path = "../../libraries/number-parser" }
 config = { path = "../../runtime/config" }
 local = { path = "../../runtime/local" }
 in-process = { path = "../in-process" }
+fulltext-query = { path = "../../sql/fulltext-query" }
 sql-parser = { path = "../../sql/parser" }
 sql-command = { path = "../sql-command" }
 sql-scalar = { path = "../../sql/expr", features = ["cxx"] }

@@ -3431,22 +3431,6 @@ int ObRawExprResolverImpl::process_bound_node(const peg::Node &node, const bool 
   return ret;
 }
 
-bool ObRawExprResolverImpl::should_not_contain_window_clause(const ObItemType function)
-{
-  switch (function) {
-    case T_WIN_FUN_ROW_NUMBER:
-    case T_WIN_FUN_NTILE:
-    case T_WIN_FUN_CUME_DIST:
-    case T_WIN_FUN_LAG:
-    case T_WIN_FUN_LEAD:
-    case T_WIN_FUN_RANK:
-    case T_WIN_FUN_DENSE_RANK:
-    case T_WIN_FUN_PERCENT_RANK:
-      return true;
-    default:
-      return false;
-  }
-}
 
 static peg::FrameBound frame_bound(const Bound &bound)
 {
@@ -3538,7 +3522,7 @@ int ObRawExprResolverImpl::check_and_canonicalize_window_expr(ObRawExpr *expr)
         frame_bound(window.get_upper()), frame_bound(window.get_lower())};
     const auto result = binding::canonical_window_frame(
         input, window.get_window_type() != WINDOW_MAX, window.is_between(),
-        window.has_frame_orig(), orders.count(), should_not_contain_window_clause(window.get_func_type()));
+        window.has_frame_orig(), orders.count(), ObWinFunRawExpr::should_not_contain_window_clause(window.get_func_type()));
     if (result.status == binding::BindStatus::Bound) {
       binding::lower_window_frame(result.frame, window);
       OZ(binding::lower_window_offsets(ctx_.expr_factory_, window));

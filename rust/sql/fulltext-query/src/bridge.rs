@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#pragma once
+use crate::{compile_query, ScoreProgram};
 
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#[cxx::bridge(namespace = "oceanbase::sql::fulltext")]
+pub(crate) mod ffi {
+    struct CompiledQuery {
+        terms: Vec<String>,
+        program: Box<ScoreProgram>,
+        duplicates: bool,
+        valid: bool,
+    }
 
-namespace oceanbase::sql {
-
-class OutlineResolver : public ObDDLResolver {
-public:
-  explicit OutlineResolver(ObResolverParams &params) : ObDDLResolver(params) {}
-  int resolve(const peg::Node &node);
-
-};
-
+    extern "Rust" {
+        type ScoreProgram;
+        fn compile_query(input: &[u8]) -> CompiledQuery;
+        fn bind_slots(self: &mut ScoreProgram, slot_by_term: &[usize]) -> bool;
+        fn evaluate(self: &ScoreProgram, relevance: &[f64], result: &mut f64) -> bool;
+    }
 }

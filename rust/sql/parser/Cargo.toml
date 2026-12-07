@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-cxx = "=1.0.202"
 peg = "=0.8.6"
 sql-types = { path = "../../shared/sql-types" }
 

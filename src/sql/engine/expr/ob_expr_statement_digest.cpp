@@ -16,11 +16,13 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_statement_digest.h"
-#include "sql/syntax.h"
-
-#include "sql/plan_cache/ob_sql_parameterization.h"
+#include "rust/sql_command.h"
+#include "sql/parse_diagnostic.h"
+#include "sql/parser_stack.h"
+#include "sql/session/ob_sql_session_info.h"
+#include "query/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_datum_cast.h"
-#include "sql/resolver/ob_resolver_utils.h"
+#include "sql/engine/ob_exec_context.h"
 #include "share/ob_encryption_util.h"
 
 using namespace oceanbase::common;
@@ -31,80 +33,35 @@ namespace oceanbase
 namespace sql
 {
 
-int calc_digest_text_inner(const ObString &query,
-                           const int64_t i,
-                           ObIAllocator &allocator,
-                           ObPlanCacheCtx &pc_ctx,
-                           ObParser &parser,
-                           const bool preserve_case,
-                           ObString &digest_str)
+static int calc_digest_text(ObIAllocator &allocator, const ObString query, ObCollationType collation,
+                            ObSQLMode sql_mode, ObString &text)
 {
-  int ret = OB_SUCCESS;
-  ParsedSql parsed;
-  ParseResult &parse_result = parsed.metadata();
-  ParamStore tmp_params((ObWrapperAllocator(allocator)));
-  stmt::StmtType stmt_type = stmt::T_NONE;
-  if (OB_FAIL(parser.parse(query, parsed))) {
-  } else if (OB_ISNULL(parsed.statement())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (i > 0) {
-    if (parsed.statement()->kind() != peg::NodeKind::EmptyQuery) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "digest function");
+  using namespace command;
+  return run_parser<SqlTextStackBounds>([&](SqlTextStackBounds bounds, bool &stack_limit) -> int {
+    auto result = statement_digest_text(
+        {reinterpret_cast<const uint8_t *>(query.ptr()), static_cast<size_t>(query.length())},
+        read_parser_mode<SqlTextMode>(sql_mode), collation == CS_TYPE_BINARY,
+        is_no_unsigned_subtraction(sql_mode), bounds);
+    const ObString bytes(result.text.size(), reinterpret_cast<const char *>(result.text.data()));
+    switch (result.status) {
+      case DigestStatus::Ok:
+        return ob_write_string(allocator, bytes, text);
+      case DigestStatus::Syntax:
+        return report_parse_error(bytes, result.error_start, result.error_end);
+      case DigestStatus::Empty: return OB_ERR_EMPTY_QUERY;
+      case DigestStatus::Argument:
+        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "digest function");
+        return OB_INVALID_ARGUMENT;
+      case DigestStatus::InvalidOutline:
+        LOG_USER_ERROR(OB_INVALID_OUTLINE, "? appears at invalid position in sql_text");
+        return OB_INVALID_OUTLINE;
+      case DigestStatus::StackLimit:
+        stack_limit = true;
+        return OB_SIZE_OVERFLOW;
+      case DigestStatus::Unsupported: return OB_NOT_SUPPORTED;
+      default: return OB_ERR_UNEXPECTED;
     }
-  } else if (parsed.statement()->kind() == peg::NodeKind::EmptyQuery) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "digest function");
-  } else if (OB_FAIL(parsed.statement_type(stmt_type))) {
-  } else if (ObStmt::is_dml_stmt(stmt_type) && !ObStmt::is_show_stmt(stmt_type)) {
-    if (parse_result.question_mark_ctx_.count_ > 0) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "digest function");
-    } else if (OB_FAIL(ObSqlParameterization::parameterize_syntax_tree(allocator,
-        true, pc_ctx, parsed, tmp_params, preserve_case))) {
-    } else {
-      digest_str = pc_ctx.sql_ctx_.plan_key_.format_sql_;
-    }
-  } else {
-    digest_str = query;
-  }
-  return ret;
-}
-
-int calc_digest_text(ObIAllocator &allocator,
-                     const ObString sql_str,
-                     const ObCollationType input_collation,
-                     ObSQLSessionInfo *session,
-                     share::schema::ObSchemaGetterGuard *schema_guard,
-                     ObString &digest_str)
-{
-  int ret = OB_SUCCESS;
-  const bool preserve_case = input_collation == CS_TYPE_BINARY;
-  ObArenaAllocator temp_allocator(ObModIds::OB_SQL_EXPR_CALC);
-  HEAP_VARS_3((ObExecContext, exec_ctx, temp_allocator),
-              (ObPhysicalPlanCtx, phy_plan_ctx, allocator), (ObSqlCtx, sql_ctx))
-  {
-    
-    exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
-    exec_ctx.set_my_session(session);
-    exec_ctx.set_mem_attr(ObMemAttr(ObModIds::OB_SQL_EXEC_CONTEXT, ObCtxIds::EXECUTE_CTX_ID));
-    sql_ctx.session_info_ = session;
-    sql_ctx.schema_guard_ = schema_guard;
-    ObPlanCacheCtx pc_ctx(sql_str, PC_TEXT_MODE, allocator, sql_ctx, exec_ctx);
-    ObParser parser(allocator, session->get_sql_mode());
-    ObSEArray<ObString, 1> queries;
-    ObMPParseStat parse_stat;
-    if (OB_FAIL(parser.split_multiple_stmt(sql_str, queries, parse_stat))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < queries.count(); ++i) {
-        if (OB_FAIL(calc_digest_text_inner(queries.at(i), i, allocator, pc_ctx, parser,
-                                           preserve_case, digest_str))) {
-        }
-      }
-    }
-    exec_ctx.set_physical_plan_ctx(NULL);
-  }
-  return ret;
+  });
 }
 
 ObExprStatementDigest::ObExprStatementDigest(ObIAllocator &alloc)
@@ -145,24 +102,19 @@ int ObExprStatementDigest::eval_statement_digest(const ObExpr &expr, ObEvalCtx &
   int ret = OB_SUCCESS;
   ObDatum *arg = NULL;
   ObSQLSessionInfo *session = NULL;
-  share::schema::ObSchemaGetterGuard *schema_guard = NULL;
-  if (OB_ISNULL(session = ctx.exec_ctx_.get_my_session()) ||
-      OB_ISNULL(ctx.exec_ctx_.get_sql_ctx()) ||
-      OB_ISNULL(schema_guard = ctx.exec_ctx_.get_sql_ctx()->schema_guard_)) {
+  if (OB_ISNULL(session = ctx.exec_ctx_.get_my_session())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(expr.eval_param_value(ctx, arg))) {
   } else if (arg->is_null()) {
     expr_datum.set_null();
   } else{
-    ObExprStrResAlloc res_alloc(expr, ctx);
     ObString sql_str = arg->get_string();
     ObString digest_str;
     ObString hash_str;
     ObEvalCtx::TempAllocGuard alloc_guard(ctx);
     ObIAllocator &calc_alloc = alloc_guard.get_allocator();
-    char *buf = NULL;
     if (OB_FAIL(calc_digest_text(calc_alloc, sql_str, expr.args_[0]->datum_meta_.cs_type_,
-                                 session, schema_guard, digest_str))) {
+                                 session->get_sql_mode(), digest_str))) {
     } else if (OB_FAIL(ObHashUtil::hash(OB_HASH_MD5, digest_str, calc_alloc, hash_str))) {
     } else if (OB_FAIL(ObDatumHexUtils::hex(expr, hash_str, ctx, calc_alloc, expr_datum))) {
     }
@@ -205,10 +157,7 @@ int ObExprStatementDigestText::eval_statement_digest_text(const ObExpr &expr, Ob
   int ret = OB_SUCCESS;
   ObDatum *arg = NULL;
   ObSQLSessionInfo *session = NULL;
-  share::schema::ObSchemaGetterGuard *schema_guard = NULL;
-  if (OB_ISNULL(session = ctx.exec_ctx_.get_my_session()) ||
-      OB_ISNULL(ctx.exec_ctx_.get_sql_ctx()) ||
-      OB_ISNULL(schema_guard = ctx.exec_ctx_.get_sql_ctx()->schema_guard_)) {
+  if (OB_ISNULL(session = ctx.exec_ctx_.get_my_session())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(expr.eval_param_value(ctx, arg))) {
   } else if (arg->is_null()) {
@@ -222,10 +171,9 @@ int ObExprStatementDigestText::eval_statement_digest_text(const ObExpr &expr, Ob
     const ObCollationType res_cs_type = expr.datum_meta_.cs_type_;
     ObEvalCtx::TempAllocGuard alloc_guard(ctx);
     ObIAllocator &calc_alloc = alloc_guard.get_allocator();
-    if (OB_FAIL(calc_digest_text(calc_alloc, sql_str, in_cs_type, session,
-                                 schema_guard, digest_str))) {
-    } else if (OB_FAIL(ObSQLUtils::copy_and_convert_string_charset(calc_alloc, digest_str, res_str,
-        in_cs_type, res_cs_type))) {
+    if (OB_FAIL(calc_digest_text(calc_alloc, sql_str, in_cs_type, session->get_sql_mode(), digest_str))) {
+    } else if (OB_FAIL(ObCharset::charset_convert(calc_alloc, digest_str, in_cs_type, res_cs_type, res_str,
+        ObCharset::COPY_STRING_ON_SAME_CHARSET))) {
     } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, expr_datum, res_str))) {
     }
   }

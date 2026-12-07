@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{
+use crate::ast::{
     BatchCompression, ParameterError, RestoreParameter, RestoredParameter, RestoredSql,
 };
 use crate::prefix::{Token, Tokens};
