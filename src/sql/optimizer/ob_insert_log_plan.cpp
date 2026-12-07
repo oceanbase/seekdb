@@ -20,7 +20,7 @@
 #include "sql/optimizer/ob_insert_log_plan.h"
 #include "sql/optimizer/ob_log_expr_values.h"
 #include "sql/optimizer/ob_log_insert.h"
-#include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/ob_resolver_utils.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 using namespace oceanbase;

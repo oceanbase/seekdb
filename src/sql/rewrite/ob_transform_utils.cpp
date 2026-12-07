@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_REWRITE
 
+#include "sql/rewrite/ob_stmt_comparer.h"
 #include "ob_transform_utils.h"
 #include <inttypes.h>
 #include "sql/resolver/expr/ob_raw_expr.h"

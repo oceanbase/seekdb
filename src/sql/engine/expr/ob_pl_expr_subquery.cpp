@@ -18,7 +18,7 @@
 
 #include "ob_pl_expr_subquery.h"
 #include "sql/ob_query_retry_ctrl.h"
-#include "sql/pl/ob_pl_resolver.h"
+#include "sql/ob_spi.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 

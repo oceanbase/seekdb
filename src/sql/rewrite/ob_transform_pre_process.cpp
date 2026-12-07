@@ -21,7 +21,7 @@
 #include "sql/engine/expr/ob_expr_arg_case.h"
 #include "sql/resolver/dml/ob_select_stmt.h"
 #include "sql/rewrite/ob_expand_aggregate_utils.h"
-#include "sql/pl/ob_pl_resolver.h"
+#include "sql/rewrite/ob_stmt_comparer.h"
 #include "sql/engine/expr/ob_expr_align_date4cmp.h"
 #include "query/vector/ob_vector_index_util.h"
 

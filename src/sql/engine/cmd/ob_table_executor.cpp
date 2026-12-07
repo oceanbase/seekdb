@@ -35,7 +35,8 @@
 #include "sql/resolver/ddl/ob_alter_table_stmt.h"
 #include "sql/resolver/ddl/table_mutation_command.h"
 #include "sql/resolver/ddl/table_copy_command.h"
-#include "sql/resolver/dml/ob_delete_resolver.h"
+#include "sql/resolver/dml/ob_delete_stmt.h"
+#include "sql/resolver/expr/schema_partition_expr.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
 
 #include "sql/printer/ob_select_stmt_printer.h"
@@ -853,88 +854,6 @@ int ObAlterTableExecutor::execute(ObExecContext &ctx, ObAlterTableStmt &stmt)
         "schema_version", adapter.result.schema_version_);
     SQL_ENG_LOG(INFO, "finish alter table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(first_stmt));
   }
-  return ret;
-}
-
-int ObAlterTableExecutor::resolve_alter_column_partition_expr(
-    const share::schema::ObColumnSchemaV2 &col_schema,
-    const share::schema::ObTableSchema &table_schema,
-    ObSchemaGetterGuard &schema_guard,
-    ObSQLSessionInfo &session_info,
-    common::ObIAllocator &allocator,
-    const bool is_sub_part,
-    ObRawExprResType &dst_res_type)
-{
-  int ret = OB_SUCCESS;
-  ObRawExpr *part_expr = NULL;
-  ObRawExprFactory expr_factory(allocator);
-  ObSchemaChecker schema_checker;
-  if (OB_FAIL(schema_checker.init(schema_guard))) {
-  } else {
-    ObResolverParams resolver_ctx;
-    ObStmtFactory stmt_factory(allocator);
-    TableItem table_item;
-    resolver_ctx.allocator_ = &allocator;
-    resolver_ctx.schema_checker_ = &schema_checker;
-    resolver_ctx.session_info_ = &session_info;
-    resolver_ctx.disable_privilege_check_ = PRIV_CHECK_FLAG_DISABLE;
-    resolver_ctx.expr_factory_ = &expr_factory;
-    resolver_ctx.stmt_factory_ = &stmt_factory;
-    resolver_ctx.query_ctx_ = stmt_factory.get_query_ctx();
-    table_item.table_id_ = table_schema.get_table_id();
-    table_item.ref_id_ = table_schema.get_table_id();
-    table_item.type_ = TableItem::BASE_TABLE;
-    // This is just to use the resolver to resolve the partition expr interface.
-    // The resolver of any statement has this ability. The reason for using the delete
-    // resolver is that the delete resolver is the simplest
-    ObPartitionFuncType part_type;
-    SMART_VAR (ObDeleteResolver, delete_resolver, resolver_ctx) {
-      ObDeleteStmt *delete_stmt = delete_resolver.create_stmt<ObDeleteStmt>();
-      CK (OB_NOT_NULL(delete_stmt));
-      CK (OB_NOT_NULL(resolver_ctx.query_ctx_));
-      OZ (delete_stmt->get_table_items().push_back(&table_item));
-      OZ (delete_stmt->set_table_bit_index(table_schema.get_table_id()));
-      if (!is_sub_part) {
-        const ObString &part_str = table_schema.get_part_option().get_part_func_expr_str();
-        part_type = table_schema.get_part_option().get_part_func_type();
-        OZ (delete_resolver.resolve_partition_expr(table_item, table_schema,
-        part_type, part_str, part_expr));
-      } else {
-        const ObString &part_str = table_schema.get_sub_part_option().get_part_func_expr_str();
-        part_type = table_schema.get_sub_part_option().get_part_func_type();
-        OZ (delete_resolver.resolve_partition_expr(table_item, table_schema,
-        part_type, part_str, part_expr));
-      }
-      CK (OB_NOT_NULL(part_expr));
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (part_expr->is_column_ref_expr()) {
-    ObColumnRefRawExpr *column_ref = static_cast<ObColumnRefRawExpr*>(part_expr);
-    if (column_ref->get_column_id() == col_schema.get_column_id()) {
-      if (OB_FAIL(ObRawExprUtils::init_column_expr(col_schema, &session_info, *column_ref))) {
-      } else if (CS_TYPE_INVALID == column_ref->get_collation_type()) {
-        column_ref->set_collation_type(table_schema.get_collation_type());
-      }
-    }
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < part_expr->get_param_count(); ++i) {
-      ObRawExpr *sub_expr = part_expr->get_param_expr(i);
-      if (OB_ISNULL(sub_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (sub_expr->is_column_ref_expr()) {
-        ObColumnRefRawExpr *column_ref = static_cast<ObColumnRefRawExpr*>(sub_expr);
-        if (column_ref->get_column_id() == col_schema.get_column_id()) {
-          if (OB_FAIL(ObRawExprUtils::init_column_expr(col_schema, &session_info, *column_ref))) {
-          } else if (CS_TYPE_INVALID == column_ref->get_collation_type()) {
-            column_ref->set_collation_type(table_schema.get_collation_type());
-          }
-        }
-      }
-    }
-  }
-  OZ (part_expr->formalize(&session_info));
-  OX (dst_res_type = part_expr->get_result_type());
   return ret;
 }
 

@@ -71,6 +71,7 @@ SQL_PUBLIC_HEADER_ROOTS = [
     "optimizer/stat/ob_opt_stat_monitor_manager.h",
     "optimizer/stat/ob_opt_stat_service.h",
     "parse_diagnostic.h",
+    "ddl_schema_utils.h",
     "parser_stack.h",
     "routine_display.h",
     "sql_text.h",

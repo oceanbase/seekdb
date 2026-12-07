@@ -19,7 +19,6 @@
  #include "rust/sql_command.h"
 #include "rootserver/ddl/ob_create_view_helper.h"
  #include "rootserver/ob_table_creator.h"
- #include "sql/resolver/ddl/ob_create_view_resolver.h"
  #include "share/schema/ob_multi_version_schema_service.h"
  #include "share/schema/ob_table_sql_service.h"
  #include "share/schema/ob_trigger_sql_service.h"
