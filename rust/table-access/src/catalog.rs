@@ -23,6 +23,9 @@ use std::collections::HashMap;
 
 const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
+const BASELINE_SCHEMA_VERSION: &str = "baseline_schema_version";
+/// The baseline is unset until the bootstrap journal has been published.
+pub const UNSET_BASELINE_SCHEMA_VERSION: i64 = -1;
 const OBJECT_ID_COUNTER: &str = "ob_max_used_object_id";
 const TABLET_ID_COUNTER: &str = "ob_max_used_non_primary_key_table_tablet_id";
 const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::SchemaStatusValues {
@@ -68,14 +71,13 @@ pub(crate) fn reset_runtime_schema_status() -> Result<()> {
 
 /// Initialize the global catalog before published system table layouts exist.
 pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> {
-    const UNKNOWN_VERSION: i64 = -1;
     const MINIMUM_SNAPSHOT_SCN: i64 = 0;
     const STATE_NOT_MATCH: i32 = -4109;
     let stats = [
         ("core_schema_version", initial_version),
         ("sys_schema_version", initial_version),
         (NORMAL_SCHEMA_VERSION, initial_version),
-        ("baseline_schema_version", UNKNOWN_VERSION),
+        (BASELINE_SCHEMA_VERSION, UNSET_BASELINE_SCHEMA_VERSION),
         ("snapshot_gc_scn", MINIMUM_SNAPSHOT_SCN),
         ("gc_schema_version", 0),
         ("ddl_epoch", 0),
@@ -826,7 +828,43 @@ pub fn record_bootstrap_completion(
 /// Publish the baseline after the completed catalog has been refreshed.
 pub fn advance_bootstrap_baseline(refreshed: i64) -> Result<()> {
     write_transaction(|statement| {
-        statement.advance_integer(GLOBAL_STAT, 1, "baseline_schema_version", refreshed)
+        statement.advance_integer(GLOBAL_STAT, 1, BASELINE_SCHEMA_VERSION, refreshed)
+    })
+}
+
+/// Read and validate the durable baseline from the global catalog row.
+pub fn read_baseline_schema_version() -> Result<i64> {
+    const EMPTY_RESULT: i32 = -4165;
+    crate::read_transaction(|statement| {
+        let mut row_id = None;
+        let mut baseline = None;
+        statement.scan_text_prefix(
+            CatalogTable::CoreCells,
+            GLOBAL_STAT.as_bytes(),
+            &["row_id", "column_name", "column_value"],
+            |row| {
+                let id = row.integer(0)?.ok_or(Error::InvalidData)?;
+                if id <= 0 || row_id.replace(id).is_some_and(|previous| previous != id) {
+                    return Err(Error::Unexpected);
+                }
+                if row.text_equals(1, BASELINE_SCHEMA_VERSION.as_bytes())? {
+                    let version = bootstrap_integer(Some(row.bytes(2)?.ok_or(Error::NullValue)?))?;
+                    if baseline.replace(version).is_some() {
+                        return Err(Error::InvalidData);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if row_id.is_none() {
+            return Err(Error::Engine(EMPTY_RESULT));
+        }
+        let version = baseline.ok_or(Error::NullValue)?;
+        if version < UNSET_BASELINE_SCHEMA_VERSION {
+            Err(Error::Unexpected)
+        } else {
+            Ok(version)
+        }
     })
 }
 

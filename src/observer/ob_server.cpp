@@ -2204,11 +2204,6 @@ int32_t CatalogServices::initialize_id_cache() noexcept
   return service_.max_id_cache_mgr_.init(&service_.sql_proxy_);
 }
 
-int32_t CatalogServices::load_baseline() noexcept
-{
-  return share::read_baseline_schema_version(service_.baseline_schema_version_);
-}
-
 void CatalogServices::mark_ready() noexcept
 {
   service_.local_services_ready_ = true;
@@ -2231,11 +2226,6 @@ int32_t LockedPrimaryCatalog::refresh_catalog(int64_t &refreshed) noexcept
   return ret == OB_SUCCESS
       ? service_.get_schema_service().get_runtime_refreshed_schema_version(refreshed)
       : ret;
-}
-
-int32_t LockedPrimaryCatalog::reload_baseline_cache() noexcept
-{
-  return share::read_baseline_schema_version(service_.baseline_schema_version_);
 }
 
 CatalogStartupFacts StartupCatalog::facts() const noexcept
@@ -2401,14 +2391,31 @@ bool EngineRuntime::in_recovery() const noexcept
   return share::server_is_recovery_mode();
 }
 
-int32_t EngineRuntime::read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept
+int32_t EngineRuntime::read_catalog_progress(int64_t &baseline, int64_t &refreshed) const noexcept
+{
+  if (state_->phase != State::Phase::Replayed) {
+    return OB_STATE_NOT_MATCH;
+  }
+  const auto &schema = state_->engine.schema_service_;
+  if (!schema.check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  baseline = schema.schema_store_.get_baseline_schema_version();
+  return schema.get_runtime_refreshed_schema_version(refreshed);
+}
+
+int32_t EngineRuntime::publish_catalog_baseline(int64_t version, int64_t &published) noexcept
 {
   if (state_->phase != State::Phase::Replayed) {
     return OB_STATE_NOT_MATCH;
   }
   auto &schema = state_->engine.schema_service_;
-  const int ret = schema.get_baseline_schema_version(true /*auto_update*/, baseline);
-  return ret == OB_SUCCESS ? schema.get_runtime_refreshed_schema_version(refreshed) : ret;
+  if (!schema.check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  schema.schema_store_.update_baseline_schema_version(version);
+  published = schema.schema_store_.get_baseline_schema_version();
+  return OB_SUCCESS;
 }
 
 int32_t EngineRuntime::refresh_timezone_cache() noexcept

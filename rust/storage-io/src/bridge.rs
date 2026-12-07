@@ -418,12 +418,10 @@ pub mod ffi {
         fn ddl_started(self: &CatalogServices) -> bool;
         fn activate_replay_ddl(self: Pin<&mut CatalogServices>) -> i32;
         fn initialize_id_cache(self: Pin<&mut CatalogServices>) -> i32;
-        fn load_baseline(self: Pin<&mut CatalogServices>) -> i32;
         fn mark_ready(self: Pin<&mut CatalogServices>);
         fn ddl_available(self: &LockedPrimaryCatalog) -> bool;
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
         fn refresh_catalog(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
-        fn reload_baseline_cache(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
         fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
         fn start_replay_wait(
             self: Pin<&mut EngineRuntime>,
@@ -444,7 +442,10 @@ pub mod ffi {
             initialize: fn(Pin<&mut CatalogServices>) -> i32,
         ) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;
-        fn read_catalog_versions(self: Pin<&mut EngineRuntime>, baseline: &mut i64, refreshed: &mut i64) -> i32;
+        fn read_catalog_progress(self: &EngineRuntime, baseline: &mut i64, refreshed: &mut i64) -> i32;
+        fn publish_catalog_baseline(
+            self: Pin<&mut EngineRuntime>, version: i64, published: &mut i64,
+        ) -> i32;
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;
         fn erase_deadlock_history(self: Pin<&mut EngineRuntime>, cutoff: i64, limit: i64) -> i32;
         fn finish_startup(self: Pin<&mut EngineRuntime>) -> i32;

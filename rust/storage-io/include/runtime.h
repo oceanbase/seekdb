@@ -87,7 +87,6 @@ public:
   bool ddl_started() const noexcept;
   int32_t activate_replay_ddl() noexcept;
   int32_t initialize_id_cache() noexcept;
-  int32_t load_baseline() noexcept;
   void mark_ready() noexcept;
 
 private:
@@ -107,7 +106,6 @@ public:
   bool ddl_available() const noexcept;
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog(int64_t &refreshed) noexcept;
-  int32_t reload_baseline_cache() noexcept;
   RuntimeConfiguration &configuration() noexcept { return configuration_; }
 
 private:
@@ -183,7 +181,8 @@ public:
   int32_t check_read_clock(bool &readable) const noexcept;
   int32_t start_catalog_services(rust::Fn<int32_t(CatalogServices &)> initialize) noexcept;
   bool in_recovery() const noexcept;
-  int32_t read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept;
+  int32_t read_catalog_progress(int64_t &baseline, int64_t &refreshed) const noexcept;
+  int32_t publish_catalog_baseline(int64_t version, int64_t &published) noexcept;
   int32_t refresh_timezone_cache() noexcept;
   int32_t erase_deadlock_history(int64_t cutoff, int64_t limit) noexcept;
   int32_t finish_startup() noexcept;

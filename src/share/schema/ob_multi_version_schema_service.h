@@ -28,6 +28,8 @@
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/schema/ob_ddl_epoch.h"
 
+namespace oceanbase::storage_io { class EngineRuntime; }
+
 namespace oceanbase
 {
 namespace obcall
@@ -293,6 +295,8 @@ protected:
   virtual int update_schema_cache(const share::schema::ObSysVariableSchema &schema) override;
 
 private:
+  friend class storage_io::EngineRuntime;
+
   // check inner stat
   bool check_inner_stat() const;
 

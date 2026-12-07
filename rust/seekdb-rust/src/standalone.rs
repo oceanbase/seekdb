@@ -413,7 +413,9 @@ fn initialize_primary_catalog(
 }
 
 fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<()> {
-    use table_access::catalog::{advance_bootstrap_baseline, record_bootstrap_completion};
+    use table_access::catalog::{
+        advance_bootstrap_baseline, read_baseline_schema_version, record_bootstrap_completion,
+    };
     use table_access::Error;
 
     let check = |code| {
@@ -442,7 +444,7 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     let mut refreshed = 0;
     check(catalog.as_mut().refresh_catalog(&mut refreshed))?;
     advance_bootstrap_baseline(refreshed)?;
-    check(catalog.as_mut().reload_baseline_cache())?;
+    read_baseline_schema_version()?;
     apply_bootstrap_configuration(catalog.configuration()).map_err(Error::Engine)
 }
 
@@ -482,9 +484,8 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
     if status != 0 {
         return status;
     }
-    let status = services.as_mut().load_baseline();
-    if status != 0 {
-        return status;
+    if let Err(error) = table_access::catalog::read_baseline_schema_version() {
+        return error.code();
     }
     services.mark_ready();
     0
@@ -597,14 +598,8 @@ fn start_service(
     let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
 
     if !storage.in_recovery() {
-        let catalog_ready = wait_until_ready(|| {
-            let mut baseline = -1;
-            let mut refreshed = -1;
-            storage.as_mut().read_catalog_versions(&mut baseline, &mut refreshed) == 0
-                && baseline >= 0
-                && refreshed >= baseline
-        })
-        .map_err(|error| format!("wait for schema catalog: {error}"))?;
+        let catalog_ready = wait_until_ready(|| catalog_reached_baseline(storage.as_mut()))
+            .map_err(|error| format!("wait for schema catalog: {error}"))?;
         if !catalog_ready {
             return Ok(());
         }
@@ -624,6 +619,27 @@ fn start_service(
     } else {
         serve_clients(storage, session_overrides, embedded_client_lease, next_history_cleanup)
     }
+}
+
+fn catalog_reached_baseline(mut storage: Pin<&mut EngineRuntime>) -> bool {
+    use table_access::catalog::{read_baseline_schema_version, UNSET_BASELINE_SCHEMA_VERSION};
+
+    let mut baseline = UNSET_BASELINE_SCHEMA_VERSION;
+    let mut refreshed = UNSET_BASELINE_SCHEMA_VERSION;
+    if storage.read_catalog_progress(&mut baseline, &mut refreshed) != 0 {
+        return false;
+    }
+    if baseline == UNSET_BASELINE_SCHEMA_VERSION {
+        let Ok(durable) = read_baseline_schema_version() else {
+            return false;
+        };
+        if durable == UNSET_BASELINE_SCHEMA_VERSION
+            || storage.publish_catalog_baseline(durable, &mut baseline) != 0
+        {
+            return false;
+        }
+    }
+    baseline >= 0 && refreshed >= baseline
 }
 
 fn wait_for_storage_replay(mut storage: Pin<&mut EngineRuntime>) -> Result<bool, String> {
