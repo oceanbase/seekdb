@@ -42,15 +42,8 @@ public:
   template <typename RtDef>
   static int alloc_das_rtdef(ObDASOpType op_type, common::ObIAllocator &alloc, RtDef *&rtdef);
 
-  static inline bool is_registered(const ObDASOpType op_type)
-  {
-    return op_type >= 0 && op_type < DAS_OP_MAX && NULL != G_DAS_ALLOC_FUNS_[op_type].ctdef_func_;
-  }
-
-  static inline bool is_attached(const ObDASOpType op_type)
-  {
-    return op_type >= 0 && op_type < DAS_OP_MAX && NULL == G_DAS_ALLOC_FUNS_[op_type].op_func_;
-  }
+  static bool is_registered(ObDASOpType op_type);
+  static bool is_attached(ObDASOpType op_type);
 
   struct AllocFun
   {
@@ -70,8 +63,6 @@ private:
   DasCtDefStore ctdef_store_;
   DasRtDefStore rtdef_store_;
   common::ObIAllocator &allocator_;
-private:
-  static AllocFun *G_DAS_ALLOC_FUNS_;
 };
 
 template <typename CtDef>

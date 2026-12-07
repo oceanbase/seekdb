@@ -52,20 +52,9 @@ public:
   static int generate_spec(ObStaticEngineCG &cg, ObLogicalOperator &log_op, ObOpSpec &spec,
                            const bool in_root_job);
 
-  static inline bool is_registered(const ObPhyOperatorType type)
-  {
-    return type >= 0 && type < PHY_END && NULL != G_ALL_ALLOC_FUNS_[type].op_func_;
-  }
-
-  static inline bool has_op_input(const ObPhyOperatorType type)
-  {
-    return type >= 0 && type < PHY_END && NULL != G_ALL_ALLOC_FUNS_[type].input_func_;
-  }
-
-  static inline bool is_vectorized(const ObPhyOperatorType type)
-  {
-    return type >= 0 && type < PHY_END && G_VECTORIZED_OP_ARRAY_[type];
-  }
+  static bool is_registered(ObPhyOperatorType type);
+  static bool has_op_input(ObPhyOperatorType type);
+  static bool is_vectorized(ObPhyOperatorType type);
 
   struct AllocFun
   {
@@ -74,9 +63,6 @@ public:
     __typeof__(&ObOperatorFactory::alloc_op_input) input_func_;
     __typeof__(&ObOperatorFactory::generate_spec) gen_spec_func_;
   };
-private:
-  static AllocFun *G_ALL_ALLOC_FUNS_;
-  static bool *G_VECTORIZED_OP_ARRAY_;
 };
 
 } // end namespace sql
