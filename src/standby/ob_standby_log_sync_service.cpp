@@ -852,7 +852,7 @@ void ObStandbyLogSyncService::poll_import_once() noexcept
     } else if (!source.empty()) {
       const auto selected = rpc::select_wal_source(
           {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())});
-      const common::ObString endpoint = common::ObString::make_string(selected.address.c_str());
+      const common::ObString endpoint(selected.address.size(), selected.address.data());
       if (OB_FAIL(selected.code)) {
         if (REACH_TIME_INTERVAL(10 * 1000 * 1000L)) {
           LOG_WARN("standby log source is not usable", KR(ret));
