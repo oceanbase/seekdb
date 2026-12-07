@@ -39,11 +39,13 @@ struct StandbyBootstrapSource;
 struct StorageStartupFacts;
 struct StandbyReplayProgress;
 struct CatalogJournalVersions;
+struct StorageFormatVersion;
 struct BootstrapTelemetryFacts;
 struct SchemaRefreshRequests;
 struct StandbyLogPoll;
 
 const local::Schema &bootstrap_telemetry_schema() noexcept;
+StorageFormatVersion storage_format_version() noexcept;
 const local::Schema &deadlock_history_schema(uint32_t &report_time) noexcept;
 int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
 bool cached_schema_version(share::schema::ObMultiVersionSchemaService *cache, int64_t &version) noexcept;
@@ -111,6 +113,7 @@ public:
   int32_t seed_catalog(CatalogJournalVersions &journal) noexcept;
   CatalogServices &services() noexcept { return services_; }
   void finish_catalog_bootstrap() noexcept;
+  int32_t clear_bootstrap_mode() noexcept;
   bool ddl_available() const noexcept;
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog_once() noexcept;
@@ -122,6 +125,7 @@ private:
   LockedPrimaryCatalog(rootserver::ObLocalManagementService &service, observer::ObServer &engine,
       const table_access::RuntimeVariableInputs &variables) noexcept;
   rootserver::ObLocalManagementService &service_;
+  share::schema::ObMultiVersionSchemaService &schema_;
   const table_access::RuntimeVariableInputs &variables_;
   RuntimeConfiguration configuration_;
   CatalogServices services_;

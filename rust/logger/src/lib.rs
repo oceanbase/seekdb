@@ -16,7 +16,7 @@
 //!
 //! C++ supplies already formatted bytes. Rust owns the bounded async pool and
 //! file backend; there are no reverse C++ calls. Native Rust code can use
-//! `log::info!("rows={}", rows)` without passing a context or logger.
+//! `logger::log::info!("rows={}", rows)` without passing a context or logger.
 #![deny(improper_ctypes_definitions)]
 
 mod bridge;
@@ -24,6 +24,7 @@ mod facade;
 mod files;
 mod policy;
 mod record;
+pub use log;
 pub use policy::*;
 
 use files::{Limits, Output};

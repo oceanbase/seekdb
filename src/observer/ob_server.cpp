@@ -35,6 +35,7 @@
 #include <thread>
 #include <cstdio>
 #include "common/ob_timeout_ctx.h"
+#include "common/ob_version_def.h"
 #include "observer/ob_server.h"
 #include "rootserver/ob_bootstrap.h"
 #include "rootserver/ddl_task/ob_ddl_scheduler.h"
@@ -2108,39 +2109,21 @@ int32_t PrimaryCatalogBootstrap::with_catalog_lock(
     rust::Fn<int32_t(LockedPrimaryCatalog &)> publish) noexcept
 {
   auto &service = engine_.local_management_service_;
-  if (!service.inited_) {
-    return OB_NOT_INIT;
-  }
   common::ObLatchWGuard guard(service.bootstrap_lock_, common::ObLatchIds::RS_BOOTSTRAP_LOCK);
-  DBA_STEP_RESET(bootstrap);
-  LOG_DBA_INFO_V2(OB_BOOTSTRAP_BEGIN, DBA_STEP_INC_INFO(bootstrap), "cluster bootstrap begin.");
   LockedPrimaryCatalog catalog(service, engine_, variables_);
-  int ret = publish(catalog);
-  if (ret == OB_SUCCESS) {
-    ret = service.record_bootstrap_success();
-  }
-  const int cleanup = service.clear_special_cluster_schema_status();
-  if (ret == OB_SUCCESS) {
-    ret = cleanup;
-  }
-  if (ret == OB_SUCCESS) {
-    LOG_DBA_INFO_V2(OB_BOOTSTRAP_SUCCESS, DBA_STEP_INC_INFO(bootstrap), "cluster bootstrap success.");
-  } else {
-    LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_BOOTSTRAP_FAIL, ret,
-                        DBA_STEP_INC_INFO(bootstrap), "cluster bootstrap fail.");
-  }
-  return ret;
+  return publish(catalog);
 }
 
 LockedPrimaryCatalog::LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
     observer::ObServer &engine, const table_access::RuntimeVariableInputs &variables) noexcept
-    : service_(service), variables_(variables), configuration_(engine), services_(service, engine.get_schema_service())
+    : service_(service), schema_(engine.get_schema_service()), variables_(variables),
+      configuration_(engine), services_(service, schema_)
 {
 }
 
 int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noexcept
 {
-  rootserver::ObBootstrap bootstrap(service_.get_schema_service());
+  rootserver::ObBootstrap bootstrap(schema_);
   share::DdlJournalVersions versions;
   const int ret = bootstrap.execute_bootstrap(versions, variables_);
   if (ret == OB_SUCCESS) {
@@ -2153,6 +2136,23 @@ int32_t LockedPrimaryCatalog::seed_catalog(CatalogJournalVersions &journal) noex
 void LockedPrimaryCatalog::finish_catalog_bootstrap() noexcept
 {
   service_.need_bootstrap_ = false;
+}
+
+int32_t LockedPrimaryCatalog::clear_bootstrap_mode() noexcept
+{
+  auto *schema = schema_.get_schema_service();
+  if (schema == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  schema->set_cluster_schema_status(ObClusterSchemaStatus::NORMAL_STATUS);
+  return OB_SUCCESS;
+}
+
+StorageFormatVersion storage_format_version() noexcept
+{
+  constexpr uint64_t version = DATA_CURRENT_VERSION;
+  return {OB_VSN_MAJOR(version), OB_VSN_MINOR(version),
+          OB_VSN_MAJOR_PATCH(version), OB_VSN_MINOR_PATCH(version)};
 }
 
 bool CatalogServices::active() const noexcept
@@ -2232,17 +2232,17 @@ bool LockedPrimaryCatalog::ddl_available() const noexcept
 
 int32_t LockedPrimaryCatalog::allocate_revision(int64_t &revision) noexcept
 {
-  return service_.get_schema_service().gen_new_schema_version(revision);
+  return schema_.gen_new_schema_version(revision);
 }
 
 int32_t LockedPrimaryCatalog::refresh_catalog_once() noexcept
 {
-  return service_.get_schema_service().refresh_and_add_schema();
+  return schema_.refresh_and_add_schema();
 }
 
 int32_t LockedPrimaryCatalog::confirmed_catalog_version(int64_t &refreshed) const noexcept
 {
-  return service_.get_schema_service().get_runtime_refreshed_schema_version(refreshed);
+  return schema_.get_runtime_refreshed_schema_version(refreshed);
 }
 
 int32_t StartupCatalog::open_catalog_storage() noexcept

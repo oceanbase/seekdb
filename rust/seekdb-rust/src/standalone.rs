@@ -608,9 +608,28 @@ fn initialize_primary_catalog(
     if status != 0 {
         return status;
     }
-    bootstrap.with_catalog_lock(|catalog| {
-        publish_primary_catalog(catalog).map_or_else(table_access::Error::code, |()| 0)
-    })
+    bootstrap.with_catalog_lock(complete_primary_bootstrap)
+}
+
+fn complete_primary_bootstrap(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> i32 {
+    logger::log::info!(target: "SHARE", "cluster bootstrap begin");
+    let result = publish_primary_catalog(catalog.as_mut());
+    if result.is_ok() {
+        let format = storage_io::ffi::storage_format_version();
+        let revision = build_identity().lines().next().unwrap_or("unknown");
+        logger::log::info!(target: "SHARE",
+            "structured diagnostic event(ret=0, scope=\"management\", module=\"BOOTSTRAP\", event=\"BOOTSTRAP_SUCCESS\", payload=\"data_format_version={}.{}.{}.{}, build_version={VERSION}_{revision}(redacted redacted)\")",
+            format.major, format.minor, format.major_patch, format.minor_patch,
+        );
+    }
+    let cleanup = catalog.clear_bootstrap_mode();
+    let status = result.map_or_else(table_access::Error::code, |()| cleanup);
+    if status == 0 {
+        logger::log::info!(target: "SHARE", "cluster bootstrap success");
+    } else {
+        logger::log::error!(target: "SHARE", "cluster bootstrap failed with storage error {status}");
+    }
+    status
 }
 
 fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table_access::Result<()> {
@@ -632,7 +651,6 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     };
     check(catalog.as_mut().seed_catalog(&mut journal))?;
     check(initialize_catalog_services(catalog.as_mut().services()))?;
-    catalog.as_mut().finish_catalog_bootstrap();
     let mut revision = 0;
     check(catalog.as_mut().allocate_revision(&mut revision))?;
     if revision <= 0 {

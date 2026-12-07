@@ -51,6 +51,13 @@ pub mod ffi {
         index_version: i64,
     }
 
+    struct StorageFormatVersion {
+        major: u32,
+        minor: u16,
+        major_patch: u8,
+        minor_patch: u8,
+    }
+
     struct BootstrapTelemetryFacts {
         instance_id: String,
         server_version: String,
@@ -453,7 +460,8 @@ pub mod ffi {
             journal: &mut CatalogJournalVersions,
         ) -> i32;
         fn services(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut CatalogServices>;
-        fn finish_catalog_bootstrap(self: Pin<&mut LockedPrimaryCatalog>);
+        fn clear_bootstrap_mode(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
+        fn storage_format_version() -> StorageFormatVersion;
         fn refresh_startup_schema(self: Pin<&mut CatalogServices>, timeout_us: i64) -> i32;
         fn writable(self: &CatalogServices) -> bool;
         fn mark_ready(self: Pin<&mut CatalogServices>);
