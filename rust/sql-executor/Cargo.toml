@@ -1,0 +1,9 @@
+[package]
+name = "sql-executor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+physical-plan = { path = "../physical-plan" }
+sql-scalar = { path = "../sql-scalar" }

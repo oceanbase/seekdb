@@ -90,11 +90,7 @@ pub struct Row<'statement> {
     _statement: std::marker::PhantomData<&'statement mut ()>,
 }
 
-/// An explicit access request for a bound ordinary table.
-pub enum RowSelection {
-    Full,
-    PrimaryKey(i64),
-}
+pub use physical_plan::RowSelection;
 
 pub(crate) struct StorageTable {
     id: u64,

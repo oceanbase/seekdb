@@ -1275,6 +1275,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "physical-plan"
+version = "0.1.0"
+dependencies = [
+ "sql-scalar",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1851,8 +1858,10 @@ dependencies = [
  "cxx",
  "json",
  "logger",
+ "physical-plan",
  "ring",
  "sql-decimal",
+ "sql-executor",
  "sql-parser",
  "sql-scalar",
  "sql-types",
@@ -1876,6 +1885,14 @@ name = "sql-decimal"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
+]
+
+[[package]]
+name = "sql-executor"
+version = "0.1.0"
+dependencies = [
+ "physical-plan",
+ "sql-scalar",
 ]
 
 [[package]]

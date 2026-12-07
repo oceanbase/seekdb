@@ -17,7 +17,7 @@
 use std::ops::ControlFlow;
 
 use sql_parser::{IndexHintKind, Node};
-use sql_scalar::{ColumnDesc, NodeId, Program, Row, RowLayout, Truth, Value};
+use sql_scalar::{ColumnDesc, NodeId, Program, Row, RowLayout, Value};
 use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
 
 use crate::catalog::{self, CatalogSnapshot, ColumnVisibility, RelationLookup, TableName};
@@ -51,10 +51,7 @@ impl From<ProgramError> for QueryError {
 pub(crate) struct ReadPlan {
     table: Table,
     selection: AccessPath,
-    expressions: Program,
-    filter: Vec<NodeId>,
-    projection: Vec<NodeId>,
-    output: RowLayout,
+    project: physical_plan::Projection,
     fields: Vec<NativeTextColumn>,
 }
 
@@ -134,7 +131,7 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
         });
     }
     let expressions = lowering.finish()?;
-    Ok(ReadPlan { table, selection, expressions, filter, projection, output, fields })
+    Ok(ReadPlan { table, selection, project: physical_plan::Projection { expressions, filter, projection, output }, fields })
 }
 
 fn plan_access(
@@ -296,12 +293,7 @@ fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), QueryError> {
 }
 
 pub(crate) fn matches_filter(program: &Program, filter: &[NodeId], row: &impl Row) -> Result<bool, ExecutionError> {
-    for &test in filter {
-        if program.evaluate_row(test, row).and_then(|value| value.truth()).map_err(scalar_error)? != Truth::True {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    sql_executor::matches_filter(program, filter, row).map_err(scalar_error)
 }
 
 impl ReadPlan {
@@ -329,19 +321,19 @@ impl ReadPlan {
     pub(crate) fn execute(
         self, statement: &mut Statement<'_, '_>, mut response_budget: usize, out: &mut NativeTextResult,
     ) -> Result<(), ExecutionError> {
-        let Self { table, selection, expressions, filter, projection, output, fields } = self;
+        let Self { table, selection, project, fields } = self;
         let storage = statement.prepare_storage(&table, Access::Select)?;
         let mut emit = |row: RowRef<'_>| {
-            if !matches_filter(&expressions, &filter, &row)? {
+            if !matches_filter(&project.expressions, &project.filter, &row)? {
                 return Ok(ControlFlow::Continue(()));
             }
             let row_overhead = std::mem::size_of::<NativeTextRow>()
-                + std::mem::size_of::<NativeTextCell>() * projection.len();
+                + std::mem::size_of::<NativeTextCell>() * project.projection.len();
             response_budget = response_budget.checked_sub(row_overhead)
                 .ok_or(ExecutionError::ResultTooLarge)?;
-            let mut cells = Vec::with_capacity(output.len());
-            for &column in &projection {
-                let value = expressions.evaluate_row(column, &row).map_err(scalar_error)?;
+            let mut cells = Vec::with_capacity(project.output.len());
+            for value in sql_executor::project(&project, &row) {
+                let value = value.map_err(scalar_error)?;
                 let cell = match value {
                     Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
                     Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
@@ -417,7 +409,7 @@ mod tests {
         let program = compiler.finish().unwrap();
         let row = [Value::Signed(5), Value::Text(b"e"[..].into(), text_type),
             Value::Text("É ".as_bytes().into(), text_type)];
-        assert_eq!(program.evaluate(equivalent, &row).unwrap().truth(), Ok(Truth::True));
+        assert_eq!(program.evaluate(equivalent, &row).unwrap().truth(), Ok(sql_scalar::Truth::True));
         assert_eq!(program.evaluate(projection, &row).unwrap(), row[2]);
     }
 }
