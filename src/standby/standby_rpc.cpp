@@ -26,7 +26,6 @@
 #include "share/ob_server_info.h"
 #include "standby/ob_standby_wal_base_info.h"
 #include "standby/standby_rpc_stream_util.h"
-#include "standby/ob_standby_source_util.h"
 #include "standby/control/standby_state_store.h"
 #include "standby/restore/ob_standby_restore_reader.h"
 #include "standby/standby_host.h"
@@ -1197,7 +1196,7 @@ int StandbyRpcService::get_promotion_boundary(
           LOG_WARN("failed to load relay source", K(ret));
         } else if (source_before.empty()) {
           ret = OB_ENTRY_NOT_EXIST;
-        } else if (OB_FAIL(StandbySourceParser::get_first_service_addr(
+        } else if (OB_FAIL(rpc::resolve_restore_endpoint(
             source_before, source_addr))) {
           LOG_WARN("failed to parse relay source", K(ret), K(source_before));
         } else if (boundary_request.contains(source_addr)) {
@@ -1215,7 +1214,7 @@ int StandbyRpcService::get_promotion_boundary(
         } else if (source_after.empty()) {
           ret = OB_ENTRY_NOT_EXIST;
           LOG_WARN("relay source was removed while resolving promotion boundary", K(ret));
-        } else if (OB_FAIL(StandbySourceParser::get_first_service_addr(
+        } else if (OB_FAIL(rpc::resolve_restore_endpoint(
             source_after, source_addr_after))) {
           LOG_WARN("failed to parse reloaded relay source", K(ret), K(source_after));
         } else if (source_before.compare(source_after) != 0

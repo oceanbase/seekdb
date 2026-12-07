@@ -20,7 +20,7 @@
 #include "lib/ob_errno.h"
 #include "lib/oblog/ob_log.h"
 #include "logservice/ob_log_service.h"
-#include "standby/ob_standby_source_util.h"
+#include "standby/rpc_transport.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_server_struct.h"
 #include "share/rc/ob_server_runtime.h"
@@ -101,7 +101,7 @@ int ObStandbyBootstrapService::check_bootstrap_source(
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid standby bootstrap parameter", KR(ret),
         K(param.is_standby_cluster_), KP(param.bandwidth_throttle_));
-  } else if (OB_FAIL(StandbySourceParser::get_first_service_addr(
+  } else if (OB_FAIL(rpc::resolve_restore_endpoint(
                  param.source_, primary_addr))) {
     if (OB_ENTRY_NOT_EXIST == ret) {
       ret = OB_INVALID_ARGUMENT;

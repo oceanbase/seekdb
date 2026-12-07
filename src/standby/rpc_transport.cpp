@@ -19,6 +19,25 @@
 #include "lib/profile/ob_trace_id.h"
 #include "lib/oblog/ob_log.h"
 namespace oceanbase::rpc {
+int resolve_restore_endpoint(const common::ObString &source, common::ObAddr &address)
+{
+  address.reset();
+  const auto selected = select_wal_source(
+      {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())});
+  if (selected.code != common::OB_SUCCESS) {
+    return selected.code;
+  } else if (selected.port == 0) {
+    return common::OB_ENTRY_NOT_EXIST;
+  } else if (selected.ipv6) {
+    address.set_ipv6_addr(selected.ip.data(), selected.port);
+  } else {
+    const uint32_t ip = (uint32_t{selected.ip[0]} << 24) | (uint32_t{selected.ip[1]} << 16)
+                      | (uint32_t{selected.ip[2]} << 8) | uint32_t{selected.ip[3]};
+    address.set_ipv4_addr(static_cast<int32_t>(ip), selected.port);
+  }
+  return common::OB_SUCCESS;
+}
+
 void report_call(const CallReport &report) {
   struct Counters { std::atomic<uint64_t> calls{0}, failed{0}; };
   static Counters counters[2][10];

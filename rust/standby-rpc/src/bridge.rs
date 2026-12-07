@@ -78,6 +78,9 @@ pub mod ffi {
     }
     struct WalSource {
         address: String,
+        ip: [u8; 16],
+        port: u16,
+        ipv6: bool,
         code: i32,
     }
     struct FetchedWalGroup {

@@ -24,16 +24,29 @@ const FETCH_BATCH_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LOG_SCN: u64 = (1 << 62) - 1;
 
 pub(super) fn select_wal_source(source: &[u8]) -> WalSource {
+    let mut selected = WalSource {
+        address: String::new(),
+        ip: [0; 16],
+        port: 0,
+        ipv6: false,
+        code: 0,
+    };
     match parse_source(source) {
-        Ok(address) => WalSource {
-            address: address.map_or_else(String::new, |address| address.to_string()),
-            code: 0,
-        },
-        Err(code) => WalSource {
-            address: String::new(),
-            code,
-        },
+        Ok(Some(address)) => {
+            match address.ip() {
+                IpAddr::V4(ip) => selected.ip[..4].copy_from_slice(&ip.octets()),
+                IpAddr::V6(ip) => {
+                    selected.ip = ip.octets();
+                    selected.ipv6 = true;
+                }
+            }
+            selected.port = address.port();
+            selected.address = address.to_string();
+        }
+        Ok(None) => {}
+        Err(code) => selected.code = code,
     }
+    selected
 }
 
 fn parse_source(source: &[u8]) -> Result<Option<SocketAddr>, i32> {
@@ -70,7 +83,7 @@ fn parse_source(source: &[u8]) -> Result<Option<SocketAddr>, i32> {
         .parse::<IpAddr>()
         .map_err(|_| INVALID_ARGUMENT)?;
     let port = port.parse::<u16>().map_err(|_| INVALID_ARGUMENT)?;
-    if port == 0 {
+    if port == 0 || host.is_unspecified() {
         return Err(INVALID_ARGUMENT);
     }
     Ok(Some(SocketAddr::new(host, port)))

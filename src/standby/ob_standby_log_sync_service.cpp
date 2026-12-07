@@ -31,7 +31,7 @@
 #include "share/log/types/log_define.h"
 #include "share/rc/ob_server_runtime.h"
 #include "standby/standby_rpc.h"
-#include "standby/ob_standby_source_util.h"
+#include "standby/rpc_transport.h"
 #include "standby/standby_host.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -413,7 +413,7 @@ int ObStandbyLogSyncService::load_source_snapshot_(
     LOG_WARN("failed to load standby log source", KR(ret));
   } else if (source.empty()) {
     ret = OB_ENTRY_NOT_EXIST;
-  } else if (OB_FAIL(StandbySourceParser::get_first_service_addr(source, source_addr))) {
+  } else if (OB_FAIL(rpc::resolve_restore_endpoint(source, source_addr))) {
     LOG_WARN("failed to parse standby log source", KR(ret), K(source));
   } else if (!source_addr.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
