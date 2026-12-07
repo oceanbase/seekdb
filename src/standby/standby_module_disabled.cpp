@@ -190,6 +190,11 @@ int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
   return OB_NOT_SUPPORTED;
 }
 
+int StandbyModule::read_startup_replay(share::SCN &, share::SCN &)
+{
+  return OB_NOT_SUPPORTED;
+}
+
 } // namespace standby
 } // namespace oceanbase
 

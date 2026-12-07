@@ -2344,14 +2344,6 @@ int32_t EngineRuntime::wait_for_replay() noexcept
   return ret;
 }
 
-int32_t EngineRuntime::read_startup_replay_target(bool &required, uint64_t &target) const noexcept
-{
-  if (state_->phase != State::Phase::Syncing) {
-    return OB_STATE_NOT_MATCH;
-  }
-  return state_->engine.standby_module_->read_startup_replay_target(required, target);
-}
-
 const local::Store &EngineRuntime::role_store() const noexcept
 {
   return state_->engine.local_store_.handle();
@@ -2389,12 +2381,21 @@ int32_t EngineRuntime::publish_primary_storage() noexcept
   return state_->engine.standby_module_->publish_primary_storage();
 }
 
-int32_t EngineRuntime::read_startup_replay(bool &available, uint64_t &replayed) const noexcept
+int32_t EngineRuntime::read_startup_replay(StandbyReplayProgress &progress) const noexcept
 {
   if (state_->phase != State::Phase::Syncing) {
     return OB_STATE_NOT_MATCH;
   }
-  return state_->engine.standby_module_->read_startup_replay(available, replayed);
+  share::SCN end;
+  share::SCN replayed;
+  const int ret = state_->engine.standby_module_->read_startup_replay(end, replayed);
+  if (ret == OB_SUCCESS) {
+    progress.has_end = end.is_valid();
+    progress.end_scn = progress.has_end ? end.get_val_for_logservice() : 0;
+    progress.has_replayed = replayed.is_valid();
+    progress.replayed_scn = progress.has_replayed ? replayed.get_val_for_logservice() : 0;
+  }
+  return ret;
 }
 
 int32_t EngineRuntime::finish_startup_replay() noexcept

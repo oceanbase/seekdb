@@ -59,6 +59,7 @@ public:
   int wait_external_startup_replay(const std::function<bool()> &is_stopping);
   int read_startup_target(share::SCN &target);
   int read_startup_progress(share::SCN &replayed);
+  int read_startup_progress(share::SCN &end_scn, share::SCN &replayed);
   static int get_local_progress(share::SCN &end_scn, share::SCN &sync_scn);
 
   void runTimerTask() override;

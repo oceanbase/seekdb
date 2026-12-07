@@ -39,8 +39,8 @@ use sql_nio::{
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, CatalogPublication, CatalogServices, EngineOptions,
     EngineRuntime, EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
-    RuntimeConfiguration, StartupCatalog, StartupVariable, StartupVariables, StorageReplayProfile,
-    StorageRole,
+    RuntimeConfiguration, StandbyReplayProgress, StartupCatalog, StartupVariable, StartupVariables,
+    StorageReplayProfile, StorageRole,
 };
 use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
@@ -750,25 +750,15 @@ fn wait_for_storage_replay(
         }
         Some(StandbyStartup::CatchUp { bootstrap_target: Some(target) }) => Some(target),
         Some(StandbyStartup::CatchUp { bootstrap_target: None }) => {
-            let mut available = false;
-            let mut target = 0;
-            engine_status(
-                "read storage replay target on restart",
-                storage.read_startup_replay_target(&mut available, &mut target),
-            )?;
-            available.then_some(target)
+            let progress = read_standby_replay(&storage)?;
+            progress.has_end.then_some(progress.end_scn)
         }
         None => None,
     };
     if let Some(target) = target {
         loop {
-            let mut available = false;
-            let mut replayed = 0;
-            engine_status(
-                "read storage replay progress",
-                storage.read_startup_replay(&mut available, &mut replayed),
-            )?;
-            if available && replayed >= target {
+            let progress = read_standby_replay(&storage)?;
+            if progress.has_replayed && progress.replayed_scn >= target {
                 break;
             }
             if wait_for_shutdown_signal(Duration::from_millis(100))
@@ -785,6 +775,12 @@ fn wait_for_storage_replay(
     }
     engine_status("finish storage replay", storage.finish_startup_replay())?;
     Ok(true)
+}
+
+fn read_standby_replay(storage: &EngineRuntime) -> Result<StandbyReplayProgress, String> {
+    let mut progress = StandbyReplayProgress::default();
+    engine_status("read storage replay progress", storage.read_startup_replay(&mut progress))?;
+    Ok(progress)
 }
 
 // Only the startup thread can operate on this engine before replay completes.

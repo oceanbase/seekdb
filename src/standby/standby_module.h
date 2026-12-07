@@ -22,6 +22,8 @@
 #include <functional>
 #include "standby/standby_host.h"
 
+namespace oceanbase::share { class SCN; }
+
 namespace oceanbase
 {
 namespace standby
@@ -55,6 +57,7 @@ public:
   int prepare_primary_storage(int64_t deadline_us);
   int publish_primary_storage();
   int read_startup_replay(bool &available, uint64_t &replayed);
+  int read_startup_replay(share::SCN &end, share::SCN &replayed);
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
   int start_listener(bool enabled);

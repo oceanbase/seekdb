@@ -108,6 +108,14 @@ pub mod ffi {
         standby_target: u64,
     }
 
+    #[derive(Default)]
+    struct StandbyReplayProgress {
+        has_end: bool,
+        end_scn: u64,
+        has_replayed: bool,
+        replayed_scn: u64,
+    }
+
     struct StartupVariables {
         collation: i64,
         defaults: Vec<StartupVariable>,
@@ -441,11 +449,6 @@ pub mod ffi {
             reload_snapshot: fn(&Store) -> i32,
         ) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
-        fn read_startup_replay_target(
-            self: &EngineRuntime,
-            required: &mut bool,
-            target: &mut u64,
-        ) -> i32;
         fn role_store(self: &EngineRuntime) -> &Store;
         fn prepare_promotion_replay(
             self: Pin<&mut EngineRuntime>,
@@ -455,7 +458,7 @@ pub mod ffi {
         fn prepare_primary_storage(self: Pin<&mut EngineRuntime>, deadline_us: i64) -> i32;
         fn after_promotion_commit(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_primary_storage(self: Pin<&mut EngineRuntime>) -> i32;
-        fn read_startup_replay(self: &EngineRuntime, available: &mut bool, replayed: &mut u64) -> i32;
+        fn read_startup_replay(self: &EngineRuntime, progress: &mut StandbyReplayProgress) -> i32;
         fn finish_startup_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn check_read_clock(self: &EngineRuntime, readable: &mut bool) -> i32;
         fn start_catalog_services(

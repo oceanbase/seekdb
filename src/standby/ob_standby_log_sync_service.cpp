@@ -189,9 +189,14 @@ int ObStandbyLogSyncService::read_startup_target(share::SCN &target)
 
 int ObStandbyLogSyncService::read_startup_progress(share::SCN &replayed)
 {
+  share::SCN end_scn;
+  return read_startup_progress(end_scn, replayed);
+}
+
+int ObStandbyLogSyncService::read_startup_progress(share::SCN &end_scn, share::SCN &replayed)
+{
   int ret = get_fatal_error_();
   if (OB_SUCC(ret)) {
-    share::SCN end_scn;
     ret = get_local_progress(end_scn, replayed);
   }
   return ret;
