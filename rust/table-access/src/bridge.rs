@@ -471,6 +471,7 @@ pub(crate) mod ffi {
         id: u64,
         version: i64,
         database: u64,
+        virtual_index_base: u64,
         kind: BuiltinObjectKind,
         core: bool,
         system: bool,
@@ -756,12 +757,18 @@ pub(crate) mod ffi {
         fn create_core_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn enter_catalog_bootstrap(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn seed_global_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
-        fn prepare_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn build_system_definitions(
+            self: Pin<&mut CatalogBootstrap>,
+            definitions: &mut Vec<BuiltinDefinition>,
+        ) -> i32;
+        fn apply_system_definition_versions(
+            self: Pin<&mut CatalogBootstrap>,
+            definitions: &[BuiltinDefinition],
+        ) -> i32;
         fn publish_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn system_catalog_rows(
             self: Pin<&mut CatalogBootstrap>,
-            definitions: &mut Vec<BuiltinDefinition>,
             groups: &mut Vec<BootstrapRowGroup>,
         ) -> i32;
         fn check_bootstrap_catalog_batch() -> i32;

@@ -713,24 +713,61 @@ int32_t CatalogBootstrap::load_system_definitions() noexcept
   return state_->bootstrap.load_all_schema(state_->schemas);
 }
 
-int32_t CatalogBootstrap::system_catalog_rows(rust::Vec<BuiltinDefinition> &definitions,
-                                            rust::Vec<BootstrapRowGroup> &groups) noexcept
+int32_t CatalogBootstrap::build_system_definitions(rust::Vec<BuiltinDefinition> &definitions) noexcept
+{
+  const int ret = share::schema::ObSchemaUtils::construct_inner_table_schemas(state_->schemas, state_->arena, true);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  definitions.reserve(state_->schemas.count());
+  for (const auto &schema : state_->schemas) {
+    const auto id = schema.get_table_id();
+    uint64_t virtual_base = 0;
+    auto kind = BuiltinObjectKind::Table;
+    if (schema.is_index_table()) {
+      kind = schema.is_global_index_table() ? BuiltinObjectKind::GlobalIndex : BuiltinObjectKind::LocalIndex;
+      const auto base = schema.get_data_table_id();
+      if (is_virtual_table(base)) {
+        virtual_base = base;
+      }
+    } else if (schema.is_view_table()) {
+      kind = BuiltinObjectKind::View;
+    }
+    definitions.push_back({id, 0, schema.get_database_id(), virtual_base, kind,
+        is_core_table(id), is_sys_table(id)});
+  }
+  return OB_SUCCESS;
+}
+
+int32_t CatalogBootstrap::apply_system_definition_versions(rust::Slice<const BuiltinDefinition> definitions) noexcept
+{
+  if (definitions.size() != static_cast<size_t>(state_->schemas.count())) {
+    return OB_INVALID_ARGUMENT;
+  }
+  for (size_t i = 0; i < definitions.size(); ++i) {
+    if (definitions[i].version <= 0 || definitions[i].id != state_->schemas.at(i).get_table_id()) {
+      return OB_INVALID_ARGUMENT;
+    }
+  }
+  for (size_t i = 0; i < definitions.size(); ++i) {
+    const auto &definition = definitions[i];
+    auto &schema = state_->schemas.at(i);
+    schema.set_schema_version(definition.version);
+    for (auto column = schema.column_begin(); column != schema.column_end(); ++column) {
+      (*column)->set_schema_version(definition.version);
+      (*column)->set_table_id(definition.id);
+    }
+    state_->journal.observe(schema);
+  }
+  return state_->journal.valid() ? OB_SUCCESS : OB_ERR_UNEXPECTED;
+}
+
+int32_t CatalogBootstrap::system_catalog_rows(rust::Vec<BootstrapRowGroup> &groups) noexcept
 {
   share::ObInnerTableSchemaDumper dumper(state_->schemas, state_->arena);
   const int ret = dumper.get_catalog_row_groups(state_->rows);
   if (ret != OB_SUCCESS) {
     return ret;
-  }
-  for (const auto &schema : state_->schemas) {
-    const auto id = schema.get_table_id();
-    auto kind = BuiltinObjectKind::Table;
-    if (schema.is_index_table()) {
-      kind = schema.is_global_index_table() ? BuiltinObjectKind::GlobalIndex : BuiltinObjectKind::LocalIndex;
-    } else if (schema.is_view_table()) {
-      kind = BuiltinObjectKind::View;
-    }
-    definitions.push_back({id, schema.get_schema_version(), schema.get_database_id(), kind,
-        is_core_table(id), is_sys_table(id)});
   }
   for (const auto &info : state_->rows) {
     BootstrapRowGroup group{info.get_inner_table_id(), {}};

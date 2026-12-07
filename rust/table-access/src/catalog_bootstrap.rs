@@ -68,27 +68,71 @@ fn initialize(
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;
     crate::catalog::seed_bootstrap_global_catalog(initial_version)?;
-    checked(storage.as_mut().prepare_system_definitions())?;
+    let mut definitions = Vec::new();
+    checked(storage.as_mut().build_system_definitions(&mut definitions))?;
+    assign_builtin_versions(&mut definitions)?;
+    checked(
+        storage
+            .as_mut()
+            .apply_system_definition_versions(&definitions),
+    )?;
     checked(storage.as_mut().publish_system_definitions())?;
 
     // Tablet creation can overlap the physical writes to the core catalog.
     checked(storage.as_mut().start_system_tablets())?;
-    load_system_definitions(storage.as_mut())?;
+    load_system_definitions(storage.as_mut(), &definitions)?;
     checked(storage.as_mut().join_system_tablets())?;
 
     checked(storage.as_mut().seed_runtime_catalog(&variables))?;
     checked(storage.refresh_system_catalog())
 }
 
-fn load_system_definitions(mut storage: Pin<&mut CatalogBootstrap>) -> Result<()> {
-    let mut definitions = Vec::new();
+/// Assign catalog versions in reverse construction order. A virtual index
+/// must have an older version than its base, even when the index occurs last.
+fn assign_builtin_versions(definitions: &mut [BuiltinDefinition]) -> Result<()> {
+    const FIRST_RESERVED: i64 = 1 << 17;
+    const VERSION_STEP: i64 = 8;
+
+    let positions: HashMap<_, _> = definitions
+        .iter()
+        .enumerate()
+        .map(|(position, definition)| (definition.id, position))
+        .collect();
+    if positions.len() != definitions.len() {
+        return Err(Error::Unexpected);
+    }
+    let count = i64::try_from(definitions.len()).map_err(|_| Error::Unexpected)?;
+    let mut version = count
+        .checked_add(FIRST_RESERVED)
+        .and_then(|last| last.checked_mul(VERSION_STEP))
+        .ok_or(Error::Unexpected)?;
+    for position in (0..definitions.len()).rev() {
+        let base = definitions[position].virtual_index_base;
+        if base != 0 {
+            let base = *positions.get(&base).ok_or(Error::Unexpected)?;
+            if definitions[base].version == 0 {
+                definitions[base].version = version;
+                version -= VERSION_STEP;
+            }
+        }
+        if definitions[position].version == 0 {
+            definitions[position].version = version;
+            version -= VERSION_STEP;
+        }
+    }
+    if version != FIRST_RESERVED * VERSION_STEP {
+        return Err(Error::Unexpected);
+    }
+    Ok(())
+}
+
+fn load_system_definitions(
+    mut storage: Pin<&mut CatalogBootstrap>,
+    definitions: &[BuiltinDefinition],
+) -> Result<()> {
     let mut groups = Vec::new();
-    checked(
-        storage
-            .as_mut()
-            .system_catalog_rows(&mut definitions, &mut groups),
-    )?;
-    load_builtin_rows(storage.as_ref().get_ref(), &definitions, &groups)
+    checked(storage.as_mut().system_catalog_rows(&mut groups))?;
+    load_builtin_rows(storage.as_ref().get_ref(), definitions, &groups)
 }
 
 fn load_builtin_rows(
@@ -247,5 +291,49 @@ fn wait_for_transaction_id(timeout_us: i64) -> Result<()> {
             return Err(Error::Engine(TIMEOUT));
         }
         std::thread::sleep(remaining.min(RETRY_INTERVAL));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition(id: u64, virtual_index_base: u64) -> BuiltinDefinition {
+        BuiltinDefinition {
+            id,
+            version: 0,
+            database: 1,
+            virtual_index_base,
+            kind: BuiltinObjectKind::Table,
+            core: false,
+            system: true,
+        }
+    }
+
+    #[test]
+    fn virtual_indexes_share_one_newer_base_version() {
+        let mut definitions = [
+            definition(1, 0),
+            definition(2, 1),
+            definition(3, 1),
+            definition(4, 0),
+        ];
+        assert_eq!(assign_builtin_versions(&mut definitions), Ok(()));
+        assert_eq!(
+            definitions.map(|object| object.version),
+            [1_048_600, 1_048_584, 1_048_592, 1_048_608]
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_and_missing_virtual_bases() {
+        assert_eq!(
+            assign_builtin_versions(&mut [definition(1, 0), definition(1, 0)]),
+            Err(Error::Unexpected)
+        );
+        assert_eq!(
+            assign_builtin_versions(&mut [definition(1, 2)]),
+            Err(Error::Unexpected)
+        );
     }
 }
