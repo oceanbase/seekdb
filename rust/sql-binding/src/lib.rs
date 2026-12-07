@@ -22,6 +22,7 @@ mod catalog_revision;
 mod constraint;
 mod connection_id;
 mod core_history;
+mod core_integer_defaults;
 pub mod catalog;
 mod runtime_settings;
 mod native_auth;

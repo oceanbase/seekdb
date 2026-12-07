@@ -366,7 +366,8 @@ public:
                                ObTableSchema &table_schema, bool &is_deleted);
   template<typename T>
   static int fill_column_schema(const bool check_deleted, T &result,
-                                ObColumnSchemaV2 &column, bool &is_deleted);
+      ObColumnSchemaV2 &column, bool &is_deleted,
+      int (*read_defaults)(T &, ObColumnSchemaV2 &, common::ColumnType) = nullptr);
 
   template<typename T>
   static int fill_base_part_info(const bool check_deleted,

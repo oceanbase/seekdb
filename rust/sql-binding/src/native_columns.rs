@@ -157,15 +157,31 @@ fn integer(row: &ProjectedRow<'_>, index: usize) -> table_access::Result<i64> {
 }
 
 fn catalog_type(column_type: i64, collation: i64) -> NativeColumnType {
+    if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
+        return NativeColumnType::signed_column(width).0;
+    }
     // These are the physical type and collation IDs in __all_column_history.
     match (column_type, collation) {
-        (1, _) => NativeColumnType::Signed8,
-        (2, _) => NativeColumnType::Signed16,
-        (3, _) => NativeColumnType::Signed24,
-        (4, _) => NativeColumnType::Signed32,
-        (5, _) => NativeColumnType::Signed64,
         (22, 63) => NativeColumnType::Varbinary,
         (22, 45) => NativeColumnType::Utf8mb4GeneralCi,
         _ => NativeColumnType::Other,
     }
+}
+
+pub(crate) fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> {
+    use sql_types::{IntegerType::*, IntegerWidth::*};
+
+    Some(match physical_id {
+        1 => Signed(Bits8),
+        2 => Signed(Bits16),
+        3 => Signed(Bits24),
+        4 => Signed(Bits32),
+        5 => Signed(Bits64),
+        6 => Unsigned(Bits8),
+        7 => Unsigned(Bits16),
+        8 => Unsigned(Bits24),
+        9 => Unsigned(Bits32),
+        10 => Unsigned(Bits64),
+        _ => return None,
+    })
 }

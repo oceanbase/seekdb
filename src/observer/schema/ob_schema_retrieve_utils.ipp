@@ -908,7 +908,8 @@ int fill_column_schema_default_value(T &result,
 
 template<typename T>
 int ObSchemaRetrieveUtils::fill_column_schema(const bool check_deleted, T &result,
-    ObColumnSchemaV2 &column, bool &is_deleted)
+    ObColumnSchemaV2 &column, bool &is_deleted,
+    int (*read_defaults)(T &, ObColumnSchemaV2 &, common::ColumnType))
 {
   int ret = common::OB_SUCCESS;
   column.reset();
@@ -959,7 +960,9 @@ int ObSchemaRetrieveUtils::fill_column_schema(const bool check_deleted, T &resul
     }
 
     if (OB_SUCC(ret)) {
-      ret = fill_column_schema_default_value<T>(result, column, default_type);
+      ret = read_defaults == nullptr
+          ? fill_column_schema_default_value<T>(result, column, default_type)
+          : read_defaults(result, column, default_type);
     }
 
     if (OB_SUCC(ret) && (column.is_enum_or_set() || column.is_collection())) {

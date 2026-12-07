@@ -376,6 +376,63 @@ static int collect_core_revisions(const CoreTableScan &scan, const char *name,
   });
 }
 
+static int fill_core_column_defaults(const CoreTableRow &row, ObColumnSchemaV2 &column,
+    ColumnType type)
+{
+  if (!ob_is_integer_type(type) || column.is_default_expr_v2_column()) {
+    return fill_column_schema_default_value(row, column, type);
+  }
+  const auto read = [&](const char *name, sql::binding::CoreDefaultBytes &field) {
+    ObString bytes;
+    const int ret = row.get_varchar(name, bytes);
+    if (ret == OB_SUCCESS) {
+      field = {true, {reinterpret_cast<const uint8_t *>(bytes.ptr()),
+                      static_cast<size_t>(bytes.length())}};
+    }
+    return ret == OB_ERR_NULL_VALUE ? OB_SUCCESS : ret;
+  };
+  int ret = OB_SUCCESS;
+  sql::binding::CoreIntegerDefaultFields fields{};
+  if (OB_FAIL(read("orig_default_value", fields.original))
+      || OB_FAIL(read("cur_default_value", fields.current))
+      || OB_FAIL(read("orig_default_value_v2", fields.original_v2))
+      || OB_FAIL(read("cur_default_value_v2", fields.current_v2))) {
+    return ret;
+  }
+
+  sql::binding::CoreIntegerDefault original{}, current{};
+  using Status = sql::binding::CoreIntegerDefaultStatus;
+  switch (sql::binding::decode_core_integer_defaults(type, fields, original, current)) {
+    case Status::Invalid:
+      return OB_INVALID_DATA;
+    case Status::OutOfRange:
+      return OB_DATA_OUT_OF_RANGE;
+    case Status::Ok:
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  const auto encode = [&](const sql::binding::CoreIntegerDefault &value) {
+    ObObj obj;
+    if (!value.present) {
+      obj.set_null();
+    } else {
+      if (ob_is_uint_tc(type)) {
+      obj.set_uint(type, value.unsigned_value);
+      } else {
+      obj.set_int(type, value.signed_value);
+      }
+      obj.set_scale(column.get_data_scale());
+    }
+    return obj;
+  };
+  if (OB_FAIL(column.set_orig_default_value(encode(original)))) {
+  } else {
+    ret = column.set_cur_default_value(encode(current), false);
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::load_core_table_schemas(
     const CoreTableScan &scan, int64_t version, ObArray<ObTableSchema> &tables)
 {
@@ -407,7 +464,8 @@ int ObSchemaServiceSQLImpl::load_core_table_schemas(
     ObArray<ObColumnSchemaV2> column_rows;
     if (OB_FAIL(collect_core_revisions(scan, OB_ALL_COLUMN_HISTORY_TNAME, *columns, column_rows,
         [](const CoreTableRow &row, ObColumnSchemaV2 &column, bool &deleted) {
-          return ObSchemaRetrieveUtils::fill_column_schema(true, row, column, deleted);
+          return ObSchemaRetrieveUtils::fill_column_schema(
+              true, row, column, deleted, fill_core_column_defaults);
         }, [](const ObColumnSchemaV2 &column) { return column.get_column_id(); }))) {
     } else {
       for (size_t slot : columns->visible_columns()) {
