@@ -2322,50 +2322,6 @@ int ObResolverUtils::bind_implicit_partition_key_columns(
   return ret;
 }
 
-int ObResolverUtils::build_partition_key_expr(ObResolverParams &params,
-                                              const share::schema::ObTableSchema &table_schema,
-                                              ObRawExpr *&partition_key_expr,
-                                              ObIArray<ObQualifiedName> *qualified_names)
-{
-  int ret = OB_SUCCESS;
-  ObSysFunRawExpr *func_expr = NULL;
-  if (OB_ISNULL(params.expr_factory_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(params.expr_factory_->create_raw_expr(T_FUN_SYS_PART_KEY, func_expr))) {
-  } else {
-    ObString partition_fun_name("partition_key");
-    func_expr->set_func_name(partition_fun_name);
-    if (OB_FAIL(func_expr->add_flag(IS_FUNC))) {
-    } else if (OB_FAIL(func_expr->add_flag(CNT_COLUMN))) {
-    } else if (OB_FAIL(func_expr->add_flag(CNT_FUNC))) {
-    } else if (OB_FAIL(func_expr->init_param_exprs(table_schema.get_column_count()))) {
-    } else {}
-  }
-  ObSEArray<const ObColumnSchemaV2 *, 4> key_columns;
-  OZ (bind_implicit_partition_key_columns(table_schema, false, key_columns));
-  for (int64_t i = 0; OB_SUCC(ret) && i < key_columns.count(); ++i) {
-    const auto &column = *key_columns.at(i);
-    ObColumnRefRawExpr *column_expr = nullptr;
-    if (OB_FAIL(ObRawExprUtils::build_column_expr(*params.expr_factory_, column,
-                                                  params.session_info_, column_expr))) {
-    } else if (OB_FAIL(func_expr->add_param_expr(column_expr))) {
-    } else if (qualified_names != nullptr) {
-      ObQualifiedName name;
-      name.col_name_ = column.get_column_name_str();
-      name.ref_expr_ = column_expr;
-      name.is_star_ = false;
-      if (OB_FAIL(qualified_names->push_back(name))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    partition_key_expr = func_expr;
-    if (OB_FAIL(partition_key_expr->formalize(params.session_info_))) {
-    }
-  }
-  return ret;
-}
-
 int ObResolverUtils::check_column_name(const ObSQLSessionInfo *session_info,
                                        const ObQualifiedName &q_name,
                                        const ObColumnRefRawExpr &col_ref,

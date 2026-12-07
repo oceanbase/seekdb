@@ -287,6 +287,36 @@ int init_schema_partition_stmt(ObStmtFactory &factory, ObSQLSessionInfo &session
 namespace {
 using namespace share::schema;
 
+int implicit_partition_key(ObRawExprFactory &factory, ObSQLSessionInfo &session,
+                           const ObTableSchema &schema, ObRawExpr *&expr, ObIArray<ObQualifiedName> &refs)
+{
+  int ret = OB_SUCCESS;
+  ObSysFunRawExpr *key = nullptr;
+  OZ(factory.create_raw_expr(T_FUN_SYS_PART_KEY, key));
+  if (OB_SUCC(ret)) {
+    key->set_func_name(ObString("partition_key"));
+    OZ(key->add_flag(IS_FUNC));
+    OZ(key->add_flag(CNT_COLUMN));
+    OZ(key->add_flag(CNT_FUNC));
+    OZ(key->init_param_exprs(schema.get_column_count()));
+  }
+  ObSEArray<const ObColumnSchemaV2 *, 4> columns;
+  OZ(ObResolverUtils::bind_implicit_partition_key_columns(schema, false, columns));
+  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+    ObColumnRefRawExpr *reference = nullptr;
+    OZ(ObRawExprUtils::build_column_expr(factory, *columns.at(i), &session, reference));
+    OZ(key->add_param_expr(reference));
+    if (OB_SUCC(ret)) {
+      ObQualifiedName name;
+      name.col_name_ = columns.at(i)->get_column_name_str();
+      name.ref_expr_ = reference;
+      OZ(refs.push_back(name));
+    }
+  }
+  if (OB_SUCC(ret)) expr = key;
+  return ret;
+}
+
 class PartitionColumns {
 public:
   PartitionColumns(ObRawExprFactory &factory, ObSQLSessionInfo &session,
@@ -378,10 +408,7 @@ int bind_schema_partition(ObRawExprFactory &factory, ObSQLSessionInfo &session,
   const auto &option = subpartition ? schema.get_sub_part_option() : schema.get_part_option();
   ObArray<ObQualifiedName> refs;
   if (option.get_part_func_type() == PARTITION_FUNC_TYPE_KEY_IMPLICIT) {
-    ObResolverParams params;
-    params.expr_factory_ = &factory;
-    params.session_info_ = &session;
-    OZ(ObResolverUtils::build_partition_key_expr(params, schema, expr, &refs));
+    OZ(implicit_partition_key(factory, session, schema, expr, refs));
   } else {
     OZ(build_schema_partition_expr(factory, session, option.get_part_func_expr_str(),
                                    option.get_part_func_type() == PARTITION_FUNC_TYPE_KEY, expr, refs));
