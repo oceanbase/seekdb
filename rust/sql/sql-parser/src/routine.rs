@@ -283,7 +283,8 @@ pub enum StandaloneRoutineKind {
 }
 
 pub struct RoutineDefinitionSyntax<'a> {
-    pub parameters: Option<&'a Node>,
+    pub parameter_list: &'a Node,
+    pub has_parameters: bool,
     pub body: &'a Node,
     pub kind: StandaloneRoutineKind,
     pub name: &'a Node,
@@ -300,7 +301,8 @@ impl Node {
             _ => return None,
         };
         Some(RoutineDefinitionSyntax {
-            parameters: (!self.children[2].children.is_empty()).then_some(&self.children[2]),
+            parameter_list: &self.children[2],
+            has_parameters: !self.children[2].children.is_empty(),
             body: self.children.last()?,
             kind,
             name: routine_name(self),

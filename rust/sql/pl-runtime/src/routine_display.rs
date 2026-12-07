@@ -16,6 +16,9 @@ use sql_parser::{GeometryType, Node, ParseFailure, ParseMode, SqlMode, StackBoun
 
 pub(crate) struct RoutineDisplay {
     pub parameters: Vec<u8>,
+    pub has_parameters: bool,
+    pub is_function: bool,
+    pub enum_members: Vec<Vec<u8>>,
     pub body: Vec<u8>,
     pub geometry: u32,
 }
@@ -53,7 +56,15 @@ pub(crate) fn read(
             }
         });
     Ok(RoutineDisplay {
-        parameters: routine.parameters.map(text).unwrap_or_default(),
+        parameters: text(routine.parameter_list),
+        has_parameters: routine.has_parameters,
+        is_function: routine.returns.is_some(),
+        enum_members: routine
+            .returns
+            .into_iter()
+            .flat_map(|node| node.enum_set_members())
+            .map(|text| text.into_owned())
+            .collect(),
         body: text(routine.body),
         geometry,
     })
@@ -78,10 +89,13 @@ mod tests {
         };
         let text = read_sql(b"function f( p int ) returns point return NULL");
         assert_eq!(text.geometry, 1);
+        assert!(text.is_function && text.has_parameters);
         assert_eq!(text.parameters, b" p int ");
         assert_eq!(text.body, b"return NULL");
         let text = read_sql(b"procedure p() begin select 1; end");
         assert!(text.parameters.is_empty());
+        let set = read_sql(b"function f() returns set('one','two') return 'one'");
+        assert_eq!(set.enum_members, [b"one", b"two"]);
         assert_eq!(text.body, b"begin select 1; end");
     }
 }

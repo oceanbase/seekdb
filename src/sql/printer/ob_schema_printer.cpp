@@ -15,10 +15,8 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
-#include "rust/pl_runtime.h"
+#include "sql/routine_display.h"
 #include "rust/sql_command.h"
-#include "sql/parse_diagnostic.h"
-#include "sql/parser_stack.h"
 #include "sql/printer/ob_schema_printer.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
@@ -2556,20 +2554,7 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
     } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
                || routine_info->get_routine_body().prefix_match_ci("function")) {
       use_v1 = false;
-      using namespace pl::runtime;
-      ret = sql::run_parser<StoredStackBounds>([&](StoredStackBounds bounds, bool &stack_limit) -> int {
-        text = read_routine_display(
-            {reinterpret_cast<const uint8_t *>(routine_body.ptr()), static_cast<size_t>(routine_body.length())},
-            sql::read_parser_mode<StoredTextMode>(exec_env.get_sql_mode()), bounds);
-        if (text.status == StoredTextStatus::Ok) return OB_SUCCESS;
-        if (text.status == StoredTextStatus::StackLimit) {
-          stack_limit = true;
-          return OB_SIZE_OVERFLOW;
-        }
-        return sql::report_parse_error(
-            ObString(text.error_source.size(), reinterpret_cast<const char *>(text.error_source.data())),
-            text.error_start, text.error_end);
-      });
+      ret = sql::read_catalog_routine(routine_body, exec_env.get_sql_mode(), text);
     }
 
     if (OB_SUCC(ret) && !use_v1) {
@@ -2645,7 +2630,7 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
       K(buf), K(buf_len), K(routine_info));
 
   if (OB_SUCC(ret)) {
-    const ObString parameters(text.parameters.size(), reinterpret_cast<const char *>(text.parameters.data()));
+    const ObString parameters = text.has_parameters ? sql::syntax_text(text.parameters) : ObString();
     OZ (databuff_printf(buf, buf_len, pos, "(%.*s)", parameters.length(), parameters.ptr()));
   }
 

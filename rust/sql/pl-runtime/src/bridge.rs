@@ -732,7 +732,11 @@ mod ffi {
         Invalid,
         StackLimit,
     }
+    struct RoutineEnumMember { value: Vec<u8> }
     struct RoutineDisplayText {
+        has_parameters: bool,
+        is_function: bool,
+        enum_members: Vec<RoutineEnumMember>,
         status: StoredTextStatus,
         parameters: Vec<u8>,
         body: Vec<u8>,
@@ -752,6 +756,7 @@ mod ffi {
         source: Vec<u8>,
     }
     extern "Rust" {
+        fn validate_statistics_method(sql: &[u8], mode: StoredTextMode, bounds: StoredStackBounds) -> StoredTextStatus;
         fn read_routine_display(sql: &[u8], mode: StoredTextMode, bounds: StoredStackBounds) -> RoutineDisplayText;
         fn read_stored_trigger(sql: &[u8], mode: StoredTextMode, bounds: StoredStackBounds) -> StoredTriggerText;
         type PreparedRoutine;
@@ -1828,14 +1833,27 @@ fn read_routine_display(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Stor
     let (mode, bounds) = stored_parse_options(mode, bounds);
     match crate::routine_display::read(sql, mode, bounds) {
         Ok(text) => ffi::RoutineDisplayText {
+            has_parameters: text.has_parameters, is_function: text.is_function,
+            enum_members: text.enum_members.into_iter().map(|value| ffi::RoutineEnumMember { value }).collect(),
             status: Status::Ok, parameters: text.parameters, body: text.body, geometry: text.geometry,
             error_start: 0, error_end: 0, error_source: Vec::new(),
         },
         Err(error) => ffi::RoutineDisplayText {
             status: if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Invalid },
+            has_parameters: false, is_function: false, enum_members: Vec::new(),
             parameters: Vec::new(), body: Vec::new(), geometry: 31,
             error_start: error.diagnostic.span.start, error_end: error.diagnostic.span.end,
             error_source: if error.expanded_sql.is_empty() { sql.to_vec() } else { error.expanded_sql },
         },
+    }
+}
+
+
+fn validate_statistics_method(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> ffi::StoredTextStatus {
+    let (mode, bounds) = stored_parse_options(mode, bounds);
+    match sql_parser::parse(&sql[..sql_parser::normalized_sql_length(sql)], mode, sql_parser::ParseMode::Statistics, bounds) {
+        Ok(_) => ffi::StoredTextStatus::Ok,
+        Err(error) if error.kind == sql_parser::ParseErrorKind::StackLimit => ffi::StoredTextStatus::StackLimit,
+        Err(_) => ffi::StoredTextStatus::Invalid,
     }
 }

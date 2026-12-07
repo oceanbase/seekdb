@@ -18,7 +18,6 @@
 #include "sql/engine/expr/ob_expr_sql_udt_utils.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/ob_spi.h"
-#include "sql/pl/ob_pl_resolver.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
