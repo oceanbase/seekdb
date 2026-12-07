@@ -25,6 +25,20 @@ namespace oceanbase
 {
 namespace sql
 {
+struct ObSubQueryInfo
+{
+  ObSubQueryInfo()
+  {
+    sub_query_ = NULL;
+    ref_expr_ = NULL;
+  }
+  TO_STRING_KV(K_(ref_expr));
+
+  const peg::Node *sub_query_;
+  ObQueryRefRawExpr *ref_expr_;
+  ObExprInfo parents_expr_info_;
+};
+
 class ObRawExprResolver
 {
 public:

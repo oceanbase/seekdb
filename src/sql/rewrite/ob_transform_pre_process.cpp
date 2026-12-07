@@ -19,7 +19,7 @@
 #include <inttypes.h>
 #include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/engine/expr/ob_expr_arg_case.h"
-#include "sql/resolver/dml/ob_select_resolver.h"
+#include "sql/resolver/dml/ob_select_stmt.h"
 #include "sql/rewrite/ob_expand_aggregate_utils.h"
 #include "sql/pl/ob_pl_resolver.h"
 #include "sql/engine/expr/ob_expr_align_date4cmp.h"

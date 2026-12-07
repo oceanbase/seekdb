@@ -29,8 +29,6 @@
 #include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/syntax.h"
-#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -46,6 +44,7 @@ class ObObj;
 
 namespace sql
 {
+struct LiteralToken;
 class ObPCVSet;
 class ObPhysicalPlan;
 struct ObSqlCtx;

@@ -21,7 +21,7 @@
 #include "lib/string/ob_string.h"
 #include "share/statement/ob_stmt_type.h"
 #include "sql/plan_cache/ob_plan_cache_struct.h"
-#include "sql/plan_cache/fast_parse.h"
+#include "sql/plan_cache/ob_plan_cache_struct.h"
 
 namespace oceanbase
 {

@@ -1189,31 +1189,6 @@ static peg::LiteralKind temporal_token_kind(binding::TemporalLiteralKind kind)
   return peg::LiteralKind::Date;
 }
 
-binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_template(
-    const peg::Node &projection) const
-{
-  ProjectionTemplateBinding result{};
-  const auto *templates = params_.select_item_param_infos_;
-  if (!params_.is_prepare_protocol_ && params_.session_info_->get_local_ob_enable_plan_cache()
-      && templates != nullptr && templates->created()) {
-    if (const auto *info = templates->get(&projection)) {
-      result.present = true;
-      result.name = copy_name(ObString(info->name_len_, info->paramed_field_name_));
-      result.escaped_string = info->esc_str_flag_;
-      result.null_literal = info->null_literal_;
-      for (const int64_t position : info->questions_pos_) {
-        result.questions.push_back(position);
-      }
-      for (const int64_t index : info->params_idx_) {
-        result.parameters.push_back(index);
-        if (info->neg_params_idx_.has_member(index)) {
-          result.negative_parameters.push_back(index);
-        }
-      }
-    }
-  }
-  return result;
-}
 
 static const peg::Node *binding_root(const ObResolverParams &params)
 {
@@ -4936,18 +4911,14 @@ int ObSelectResolver::resolve_field_list(rust::Slice<const peg::Node> projection
     if (OB_FAIL(ret)) { break; }
     const peg::Node &project_node = peg::projection_expression(projection);
     SelectItem select_item;
-    const SelectItemParamInfo *param_info = params_.select_item_param_infos_ != nullptr
-        && params_.select_item_param_infos_->created()
-        ? params_.select_item_param_infos_->get(&projection) : nullptr;
     const ObString expression_source = params_.syntax_->original_source(project_node);
     const rust::Slice<const uint8_t> source{
         reinterpret_cast<const uint8_t *>(expression_source.ptr()),
         static_cast<size_t>(expression_source.length())};
     const auto *effects = params_.parameterization_ != nullptr ? params_.parameterization_->effects() : nullptr;
-    const bool null_template = param_info != nullptr && param_info->null_literal_;
     const auto names = effects != nullptr
-        ? peg::parameterized_projection_names(projection, source, *effects, null_template)
-        : peg::projection_names(projection, source, null_template);
+        ? peg::parameterized_projection_names(projection, source, *effects, false)
+        : peg::projection_names(projection, source, false);
     const bool has_alias = names.has_alias;
     OZ(ob_write_string(*allocator_, ObString(names.expression.size(),
         reinterpret_cast<const char *>(names.expression.data())), select_item.expr_name_));
@@ -5074,26 +5045,6 @@ int ObSelectResolver::resolve_field_list(rust::Slice<const peg::Node> projection
         } else if (T_FUN_SYS_JSON_QUERY == sel_expr->get_expr_type()
                    && OB_FAIL(add_alias_from_dot_notation(sel_expr, select_item))) {  // deal dot notation without alias
         } else {
-          if (params_.is_prepare_protocol_
-              || !session_info_->get_local_ob_enable_plan_cache()
-              || param_info == nullptr) {
-            // ps do not parameterize columns; plan cache disabled do not parameterize columns
-            // do nothing
-          } else {
-            select_item.paramed_alias_name_.assign_ptr(param_info->paramed_field_name_, param_info->name_len_);
-            if (OB_FAIL(select_item.questions_pos_.assign(param_info->questions_pos_))) {
-            } else if (OB_FAIL(select_item.params_idx_.assign(param_info->params_idx_))) {
-            } else {
-              select_item.esc_str_flag_ = param_info->esc_str_flag_;
-              select_item.neg_param_idx_ = param_info->neg_params_idx_;
-
-              LOG_DEBUG("select item param info",
-                        K(select_item.alias_name_), K(select_item.params_idx_),
-                        K(select_item.paramed_alias_name_),
-                        K(select_item.esc_str_flag_), K(select_item.questions_pos_),
-                        K(select_item), K(((ObDMLStmt *)stmt_)->get_column_items()));
-            }
-          }
           is_auto_gen = true;
         }
       }

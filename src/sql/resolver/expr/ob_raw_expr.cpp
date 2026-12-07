@@ -6391,3 +6391,20 @@ bool is_topn_filter(const sql::ObRawExpr *expr)
 
 } // namespace query
 }//namespace oceanbase
+
+bool ObWinFunRawExpr::should_not_contain_window_clause(const ObItemType function)
+{
+  switch (function) {
+    case T_WIN_FUN_ROW_NUMBER:
+    case T_WIN_FUN_NTILE:
+    case T_WIN_FUN_CUME_DIST:
+    case T_WIN_FUN_LAG:
+    case T_WIN_FUN_LEAD:
+    case T_WIN_FUN_RANK:
+    case T_WIN_FUN_DENSE_RANK:
+    case T_WIN_FUN_PERCENT_RANK:
+      return true;
+    default:
+      return false;
+  }
+}

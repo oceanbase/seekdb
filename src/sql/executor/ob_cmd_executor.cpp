@@ -62,7 +62,6 @@
 #include "sql/engine/cmd/ob_trigger_executor.h"
 #include "sql/resolver/ddl/analyze_table.h"
 #include "sql/engine/cmd/ob_analyze_executor.h"
-#include "sql/engine/cmd/ob_load_data_executor.h"
 #include "sql/engine/cmd/ob_get_diagnostics_executor.h"
 #include "sql/engine/cmd/ob_lock_table_executor.h"
 #include "share/ob_structured_event_logger.h"
@@ -255,10 +254,6 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         case stmt::T_SET_NAMES: {
           DEFINE_EXECUTE_CMD(ObSetNamesStmt, ObSetNamesExecutor);
           sql_text = ObString::make_empty_string();  // do not record
-          break;
-        }
-        case stmt::T_LOAD_DATA: {
-          DEFINE_EXECUTE_CMD(ObLoadDataStmt, ObLoadDataExecutor);
           break;
         }
         case stmt::T_EMPTY_QUERY: {

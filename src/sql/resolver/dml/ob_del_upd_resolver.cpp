@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "ob_del_upd_resolver.h"
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
@@ -511,8 +512,7 @@ int ObDelUpdResolver::resolve_additional_assignments(ObIArray<ObTableAssignment>
               if (OB_FAIL(utils.build_now_expr(col_item, assignment.expr_))) {
               }
             } else if (column_schema->is_generated_column()) {
-              if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                           col_item->expr_->get_dependant_expr(),
+              if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(col_item->expr_->get_dependant_expr(),
                                            assignment.expr_))) {
               }
             } else if (trigger_exist) {
@@ -1434,8 +1434,7 @@ int ObDelUpdResolver::view_pullup_special_column_exprs()
                        basic_column_item->expr_->is_domain_id_column()) {
               ObRawExpr *ref_expr = NULL;
               uint64_t tid = t->ref_id_;
-              if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                           basic_column_item->expr_->get_dependant_expr(),
+              if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(basic_column_item->expr_->get_dependant_expr(),
                                            ref_expr))) {
               } else if (OB_FAIL(view_pullup_column_ref_exprs_recursively(ref_expr, 
                                                                           view_column_item->table_id_,
@@ -1889,8 +1888,7 @@ int ObDelUpdResolver::build_column_conv_function_with_default_expr(ObInsertTable
     } else if (OB_ISNULL(col_schema)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (ObDomainIdUtils::is_domain_id_index_col(col_schema)) {
-      if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                  column_item->expr_->get_dependant_expr(),
+      if (OB_FAIL(CopySchemaExpr(*params_.expr_factory_).copy(column_item->expr_->get_dependant_expr(),
                                   function_expr))) {
       }
     } else {

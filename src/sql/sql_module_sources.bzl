@@ -17,7 +17,6 @@ PREPARE_SOURCES = [
     "src/sql/resolver/prepare/ob_deallocate_stmt.cpp",
     "src/sql/resolver/prepare/ob_execute_stmt.cpp",
     "src/sql/resolver/prepare/ob_prepare_stmt.cpp",
-    "src/sql/resolver/prepare/prepared_command_resolver.cpp",
 ]
 
 def headers_outside(headers, prefixes):

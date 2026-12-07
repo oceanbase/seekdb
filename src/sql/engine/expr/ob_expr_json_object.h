@@ -18,7 +18,6 @@
 #define OCEANBASE_SQL_OB_EXPR_JSON_OBJECT_H_
 
 #include "sql/engine/expr/ob_expr_operator.h"
-#include "sql/resolver/dml/ob_select_resolver.h"
 
 using namespace oceanbase::common;
 
