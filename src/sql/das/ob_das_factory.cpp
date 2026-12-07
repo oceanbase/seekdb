@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX SQL_DAS
+#include <array>
+#include <utility>
 #include "ob_das_factory.h"
 #include "sql/das/ob_das_insert_op.h"
 #include "sql/das/ob_das_delete_op.h"
@@ -124,29 +126,51 @@ struct AllocDASRtDefHelper
   }
 };
 
-// define && init alloc function array
-static ObDASTaskFactory::AllocFun G_DAS_ALLOC_FUNCTION_ARRAY[DAS_OP_MAX];
-static_assert(DAS_OP_MAX == ARRAYSIZEOF(G_DAS_ALLOC_FUNCTION_ARRAY),
-              "alloc function array is too small");
-
-ObDASTaskFactory::AllocFun *ObDASTaskFactory::G_DAS_ALLOC_FUNS_ = G_DAS_ALLOC_FUNCTION_ARRAY;
-
 template <int N>
-struct DASInitAllocFunc
+constexpr ObDASTaskFactory::AllocFun das_alloc_functions()
 {
-  static void init_array()
-  {
-    static constexpr int registered = das_reg::ObDASOpTypeTraits<N>::registered_;
-    static constexpr int attached = das_reg::ObDASOpTypeTraits<N>::attached_;
-    G_DAS_ALLOC_FUNCTION_ARRAY[N] = ObDASTaskFactory::AllocFun {
-          ((registered && !attached) ? &AllocDASOpHelper<N * registered>::alloc : NULL),
-          (registered ? &AllocDASCtDefHelper<N * registered>::alloc : NULL),
-          (registered ? &AllocDASRtDefHelper<N * registered>::alloc : NULL)
-    };
-  }
+  constexpr int registered = das_reg::ObDASOpTypeTraits<N>::registered_;
+  constexpr int attached = das_reg::ObDASOpTypeTraits<N>::attached_;
+  return {
+    registered && !attached ? &AllocDASOpHelper<N * registered>::alloc : nullptr,
+    registered ? &AllocDASCtDefHelper<N * registered>::alloc : nullptr,
+    registered ? &AllocDASRtDefHelper<N * registered>::alloc : nullptr,
+  };
+}
+
+template <int... N>
+constexpr auto make_das_alloc_functions(std::integer_sequence<int, N...>)
+{
+  return std::array<ObDASTaskFactory::AllocFun, sizeof...(N)>{das_alloc_functions<N>()...};
+}
+
+struct DASTaskFlags
+{
+  bool registered;
+  bool attached;
 };
 
-bool G_DAS_ALLOC_FUNC_SET = common::ObArrayConstIniter<DAS_OP_MAX, DASInitAllocFunc>::init();
+template <int... N>
+constexpr auto make_das_task_flags(std::integer_sequence<int, N...>)
+{
+  return std::array<DASTaskFlags, sizeof...(N)>{
+    DASTaskFlags{bool(das_reg::ObDASOpTypeTraits<N>::registered_),
+                 !das_reg::ObDASOpTypeTraits<N>::registered_ || das_reg::ObDASOpTypeTraits<N>::attached_}...};
+}
+
+static constexpr auto das_types = std::make_integer_sequence<int, DAS_OP_MAX>{};
+static constexpr auto G_DAS_ALLOC_FUNCTION_ARRAY = make_das_alloc_functions(das_types);
+static constexpr auto G_DAS_TASK_FLAGS = make_das_task_flags(das_types);
+
+bool ObDASTaskFactory::is_registered(ObDASOpType op_type)
+{
+  return op_type >= 0 && op_type < DAS_OP_MAX && G_DAS_TASK_FLAGS[op_type].registered;
+}
+
+bool ObDASTaskFactory::is_attached(ObDASOpType op_type)
+{
+  return op_type >= 0 && op_type < DAS_OP_MAX && G_DAS_TASK_FLAGS[op_type].attached;
+}
 
 ObDASTaskFactory::ObDASTaskFactory(ObIAllocator &allocator)
   : das_op_store_(allocator),
