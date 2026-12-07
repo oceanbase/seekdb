@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::ffi::{
-    cached_schema_version, read_replayed_schema_version, refresh_schema_cache,
-    release_schema_cache, EngineRuntime, ObMultiVersionSchemaService,
+    cached_schema_version, read_schema_snapshot_timestamp, read_storage_ddl_version,
+    refresh_schema_cache, release_schema_cache, EngineRuntime, ObMultiVersionSchemaService,
 };
 use std::io;
 use std::ptr::NonNull;
@@ -177,8 +177,16 @@ impl SchemaCache {
                     return;
                 }
                 Task::PollStandby => {
+                    let mut timestamp = 0;
+                    let status = read_schema_snapshot_timestamp(cache, &mut timestamp);
+                    if status != 0 {
+                        eprintln!("seekdb: catalog snapshot status failed with storage error {status}");
+                        return;
+                    }
                     let mut target = 0;
-                    if read_replayed_schema_version(cache, &mut target) != 0 {
+                    let status = read_storage_ddl_version(timestamp > 0, timestamp, &mut target);
+                    if status != 0 {
+                        eprintln!("seekdb: standby DDL version read failed with storage error {status}");
                         return;
                     }
                     target

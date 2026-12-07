@@ -376,7 +376,11 @@ pub mod ffi {
         unsafe fn run_standby_log_round(importer: *mut IStandbyLogRound);
         fn schema_maintenance_cache(self: &EngineRuntime) -> *mut ObMultiVersionSchemaService;
         unsafe fn cached_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> bool;
-        unsafe fn read_replayed_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> i32;
+        unsafe fn read_schema_snapshot_timestamp(
+            cache: *mut ObMultiVersionSchemaService,
+            timestamp: &mut i64,
+        ) -> i32;
+        fn read_storage_ddl_version(bounded: bool, timestamp: i64, version: &mut i64) -> i32;
         unsafe fn refresh_schema_cache(cache: *mut ObMultiVersionSchemaService);
         unsafe fn release_schema_cache(cache: *mut ObMultiVersionSchemaService);
         fn recover(

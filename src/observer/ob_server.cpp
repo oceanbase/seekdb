@@ -2009,6 +2009,33 @@ int32_t read_replayed_schema_version(
   return ret;
 }
 
+int32_t read_schema_snapshot_timestamp(
+    share::schema::ObMultiVersionSchemaService *cache, int64_t &timestamp) noexcept
+{
+  auto *status_proxy = cache->get_schema_status_proxy();
+  if (status_proxy == nullptr) {
+    return OB_NOT_INIT;
+  }
+  share::schema::ObRefreshSchemaStatus status;
+  const int ret = status_proxy->get_refresh_schema_status(status);
+  if (ret == OB_SUCCESS) {
+    timestamp = status.snapshot_timestamp_;
+  }
+  return ret;
+}
+
+int32_t read_storage_ddl_version(bool bounded, int64_t timestamp, int64_t &version) noexcept
+{
+  share::SCN snapshot;
+  if (bounded) {
+    const int ret = snapshot.convert_for_inner_table_field(timestamp);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+  }
+  return share::read_ddl_log_version(version, bounded ? &snapshot : nullptr);
+}
+
 void refresh_schema_cache(share::schema::ObMultiVersionSchemaService *cache) noexcept
 {
   THIS_WORKER.set_timeout_ts(INT64_MAX);
