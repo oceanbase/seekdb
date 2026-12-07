@@ -63,6 +63,37 @@ int32_t JournalReplayStorage::collect_non_system_tables() noexcept
   return state_.service.extract_non_sys_table_ids_(state_.keys.new_table_keys_, state_.keys.non_sys_table_ids_);
 }
 
+TableReplayKey JournalReplayStorage::replay_table_key(size_t index) const noexcept
+{
+  const ObSchemaOperation &operation = state_.operations.at(index);
+  return {operation.table_id_, operation.schema_version_};
+}
+
+int32_t JournalReplayStorage::cached_table_exists(uint64_t table_id, bool &exists) const noexcept
+{
+  const ObSimpleTableSchemaV2 *table = nullptr;
+  const int ret = state_.manager.get_table_schema(table_id, table);
+  exists = table != nullptr;
+  return ret;
+}
+
+int32_t JournalReplayStorage::mutate_table_key(
+    const TableReplayKey &key, TableKeyMutation action, bool replace) noexcept
+{
+  SchemaKey physical;
+  physical.table_id_ = key.id;
+  physical.schema_version_ = key.version;
+  switch (action) {
+    case TableKeyMutation::EraseFetch:
+      return state_.keys.new_table_keys_.erase_refactored(physical);
+    case TableKeyMutation::Fetch:
+      return state_.keys.new_table_keys_.set_refactored_1(physical, replace);
+    case TableKeyMutation::Remove:
+      return state_.keys.del_table_keys_.set_refactored_1(physical, replace);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, bool reverse) noexcept
 {
   using Service = ObServerSchemaService;
@@ -71,8 +102,6 @@ int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, 
     return (state_.service.*(reverse ? backward : forward))(state_.manager, state_.operations.at(index), state_.keys);
   };
   switch (kind) {
-    case JournalReplayKind::Table:
-      return collect(&Service::get_increment_table_keys, &Service::get_increment_table_keys_reversely);
     case JournalReplayKind::Database:
       return collect(&Service::get_increment_database_keys, &Service::get_increment_database_keys_reversely);
     case JournalReplayKind::User:
@@ -106,6 +135,7 @@ int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, 
       return collect(&Service::get_increment_ai_model_keys, &Service::get_increment_ai_model_keys_reversely);
     case JournalReplayKind::MySqlObjectPrivilege:
       return collect(&Service::get_increment_obj_mysql_priv_keys, &Service::get_increment_obj_mysql_priv_keys_reversely);
+    case JournalReplayKind::Table:
     case JournalReplayKind::Ignored:
       break;
   }

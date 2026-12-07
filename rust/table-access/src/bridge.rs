@@ -807,6 +807,18 @@ pub(crate) mod ffi {
         MySqlObjectPrivilege,
     }
 
+    struct TableReplayKey {
+        id: u64,
+        version: i64,
+    }
+
+    #[repr(u8)]
+    enum TableKeyMutation {
+        EraseFetch,
+        Fetch,
+        Remove,
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/ddl_task.h");
         type DdlTaskSink;
@@ -832,6 +844,9 @@ pub(crate) mod ffi {
         fn prepare_keys(self: Pin<&mut JournalReplayStorage>) -> i32;
         fn collect_key(self: Pin<&mut JournalReplayStorage>, index: usize, kind: JournalReplayKind, reverse: bool) -> i32;
         fn collect_non_system_tables(self: Pin<&mut JournalReplayStorage>) -> i32;
+        fn replay_table_key(self: &JournalReplayStorage, index: usize) -> TableReplayKey;
+        fn cached_table_exists(self: &JournalReplayStorage, table_id: u64, exists: &mut bool) -> i32;
+        fn mutate_table_key(self: Pin<&mut JournalReplayStorage>, key: &TableReplayKey, action: TableKeyMutation, replace: bool) -> i32;
         type CatalogDeltaStorage;
         fn available(self: &CatalogDeltaStorage) -> bool;
         fn load_runtime_variables(self: Pin<&mut CatalogDeltaStorage>) -> i32;

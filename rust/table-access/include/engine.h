@@ -96,6 +96,8 @@ private:
 };
 
 enum class JournalReplayKind : uint8_t;
+enum class TableKeyMutation : uint8_t;
+struct TableReplayKey;
 
 // Borrows one fetched DDL window and the engine keys for its schema cache.
 class JournalReplayStorage
@@ -106,6 +108,9 @@ public:
   int32_t prepare_keys() noexcept;
   int32_t collect_key(size_t index, JournalReplayKind kind, bool reverse) noexcept;
   int32_t collect_non_system_tables() noexcept;
+  TableReplayKey replay_table_key(size_t index) const noexcept;
+  int32_t cached_table_exists(uint64_t table_id, bool &exists) const noexcept;
+  int32_t mutate_table_key(const TableReplayKey &key, TableKeyMutation action, bool replace) noexcept;
 
 private:
   friend class share::schema::ObServerSchemaService;
