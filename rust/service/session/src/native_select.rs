@@ -14,15 +14,15 @@
 
 //! Binding for a single prepared primary-key equality.
 
-use sql_parser::{BinaryOperator, LiteralKind, Node, Parsed};
+use sql_parser::{Node, Parsed};
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
 use crate::native_catalog::{
-    Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
+    Access, CatalogError, Session, Table, name_matches, point_layout, row_columns,
 };
 
 pub(crate) struct PointSelect {
-    pub table: Table,
+    pub plan: physical_plan::PreparedPoint<Table>,
     pub column: NativePointColumn,
     pub layout: NativeRowLayout,
 }
@@ -45,41 +45,13 @@ pub(crate) fn bind_point_select(
 ) -> Result<PointSelect, PointBindError> {
     use PointBindError::{UnknownColumn, Unsupported};
 
-    let query = statement.root().as_query().ok_or(Unsupported)?;
-    if !query.has_only_projection_source_filter()
-        || statement.parameters() != 1
-        || !statement.has_ordinal_parameters()
-        || statement.named_parameters()
-    {
-        return Err(Unsupported);
-    }
-    let [source] = query.sources() else {
-        return Err(Unsupported);
-    };
-    let source = source.as_named_table().ok_or(Unsupported)?;
-    let (BinaryOperator::Equal, left, right) =
-        query.filter().and_then(Node::binary_expression).ok_or(Unsupported)?
-    else {
-        return Err(Unsupported);
-    };
-    let key_node = match (placeholder(left), placeholder(right)) {
-        (true, false) => right,
-        (false, true) => left,
-        _ => return Err(Unsupported),
-    };
-    let mut projections = query.projections();
-    if projections.len() != 1 {
-        return Err(Unsupported);
-    }
-    let projection = projections.next().ok_or(Unsupported)?;
-    let key_name = unqualified_column_name(key_node).ok_or(Unsupported)?;
-    let payload_name = unqualified_column_name(projection.expression()).ok_or(Unsupported)?;
-
+    let shape = sql_binding::prepared_point(statement).ok_or(Unsupported)?;
+    let source = shape.source;
     let mut catalog = session.catalog()?;
     let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), Access::Select)?;
     let columns = catalog.columns(&table)?;
-    let bound_key = lookup(&columns, key_name).ok_or(UnknownColumn)?;
-    let bound_payload = lookup(&columns, payload_name).ok_or(UnknownColumn)?;
+    let bound_key = lookup(&columns, shape.key).ok_or(UnknownColumn)?;
+    let bound_payload = lookup(&columns, shape.payload).ok_or(UnknownColumn)?;
     let (key, payload) = row_columns(&columns).ok_or(Unsupported)?;
     if !std::ptr::eq(bound_key, key) || !std::ptr::eq(bound_payload, payload) {
         return Err(Unsupported);
@@ -89,18 +61,44 @@ pub(crate) fn bind_point_select(
         database: database.to_vec(),
         table: source.alias.map_or(table_name, Node::as_text).to_vec(),
         original_table: table_name.to_vec(),
-        name: projection.alias().map_or(payload.name.as_slice(), Node::as_text).to_vec(),
+        name: shape.alias.map_or(payload.name.as_slice(), Node::as_text).to_vec(),
         original_name: payload.name.clone(),
         size: payload.size,
         nullable: payload.nullable,
     };
-    Ok(PointSelect { table, column, layout: point_layout(key, payload) })
-}
-
-fn placeholder(node: &Node) -> bool {
-    node.literal().is_some_and(|literal| literal.kind == LiteralKind::Placeholder)
+    let layout = point_layout(key, payload);
+    let output = crate::native_transaction::storage::logical_layout(&layout.columns)
+        .and_then(|row| row.column(1).copied())
+        .ok_or(Unsupported)?;
+    let plan = sql_codegen::prepare_point(table, 1, output).map_err(|_| Unsupported)?;
+    Ok(PointSelect { plan, column, layout })
 }
 
 fn lookup<'a>(columns: &'a [NativeColumnDefinition], name: &[u8]) -> Option<&'a NativeColumnDefinition> {
     columns.iter().find(|column| name_matches(false, &column.name, name))
+}
+
+pub(crate) struct BinaryPointEncoder;
+
+impl sql_executor::RowEncoder for BinaryPointEncoder {
+    type Output = crate::native_bridge::ffi::NativePointRow;
+    type Error = crate::native_transaction::ExecutionError;
+
+    fn encode(
+        &mut self,
+        _: &row_data::RowLayout,
+        mut values: impl Iterator<Item = Result<row_data::Value, sql_scalar::Error>>,
+    ) -> Result<Self::Output, Self::Error> {
+        use crate::native_transaction::ExecutionError::InvalidHandle;
+        let value = values.next().ok_or(InvalidHandle)??;
+        match value {
+            row_data::Value::Null => Ok(Self::Output {
+                found: true, is_null: true, payload: Vec::new(),
+            }),
+            row_data::Value::Binary(payload) => Ok(Self::Output {
+                found: true, is_null: false, payload: payload.to_vec(),
+            }),
+            _ => Err(InvalidHandle),
+        }
+    }
 }

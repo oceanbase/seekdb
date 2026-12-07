@@ -16,7 +16,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sql_parser::Node;
 use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};
@@ -425,13 +424,6 @@ pub(crate) fn storage_column(
     storage.nullable_for_read = column.nullable && !column.not_null_relied && !column.not_null_validated;
     storage.nullable_for_write = column.nullable && !column.not_null_enabled;
     storage
-}
-
-pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {
-    let [name] = node.column_path()? else {
-        return None;
-    };
-    Some(name.as_text())
 }
 
 impl<S: SnapshotSource> Catalog<'_, S> {

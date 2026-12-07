@@ -307,12 +307,12 @@ impl NativeConnection {
         if let Some(key) = key {
             let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
                 self.variables.timeout(60_000_000), self.closed.as_deref(),
-                |transaction| point_read(&self.session, transaction, plan, key, row));
+                |transaction| point_read(&self.session, transaction, plan, key, row, self.closed.as_deref()));
             if let Err(error) = result {
                 return execution_error(error);
             }
         } else if let Err(error) = self.session.catalog().and_then(|mut catalog| {
-            catalog.validate(&plan.table, Access::Select)
+            catalog.validate(&plan.plan.table, Access::Select)
         }) {
             return query_catalog_error(error);
         }
@@ -382,19 +382,20 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 
 fn point_read(
     session: &Session, transaction: &mut ActiveTransaction, plan: &PointSelect,
-    key: i64, out: &mut NativePointRow,
+    key: i64, out: &mut NativePointRow, closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
     let mut statement = transaction.statement(session)?;
-    let result = statement.get_bound(&plan.table, &plan.layout, key).map(|row| {
+    let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(
+        &mut statement, closed, &plan.layout,
+    );
+    let result = sql_executor::execute_point(
+        &plan.plan, key, &mut reader, &mut crate::native_select::BinaryPointEncoder,
+    ).map(|row| {
         if let Some(row) = row {
-            out.found = true;
-            if let Some(payload) = row.payload() {
-                out.payload.extend_from_slice(payload);
-            } else {
-                out.is_null = true;
-            }
+            *out = row;
         }
     });
+    let result = statement.record_failure(result);
     result.and(statement.finish())
 }
 

@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 
 use physical_plan::{
-    IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
+    IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Value, ValueRef};
@@ -152,6 +152,28 @@ where
         }
         ReadSource::Join(join) => execute_join(join, &project, count, reader, encoder),
     }
+}
+
+/// Supply a bound key and run the same physical table read used by text queries.
+pub fn execute_point<R, E>(
+    point: &PreparedPoint<R::Table>,
+    key: i64,
+    reader: &mut R,
+    encoder: &mut E,
+) -> Result<Option<E::Output>, R::Error>
+where
+    R: StatementReader,
+    E: RowEncoder<Error = R::Error>,
+{
+    let rows = execute_table(
+        &point.table,
+        TableAccess::Base(RowSelection::PrimaryKey(key)),
+        &point.project,
+        1,
+        reader,
+        encoder,
+    )?;
+    Ok(rows.into_iter().next())
 }
 
 fn execute_table<R, E>(

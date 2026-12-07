@@ -57,3 +57,9 @@ pub enum ReadSource<T, I> {
 }
 
 pub type PhysicalQuery<T, I> = LimitPlan<ProjectPlan<ReadSource<T, I>>>;
+
+/// A reusable prepared read with a key supplied by the protocol at execution.
+pub struct PreparedPoint<T> {
+    pub table: T,
+    pub project: Projection,
+}

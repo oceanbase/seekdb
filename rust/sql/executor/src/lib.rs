@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod execute;
-pub use execute::{execute, Cursor, PartitionReader, RowEncoder, StatementReader};
+pub use execute::{execute, execute_point, Cursor, PartitionReader, RowEncoder, StatementReader};
 
 mod gather;
 use gather::with_partitions;

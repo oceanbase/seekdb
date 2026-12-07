@@ -87,9 +87,11 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
     const WORKER_UNAVAILABLE: ExecutionError = ExecutionError::Engine(-4153);
 
     fn prepare(&mut self, table: &Table) -> Result<StorageTable, ExecutionError> {
-        self.statement
-            .get_mut()
-            .prepare_storage(table, Access::Select)
+        let statement = self.statement.get_mut();
+        match self.prepared_layout {
+            Some(layout) => statement.prepare_point_storage(table, layout),
+            None => statement.prepare_storage(table, Access::Select),
+        }
     }
 
     fn layout(storage: &StorageTable) -> &RowLayout {

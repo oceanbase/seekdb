@@ -172,7 +172,7 @@ impl MutationPlan {
     pub(crate) fn execute(self, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
         let storage = statement.prepare_storage(&self.table, self.access)?;
         let result = self.execute_in(statement, &storage);
-        statement.finish_mutation(result)
+        statement.record_failure(result)
     }
 
     fn execute_in(self, statement: &mut Statement<'_, '_>, storage: &StorageTable) -> Result<(u64, u64), ExecutionError> {

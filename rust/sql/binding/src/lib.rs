@@ -36,6 +36,8 @@ mod output;
 mod parameters;
 mod partition;
 mod predicate;
+mod prepared;
+pub use prepared::prepared_point;
 mod scalar;
 mod set;
 mod sources;

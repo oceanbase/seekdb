@@ -176,6 +176,7 @@ impl ActiveTransaction {
 
 pub(crate) struct ReadStatement<'a, 'txn, 'session> {
     statement: std::cell::RefCell<&'a mut Statement<'txn, 'session>>,
+    prepared_layout: Option<&'a NativeRowLayout>,
     closed: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
@@ -210,7 +211,15 @@ impl ReadCursor<'_> {
 
 impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
     pub(crate) fn new(statement: &'a mut Statement<'txn, 'session>, closed: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
-        Self { statement: std::cell::RefCell::new(statement), closed }
+        Self { statement: std::cell::RefCell::new(statement), closed, prepared_layout: None }
+    }
+
+    pub(crate) fn for_prepared_point(
+        statement: &'a mut Statement<'txn, 'session>,
+        closed: Option<&'a std::sync::atomic::AtomicBool>,
+        layout: &'a NativeRowLayout,
+    ) -> Self {
+        Self { prepared_layout: Some(layout), ..Self::new(statement, closed) }
     }
 
     fn open<'s>(&'s self, request: &ScanRequest<'_>, layout: &'s NativeRowLayout, row_layout: &'s RowLayout)
@@ -454,7 +463,7 @@ impl Statement<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn finish_mutation<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {
+    pub(crate) fn record_failure<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {
         self.failed |= result.is_err();
         result
     }
@@ -469,11 +478,21 @@ impl Statement<'_, '_> {
         layout.map_err(ExecutionError::Catalog)
     }
 
-    pub(crate) fn get_bound(
-        &mut self, table: &Table, layout: &NativeRowLayout, key: i64,
-    ) -> Result<Option<Row<'_>>, ExecutionError> {
+    fn prepare_point_storage(
+        &mut self, table: &Table, layout: &NativeRowLayout,
+    ) -> Result<StorageTable, ExecutionError> {
         self.validate(table, Access::Select)?;
-        self.scan(table, layout, key)
+        let tablet_id = self.require_row_storage(table, layout)?;
+        let row_layout = storage::logical_layout(&layout.columns).ok_or(ExecutionError::InvalidHandle)?;
+        Ok(StorageTable {
+            id: table.id(),
+            tablet_id,
+            catalog_version: table.catalog_version(),
+            table_version: table.version(),
+            layout: layout.clone(),
+            row_layout,
+            indexes: Vec::new(),
+        })
     }
 
     fn scan(

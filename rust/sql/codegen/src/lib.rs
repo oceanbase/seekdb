@@ -177,3 +177,20 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
     };
     result(logical, ty.nullable)
 }
+
+pub fn prepare_point<T>(
+    table: T,
+    payload_slot: usize,
+    column: ColumnDesc,
+) -> Result<physical_plan::PreparedPoint<T>, ProgramError> {
+    let expressions = sql_scalar::Program::prepare(vec![sql_scalar::Node::Input(payload_slot)])?;
+    Ok(physical_plan::PreparedPoint {
+        table,
+        project: Projection {
+            expressions,
+            filter: Vec::new(),
+            projection: vec![0],
+            output: RowLayout::new(vec![column]),
+        },
+    })
+}
