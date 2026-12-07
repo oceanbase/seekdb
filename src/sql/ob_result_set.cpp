@@ -15,7 +15,6 @@
  */
 
 #define USING_LOG_PREFIX SQL
-#include "sql/plan_cache/literal_token.h"
 #include "ob_result_set.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "share/rc/ob_server_runtime.h"
@@ -113,20 +112,6 @@ ObResultSet::~ObResultSet()
   is_init_ = false;
 }
 
-int ObResultSet::open_cmd()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(cmd_)) {
-    LOG_ERROR("cmd and physical_plan both not init", K(stmt_type_));
-    ret = common::OB_NOT_INIT;
-  } else if (OB_FAIL(init_cmd_exec_context(get_exec_context()))) {
-  } else if (OB_FAIL(on_cmd_execute())) {
-  } else if (OB_FAIL(ObCmdExecutor::execute(get_exec_context(), *cmd_))) {
-  }
-
-  return ret;
-}
-
 OB_INLINE int ObResultSet::open_plan()
 {
   int ret = OB_SUCCESS;
@@ -178,9 +163,7 @@ int ObResultSet::open()
 
   if (OB_SUCC(ret)) {
     ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
-    if (OB_NOT_NULL(cmd_)) {
-      // cmd not set
-    } else if (ret != OB_NOT_INIT &&
+    if (ret != OB_NOT_INIT &&
         OB_ISNULL(physical_plan_)) {
     } else if (OB_FAIL(ret)) {
       physical_plan_->set_is_last_exec_succ(false);
@@ -200,8 +183,6 @@ int ObResultSet::execute()
 //      && stmt::T_DEALLOCATE != stmt_type_) {
     if (NULL != physical_plan_) {
       ret = open_plan();
-    } else if (NULL != cmd_) {
-      ret = open_cmd();
     } else {
       // inner sql executor, no plan or cmd. do nothing.
     }
@@ -241,28 +222,6 @@ int ObResultSet::open_result()
     }
   }
   set_errcode(ret);
-  return ret;
-}
-
-/* on_cmd_execute - prepare before start execute cmd
- *
- * some command implicit commit current transaction state,
- * include release savepoints
- */
-int ObResultSet::on_cmd_execute()
-{
-  int ret = OB_SUCCESS;
-
-  bool ac = true;
-  if (OB_ISNULL(cmd_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid inner state", K(cmd_));
-  } else if (cmd_->cause_implicit_commit()) {
-    if (OB_FAIL(implicit_commit_before_cmd_execute(my_session_,
-                                                   get_exec_context(),
-                                                   cmd_->get_cmd_type()))) {
-    }
-  }
   return ret;
 }
 
@@ -361,18 +320,6 @@ OB_INLINE int ObResultSet::inner_get_next_row(const common::ObNewRow *&row)
       }
     } else {
       return_rows_++;
-    }
-  } else if (NULL != cmd_) {
-    if (is_pl_stmt(static_cast<stmt::StmtType>(cmd_->get_cmd_type()))) {
-      if (return_rows_ > 0) {
-        errcode_ = OB_ITER_END;
-      } else {
-        row = get_exec_context().get_output_row();
-        return_rows_++;
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      _OB_LOG(ERROR, "should not call get_next_row in CMD SQL");
     }
   } else {
     _OB_LOG(ERROR, "phy_plan not init");
@@ -764,8 +711,6 @@ int ObResultSet::do_close(int *client_ret)
     if (OB_SUCC(ret)) {
       ret = do_close_plan_ret;
     }
-  } else if (NULL != cmd_) {
-    ret = OB_SUCCESS; // cmd mode always return true in close phase
   } else {
     // inner sql executor, no plan or cmd. do nothing.
   }
@@ -896,45 +841,6 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan &plan, int ret)
 }
 
 
-int ObResultSet::from_plan(const ObPhysicalPlan &phy_plan, const ObIArray<ObPCParam *> &raw_params)
-{
-  int ret = OB_SUCCESS;
-  ObPhysicalPlanCtx *plan_ctx = NULL;
-  ObSQLSessionInfo *session_info = NULL;
-  if (OB_ISNULL(plan_ctx = get_exec_context().get_physical_plan_ctx()) ||
-      OB_ISNULL(session_info = get_exec_context().get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (phy_plan.contain_paramed_column_field()
-             && OB_FAIL(copy_field_columns(phy_plan))) {
-    // Because it will modify cname_ in ObField, so here we deep copy field_columns_ in the plan
-  } else if (phy_plan.contain_paramed_column_field()
-             && OB_FAIL(construct_field_name(raw_params, false, *session_info))) {
-  } else {
-    int64_t ps_param_count = plan_ctx->get_orig_question_mark_cnt();
-    p_field_columns_ = phy_plan.contain_paramed_column_field()
-                                  ? &field_columns_
-                                  : &phy_plan.get_field_columns();
-    stmt_type_ = phy_plan.get_stmt_type();
-    literal_stmt_type_ = phy_plan.get_literal_stmt_type();
-    plan_ctx->set_is_affect_found_row(phy_plan.is_affect_found_row());
-    if (is_ps_protocol() && ps_param_count != phy_plan.get_param_fields().count()) {
-      if (OB_FAIL(reserve_param_columns(ps_param_count))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < ps_param_count; ++i) {
-        ObField param_field;
-        param_field.type_.set_type(ObIntType); // @bug
-        param_field.cname_ = ObString::make_string("?");
-        OZ (add_param_column(param_field), K(param_field), K(i), K(ps_param_count));
-      }
-      LOG_DEBUG("reset param count ", K(ps_param_count), K(plan_ctx->get_orig_question_mark_cnt()),
-        K(phy_plan.get_param_fields().count()));
-    } else {
-      p_param_columns_ = &phy_plan.get_param_fields();
-    }
-  }
-  return ret;
-}
-
 int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
 {
   int ret = OB_SUCCESS;
@@ -952,29 +858,6 @@ int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
   return ret;
 }
 
-int ObResultSet::init_cmd_exec_context(ObExecContext &exec_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(exec_ctx);
-  void *buf = NULL;
-  if (OB_ISNULL(cmd_) || OB_ISNULL(plan_ctx)) {
-    ret = OB_NOT_INIT;
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = get_mem_pool().alloc(sizeof(ObNewRow)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    exec_ctx.set_output_row(new(buf)ObNewRow());
-    exec_ctx.set_field_columns(&field_columns_);
-    int64_t plan_timeout = 0;
-    if (OB_FAIL(my_session_.get_query_timeout(plan_timeout))) {
-    } else {
-      int64_t start_time = my_session_.get_query_start_time();
-      plan_ctx->set_timeout_timestamp(start_time + plan_timeout);
-      THIS_WORKER.set_timeout_ts(plan_ctx->get_timeout_timestamp());
-    }
-  }
-  return ret;
-}
 // Tell mysql whether to pass an EndTransCallback
 bool ObResultSet::need_end_trans_callback() const
 {
@@ -1187,120 +1070,6 @@ int ObResultSet::copy_field_columns(const ObPhysicalPlan &plan)
     } else if (OB_FAIL(field_columns_.push_back(field))) {
     } else {
     }
-  }
-  return ret;
-}
-
-int ObResultSet::construct_field_name(const common::ObIArray<ObPCParam *> &raw_params,
-                                      const bool is_first_parse,
-                                      const ObSQLSessionInfo &session_info)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < field_columns_.count(); i++) {
-    if (OB_FAIL(construct_display_field_name(field_columns_.at(i), 
-                                             raw_params, 
-                                             is_first_parse, 
-                                             session_info))) {
-    } else {
-      // do nothing
-    }
-  }
-  return ret;
-}
-
-int ObResultSet::construct_display_field_name(common::ObField &field,
-                                              const ObIArray<ObPCParam *> &raw_params,
-                                              const bool is_first_parse,
-                                              const ObSQLSessionInfo &session_info)
-{
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  // mysql mode, select '\t\t\t\t aaa' will remove the leading escape characters and spaces, the final length cannot be greater than MAX_COLUMN_CHAR_LENGTH
-  // So here we give some extra buffer to handle this situation
-  // If there are too many escape characters, there will still be a problem
-  int32_t buf_len = MAX_COLUMN_CHAR_LENGTH * 2;
-  int32_t pos = 0;
-  int32_t name_pos = 0;
-  if (!field.is_paramed_select_item_ || NULL == field.paramed_ctx_) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (0 == field.paramed_ctx_->paramed_cname_.length()) {
-    // 1. Parameterized cname length is 0, indicating that column names are specified
-    // 2. Specified an alias, the alias exists in cname_, use it directly
-    // do nothing
-  } else if (OB_ISNULL(buf = static_cast<char *>(get_mem_pool().alloc(buf_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    #define PARAM_CTX field.paramed_ctx_
-    for (int64_t i = 0; OB_SUCC(ret) && pos <= buf_len && i < PARAM_CTX->param_idxs_.count(); i++) {
-      int64_t idx = PARAM_CTX->param_idxs_.at(i);
-      if (idx >= raw_params.count()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid index", K(i), K(raw_params.count()));
-      } else if (OB_ISNULL(raw_params.at(idx)) || OB_ISNULL(raw_params.at(idx)->literal_)) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        int32_t len = (int32_t)PARAM_CTX->param_str_offsets_.at(i) - name_pos;
-        len = std::min(buf_len - pos, len);
-        if (len > 0) {
-          MEMCPY(buf + pos, PARAM_CTX->paramed_cname_.ptr() + name_pos, len);
-        }
-        name_pos = (int32_t)PARAM_CTX->param_str_offsets_.at(i) + 1; // skip '?'
-        pos += len;
-
-        if (is_first_parse && PARAM_CTX->neg_param_idxs_.has_member(idx) && pos < buf_len) {
-          buf[pos++] = '-'; // insert `-` for negative value
-        }
-        int64_t copy_str_len = 0;
-        const char *copy_str = NULL;
-
-        // Prefixed literals retain their SQL spelling in column names.
-        // Standalone strings use decoded text; adjacent strings use the first part.
-        if (raw_params.at(idx)->literal_->display_source()) {
-          copy_str_len = raw_params.at(idx)->literal_->source.length();
-          copy_str = raw_params.at(idx)->literal_->source.ptr();
-        } else if (PARAM_CTX->esc_str_flag_) {
-          const auto &literal = *raw_params.at(idx)->literal_;
-          copy_str_len = literal.concatenated ? literal.first_part_length : literal.text.length();
-          copy_str = literal.text.ptr();
-        } else if (0 == field.paramed_ctx_->paramed_cname_.compare("?") &&
-                   1 == PARAM_CTX->param_idxs_.count() &&
-                   peg::LiteralKind::Null == raw_params.at(idx)->literal_->kind) {
-          // MySQL sets the alias of standalone null value("\N","null"...) to "NULL" during projection.
-          copy_str_len = strlen("NULL");
-          copy_str = "NULL";
-        } else {
-          copy_str_len = raw_params.at(idx)->literal_->source.length();
-          copy_str = raw_params.at(idx)->literal_->source.ptr();
-        }
-
-        if (OB_SUCC(ret)) {
-          len = std::min(buf_len - pos, (int32_t)copy_str_len);
-          if (len > 0) {
-            MEMCPY(buf + pos, copy_str, len);
-          }
-
-          pos += len;
-        }
-      }
-    } // for end
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (name_pos < PARAM_CTX->paramed_cname_.length()) { // If there is a string after the last constant
-      int32_t len = std::min((int32_t)PARAM_CTX->paramed_cname_.length() - name_pos, buf_len - pos);
-      if (len > 0) {
-        MEMCPY(buf + pos, PARAM_CTX->paramed_cname_.ptr() + name_pos, len);
-      }
-      pos += len;
-    }
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (OB_FAIL(make_final_field_name(buf, pos, field.cname_))) {
-    } else {
-      // do nothing
-    }
-    #undef PARAM_CTX
   }
   return ret;
 }
