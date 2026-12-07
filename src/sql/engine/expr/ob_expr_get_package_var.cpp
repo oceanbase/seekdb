@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX  SQL_ENG
 
+#include "sql/pl/resolve_context.h"
 #include "ob_expr_get_package_var.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/pl/ob_pl_package.h"

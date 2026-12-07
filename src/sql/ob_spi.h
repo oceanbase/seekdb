@@ -503,24 +503,6 @@ public:
                                ObString &prepared_sql,
                                stmt::StmtType &type,
                                bool &for_update);
-  static int collect_bound_sql_dependencies(
-      const peg::Node &statement,
-      common::ObIAllocator &allocator,
-      ObSQLSessionInfo &session,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      ObIArray<share::schema::ObSchemaObjVersion> &dependencies);
-  static int spi_prepare(common::ObIAllocator &allocator,
-                         ObSQLSessionInfo &session,
-                         ObMySQLProxy &sql_proxy,
-                         share::schema::ObSchemaGetterGuard &schema_guard,
-                         sql::ObRawExprFactory &expr_factory,
-                         ObIPLSqlRuntime *pl_sql_runtime,
-                         const ObString &sql,
-                         bool is_cursor,
-                         pl::ObPLBlockNS *secondary_namespace,
-                         ObSPIPrepareResult &prepare_result,
-                         const peg::Node &origin,
-                         const ObString &origin_source);
 
   static int spi_execute_immediate(pl::ObPLExecCtx *ctx,
                                    const int64_t sql_dix,
@@ -797,36 +779,6 @@ private:
                           const ObObjParam &value,
                           bool is_default = false);
 
-  /**
-   * @brief  Only use parser without using resolver's prepare interface, for MySQL mode usage
-   * @param [in] allocator      - memory allocator
-   * @param [in] session  - session information
-   * @param [in] sql_proxy      - ObMySQLProxy
-   * @param [in] schema_guard      - ObSchemaGetterGuard
-   * @param [in] expr_factory      - expression factory
-   * @param [in] sql      - SQL to be prepared
-   * @param [in] secondary_namespace      - PL namespace passed to the SQL engine
-   * @param [out] prepare_result      - result of prepare
-   * @retval OB_SUCCESS execute success
-   * @retval OB_SOME_ERROR special errno need to handle
-   *
-   * This is a rewrite of spi_resolve_prepare, and the difference from spi_resolve_prepare is:
-   * spi_resolve_prepare passes the PL namespace to the SQL engine's resolver, letting the SQL resolver perform variable resolution,
-   * while this function does not call the SQL resolver, instead performing name resolution on the results of the parser.
-   * Its main process is to call the prepare_parse interface to obtain the parse results. The results include a pl variable node list and a list of external object dependencies,
-   * through which resolve_local_var resolves these variables. If there is an into clause, it will resolve the into expression.
-   */
-  static int spi_parse_prepare(common::ObIAllocator &allocator,
-                               ObSQLSessionInfo &session,
-                               ObMySQLProxy &sql_proxy,
-                               share::schema::ObSchemaGetterGuard &schema_guard,
-                               sql::ObRawExprFactory &expr_factory,
-                               ObIPLSqlRuntime *pl_sql_runtime,
-                               const ObString &sql,
-                               pl::ObPLBlockNS *secondary_namespace,
-                               ObSPIPrepareResult &prepare_result,
-                               const peg::Node &origin,
-                               const ObString &origin_source);
 
   struct BoundOutputs
   {
@@ -1005,22 +957,7 @@ private:
 
   static bool is_get_package_or_subprogram_var_expression(const ObSqlExpression &expr);
 
-  static int resolve_exec_params(const common::ObIArray<const peg::Node *> &bindings,
-                                 const common::ObString &source,
-                                 const common::ObString &origin_source,
-                                 ObSQLSessionInfo &session,
-                                 share::schema::ObSchemaGetterGuard &schema_guard,
-                                 sql::ObRawExprFactory &expr_factory,
-                                 pl::ObPLBlockNS &secondary_namespace,
-                                 ObSPIPrepareResult &prepare_result,
-                                 common::ObIAllocator &allocator);
 
-  static int resolve_into_params(const peg::Node &statement,
-                                 ObSQLSessionInfo &session,
-                                 share::schema::ObSchemaGetterGuard &schema_guard,
-                                 sql::ObRawExprFactory &expr_factory,
-                                 pl::ObPLBlockNS &secondary_namespace,
-                                 ObSPIPrepareResult &prepare_result);
 
   static int calc_dynamic_sqlstr(
     pl::ObPLExecCtx *ctx, const ObSqlExpression *sql, ObSqlString &sqlstr);

@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_expr_object_construct.h"
-#include "sql/pl/ob_pl_resolver.h"
+#include "sql/pl/resolve_context.h"
 
 namespace oceanbase
 {

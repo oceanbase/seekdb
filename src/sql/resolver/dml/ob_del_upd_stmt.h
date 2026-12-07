@@ -71,6 +71,23 @@ struct ObAssignment
 };
 typedef common::ObSEArray<ObAssignment, 16, common::ModulePageAllocator, true> ObAssignments;
 
+// all assignments of one table
+struct ObTableAssignment
+{
+  ObTableAssignment()
+      : table_id_(OB_INVALID_ID),
+        assignments_()
+  {
+  }
+  static int expand_expr(ObRawExprFactory &expr_factory,
+                         const common::ObIArray<ObAssignment> &assigns,
+                         ObRawExpr *&expr);
+  uint64_t table_id_;
+  common::ObSEArray<ObAssignment, 4> assignments_;
+  TO_STRING_KV(K_(table_id),
+               N_ASSIGN, assignments_);
+};
+
 enum ObDmlTableType
 {
   INVALID_TABLE = 0,

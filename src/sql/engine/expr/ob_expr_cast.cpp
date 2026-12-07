@@ -21,7 +21,6 @@
 #include "share/geo/ob_geometry_cast.h"
 #include "sql/engine/expr/ob_expr_subquery_ref.h"
 #include "sql/engine/subquery/ob_subplan_filter_op.h"
-#include "sql/pl/ob_pl_resolver.h"
 
 #define DEFAULT_STR_LENGTH -1
 
