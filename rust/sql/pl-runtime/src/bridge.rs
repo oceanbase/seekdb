@@ -730,7 +730,35 @@ mod ffi {
         invalid_item_code: i32,
     }
 
+    struct TriggerTextMode {
+        ansi_quotes: bool,
+        no_backslash_escapes: bool,
+        pipes_as_concat: bool,
+        high_not_precedence: bool,
+        real_as_float: bool,
+    }
+    struct TriggerStackBounds {
+        low: usize,
+        high: usize,
+    }
+    enum TriggerTextStatus {
+        Ok,
+        Empty,
+        Invalid,
+        StackLimit,
+    }
+    struct StoredTriggerText {
+        status: TriggerTextStatus,
+        table_start: usize,
+        table_end: usize,
+        body_start: usize,
+        body_end: usize,
+        error_start: usize,
+        error_end: usize,
+        source: Vec<u8>,
+    }
     extern "Rust" {
+        fn read_stored_trigger(sql: &[u8], mode: TriggerTextMode, bounds: TriggerStackBounds) -> StoredTriggerText;
         type PreparedRoutine;
         type Runtime;
 
@@ -1738,4 +1766,59 @@ fn cancel(runtime: &mut Runtime, frame: u64) -> ffi::StepResult {
     runtime
         .cancel(FrameId(frame))
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}
+
+fn read_stored_trigger(sql: &[u8], mode: ffi::TriggerTextMode, bounds: ffi::TriggerStackBounds) -> ffi::StoredTriggerText {
+    use ffi::TriggerTextStatus as Status;
+    let sql = &sql[..sql_parser::normalized_sql_length(sql)];
+    let mut result = ffi::StoredTriggerText {
+        status: Status::Empty,
+        table_start: 0,
+        table_end: 0,
+        body_start: 0,
+        body_end: 0,
+        error_start: 0,
+        error_end: 0,
+        source: Vec::new(),
+    };
+    if sql.is_empty() {
+        return result;
+    }
+    let mode = sql_parser::SqlMode {
+        ansi_quotes: mode.ansi_quotes,
+        no_backslash_escapes: mode.no_backslash_escapes,
+        pipes_as_concat: mode.pipes_as_concat,
+        high_not_precedence: mode.high_not_precedence,
+        real_as_float: mode.real_as_float,
+    };
+    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    match sql_parser::parse(sql, mode, sql_parser::ParseMode::Trigger, bounds) {
+        Ok(parsed) => {
+            let source = parsed.expanded_sql();
+            result.source.extend_from_slice(if source.is_empty() { sql } else { source });
+            if let Some((table, body)) = parsed.root().stored_trigger_spans() {
+                result.table_start = table.start;
+                result.table_end = table.end;
+                result.body_start = body.start;
+                result.body_end = body.end;
+                result.status = Status::Ok;
+            } else {
+                result.status = Status::Invalid;
+            }
+        }
+        Err(error) => {
+            result.error_start = error.diagnostic.span.start;
+            result.error_end = error.diagnostic.span.end;
+            result.source = error.expanded_sql;
+            if result.source.is_empty() {
+                result.source.extend_from_slice(sql);
+            }
+            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit {
+                Status::StackLimit
+            } else {
+                Status::Invalid
+            };
+        }
+    }
+    result
 }

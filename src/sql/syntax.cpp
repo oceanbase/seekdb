@@ -16,7 +16,7 @@
 #include "sql/syntax.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/utility/ob_print_utils.h"
-#include "lib/utility/ob_smart_call.h"
+#include "sql/parser_stack.h"
 #include "share/ob_errno.h"
 #include <algorithm>
 
@@ -24,57 +24,6 @@ namespace oceanbase::sql {
 using namespace common;
 namespace {
 using Kind = peg::NodeKind;
-
-constexpr size_t ENTRY_RESERVE = 512 * 1024;
-constexpr size_t PARSER_STACK_SIZE = (4UL << 20) - ACHUNK_PRESERVE_SIZE * 2;
-constexpr size_t HOST_ADMISSION_RESERVE = 68 * 1024;
-
-template <typename Operation>
-int run_parser(Operation &&operation)
-{
-  bool stack_limit = false;
-  auto invoke = [&]() -> int {
-    stack_limit = false;
-    void *address = nullptr;
-    size_t size = 0;
-    int ret = get_stackattr(address, size);
-    if (ret != OB_SUCCESS) return ret;
-    const uintptr_t low = reinterpret_cast<uintptr_t>(address);
-    if (size == 0 || low > UINTPTR_MAX - size) return OB_ERR_UNEXPECTED;
-    return operation(peg::StackBounds{low, low + size}, stack_limit);
-  };
-#if defined(__EMSCRIPTEN__)
-  // Native stack switching cannot extend the Wasm execution stack.
-  return invoke();
-#elif defined(__x86_64__) || defined(__aarch64__)
-  void *address = nullptr;
-  size_t size = 0;
-  int ret = get_stackattr(address, size);
-  if (ret != OB_SUCCESS) return ret;
-  const uintptr_t low = reinterpret_cast<uintptr_t>(address);
-  if (size == 0 || low > UINTPTR_MAX - size) return OB_ERR_UNEXPECTED;
-  uintptr_t current;
-#if defined(__x86_64__)
-  asm volatile("mov %%rsp, %0" : "=r"(current));
-#else
-  asm volatile("mov %0, sp" : "=r"(current));
-#endif
-  if (current < low || current > low + size) return OB_SIZE_OVERFLOW;
-  const size_t remaining = current - low;
-  if (remaining < HOST_ADMISSION_RESERVE) return OB_SIZE_OVERFLOW;
-  auto extend = [&](size_t stack_size) -> int {
-    void *stack = nullptr;
-    int ret = alloc_stack(stack_size, stack);
-    if (ret != OB_SUCCESS) return ret;
-    DEFER(dealloc_stack(stack, stack_size));
-    return CALL_WITH_NEW_STACK(invoke(), stack, stack_size);
-  };
-  ret = remaining >= ENTRY_RESERVE ? invoke() : extend(STACK_PER_EXTEND);
-  return stack_limit && remaining < PARSER_STACK_SIZE ? extend(PARSER_STACK_SIZE) : ret;
-#else
-  return OB_NOT_SUPPORTED;
-#endif
-}
 
 std::optional<stmt::StmtType> native_statement_type(Kind kind)
 {
@@ -214,45 +163,10 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
 }
 }
 
-int report_parse_error(const common::ObString &sql, const peg::ParseDiagnostic &diagnostic)
-{
-  const size_t offset = diagnostic.span.start;
-  int line = 1;
-  int column = 1;
-  for (size_t i = 0; i < offset; ++i) {
-    if (sql.ptr()[i] == '\n') {
-      ++line;
-      column = 1;
-    } else if ((static_cast<unsigned char>(sql.ptr()[i]) & 0xc0) != 0x80) {
-      ++column;
-    }
-  }
-  size_t length = std::min<size_t>(80, sql.length() - offset);
-  while (length > 0 && offset + length < sql.length()
-         && (static_cast<unsigned char>(sql.ptr()[offset + length]) & 0xc0) == 0x80) {
-    --length;
-  }
-  std::string description = ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX);
-  if (offset == static_cast<size_t>(sql.length())) description += "; unexpected end of input";
-  if (offset < static_cast<size_t>(sql.length())) {
-    description += " near '";
-    for (size_t i = 0; i < length; ++i) {
-      if (sql.ptr()[offset + i] == '\0') description += "\\0";
-      else description.push_back(sql.ptr()[offset + i]);
-    }
-    description += "'";
-  }
-  description += " at line " + std::to_string(line);
-  common::log_user_message(common::USER_ERROR, OB_ERR_PARSE_SQL, "%s", description.c_str());
-  LOG_WARN_RET(OB_ERR_PARSE_SQL, "SQL syntax error", "span_start", offset,
-      "span_end", diagnostic.span.end, "line", line, "column", column);
-  return common::OB_ERR_PARSE_SQL;
-}
-
 int ObParser::parse_entry(const ObString &query, ParsedSql &owner, peg::ParseMode mode,
                           bool dynamic_sql)
 {
-  return run_parser([&](peg::StackBounds bounds, bool &stack_limit) -> int {
+  return run_parser<peg::StackBounds>([&](peg::StackBounds bounds, bool &stack_limit) -> int {
     owner.reset();
     ParseResult &result = owner.metadata_;
     result.contain_sensitive_data_ = true;
@@ -344,7 +258,7 @@ int ObParser::split_multiple_stmt(const ObString &stmt, ObIArray<ObString> &quer
 {
   parse_stat.reset();
   if (peg::is_single_statement(sql_bytes(stmt))) return queries.push_back(stmt);
-  return run_parser([&](peg::StackBounds bounds, bool &stack_limit) -> int {
+  return run_parser<peg::StackBounds>([&](peg::StackBounds bounds, bool &stack_limit) -> int {
     int ret = OB_SUCCESS;
     const auto split = peg::split_sql(sql_bytes(stmt), parser_mode(sql_mode_), first_only, bounds);
     stack_limit = split.failed && split.error_kind == peg::ParseErrorKind::StackLimit;
@@ -370,7 +284,7 @@ int ObParser::split_multiple_stmt(const ObString &stmt, ObIArray<ObString> &quer
 
 int ObParser::inspect_expression(const ObString &text, peg::ExpressionInfo &info)
 {
-  return run_parser([&](peg::StackBounds bounds, bool &stack_limit) -> int {
+  return run_parser<peg::StackBounds>([&](peg::StackBounds bounds, bool &stack_limit) -> int {
     info = peg::inspect_expression(sql_bytes(text), parser_mode(sql_mode_), bounds);
     stack_limit = info.error_kind == peg::ParseErrorKind::StackLimit;
     return stack_limit ? OB_SIZE_OVERFLOW : OB_SUCCESS;

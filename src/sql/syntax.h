@@ -19,6 +19,7 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/string/ob_string.h"
+#include "sql/parse_diagnostic.h"
 #include "rust/sql_parser.h"
 #include "share/statement/ob_stmt_type.h"
 
@@ -31,9 +32,7 @@ inline rust::Slice<const uint8_t> sql_bytes(const common::ObString &sql)
 
 inline peg::SqlMode parser_mode(ObSQLMode mode)
 {
-  return {bool(mode & SMO_ANSI_QUOTES), bool(mode & SMO_NO_BACKSLASH_ESCAPES),
-          bool(mode & SMO_PIPES_AS_CONCAT), bool(mode & SMO_HIGH_NOT_PRECEDENCE),
-          bool(mode & SMO_REAL_AS_FLOAT)};
+  return read_parser_mode<peg::SqlMode>(mode);
 }
 
 template <typename Text>
@@ -71,7 +70,10 @@ struct ParseResult {
 };
 
 int statement_type(const peg::Node &statement, stmt::StmtType &type);
-int report_parse_error(const common::ObString &sql, const peg::ParseDiagnostic &diagnostic);
+inline int report_parse_error(const common::ObString &sql, const peg::ParseDiagnostic &diagnostic)
+{
+  return report_parse_error(sql, diagnostic.span.start, diagnostic.span.end);
+}
 
 class ParsedSql {
 public:

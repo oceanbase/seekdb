@@ -71,6 +71,20 @@ mod tests {
     }
 
     #[test]
+    fn stored_trigger_spans_cover_only_the_table_identifier_and_body() {
+        let source = br#"TRIGGER t BEFORE INSERT ON "sc"."a""b" FOR EACH ROW SET NEW.x = 2"#;
+        let parsed = parse(
+            source,
+            SqlMode { ansi_quotes: true, ..SqlMode::default() },
+            ParseMode::Trigger,
+            StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let (table, body) = parsed.root().stored_trigger_spans().unwrap();
+        assert_eq!(&source[table.start..table.end], br#""a""b""#);
+        assert_eq!(&source[body.start..body.end], b"SET NEW.x = 2");
+    }
+
+    #[test]
     fn classifies_sensitive_routine_calls() {
         for (sql, sensitive) in [
             ("CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('endpoint', '{}')", true),

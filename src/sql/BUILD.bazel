@@ -221,6 +221,7 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//rust:sql_command_headers",
     "//rust:sql_parser_headers",
     "//rust:sql_scalar_headers",
+    "//rust:pl_runtime_headers",
     "//rust:sql_binding_headers",
     "//rust:native_sql_headers",
     ":_textual_sql_map_inputs",

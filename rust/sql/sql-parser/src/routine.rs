@@ -597,6 +597,16 @@ pub enum TriggerSyntax<'a> {
 }
 
 impl Node {
+    /// Table identifier and executable body in a catalog's stored TRIGGER source.
+    pub fn stored_trigger_spans(&self) -> Option<(crate::Span, crate::Span)> {
+        if self.kind != Kind::TriggerSource {
+            return None;
+        }
+        let definition = trigger_definition(self);
+        let table = crate::name_parts(trigger_table(definition)).last()?;
+        Some((table.span(), trigger_body(definition).span()))
+    }
+
     pub fn trigger_command(&self) -> Option<TriggerSyntax<'_>> {
         match self.kind {
             Kind::CreateTrigger => {
