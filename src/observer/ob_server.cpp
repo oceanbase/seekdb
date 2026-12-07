@@ -1965,19 +1965,14 @@ int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVari
   state_->phase = State::Phase::Opening;
   state_->empty_storage = initialize;
   auto &engine = state_->engine;
+  engine.rust_recovers_ddl_tasks_ = true;
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
       prepare_log_output, schema_requests, standby_log_poll);
   if (ret == OB_SUCCESS) {
-    auto *scheduler = engine.ddl_scheduler();
-    if (scheduler == nullptr) {
-      ret = OB_NOT_INIT;
-    } else {
-      scheduler->handoff_recovery_to_rust();
-      engine.gctx_.status_ = SS_STARTING;
-      state_->phase = State::Phase::Open;
-    }
+    engine.gctx_.status_ = SS_STARTING;
+    state_->phase = State::Phase::Open;
   }
   return ret;
 }
