@@ -26,7 +26,7 @@ use crate::bridge::ffi::{
     BuiltinObjectKind, BuiltinValue, CatalogBootstrap, CellKind, CoreHistoryCell, NullableBytes,
     RuntimeCatalogStorage, RuntimeVariableInputs,
 };
-use crate::catalog::{publish_bootstrap_versions, DdlOperation, JournalLayout};
+use crate::catalog::{publish_bootstrap_versions, retry_bootstrap_refresh, DdlOperation, JournalLayout};
 use crate::{checked, CatalogTable, Error, FieldValue, Result, Statement};
 
 const DELETION_FIELD: &str = "is_deleted";
@@ -89,7 +89,23 @@ fn initialize(
 
     crate::catalog::reset_runtime_schema_status()?;
     checked(storage.as_mut().seed_runtime_catalog(&variables))?;
-    checked(storage.refresh_system_catalog())
+    let started = Instant::now();
+    let timeout = Duration::from_micros(u64::try_from(timeout_us).map_err(|_| Error::InvalidArgument)?);
+    retry_bootstrap_refresh(
+        &mut storage,
+        |storage| storage.system_catalog_refresh_active(),
+        |storage| storage.as_mut().refresh_system_catalog_once(),
+        |storage| checked(storage.as_mut().publish_system_catalog_refresh()),
+        |interval| {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            std::thread::sleep(interval.min(remaining));
+            if started.elapsed() < timeout {
+                Ok(())
+            } else {
+                Err(Error::Engine(-4012)) // OB_TIMEOUT
+            }
+        },
+    )
 }
 
 /// Assign catalog versions in reverse construction order. A virtual index

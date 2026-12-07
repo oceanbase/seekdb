@@ -20,6 +20,7 @@ use crate::{
 };
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
@@ -32,6 +33,27 @@ const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::Schema
     snapshot_timestamp: -1,
     readable_schema_version: -1,
 };
+
+/// Retry the physical catalog refresh during startup while the DDL role remains active.
+pub fn retry_bootstrap_refresh<T, R>(
+    storage: &mut T,
+    mut active: impl FnMut(&mut T) -> bool,
+    mut refresh: impl FnMut(&mut T) -> i32,
+    publish: impl FnOnce(&mut T) -> Result<R>,
+    mut wait: impl FnMut(Duration) -> Result<()>,
+) -> Result<R> {
+    const CANCELED: Error = Error::Engine(-4072);
+    const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+    while active(storage) {
+        let status = refresh(storage);
+        if status == 0 {
+            return if active(storage) { publish(storage) } else { Err(CANCELED) };
+        }
+        eprintln!("seekdb: bootstrap catalog refresh failed with storage error {status}");
+        wait(RETRY_INTERVAL)?;
+    }
+    Err(CANCELED)
+}
 
 /// Reload the cache from the committed status row. Read and publication are
 /// serialized with the persistence path, including the C++ storage consumers.

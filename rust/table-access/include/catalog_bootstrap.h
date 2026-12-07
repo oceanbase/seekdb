@@ -85,6 +85,9 @@ public:
   int32_t join_system_tablets() noexcept;
   int32_t seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept;
   int32_t refresh_system_catalog() noexcept;
+  bool system_catalog_refresh_active() const noexcept;
+  int32_t refresh_system_catalog_once() noexcept;
+  int32_t publish_system_catalog_refresh() noexcept;
 
 private:
   struct State;
