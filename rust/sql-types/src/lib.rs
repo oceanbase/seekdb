@@ -15,7 +15,9 @@
 //! Logical SQL types shared by binders and scalar execution.
 
 pub mod collation;
+mod ddl_history;
 
+pub use ddl_history::is_table_ddl_operation;
 pub use sql_decimal::DecimalType;
 use std::num::NonZeroU32;
 use std::sync::Arc;

@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// The persisted DDL operation codes strictly between the two table sentinels.
-pub fn is_table_ddl_operation(code: i64) -> bool {
-    (2..100).contains(&code)
-}
+pub use sql_types::is_table_ddl_operation;
 
 pub struct TableChangeFilter {
     tables: Vec<u64>,

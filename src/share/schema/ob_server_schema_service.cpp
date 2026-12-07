@@ -25,6 +25,94 @@
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/statistic_event/ob_stat_event.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
+
+namespace oceanbase::table_access
+{
+using namespace share::schema;
+using common::OB_ERR_UNEXPECTED;
+using common::OB_INNER_STAT_ERROR;
+using common::OB_SUCCESS;
+
+struct JournalReplayStorage::State
+{
+  ObServerSchemaService &service;
+  const ObSchemaMgr &manager;
+  const ObSchemaService::SchemaOperationSetWithAlloc &operations;
+  ObServerSchemaService::AllSchemaKeys &keys;
+};
+
+size_t JournalReplayStorage::len() const noexcept
+{
+  return state_.operations.count();
+}
+
+int64_t JournalReplayStorage::operation_code(size_t index) const noexcept
+{
+  const ObSchemaOperation &schema_operation = state_.operations.at(index);
+  LOG_INFO("schema operation", K(schema_operation));
+  return schema_operation.op_type_;
+}
+
+int32_t JournalReplayStorage::prepare_keys() noexcept
+{
+  return state_.keys.create(state_.operations.count()) == OB_SUCCESS ? OB_SUCCESS : OB_INNER_STAT_ERROR;
+}
+
+int32_t JournalReplayStorage::collect_non_system_tables() noexcept
+{
+  return state_.service.extract_non_sys_table_ids_(state_.keys.new_table_keys_, state_.keys.non_sys_table_ids_);
+}
+
+int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, bool reverse) noexcept
+{
+  using Service = ObServerSchemaService;
+  using Collector = int (Service::*)(const ObSchemaMgr &, const ObSchemaOperation &, Service::AllSchemaKeys &);
+  const auto collect = [&](Collector forward, Collector backward) {
+    return (state_.service.*(reverse ? backward : forward))(state_.manager, state_.operations.at(index), state_.keys);
+  };
+  switch (kind) {
+    case JournalReplayKind::Table:
+      return collect(&Service::get_increment_table_keys, &Service::get_increment_table_keys_reversely);
+    case JournalReplayKind::Database:
+      return collect(&Service::get_increment_database_keys, &Service::get_increment_database_keys_reversely);
+    case JournalReplayKind::User:
+      return collect(&Service::get_increment_user_keys, &Service::get_increment_user_keys_reversely);
+    case JournalReplayKind::DatabasePrivilege:
+      return collect(&Service::get_increment_db_priv_keys, &Service::get_increment_db_priv_keys_reversely);
+    case JournalReplayKind::TablePrivilege:
+      return collect(&Service::get_increment_table_priv_keys, &Service::get_increment_table_priv_keys_reversely);
+    case JournalReplayKind::Outline:
+      return collect(&Service::get_increment_outline_keys, &Service::get_increment_outline_keys_reversely);
+    case JournalReplayKind::Routine:
+      return collect(&Service::get_increment_routine_keys, &Service::get_increment_routine_keys_reversely);
+    case JournalReplayKind::Package:
+      return collect(&Service::get_increment_package_keys, &Service::get_increment_package_keys_reversely);
+    case JournalReplayKind::SystemVariable:
+      return collect(&Service::get_increment_sys_variable_keys, &Service::get_increment_sys_variable_keys_reversely);
+    case JournalReplayKind::Trigger:
+      return collect(&Service::get_increment_trigger_keys, &Service::get_increment_trigger_keys_reversely);
+    case JournalReplayKind::SystemPrivilege:
+      return collect(&Service::get_increment_sys_priv_keys, &Service::get_increment_sys_priv_keys_reversely);
+    case JournalReplayKind::ObjectPrivilege:
+      return collect(&Service::get_increment_obj_priv_keys, &Service::get_increment_obj_priv_keys_reversely);
+    case JournalReplayKind::MockForeignKeyParent:
+      return collect(&Service::get_increment_mock_fk_parent_table_keys,
+                     &Service::get_increment_mock_fk_parent_table_keys_reversely);
+    case JournalReplayKind::RoutinePrivilege:
+      return collect(&Service::get_increment_routine_priv_keys, &Service::get_increment_routine_priv_keys_reversely);
+    case JournalReplayKind::ColumnPrivilege:
+      return collect(&Service::get_increment_column_priv_keys, &Service::get_increment_column_priv_keys_reversely);
+    case JournalReplayKind::AiModel:
+      return collect(&Service::get_increment_ai_model_keys, &Service::get_increment_ai_model_keys_reversely);
+    case JournalReplayKind::MySqlObjectPrivilege:
+      return collect(&Service::get_increment_obj_mysql_priv_keys, &Service::get_increment_obj_mysql_priv_keys_reversely);
+    case JournalReplayKind::Ignored:
+      break;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+}  // namespace oceanbase::table_access
+
 namespace oceanbase
 {
 namespace share
@@ -2233,18 +2321,8 @@ int ObServerSchemaService::fallback_schema_mgr(
         if (OB_FAIL(ObSchemaService::read_ddl_operations(
             schema_status, start_ver, end_ver, schema_operations))) {
         } else if (schema_operations.count() > 0) {
-          if (is_fallback) {
-            if (OB_FAIL(replay_log_reversely(schema_mgr, schema_operations, all_keys))) {
-            }
-          } else {
-            if (OB_FAIL(replay_log(schema_mgr, schema_operations, all_keys))) {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            {
-              if (OB_FAIL(update_schema_mgr(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
-              }
-            }
+          if (OB_FAIL(replay_catalog_log(schema_mgr, schema_operations, all_keys, is_fallback))) {
+          } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
           }
         }
       }
@@ -2261,6 +2339,20 @@ int ObServerSchemaService::fallback_schema_mgr(
             "target_version", schema_version,
             "cost", ObTimeUtility::current_time() - start);
   return ret;
+}
+
+int ObServerSchemaService::replay_catalog_log(
+    const ObSchemaMgr &schema_mgr,
+    const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
+    AllSchemaKeys &schema_keys,
+    bool reverse)
+{
+  if (!reverse && !check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  table_access::JournalReplayStorage::State state{*this, schema_mgr, schema_operations, schema_keys};
+  table_access::JournalReplayStorage storage(state);
+  return table_access::collect_catalog_replay_keys(storage, reverse);
 }
 
 int ObServerSchemaService::replay_log(
@@ -2969,7 +3061,7 @@ int ObServerSchemaService::apply_catalog_log_window(const ObRefreshSchemaStatus 
   } else if (schema_operations.count() > 0) {
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
-      if (OB_FAIL(replay_log(*schema_mgr_for_cache, schema_operations, all_keys))) {
+      if (OB_FAIL(replay_catalog_log(*schema_mgr_for_cache, schema_operations, all_keys, false))) {
       } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status,
               *schema_mgr_for_cache, through, all_keys))){
       }

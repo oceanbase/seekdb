@@ -36,7 +36,10 @@
 #include "share/schema/ob_ai_model_mgr.h"
 #include "share/ob_server_status.h"
 
-namespace oceanbase::table_access { class CatalogRefreshStorage; }
+namespace oceanbase::table_access {
+class CatalogRefreshStorage;
+class JournalReplayStorage;
+}
 
 namespace oceanbase
 {
@@ -692,6 +695,7 @@ public:
 
 protected:
   friend class table_access::CatalogRefreshStorage;
+  friend class table_access::JournalReplayStorage;
   bool check_inner_stat() const;
   int check_stop() const;
   virtual int fallback_schema_mgr(const ObRefreshSchemaStatus &schema_status,
@@ -840,6 +844,11 @@ private:
 #undef APPLY_SCHEMA_TO_CACHE
 
   // replay log
+  int replay_catalog_log(
+      const ObSchemaMgr &schema_mgr,
+      const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
+      AllSchemaKeys &schema_keys,
+      bool reverse);
   int replay_log(
       const ObSchemaMgr &schema_mgr,
       const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,

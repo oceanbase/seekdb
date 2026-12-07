@@ -784,6 +784,29 @@ pub(crate) mod ffi {
         mode: i64,
     }
 
+    #[derive(PartialEq, Eq)]
+    #[repr(u8)]
+    enum JournalReplayKind {
+        Ignored,
+        Table,
+        Database,
+        User,
+        DatabasePrivilege,
+        TablePrivilege,
+        Outline,
+        Routine,
+        Package,
+        SystemVariable,
+        Trigger,
+        SystemPrivilege,
+        ObjectPrivilege,
+        MockForeignKeyParent,
+        RoutinePrivilege,
+        ColumnPrivilege,
+        AiModel,
+        MySqlObjectPrivilege,
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/ddl_task.h");
         type DdlTaskSink;
@@ -803,6 +826,12 @@ pub(crate) mod ffi {
         include!("rust/table-access/include/catalog_bootstrap.h");
         type CatalogBootstrap;
         type SchemaStatusStorage;
+        type JournalReplayStorage;
+        fn len(self: &JournalReplayStorage) -> usize;
+        fn operation_code(self: &JournalReplayStorage, index: usize) -> i64;
+        fn prepare_keys(self: Pin<&mut JournalReplayStorage>) -> i32;
+        fn collect_key(self: Pin<&mut JournalReplayStorage>, index: usize, kind: JournalReplayKind, reverse: bool) -> i32;
+        fn collect_non_system_tables(self: Pin<&mut JournalReplayStorage>) -> i32;
         type CatalogRefreshStorage;
         fn needs_full_rebuild(self: &CatalogRefreshStorage) -> bool;
         fn read_target_version(self: &CatalogRefreshStorage, version: &mut i64) -> i32;
@@ -991,6 +1020,7 @@ pub(crate) mod ffi {
         type SnapshotPin;
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
+        fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
@@ -2551,6 +2581,10 @@ fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
 
 fn refresh_runtime_catalog(storage: Pin<&mut ffi::CatalogRefreshStorage>) -> i32 {
     crate::catalog_refresh::refresh_runtime_catalog(storage).err().map_or(0, Error::code)
+}
+
+fn collect_catalog_replay_keys(storage: Pin<&mut ffi::JournalReplayStorage>, reverse: bool) -> i32 {
+    crate::catalog_replay::collect_keys(storage, reverse).err().map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {

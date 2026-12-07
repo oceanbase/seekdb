@@ -19,6 +19,7 @@ pub mod catalog;
 mod catalog_bootstrap;
 pub mod catalog_insert;
 mod catalog_refresh;
+mod catalog_replay;
 mod ddl_tasks;
 pub mod definitions;
 pub mod grants;

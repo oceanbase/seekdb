@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -31,6 +32,7 @@ namespace oceanbase::share { class ObSchemaStatusProxy; }
 namespace oceanbase::share::schema
 {
 class ObMultiVersionSchemaService;
+class ObServerSchemaService;
 class ObTableSchema;
 }
 namespace oceanbase::common { template<typename T> class ObIArray; }
@@ -91,6 +93,25 @@ private:
       : schema_(schema), definitions_(definitions) {}
   share::schema::ObMultiVersionSchemaService &schema_;
   common::ObIArray<share::schema::ObTableSchema> *definitions_;
+};
+
+enum class JournalReplayKind : uint8_t;
+
+// Borrows one fetched DDL window and the engine keys for its schema cache.
+class JournalReplayStorage
+{
+public:
+  size_t len() const noexcept;
+  int64_t operation_code(size_t index) const noexcept;
+  int32_t prepare_keys() noexcept;
+  int32_t collect_key(size_t index, JournalReplayKind kind, bool reverse) noexcept;
+  int32_t collect_non_system_tables() noexcept;
+
+private:
+  friend class share::schema::ObServerSchemaService;
+  struct State;
+  explicit JournalReplayStorage(State &state) noexcept : state_(state) {}
+  State &state_;
 };
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
