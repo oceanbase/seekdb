@@ -37,13 +37,6 @@ class ObRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
 
-namespace peg
-{
-struct Node;
-enum class Privilege : uint8_t;
-enum class PrivilegeObject : uint8_t;
-} // namespace peg
-
 namespace command
 {
 enum class DdlExpressionFunction : uint8_t;
@@ -456,37 +449,15 @@ SkipIndexColumnFacts read_skip_index_column(const SkipIndexColumns &columns, siz
 SkipIndexSize read_skip_index_size(const SkipIndexColumns &columns, size_t slot) noexcept;
 int validate_table_skip_indexes(const share::schema::ObTableSchema &schema);
 
-struct DdlParallelHint;
 struct DdlParallelismDegree;
 struct DdlParallelismEnabled;
 DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noexcept;
 DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept;
 
-struct ColumnAttributeAdapter;
 struct DefaultLiteralContext {
   ObSQLSessionInfo *session;
 };
-struct BoundDefaultValue;
-struct ColumnAttributeEffect;
-struct ColumnCheckNames;
 struct DefinitionName;
-struct PreparedColumnDefault;
-int32_t apply_column_attribute(ColumnAttributeAdapter &ctx, ColumnAttributeEffect effect) noexcept;
-const DefaultLiteralContext &column_literal_context(const ColumnAttributeAdapter &ctx) noexcept;
-PreparedColumnDefault prepare_column_default(ColumnAttributeAdapter &ctx, const BoundDefaultValue &value) noexcept;
-bool stored_column_default_is_null(const ColumnAttributeAdapter &ctx) noexcept;
-ColumnCheckNames existing_column_checks(const ColumnAttributeAdapter &ctx) noexcept;
-DefinitionName generate_column_check_name(const ColumnAttributeAdapter &ctx) noexcept;
-int32_t apply_column_check(ColumnAttributeAdapter &ctx, const peg::Node &expression,
-    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
-
-struct DefaultTemporalResult;
-struct DefaultFloatResult;
-enum class DefaultLiteralKind : uint8_t;
-DefaultTemporalResult default_temporal(const DefaultLiteralContext &ctx, DefaultLiteralKind kind,
-    rust::Slice<const uint8_t> text) noexcept;
-DefaultFloatResult default_float(rust::Slice<const uint8_t> text) noexcept;
-int64_t default_date_unit(rust::Slice<const uint8_t> name, int64_t fallback) noexcept;
 
 int32_t compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
     rust::Slice<const uint8_t> right) noexcept;
@@ -500,10 +471,6 @@ bool request_ddl_cancel(const DdlWaitAdapter &ctx) noexcept;
 bool ddl_runtime_stopping(const DdlWaitAdapter &ctx) noexcept;
 void pause_ddl_poll(uint64_t interval_us) noexcept;
 
-struct IndexDefinitionAdapter;
-struct IndexTableResult;
-struct IndexQualifierResult;
-struct IndexColumnInput;
 struct IndexResolverNames;
 struct IndexCatalogNames;
 struct IndexNameCatalogFact;
@@ -632,21 +599,10 @@ bool index_name_byte_is_space(uint8_t byte) noexcept;
 bool resolver_index_name_exists(const IndexResolverNames &names, rust::Slice<const uint8_t> candidate) noexcept;
 IndexNameCatalogFact read_catalog_index_name(const IndexCatalogNames &names,
     rust::Slice<const uint8_t> candidate) noexcept;
-struct IndexOptionsResult;
-struct BoundIndexOptions;
-struct BoundPartition;
-struct IndexBuildLayout;
-enum class IndexFinalizationStep : uint8_t;
-struct GlobalIndexTargetResult;
 struct GlobalIndexSchemaWriter;
 enum class GlobalIndexSchemaWrite : uint8_t;
-struct TableNameInput;
 enum class IndexForm : uint8_t;
-IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput table, IndexForm form) noexcept;
-IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
-    rust::Slice<const uint8_t> qualifier) noexcept;
-int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-struct StandaloneIndexKeyStart;
+
 struct OrdinaryIndexKey;
 struct OrdinaryIndexKeyWriter;
 enum class OrdinaryIndexKeyWrite : uint8_t;
@@ -685,107 +641,12 @@ void set_index_shadow_max_column_id(IndexShadowWriter &ctx, uint64_t id) noexcep
 bool index_shadow_column_is_registered(const IndexShadowWriter &ctx) noexcept;
 int32_t append_index_shadow_column(IndexShadowWriter &ctx, bool draft, bool rowkey) noexcept;
 int32_t index_shadow_error_code(IndexShadowError error) noexcept;
-struct StandaloneIndexDomainCheck;
-enum class StandaloneIndexKeyDiagnostic : uint8_t;
-StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept;
-void set_standalone_multivalue_storage(IndexDefinitionAdapter &ctx) noexcept;
-int32_t validate_standalone_vector_type(const IndexDefinitionAdapter &ctx) noexcept;
-int32_t check_standalone_index_key_catalog(const IndexDefinitionAdapter &ctx) noexcept;
-bool standalone_multivalue_enabled() noexcept;
-int32_t check_standalone_index_key_domain(IndexDefinitionAdapter &ctx, const IndexColumnInput &column,
-    StandaloneIndexDomainCheck input) noexcept;
-int32_t append_standalone_index_key(IndexDefinitionAdapter &ctx, int32_t prefix) noexcept;
-int32_t finish_standalone_vector_key(IndexDefinitionAdapter &ctx) noexcept;
-int32_t report_standalone_index_key_error(const IndexDefinitionAdapter &ctx,
-    StandaloneIndexKeyDiagnostic diagnostic) noexcept;
-IndexOptionsResult lower_index_definition_options(IndexDefinitionAdapter &ctx,
-    const BoundIndexOptions &options, bool use_hash) noexcept;
-int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept;
-GlobalIndexTargetResult lookup_global_index_target(IndexDefinitionAdapter &ctx) noexcept;
-int32_t with_global_index_schema(IndexDefinitionAdapter &ctx) noexcept;
+
 int32_t write_global_index_schema(GlobalIndexSchemaWriter &ctx, GlobalIndexSchemaWrite step) noexcept;
-int32_t apply_index_build_partition(IndexDefinitionAdapter &ctx, const BoundPartition &partition) noexcept;
-void set_index_build_existence(IndexDefinitionAdapter &ctx, bool if_not_exists) noexcept;
-int32_t apply_index_build_hint(IndexDefinitionAdapter &ctx, DdlParallelHint hint) noexcept;
-bool index_build_is_vector(const IndexDefinitionAdapter &ctx) noexcept;
-bool index_build_is_view(const IndexDefinitionAdapter &ctx) noexcept;
-int32_t apply_index_finalization(IndexDefinitionAdapter &ctx, IndexFinalizationStep step) noexcept;
 
 enum class RoutineKind : uint8_t;
-enum class RoutinePart : uint8_t;
-struct RoutineDefinitionAdapter;
-struct RoutineActorFact;
-struct RoutineDefinerInput;
-RoutineActorFact begin_routine_definition(RoutineDefinitionAdapter &ctx) noexcept;
-int32_t prepare_routine_header(RoutineDefinitionAdapter &ctx, RoutineKind kind, const peg::Node &name,
-    RoutineDefinerInput definer, bool internal) noexcept;
-int32_t enter_routine_database(RoutineDefinitionAdapter &ctx) noexcept;
-int32_t compile_routine_part(RoutineDefinitionAdapter &ctx, RoutinePart part, const peg::Node &syntax) noexcept;
-int32_t restore_routine_database(RoutineDefinitionAdapter &ctx) noexcept;
-struct RoutineCreationAdapter;
-struct RoutineCreateResult;
-RoutineCreateResult publish_routine(RoutineCreationAdapter &ctx) noexcept;
-
-struct PackageTargetFact;
-PackageTargetFact read_package_target(const ObResolverParams &ctx, const peg::Node &syntax, bool creating) noexcept;
-struct PackageApplyAdapter;
-int32_t write_package_definition(PackageApplyAdapter &ctx) noexcept;
-int32_t drop_bound_package(const PackageApplyAdapter &ctx, rust::Slice<const uint8_t> database,
-    rust::Slice<const uint8_t> name, bool body) noexcept;
-
-struct TriggerDefinitionAdapter;
-struct TriggerHeader;
-struct TriggerTableFact;
-struct TriggerReferenceFact;
-struct TriggerDropFact;
-RoutineActorFact begin_trigger_definition(TriggerDefinitionAdapter &ctx) noexcept;
-TriggerTableFact prepare_trigger_header(TriggerDefinitionAdapter &ctx, TriggerHeader header) noexcept;
-TriggerReferenceFact prepare_trigger_order(TriggerDefinitionAdapter &ctx, const peg::Node &reference,
-    bool follows) noexcept;
-int32_t compile_trigger_body(TriggerDefinitionAdapter &ctx, const peg::Node &body) noexcept;
-TriggerDropFact read_trigger_drop_target(TriggerDefinitionAdapter &ctx, const peg::Node &name) noexcept;
-
-struct TriggerApplyAdapter;
-struct TriggerPublishResult;
-TriggerPublishResult publish_trigger(TriggerApplyAdapter &ctx) noexcept;
-TriggerPublishResult analyze_trigger_dependencies(TriggerApplyAdapter &ctx) noexcept;
-TriggerPublishResult publish_trigger_dependencies(TriggerApplyAdapter &ctx, int64_t table_version,
-    int64_t trigger_version) noexcept;
-int32_t drop_bound_trigger(const TriggerApplyAdapter &ctx, rust::Slice<const uint8_t> database,
-    rust::Slice<const uint8_t> name, bool if_exists) noexcept;
-
-struct RoutineCatalogAdapter;
-struct RoutineTargetFact;
-struct RoutineChange;
-RoutineTargetFact read_routine_target(RoutineCatalogAdapter &ctx, const peg::Node &qualified_name,
-    RoutineKind kind, bool alter) noexcept;
-int32_t prepare_routine_alter(RoutineCatalogAdapter &ctx, rust::Slice<const RoutineChange> changes) noexcept;
-
-struct RoutineApplyAdapter;
-struct RoutineDropInput;
-int32_t drop_standalone_routine(const RoutineApplyAdapter &ctx, RoutineDropInput request) noexcept;
-int32_t alter_standalone_routine(RoutineApplyAdapter &ctx) noexcept;
 
 enum class ViewOperation : uint8_t;
-enum class ViewCheckOption : uint8_t;
-struct ViewDefinitionAdapter;
-struct ViewAliasInput;
-struct ViewProjection;
-int32_t prepare_view_target(ViewDefinitionAdapter &ctx, TableNameInput table, ViewOperation operation) noexcept;
-ViewProjection resolve_view_projection(ViewDefinitionAdapter &ctx, const peg::Node &query,
-    rust::Slice<const ViewAliasInput> aliases) noexcept;
-int32_t assemble_view_schema(ViewDefinitionAdapter &ctx, bool generate_aliases, ViewCheckOption check,
-    bool needs_drop_privilege) noexcept;
-
-struct ViewSubmissionAdapter;
-int32_t write_view_schema(ViewSubmissionAdapter &ctx, ViewOperation operation) noexcept;
-
-struct CreateIndexAdapter;
-struct IndexBuildSubmission;
-IndexBuildSubmission submit_index_build(CreateIndexAdapter &ctx) noexcept;
-void assign_index_identity(CreateIndexAdapter &ctx, uint64_t index_id, int64_t version) noexcept;
-int32_t wait_for_created_index(const CreateIndexAdapter &ctx, int64_t task_id,
-    bool retry_at_executor) noexcept;
 
 struct AlterIndexObserverAdapter;
 struct AlterIndexInterruption;
@@ -794,29 +655,6 @@ AlterIndexInterruption alter_index_interruption(const AlterIndexObserverAdapter 
 IndexBuildObservation observe_alter_index(const AlterIndexObserverAdapter &ctx) noexcept;
 void drop_unfinished_index(AlterIndexObserverAdapter &ctx) noexcept;
 
-enum class AccountMutationMode : uint8_t;
-struct MutationAccountInput;
-struct MutationAccountSnapshot;
-struct AccountWriteResult;
-struct RenamePair;
-struct AccountLookup;
-MutationAccountSnapshot read_mutation_accounts(const ObResolverParams &ctx,
-    rust::Slice<const MutationAccountInput> accounts, AccountMutationMode mode) noexcept;
-int32_t create_roles(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
-    bool if_not_exists) noexcept;
-AccountWriteResult drop_accounts(const ObExecContext &ctx, rust::Slice<const AccountLookup> accounts,
-    bool role) noexcept;
-AccountWriteResult rename_accounts(const ObExecContext &ctx, rust::Slice<const RenamePair> accounts) noexcept;
-
-struct UserIdentityFact;
-struct NewUserInput;
-struct UserTlsInput;
-struct UserConnectionLimits;
-enum class AccessScope : uint8_t;
-struct NewUserInput;
-struct AccessCatalogOptions;
-struct AccessNameFact;
-struct TableNameInput;
 struct DispatchAdapter;
 int32_t dispatch_create_table_or_view(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_alter_table(DispatchAdapter &ctx) noexcept;
@@ -842,45 +680,6 @@ int32_t dispatch_package(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_trigger(DispatchAdapter &ctx) noexcept;
 int32_t dispatch_analyze(DispatchAdapter &ctx) noexcept;
 
-struct SessionKillCompiler;
-struct SessionKillAdapter;
-struct KillSessionId;
-struct KillSessionActor;
-struct KillSessionTarget;
-enum class SessionTerminationMode : uint8_t;
-int32_t compile_session_kill_target(SessionKillCompiler &ctx, const peg::Node &target) noexcept;
-KillSessionId evaluate_session_kill_id(SessionKillAdapter &ctx) noexcept;
-KillSessionActor read_session_kill_actor(SessionKillAdapter &ctx) noexcept;
-KillSessionTarget pin_session_kill_target(SessionKillAdapter &ctx, uint32_t id) noexcept;
-int32_t terminate_bound_session(SessionKillAdapter &ctx, SessionTerminationMode mode) noexcept;
-
-struct TableLockCompiler;
-struct TableLockAdapter;
-struct CompiledTableLock;
-struct SessionTableLockTarget;
-CompiledTableLock compile_table_lock_target(TableLockCompiler &ctx, const peg::Node &node) noexcept;
-int32_t apply_session_table_locks(TableLockAdapter &ctx, rust::Slice<const SessionTableLockTarget> targets) noexcept;
-int32_t release_session_table_locks(TableLockAdapter &ctx) noexcept;
-
-struct VariableUpdateAdapter;
-enum class VariableUpdateScope : uint8_t;
-int32_t apply_variable_update(VariableUpdateAdapter &ctx, size_t index, VariableUpdateScope scope) noexcept;
-int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept;
-
-struct AlterTableCompileAdapter;
-struct TableMutationName;
-struct TableOptionFacts;
-struct BoundScalarOption;
-struct BoundJsonStorage;
-struct AlterEncodingState;
-struct AlterEncodingId;
-enum class ConstraintLookupKind : uint8_t;
-struct AlterConstraintMatches;
-struct AlterCheckResult;
-struct ExistingCheckName;
-struct BoundForeignKey;
-struct BoundAlterIndex;
-struct BoundIndexMutation;
 struct BoundPrimaryMutation;
 struct AlterPrimaryKeyWriter;
 struct AlterPrimaryFacts;
@@ -888,34 +687,7 @@ struct PrimaryKeyCatalogBool;
 struct AlterPrimaryMember;
 enum class PrimaryChangeDiagnostic : uint8_t;
 enum class PrimaryKeyDiagnostic : uint8_t;
-struct AlterVisibility;
-struct AlterConstraintChanges;
-struct AlterOptionsFact;
-TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
-int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_rename(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
-TableOptionFacts begin_alteration_table_options(AlterTableCompileAdapter &ctx) noexcept;
-void begin_alteration_conversion(AlterTableCompileAdapter &ctx) noexcept;
-AlterEncodingState read_alteration_default_encoding(const AlterTableCompileAdapter &ctx, bool charset) noexcept;
-AlterEncodingId lookup_alteration_encoding(bool charset, rust::Slice<const uint8_t> name) noexcept;
-int32_t apply_alteration_encoding(AlterTableCompileAdapter &ctx, bool charset, uint16_t id, bool conversion) noexcept;
-int32_t apply_alteration_scalar_option(AlterTableCompileAdapter &ctx, const BoundScalarOption &option) noexcept;
-int32_t apply_alteration_json_storage(AlterTableCompileAdapter &ctx, const BoundJsonStorage &option) noexcept;
-void register_alteration_constraint_action(AlterTableCompileAdapter &ctx) noexcept;
-rust::Vec<ExistingCheckName> existing_alteration_checks(const AlterTableCompileAdapter &ctx) noexcept;
-DefinitionName generate_alteration_check_name(const AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_check(AlterTableCompileAdapter &ctx, const peg::Node &expression,
-    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
-int32_t apply_alteration_foreign_key(AlterTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept;
-int32_t drop_alteration_foreign_key(AlterTableCompileAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-AlterCheckResult drop_alteration_check(AlterTableCompileAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-AlterCheckResult change_alteration_check_enforcement(AlterTableCompileAdapter &ctx,
-    rust::Slice<const uint8_t> name, bool enforced) noexcept;
-AlterConstraintMatches lookup_alteration_constraint(const AlterTableCompileAdapter &ctx,
-    rust::Slice<const uint8_t> name, ConstraintLookupKind lookup) noexcept;
-void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
-int32_t apply_alteration_primary_key(AlterTableCompileAdapter &ctx, const BoundPrimaryMutation &mutation) noexcept;
+
 AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &writer) noexcept;
 PrimaryKeyCatalogBool read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept;
 int32_t begin_alteration_primary_key(AlterPrimaryKeyWriter &writer, bool replace) noexcept;
@@ -1000,9 +772,7 @@ bool exchange_list_rows_equal(const ExchangePartitionCatalog &catalog, int64_t s
 ExchangeTabletTarget read_exchange_tablet_target(const ExchangeTabletCatalog &catalog) noexcept;
 int32_t append_exchange_tablets(ExchangeTabletCatalog &catalog, ExchangeTabletSource source) noexcept;
 struct PartitionSchemaFormatCatalog;
-struct PartitionKeyExpressionBinder;
 struct PartitionFunctionBinder;
-struct PartitionElementWriter;
 struct PartitionScalarBinder;
 struct PartitionScalarReferenceFacts;
 PartitionScalarReferenceFacts read_partition_scalar_reference(const PartitionScalarBinder &binder, size_t slot) noexcept;
@@ -1116,26 +886,12 @@ int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int
 int32_t begin_default_partition_value(DefaultPartitionElementWriter &writer, bool list) noexcept;
 int32_t append_default_partition_maximum(DefaultPartitionElementWriter &writer) noexcept;
 int32_t append_default_value_partition(DefaultPartitionElementWriter &writer, int64_t ordinal) noexcept;
-int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot) noexcept;
-int32_t write_partition_scalar(PartitionElementWriter &writer, const peg::Node &expression, size_t key) noexcept;
-int32_t write_partition_maximum(PartitionElementWriter &writer) noexcept;
-int32_t begin_partition_value_row(PartitionElementWriter &writer) noexcept;
-int32_t reserve_partition_value_row(PartitionElementWriter &writer, size_t capacity) noexcept;
-int32_t append_partition_value_group(PartitionElementWriter &writer) noexcept;
-int32_t finish_partition_value_row(PartitionElementWriter &writer) noexcept;
-int32_t append_partition_element(PartitionElementWriter &writer, bool set_ordinal, size_t ordinal) noexcept;
-int32_t bind_partition_element_children(PartitionElementWriter &writer, size_t slot) noexcept;
-void finish_partition_elements(PartitionElementWriter &writer, size_t count) noexcept;
+
 enum class BoundPartitionFunction : uint8_t;
 int32_t store_partition_function_expression(PartitionFunctionBinder &binder, bool lowercase) noexcept;
 int32_t bind_partition_function_keys(PartitionFunctionBinder &binder, BoundPartitionFunction kind) noexcept;
 int32_t apply_partition_function_keys(PartitionFunctionBinder &binder) noexcept;
-struct PartitionKeyExpressionFact;
-PartitionKeyExpressionFact resolve_partition_key_expression(PartitionKeyExpressionBinder &binder,
-    const peg::Node &node) noexcept;
-int32_t retain_partition_key_expression(PartitionKeyExpressionBinder &binder) noexcept;
-size_t partition_expression_key_count(const PartitionKeyExpressionBinder &binder) noexcept;
-bool partition_expression_keys_equal(const PartitionKeyExpressionBinder &binder, size_t left, size_t right) noexcept;
+
 struct PartitionSchemaLayout;
 struct PartitionSchemaIndex;
 struct PartitionSchemaGroup;
@@ -1202,91 +958,17 @@ CatalogRemovalForeignKey read_removal_foreign_key(const PartitionRemovalCatalog 
 CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &catalog,
                                               bool requested, int64_t index) noexcept;
 struct PrimaryRoutingColumn;
-struct BoundPartitionChange;
-int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
-    const BoundPartitionChange &change) noexcept;
-struct AlterColumnFacts;
-struct BoundAlterColumns;
-struct BoundColumnName;
-struct TableNameFact;
-AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept;
-int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept;
-TableNameFact read_alteration_column_target(const AlterTableCompileAdapter &ctx) noexcept;
-const DefaultLiteralContext &alteration_default_context(const AlterTableCompileAdapter &ctx) noexcept;
-int32_t register_alteration_column_drop(AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_column_rename(AlterTableCompileAdapter &ctx,
-    const BoundColumnName &original, const BoundColumnName &replacement) noexcept;
-int32_t apply_alteration_column_default(AlterTableCompileAdapter &ctx,
-    const BoundColumnName &column, rust::Slice<const BoundDefaultValue> value) noexcept;
-int32_t apply_alteration_force_columns(AlterTableCompileAdapter &ctx) noexcept;
-int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_drop_column(AlterTableCompileAdapter &ctx, const BoundColumnName &column) noexcept;
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
-AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
-AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
-struct AlterDependencyCount;
-struct AlterDependencyColumn;
-struct AlterGeneratedInspection;
-enum class AlterDependencyDiagnostic : uint8_t;
-AlterDependencyCount read_alter_dependency_count(const AlterTableCompileAdapter &ctx) noexcept;
-AlterDependencyColumn read_alter_dependency_column(const AlterTableCompileAdapter &ctx, size_t slot) noexcept;
-AlterGeneratedInspection inspect_alter_generated_expression(const AlterTableCompileAdapter &ctx,
-    rust::Slice<const uint8_t> source) noexcept;
-bool alter_generated_builtin_exists(rust::Slice<const uint8_t> name) noexcept;
-int32_t report_alter_dependency_error(AlterDependencyDiagnostic error, rust::Slice<const uint8_t> name) noexcept;
-void use_alteration_inplace_algorithm(AlterTableCompileAdapter &ctx) noexcept;
-AlterOptionsFact finalize_alteration_options(AlterTableCompileAdapter &ctx) noexcept;
-int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept;
-int32_t apply_alteration_parallel_hint(AlterTableCompileAdapter &ctx, DdlParallelHint hint) noexcept;
-int32_t finish_alteration_definition(AlterTableCompileAdapter &ctx) noexcept;
 
-struct AlterTableExecutionAdapter;
-struct PreparedAlterationFact;
-struct AlterConstraintFact;
-struct AlterIndexActions;
-struct AlterationSubmissionFact;
-PreparedAlterationFact prepare_alter_table(AlterTableExecutionAdapter &ctx) noexcept;
-rust::Vec<AlterConstraintFact> alter_constraint_facts(const AlterTableExecutionAdapter &ctx) noexcept;
-void omit_constraint_validation(AlterTableExecutionAdapter &ctx, size_t constraint) noexcept;
-AlterIndexActions read_alter_index_actions(AlterTableExecutionAdapter &ctx) noexcept;
-AlterationSubmissionFact submit_alteration(AlterTableExecutionAdapter &ctx, rust::Slice<const size_t> order) noexcept;
-AlterationSubmissionFact submit_partition_exchange(AlterTableExecutionAdapter &ctx) noexcept;
-int32_t wait_alter_task(AlterTableExecutionAdapter &ctx, int64_t task, bool retry, bool cancellable) noexcept;
-int32_t refresh_alter_schema(AlterTableExecutionAdapter &ctx) noexcept;
-int32_t observe_alter_added_index(AlterTableExecutionAdapter &ctx, size_t action, size_t result) noexcept;
-int32_t observe_alter_partition_index(AlterTableExecutionAdapter &ctx, size_t result) noexcept;
-int32_t discard_alter_added_index(AlterTableExecutionAdapter &ctx, size_t action, size_t result) noexcept;
-void observe_failed_alter_index(AlterTableExecutionAdapter &ctx) noexcept;
 struct CreateTableCompileAdapter;
-struct CreationTargetFact;
-struct EncodingFact;
-struct ExistingCheckName;
-struct CreationElementPlan;
 struct TableElementOrder;
-struct ColumnBindingFacts;
-struct CreationColumnNameLimits;
-CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
-int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
-EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
-struct CreationKeyLayout;
-struct CreationStorageFacts;
-struct CreationStorageOptions;
-bool creation_has_physical_primary(const CreateTableCompileAdapter &ctx) noexcept;
-TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation,
-    const CreationKeyLayout &layout) noexcept;
-int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept;
-int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
-CreationStorageFacts read_creation_storage_options(const CreateTableCompileAdapter &ctx) noexcept;
-int32_t apply_creation_storage_options(CreateTableCompileAdapter &ctx, const CreationStorageOptions &options) noexcept;
+
 struct CreationStoredColumn;
 CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
-ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept;
-CreationColumnNameLimits creation_column_name_limits() noexcept;
+
 size_t creation_column_name_chars(rust::Slice<const uint8_t> name) noexcept;
 uint64_t creation_column_name_hash(rust::Slice<const uint8_t> name) noexcept;
 bool creation_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
-int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan, const TableElementOrder &order,
-    bool heap_organized, uint16_t charset, uint16_t collation, rust::Vec<size_t> &indexes) noexcept;
+
 struct CreateTableElementWriter;
 struct CreationColumnFacts;
 struct CreationUserColumn;
@@ -1310,24 +992,10 @@ int32_t apply_declared_primary_options(CreateTableElementWriter &writer, size_t 
 int32_t report_declared_primary_error(const CreateTableElementWriter &writer, size_t key, size_t slot,
     PrimaryKeyDiagnostic error) noexcept;
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept;
-struct CreationQueryEnvironment;
-CreationQueryEnvironment read_creation_query_environment(const CreateTableCompileAdapter &ctx) noexcept;
-int32_t compile_creation_select(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
-int32_t project_creation_select(CreateTableCompileAdapter &ctx) noexcept;
+
 struct CreateTableProjectionWriter;
-struct CreationIndexKeyWriter;
-struct InlineKeyStart;
-struct InlineKeyColumn;
 struct RowWidthLength;
-enum class InlineKeySource : uint8_t;
-InlineKeyStart begin_creation_index_key(CreationIndexKeyWriter &writer, size_t slot) noexcept;
-int32_t bind_creation_index_key(
-    CreationIndexKeyWriter &writer, size_t slot, InlineKeySource source, int32_t prefix) noexcept;
-int32_t check_creation_vector_key(CreationIndexKeyWriter &writer) noexcept;
-InlineKeyColumn read_creation_index_key_column(const CreationIndexKeyWriter &writer) noexcept;
-int32_t check_creation_index_key_domain(CreationIndexKeyWriter &writer, size_t slot) noexcept;
-RowWidthLength measure_creation_index_key(const CreationIndexKeyWriter &writer) noexcept;
-int32_t append_creation_index_key(CreationIndexKeyWriter &writer, bool first) noexcept;
+
 struct CreationIndexPreparation;
 struct CreationIndexMaterialization;
 struct InlineIndexFact;
@@ -1587,310 +1255,8 @@ PartitionNameFact read_partition_name(const PartitionNameAdapter &ctx, const Par
 PartitionNameSeed partition_name_seed(const PartitionNameAdapter &ctx) noexcept;
 int32_t write_partition_name(PartitionNameAdapter &ctx, const PartitionNamePosition &slot,
     rust::Slice<const uint8_t> name) noexcept;
-struct CreationGeneratedPartitionKey;
-int32_t apply_creation_partition_layout(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
-size_t creation_primary_partition_key_count(const CreateTableCompileAdapter &ctx) noexcept;
-CreationGeneratedPartitionKey read_creation_generated_partition_key(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
-int32_t rebind_creation_generated_partition_key(CreateTableCompileAdapter &ctx, uint64_t column_id) noexcept;
-int32_t check_creation_partition_coverage(CreateTableCompileAdapter &ctx) noexcept;
-int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
-struct CreationIndex;
-size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept;
-int32_t apply_creation_index(CreateTableCompileAdapter &ctx, const CreationIndex &index) noexcept;
-int32_t finish_creation_indexes(CreateTableCompileAdapter &ctx, bool validate) noexcept;
-int32_t apply_creation_foreign_key(CreateTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept;
-rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept;
-DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept;
-int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
-    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
-int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept;
-int32_t apply_creation_parallel_hint(CreateTableCompileAdapter &ctx, DdlParallelHint hint) noexcept;
-struct CreateTableExecutionAdapter;
-struct CreatedTableFact;
-struct StagingSessionFact;
-struct StagingPopulationFact;
-struct StagingPublicationFact;
-int32_t prepare_table_write(CreateTableExecutionAdapter &ctx) noexcept;
-int32_t release_table_definition_snapshot(CreateTableExecutionAdapter &ctx) noexcept;
-CreatedTableFact write_created_table(CreateTableExecutionAdapter &ctx) noexcept;
-StagingSessionFact begin_create_staging(CreateTableExecutionAdapter &ctx) noexcept;
-int32_t prepare_create_staging(CreateTableExecutionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-int32_t refresh_created_table(CreateTableExecutionAdapter &ctx, int64_t version) noexcept;
-StagingPopulationFact populate_created_table(CreateTableExecutionAdapter &ctx) noexcept;
-void before_created_table_publication(CreateTableExecutionAdapter &ctx) noexcept;
-StagingPublicationFact publish_created_table(CreateTableExecutionAdapter &ctx) noexcept;
-int32_t check_created_table_retry(CreateTableExecutionAdapter &ctx) noexcept;
-void drop_create_staging(CreateTableExecutionAdapter &ctx) noexcept;
-bool is_create_table_duplicate(int32_t code) noexcept;
-void set_created_table_rows(CreateTableExecutionAdapter &ctx, int64_t rows) noexcept;
-void record_create_staging(CreateTableExecutionAdapter &ctx, int32_t code) noexcept;
-int32_t restore_create_query(CreateTableExecutionAdapter &ctx) noexcept;
-struct AnalyzeBindAdapter;
-struct AnalyzeExecutionAdapter;
-struct AnalyzeTableFact;
-struct AnalyzePartitionFact;
-struct AnalyzeColumnInput;
-int32_t analyze_parallel_degree(const AnalyzeBindAdapter &ctx, uint64_t &degree) noexcept;
-uint64_t default_analyze_buckets() noexcept;
-AnalyzeTableFact read_analyze_table(AnalyzeBindAdapter &ctx, TableNameInput name) noexcept;
-int32_t load_analyze_column_stats(AnalyzeBindAdapter &ctx, TableNameInput name,
-    uint64_t database_id, uint64_t table_id) noexcept;
-AnalyzePartitionFact load_analyze_partition_stats(AnalyzeBindAdapter &ctx, size_t index) noexcept;
-int32_t use_analyze_default_columns(AnalyzeBindAdapter &ctx, size_t index, bool subpartition_histograms) noexcept;
-int32_t select_analyze_histogram(AnalyzeBindAdapter &ctx, rust::Slice<const AnalyzeColumnInput> columns,
-    uint64_t buckets) noexcept;
-int32_t prune_analyze_columns(AnalyzeBindAdapter &ctx) noexcept;
-int32_t check_analyze_writable(const AnalyzeExecutionAdapter &ctx) noexcept;
-int32_t commit_before_analyze(AnalyzeExecutionAdapter &ctx) noexcept;
-int32_t cancel_automatic_analyze(AnalyzeExecutionAdapter &ctx) noexcept;
-int32_t prepare_analyze_stats(AnalyzeExecutionAdapter &ctx, uint64_t degree, uint64_t rows) noexcept;
-int32_t delete_analyze_histogram(AnalyzeExecutionAdapter &ctx) noexcept;
-int32_t begin_analyze_gather(AnalyzeExecutionAdapter &ctx, size_t count) noexcept;
-int32_t gather_analyze_stats(AnalyzeExecutionAdapter &ctx, size_t index) noexcept;
-void finish_analyze_gather(AnalyzeExecutionAdapter &ctx, size_t failed, int32_t code) noexcept;
-struct OutlineBindAdapter;
-struct OutlineExecutionAdapter;
-struct OutlineSourceFact;
-struct OutlineTargetInput;
-struct OutlineContentInput;
-AccessNameFact resolve_outline_target(OutlineBindAdapter &ctx, bool explicit_db,
-    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name) noexcept;
-int32_t bind_outline_query(OutlineBindAdapter &ctx, const peg::Node &node) noexcept;
-OutlineSourceFact read_outline_source(OutlineBindAdapter &ctx, const peg::Node &node) noexcept;
-OutlineSourceFact outline_signature(OutlineExecutionAdapter &ctx, rust::Slice<const uint8_t> sql,
-    bool format, bool filter_hints) noexcept;
-OutlineSourceFact render_outline_plan(OutlineExecutionAdapter &ctx) noexcept;
-int32_t release_outline_schema(OutlineExecutionAdapter &ctx, bool retained) noexcept;
-int32_t write_outline_create(OutlineExecutionAdapter &ctx, OutlineTargetInput target,
-    bool replace, OutlineContentInput content) noexcept;
-int32_t write_outline_alter(OutlineExecutionAdapter &ctx, OutlineTargetInput target, OutlineContentInput content) noexcept;
-int32_t write_outline_drop(OutlineExecutionAdapter &ctx, OutlineTargetInput target) noexcept;
-struct AccessObjectFact;
-struct AccessMemberFact;
-struct AccessTargetInput;
-struct AccessColumnInput;
-struct AccessActorFact;
-struct AccessActorInput;
-AccessCatalogOptions access_catalog_options(const ObResolverParams &ctx) noexcept;
-AccessNameFact select_privilege_names(ObResolverParams &ctx, AccessScope scope, bool explicit_db,
-    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name) noexcept;
-AccessNameFact normalize_privilege_names(ObResolverParams &ctx, rust::Slice<const uint8_t> database,
-    rust::Slice<const uint8_t> name) noexcept;
-AccessObjectFact lookup_privilege_object(ObResolverParams &ctx, peg::PrivilegeObject kind,
-    rust::Slice<const uint8_t> database, rust::Slice<const uint8_t> name, bool granting) noexcept;
-int32_t check_privilege_table(ObResolverParams &ctx, rust::Slice<const uint8_t> database,
-    rust::Slice<const uint8_t> name, bool &exists) noexcept;
-AccessMemberFact lookup_revocable_member(ObResolverParams &ctx, AccountLookup account) noexcept;
-int32_t check_revocable_member(ObResolverParams &ctx, uint64_t id) noexcept;
-int32_t check_revoke_all_authorization(ObResolverParams &ctx) noexcept;
-int64_t encode_access_privilege(peg::Privilege privilege, AccessScope scope) noexcept;
-AccessActorFact read_access_actor(const ObExecContext &ctx) noexcept;
-int32_t apply_object_grant(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
-    rust::Slice<const AccessColumnInput> columns, rust::Slice<const NewUserInput> members,
-    bool auto_create, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t apply_global_revoke(const ObExecContext &ctx, int64_t mask, bool all, uint64_t member,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t apply_database_revoke(const ObExecContext &ctx, rust::Slice<const uint8_t> database, int64_t mask,
-    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t apply_table_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
-    rust::Slice<const AccessColumnInput> columns, AccessActorInput actor, uint64_t member,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t apply_routine_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask, AccessActorInput actor,
-    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
-struct RoleCatalogEntry;
-struct MembershipMemberFact;
-RoleCatalogEntry resolve_membership_member(ObResolverParams &ctx, const peg::Node &spec) noexcept;
-MembershipMemberFact lookup_membership_member(ObResolverParams &ctx, AccountLookup name, bool revoke) noexcept;
-RoleCatalogEntry lookup_membership_role(ObResolverParams &ctx, const peg::Node &spec) noexcept;
-size_t revoke_role_limit() noexcept;
-int32_t require_membership_context(ObResolverParams &ctx) noexcept;
-int32_t authorize_role_membership(ObResolverParams &ctx, rust::Slice<const uint64_t> roles) noexcept;
-int32_t grant_role_membership(const ObExecContext &ctx, rust::Slice<const AccountLookup> roles,
-    rust::Slice<const AccountLookup> members, bool admin_option, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t revoke_role_membership(const ObExecContext &ctx, rust::Slice<const uint64_t> roles,
-    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept;
-struct SessionRoles;
-enum class DefaultRoleSelection : uint8_t;
-uint64_t role_activation_actor(const ObResolverParams &ctx) noexcept;
-RoleCatalogEntry read_role_session_member(const ObResolverParams &ctx) noexcept;
-RoleCatalogEntry lookup_default_role_member(ObResolverParams &ctx, const peg::Node &spec, bool alter_user) noexcept;
-RoleCatalogEntry lookup_activation_role(ObResolverParams &ctx, const peg::Node &spec) noexcept;
-int32_t check_default_role_authorization(ObResolverParams &ctx, bool external) noexcept;
-SessionRoles read_session_role_defaults(const ObExecContext &ctx) noexcept;
-int32_t use_session_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> roles) noexcept;
-int32_t write_default_roles(const ObExecContext &ctx, rust::Slice<const uint64_t> members,
-    DefaultRoleSelection selection, rust::Slice<const uint64_t> roles,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-struct PasswordUpdate;
-struct PasswordWrite;
-UserIdentityFact resolve_password_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
-UserIdentityFact read_password_actor(const ObResolverParams &ctx) noexcept;
-int32_t check_password_target(ObResolverParams &ctx, AccountLookup account) noexcept;
-PasswordWrite write_account_password(const ObExecContext &ctx, PasswordUpdate change) noexcept;
-void clear_password_expiration(const ObExecContext &ctx, rust::Slice<const uint8_t> username) noexcept;
-UserIdentityFact resolve_login_account(ObResolverParams &ctx, const peg::Node &account) noexcept;
-UserIdentityFact resolve_privilege_member(ObResolverParams &ctx, const peg::Node &spec, bool grant) noexcept;
-int32_t check_account_password(ObResolverParams &ctx, rust::Slice<const uint8_t> password) noexcept;
-AccountWriteResult create_login_accounts(const ObExecContext &ctx, rust::Slice<const NewUserInput> users,
-    UserTlsInput tls, UserConnectionLimits limits, bool if_not_exists, rust::Slice<const uint8_t> ddl_sql) noexcept;
 
-struct AccountCatalogSnapshot;
-struct AccountUpdateResult;
-
-AccountCatalogSnapshot read_account_catalog(const ObResolverParams &ctx,
-    rust::Slice<const AccountLookup> accounts) noexcept;
-AccountUpdateResult apply_account_lock(const ObExecContext &ctx,
-    rust::Slice<const AccountLookup> accounts, bool locked) noexcept;
-
-struct CacheLimitsResult;
-struct CacheNumberResult;
-struct CacheDatabaseInput;
-struct CacheDatabaseResult;
-struct CacheExecution;
-CacheLimitsResult cache_limits(const ObResolverParams &ctx, bool needs_session) noexcept;
-CacheNumberResult resolve_cache_namespace(rust::Slice<const uint8_t> name) noexcept;
-CacheNumberResult resolve_cache_schema_id(const peg::Node &syntax) noexcept;
-CacheDatabaseResult read_cache_databases(rust::Slice<const CacheDatabaseInput> names) noexcept;
-int32_t evict_cache(CacheExecution request) noexcept;
-
-struct ConfigurationValue;
-struct ConfigurationWrite;
-ConfigurationValue read_configuration_value(ObResolverParams &params, rust::Slice<const uint8_t> name,
-    const peg::Node &value) noexcept;
-ConfigurationValue read_configuration_reset(rust::Slice<const uint8_t> name) noexcept;
-int32_t write_configuration(const ObExecContext &ctx, rust::Slice<const ConfigurationWrite> updates) noexcept;
-
-enum class TransitionOperation : uint8_t;
-struct FreezeResult;
-struct TracepointRequest;
-int32_t minor_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept;
-FreezeResult major_freeze(const ObExecContext &ctx) noexcept;
-int32_t tablet_major_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept;
-int32_t transition_role(TransitionOperation operation, bool verify) noexcept;
-int32_t set_tracepoint(const ObExecContext &ctx, TracepointRequest request) noexcept;
-
-int32_t suspend_merge(const ObExecContext &ctx) noexcept;
-int32_t resume_merge(const ObExecContext &ctx) noexcept;
-int32_t clear_merge_error(const ObExecContext &ctx) noexcept;
-int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept;
-struct ComparisonCatalogAdapter;
-struct ComparisonSnapshot;
-struct MergeSessionAdapter;
-struct MergeRows;
-ComparisonSnapshot read_comparison_catalog(const ComparisonCatalogAdapter &ctx,
-    TableNameInput incoming, TableNameInput current, bool merge) noexcept;
-bool merge_in_transaction(const MergeSessionAdapter &ctx) noexcept;
-int32_t merge_start_transaction(MergeSessionAdapter &ctx) noexcept;
-int32_t merge_commit(MergeSessionAdapter &ctx) noexcept;
-int32_t merge_rollback(MergeSessionAdapter &ctx) noexcept;
-MergeRows merge_count_conflicts(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
-MergeRows merge_write(MergeSessionAdapter &ctx, rust::Slice<const uint8_t> sql) noexcept;
-
-struct TableMutationCatalogAdapter;
-struct RecycleName;
-struct RecycleDatabaseId;
-struct RecyclePurgeBatch;
-struct RecyclePurgeWork;
-struct RecyclePurgeCount;
-RecycleName read_recycle_name(const TableMutationCatalogAdapter &ctx, TableNameInput name,
-    bool allow_missing_database) noexcept;
-rust::Vec<uint8_t> recycle_current_database(const TableMutationCatalogAdapter &ctx) noexcept;
-RecycleDatabaseId read_recycle_database_id(const TableMutationCatalogAdapter &ctx,
-    rust::Slice<const uint8_t> name) noexcept;
-uint64_t read_recycled_index_id(const TableMutationCatalogAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-RecyclePurgeBatch read_recycle_purge_batch() noexcept;
-int32_t restore_recycled_table(const ObExecContext &ctx, TableNameInput source, TableNameInput destination,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t purge_recycled_table(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
-    uint64_t database_id, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t purge_recycled_index(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
-    uint64_t database_id, uint64_t index_id, rust::Slice<const uint8_t> ddl_sql) noexcept;
-RecyclePurgeWork has_recycle_purge_work(RecyclePurgeBatch batch) noexcept;
-RecyclePurgeCount purge_recycle_batch(const ObExecContext &ctx, RecyclePurgeBatch batch,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-
-struct DropIndexCatalogEntry;
-struct MutationSubmission;
-DropIndexCatalogEntry read_drop_index(const TableMutationCatalogAdapter &ctx, TableNameInput table,
-    rust::Slice<const uint8_t> index) noexcept;
-MutationSubmission submit_drop_index(const ObExecContext &ctx, TableNameInput table,
-    rust::Slice<const uint8_t> index, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t wait_for_index_drop(const ObExecContext &ctx, int64_t task_id) noexcept;
-struct OptimizeCatalogContext;
-OptimizeCatalogContext optimize_table_context(const TableMutationCatalogAdapter &ctx) noexcept;
-struct DropCatalogContext;
-struct RenameCatalogContext;
-struct TableMutationName;
-struct TableMutationPair;
-struct DropTableOptions;
-struct RenameOptions;
-struct RenameItem;
-DropCatalogContext drop_table_context(const TableMutationCatalogAdapter &ctx) noexcept;
-TableMutationName read_mutation_table(const TableMutationCatalogAdapter &ctx,
-    TableNameInput name, bool truncate) noexcept;
-TableMutationPair read_rename_pair(const TableMutationCatalogAdapter &ctx,
-    TableNameInput source, TableNameInput destination) noexcept;
-RenameCatalogContext read_rename_context(const TableMutationCatalogAdapter &ctx) noexcept;
-int32_t write_optimize_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
-    int8_t mode, rust::Slice<const uint8_t> ddl_sql) noexcept;
-MutationSubmission submit_drop_tables(const ObExecContext &ctx, rust::Slice<const TableNameInput> names,
-    DropTableOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
-MutationSubmission submit_truncate_table(const ObExecContext &ctx, TableNameInput name,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t rename_tables(const ObExecContext &ctx, rust::Slice<const RenameItem> pairs,
-    RenameOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t wait_for_table_change(const ObExecContext &ctx, int64_t task_id) noexcept;
-
-struct TableCopyCatalogAdapter;
-struct ResolvedTablePair;
-struct TablePair;
-struct TableLikeOptions;
-struct ForkResult;
-ResolvedTablePair resolve_copy_tables(const TableCopyCatalogAdapter &ctx,
-    TableNameInput source, TableNameInput destination, bool like) noexcept;
-int32_t create_table_like(const ObExecContext &ctx, TablePair names, TableLikeOptions options,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-
-struct DatabaseNameResult;
 DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<const uint8_t> table) noexcept;
-struct EncodingLookup;
-struct DefinitionOptions;
-struct DatabaseDropFacts;
-struct DropResult;
-struct CurrentDatabaseMatch;
-DefinitionName normalize_definition_name(const ObResolverParams &ctx,
-    rust::Slice<const uint8_t> name, bool use_current, bool existing) noexcept;
-struct EncodingNameFact;
-rust::Vec<EncodingNameFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept;
-EncodingFact read_server_encoding(const ObResolverParams &ctx) noexcept;
-int32_t submit_create_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
-    bool if_not_exists, DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t submit_alter_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
-    DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;
-bool current_database_is(const ObExecContext &ctx, rust::Slice<const uint8_t> name) noexcept;
-int32_t update_session_database_encoding(const ObExecContext &ctx, uint16_t collation) noexcept;
-DatabaseDropFacts read_drop_database_facts(const ObResolverParams &ctx,
-    rust::Slice<const uint8_t> name) noexcept;
-DropResult submit_drop_database(const ObExecContext &ctx,
-    rust::Slice<const uint8_t> name, bool if_exists, bool to_recyclebin,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-CurrentDatabaseMatch drop_database_matches_current(const ObExecContext &ctx,
-    rust::Slice<const uint8_t> name) noexcept;
-int32_t clear_current_database(const ObExecContext &ctx,
-    rust::Slice<const uint8_t> collation) noexcept;
-DatabaseNameResult normalize_fork_databases(const ObResolverParams &ctx,
-    rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination) noexcept;
-ForkResult submit_fork_database(const ObExecContext &ctx,
-    rust::Slice<const uint8_t> source, rust::Slice<const uint8_t> destination,
-    rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t restore_recycled_database(const ObExecContext &ctx,
-                                  rust::Slice<const uint8_t> source,
-                                  rust::Slice<const uint8_t> target,
-                                  rust::Slice<const uint8_t> ddl_sql) noexcept;
-int32_t purge_recycled_database(const ObExecContext &ctx,
-                                rust::Slice<const uint8_t> database,
-                                rust::Slice<const uint8_t> ddl_sql) noexcept;
+
 } // namespace command
 } // namespace oceanbase::sql
