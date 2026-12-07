@@ -1901,6 +1901,11 @@ const local::Store &RuntimeConfiguration::store() const noexcept
   return engine_.local_store_.handle();
 }
 
+StorageStartupLayout EngineRuntime::startup_layout() const noexcept
+{
+  return {state_->empty_storage, standby::StandbyModule::available_in_build()};
+}
+
 bool RuntimeConfiguration::check_engine_parameter(rust::Str name, rust::Str value) const noexcept
 {
   const std::string key(name.data(), name.size());
@@ -2270,7 +2275,8 @@ int32_t StartupCatalog::commit_bootstrap_metadata() noexcept
 }
 
 int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, StorageRole boot_role,
-    rust::Fn<int32_t(StorageRole, StartupCatalog &, CatalogPublication &)> publish,
+    rust::Fn<int32_t(StorageRole, StartupCatalog &, const StandbyBootstrapSource &, CatalogPublication &)> publish,
+    const StandbyBootstrapSource &bootstrap_source,
     CatalogPublication &publication) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
@@ -2285,7 +2291,7 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, Storag
   auto &engine = state_->engine;
   PrimaryCatalogBootstrap primary(engine, inputs);
   StartupCatalog bootstrap(engine, primary);
-  const int ret = publish(boot_role, bootstrap, publication);
+  const int ret = publish(boot_role, bootstrap, bootstrap_source, publication);
   if (ret == OB_SUCCESS) {
     engine.need_bootstrap_ = false;
     state_->phase = State::Phase::Published;

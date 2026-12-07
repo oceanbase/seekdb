@@ -35,6 +35,8 @@ struct StorageReplayProfile;
 struct StartupVariables;
 struct CatalogStartupFacts;
 struct CatalogPublication;
+struct StandbyBootstrapSource;
+struct StorageStartupLayout;
 struct StandbyReplayProgress;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
@@ -166,6 +168,7 @@ public:
   ~EngineRuntime();
   int32_t configure(const EngineOptions &options,
       rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
+  StorageStartupLayout startup_layout() const noexcept;
   int32_t open(StorageRole role, const StartupVariables &variables,
       rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
       const StandbyLogPoll &standby_log_poll) noexcept;
@@ -174,7 +177,8 @@ public:
       rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
           select_replay_profile, StorageReplayProfile &profile) noexcept;
   int32_t publish_catalog(const StartupVariables &variables, StorageRole boot_role,
-      rust::Fn<int32_t(StorageRole, StartupCatalog &, CatalogPublication &)> publish,
+      rust::Fn<int32_t(StorageRole, StartupCatalog &, const StandbyBootstrapSource &, CatalogPublication &)> publish,
+      const StandbyBootstrapSource &bootstrap_source,
       CatalogPublication &publication) noexcept;
   int32_t attach_standby_log_poll() noexcept;
   int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,

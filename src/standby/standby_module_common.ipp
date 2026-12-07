@@ -62,6 +62,11 @@ int StandbyModule::prepare_storage_replay()
 
 bool StandbyModule::supports_standby() const noexcept
 {
+  return available_in_build();
+}
+
+bool StandbyModule::available_in_build() noexcept
+{
   return Impl::supports_standby();
 }
 

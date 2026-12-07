@@ -39,8 +39,8 @@ use sql_nio::{
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, CatalogPublication, CatalogServices, EngineOptions,
     EngineRuntime, EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
-    RuntimeConfiguration, StandbyReplayProgress, StartupCatalog, StartupVariable, StartupVariables,
-    StorageReplayProfile, StorageRole,
+    RuntimeConfiguration, StandbyBootstrapSource, StandbyReplayProgress, StartupCatalog,
+    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
 };
 use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
@@ -173,6 +173,20 @@ fn serve(
         "configure storage",
         storage.pin_mut().configure(&engine_options, configure_instance),
     )?;
+    let layout = storage.startup_layout();
+    let recovery = startup_recovery(role);
+    if layout.initialize && !layout.standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
+        return Err("binary without standby support cannot restore this server role (-4007)".into());
+    }
+    let bootstrap_source = if layout.initialize && matches!(
+        recovery,
+        StartupRecovery::Stable(Role::Standby) | StartupRecovery::CommitDemotion | StartupRecovery::ResumePromotion,
+    ) {
+        configured_standby_source()
+            .map_err(|code| format!("validate standby bootstrap source: storage error {code}"))?
+    } else {
+        StandbyBootstrapSource::default()
+    };
     let variables = startup_variables(revision, overrides)?;
     let schema_requests = SchemaRefreshRequests::default();
     let standby_log_poll = StandbyLogPoll::default();
@@ -205,7 +219,13 @@ fn serve(
         "publish system catalog",
         storage
             .pin_mut()
-            .publish_catalog(&variables, role, publish_startup_catalog, &mut publication),
+            .publish_catalog(
+                &variables,
+                role,
+                publish_startup_catalog,
+                &bootstrap_source,
+                &mut publication,
+            ),
     )?;
 
     let standby = (replay_profile.role == ReplayRole::Standby && embedded_client_lease.is_none())
@@ -253,9 +273,7 @@ fn select_storage_replay_profile(
     standby_supported: bool,
     profile: &mut StorageReplayProfile,
 ) -> i32 {
-    let recovery = config::config::server_role_state()
-        .unwrap_or_else(|| RoleState::stable(boot_role_from_options(boot_role)))
-        .startup_recovery();
+    let recovery = startup_recovery(boot_role);
     if !standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
         eprintln!("seekdb: binary without standby support cannot restore this server role");
         return -4007; // OB_NOT_SUPPORTED
@@ -287,6 +305,12 @@ fn select_storage_replay_profile(
     0
 }
 
+fn startup_recovery(boot_role: StorageRole) -> StartupRecovery {
+    config::config::server_role_state()
+        .unwrap_or_else(|| RoleState::stable(boot_role_from_options(boot_role)))
+        .startup_recovery()
+}
+
 fn boot_role_from_options(boot_role: StorageRole) -> Role {
     if boot_role == StorageRole::Standby {
         Role::Standby
@@ -298,6 +322,7 @@ fn boot_role_from_options(boot_role: StorageRole) -> Role {
 fn publish_startup_catalog(
     boot_role: StorageRole,
     mut catalog: Pin<&mut StartupCatalog>,
+    bootstrap_source: &StandbyBootstrapSource,
     publication: &mut CatalogPublication,
 ) -> i32 {
     let status = catalog.as_mut().open_catalog_storage();
@@ -319,7 +344,7 @@ fn publish_startup_catalog(
             return configuration_error(error);
         }
         let status = if facts.standby {
-            copy_standby_catalog(catalog.as_mut(), publication)
+            copy_standby_catalog(catalog.as_mut(), bootstrap_source, publication)
         } else {
             let status = catalog.as_mut().activate_storage_role();
             if status != 0 {
@@ -348,31 +373,47 @@ fn publish_startup_catalog(
     0
 }
 
-fn copy_standby_catalog(
-    mut catalog: Pin<&mut StartupCatalog>,
-    publication: &mut CatalogPublication,
-) -> i32 {
+fn configured_standby_source() -> Result<StandbyBootstrapSource, i32> {
     let source = config::config::log_restore_source();
     let endpoint = match standby_rpc::parse_restore_source(source.as_bytes()) {
         Ok(Some(endpoint)) => endpoint,
         Ok(None) => {
             eprintln!("seekdb: standby log source is not configured for bootstrap");
-            return -4002; // OB_INVALID_ARGUMENT
+            return Err(-4002); // OB_INVALID_ARGUMENT
         }
         Err(code) => {
             eprintln!("seekdb: invalid standby log source for bootstrap ({code})");
-            return code;
+            return Err(code);
         }
     };
-    let mut source_end = 0;
-    let status = match endpoint.ip() {
-        std::net::IpAddr::V4(ip) => {
-            catalog.as_mut().copy_standby_catalog(&ip.octets(), endpoint.port(), &mut source_end)
-        }
+    let mut source = StandbyBootstrapSource { port: endpoint.port(), ..Default::default() };
+    match endpoint.ip() {
+        std::net::IpAddr::V4(ip) => source.ip[..4].copy_from_slice(&ip.octets()),
         std::net::IpAddr::V6(ip) => {
-            catalog.as_mut().copy_standby_catalog(&ip.octets(), endpoint.port(), &mut source_end)
+            source.ip = ip.octets();
+            source.ipv6 = true;
+        }
+    }
+    Ok(source)
+}
+
+fn copy_standby_catalog(
+    mut catalog: Pin<&mut StartupCatalog>,
+    bootstrap_source: &StandbyBootstrapSource,
+    publication: &mut CatalogPublication,
+) -> i32 {
+    let source = if bootstrap_source.port != 0 {
+        *bootstrap_source
+    } else {
+        // The storage metadata can request bootstrap on a layout that opened for recovery.
+        match configured_standby_source() {
+            Ok(source) => source,
+            Err(code) => return code,
         }
     };
+    let address = if source.ipv6 { &source.ip[..] } else { &source.ip[..4] };
+    let mut source_end = 0;
+    let status = catalog.as_mut().copy_standby_catalog(address, source.port, &mut source_end);
     if status == 0 {
         publication.has_standby_target = true;
         publication.standby_target = source_end;

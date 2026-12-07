@@ -108,6 +108,18 @@ pub mod ffi {
         standby_target: u64,
     }
 
+    #[derive(Clone, Copy, Default)]
+    struct StandbyBootstrapSource {
+        ip: [u8; 16],
+        ipv6: bool,
+        port: u16,
+    }
+
+    struct StorageStartupLayout {
+        initialize: bool,
+        standby_supported: bool,
+    }
+
     #[derive(Default)]
     struct StandbyReplayProgress {
         has_end: bool,
@@ -365,6 +377,7 @@ pub mod ffi {
             options: &EngineOptions,
             configure_instance: fn(&EngineOptions, &str, Pin<&mut RuntimeConfiguration>) -> i32,
         ) -> i32;
+        fn startup_layout(self: &EngineRuntime) -> StorageStartupLayout;
         fn store(self: &RuntimeConfiguration) -> &Store;
         fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
         fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
@@ -406,7 +419,13 @@ pub mod ffi {
             self: Pin<&mut EngineRuntime>,
             variables: &StartupVariables,
             boot_role: StorageRole,
-            publish: fn(StorageRole, Pin<&mut StartupCatalog>, &mut CatalogPublication) -> i32,
+            publish: fn(
+                StorageRole,
+                Pin<&mut StartupCatalog>,
+                &StandbyBootstrapSource,
+                &mut CatalogPublication,
+            ) -> i32,
+            bootstrap_source: &StandbyBootstrapSource,
             publication: &mut CatalogPublication,
         ) -> i32;
         fn open_catalog_storage(self: Pin<&mut StartupCatalog>) -> i32;

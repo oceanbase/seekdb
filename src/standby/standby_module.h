@@ -40,6 +40,7 @@ public:
   void destroy();
   int prepare_storage_replay();
   bool supports_standby() const noexcept;
+  static bool available_in_build() noexcept;
   int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
   int activate_storage_role();
   int restore_standby_catalog();
