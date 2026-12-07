@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "common/mysqlclient/ob_mysql_proxy.h"
+#include "common/mysqlclient/ob_mysql_result.h"
 #include "rust/config.h"
 #include "rust/sql_command.h"
 #include <inttypes.h>

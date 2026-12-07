@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "sql/resolver/ob_resolver_utils.h"
 #include "rust/config.h"
 #include "rust/sql_command.h"
 #include "ob_index_builder.h"

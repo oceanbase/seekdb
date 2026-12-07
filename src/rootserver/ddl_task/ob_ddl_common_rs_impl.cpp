@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SHARE
 
+#include "share/system_variable/ob_system_variable_alias.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
