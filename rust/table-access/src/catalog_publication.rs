@@ -14,12 +14,48 @@
 
 use crate::catalog::timestamp_micros;
 use crate::ffi::StreamReadinessSnapshot;
+use crate::Error;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 const ALREADY_OPEN: i32 = -4005;
 const NOT_OPEN: i32 = -4006;
 const TIMEOUT: i32 = -4012;
+pub(crate) const FORMAL_SCHEMA_STEP: i64 = 8;
+
+/// Allocates formal catalog revisions for a single engine. A published or
+/// locally reserved revision remains a lower bound when the clock moves back.
+pub(crate) struct CatalogRevisionClock {
+    reserved: Mutex<i64>,
+}
+
+impl CatalogRevisionClock {
+    pub(crate) fn new(initial: i64) -> Self {
+        Self { reserved: Mutex::new(initial) }
+    }
+
+    pub(crate) fn latest(&self) -> i64 {
+        *self.reserved.lock().unwrap()
+    }
+
+    pub(crate) fn allocate(&self, refreshed: i64, published: i64, output: &mut i64) -> i32 {
+        match timestamp_micros().and_then(|now| self.reserve_at(refreshed, published, now)) {
+            Ok(version) => {
+                *output = version;
+                0
+            }
+            Err(error) => error.code(),
+        }
+    }
+
+    fn reserve_at(&self, refreshed: i64, published: i64, now: i64) -> crate::Result<i64> {
+        let mut reserved = self.reserved.lock().unwrap();
+        let lower_bound = refreshed.max(published).max(*reserved);
+        let version = lower_bound.checked_add(FORMAL_SCHEMA_STEP).ok_or(Error::Unexpected)?.max(now);
+        *reserved = version - version.rem_euclid(FORMAL_SCHEMA_STEP);
+        Ok(*reserved)
+    }
+}
 
 /// Tracks one engine's catalog publication and shutdown notifications.
 #[derive(Default)]
@@ -176,6 +212,25 @@ mod tests {
     use super::*;
     use std::sync::Barrier;
     use std::thread;
+
+    #[test]
+    fn allocator_orders_clock_refresh_and_concurrent_reservations() {
+        let clock = CatalogRevisionClock::new(-1);
+        assert_eq!(clock.latest(), -1);
+        assert_eq!(clock.reserve_at(0, 0, 107), Ok(104));
+        assert_eq!(clock.reserve_at(0, 0, 1), Ok(112));
+        assert_eq!(clock.reserve_at(151, 160, 2), Ok(168));
+        assert_eq!(clock.reserve_at(175, 160, 2), Ok(176));
+        assert_eq!(clock.reserve_at(i64::MAX, 0, 1), Err(Error::Unexpected));
+        assert_eq!(clock.latest(), 176);
+        thread::scope(|scope| {
+            let first = scope.spawn(|| clock.reserve_at(0, 0, 3).unwrap());
+            let second = scope.spawn(|| clock.reserve_at(0, 0, 3).unwrap());
+            let mut versions = [first.join().unwrap(), second.join().unwrap()];
+            versions.sort_unstable();
+            assert_eq!(versions, [184, 192]);
+        });
+    }
 
     #[test]
     fn a_publication_can_precede_or_wake_the_waiter() {

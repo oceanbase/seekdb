@@ -19,7 +19,7 @@ use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
 use crate::catalog_bootstrap::{bootstrap_system_catalog, provisional_system_variables};
-use crate::catalog_publication::{PublicationEpoch, StreamReadiness};
+use crate::catalog_publication::{CatalogRevisionClock, PublicationEpoch, StreamReadiness};
 use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
@@ -1079,6 +1079,10 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        type CatalogRevisionClock;
+        fn new_catalog_revision_clock(initial: i64) -> Box<CatalogRevisionClock>;
+        fn latest(self: &CatalogRevisionClock) -> i64;
+        fn allocate(self: &CatalogRevisionClock, refreshed: i64, published: i64, output: &mut i64) -> i32;
         type PublicationEpoch;
         fn new_publication_epoch() -> Box<PublicationEpoch>;
         fn open(self: &PublicationEpoch) -> i32;
@@ -2696,6 +2700,10 @@ fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32 {
 
 fn new_publication_epoch() -> Box<PublicationEpoch> {
     Box::new(PublicationEpoch::default())
+}
+
+fn new_catalog_revision_clock(initial: i64) -> Box<CatalogRevisionClock> {
+    Box::new(CatalogRevisionClock::new(initial))
 }
 
 fn new_stream_readiness() -> Box<StreamReadiness> {

@@ -114,7 +114,7 @@ ObSchemaServiceSQLImpl::ObSchemaServiceSQLImpl(
       routine_service_(*this),
       trigger_service_(*this),
       refreshed_schema_version_(OB_INVALID_VERSION),
-      gen_schema_version_(OB_INVALID_VERSION),
+      revision_clock_(table_access::new_catalog_revision_clock(OB_INVALID_VERSION)),
       is_inited_(false),
       rw_lock_(common::ObLatchIds::SCHEMA_REFRESH_INFO_LOCK),
       schema_info_(),
@@ -324,12 +324,8 @@ int ObSchemaServiceSQLImpl::get_batch_table_schema(
 
 int ObSchemaServiceSQLImpl::get_new_schema_version(int64_t &schema_version)
 {
-  int ret = OB_SUCCESS;
-  schema_version = OB_INVALID_VERSION;
-  SpinRLockGuard guard(rw_lock_);
-
-  schema_version = gen_schema_version_;
-  return ret;
+  schema_version = revision_clock_->latest();
+  return OB_SUCCESS;
 }
 
 int ObSchemaServiceSQLImpl::gen_new_schema_version(
@@ -346,21 +342,12 @@ int ObSchemaServiceSQLImpl::gen_new_schema_version(
   return ret;
 }
 
-// generate new schema version by following factors:
-// 1. lasted schema version(refreshed_schema_version, gen_schema_version)
-// 2. rs local timestamp
 int ObSchemaServiceSQLImpl::gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
     int64_t &schema_version)
 {
-  int ret = OB_SUCCESS;
   schema_version = OB_INVALID_VERSION;
-  SpinWLockGuard guard(rw_lock_);
-  schema_version = std::max(std::max(refreshed_schema_version_, refreshed_schema_version),
-                            gen_schema_version_);
-  schema_version = std::max(schema_version + SCHEMA_VERSION_INC_STEP, ObTimeUtility::current_time());
-  schema_version -= schema_version % SCHEMA_VERSION_INC_STEP;
-  gen_schema_version_ = schema_version;
-  return ret;
+  SpinRLockGuard guard(rw_lock_);
+  return revision_clock_->allocate(refreshed_schema_version_, refreshed_schema_version, schema_version);
 }
 
 template <typename Schema, typename Decode, typename ColumnId>

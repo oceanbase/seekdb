@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::catalog::{baseline_schema_version, committed_schema_version, visit_schema_revisions};
+use crate::catalog_publication::FORMAL_SCHEMA_STEP;
 use crate::ffi::{
     decode_vector_storage_mode, ChangeStreamCatalog, ChangeStreamCatalogState, VectorIndexFamily,
 };
@@ -20,7 +21,6 @@ use crate::{checked, read_transaction, CatalogTable, Error, Result};
 use std::pin::Pin;
 
 const SCHEMA_EAGAIN: Error = Error::Engine(-5627);
-const FORMAL_SCHEMA_STEP: i64 = 8;
 const USER_INDEX: i64 = 5;
 
 struct VectorIndex {

@@ -49,6 +49,7 @@ namespace table_access
 {
 struct BootstrapVariableRow;
 struct CatalogObjectRecord;
+struct CatalogRevisionClock;
 }
 namespace share
 {
@@ -452,7 +453,7 @@ private:
   // to avoid the effect of machine time changed by admin, refreshed
   // schema version must be updated  after local schema refreshed
   int64_t refreshed_schema_version_;
-  int64_t gen_schema_version_;
+  rust::Box<table_access::CatalogRevisionClock> revision_clock_;
   bool is_inited_;
   common::SpinRWLock rw_lock_;
   
