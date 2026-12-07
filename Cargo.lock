@@ -1933,7 +1933,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
- "wal",
 ]
 
 [[package]]

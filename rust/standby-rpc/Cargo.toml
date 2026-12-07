@@ -11,4 +11,3 @@ prost = "=0.14.3"
 tokio = { version = "=1.52.3", features = ["rt", "sync"] }
 tokio-stream = "=0.1.18"
 rpc = { path = "../rpc" }
-wal = { path = "../wal" }

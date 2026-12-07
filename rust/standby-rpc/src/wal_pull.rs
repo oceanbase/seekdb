@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::bridge::ffi::{FetchedWalBatch, Frame, Method, WalSource};
+use crate::bridge::ffi::{FetchedWalBatch, FetchedWalGroup, Frame, Method, WalSource};
 use crate::{create_client, RPC_ERROR};
 use std::net::{IpAddr, SocketAddr};
-use wal::{ImportedGroup, MAX_IMPORTED_GROUP_BYTES};
 
 const INVALID_ARGUMENT: i32 = -4002;
 const ALLOCATE_MEMORY_FAILED: i32 = -4013;
@@ -82,8 +81,9 @@ pub(super) fn fetch_wal_batch(
     tls: bool,
     start_lsn: u64,
     trace: &str,
+    max_group_bytes: usize,
 ) -> FetchedWalBatch {
-    match fetch(source, tls, start_lsn, trace) {
+    match fetch(source, tls, start_lsn, trace, max_group_bytes) {
         Ok(groups) => FetchedWalBatch { groups, code: 0 },
         Err(code) => FetchedWalBatch {
             groups: Vec::new(),
@@ -92,7 +92,13 @@ pub(super) fn fetch_wal_batch(
     }
 }
 
-fn fetch(source: &str, tls: bool, start_lsn: u64, trace: &str) -> Result<Vec<ImportedGroup>, i32> {
+fn fetch(
+    source: &str,
+    tls: bool,
+    start_lsn: u64,
+    trace: &str,
+    max_group_bytes: usize,
+) -> Result<Vec<FetchedWalGroup>, i32> {
     if start_lsn == u64::MAX {
         return Err(INVALID_ARGUMENT);
     }
@@ -120,7 +126,7 @@ fn fetch(source: &str, tls: bool, start_lsn: u64, trace: &str) -> Result<Vec<Imp
         if frame.source_lsn == u64::MAX || frame.size != frame.buf.len() as u64 {
             return Err(INVALID_DATA);
         }
-        if frame.end_scn > MAX_LOG_SCN || frame.buf.len() > MAX_IMPORTED_GROUP_BYTES {
+        if frame.end_scn > MAX_LOG_SCN || frame.buf.len() > max_group_bytes {
             return Err(INVALID_ARGUMENT);
         }
         // The sender may exceed the byte target by the last group.
@@ -129,7 +135,7 @@ fn fetch(source: &str, tls: bool, start_lsn: u64, trace: &str) -> Result<Vec<Imp
         }
         size += frame.size;
         groups.try_reserve(1).map_err(|_| ALLOCATE_MEMORY_FAILED)?;
-        groups.push(ImportedGroup {
+        groups.push(FetchedWalGroup {
             source_lsn: frame.source_lsn,
             source_scn: frame.end_scn,
             zero_padding_before: frame.zero_padding_before,

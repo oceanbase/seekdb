@@ -37,7 +37,6 @@ MODULES = {
     "standby-rpc": {
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],
-        "deps": [":wal_headers"],
         "exclude_platforms": ["emscripten"],
     },
     "local": {

@@ -21,7 +21,7 @@ rust_library(
     rustc_env = {"STANDBY_PROTO_RS": "$(execpath generated/standbyservice.rs)"},
     edition = crate_edition(),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//rust/rpc", "//rust/wal"],
+    deps = all_crate_deps(normal = True) + ["//rust/rpc"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],

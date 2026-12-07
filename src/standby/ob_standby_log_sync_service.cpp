@@ -514,7 +514,7 @@ int ObStandbyLogSyncService::append_source_batch_(const common::ObString &source
     trace.to_string(trace_text, sizeof(trace_text));
     auto batch = rpc::fetch_wal_batch(
         {source.ptr(), static_cast<size_t>(source.length())},
-        config_->rpc_tls_enabled_, start_lsn.val_, trace_text);
+        config_->rpc_tls_enabled_, start_lsn.val_, trace_text, wal::MAX_LOG_BUFFER_SIZE);
     if (OB_FAIL(batch.code)) {
       LOG_WARN("failed to fetch standby logs", KR(ret), K(source), K(start_lsn));
     } else if (!batch.groups.empty()) {
@@ -522,7 +522,8 @@ int ObStandbyLogSyncService::append_source_batch_(const common::ObString &source
       try {
         groups.reserve(batch.groups.size());
         for (auto &group : batch.groups) {
-          groups.emplace_back(std::move(group));
+          groups.push_back({group.source_lsn, group.source_scn,
+              group.zero_padding_before, std::move(group.bytes)});
         }
       } catch (const std::bad_alloc &) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
