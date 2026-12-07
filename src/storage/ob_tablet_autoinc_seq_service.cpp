@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_tablet_autoinc_seq_service.h"
+#include "lib/worker.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/multi_data_source/mds_ctx.h"
@@ -178,12 +179,10 @@ int ObTabletAutoincSeqService::fetch_tablet_autoinc_seq_cache(
   } else if (OB_FAIL(get_local_ls(ls))) {
   } else {
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
-    if (OB_FAIL(ls->get_tablet(
-        tablet_id,
-        tablet_handle,
-        THIS_WORKER.is_timeout_ts_valid()
-            ? THIS_WORKER.get_timeout_remain()
-            : ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US))) {
+    auto *worker = lib::Worker::self_;
+    const int64_t timeout = worker != nullptr && worker->is_timeout_ts_valid()
+        ? worker->get_timeout_remain() : ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US;
+    if (OB_FAIL(ls->get_tablet(tablet_id, tablet_handle, timeout))) {
     } else if (OB_FAIL(tablet_handle.get_obj()->ObITabletMdsInterface::get_latest_tablet_status(
         user_data, writer, trans_stat, trans_version))) {
     } else if (OB_UNLIKELY(mds::TwoPhaseCommitState::ON_COMMIT != trans_stat)) {
