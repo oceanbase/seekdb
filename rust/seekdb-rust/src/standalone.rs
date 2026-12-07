@@ -40,9 +40,12 @@ use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, CatalogPublication, CatalogServices, EngineOptions,
     EngineRuntime, EngineSetting, LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole,
     RuntimeConfiguration, StandbyBootstrapSource, StandbyReplayProgress, StartupCatalog,
-    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
+    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole, StorageStartupFacts,
 };
-use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
+use storage_io::{
+    inspect_startup_layout, SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll,
+    StartupMode,
+};
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     Some(version) => version,
@@ -161,6 +164,7 @@ fn serve(
         Some(ServerRole::Standby) => StorageRole::Standby,
     };
     let overrides = std::mem::take(&mut options.variables);
+    let base_dir = std::mem::take(&mut options.base_dir);
     let engine_options = engine_options(options);
     table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
         .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
@@ -173,12 +177,13 @@ fn serve(
         "configure storage",
         storage.pin_mut().configure(&engine_options, configure_instance),
     )?;
-    let layout = storage.startup_layout();
+    let facts = storage.startup_facts();
+    let initialize_storage = needs_storage_initialization(&base_dir, &facts)?;
     let recovery = startup_recovery(role);
-    if layout.initialize && !layout.standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
+    if initialize_storage && !facts.standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
         return Err("binary without standby support cannot restore this server role (-4007)".into());
     }
-    let bootstrap_source = if layout.initialize && matches!(
+    let bootstrap_source = if initialize_storage && matches!(
         recovery,
         StartupRecovery::Stable(Role::Standby) | StartupRecovery::CommitDemotion | StartupRecovery::ResumePromotion,
     ) {
@@ -192,7 +197,7 @@ fn serve(
     let standby_log_poll = StandbyLogPoll::default();
     engine_status(
         "open storage",
-        storage.pin_mut().open(role, &variables, prepare_log_output, &schema_requests, &standby_log_poll),
+        storage.pin_mut().open(role, initialize_storage, &variables, prepare_log_output, &schema_requests, &standby_log_poll),
     )?;
     // SAFETY: The worker drops before the engine on early return and is joined
     // explicitly before normal shutdown.
@@ -951,6 +956,37 @@ fn engine_status(operation: &'static str, code: i32) -> Result<(), String> {
     }
 }
 
+fn needs_storage_initialization(base_dir: &Path, facts: &StorageStartupFacts) -> Result<bool, String> {
+    let data_dir = config::config::data_dir();
+    let redo_dir = config::config::redo_dir();
+    let data_file = Path::new(&data_dir)
+        .join(&facts.block_directory)
+        .join(&facts.block_file);
+    let layout = inspect_startup_layout(&data_file, Path::new(&redo_dir)).map_err(|error| {
+        format!(
+            "Failed to inspect startup storage layout; ret=-4009: data file {}, redo directory {}: {error}",
+            data_file.display(),
+            redo_dir
+        )
+    })?;
+    match layout.mode {
+        StartupMode::Initialize => Ok(true),
+        StartupMode::Recover => Ok(false),
+        StartupMode::Inconsistent => Err(format!(
+            "The data file and redo directory are inconsistent; startup stopped. ret=-4016
+    data-file-exists: {}
+    redo-directory-empty: {}
+    base-dir: {}
+    data-dir: {data_dir}
+    redo-dir: {redo_dir}
+    WAL-dir: {redo_dir}",
+            u8::from(layout.data_file_exists),
+            u8::from(layout.redo_empty),
+            base_dir.display(),
+        )),
+    }
+}
+
 fn engine_options(options: Options) -> EngineOptions {
     let settings = |values: Vec<(String, String)>| {
         values
@@ -959,7 +995,6 @@ fn engine_options(options: Options) -> EngineOptions {
             .collect()
     };
     EngineOptions {
-        base_dir: options.base_dir.into_os_string().into_encoded_bytes(),
         data_dir: options.data_dir.into_os_string().into_encoded_bytes(),
         redo_dir: options.redo_dir.into_os_string().into_encoded_bytes(),
         log_level: options.log_level.unwrap_or_default(),

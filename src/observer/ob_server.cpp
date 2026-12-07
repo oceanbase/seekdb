@@ -598,6 +598,23 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
 int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initialize,
     const std::function<int()> &configure_instance)
 {
+  int ret = prepare_storage_configuration(opts, configure_instance);
+  if (OB_SUCC(ret)) {
+    rust::String data_dir = config::data_dir();
+    rust::String redo_dir = config::redo_dir();
+    if (OB_FAIL(check_need_initialize(opts.base_dir_.ptr(), data_dir.c_str(), redo_dir.c_str(),
+                                     need_initialize))) {
+      LOG_ERROR("check need initialize failed", KR(ret));
+    } else if (need_initialize) {
+      LOG_INFO("Need to initialize", K(need_initialize));
+    }
+  }
+  return ret;
+}
+
+int ObServer::prepare_storage_configuration(const ObServerOptions &opts,
+    const std::function<int()> &configure_instance)
+{
   gctx_.set_embedded_mode(opts.embedded_);
   FLOG_INFO("[OBSERVER_NOTICE] start to init observer");
   DBA_STEP_RESET(server_start);
@@ -622,18 +639,6 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
     LOG_ERROR("init config failed", KR(ret));
   }
 
-  rust::String data_dir_for_init = config::data_dir();
-  rust::String redo_dir_for_init = config::redo_dir();
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_need_initialize(opts.base_dir_.ptr(),
-                                           data_dir_for_init.c_str(),
-                                           redo_dir_for_init.c_str(),
-                                           need_initialize))) {
-    LOG_ERROR("check need initialize failed", KR(ret));
-  }
-  if (OB_SUCC(ret) && need_initialize) {
-    LOG_INFO("Need to initialize", K(need_initialize));
-  }
   return ret;
 }
 
@@ -1857,41 +1862,34 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
     settings.log_level_ = DEFAULT_LOG_LEVEL;
     fprintf(stderr, "Invalid log level. Back to default log level.\n");
   }
-  const auto copy_path = [](const rust::Vec<uint8_t> &path, ObSqlString &output) {
-    return path.empty() ? OB_SUCCESS : output.assign(
-        reinterpret_cast<const char *>(path.data()), path.size());
-  };
-  if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
-  } else {
-    state_->phase = State::Phase::Configuring;
-    ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
-    ObCurTraceId::set("Y0-0000000000000001-0-0");
-    OB_LOGGER.set_log_level(settings.log_level_);
-    OB_LOGGER.set_max_file_size(DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024);
-    OB_LOGGER.set_new_file_info(observer::ObServerUtils::build_syslog_file_info());
-    OB_LOGGER.set_file_name("log/seekdb.log", false);
-    ObWarningBuffer::set_warn_log_on(true);
-    engine.gctx_.status_ = SS_STARTING;
-    const auto initialize = [&]() -> int {
-      int ret = OB_SUCCESS;
-      if (OB_FAIL(engine.local_store_.init("./store/local"))) {
-      } else if (OB_FAIL(engine.config_mgr_.init(engine.local_store_))) {
-      } else {
-        RuntimeConfiguration configuration(engine);
-        const rust::Str level = settings.log_level_specified_
-            ? rust::Str(OB_LOGGER.get_level_str()) : rust::Str();
-        if (OB_FAIL(configure_instance(options, level, configuration))) {
-        } else {
-          engine.config_mgr_.enable_static_effect();
-          lib::g_runtime_enabled = true;
-        }
-      }
-      return ret;
-    };
-    if (OB_FAIL(engine.configure_storage(settings, state_->empty_storage, initialize))) {
+  state_->phase = State::Phase::Configuring;
+  ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
+  ObCurTraceId::set("Y0-0000000000000001-0-0");
+  OB_LOGGER.set_log_level(settings.log_level_);
+  OB_LOGGER.set_max_file_size(DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024);
+  OB_LOGGER.set_new_file_info(observer::ObServerUtils::build_syslog_file_info());
+  OB_LOGGER.set_file_name("log/seekdb.log", false);
+  ObWarningBuffer::set_warn_log_on(true);
+  engine.gctx_.status_ = SS_STARTING;
+  const auto initialize = [&]() -> int {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(engine.local_store_.init("./store/local"))) {
+    } else if (OB_FAIL(engine.config_mgr_.init(engine.local_store_))) {
     } else {
-      state_->phase = State::Phase::Configured;
+      RuntimeConfiguration configuration(engine);
+      const rust::Str level = settings.log_level_specified_
+          ? rust::Str(OB_LOGGER.get_level_str()) : rust::Str();
+      if (OB_FAIL(configure_instance(options, level, configuration))) {
+      } else {
+        engine.config_mgr_.enable_static_effect();
+        lib::g_runtime_enabled = true;
+      }
     }
+    return ret;
+  };
+  if (OB_FAIL(engine.prepare_storage_configuration(settings, initialize))) {
+  } else {
+    state_->phase = State::Phase::Configured;
   }
   return ret;
 }
@@ -1901,9 +1899,10 @@ const local::Store &RuntimeConfiguration::store() const noexcept
   return engine_.local_store_.handle();
 }
 
-StorageStartupLayout EngineRuntime::startup_layout() const noexcept
+StorageStartupFacts EngineRuntime::startup_facts() const noexcept
 {
-  return {state_->empty_storage, standby::StandbyModule::available_in_build()};
+  return {rust::String(BLOCK_SSTBALE_DIR_NAME), rust::String(BLOCK_SSTBALE_FILE_NAME),
+          standby::StandbyModule::available_in_build()};
 }
 
 bool RuntimeConfiguration::check_engine_parameter(rust::Str name, rust::Str value) const noexcept
@@ -1945,7 +1944,7 @@ table_access::RuntimeVariableInputs runtime_variable_inputs(
 }
 } // namespace
 
-int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
+int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVariables &variables,
     rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
     const StandbyLogPoll &standby_log_poll) noexcept
 {
@@ -1954,7 +1953,7 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
   }
   const share::ObServerRole::Role storage_role = role == StorageRole::Standby
       ? share::ObServerRole::STANDBY_ROLE : share::ObServerRole::PRIMARY_ROLE;
-  const auto inputs = runtime_variable_inputs(variables, state_->empty_storage);
+  const auto inputs = runtime_variable_inputs(variables, initialize);
   rust::Vec<table_access::BootstrapVariableRow> provisional;
   int ret = table_access::provisional_system_variables(inputs, provisional);
   if (ret != OB_SUCCESS) {
@@ -1962,6 +1961,7 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
   }
 
   state_->phase = State::Phase::Opening;
+  state_->empty_storage = initialize;
   auto &engine = state_->engine;
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,

@@ -297,6 +297,8 @@ private:
   int configure_storage(const ObServerOptions &opts, bool &need_initialize);
   int configure_storage(const ObServerOptions &opts, bool &need_initialize,
       const std::function<int()> &configure_instance);
+  int prepare_storage_configuration(const ObServerOptions &opts,
+      const std::function<int()> &configure_instance);
   int initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
       rust::Slice<const table_access::BootstrapVariableRow> variables,
       rust::Fn<void()> prepare_log_output,

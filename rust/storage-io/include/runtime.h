@@ -36,7 +36,7 @@ struct StartupVariables;
 struct CatalogStartupFacts;
 struct CatalogPublication;
 struct StandbyBootstrapSource;
-struct StorageStartupLayout;
+struct StorageStartupFacts;
 struct StandbyReplayProgress;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
@@ -168,8 +168,8 @@ public:
   ~EngineRuntime();
   int32_t configure(const EngineOptions &options,
       rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
-  StorageStartupLayout startup_layout() const noexcept;
-  int32_t open(StorageRole role, const StartupVariables &variables,
+  StorageStartupFacts startup_facts() const noexcept;
+  int32_t open(StorageRole role, bool initialize, const StartupVariables &variables,
       rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
       const StandbyLogPoll &standby_log_poll) noexcept;
   share::schema::ObMultiVersionSchemaService *schema_maintenance_cache() const noexcept;

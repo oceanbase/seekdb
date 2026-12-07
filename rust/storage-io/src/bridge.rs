@@ -67,7 +67,6 @@ pub mod ffi {
     }
 
     struct EngineOptions {
-        base_dir: Vec<u8>,
         data_dir: Vec<u8>,
         redo_dir: Vec<u8>,
         log_level: String,
@@ -115,8 +114,9 @@ pub mod ffi {
         port: u16,
     }
 
-    struct StorageStartupLayout {
-        initialize: bool,
+    struct StorageStartupFacts {
+        block_directory: String,
+        block_file: String,
         standby_supported: bool,
     }
 
@@ -377,7 +377,7 @@ pub mod ffi {
             options: &EngineOptions,
             configure_instance: fn(&EngineOptions, &str, Pin<&mut RuntimeConfiguration>) -> i32,
         ) -> i32;
-        fn startup_layout(self: &EngineRuntime) -> StorageStartupLayout;
+        fn startup_facts(self: &EngineRuntime) -> StorageStartupFacts;
         fn store(self: &RuntimeConfiguration) -> &Store;
         fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
         fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
@@ -394,6 +394,7 @@ pub mod ffi {
         fn open(
             self: Pin<&mut EngineRuntime>,
             role: StorageRole,
+            initialize: bool,
             variables: &StartupVariables,
             prepare_log_output: fn(),
             schema_requests: &SchemaRefreshRequests,
