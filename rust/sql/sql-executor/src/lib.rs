@@ -12,22 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod execute;
+pub use execute::{execute, Cursor, PartitionReader, RowEncoder, StatementReader};
+
 mod gather;
-pub use gather::with_partitions;
+use gather::with_partitions;
 
 use physical_plan::Projection;
-use sql_scalar::{Error, NodeId, Program, Row, Truth, Value};
+use row_data::{Row, Value};
+use sql_scalar::Error;
 
-pub fn matches_filter(program: &Program, filter: &[NodeId], row: &impl Row) -> Result<bool, Error> {
-    for &test in filter {
-        if program.evaluate_row(test, row)?.truth()? != Truth::True {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-pub fn project<'a>(plan: &'a Projection, row: &'a impl Row) -> impl Iterator<Item = Result<Value, Error>> + 'a {
+fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized)) -> impl Iterator<Item = Result<Value, Error>> + 'a {
     plan.projection.iter().map(|&column| plan.expressions.evaluate_row(column, row))
 }
 
@@ -41,7 +36,7 @@ pub trait BatchSource {
 }
 
 /// The storage callback advances until it produces one qualifying output or reaches EOF.
-pub struct Scan<F>(pub F);
+struct Scan<F>(F);
 
 impl<F, R, E> BatchSource for Scan<F>
 where
@@ -62,7 +57,7 @@ where
     }
 }
 
-pub struct Limit<S> {
+struct Limit<S> {
     input: Option<S>,
     remaining: u64,
 }
@@ -92,9 +87,9 @@ impl<S: BatchSource> BatchSource for Limit<S> {
 }
 
 mod nested_loop;
-pub use nested_loop::IndexNestedLoop;
+use nested_loop::IndexNestedLoop;
 
-pub struct FilterProject<'a, S: ?Sized, F> {
+struct FilterProject<'a, S: ?Sized, F> {
     pub input: &'a mut S,
     pub evaluate: F,
 }

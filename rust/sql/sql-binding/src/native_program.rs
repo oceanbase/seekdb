@@ -25,7 +25,7 @@ use crate::types::{BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use crate::{Expression, LiteralForm, RelationId, ValueRef};
 
 #[derive(Debug)]
-pub(crate) enum ProgramError {
+pub enum ProgramError {
     Unsupported,
     Evaluation(sql_scalar::Error),
 }
@@ -36,22 +36,22 @@ impl From<sql_scalar::Error> for ProgramError {
     }
 }
 
-pub(crate) struct Lowering<'a> {
+pub struct Lowering<'a> {
     columns: &'a [u64],
     right_columns: &'a [u64],
     nodes: Vec<Node>,
 }
 
 impl<'a> Lowering<'a> {
-    pub(crate) fn new(columns: &'a [u64]) -> Self {
+    pub fn new(columns: &'a [u64]) -> Self {
         Self::join(columns, &[])
     }
 
-    pub(crate) fn join(columns: &'a [u64], right_columns: &'a [u64]) -> Self {
+    pub fn join(columns: &'a [u64], right_columns: &'a [u64]) -> Self {
         Self { columns, right_columns, nodes: Vec::new() }
     }
 
-    pub(crate) fn finish(self) -> Result<Program, ProgramError> {
+    pub fn finish(self) -> Result<Program, ProgramError> {
         Ok(Program::prepare(self.nodes)?)
     }
 
@@ -61,7 +61,7 @@ impl<'a> Lowering<'a> {
         id
     }
 
-    pub(crate) fn expression(&mut self, expression: &Expression) -> Result<NodeId, ProgramError> {
+    pub fn expression(&mut self, expression: &Expression) -> Result<NodeId, ProgramError> {
         let node = match expression {
             Expression::Null => Node::Constant(Value::Null),
             Expression::Boolean(value) => Node::Constant(Truth::from(*value).into()),
@@ -113,7 +113,7 @@ impl<'a> Lowering<'a> {
         Ok(self.push(node))
     }
 
-    pub(crate) fn predicate(&mut self, predicate: &Predicate) -> Result<NodeId, ProgramError> {
+    pub fn predicate(&mut self, predicate: &Predicate) -> Result<NodeId, ProgramError> {
         let node = match predicate {
             Predicate::Compare { operator, left, right } => {
                 let operator = match operator {
@@ -148,7 +148,7 @@ impl<'a> Lowering<'a> {
         Ok(self.push(node))
     }
 
-    pub(crate) fn assignment(&mut self, expression: &Expression, target: SqlType) -> Result<NodeId, ProgramError> {
+    pub fn assignment(&mut self, expression: &Expression, target: SqlType) -> Result<NodeId, ProgramError> {
         let mut input = self.expression(expression)?;
         if matches!(target, SqlType::Varbinary(_)) {
             input = self.push(Node::ToBinary(input));

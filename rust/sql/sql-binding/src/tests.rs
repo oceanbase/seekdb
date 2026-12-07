@@ -19,7 +19,7 @@ use sql_types::{
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::ScalarType;
-use sql_parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
+use sql_parser::{expression::CastTarget, parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
 
 struct TestCatalog;

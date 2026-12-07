@@ -12,18 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[derive(Clone, Copy)]
-pub struct TableName<'a> {
-    pub database: &'a [u8],
-    pub name: &'a [u8],
-}
-
-pub enum RelationLookup {
-    Table(Table),
-    View(View),
-    Missing,
-    Unsupported,
-}
+pub use catalog_metadata::{Column, ColumnType, ColumnVisibility, RelationLookup, Table, TableName, View};
 
 pub trait CatalogSnapshot {
     type Error;
@@ -75,36 +64,3 @@ pub trait CatalogSnapshot {
         false
     }
 }
-
-pub struct Table {
-    pub id: u64,
-    pub version: i64,
-    pub has_triggers: bool,
-    pub columns: Vec<Column>,
-}
-
-pub struct View {
-    pub id: u64,
-    pub version: i64,
-    pub definition: Vec<u8>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ColumnVisibility {
-    Visible,
-    Invisible,
-    Hidden,
-}
-
-#[derive(Clone)]
-pub struct Column {
-    pub id: u64,
-    pub name: Vec<u8>,
-    pub visibility: ColumnVisibility,
-    pub not_null_for_read: bool,
-    pub auto_increment: bool,
-    pub generated: bool,
-    pub ty: ColumnType,
-}
-
-pub use crate::types::ColumnType;

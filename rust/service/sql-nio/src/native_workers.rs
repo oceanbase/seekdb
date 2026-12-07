@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
-use sql_binding::native_client::{
+use sql_session::native_client::{
     fresh_challenge, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
     NativeConnectionCode, NativeConnectionResult, SessionDefaults,
 };

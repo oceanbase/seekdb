@@ -15,7 +15,7 @@
 
 use std::ptr;
 
-use sql_binding::native_client::{
+use sql_session::native_client::{
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
     NativeConnectionResult as Reply, NativeKeyKind, NativeKeyValue, NativePointColumn,
     NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult,

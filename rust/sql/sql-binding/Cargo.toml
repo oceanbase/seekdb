@@ -5,8 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
-physical-plan = { path = "../physical-plan" }
-sql-executor = { path = "../sql-executor" }
+catalog-metadata = { path = "../../catalog/metadata" }
+sql-logical-plan = { path = "../logical-plan" }
 json = { path = "../../libraries/json" }
 logger = { path = "../../runtime/logger" }
 cxx = "=1.0.202"
@@ -14,8 +14,3 @@ sql-parser = { path = "../sql-parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
 sql-scalar = { path = "../sql-scalar" }
 sql-types = { path = "../../shared/sql-types" }
-table-access = { path = "../../catalog/table-access" }
-
-[target.'cfg(not(target_os = "emscripten"))'.dependencies]
-ring = "0.17"
-subtle = "2.6"

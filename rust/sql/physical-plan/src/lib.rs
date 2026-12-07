@@ -41,3 +41,19 @@ pub struct LimitPlan<I> {
     pub input: I,
     pub count: u64,
 }
+
+/// Scan the outer table and probe the inner secondary index with its key slot.
+/// Each match supplies a primary key for the lookup on the inner base table.
+pub struct IndexJoin<T, I> {
+    pub outer: T,
+    pub inner: T,
+    pub outer_slot: usize,
+    pub index: I,
+}
+
+pub enum ReadSource<T, I> {
+    Table { table: T, access: TableAccess<I> },
+    Join(IndexJoin<T, I>),
+}
+
+pub type PhysicalQuery<T, I> = LimitPlan<ProjectPlan<ReadSource<T, I>>>;

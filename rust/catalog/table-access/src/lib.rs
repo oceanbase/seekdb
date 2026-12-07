@@ -27,11 +27,9 @@ pub mod grants;
 pub mod layout;
 pub mod lock_catalog;
 pub mod partitions;
-pub mod physical;
 mod read;
 pub mod relations;
 pub mod schema_versions;
-mod snapshot_pin;
 pub mod table_create;
 pub mod tables;
 pub mod timezone;
@@ -48,10 +46,10 @@ pub mod point_adapter {
     use std::pin::Pin;
 
     pub use crate::bridge::ffi::EngineStatement;
-    use crate::SavepointStatement;
+    use transactions::SavepointStatement;
 
     pub fn statement<'a>(owner: &'a mut SavepointStatement<'_>) -> Pin<&'a mut EngineStatement> {
-        owner.as_storage().engine
+        crate::ffi::storage_statement(owner.handle())
     }
 }
 
@@ -383,110 +381,21 @@ pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) 
     with_transaction(false, 0, |engine| work(&mut Statement { engine }))
 }
 
-/// An internal write transaction that can span multiple statements. Dropping
-/// its owner before completion rolls back through the physical engine.
-pub struct WriteTransaction {
-    engine: UniquePtr<ffi::EngineTransaction>,
-    unusable: bool,
-}
-
-/// Exclusive access to an engine statement delimited by an implicit savepoint.
-/// Dropping an unfinished statement rolls back its writes.
-pub struct SavepointStatement<'txn> {
-    transaction: &'txn mut WriteTransaction,
-    closed: bool,
-}
-
-impl WriteTransaction {
-    /// Begin with an absolute engine deadline in microseconds.
-    pub fn begin(deadline: i64) -> Result<Self> {
-        if deadline <= 0 {
-            return Err(Error::InvalidArgument);
+impl From<transactions::Error> for Error {
+    fn from(error: transactions::Error) -> Self {
+        match error {
+            transactions::Error::Engine(code) => Self::Engine(code),
+            transactions::Error::InvalidArgument => Self::InvalidArgument,
+            transactions::Error::Unexpected => Self::Unexpected,
+            transactions::Error::TransactionUnusable => Self::TransactionUnusable,
         }
-        Ok(Self {
-            engine: open_transaction(false, deadline)?,
-            unusable: false,
-        })
-    }
-
-    /// Start a transaction associated with a connection and a relative timeout.
-    pub fn begin_for_connection(connection_id: u32, timeout_us: i64) -> Result<Self> {
-        let mut code = 0;
-        let engine = ffi::begin_connected_transaction(connection_id, timeout_us, &mut code);
-        checked(code)?;
-        if engine.is_null() {
-            return Err(Error::Unexpected);
-        }
-        Ok(Self {
-            engine,
-            unusable: false,
-        })
-    }
-
-    /// Take a fresh read-committed snapshot after prior work has finished.
-    pub fn statement(&mut self) -> Result<Statement<'_>> {
-        self.check_usable()?;
-        checked(self.engine.pin_mut().refresh_statement())?;
-        Ok(Statement {
-            engine: self.engine.pin_mut().statement(),
-        })
-    }
-
-    pub fn savepoint_statement(&mut self) -> Result<SavepointStatement<'_>> {
-        self.check_usable()?;
-        checked(self.engine.pin_mut().start_savepoint_statement())?;
-        Ok(SavepointStatement {
-            transaction: self,
-            closed: false,
-        })
-    }
-
-    pub fn commit(mut self) -> Result<()> {
-        self.check_usable()?;
-        checked(self.engine.pin_mut().finish(true))
-    }
-
-    pub fn rollback(mut self) -> Result<()> {
-        checked(self.engine.pin_mut().finish(false))
-    }
-
-    fn check_usable(&self) -> Result<()> {
-        if self.unusable {
-            return Err(Error::TransactionUnusable);
-        }
-        Ok(())
     }
 }
 
-impl SavepointStatement<'_> {
-    pub fn finish(mut self, succeeded: bool) -> Result<()> {
-        self.finish_inner(succeeded)
-    }
-
-    /// Borrow the same snapshot and write marker for internal table operations.
-    pub fn as_storage(&mut self) -> Statement<'_> {
-        Statement {
-            engine: self.transaction.engine.pin_mut().statement(),
-        }
-    }
-
-    fn finish_inner(&mut self, succeeded: bool) -> Result<()> {
-        self.closed = true;
-        let code = self
-            .transaction
-            .engine
-            .pin_mut()
-            .finish_savepoint_statement(succeeded);
-        self.transaction.unusable |= code != 0;
-        checked(code)
-    }
-}
-
-impl Drop for SavepointStatement<'_> {
-    fn drop(&mut self) {
-        if !self.closed {
-            let _ = self.finish_inner(false);
-        }
+impl<'txn> Statement<'txn> {
+    /// Access catalog tuples at the snapshot held by the transaction owner.
+    pub fn from_handle(handle: Pin<&'txn mut transactions::StatementHandle>) -> Self {
+        Self { engine: ffi::storage_statement(handle) }
     }
 }
 
@@ -495,20 +404,10 @@ fn with_transaction<T>(
     deadline: i64,
     work: impl FnOnce(Pin<&mut ffi::EngineStatement>) -> Result<T>,
 ) -> Result<T> {
-    let mut tx = open_transaction(read_only, deadline)?;
-    let result = work(tx.pin_mut().statement());
-    let finish = checked(tx.pin_mut().finish(!read_only && result.is_ok()));
-    result.and_then(|value| finish.map(|()| value))
-}
-
-fn open_transaction(read_only: bool, deadline: i64) -> Result<UniquePtr<ffi::EngineTransaction>> {
-    let mut code = 0;
-    let tx = ffi::begin_transaction(read_only, deadline, &mut code);
-    checked(code)?;
-    if tx.is_null() {
-        return Err(Error::Unexpected);
-    }
-    Ok(tx)
+    let mut tx = transactions::WriteTransaction::open(read_only, deadline)?;
+    let result = work(ffi::storage_statement(tx.current_statement()?));
+    let finish = if !read_only && result.is_ok() { tx.commit() } else { tx.rollback() };
+    result.and_then(|value| finish.map(|()| value).map_err(Into::into))
 }
 
 /// Retry only the snapshot read and lock acquisition. Delivery can mutate the scheduler
@@ -521,22 +420,22 @@ fn read_for_update<T>(
     let mut deadline = 0;
     let mut delay_ms = 1;
     loop {
-        let mut tx = open_transaction(false, deadline)?;
-        let engine = tx.pin_mut().statement();
+        let mut tx = transactions::WriteTransaction::open(false, deadline)?;
+        let engine = ffi::storage_statement(tx.current_statement()?);
         deadline = engine.deadline_micros();
         match lock(&mut Statement { engine }) {
             Ok(rows) => {
                 let delivered = deliver(rows);
-                let finish = checked(tx.pin_mut().finish(true));
+                let finish = tx.commit().map_err(Into::into);
                 return delivered.and(finish);
             }
             Err(Error::Engine(ROW_LOCK_CONFLICT)) => {
-                checked(tx.pin_mut().finish(false))?;
+                tx.rollback()?;
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 delay_ms = (delay_ms + 1).min(10);
             }
             Err(error) => {
-                let _ = tx.pin_mut().finish(false);
+                let _ = tx.rollback();
                 return Err(error);
             }
         }

@@ -885,7 +885,7 @@ struct ReactorOptions<'a> {
     disable_tcp: bool,
     invited_common_names: &'a [u8],
     local_run_dir: &'a Path,
-    session_defaults: sql_binding::native_client::SessionDefaults,
+    session_defaults: sql_session::native_client::SessionDefaults,
 }
 
 pub struct NativeListenerOptions<'a> {
@@ -894,7 +894,7 @@ pub struct NativeListenerOptions<'a> {
     pub io_threads: usize,
     pub tls_config: Option<Arc<rustls::ServerConfig>>,
     pub invited_common_names: &'a [u8],
-    pub session_defaults: sql_binding::native_client::SessionDefaults,
+    pub session_defaults: sql_session::native_client::SessionDefaults,
 }
 
 impl NioReactor {

@@ -3814,12 +3814,11 @@ impl EncodedExpressions {
                 } => ffi::SourceBinding {
                     id: id.0,
                     kind: match kind {
-                        sql_parser::JoinKind::Inner => ffi::SourceKind::Inner,
-                        sql_parser::JoinKind::Straight => ffi::SourceKind::Straight,
-                        sql_parser::JoinKind::Left => ffi::SourceKind::Left,
-                        sql_parser::JoinKind::Right => ffi::SourceKind::Right,
-                        sql_parser::JoinKind::Full => ffi::SourceKind::Full,
-                        _ => unreachable!("parser produced a join kind"),
+                        sql_logical_plan::JoinKind::Inner => ffi::SourceKind::Inner,
+                        sql_logical_plan::JoinKind::Straight => ffi::SourceKind::Straight,
+                        sql_logical_plan::JoinKind::Left => ffi::SourceKind::Left,
+                        sql_logical_plan::JoinKind::Right => ffi::SourceKind::Right,
+                        sql_logical_plan::JoinKind::Full => ffi::SourceKind::Full,
                     },
                     table: 0,
                     left: left.0,

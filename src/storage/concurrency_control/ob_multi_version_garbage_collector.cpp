@@ -17,7 +17,7 @@
 #include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/concurrency_control/ob_multi_version_garbage_collector.h"
-#include "rust/table_access.h"
+#include "rust/transactions.h"
 #include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx/ob_trans_service.h"

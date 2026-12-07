@@ -14,7 +14,9 @@ _CXX_TARGET_OS = {
 }
 
 MODULES = {
+    "transactions": {"package": "//rust/transaction/transactions", "bridge": "src/bridge.rs", "headers": ["include/transaction.h"]},
     "table-access": {
+        "deps": [":transactions_headers"],
         "package": "//rust/catalog/table-access",
         "bridge": "src/bridge.rs",
         "headers": [
@@ -105,8 +107,7 @@ MODULES = {
         "deps": [":sql_parser_headers"],
     },
     "native-sql": {
-        "package": "//rust/sql/sql-binding",
-        
+        "package": "//rust/service/session",
         "bridge": "src/native_bridge.rs",
         "headers": ["include/native_catalog.h", "include/native_transaction.h"],
     },

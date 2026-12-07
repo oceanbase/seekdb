@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::role_state::{Role, RoleState, StartupRecovery};
 use config::startup::{self, Action, Options, ServerRole};
-use sql_binding::native_client::{ConnectionId, SessionOverrides};
+use sql_session::native_client::{ConnectionId, SessionOverrides};
 use sql_nio::platform_process::{
     configure_standalone_signals, local_utc_offset_seconds, open_embedded_client_lease,
     prepare_process_directory, publish_server_ready, system_identity, try_lock_embedded_client_lease,

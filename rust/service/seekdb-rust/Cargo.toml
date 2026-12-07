@@ -30,6 +30,7 @@ sql-command = { path = "../sql-command" }
 sql-scalar = { path = "../../sql/sql-scalar", features = ["cxx"] }
 pl-runtime = { path = "../../sql/pl-runtime" }
 sql-binding = { path = "../../sql/sql-binding" }
+sql-session = { path = "../session" }
 regex-engine = { path = "../../libraries/regex-engine" }
 xml-parser = { path = "../../libraries/xml-parser" }
 compression = { path = "../../libraries/compression" }

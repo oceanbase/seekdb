@@ -1,0 +1,8 @@
+[package]
+name = "table-scan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+sql-types = { path = "../../shared/sql-types" }

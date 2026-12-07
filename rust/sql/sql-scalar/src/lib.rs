@@ -1064,8 +1064,17 @@ impl Program {
         self.evaluate_input(root, &|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), context)
     }
 
-    pub fn evaluate_row(&self, root: NodeId, row: &impl Row) -> Result<Value, Error> {
+    pub fn evaluate_row(&self, root: NodeId, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
         self.evaluate_input(root, &|slot| Ok(row.value(slot)?.into_owned()), TemporalContext::default())
+    }
+
+    pub fn matches_filter(&self, filter: &[NodeId], row: &(impl Row + ?Sized)) -> Result<bool, Error> {
+        for &test in filter {
+            if self.evaluate_row(test, row)?.truth()? != Truth::True {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn evaluate_input(

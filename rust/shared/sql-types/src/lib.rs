@@ -14,6 +14,7 @@
 
 //! Logical SQL types shared by binders and scalar execution.
 
+pub mod column;
 pub mod collation;
 mod ddl_history;
 

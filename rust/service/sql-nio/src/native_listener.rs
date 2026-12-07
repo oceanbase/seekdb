@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use config::config;
-use sql_binding::native_client::SessionDefaults;
+use sql_session::native_client::SessionDefaults;
 
 use crate::reactor::{build_tls_server_config, NativeListenerOptions, NioReactor, LOCAL_RUN_DIR};
 use crate::transport::TcpKeepaliveConfig;

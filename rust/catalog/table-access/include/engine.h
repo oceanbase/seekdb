@@ -21,6 +21,7 @@
 #include <optional>
 #include <utility>
 #include "rust/cxx.h"
+#include "rust/transaction/transactions/include/transaction.h"
 
 namespace oceanbase::transaction
 {
@@ -279,29 +280,10 @@ private:
 int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
     rust::Slice<const ColumnName> fields, const ReadKey &key, RowVisitor &visitor) noexcept;
 
-class EngineTransaction
+inline EngineStatement &storage_statement(StatementHandle &statement) noexcept
 {
-public:
-  ~EngineTransaction();
-  EngineStatement &statement() noexcept;
-  int32_t refresh_statement() noexcept;
-  int32_t start_savepoint_statement() noexcept;
-  int32_t finish_savepoint_statement(bool succeeded) noexcept;
-  transaction::ObTxDesc *descriptor() const noexcept;
-  int32_t finish(bool commit) noexcept;
-
-private:
-  friend std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
-  friend std::unique_ptr<EngineTransaction> begin_connected_transaction(
-      uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
-  struct State;
-  explicit EngineTransaction(std::unique_ptr<State> state);
-  std::unique_ptr<State> state_;
-};
-
-std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
-std::unique_ptr<EngineTransaction> begin_connected_transaction(
-    uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
+  return statement;
+}
 
 int32_t read_freeze_bounds(uint64_t &latest_frozen, uint64_t &latest_pin) noexcept;
 int32_t read_freeze_schema_version(uint64_t scn, int64_t &version) noexcept;

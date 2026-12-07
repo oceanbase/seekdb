@@ -13,45 +13,15 @@
 // limitations under the License.
 
 mod aggregate;
+mod logical_plan;
+mod optimizer;
 mod arithmetic;
 mod array;
 mod bridge;
 mod case;
-mod catalog_grants;
-mod catalog_revision;
 mod constraint;
-mod connection_id;
-mod core_history;
-mod catalog_integer_defaults;
 pub mod catalog;
-mod runtime_settings;
-mod native_auth;
-mod native_principal;
-mod native_bridge;
-pub mod native_catalog;
-mod native_columns;
-mod native_connection;
-mod native_session_variables;
-mod native_ddl;
-mod native_mutation;
-mod native_program;
-mod native_query;
-mod native_join;
-mod native_select;
-pub mod native_transaction;
-/// Native command inputs and outputs shared with the MySQL service.
-pub mod native_client {
-    pub use crate::connection_id::ConnectionId;
-    #[cfg(not(target_os = "emscripten"))]
-    pub use crate::native_auth::fresh_challenge;
-    pub use crate::native_auth::{open_authenticated_connection, LoginRequest};
-    pub use crate::native_bridge::ffi::{
-        NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
-        NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult,
-    };
-    pub use crate::native_connection::NativeConnection;
-    pub use crate::native_session_variables::{SessionDefaults, SessionOverrides};
-}
+pub mod native_program;
 mod cte;
 mod defaults;
 mod delete;
@@ -73,7 +43,7 @@ mod set;
 mod sources;
 mod tail;
 mod temporal;
-pub mod types;
+pub use sql_types::column as types;
 mod update;
 mod values;
 mod vector;
@@ -94,7 +64,7 @@ use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLoo
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
-use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
+use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use temporal::{
     BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
@@ -128,7 +98,11 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use sources::{Source, SourceId, Sources};
+pub use logical_plan::{
+    BitwiseOperator, BoundQuery, BoundRelation, BoundStatement, BoundTable, BoundValuesColumn,
+    BoundWriteFrom, ConcatSyntax, Expression, OutputColumn, Source, Sources,
+};
+pub use sql_logical_plan::{BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -190,6 +164,12 @@ pub struct QueryContext<'a> {
     pub(crate) max_allowed_packet: Option<i64>,
 }
 
+impl<'a> QueryContext<'a> {
+    pub fn for_session(default_database: &'a [u8], native_parallel_hint: bool) -> Self {
+        Self { default_database, native_parallel_hint, ..Self::default() }
+    }
+}
+
 impl Default for QueryContext<'_> {
     fn default() -> Self {
         Self {
@@ -249,41 +229,6 @@ pub struct StatementContext<'a> {
     pub safe_updates: bool,
 }
 
-pub enum BoundStatement<'sql, E> {
-    Query(BoundQuery<'sql>),
-    Delete(BoundDelete<'sql, E>),
-    Insert(BoundInsert<'sql, E>),
-    Update(BoundUpdate<'sql, E>),
-}
-
-pub struct BoundWriteFrom<'sql> {
-    pub common_tables: Vec<BoundCommonTable<'sql>>,
-    pub relations: Vec<BoundRelation<'sql>>,
-    pub sources: Sources,
-    pub subqueries: Vec<BoundQuery<'sql>>,
-}
-
-pub struct BoundQuery<'sql> {
-    pub options: SelectOptions,
-    pub(crate) hints: options::QueryHints<'sql>,
-    pub lock: Option<QueryLock>,
-    pub output_target: Option<OutputTarget<'sql>>,
-    pub projection: Vec<OutputColumn<'sql>>,
-    pub relations: Vec<BoundRelation<'sql>>,
-    pub sources: Sources,
-    pub filter: Vec<Predicate>,
-    pub named_window_columns: Vec<ValueRef>,
-    pub grouping: Option<BoundGrouping>,
-    pub having: Vec<Predicate>,
-    pub warnings: Vec<BindingWarning>,
-    pub order: Vec<BoundOrder>,
-    pub limit: Option<BoundLimit>,
-    pub(crate) approximate: Option<vector::BoundApproximate>,
-    pub subqueries: Vec<BoundQuery<'sql>>,
-    pub common_tables: Vec<BoundCommonTable<'sql>>,
-    pub set: Option<Box<BoundSet<'sql>>>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QueryUse {
     Select,
@@ -307,250 +252,6 @@ impl QueryUse {
             (Self::Select, _) => false,
             (_, IntoRestriction::Nested) | (Self::Derived, IntoRestriction::Derived) => true,
             _ => context.allow_into,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct BoundValuesColumn {
-    pub type_cell: usize,
-    pub ty: ColumnType,
-}
-
-pub enum BoundRelation<'sql> {
-    Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
-    Generator { argument: Expression, alias: Cow<'sql, [u8]>, name: &'sql [u8], generated_id: Option<i64> },
-    Unnest { name: &'sql [u8], columns: Vec<(&'sql [u8], Expression)> },
-    JsonTable(sources::BoundJsonTable<'sql>),
-    Table(BoundTable<'sql>),
-    View {
-        table: BoundTable<'sql>,
-        query: Box<BoundQuery<'sql>>,
-    },
-    Derived {
-        query: Box<BoundQuery<'sql>>,
-        alias: Cow<'sql, [u8]>,
-        anonymous_id: Option<i64>,
-        column_aliases: Vec<&'sql [u8]>,
-        snapshot: Option<Box<Expression>>,
-        hybrid_search: bool,
-        lateral: bool,
-    },
-    CommonTable {
-        reference: CommonTableRef,
-        name: &'sql [u8],
-        alias: Option<&'sql [u8]>,
-    },
-    WorkingTable {
-        database: Vec<u8>,
-        name: Vec<u8>,
-        alias: Option<&'sql [u8]>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RelationId(pub usize);
-
-pub struct BoundTable<'sql> {
-    pub id: u64,
-    pub version: i64,
-    pub database: Vec<u8>,
-    pub name: Vec<u8>,
-    pub alias: Option<&'sql [u8]>,
-    pub database_explicit: bool,
-    pub(crate) index_hints: Option<options::TableIndexHints<'sql>>,
-    pub(crate) sampling: Option<options::Sampling>,
-    pub(crate) snapshot: Option<Box<Expression>>,
-    pub(crate) partitions: Option<Box<PartitionSelection>>,
-}
-
-pub struct OutputColumn<'sql> {
-    pub expression: Expression,
-    pub source_name: Cow<'sql, [u8]>,
-    pub display_name: Cow<'sql, [u8]>,
-    pub from_star: bool,
-    pub explicit_alias: bool,
-    pub parameter_template: Option<Box<ProjectionTemplate>>,
-}
-
-#[derive(Clone, PartialEq)]
-pub enum Expression {
-    Null,
-    Literal(Box<BoundLiteral>),
-    TemporalLiteral(BoundTemporalLiteral),
-    DateUnit(Vec<u8>),
-    UserVariable(Vec<u8>),
-    Boolean(bool),
-    Parameter(BoundParameter),
-    Column(ValueRef),
-    DefaultColumn(Box<Expression>),
-    InsertedValue(ColumnRef),
-    InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
-    OuterColumn { levels: usize, value: ValueRef },
-    OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
-    Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
-    Quantified { query: Box<Expression>, any: bool },
-    SignedInteger {
-        value: i64,
-        length: i16,
-        precision: i16,
-    },
-    UnsignedInteger {
-        value: u64,
-        length: i16,
-        precision: i16,
-    },
-    Arithmetic(Box<Arithmetic>),
-    Negate(Box<Expression>),
-    LambdaParameter(usize),
-    ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Numeric {
-        function: sql_parser::expression::NumericFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Truncate { operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Power { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Logarithm { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    StringEdit {
-        function: sql_parser::expression::StringEditFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    Trim {
-        function: sql_parser::expression::TrimFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    StringLength {
-        kind: sql_parser::expression::StringLengthKind,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    StringInteger {
-        function: sql_parser::expression::StringIntegerFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-    },
-    JsonDocument {
-        function: sql_parser::expression::JsonDocumentFunction,
-        name: Box<[u8]>,
-        operands: Box<[Expression]>,
-        ty: Option<ColumnType>,
-        returning_collation: u16,
-    },
-    CaseConversion { uppercase: bool, name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },
-    NullIf { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    MatchAgainst {
-        mode: sql_parser::FulltextMode,
-        columns: Box<[ValueRef]>,
-        search: Box<Expression>,
-    },
-    ElasticMatch {
-        columns: Box<[(ValueRef, Expression)]>,
-        search: Box<Expression>,
-        options: Box<Expression>,
-    },
-    MatchScore,
-    MapCall { function: MapFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Cast {
-        value: Box<Expression>,
-        target: CastTarget,
-        output: CastOutput,
-    },
-    Collate { value: Box<Expression>, collation: u16, ty: Option<ColumnType> },
-    Case(Box<BoundCase>),
-    Aggregate(Box<Aggregate>),
-    Window(Box<Window>),
-    Predicate(Box<Predicate>),
-    Row(Vec<Expression>),
-    OutputColumn {
-        index: usize,
-        ty: Option<ColumnType>,
-    },
-}
-
-#[derive(Clone, PartialEq)]
-pub struct BoundLiteral {
-    pub bytes: Box<[u8]>,
-    pub ty: ColumnType,
-    pub form: LiteralForm,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum ConcatSyntax<Name> {
-    Function(Name),
-    Operator,
-    WithSeparator(Name),
-}
-
-impl ConcatSyntax<&str> {
-    fn own_names(self) -> ConcatSyntax<Box<[u8]>> {
-        match self {
-            Self::Function(name) => ConcatSyntax::Function(name.as_bytes().into()),
-            Self::Operator => ConcatSyntax::Operator,
-            Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum LiteralForm {
-    Double,
-    Text,
-    Hex,
-    Decimal,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BitwiseOperator {
-    And,
-    Or,
-    Xor,
-    ShiftLeft,
-    ShiftRight,
-    Not,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub struct ColumnRef {
-    pub relation: RelationId,
-    /// Catalog column identifier for a base table, output ordinal for a derived table.
-    pub id: u64,
-    pub ty: ColumnType,
-    pub generated: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum ValueRef {
-    Column(ColumnRef),
-    Coalesced { index: usize, ty: ColumnType },
-}
-
-impl ValueRef {
-    pub fn ty(self) -> ColumnType {
-        match self {
-            Self::Column(column) => column.ty,
-            Self::Coalesced { ty, .. } => ty,
-        }
-    }
-
-    fn extend_null(&mut self) {
-        match self {
-            Self::Column(column) => column.ty.nullable = true,
-            Self::Coalesced { ty, .. } => ty.nullable = true,
         }
     }
 }

@@ -92,7 +92,7 @@
 Check the relevant `seekdb_test` cases when a PR can affect any behavior
 below. The listed paths are examples.
 
-- Instance parameter definitions in `rust/config/parameters.yaml`, or code
+- Instance parameter definitions in `rust/runtime/config/parameters.yaml`, or code
   that changes a parameter's default, accepted values, or when it takes
   effect.
 - Global or session variable definitions in

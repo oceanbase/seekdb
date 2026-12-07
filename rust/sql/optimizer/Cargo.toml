@@ -1,0 +1,12 @@
+[package]
+name = "sql-optimizer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+physical-plan = { path = "../physical-plan" }
+row-data = { path = "../../shared/row-data" }
+sql-binding = { path = "../sql-binding" }
+sql-logical-plan = { path = "../logical-plan" }
+sql-types = { path = "../../shared/sql-types" }

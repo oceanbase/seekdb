@@ -45,6 +45,7 @@
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "rust/config.h"
 #include "rust/table_access.h"
+#include "rust/transactions.h"
 #include "storage/tx/ob_id_service.h"
 #include "storage/tx/ob_trans_service.h"
 #include "share/inner_table/ob_inner_table_schema.h"

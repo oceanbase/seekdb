@@ -13,15 +13,14 @@
 // limitations under the License.
 
 use crate::catalog::TabletMappings;
-use crate::physical::{Cell, index_search::{self, Bound, ColumnOrder, Datum}};
+use table_scan::{Cell, index_search::{self, Bound, ColumnOrder, Datum}};
 use crate::read::RowVisitor;
 use crate::{
-    checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
+    checked, parse_watermark, renew_watermark, write_transaction, Error, Result,
 };
 use crate::catalog_bootstrap::{bootstrap_system_catalog, provisional_system_variables};
 use crate::catalog_publication::{CatalogRevisionClock, PublicationEpoch, StreamReadiness};
 use crate::catalog::{catalog_role_active, set_catalog_role_active};
-use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
 
@@ -973,16 +972,14 @@ pub(crate) mod ffi {
         unsafe fn read_index_cell<'a>(
             self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
         ) -> i32;
-        type EngineTransaction;
         fn prepare_next_transaction_id(ready: &mut bool) -> i32;
         type TransactionSlot;
         #[namespace = "oceanbase::transaction"]
-        type ObTxDesc;
+        type ObTxDesc = transactions::ObTxDesc;
         fn install_transaction(
             slot: Pin<&mut TransactionSlot>,
             owner: Box<WriteTransaction>,
         ) -> i32;
-        fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
         fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
         fn register_catalog_change(self: Pin<&mut EngineStatement>) -> i32;
@@ -999,21 +996,8 @@ pub(crate) mod ffi {
         ) -> i32;
         type EngineCell;
         type TimestampSource;
-        fn begin_transaction(
-            read_only: bool,
-            deadline: i64,
-            code: &mut i32,
-        ) -> UniquePtr<EngineTransaction>;
-        fn begin_connected_transaction(
-            connection_id: u32,
-            timeout_us: i64,
-            code: &mut i32,
-        ) -> UniquePtr<EngineTransaction>;
-        fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
-        fn refresh_statement(self: Pin<&mut EngineTransaction>) -> i32;
-        fn start_savepoint_statement(self: Pin<&mut EngineTransaction>) -> i32;
-        fn finish_savepoint_statement(self: Pin<&mut EngineTransaction>, succeeded: bool) -> i32;
-        fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
+        type StatementHandle = transactions::StatementHandle;
+        fn storage_statement(handle: Pin<&mut StatementHandle>) -> Pin<&mut EngineStatement>;
         fn deadline_micros(self: &EngineStatement) -> i64;
         fn create_savepoint(self: Pin<&mut EngineStatement>, savepoint: &mut i64) -> i32;
         fn rollback_to_savepoint(self: Pin<&mut EngineStatement>, savepoint: i64) -> i32;
@@ -1113,16 +1097,12 @@ pub(crate) mod ffi {
         fn wake(self: &StreamReadiness);
         fn wait_once(self: &StreamReadiness, version: i64, deadline_us: i64,
                      output: &mut StreamReadinessSnapshot, ready: &mut bool) -> i32;
-        type SnapshotPin;
         fn resolve_catalog_baseline(cached: i64, resolved: &mut i64) -> i32;
         fn refresh_runtime_catalog(storage: Pin<&mut CatalogRefreshStorage>) -> i32;
         fn read_async_vector_presence(version: i64, present: &mut bool) -> i32;
         fn refresh_change_stream_catalog(storage: Pin<&mut ChangeStreamCatalog>, iter_ready: &mut bool) -> i32;
         fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
         fn apply_catalog_replay_keys(storage: Pin<&mut CatalogDeltaStorage>) -> i32;
-        fn reserve_storage_snapshot() -> Box<SnapshotPin>;
-        fn set_snapshot(self: &mut SnapshotPin, scn: i64);
-        fn minimum_storage_snapshot() -> i64;
         fn provisional_system_variables(
             inputs: &RuntimeVariableInputs, rows: &mut Vec<BootstrapVariableRow>,
         ) -> i32;
@@ -1913,9 +1893,12 @@ impl TabletMappings {
     }
 }
 
+// Keeps the stream plugin's Rust-owned CXX slot separate from the native transaction API.
+pub(crate) struct WriteTransaction(transactions::WriteTransaction);
+
 fn start_write_transaction(slot: Pin<&mut ffi::TransactionSlot>, deadline: i64) -> i32 {
-    match WriteTransaction::begin(deadline) {
-        Ok(owner) => ffi::install_transaction(slot, Box::new(owner)),
+    match transactions::WriteTransaction::begin(deadline) {
+        Ok(owner) => ffi::install_transaction(slot, Box::new(WriteTransaction(owner))),
         Err(error) => error.code(),
     }
 }
@@ -1924,13 +1907,13 @@ impl WriteTransaction {
     // The dispatcher publishes the descriptor once, then joins all plugin
     // workers before it borrows another statement or consumes the owner.
     fn plugin_descriptor(&self) -> *mut ffi::ObTxDesc {
-        self.engine.descriptor()
+        self.0.descriptor()
     }
 
     fn publish_batch_progress(&mut self, commit_version: i64) -> i32 {
-        self.statement()
-            .and_then(|mut statement| {
-                crate::watermark::publish_applied_scn(&mut statement, commit_version)
+        self.0.statement().map_err(Error::from)
+            .and_then(|handle| {
+                crate::watermark::publish_applied_scn(&mut crate::Statement::from_handle(handle), commit_version)
             })
             .err()
             .map_or(0, Error::code)
@@ -1942,14 +1925,9 @@ impl WriteTransaction {
     reason = "CXX transfers the transaction owner back to Rust"
 )]
 fn finish_write_transaction(owner: Box<WriteTransaction>, commit: bool) -> i32 {
-    let owner = *owner;
-    (if commit {
-        owner.commit()
-    } else {
-        owner.rollback()
-    })
-    .err()
-    .map_or(0, Error::code)
+    let owner = owner.0;
+    (if commit { owner.commit() } else { owner.rollback() })
+        .err().map_or(0, transactions::Error::code)
 }
 
 fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
@@ -2089,7 +2067,7 @@ fn read_simple_table_history(
 ) -> i32 {
     use crate::read::{copy_text, read_transaction_before};
 
-    let partition = |definition: crate::tables::Partition<'_>| {
+    let partition = |definition: crate::tables::Partition<'_>| -> Result<_> {
         Ok(ffi::TablePartition {
             function: definition.function,
             count: definition.count,

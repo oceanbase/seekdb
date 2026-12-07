@@ -13,7 +13,7 @@
 // limitations under the License.
 //! MySQL diagnostics derived from the shared error definitions at build time.
 
-use sql_binding::native_client::{NativeConnectionCode as Code, NativeConnectionResult as Reply};
+use sql_session::native_client::{NativeConnectionCode as Code, NativeConnectionResult as Reply};
 
 pub(crate) struct WireDiagnostic {
     pub(crate) number: u16,

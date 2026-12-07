@@ -18,6 +18,9 @@ use std::{
     ops::Range,
 };
 
+use crate::{Source, SourceId, Sources};
+use sql_logical_plan::{CoalescedColumn, JoinKey};
+
 use sql_parser::{
     query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
     JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
@@ -64,9 +67,6 @@ impl GeneratedSourceKind {
         }
     }
 }
-
-#[derive(Clone, Copy)]
-pub struct SourceId(pub usize);
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
@@ -189,54 +189,17 @@ impl<'sql> BoundUnnest<'sql> {
     }
 }
 
-pub struct Sources {
-    pub nodes: Vec<(SourceId, Source)>,
-    pub roots: Vec<SourceId>,
-}
-
-pub enum Source {
-    Table(RelationId),
-    Join {
-        kind: JoinKind,
-        left: SourceId,
-        right: SourceId,
-        conditions: Vec<Predicate>,
-        keys: Vec<JoinKey>,
-    },
-}
-
-pub struct JoinKey {
-    pub name: Vec<u8>,
-    pub coalesced: Option<CoalescedColumn>,
-}
-
-pub struct CoalescedColumn {
-    pub index: usize,
-    pub left: ValueRef,
-    pub right: ValueRef,
-    ty: ColumnType,
-}
-
-impl CoalescedColumn {
-    fn common_type(left: ValueRef, right: ValueRef, collation: u16) -> Option<ColumnType> {
-        let mut ty = left.ty();
-        let other = right.ty();
-        if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
-            let values = [Expression::Column(left), Expression::Column(right)];
-            return crate::scalar::conditional_label_type(values.iter(), collation);
-        }
-        ty.precision = ty.precision.max(other.precision);
-        ty.length = ty.length.max(other.length);
-        ty.nullable |= other.nullable;
-        Some(ty)
+fn coalesced_column_type(left: ValueRef, right: ValueRef, collation: u16) -> Option<ColumnType> {
+    let mut ty = left.ty();
+    let other = right.ty();
+    if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
+        let values = [Expression::Column(left), Expression::Column(right)];
+        return crate::scalar::conditional_label_type(values.iter(), collation);
     }
-
-    fn value(&self) -> ValueRef {
-        ValueRef::Coalesced {
-            index: self.index,
-            ty: self.ty,
-        }
-    }
+    ty.precision = ty.precision.max(other.precision);
+    ty.length = ty.length.max(other.length);
+    ty.nullable |= other.nullable;
+    Some(ty)
 }
 
 pub(crate) struct SourceInput<'sql> {
@@ -1309,6 +1272,14 @@ impl<'sql> JoinInput<'sql> {
         for table in &mut scope[nullable] {
             table.null_extended = true;
         }
+        let kind = match kind {
+            JoinKind::Inner => sql_logical_plan::JoinKind::Inner,
+            JoinKind::Straight => sql_logical_plan::JoinKind::Straight,
+            JoinKind::Left => sql_logical_plan::JoinKind::Left,
+            JoinKind::Right => sql_logical_plan::JoinKind::Right,
+            JoinKind::Full => sql_logical_plan::JoinKind::Full,
+            _ => return Ok(None),
+        };
         Ok(Some(Source::Join {
             kind,
             left,
@@ -1380,7 +1351,7 @@ impl<'sql> JoinInput<'sql> {
                 right: Expression::Column(right),
             });
             let coalesced = if self.kind == JoinKind::Full {
-                let Some(ty) = CoalescedColumn::common_type(left, right, context.connection_collation) else {
+                let Some(ty) = coalesced_column_type(left, right, context.connection_collation) else {
                     return Ok(None);
                 };
                 let index = *next_coalesced;

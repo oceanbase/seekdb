@@ -27,7 +27,7 @@ memory-transport = []
 cxx = "1"
 compression = { path = "../../libraries/compression" }
 config = { path = "../../runtime/config" }
-sql-binding = { path = "../../sql/sql-binding" }
+sql-session = { path = "../session" }
 # Direct-indexed storage for the reactor's mio Token -> connection hot table.
 slab = "0.4"
 # TLS for the MySQL channel. default-features=false drops the aws-lc-rs

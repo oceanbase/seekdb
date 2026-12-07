@@ -231,6 +231,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
+name = "catalog-metadata"
+version = "0.1.0"
+dependencies = [
+ "sql-types",
+]
+
+[[package]]
 name = "cc"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1318,6 +1325,7 @@ name = "pl-runtime"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "row-data",
  "sql-decimal",
  "sql-parser",
  "sql-scalar",
@@ -1542,6 +1550,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "row-data"
+version = "0.1.0"
+dependencies = [
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
 name = "rpc"
 version = "0.1.0"
 dependencies = [
@@ -1686,6 +1702,7 @@ dependencies = [
  "sql-nio",
  "sql-parser",
  "sql-scalar",
+ "sql-session",
  "standby-rpc",
  "storage-io",
  "table-access",
@@ -1855,18 +1872,15 @@ dependencies = [
 name = "sql-binding"
 version = "0.1.0"
 dependencies = [
+ "catalog-metadata",
  "cxx",
  "json",
  "logger",
- "physical-plan",
- "ring",
  "sql-decimal",
- "sql-executor",
+ "sql-logical-plan",
  "sql-parser",
  "sql-scalar",
  "sql-types",
- "subtle",
- "table-access",
 ]
 
 [[package]]
@@ -1892,7 +1906,15 @@ name = "sql-executor"
 version = "0.1.0"
 dependencies = [
  "physical-plan",
+ "row-data",
  "sql-scalar",
+]
+
+[[package]]
+name = "sql-logical-plan"
+version = "0.1.0"
+dependencies = [
+ "sql-types",
 ]
 
 [[package]]
@@ -1908,9 +1930,20 @@ dependencies = [
  "rustls-pki-types",
  "slab",
  "socket2",
- "sql-binding",
+ "sql-session",
  "windows-sys 0.61.2",
  "x509-parser",
+]
+
+[[package]]
+name = "sql-optimizer"
+version = "0.1.0"
+dependencies = [
+ "physical-plan",
+ "row-data",
+ "sql-binding",
+ "sql-logical-plan",
+ "sql-types",
 ]
 
 [[package]]
@@ -1928,8 +1961,31 @@ name = "sql-scalar"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "row-data",
  "sql-decimal",
  "sql-types",
+]
+
+[[package]]
+name = "sql-session"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "cxx",
+ "logger",
+ "physical-plan",
+ "ring",
+ "row-data",
+ "sql-binding",
+ "sql-executor",
+ "sql-optimizer",
+ "sql-parser",
+ "sql-scalar",
+ "sql-types",
+ "subtle",
+ "table-access",
+ "table-scan",
+ "transactions",
 ]
 
 [[package]]
@@ -2100,6 +2156,15 @@ dependencies = [
  "cxx",
  "json",
  "sql-decimal",
+ "sql-types",
+ "table-scan",
+ "transactions",
+]
+
+[[package]]
+name = "table-scan"
+version = "0.1.0"
+dependencies = [
  "sql-types",
 ]
 
@@ -2373,6 +2438,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "transactions"
+version = "0.1.0"
+dependencies = [
+ "cxx",
 ]
 
 [[package]]
