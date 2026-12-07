@@ -94,6 +94,7 @@ public:
   OB_INLINE void set_ntp_offset(int64_t offset) { ntp_offset_ = offset; }
   OB_INLINE int64_t get_ntp_offset() const { return ntp_offset_; }
   int64_t get_timeout_remain() const;
+  static int64_t deadline_for_thread();
   static int64_t remaining_timeout_for_thread();
   bool is_timeout() const;
 

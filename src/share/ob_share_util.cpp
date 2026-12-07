@@ -53,8 +53,7 @@ int ObShareUtil::set_default_timeout_ctx(ObTimeoutCtx &ctx, const int64_t defaul
   int64_t abs_timeout_ts = ctx.get_abs_timeout();
   if (abs_timeout_ts <= 0) {
     // A thread without a request worker uses the storage operation default.
-    const auto *worker = lib::Worker::self_;
-    const int64_t worker_timeout_ts = worker != nullptr ? worker->get_timeout_ts() : INT64_MAX;
+    const int64_t worker_timeout_ts = lib::Worker::deadline_for_thread();
     abs_timeout_ts = worker_timeout_ts > 0 && worker_timeout_ts < INT64_MAX
         ? worker_timeout_ts
         : ObTimeUtility::current_time() + default_timeout;

@@ -94,10 +94,15 @@ int64_t Worker::get_timeout_remain() const
   return timeout_ts_ - ObTimeUtility::current_time();
 }
 
-int64_t Worker::remaining_timeout_for_thread()
+int64_t Worker::deadline_for_thread()
 {
   const auto *worker = self_;
-  return worker != nullptr ? worker->get_timeout_remain() : INT64_MAX - ObTimeUtility::current_time();
+  return worker != nullptr ? worker->get_timeout_ts() : INT64_MAX;
+}
+
+int64_t Worker::remaining_timeout_for_thread()
+{
+  return deadline_for_thread() - ObTimeUtility::current_time();
 }
 
 bool Worker::is_timeout() const

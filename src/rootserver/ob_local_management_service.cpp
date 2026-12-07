@@ -32,6 +32,7 @@
 
 #include "share/ob_core_table_cells.h"
 #include "share/ob_share_util.h"
+#include "lib/worker.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_version_parser.h"
 #include "share/system_variable/ob_system_variable_alias.h"
@@ -2472,7 +2473,7 @@ std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
     int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept
 {
   using namespace common;
-  code = share::local_ddl_serial_mutex().lock(THIS_WORKER.get_timeout_ts());
+  code = share::local_ddl_serial_mutex().lock(lib::Worker::deadline_for_thread());
   if (code != OB_SUCCESS) {
     return nullptr;
   }

@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "ob_mds_allocator.h"
 #include "lib/alloc/alloc_func.h"
+#include "lib/worker.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 
@@ -59,7 +60,7 @@ ObMdsThrottleGuard::ObMdsThrottleGuard(const bool for_replay, const int64_t abs_
 
 void *ObMdsAllocator::alloc(const int64_t size)
 {
-  int64_t abs_expire_time = THIS_WORKER.get_timeout_ts();
+  const int64_t abs_expire_time = lib::Worker::deadline_for_thread();
   return alloc(size, abs_expire_time);
 }
 
