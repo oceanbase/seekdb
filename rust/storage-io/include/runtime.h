@@ -31,6 +31,7 @@ namespace oceanbase::storage_io
 {
 struct EngineOptions;
 enum class StorageRole : uint8_t;
+struct StorageReplayProfile;
 struct StartupVariables;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
@@ -119,7 +120,9 @@ public:
       rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,
       const StandbyLogPoll &standby_log_poll) noexcept;
   share::schema::ObMultiVersionSchemaService *schema_maintenance_cache() const noexcept;
-  int32_t recover() noexcept;
+  int32_t recover(StorageRole boot_role,
+      rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
+          select_replay_profile) noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
       rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,
       rust::Fn<int32_t(const local::Store &, bool)> report_bootstrap) noexcept;

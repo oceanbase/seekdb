@@ -302,6 +302,8 @@ private:
       const storage_io::SchemaRefreshRequests &schema_requests,
       const storage_io::StandbyLogPoll &standby_log_poll);
   int recover_storage();
+  int prepare_storage_recovery();
+  int start_storage_replay();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);

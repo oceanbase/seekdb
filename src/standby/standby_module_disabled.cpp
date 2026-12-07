@@ -67,10 +67,23 @@ public:
       LOG_ERROR("binary without standby support cannot restore this server role",
           KR(ret), K(server_info));
     } else {
-      share::set_server_role(share::ObServerRole::PRIMARY_ROLE);
-      share::set_server_recovery_mode(false);
+      ret = apply_storage_replay(share::ObServerRole::PRIMARY_ROLE, false);
     }
     return ret;
+  }
+
+  static constexpr bool supports_standby() { return false; }
+
+  int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion)
+  {
+    if (!is_inited_) {
+      return OB_NOT_INIT;
+    } else if (role != share::ObServerRole::PRIMARY_ROLE || resume_promotion) {
+      return OB_NOT_SUPPORTED;
+    }
+    share::set_server_role(role);
+    share::set_server_recovery_mode(false);
+    return OB_SUCCESS;
   }
 
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,

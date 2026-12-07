@@ -46,6 +46,13 @@ pub struct RoleState {
     transition: Option<(Role, NonZeroU64)>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupRecovery {
+    Stable(Role),
+    CommitDemotion,
+    ResumePromotion,
+}
+
 impl RoleState {
     pub fn stable(active: Role) -> Self {
         Self {
@@ -71,6 +78,15 @@ impl RoleState {
 
     pub fn transition(self) -> Option<(Role, NonZeroU64)> {
         self.transition
+    }
+
+    pub fn startup_recovery(self) -> StartupRecovery {
+        match self.transition {
+            None => StartupRecovery::Stable(self.active),
+            Some((Role::Standby, _)) => StartupRecovery::CommitDemotion,
+            // A pending role can only be Standby or Primary.
+            Some(_) => StartupRecovery::ResumePromotion,
+        }
     }
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
@@ -110,6 +126,26 @@ impl fmt::Display for RoleState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_commits_demotion_and_defers_promotion_until_replay() {
+        assert_eq!(
+            RoleState::stable(Role::Restore).startup_recovery(),
+            StartupRecovery::Stable(Role::Restore)
+        );
+        assert_eq!(
+            RoleState::preparing(Role::Primary, Role::Standby, 42)
+                .unwrap()
+                .startup_recovery(),
+            StartupRecovery::CommitDemotion
+        );
+        assert_eq!(
+            RoleState::preparing(Role::Standby, Role::Primary, 42)
+                .unwrap()
+                .startup_recovery(),
+            StartupRecovery::ResumePromotion
+        );
+    }
 
     #[test]
     fn round_trips_active_roles_and_both_cutover_directions() {

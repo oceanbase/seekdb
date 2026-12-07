@@ -46,6 +46,8 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
+  static constexpr bool supports_standby() { return true; }
+  int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);
   int start();
@@ -255,16 +257,27 @@ int StandbyModule::Impl::prepare_storage_replay()
       LOG_WARN("persisted role transition cannot be recovered", KR(ret), K(server_info));
     }
     if (OB_SUCC(ret)) {
-      standby_profile_ = server_info.is_standby();
-      share::set_server_role(server_info.server_role_.value());
-      share::set_server_recovery_mode(standby_profile_);
-      // Startup publishes write capability only after the selected profile is
-      // fully activated. This also covers a crash after durable role commit.
-      share::set_server_write_enabled(false);
-      LOG_INFO("selected server boot profile", K(server_info), K_(standby_profile));
+      ret = apply_storage_replay(server_info.server_role_.value(), resume_pending_promotion_);
     }
   }
   return ret;
+}
+
+int StandbyModule::Impl::apply_storage_replay(
+    share::ObServerRole::Role role, bool resume_promotion)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  standby_profile_ = role == share::ObServerRole::STANDBY_ROLE;
+  resume_pending_promotion_ = resume_promotion;
+  share::set_server_role(role);
+  share::set_server_recovery_mode(standby_profile_);
+  // Startup publishes write capability only after the selected profile is
+  // fully activated. This also covers a crash after durable role commit.
+  share::set_server_write_enabled(false);
+  LOG_INFO("selected server boot profile", K(role), K_(standby_profile), K_(resume_pending_promotion));
+  return OB_SUCCESS;
 }
 
 int StandbyModule::Impl::prepare_service_start(bool need_bootstrap,

@@ -83,6 +83,18 @@ pub mod ffi {
         Standby,
     }
 
+    #[repr(u8)]
+    enum ReplayRole {
+        Primary,
+        Standby,
+        Restore,
+    }
+
+    struct StorageReplayProfile {
+        role: ReplayRole,
+        resume_promotion: bool,
+    }
+
     struct StartupVariables {
         collation: i64,
         defaults: Vec<StartupVariable>,
@@ -357,7 +369,11 @@ pub mod ffi {
         unsafe fn read_replayed_schema_version(cache: *mut ObMultiVersionSchemaService, version: &mut i64) -> i32;
         unsafe fn refresh_schema_cache(cache: *mut ObMultiVersionSchemaService);
         unsafe fn release_schema_cache(cache: *mut ObMultiVersionSchemaService);
-        fn recover(self: Pin<&mut EngineRuntime>) -> i32;
+        fn recover(
+            self: Pin<&mut EngineRuntime>,
+            boot_role: StorageRole,
+            select_replay_profile: fn(&Store, StorageRole, bool, &mut StorageReplayProfile) -> i32,
+        ) -> i32;
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,
             variables: &StartupVariables,

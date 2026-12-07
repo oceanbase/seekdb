@@ -36,6 +36,8 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
+  bool supports_standby() const noexcept;
+  int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
       const std::function<int()> &report_bootstrap);

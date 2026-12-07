@@ -24,6 +24,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use config::role_state::{Role, RoleState, StartupRecovery};
 use config::startup::{self, Action, Options, ServerRole};
 use sql_binding::native_client::{ConnectionId, SessionOverrides};
 use sql_nio::platform_process::{
@@ -37,8 +38,8 @@ use sql_nio::{
 };
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
-    LockedPrimaryCatalog, PrimaryCatalogBootstrap, RuntimeConfiguration, StartupVariable,
-    StartupVariables, StorageRole,
+    LockedPrimaryCatalog, PrimaryCatalogBootstrap, ReplayRole, RuntimeConfiguration,
+    StartupVariable, StartupVariables, StorageReplayProfile, StorageRole,
 };
 use storage_io::{SchemaMaintenanceWorker, SchemaRefreshRequests, StandbyLogPoll};
 
@@ -181,7 +182,10 @@ fn serve(
         )
     }
     .map_err(|error| format!("start schema maintenance: {error}"))?;
-    engine_status("recover storage", storage.pin_mut().recover())?;
+    engine_status(
+        "recover storage",
+        storage.pin_mut().recover(role, select_storage_replay_profile),
+    )?;
     engine_status(
         "publish system catalog",
         storage.pin_mut().publish_catalog(
@@ -200,6 +204,51 @@ fn serve(
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(replication_stopped).and(closed)
+}
+
+fn select_storage_replay_profile(
+    store: &local::Store,
+    boot_role: StorageRole,
+    standby_supported: bool,
+    profile: &mut StorageReplayProfile,
+) -> i32 {
+    let fallback = if boot_role == StorageRole::Standby {
+        Role::Standby
+    } else {
+        Role::Primary
+    };
+    let recovery = config::config::server_role_state()
+        .unwrap_or_else(|| RoleState::stable(fallback))
+        .startup_recovery();
+    if !standby_supported && recovery != StartupRecovery::Stable(Role::Primary) {
+        eprintln!("seekdb: binary without standby support cannot restore this server role");
+        return -4007; // OB_NOT_SUPPORTED
+    }
+    let (active, resume_promotion) = match recovery {
+        StartupRecovery::Stable(active) => (active, false),
+        StartupRecovery::CommitDemotion => {
+            let store = match store.kv() {
+                Ok(store) => store,
+                Err(error) => return invalid_configuration(error),
+            };
+            if let Err(error) =
+                config::config::update_server_role_state(store, RoleState::stable(Role::Standby))
+            {
+                return configuration_error(error);
+            }
+            (Role::Standby, false)
+        }
+        StartupRecovery::ResumePromotion => (Role::Standby, true),
+    };
+    *profile = StorageReplayProfile {
+        role: match active {
+            Role::Primary => ReplayRole::Primary,
+            Role::Standby => ReplayRole::Standby,
+            Role::Restore => ReplayRole::Restore,
+        },
+        resume_promotion,
+    };
+    0
 }
 
 fn schema_release_interval() -> Duration {

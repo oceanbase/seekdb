@@ -920,6 +920,18 @@ void ObServer::destroy()
 int ObServer::recover_storage()
 {
   int ret = OB_SUCCESS;
+  if (OB_FAIL(prepare_storage_recovery())) {
+  } else if (OB_FAIL(standby_module_->prepare_storage_replay())) {
+    LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
+  } else {
+    ret = start_storage_replay();
+  }
+  return ret;
+}
+
+int ObServer::prepare_storage_recovery()
+{
+  int ret = OB_SUCCESS;
   if (FAILEDx(startup_accel_handler_.start())) {
     LOG_ERROR("fail to start server startup task handler", KR(ret));
   } else {
@@ -940,9 +952,12 @@ int ObServer::recover_storage()
           K(activated.io_error), K(activated.engine_error));
     }
   }
-  if (FAILEDx(standby_module_->prepare_storage_replay())) {
-    LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
-  }
+  return ret;
+}
+
+int ObServer::start_storage_replay()
+{
+  int ret = OB_SUCCESS;
   if (FAILEDx(server_runtime_controller_.start())) {
     LOG_ERROR("fail to start server runtime", KR(ret));
   } else {
@@ -2013,13 +2028,37 @@ void run_standby_log_round(standby::IStandbyLogRound *importer) noexcept
   importer->poll_import_once();
 }
 
-int32_t EngineRuntime::recover() noexcept
+int32_t EngineRuntime::recover(StorageRole boot_role,
+    rust::Fn<int32_t(const local::Store &, StorageRole, bool, StorageReplayProfile &)>
+        select_replay_profile) noexcept
 {
   if (state_->phase != State::Phase::Open) {
     return OB_STATE_NOT_MATCH;
   }
   state_->phase = State::Phase::Recovering;
-  const int ret = state_->engine.recover_storage();
+  auto &engine = state_->engine;
+  int ret = OB_SUCCESS;
+  StorageReplayProfile profile{};
+  if (OB_FAIL(engine.prepare_storage_recovery())) {
+  } else if (OB_FAIL(select_replay_profile(engine.local_store_.handle(), boot_role,
+                          engine.standby_module_->supports_standby(), profile))) {
+    LOG_ERROR("failed to select storage replay profile", KR(ret));
+  } else {
+    share::ObServerRole::Role role = share::ObServerRole::INVALID_ROLE;
+    switch (profile.role) {
+      case ReplayRole::Primary: role = share::ObServerRole::PRIMARY_ROLE; break;
+      case ReplayRole::Standby: role = share::ObServerRole::STANDBY_ROLE; break;
+      case ReplayRole::Restore: role = share::ObServerRole::RESTORE_ROLE; break;
+    }
+    if (role == share::ObServerRole::INVALID_ROLE) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(engine.standby_module_->apply_storage_replay(role,
+                        profile.resume_promotion))) {
+      LOG_ERROR("failed to apply storage replay profile", KR(ret));
+    } else {
+      ret = engine.start_storage_replay();
+    }
+  }
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Recovered;
   }
