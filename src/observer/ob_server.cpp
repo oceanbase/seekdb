@@ -2230,6 +2230,20 @@ int32_t LockedPrimaryCatalog::confirmed_catalog_version(int64_t &refreshed) cons
   return service_.get_schema_service().get_runtime_refreshed_schema_version(refreshed);
 }
 
+int32_t StartupCatalog::open_catalog_storage() noexcept
+{
+  auto &service = engine_.local_management_service_;
+  if (!service.inited_) {
+    return OB_NOT_INIT;
+  }
+  if (service.service_started_) {
+    return OB_INIT_TWICE;
+  }
+  service.service_started_ = true;
+  service.runtime_ddl_service_.restart();
+  return OB_SUCCESS;
+}
+
 CatalogStartupFacts StartupCatalog::facts() const noexcept
 {
   return {
@@ -2280,17 +2294,12 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables, Storag
     inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
   }
   auto &engine = state_->engine;
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(engine.local_management_service_.start_service())) {
-    LOG_ERROR("fail to start local management services", KR(ret));
-  } else {
-    FLOG_INFO("success to start local management services");
-    PrimaryCatalogBootstrap primary(engine, inputs);
-    StartupCatalog bootstrap(engine, primary);
-    if (OB_SUCC(ret = publish(boot_role, bootstrap))) {
-      engine.need_bootstrap_ = false;
-      state_->phase = State::Phase::Published;
-    }
+  PrimaryCatalogBootstrap primary(engine, inputs);
+  StartupCatalog bootstrap(engine, primary);
+  const int ret = publish(boot_role, bootstrap);
+  if (ret == OB_SUCCESS) {
+    engine.need_bootstrap_ = false;
+    state_->phase = State::Phase::Published;
   }
   return ret;
 }

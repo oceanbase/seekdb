@@ -255,6 +255,10 @@ fn boot_role_from_options(boot_role: StorageRole) -> Role {
 }
 
 fn publish_startup_catalog(boot_role: StorageRole, mut catalog: Pin<&mut StartupCatalog>) -> i32 {
+    let status = catalog.as_mut().open_catalog_storage();
+    if status != 0 {
+        return status;
+    }
     let facts = catalog.facts();
     if !facts.standby_supported && boot_role != StorageRole::Primary {
         eprintln!("seekdb: standby role requires a standby-enabled binary");

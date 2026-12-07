@@ -42,6 +42,7 @@ namespace oceanbase::storage_io {
 class CatalogServices;
 class LockedPrimaryCatalog;
 class PrimaryCatalogBootstrap;
+class StartupCatalog;
 }
 
 namespace oceanbase
@@ -265,6 +266,7 @@ private:
   friend class storage_io::CatalogServices;
   friend class storage_io::LockedPrimaryCatalog;
   friend class storage_io::PrimaryCatalogBootstrap;
+  friend class storage_io::StartupCatalog;
   int check_based_schema_objects(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);

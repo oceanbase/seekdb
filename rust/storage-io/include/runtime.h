@@ -139,6 +139,7 @@ private:
 class StartupCatalog
 {
 public:
+  int32_t open_catalog_storage() noexcept;
   CatalogStartupFacts facts() const noexcept;
   const local::Store &store() const noexcept;
   PrimaryCatalogBootstrap &primary() noexcept { return primary_; }

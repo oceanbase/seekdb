@@ -394,6 +394,7 @@ pub mod ffi {
             boot_role: StorageRole,
             publish: fn(StorageRole, Pin<&mut StartupCatalog>) -> i32,
         ) -> i32;
+        fn open_catalog_storage(self: Pin<&mut StartupCatalog>) -> i32;
         fn facts(self: &StartupCatalog) -> CatalogStartupFacts;
         fn store(self: &StartupCatalog) -> &Store;
         fn primary(self: Pin<&mut StartupCatalog>) -> Pin<&mut PrimaryCatalogBootstrap>;
