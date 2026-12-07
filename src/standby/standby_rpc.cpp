@@ -38,6 +38,7 @@
 #include "logservice/ob_log_handler.h"
 #include <map>
 #include <mutex>
+#include <new>
 #include <string>
 #include "lib/profile/ob_trace_id.h"
 
@@ -46,6 +47,109 @@ using namespace oceanbase::obcall;
 using namespace oceanbase::rpc;
 using namespace oceanbase::storage;
 
+namespace oceanbase::rpc
+{
+namespace
+{
+common::ObCurTraceId::TraceId physical_wal_trace(const Trace &trace)
+{
+  common::ObCurTraceId::TraceId id;
+  const std::string text(trace.id);
+  id.set(text.c_str());
+  return id;
+}
+
+class PhysicalWalRead final : public IWalRead
+{
+public:
+  PhysicalWalRead(const Trace &trace, storage::ObLS &ls, logservice::ObLogHandler &handler)
+    : trace_(physical_wal_trace(trace)), ls_(ls), handler_(handler)
+  {}
+
+  int32_t position(uint64_t &begin_lsn, uint64_t &end_lsn) const noexcept override
+  {
+    int ret = OB_SUCCESS;
+    wal::LSN begin;
+    wal::LSN end;
+    if (OB_FAIL(handler_.get_base_lsn(begin))) {
+    } else if (OB_FAIL(handler_.get_end_lsn(end))) {
+    } else {
+      begin_lsn = begin.val_;
+      end_lsn = end.val_;
+    }
+    return ret;
+  }
+
+  int32_t seek(const uint64_t start_lsn) noexcept override
+  {
+    return handler_.seek(wal::LSN(start_lsn), iterator_);
+  }
+
+  int32_t next(FetchedWalGroup &group) noexcept override
+  {
+    int ret = OB_SUCCESS;
+    const char *buffer = nullptr;
+    int64_t size = 0;
+    share::SCN scn;
+    wal::LSN lsn;
+    if (OB_FAIL(iterator_.next())) {
+    } else if (OB_FAIL(iterator_.get_entry(buffer, size, scn, lsn))) {
+    } else {
+      group.source_lsn = lsn.val_;
+      group.source_scn = scn.get_val_for_logservice();
+      group.zero_padding_before = iterator_.get_zero_padding_before();
+      ret = copy_wal_group_bytes(
+          {reinterpret_cast<const uint8_t *>(buffer), static_cast<size_t>(size)}, group.bytes);
+    }
+    return ret;
+  }
+
+  int32_t end_scn(uint64_t &scn) const noexcept override
+  {
+    int ret = OB_SUCCESS;
+    share::SCN current;
+    if (OB_SUCC(ret = ls_.get_end_scn(current))) {
+      scn = current.get_val_for_logservice();
+    }
+    return ret;
+  }
+
+private:
+  common::ObTraceIdGuard trace_;
+  storage::ObLS &ls_;
+  logservice::ObLogHandler &handler_;
+  wal::GroupIterator iterator_;
+};
+} // namespace
+
+std::unique_ptr<IWalRead> open_wal_read(const Trace &trace, int32_t &error) noexcept
+{
+  int ret = OB_SUCCESS;
+  std::unique_ptr<IWalRead> reader;
+  SERVER_MODULE_SCOPE {
+    auto *service = share::server_service<storage::ObLSService>();
+    storage::ObLS *ls = nullptr;
+    logservice::ObLogHandler *handler = nullptr;
+    if (OB_ISNULL(service)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(service->get_ls(ls))) {
+    } else if (OB_ISNULL(ls) || OB_ISNULL(handler = ls->get_log_handler())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      try {
+        reader.reset(new (std::nothrow) PhysicalWalRead(trace, *ls, *handler));
+        if (!reader) {
+          ret = OB_ALLOCATE_MEMORY_FAILED;
+        }
+      } catch (const std::bad_alloc &) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      }
+    }
+  }
+  error = ret;
+  return reader;
+}
+} // namespace oceanbase::rpc
 
 namespace oceanbase
 {

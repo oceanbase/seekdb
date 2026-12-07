@@ -17,6 +17,7 @@
 mod bridge;
 mod control;
 mod wal_pull;
+mod wal_source;
 use control::*;
 #[allow(non_camel_case_types)]
 mod protocol {
@@ -177,7 +178,11 @@ impl Handler {
             let _active = active;
             let writer = Writer { sender, shutdown };
             let mut completion = Completion::new(method, String::new(), trace.id.clone(), true);
-            let error = service.dispatch(method, request, &trace, &writer);
+            let error = if method == Method::fetch_log {
+                wal_source::serve(request, &trace, &writer)
+            } else {
+                service.dispatch(method, request, &trace, &writer)
+            };
             completion.report.error = error;
             if error != 0 {
                 let _ = writer.sender.blocking_send(Err(error_status(error)));

@@ -15,13 +15,27 @@
 
 #pragma once
 #include <cstdint>
+#include <memory>
 namespace oceanbase::rpc {
 enum class Method : uint8_t;
 struct Frame;
 struct Writer;
 struct Trace;
 struct CallReport;
+struct FetchedWalGroup;
 void report_call(const CallReport &report);
+
+class IWalRead {
+public:
+  virtual ~IWalRead() = default;
+  virtual int32_t position(uint64_t &begin_lsn, uint64_t &end_lsn) const noexcept = 0;
+  virtual int32_t seek(uint64_t start_lsn) noexcept = 0;
+  virtual int32_t next(FetchedWalGroup &group) noexcept = 0;
+  virtual int32_t end_scn(uint64_t &scn) const noexcept = 0;
+};
+
+std::unique_ptr<IWalRead> open_wal_read(const Trace &trace, int32_t &error) noexcept;
+
 class Service {
 public:
   virtual ~Service() = default;

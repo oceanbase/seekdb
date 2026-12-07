@@ -93,6 +93,12 @@ pub mod ffi {
     unsafe extern "C++" {
         include!("rust/standby-rpc/include/service.h");
         type Service;
+        type IWalRead;
+        fn open_wal_read(trace: &Trace, error: &mut i32) -> UniquePtr<IWalRead>;
+        fn position(self: &IWalRead, begin_lsn: &mut u64, end_lsn: &mut u64) -> i32;
+        fn seek(self: Pin<&mut IWalRead>, start_lsn: u64) -> i32;
+        fn next(self: Pin<&mut IWalRead>, group: &mut FetchedWalGroup) -> i32;
+        fn end_scn(self: &IWalRead, scn: &mut u64) -> i32;
         fn dispatch(
             self: &Service,
             method: Method,
@@ -103,6 +109,7 @@ pub mod ffi {
         fn report_call(report: &CallReport);
     }
     extern "Rust" {
+        fn copy_wal_group_bytes(source: &[u8], bytes: &mut Vec<u8>) -> i32;
         fn select_wal_source(source: &[u8]) -> WalSource;
         fn fetch_wal_batch(
             source: &str,
@@ -140,6 +147,7 @@ pub mod ffi {
     }
 }
 use crate::wal_pull::{fetch_wal_batch, select_wal_source};
+use crate::wal_source::copy_wal_group_bytes;
 use crate::{
     create_client, resize_buffer, start_server, ClientHandle, ClientStream, ServerHandle, Writer,
 };
