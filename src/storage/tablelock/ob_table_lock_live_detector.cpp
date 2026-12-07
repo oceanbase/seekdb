@@ -749,6 +749,41 @@ int ObTableLockDetector::get_lock_owner_where_cond_(const ObTableLockOwnerID loc
 
 namespace oceanbase::table_access
 {
+int32_t EngineStatement::lock_runtime_ddl(int64_t timeout_us) noexcept
+{
+  using namespace common;
+  using namespace transaction;
+  using namespace transaction::tablelock;
+
+  auto *service = share::server_service<ObTableLockService>();
+  if (service == nullptr) {
+    return OB_NOT_INIT;
+  }
+  const int64_t remaining = deadline_micros() - ObTimeUtility::current_time();
+  if (remaining <= 0) {
+    return OB_TIMEOUT;
+  }
+  ObTxDesc &tx = descriptor();
+  ObTxParam params;
+  params.timeout_us_ = remaining;
+  params.lock_timeout_us_ = tx.get_tx_lock_timeout();
+  params.access_mode_ = tx.get_tx_access_mode();
+  params.isolation_ = tx.get_isolation_level();
+
+  ObLockObjRequest request;
+  request.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
+  request.obj_id_ = 1;
+  request.owner_id_.set_default();
+  request.lock_mode_ = EXCLUSIVE;
+  request.op_type_ = IN_TRANS_COMMON_LOCK;
+  request.timeout_us_ = timeout_us < remaining ? timeout_us : remaining;
+  const int ret = service->lock(tx, params, request);
+  if (ret == OB_SUCCESS) {
+    mark_storage_written();
+  }
+  return ret;
+}
+
 int32_t EngineStatement::unlock_catalog_object(const ObjectLockOwner &owner, const ObjectLockKey &key) noexcept
 {
   using namespace common;

@@ -1083,6 +1083,9 @@ pub(crate) mod ffi {
         fn lock_for_update(self: Pin<&mut EngineCell>) -> i32;
         fn replace_bytes(self: Pin<&mut EngineCell>, value: &[u8]) -> i32;
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
+        fn lock_runtime_ddl(self: Pin<&mut EngineStatement>, timeout_us: i64) -> i32;
+        fn read_freeze_bounds(latest_frozen: &mut u64, latest_pin: &mut u64) -> i32;
+        fn read_freeze_schema_version(scn: u64, version: &mut i64) -> i32;
     }
     extern "Rust" {
         fn catalog_role_active() -> bool;
@@ -1377,6 +1380,14 @@ pub(crate) mod ffi {
             cached: u64,
             clock: Pin<&mut TimestampSource>,
             committed: &mut u64,
+        ) -> i32;
+        fn record_major_freeze(
+            cached_frozen: u64,
+            data_version: i64,
+            lock_timeout_us: i64,
+            clock: Pin<&mut TimestampSource>,
+            committed_scn: &mut u64,
+            committed_schema_version: &mut i64,
         ) -> i32;
     }
 }
@@ -2790,6 +2801,28 @@ fn advance_watermark(
         })
     });
     publish(result, committed)
+}
+
+fn record_major_freeze(
+    cached_frozen: u64,
+    data_version: i64,
+    lock_timeout_us: i64,
+    clock: Pin<&mut ffi::TimestampSource>,
+    committed_scn: &mut u64,
+    committed_schema_version: &mut i64,
+) -> i32 {
+    match crate::freeze::record(cached_frozen, data_version, lock_timeout_us, || {
+        let mut value = 0;
+        checked(clock.next_timestamp(&mut value))?;
+        Ok(value)
+    }) {
+        Ok((scn, schema_version)) => {
+            *committed_scn = scn;
+            *committed_schema_version = schema_version;
+            0
+        }
+        Err(error) => error.code(),
+    }
 }
 
 fn request_timezone_refresh() {

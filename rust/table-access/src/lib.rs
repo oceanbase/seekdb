@@ -37,6 +37,7 @@ pub mod tables;
 pub mod timezone;
 mod vector_catalog;
 pub mod vector_tasks;
+mod freeze;
 mod watermark;
 
 pub use read::{read_transaction, CatalogTable, PrimaryKey, ProjectedRow, ReadStatement};

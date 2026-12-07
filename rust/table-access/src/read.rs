@@ -63,6 +63,7 @@ pub enum CatalogTable {
     OptimizerPreferences = 1068,
     TabletMapping = 1070,
     TabletMappingHistory = 1071,
+    FreezeInfo = 1080,
     MockForeignKeyParent = 1081,
     MockForeignKeyParentHistory = 1082,
     MockForeignKeyParentColumnHistory = 1084,

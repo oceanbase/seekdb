@@ -64,6 +64,7 @@ public:
   };
 
   int set_freeze_info(const ObMajorFreezeReason freeze_reason);
+  int publish_storage_freeze(const ObMajorFreezeReason freeze_reason);
 
   int renew_snapshot_gc_scn(share::SCN &new_snapshot_gc_scn);
   int try_gc_freeze_info();

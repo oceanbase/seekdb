@@ -133,6 +133,42 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
   return ret;
 }
 
+int ObMajorMergeInfoManager::publish_storage_freeze(const ObMajorFreezeReason freeze_reason)
+{
+  ObRecursiveMutexGuard guard(lock_);
+  int ret = try_reload();
+  ObFreezeInfo latest;
+  uint64_t committed_scn = 0;
+  int64_t schema_version = 0;
+  table_access::TimestampSource clock([&](uint64_t &raw) {
+    SCN next;
+    const int status = get_gts(next);
+    if (status == OB_SUCCESS) {
+      raw = next.get_val_for_inner_table_field();
+    }
+    return status;
+  });
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(freeze_info_mgr_.get_latest_freeze_info(latest))) {
+  } else if (OB_FAIL(table_access::record_major_freeze(
+      latest.frozen_scn_.get_val_for_inner_table_field(), DATA_CURRENT_VERSION, config::rpc_timeout(),
+      clock, committed_scn, schema_version))) {
+  } else {
+    SCN frozen;
+    if (OB_FAIL(frozen.convert_for_inner_table_field(committed_scn))) {
+    } else {
+      ret = freeze_info_mgr_.add_freeze_info(ObFreezeInfo(frozen, schema_version, DATA_CURRENT_VERSION));
+    }
+  }
+  if (ret != OB_SUCCESS) {
+    freeze_info_mgr_.reset_freeze_info();
+  }
+  MANAGEMENT_EVENT_ADD("major_merge", "root_major_freeze", K(ret),
+                        "new_frozen_scn", committed_scn,
+                        "freeze_reason", major_freeze_reason_to_str(freeze_reason));
+  return ret;
+}
+
 // lock guarded by caller
 int ObMajorMergeInfoManager::generate_frozen_scn(
     const SCN &snapshot_gc_scn,

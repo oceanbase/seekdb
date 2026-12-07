@@ -1560,6 +1560,33 @@ using namespace data_plane;
 using namespace share;
 using namespace share::schema;
 
+int32_t read_freeze_bounds(uint64_t &latest_frozen, uint64_t &latest_pin) noexcept
+{
+  ObSnapshotInfo pin;
+  int ret = read_latest_acquired_snapshot(pin);
+  if (ret == OB_ENTRY_NOT_EXIST) {
+    latest_pin = 0;
+  } else if (ret == OB_SUCCESS) {
+    latest_pin = pin.snapshot_scn_.get_val_for_inner_table_field();
+  } else {
+    return ret;
+  }
+
+  ObFreezeInfo latest;
+  ret = read_latest_freeze_info(latest);
+  if (ret == OB_SUCCESS) {
+    latest_frozen = latest.frozen_scn_.get_val_for_inner_table_field();
+  }
+  return ret;
+}
+
+int32_t read_freeze_schema_version(uint64_t scn, int64_t &version) noexcept
+{
+  SCN snapshot;
+  const int ret = snapshot.convert_for_inner_table_field(scn);
+  return ret == OB_SUCCESS ? read_ddl_log_version(version, &snapshot) : ret;
+}
+
 int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64_t rows_per_statement) noexcept
 {
   if (cells.empty() || rows_per_statement <= 0) {

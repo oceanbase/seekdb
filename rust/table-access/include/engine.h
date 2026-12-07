@@ -256,6 +256,7 @@ public:
   int32_t update_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> before,
       rust::Slice<const WriteField> after, rust::Slice<const ColumnName> changed) noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
+  int32_t lock_runtime_ddl(int64_t timeout_us) noexcept;
   int32_t unlock_catalog_object(const ObjectLockOwner &owner, const ObjectLockKey &key) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
@@ -301,6 +302,9 @@ private:
 std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
 std::unique_ptr<EngineTransaction> begin_connected_transaction(
     uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
+
+int32_t read_freeze_bounds(uint64_t &latest_frozen, uint64_t &latest_pin) noexcept;
+int32_t read_freeze_schema_version(uint64_t scn, int64_t &version) noexcept;
 
 class TimestampSource
 {

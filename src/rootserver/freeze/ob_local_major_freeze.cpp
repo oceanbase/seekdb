@@ -197,7 +197,7 @@ int ObLocalMajorFreeze::set_freeze_info(const ObMajorFreezeReason freeze_reason)
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(major_merge_info_mgr_.set_freeze_info(freeze_reason))) {
+  } else if (OB_FAIL(major_merge_info_mgr_.publish_storage_freeze(freeze_reason))) {
   }
   return ret;
 }
