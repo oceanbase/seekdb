@@ -673,11 +673,11 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
         return error.code();
     }
 
-    let fast = services.as_mut().refresh_schema(true);
+    let fast = services.as_mut().refresh_startup_schema(config::config::rpc_timeout());
     if fast != 0 {
         eprintln!("seekdb: fast catalog refresh failed with storage error {fast}");
     }
-    let status = services.as_mut().refresh_schema(false);
+    let status = services.as_mut().refresh_startup_schema(0);
     if status != 0 {
         return status;
     }

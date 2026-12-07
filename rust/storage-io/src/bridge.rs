@@ -454,7 +454,7 @@ pub mod ffi {
         ) -> i32;
         fn services(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut CatalogServices>;
         fn finish_catalog_bootstrap(self: Pin<&mut LockedPrimaryCatalog>);
-        fn refresh_schema(self: Pin<&mut CatalogServices>, fast: bool) -> i32;
+        fn refresh_startup_schema(self: Pin<&mut CatalogServices>, timeout_us: i64) -> i32;
         fn writable(self: &CatalogServices) -> bool;
         fn mark_ready(self: Pin<&mut CatalogServices>);
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;

@@ -34,6 +34,7 @@
 #endif
 #include <thread>
 #include <cstdio>
+#include "common/ob_timeout_ctx.h"
 #include "observer/ob_server.h"
 #include "rootserver/ob_bootstrap.h"
 #include "rootserver/ddl_task/ob_ddl_scheduler.h"
@@ -2133,7 +2134,7 @@ int32_t PrimaryCatalogBootstrap::with_catalog_lock(
 
 LockedPrimaryCatalog::LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
     observer::ObServer &engine, const table_access::RuntimeVariableInputs &variables) noexcept
-    : service_(service), variables_(variables), configuration_(engine), services_(service)
+    : service_(service), variables_(variables), configuration_(engine), services_(service, engine.get_schema_service())
 {
 }
 
@@ -2167,6 +2168,28 @@ bool CatalogServices::ready() const noexcept
 int32_t CatalogServices::refresh_schema(bool fast) noexcept
 {
   return service_.refresh_schema(fast);
+}
+
+int32_t CatalogServices::refresh_startup_schema(int64_t timeout_us) noexcept
+{
+  common::ObTimeoutCtx timeout;
+  if (timeout_us > 0) {
+    timeout.set_timeout(timeout_us);
+  }
+  int ret = schema_.refresh_and_add_schema();
+  int64_t version = OB_INVALID_VERSION;
+  if (ret == OB_SUCCESS) {
+    ret = schema_.get_runtime_schema_version(version);
+  }
+  if (ret == OB_SUCCESS) {
+    auto *service = schema_.get_schema_service();
+    if (service == nullptr) {
+      ret = OB_ERR_SYS;
+    } else {
+      service->set_refreshed_schema_version(version);
+    }
+  }
+  return ret;
 }
 
 bool CatalogServices::writable() const noexcept
@@ -2428,7 +2451,8 @@ int32_t EngineRuntime::start_catalog_services(rust::Fn<int32_t(CatalogServices &
   if (state_->phase != State::Phase::ReplayCaughtUp) {
     return OB_STATE_NOT_MATCH;
   }
-  CatalogServices catalog(state_->engine.local_management_service_);
+  auto &engine = state_->engine;
+  CatalogServices catalog(engine.local_management_service_, engine.get_schema_service());
   const int ret = initialize(catalog);
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Replayed;

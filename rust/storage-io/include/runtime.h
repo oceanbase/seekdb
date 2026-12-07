@@ -88,6 +88,7 @@ public:
   bool active() const noexcept;
   bool ready() const noexcept;
   int32_t refresh_schema(bool fast) noexcept;
+  int32_t refresh_startup_schema(int64_t timeout_us) noexcept;
   bool writable() const noexcept;
   bool ddl_started() const noexcept;
   int32_t activate_replay_ddl() noexcept;
@@ -97,8 +98,10 @@ public:
 private:
   friend class EngineRuntime;
   friend class LockedPrimaryCatalog;
-  explicit CatalogServices(rootserver::ObLocalManagementService &service) noexcept : service_(service) {}
+  CatalogServices(rootserver::ObLocalManagementService &service,
+      share::schema::ObMultiVersionSchemaService &schema) noexcept : service_(service), schema_(schema) {}
   rootserver::ObLocalManagementService &service_;
+  share::schema::ObMultiVersionSchemaService &schema_;
 };
 
 // Valid only while the caller holds the engine's bootstrap latch.
