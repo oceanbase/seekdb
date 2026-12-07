@@ -20,6 +20,7 @@ mod startup_telemetry;
 use std::ffi::c_int;
 use std::fs::File;
 use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,7 +30,7 @@ use config::startup::{self, Action, Options, ServerRole};
 use sql_binding::native_client::{ConnectionId, SessionOverrides};
 use sql_nio::platform_process::{
     configure_standalone_signals, local_utc_offset_seconds, open_embedded_client_lease,
-    prepare_process_directory, publish_server_ready, try_lock_embedded_client_lease,
+    prepare_process_directory, publish_server_ready, system_identity, try_lock_embedded_client_lease,
     wait_for_shutdown_signal, InstanceLease,
 };
 use sql_nio::{
@@ -172,6 +173,12 @@ fn serve(
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
+    }
+    match log_file_info(revision) {
+        Ok(info) => {
+            logger::set_instance_file_info(Some(info));
+        }
+        Err(error) => eprintln!("seekdb: read log file identity: {error}"),
     }
     engine_status(
         "configure storage",
@@ -488,13 +495,30 @@ fn configure_instance_inner(
         set("use_ipv6", "True")?;
     }
 
-    let status = configuration.as_mut().prepare_engine();
+    let port = u16::try_from(config::config::rpc_port()).map_err(invalid_configuration)?;
+    let ip: &[u8] = if config::config::use_ipv6() {
+        &Ipv6Addr::LOCALHOST.octets()
+    } else {
+        &Ipv4Addr::LOCALHOST.octets()
+    };
+    let status = configuration.as_mut().prepare_engine(ip, port);
     if status != 0 {
         return Err(status);
     }
     let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
     save_bootstrap(store).map_err(configuration_error)?;
     load_active(store, true).map_err(configuration_error)
+}
+
+fn log_file_info(revision: &str) -> io::Result<String> {
+    let identity = system_identity()?;
+    let offset = local_utc_offset_seconds()?;
+    let hours = offset / 3600;
+    let minutes = offset.unsigned_abs() % 3600 / 60;
+    Ok(format!(
+        "observer version: OceanBase {VERSION}, revision: {revision}, sysname: {}, os release: {}, machine: {}, tz GMT offset: {hours:02}:{minutes:02}",
+        identity.name, identity.release, identity.machine,
+    ))
 }
 
 fn prepare_log_output() {

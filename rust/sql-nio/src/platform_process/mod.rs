@@ -17,10 +17,12 @@
 mod instance_lease;
 mod readiness;
 mod shutdown;
+mod system_identity;
 mod timezone;
 
 pub use instance_lease::{prepare_process_directory, InstanceLease};
 pub use readiness::publish_server_ready;
+pub use system_identity::system_identity;
 pub use timezone::local_utc_offset_seconds;
 pub use shutdown::{
     configure_standalone_signals, open_embedded_client_lease, try_lock_embedded_client_lease,

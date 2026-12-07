@@ -1867,7 +1867,6 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
   ObCurTraceId::set("Y0-0000000000000001-0-0");
   OB_LOGGER.set_log_level(settings.log_level_);
   OB_LOGGER.set_max_file_size(DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024);
-  OB_LOGGER.set_new_file_info(observer::ObServerUtils::build_syslog_file_info());
   OB_LOGGER.set_file_name("log/seekdb.log", false);
   ObWarningBuffer::set_warn_log_on(true);
   engine.gctx_.status_ = SS_STARTING;
@@ -1912,13 +1911,26 @@ bool RuntimeConfiguration::check_engine_parameter(rust::Str name, rust::Str valu
   return config::check_parameter(key.c_str(), setting.c_str());
 }
 
-int32_t RuntimeConfiguration::prepare_engine() noexcept
+int32_t RuntimeConfiguration::prepare_engine(rust::Slice<const uint8_t> ip, uint16_t port) noexcept
 {
   int ret = OB_SUCCESS;
+  ObAddr address;
+  if (ip.size() == 4) {
+    const uint32_t ipv4 = (uint32_t{ip[0]} << 24) | (uint32_t{ip[1]} << 16)
+                        | (uint32_t{ip[2]} << 8) | uint32_t{ip[3]};
+    address.set_ipv4_addr(static_cast<int32_t>(ipv4), port);
+  } else if (ip.size() == 16) {
+    address.set_ipv6_addr(ip.data(), port);
+  }
+  if (!address.is_valid()) {
+    return OB_INVALID_ARGUMENT;
+  }
   if (OB_FAIL(GMEMCONF.reload_config())) {
   } else if (OB_FAIL(engine_.set_running_mode())) {
-  } else if (OB_FAIL(engine_.init_self_addr())) {
-  } else if (OB_FAIL(engine_.init_config_module())) {
+  } else {
+    engine_.self_addr_ = address;
+    rpc::g_server_self_addr = address;
+    ret = engine_.init_config_module();
   }
   return ret;
 }

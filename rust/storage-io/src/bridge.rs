@@ -381,7 +381,7 @@ pub mod ffi {
         fn startup_facts(self: &EngineRuntime) -> StorageStartupFacts;
         fn store(self: &RuntimeConfiguration) -> &Store;
         fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
-        fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn prepare_engine(self: Pin<&mut RuntimeConfiguration>, ip: &[u8], port: u16) -> i32;
         fn engine_initialized(self: &RuntimeConfiguration) -> bool;
         fn reload_bloom_filter_threshold(self: Pin<&mut RuntimeConfiguration>, threshold: i64) -> i32;
         fn reload_memory_and_temporary_storage(self: Pin<&mut RuntimeConfiguration>);

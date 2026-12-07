@@ -428,8 +428,12 @@ pub fn shutdown() -> i32 {
 }
 
 pub unsafe fn set_new_file_info(info: *const c_char) -> i32 {
+    set_instance_file_info(owned_text(info))
+}
+
+pub fn set_instance_file_info(info: Option<String>) -> i32 {
     with_router(|router| {
-        router.files.lock().unwrap().info = owned_text(info);
+        router.files.lock().unwrap().info = info;
         OK
     })
 }

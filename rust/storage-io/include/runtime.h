@@ -62,7 +62,7 @@ class RuntimeConfiguration
 public:
   const local::Store &store() const noexcept;
   bool check_engine_parameter(rust::Str name, rust::Str value) const noexcept;
-  int32_t prepare_engine() noexcept;
+  int32_t prepare_engine(rust::Slice<const uint8_t> ip, uint16_t port) noexcept;
   bool engine_initialized() const noexcept;
   int32_t reload_bloom_filter_threshold(int64_t threshold) noexcept;
   void reload_memory_and_temporary_storage() noexcept;
