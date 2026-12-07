@@ -249,7 +249,11 @@ fn serve_with_storage(
             .as_mut()
             .recover(role, select_storage_replay_profile, &mut replay_profile),
     )?;
-    let mut publication = CatalogPublication { has_standby_target: false, standby_target: 0 };
+    let mut publication = CatalogPublication {
+        has_standby_target: false,
+        standby_target: 0,
+        initialized_during_bootstrap: false,
+    };
     engine_status(
         "publish system catalog",
         storage
@@ -289,6 +293,7 @@ fn serve_with_storage(
             session_overrides,
             embedded_client_lease,
             standby,
+            publication.initialized_during_bootstrap,
             (&schema_requests, &standby_log_poll),
         )
     })();
@@ -359,10 +364,6 @@ fn publish_startup_catalog(
     bootstrap_source: &StandbyBootstrapSource,
     publication: &mut CatalogPublication,
 ) -> i32 {
-    let status = catalog.as_mut().open_catalog_storage();
-    if status != 0 {
-        return status;
-    }
     let facts = catalog.facts();
     if !facts.standby_supported && boot_role != StorageRole::Primary {
         eprintln!("seekdb: standby role requires a standby-enabled binary");
@@ -384,7 +385,9 @@ fn publish_startup_catalog(
             if status != 0 {
                 return status;
             }
-            initialize_primary_catalog(facts.empty_redo, catalog.as_mut().primary())
+            let status = initialize_primary_catalog(facts.empty_redo, catalog.as_mut().primary());
+            publication.initialized_during_bootstrap = status == 0;
+            status
         };
         if status != 0 {
             return status;
@@ -630,9 +633,6 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     check(catalog.as_mut().seed_catalog(&mut journal))?;
     check(initialize_catalog_services(catalog.as_mut().services()))?;
     catalog.as_mut().finish_catalog_bootstrap();
-    if !catalog.as_ref().ddl_available() {
-        return Err(Error::Engine(-4109)); // OB_STATE_NOT_MATCH
-    }
     let mut revision = 0;
     check(catalog.as_mut().allocate_revision(&mut revision))?;
     if revision <= 0 {
@@ -668,14 +668,7 @@ fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> tab
 }
 
 fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
-    const NOT_INITIALIZED: i32 = -4006; // OB_NOT_INIT
     const INVALID_STATE: i32 = -4109; // OB_STATE_NOT_MATCH
-    if !services.active() {
-        return NOT_INITIALIZED;
-    }
-    if services.ready() {
-        return 0;
-    }
     if let Err(error) = table_access::catalog::reload_schema_status() {
         return error.code();
     }
@@ -775,6 +768,7 @@ fn start_service(
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
     standby: Option<StandbyStartup>,
+    initialized_during_bootstrap: bool,
     recovery_workers: (&SchemaRefreshRequests, &StandbyLogPoll),
 ) -> Result<(), String> {
     engine_status(
@@ -806,9 +800,14 @@ fn start_service(
             }
         }
     }
+    let initialize_catalog: fn(Pin<&mut CatalogServices>) -> i32 = if initialized_during_bootstrap {
+        |_| 0
+    } else {
+        initialize_catalog_services
+    };
     engine_status(
         "start catalog services",
-        storage.as_mut().start_catalog_services(initialize_catalog_services),
+        storage.as_mut().start_catalog_services(initialize_catalog),
     )?;
     cleanup_deadlock_history(storage.as_ref().get_ref());
     let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;

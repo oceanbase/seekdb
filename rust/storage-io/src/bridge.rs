@@ -105,6 +105,7 @@ pub mod ffi {
     struct CatalogPublication {
         has_standby_target: bool,
         standby_target: u64,
+        initialized_during_bootstrap: bool,
     }
 
     #[derive(Clone, Copy, Default)]
@@ -431,7 +432,6 @@ pub mod ffi {
             bootstrap_source: &StandbyBootstrapSource,
             publication: &mut CatalogPublication,
         ) -> i32;
-        fn open_catalog_storage(self: Pin<&mut StartupCatalog>) -> i32;
         fn facts(self: &StartupCatalog) -> CatalogStartupFacts;
         fn store(self: &StartupCatalog) -> &Store;
         fn primary(self: Pin<&mut StartupCatalog>) -> Pin<&mut PrimaryCatalogBootstrap>;
@@ -454,12 +454,9 @@ pub mod ffi {
         ) -> i32;
         fn services(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut CatalogServices>;
         fn finish_catalog_bootstrap(self: Pin<&mut LockedPrimaryCatalog>);
-        fn active(self: &CatalogServices) -> bool;
-        fn ready(self: &CatalogServices) -> bool;
         fn refresh_schema(self: Pin<&mut CatalogServices>, fast: bool) -> i32;
         fn writable(self: &CatalogServices) -> bool;
         fn mark_ready(self: Pin<&mut CatalogServices>);
-        fn ddl_available(self: &LockedPrimaryCatalog) -> bool;
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
         fn refresh_catalog_once(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
         fn confirmed_catalog_version(self: &LockedPrimaryCatalog, refreshed: &mut i64) -> i32;

@@ -2110,9 +2110,6 @@ int32_t PrimaryCatalogBootstrap::with_catalog_lock(
   if (!service.inited_) {
     return OB_NOT_INIT;
   }
-  if (!service.service_started_) {
-    return OB_INVALID_ARGUMENT;
-  }
   common::ObLatchWGuard guard(service.bootstrap_lock_, common::ObLatchIds::RS_BOOTSTRAP_LOCK);
   DBA_STEP_RESET(bootstrap);
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_BEGIN, DBA_STEP_INC_INFO(bootstrap), "cluster bootstrap begin.");
