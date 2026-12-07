@@ -1470,7 +1470,8 @@ int ObServer::init_global_kvcache()
   return ret;
 }
 
-int ObServer::init_ob_service(bool need_bootstrap)
+int ObServer::init_ob_service(bool need_bootstrap,
+    const storage_io::SchemaRefreshRequests &schema_requests)
 {
   int ret = OB_SUCCESS;
   standby::StandbyConfig standby_config;
