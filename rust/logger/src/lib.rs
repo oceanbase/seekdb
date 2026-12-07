@@ -428,10 +428,7 @@ pub fn shutdown() -> i32 {
 }
 
 pub unsafe fn set_new_file_info(info: *const c_char) -> i32 {
-    set_instance_file_info(owned_text(info))
-}
-
-pub fn set_instance_file_info(info: Option<String>) -> i32 {
+    let info = owned_text(info);
     with_router(|router| {
         router.files.lock().unwrap().info = info;
         OK
@@ -440,6 +437,15 @@ pub fn set_instance_file_info(info: Option<String>) -> i32 {
 
 pub fn check_files() -> i32 {
     with_router(check_files_unlocked)
+}
+
+pub fn configure_startup_output(path: PathBuf, max_file_size: u64, info: Option<String>) -> i32 {
+    with_router(|router| {
+        let mut files = router.files.lock().unwrap();
+        files.limits.size = max_file_size;
+        files.info = info;
+        replace_output(&mut files, 0, path, true)
+    })
 }
 
 /// Apply retention and reopen the existing outputs during instance startup.
@@ -493,21 +499,21 @@ pub unsafe fn set_file(route: usize, path: *const c_char, redirect: bool) -> i32
         Ok(p) => PathBuf::from(p),
         Err(_) => return ERROR,
     };
-    with_router(|router| {
-        let mut files = router.files.lock().unwrap();
-        let result = files.outputs[route].flush();
-        if result.is_err() {
-            files.flush_failed = true;
-            return ERROR;
+    with_router(|router| replace_output(&mut router.files.lock().unwrap(), route, path, redirect))
+}
+
+fn replace_output(files: &mut Files, route: usize, path: PathBuf, redirect: bool) -> i32 {
+    if files.outputs[route].flush().is_err() {
+        files.flush_failed = true;
+        return ERROR;
+    }
+    match Output::new(path, route == 0 && redirect) {
+        Ok(output) => {
+            files.outputs[route] = output;
+            OK
         }
-        match Output::new(path, route == 0 && redirect) {
-            Ok(output) => {
-                files.outputs[route] = output;
-                OK
-            }
-            Err(_) => ERROR,
-        }
-    })
+        Err(_) => ERROR,
+    }
 }
 
 #[cfg(test)]

@@ -168,7 +168,7 @@ class EngineRuntime
 public:
   ~EngineRuntime();
   int32_t configure(const EngineOptions &options,
-      rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
+      rust::Fn<int32_t(const EngineOptions &, RuntimeConfiguration &)> configure_instance) noexcept;
   StorageStartupFacts startup_facts() const noexcept;
   int32_t open(StorageRole role, bool initialize, const StartupVariables &variables,
       rust::Fn<void()> prepare_log_output, const SchemaRefreshRequests &schema_requests,

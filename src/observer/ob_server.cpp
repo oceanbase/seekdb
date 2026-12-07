@@ -1845,7 +1845,7 @@ std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept
 }
 
 int32_t EngineRuntime::configure(const EngineOptions &options,
-    rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept
+    rust::Fn<int32_t(const EngineOptions &, RuntimeConfiguration &)> configure_instance) noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Empty) {
@@ -1854,20 +1854,9 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
   auto &engine = state_->engine;
   observer::ObServerOptions settings;
   settings.embedded_ = options.embedded;
-  settings.log_level_ = DEFAULT_LOG_LEVEL;
-  settings.log_level_specified_ = !options.log_level.empty();
-  const std::string log_level(options.log_level.data(), options.log_level.size());
-  if (settings.log_level_specified_ &&
-      OB_SUCCESS != OB_LOGGER.level_str2int(log_level.c_str(), settings.log_level_)) {
-    settings.log_level_ = DEFAULT_LOG_LEVEL;
-    fprintf(stderr, "Invalid log level. Back to default log level.\n");
-  }
   state_->phase = State::Phase::Configuring;
   ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
   ObCurTraceId::set("Y0-0000000000000001-0-0");
-  OB_LOGGER.set_log_level(settings.log_level_);
-  OB_LOGGER.set_max_file_size(DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024);
-  OB_LOGGER.set_file_name("log/seekdb.log", false);
   ObWarningBuffer::set_warn_log_on(true);
   engine.gctx_.status_ = SS_STARTING;
   const auto initialize = [&]() -> int {
@@ -1876,9 +1865,7 @@ int32_t EngineRuntime::configure(const EngineOptions &options,
     } else if (OB_FAIL(engine.config_mgr_.init(engine.local_store_))) {
     } else {
       RuntimeConfiguration configuration(engine);
-      const rust::Str level = settings.log_level_specified_
-          ? rust::Str(OB_LOGGER.get_level_str()) : rust::Str();
-      if (OB_FAIL(configure_instance(options, level, configuration))) {
+      if (OB_FAIL(configure_instance(options, configuration))) {
       } else {
         engine.config_mgr_.enable_static_effect();
         lib::g_runtime_enabled = true;

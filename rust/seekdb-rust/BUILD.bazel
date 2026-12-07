@@ -1,6 +1,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("//bazel:compile_config.bzl", "VERSION")
+load("//bazel:compile_config.bzl", "VERSION", "startup_logging_env")
 load("//bazel:version.bzl", "version_source")
 
 _DEPS = all_crate_deps(normal = True) + [
@@ -74,10 +74,10 @@ rust_static_library(
     version = "0.1.0",
     compile_data = [":server_build_identity.txt"],
     crate_features = ["default", "native-network", "native-http"],
-    rustc_env = {
+    rustc_env = startup_logging_env({
         "PRODUCT_VERSION": VERSION,
         "SERVER_BUILD_IDENTITY": "$(execpath :server_build_identity.txt)",
-    },
+    }),
     deps = _DEPS,
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),

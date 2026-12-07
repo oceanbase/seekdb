@@ -436,6 +436,17 @@ fn parse_level_name(name: &[u8], alert: bool) -> Result<i8, i32> {
         level as i8
     })
 }
+
+pub fn set_startup_log_level(name: &str) -> Result<&'static str, i32> {
+    let level = parse_level_name(name.as_bytes(), false)?;
+    let status = set_instance_level(i32::from(level), 0);
+    if status == 0 {
+        Ok(NAMES[level as usize])
+    } else {
+        Err(status)
+    }
+}
+
 pub unsafe fn parse_level(name: *const c_char, out: *mut i8, alert: i32) -> i32 {
     if name.is_null() || out.is_null() {
         return INVALID_ARGUMENT;

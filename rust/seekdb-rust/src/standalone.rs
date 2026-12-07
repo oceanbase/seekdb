@@ -21,7 +21,7 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -166,7 +166,6 @@ fn serve(
     };
     let overrides = std::mem::take(&mut options.variables);
     let base_dir = std::mem::take(&mut options.base_dir);
-    let engine_options = engine_options(options);
     table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
         .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
     let _catalog_role = table_access::catalog::begin_catalog_role();
@@ -174,12 +173,8 @@ fn serve(
     if storage.is_null() {
         return Err("allocate physical runtime".into());
     }
-    match log_file_info(revision) {
-        Ok(info) => {
-            logger::set_instance_file_info(Some(info));
-        }
-        Err(error) => eprintln!("seekdb: read log file identity: {error}"),
-    }
+    configure_startup_log(&mut options, revision)?;
+    let engine_options = engine_options(options);
     engine_status(
         "configure storage",
         storage.pin_mut().configure(&engine_options, configure_instance),
@@ -444,15 +439,13 @@ fn schema_release_interval() -> Duration {
 
 fn configure_instance(
     options: &EngineOptions,
-    log_level: &str,
     configuration: Pin<&mut RuntimeConfiguration>,
 ) -> i32 {
-    configure_instance_inner(options, log_level, configuration).err().unwrap_or(0)
+    configure_instance_inner(options, configuration).err().unwrap_or(0)
 }
 
 fn configure_instance_inner(
     options: &EngineOptions,
-    log_level: &str,
     mut configuration: Pin<&mut RuntimeConfiguration>,
 ) -> Result<(), i32> {
     use config::config::{
@@ -481,8 +474,8 @@ fn configure_instance_inner(
     if options.port != 0 {
         set("mysql_port", &options.port.to_string())?;
     }
-    if !log_level.is_empty() {
-        set("syslog_level", log_level)?;
+    if !options.log_level.is_empty() {
+        set("syslog_level", &options.log_level)?;
     }
     for setting in &options.parameters {
         set(&setting.name, &setting.value)?;
@@ -508,6 +501,32 @@ fn configure_instance_inner(
     let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
     save_bootstrap(store).map_err(configuration_error)?;
     load_active(store, true).map_err(configuration_error)
+}
+
+fn configure_startup_log(options: &mut Options, revision: &str) -> Result<(), String> {
+    let default_level = config::config::syslog_level();
+    let explicit = options.log_level.as_deref().filter(|level| !level.is_empty());
+    let level = match explicit.map(logger::set_startup_log_level) {
+        Some(Ok(level)) => Ok(level),
+        Some(Err(_)) => {
+            eprintln!("Invalid log level. Back to default log level.");
+            logger::set_startup_log_level(&default_level)
+        }
+        None => logger::set_startup_log_level(&default_level),
+    }
+    .map_err(|code| format!("initialize log level: logger error {code}"))?;
+    options.log_level = explicit.map(|_| level.to_owned());
+
+    let info = log_file_info(revision)
+        .inspect_err(|error| eprintln!("seekdb: read log file identity: {error}"))
+        .ok();
+    let max_size = env!("STARTUP_LOG_FILE_SIZE_MB")
+        .parse::<u64>()
+        .map_err(|error| format!("invalid build-time log size: {error}"))? << 20;
+    if logger::configure_startup_output(PathBuf::from("log/seekdb.log"), max_size, info) != 0 {
+        eprintln!("seekdb: could not configure instance log file");
+    }
+    Ok(())
 }
 
 fn log_file_info(revision: &str) -> io::Result<String> {
