@@ -14,8 +14,9 @@
 
 use crate::config::{
     self,
-    bridge::{CheckCallback, Status},
+    bridge::{CheckCallback, RoleStateRecord, Status},
 };
+use crate::role_state::{Role, RoleState};
 use crate::Error;
 use cxx::CxxString;
 
@@ -67,6 +68,74 @@ pub(crate) fn update_internal_state_status(
 ) -> Status {
     status((|| {
         config::update_internal_state(storage(store)?, text(name, "name")?, text(value, "value")?)
+    })())
+}
+
+// These are the values used by ObServerRole and ObServerSwitchoverStatus.
+const NO_ROLE: u8 = 0;
+const PRIMARY: u8 = 1;
+const STANDBY: u8 = 2;
+const RESTORE: u8 = 3;
+const ABSENT: u8 = 0;
+const NORMAL: u8 = 1;
+const PREPARING: u8 = 2;
+
+fn role_code(role: Role) -> u8 {
+    match role {
+        Role::Primary => PRIMARY,
+        Role::Standby => STANDBY,
+        Role::Restore => RESTORE,
+    }
+}
+
+fn role_from_code(code: u8) -> Option<Role> {
+    match code {
+        PRIMARY => Some(Role::Primary),
+        STANDBY => Some(Role::Standby),
+        RESTORE => Some(Role::Restore),
+        _ => None,
+    }
+}
+
+pub(crate) fn role_state_record(state: Option<RoleState>) -> RoleStateRecord {
+    let Some(state) = state else {
+        return RoleStateRecord {
+            active: NO_ROLE,
+            pending: NO_ROLE,
+            status: ABSENT,
+            cutover_scn: 0,
+        };
+    };
+    let (status, pending, cutover_scn) = state
+        .transition()
+        .map_or((NORMAL, NO_ROLE, 0), |(pending, scn)| {
+            (PREPARING, role_code(pending), scn.get())
+        });
+    RoleStateRecord {
+        active: role_code(state.active()),
+        pending,
+        status,
+        cutover_scn,
+    }
+}
+
+fn decode_role_record(value: RoleStateRecord) -> Option<RoleState> {
+    let active = role_from_code(value.active)?;
+    match (value.status, value.pending, value.cutover_scn) {
+        (NORMAL, NO_ROLE, 0) => Some(RoleState::stable(active)),
+        (PREPARING, pending, scn) => RoleState::preparing(active, role_from_code(pending)?, scn),
+        _ => None,
+    }
+}
+
+pub(crate) fn update_server_role_state_status(
+    store: &local::Store,
+    value: RoleStateRecord,
+) -> Status {
+    status((|| {
+        let state = decode_role_record(value)
+            .ok_or_else(|| Error::new(None, "invalid server role state"))?;
+        config::update_server_role_state(storage(store)?, state)
     })())
 }
 

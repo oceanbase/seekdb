@@ -16,8 +16,9 @@ include!(env!("CONFIG_RS"));
 
 use crate::bridge::{
     bootstrap_set_status, load_active_status, save_bootstrap_status, update_checked_status,
-    update_internal_state_status,
+    update_internal_state_status, update_server_role_state_status,
 };
+use crate::role_state::RoleState;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -26,7 +27,8 @@ static BOOTSTRAP_DIRTY: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::ne
 static EFFECTIVE_TEXT: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
 static SERVER_CREATE_TIME: AtomicI64 = AtomicI64::new(0);
 static GENERATION: AtomicI64 = AtomicI64::new(0);
-static SERVER_ROLE_INFO: OnceLock<RwLock<String>> = OnceLock::new();
+static SERVER_ROLE_INFO: RwLock<Option<RoleState>> = RwLock::new(None);
+const SERVER_ROLE_STATE_KEY: &str = "server_role_info";
 
 pub fn server_create_time() -> i64 {
     SERVER_CREATE_TIME.load(Ordering::Acquire)
@@ -37,11 +39,19 @@ pub fn generation() -> i64 {
 }
 
 pub fn server_role_info() -> String {
-    SERVER_ROLE_INFO
-        .get_or_init(|| RwLock::new(String::new()))
-        .read()
-        .expect("role state lock poisoned")
-        .clone()
+    server_role_state().map_or_else(String::new, |state| state.to_string())
+}
+
+pub fn server_role_state() -> Option<RoleState> {
+    *SERVER_ROLE_INFO.read().expect("role state lock poisoned")
+}
+
+fn publish_role_state(state: Option<RoleState>) {
+    *SERVER_ROLE_INFO.write().expect("role state lock poisoned") = state;
+}
+
+fn read_server_role_state() -> bridge::RoleStateRecord {
+    crate::bridge::role_state_record(server_role_state())
 }
 
 fn configured() -> &'static Mutex<BTreeMap<String, String>> {
@@ -302,7 +312,9 @@ pub fn validate(name: &str, value: &str) -> Result<&'static ParameterMeta, crate
 }
 
 fn one_of(value: &str, choices: &[&str]) -> bool {
-    choices.iter().any(|choice| value.eq_ignore_ascii_case(choice))
+    choices
+        .iter()
+        .any(|choice| value.eq_ignore_ascii_case(choice))
 }
 
 pub(crate) fn validate_entry(entry: &crate::Entry) -> Result<(), crate::Error> {
@@ -323,7 +335,7 @@ pub(crate) fn validate_entry(entry: &crate::Entry) -> Result<(), crate::Error> {
                     Err(invalid_value(&entry.name))
                 }
             }),
-            "server_role_info" => validate_role_state(&entry.name, &entry.value),
+            SERVER_ROLE_STATE_KEY => parse_role_state(&entry.value).map(|_| ()),
             _ => unreachable!("the internal-state catalog must have an explicit validator"),
         }
     } else {
@@ -335,32 +347,23 @@ pub(crate) fn validate_entry(entry: &crate::Entry) -> Result<(), crate::Error> {
     result
 }
 
-fn validate_role_state(name: &str, value: &str) -> Result<(), crate::Error> {
-    let fields: Vec<_> = value.split(':').collect();
-    if fields.len() != 2 && fields.len() != 4 {
-        return Err(invalid_value(name));
-    }
-    let role = |value: &str| {
-        ["INVALID", "PRIMARY", "STANDBY", "RESTORE"]
-            .iter()
-            .any(|candidate| value.eq_ignore_ascii_case(candidate))
-    };
-    if !role(fields[0]) {
-        return Err(invalid_value(name));
-    }
-    if fields.len() == 2 {
-        if !fields[1].eq_ignore_ascii_case("NORMAL") {
-            return Err(invalid_value(name));
-        }
-    } else if !role(fields[1])
-        || !["NORMAL", "PREPARING"]
-            .iter()
-            .any(|candidate| fields[2].eq_ignore_ascii_case(candidate))
-        || fields[3].parse::<u64>().is_err()
-    {
-        return Err(invalid_value(name));
-    }
-    Ok(())
+fn parse_role_state(value: &str) -> Result<RoleState, crate::Error> {
+    RoleState::parse(value).ok_or_else(|| {
+        crate::Error::new(
+            Some(SERVER_ROLE_STATE_KEY.to_owned()),
+            "invalid server role state",
+        )
+    })
+}
+
+pub fn update_server_role_state(store: &kv::Store, state: RoleState) -> Result<(), crate::Error> {
+    crate::update_with_commit(
+        store,
+        SERVER_ROLE_STATE_KEY,
+        Some(&state.to_string()),
+        || Ok(()),
+        || publish_role_state(Some(state)),
+    )
 }
 
 fn display_value(parameter: &ParameterMeta, value: &str) -> String {
@@ -483,6 +486,9 @@ pub fn update_internal_state(
         .iter()
         .find(|state| state.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| crate::Error::new(Some(name.to_owned()), "unknown internal state"))?;
+    if state.name == SERVER_ROLE_STATE_KEY {
+        return update_server_role_state(store, parse_role_state(value)?);
+    }
     let entry = crate::Entry {
         name: state.name.to_owned(),
         value: value.to_owned(),
@@ -498,12 +504,6 @@ pub fn update_internal_state(
                 parse_int(state.name, value).expect("validated creation time"),
                 Ordering::Release,
             ),
-            "server_role_info" => {
-                *SERVER_ROLE_INFO
-                    .get_or_init(|| RwLock::new(String::new()))
-                    .write()
-                    .expect("role state lock poisoned") = value.to_owned();
-            }
             _ => unreachable!("declared internal state"),
         },
     )
@@ -524,9 +524,9 @@ pub fn load_active(store: &kv::Store, startup: bool) -> Result<(), crate::Error>
         .unwrap_or(0);
     let role_info = entries
         .iter()
-        .find(|entry| entry.name == "server_role_info")
-        .map(|entry| entry.value.clone())
-        .unwrap_or_default();
+        .find(|entry| entry.name == SERVER_ROLE_STATE_KEY)
+        .map(|entry| parse_role_state(&entry.value))
+        .transpose()?;
     let overrides: BTreeMap<_, _> = entries
         .into_iter()
         .filter(|entry| find(&entry.name).is_some())
@@ -545,10 +545,7 @@ pub fn load_active(store: &kv::Store, startup: bool) -> Result<(), crate::Error>
         .lock()
         .expect("configured config lock poisoned") = overrides;
     SERVER_CREATE_TIME.store(create_time, Ordering::Release);
-    *SERVER_ROLE_INFO
-        .get_or_init(|| RwLock::new(String::new()))
-        .write()
-        .expect("role state lock poisoned") = role_info;
+    publish_role_state(role_info);
     if startup {
         bootstrap_dirty()
             .lock()

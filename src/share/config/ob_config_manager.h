@@ -25,6 +25,7 @@ namespace oceanbase
 {
 
 namespace share { class LocalStore; }
+namespace config { struct RoleStateRecord; }
 
 namespace common
 {
@@ -43,6 +44,7 @@ public:
   virtual int got_version();
   int save_configs();
   int save_internal_state(const char *name, const char *value);
+  int save_server_role_state(const config::RoleStateRecord &state);
   int update_checked(const char *name, const char *value, bool reset,
                      const config::CheckCallback &callback);
   void enable_static_effect() { enable_static_effect_ = true; }

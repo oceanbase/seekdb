@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 mod bridge;
 pub mod config;
+pub mod role_state;
 pub mod startup;
 mod startup_bridge;
 

@@ -162,7 +162,7 @@ int deserialize_server_info(
   return ret;
 }
 
-int load_from_config(
+[[maybe_unused]] int load_from_config(
     common::ObConfigManager &config_manager,
     share::ObServerInfo &server_info)
 {
@@ -179,7 +179,7 @@ int load_from_config(
   return ret;
 }
 
-int save_to_config(
+[[maybe_unused]] int save_to_config(
     common::ObConfigManager &config_manager,
     const share::ObServerInfo &server_info)
 {
@@ -236,8 +236,19 @@ int StandbyStateStore::load(share::ObServerInfo &server_info) const
   int ret = OB_SUCCESS;
   if (OB_ISNULL(config_manager_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(load_from_config(*config_manager_, server_info))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
+  } else {
+    const auto record = config::read_server_role_state();
+    server_info.reset();
+    if (record.active != share::ObServerRole::INVALID_ROLE) {
+      server_info.server_role_ = static_cast<share::ObServerRole::Role>(record.active);
+      server_info.pending_role_ = static_cast<share::ObServerRole::Role>(record.pending);
+      server_info.switchover_status_ =
+          static_cast<share::ObServerSwitchoverStatus::Status>(record.status);
+      if (record.cutover_scn != 0) {
+        ret = server_info.cutover_scn_.convert_for_logservice(record.cutover_scn);
+      }
+    } else {
+      ret = OB_ENTRY_NOT_EXIST;
       const share::ObServerRole::Role active_role = share::server_role();
       const share::ObServerRole::Role fallback_role =
           share::ObServerRole::INVALID_ROLE == active_role ? boot_role_ : active_role;
@@ -283,7 +294,13 @@ int StandbyStateStore::update(const share::ObServerInfo &server_info) const
 {
   return nullptr == config_manager_
       ? OB_NOT_INIT
-      : save_to_config(*config_manager_, server_info);
+      : config_manager_->save_server_role_state({
+          static_cast<uint8_t>(server_info.get_server_role().value()),
+          static_cast<uint8_t>(server_info.get_pending_role().value()),
+          static_cast<uint8_t>(server_info.get_switchover_status().value()),
+          server_info.get_cutover_scn().is_valid()
+              ? server_info.get_cutover_scn().get_val_for_logservice() : 0,
+      });
 }
 
 } // namespace standby

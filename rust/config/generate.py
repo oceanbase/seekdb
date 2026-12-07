@@ -187,6 +187,12 @@ ok: bool,
 commit_uncertain: bool,
 message: String,
 }
+struct RoleStateRecord {
+active: u8,
+pending: u8,
+status: u8,
+cutover_scn: u64,
+}
 unsafe extern "C++" {
 include!("rust/config/include/check_callback.h");
 include!("rust/local.h");
@@ -207,6 +213,7 @@ FUNCTIONS = '''        fn parameter_count() -> usize;
         fn generation() -> i64;
         fn server_create_time() -> i64;
         fn server_role_info() -> String;
+        fn read_server_role_state() -> RoleStateRecord;
 '''
 
 CALLBACKS = '''        #[cxx_name = "load_active"]
@@ -217,6 +224,8 @@ fn save_bootstrap_status(store: &Store) -> Status;
 fn bootstrap_set_status(name: &CxxString, value: &CxxString) -> Status;
 #[cxx_name = "update_internal_state"]
 fn update_internal_state_status(store: &Store, name: &CxxString, value: &CxxString) -> Status;
+#[cxx_name = "update_server_role_state"]
+fn update_server_role_state_status(store: &Store, value: RoleStateRecord) -> Status;
 #[cxx_name = "update_checked"]
 fn update_checked_status(store: &Store, name: &CxxString, value: &CxxString, reset: bool, callback: &CheckCallback) -> Status;
 '''
