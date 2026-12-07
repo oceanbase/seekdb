@@ -455,11 +455,6 @@ fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> tab
         &mut catalog,
         |catalog| catalog.as_mut().services().ddl_started(),
         |catalog| catalog.as_mut().refresh_catalog_once(),
-        |catalog| {
-            let mut refreshed = 0;
-            let status = catalog.as_mut().publish_catalog_refresh(&mut refreshed);
-            if status == 0 { Ok(refreshed) } else { Err(Error::Engine(status)) }
-        },
         |interval| match wait_for_shutdown_signal(interval) {
             Ok(false) => Ok(()),
             Ok(true) => Err(Error::Engine(CANCELED)),
@@ -468,7 +463,10 @@ fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> tab
                 Err(Error::Unexpected)
             }
         },
-    )
+    )?;
+    let mut refreshed = 0;
+    let status = catalog.confirmed_catalog_version(&mut refreshed);
+    if status == 0 { Ok(refreshed) } else { Err(Error::Engine(status)) }
 }
 
 fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {

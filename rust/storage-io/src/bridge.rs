@@ -422,7 +422,7 @@ pub mod ffi {
         fn ddl_available(self: &LockedPrimaryCatalog) -> bool;
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
         fn refresh_catalog_once(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
-        fn publish_catalog_refresh(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
+        fn confirmed_catalog_version(self: &LockedPrimaryCatalog, refreshed: &mut i64) -> i32;
         fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
         fn start_replay_wait(
             self: Pin<&mut EngineRuntime>,

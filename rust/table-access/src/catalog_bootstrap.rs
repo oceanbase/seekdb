@@ -95,7 +95,6 @@ fn initialize(
         &mut storage,
         |storage| storage.system_catalog_refresh_active(),
         |storage| storage.as_mut().refresh_system_catalog_once(),
-        |storage| checked(storage.as_mut().publish_system_catalog_refresh()),
         |interval| {
             let remaining = timeout.saturating_sub(started.elapsed());
             std::thread::sleep(interval.min(remaining));

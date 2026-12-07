@@ -106,7 +106,7 @@ public:
   bool ddl_available() const noexcept;
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog_once() noexcept;
-  int32_t publish_catalog_refresh(int64_t &refreshed) noexcept;
+  int32_t confirmed_catalog_version(int64_t &refreshed) const noexcept;
   RuntimeConfiguration &configuration() noexcept { return configuration_; }
 
 private:

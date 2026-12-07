@@ -41,7 +41,6 @@ int32_t refresh_physical_catalog(int64_t expected_version, int64_t deadline) noe
   } else if (OB_FAIL(cache.get_runtime_refreshed_schema_version(refreshed))) {
   } else if (refreshed < expected_version) {
     ret = OB_SCHEMA_EAGAIN;
-  } else if (OB_FAIL(cache.publish_local_schema_refresh(true, refreshed))) {
   }
   return ret;
 }

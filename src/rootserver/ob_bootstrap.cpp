@@ -956,10 +956,4 @@ int32_t CatalogBootstrap::refresh_system_catalog_once() noexcept
   return state_->bootstrap.ddl_service_.get_schema_service().refresh_and_add_schema(false, &state_->schemas);
 }
 
-int32_t CatalogBootstrap::publish_system_catalog_refresh() noexcept
-{
-  int64_t refreshed = OB_INVALID_VERSION;
-  return state_->bootstrap.ddl_service_.get_schema_service().publish_local_schema_refresh(true, refreshed);
-}
-
 } // namespace oceanbase::table_access

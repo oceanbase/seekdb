@@ -35,19 +35,18 @@ const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::Schema
 };
 
 /// Retry the physical catalog refresh during startup while the DDL role remains active.
-pub fn retry_bootstrap_refresh<T, R>(
+pub fn retry_bootstrap_refresh<T>(
     storage: &mut T,
     mut active: impl FnMut(&mut T) -> bool,
     mut refresh: impl FnMut(&mut T) -> i32,
-    publish: impl FnOnce(&mut T) -> Result<R>,
     mut wait: impl FnMut(Duration) -> Result<()>,
-) -> Result<R> {
+) -> Result<()> {
     const CANCELED: Error = Error::Engine(-4072);
     const RETRY_INTERVAL: Duration = Duration::from_millis(500);
     while active(storage) {
         let status = refresh(storage);
         if status == 0 {
-            return if active(storage) { publish(storage) } else { Err(CANCELED) };
+            return if active(storage) { Ok(()) } else { Err(CANCELED) };
         }
         eprintln!("seekdb: bootstrap catalog refresh failed with storage error {status}");
         wait(RETRY_INTERVAL)?;

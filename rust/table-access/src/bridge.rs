@@ -960,7 +960,6 @@ pub(crate) mod ffi {
         fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
         fn system_catalog_refresh_active(self: &CatalogBootstrap) -> bool;
         fn refresh_system_catalog_once(self: Pin<&mut CatalogBootstrap>) -> i32;
-        fn publish_system_catalog_refresh(self: Pin<&mut CatalogBootstrap>) -> i32;
         type RuntimeCatalogStorage;
         fn next_revision(self: &RuntimeCatalogStorage, version: &mut i64) -> i32;
         fn seed_freeze(self: &RuntimeCatalogStorage) -> i32;

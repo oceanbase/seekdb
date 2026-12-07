@@ -2225,9 +2225,9 @@ int32_t LockedPrimaryCatalog::refresh_catalog_once() noexcept
   return service_.get_schema_service().refresh_and_add_schema();
 }
 
-int32_t LockedPrimaryCatalog::publish_catalog_refresh(int64_t &refreshed) noexcept
+int32_t LockedPrimaryCatalog::confirmed_catalog_version(int64_t &refreshed) const noexcept
 {
-  return service_.get_schema_service().publish_local_schema_refresh(true, refreshed);
+  return service_.get_schema_service().get_runtime_refreshed_schema_version(refreshed);
 }
 
 CatalogStartupFacts StartupCatalog::facts() const noexcept
