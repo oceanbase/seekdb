@@ -415,8 +415,6 @@ pub mod ffi {
         fn ready(self: &CatalogServices) -> bool;
         fn refresh_schema(self: Pin<&mut CatalogServices>, fast: bool) -> i32;
         fn writable(self: &CatalogServices) -> bool;
-        fn ddl_started(self: &CatalogServices) -> bool;
-        fn activate_replay_ddl(self: Pin<&mut CatalogServices>) -> i32;
         fn initialize_id_cache(self: Pin<&mut CatalogServices>) -> i32;
         fn mark_ready(self: Pin<&mut CatalogServices>);
         fn ddl_available(self: &LockedPrimaryCatalog) -> bool;

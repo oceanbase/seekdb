@@ -20,6 +20,7 @@ use crate::{
 };
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const GLOBAL_STAT: &str = "__all_global_stat";
@@ -33,6 +34,32 @@ const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::Schema
     snapshot_timestamp: -1,
     readable_schema_version: -1,
 };
+
+static DDL_ROLE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Clears the startup catalog role once the process's storage runtime closes.
+pub struct CatalogRoleLifetime {
+    _private: (),
+}
+
+pub fn begin_catalog_role() -> CatalogRoleLifetime {
+    set_catalog_role_active(false);
+    CatalogRoleLifetime { _private: () }
+}
+
+impl Drop for CatalogRoleLifetime {
+    fn drop(&mut self) {
+        set_catalog_role_active(false);
+    }
+}
+
+pub fn catalog_role_active() -> bool {
+    DDL_ROLE_ACTIVE.load(Ordering::Acquire)
+}
+
+pub fn set_catalog_role_active(active: bool) {
+    DDL_ROLE_ACTIVE.store(active, Ordering::Release);
+}
 
 /// Retry the physical catalog refresh during startup while the DDL role remains active.
 pub fn retry_bootstrap_refresh<T>(

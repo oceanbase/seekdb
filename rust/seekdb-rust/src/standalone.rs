@@ -158,6 +158,7 @@ fn serve(
     let engine_options = engine_options(options);
     table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
         .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
+    let _catalog_role = table_access::catalog::begin_catalog_role();
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
@@ -453,7 +454,7 @@ fn refresh_bootstrap_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> tab
     const CANCELED: i32 = -4072; // OB_CANCELED
     table_access::catalog::retry_bootstrap_refresh(
         &mut catalog,
-        |catalog| catalog.as_mut().services().ddl_started(),
+        |_| table_access::catalog::catalog_role_active(),
         |catalog| catalog.as_mut().refresh_catalog_once(),
         |interval| match wait_for_shutdown_signal(interval) {
             Ok(false) => Ok(()),
@@ -492,14 +493,11 @@ fn initialize_catalog_services(mut services: Pin<&mut CatalogServices>) -> i32 {
     }
 
     let writable = services.writable();
-    if services.ddl_started() != writable {
+    if table_access::catalog::catalog_role_active() != writable {
         return INVALID_STATE;
     }
     if !writable {
-        let status = services.as_mut().activate_replay_ddl();
-        if status != 0 {
-            return status;
-        }
+        table_access::catalog::set_catalog_role_active(true);
     }
     let status = services.as_mut().initialize_id_cache();
     if status != 0 {

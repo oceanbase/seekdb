@@ -29,7 +29,6 @@
 #include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"
 #include "rootserver/ob_runtime_ddl_service.h"
-#include "rootserver/ob_ddl_service_launcher.h"
 #include "share/rc/ob_server_runtime.h"
 
 #include "rootserver/ob_table_creator.h"
@@ -944,11 +943,6 @@ int32_t CatalogBootstrap::refresh_system_catalog() noexcept
                      DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema fail.");
   }
   return ret;
-}
-
-bool CatalogBootstrap::system_catalog_refresh_active() const noexcept
-{
-  return rootserver::ObDDLServiceLauncher::is_ddl_service_started();
 }
 
 int32_t CatalogBootstrap::refresh_system_catalog_once() noexcept

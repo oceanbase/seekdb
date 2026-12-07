@@ -20,6 +20,7 @@ use crate::{
 };
 use crate::catalog_bootstrap::{bootstrap_system_catalog, provisional_system_variables};
 use crate::catalog_publication::{CatalogRevisionClock, PublicationEpoch, StreamReadiness};
+use crate::catalog::{catalog_role_active, set_catalog_role_active};
 use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
@@ -958,7 +959,6 @@ pub(crate) mod ffi {
         ) -> i32;
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
-        fn system_catalog_refresh_active(self: &CatalogBootstrap) -> bool;
         fn refresh_system_catalog_once(self: Pin<&mut CatalogBootstrap>) -> i32;
         type RuntimeCatalogStorage;
         fn next_revision(self: &RuntimeCatalogStorage, version: &mut i64) -> i32;
@@ -1080,6 +1080,8 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        fn catalog_role_active() -> bool;
+        fn set_catalog_role_active(active: bool);
         type CatalogRevisionClock;
         fn new_catalog_revision_clock(initial: i64) -> Box<CatalogRevisionClock>;
         fn latest(self: &CatalogRevisionClock) -> i64;

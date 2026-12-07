@@ -43,7 +43,7 @@ public:
   void destroy();
 
   bool is_inited() const { return inited_; }
-  static bool is_ddl_service_started() { return ATOMIC_LOAD(&is_ddl_service_started_); }
+  static bool is_ddl_service_started();
 
   // for ObILocalLogHandler
   int activate() override;

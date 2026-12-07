@@ -25,6 +25,7 @@
 #include "share/rc/ob_server_runtime.h"    // for SERVER_ID
 #include "rootserver/ob_local_management_service.h" // for ObLocalManagementService
 #include "query/command/ob_local_command_service.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -82,17 +83,16 @@ void ObDDLServiceLauncher::destroy()
 
 int ObDDLServiceLauncher::activate()
 {
-  int ret = OB_SUCCESS;
-  int64_t start_time = ObTimeUtility::current_time();
-  FLOG_INFO("[DDL_SERVICE_LAUNCHER] begin switch_to_leader for ddl_service_launcher");
   if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_start_ddl_service_with_lock_())) {
+    return OB_NOT_INIT;
   }
-  int64_t duration_time = ObTimeUtility::current_time() - start_time;
-  FLOG_INFO("[DDL_SERVICE_LAUNCHER] finish switch_to_leader for ddl_service_launcher", KR(ret),
-             K(duration_time));
-  return ret;
+  table_access::set_catalog_role_active(true);
+  return OB_SUCCESS;
+}
+
+bool ObDDLServiceLauncher::is_ddl_service_started()
+{
+  return table_access::catalog_role_active();
 }
 
 int ObDDLServiceLauncher::get_sys_wal_role_and_epoch(
@@ -107,8 +107,7 @@ int ObDDLServiceLauncher::get_sys_wal_role_and_epoch(
 void ObDDLServiceLauncher::deactivate()
 {
   if (inited_) {
-    SpinWLockGuard guard(rw_lock_);
-    ATOMIC_SET(&is_ddl_service_started_, false);
+    table_access::set_catalog_role_active(false);
   }
 }
 
