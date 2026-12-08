@@ -30,37 +30,17 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
     }
 }
 
-pub enum OutputTarget<'sql> {
-    Variables(Vec<Vec<u8>>),
-    File(Box<FileOutput<'sql>>),
-    InvalidVariable(IntoVariableError<'sql>),
-}
+pub use logical_plan::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
-#[derive(Clone, Copy)]
-pub enum IntoVariableError<'sql> {
-    Undeclared(&'sql [u8]),
-    UnsupportedPrepared,
-}
-
-impl<'sql> IntoVariableError<'sql> {
-    pub(crate) fn new(name: &'sql [u8], prepared: bool) -> Self {
-        if prepared { Self::UnsupportedPrepared } else { Self::Undeclared(name) }
-    }
-
-    pub(crate) fn bind_error<E>(self) -> BindError<E> {
-        match self {
-            Self::Undeclared(name) => BindError::UndeclaredIntoVariable(name.to_vec()),
-            Self::UnsupportedPrepared => BindError::UnsupportedPreparedIntoVariable,
+pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E>> {
+    match target {
+        OutputTarget::InvalidVariable(IntoVariableError::Undeclared(name)) => {
+            Some(BindError::UndeclaredIntoVariable(name.to_vec()))
         }
-    }
-}
-
-impl OutputTarget<'_> {
-    pub(crate) fn variable_error<E>(&self) -> Option<BindError<E>> {
-        match self {
-            Self::InvalidVariable(error) => Some(error.bind_error()),
-            _ => None,
+        OutputTarget::InvalidVariable(IntoVariableError::UnsupportedPrepared) => {
+            Some(BindError::UnsupportedPreparedIntoVariable)
         }
+        _ => None,
     }
 }
 
@@ -92,80 +72,6 @@ pub(crate) enum IntoVariables {
     Prepared,
 }
 
-pub struct FileOutput<'sql> {
-    pub dumpfile: bool,
-    pub charset: Option<Vec<u8>>,
-    pub fields: Vec<FileField>,
-    pub optionally_enclosed: bool,
-    pub invalid_delimiter: bool,
-    pub options: Vec<FileSetting<'sql>>,
-    pub csv: Vec<CsvSetting<'sql>>,
-}
-
-pub enum FileSetting<'sql> {
-    Single(bool),
-    MaxSize(FileSize<'sql>),
-    BufferSize(FileSize<'sql>),
-}
-
-pub enum FileSize<'sql> {
-    Bytes(i64),
-    Capacity(&'sql [u8]),
-    InvalidInteger,
-    Negative,
-}
-
-pub enum CsvSetting<'sql> {
-    Encoding(&'sql [u8]),
-    Defaults,
-    FieldTerminator(CsvExpression<'sql>),
-    LineTerminator(CsvExpression<'sql>),
-    Escape(CsvExpression<'sql>),
-    Enclosure { value: CsvExpression<'sql>, optional: bool },
-    NullIf { values: &'sql [Node], origin: &'sql Node },
-    SkipHeader(u64),
-    ParseHeader(bool),
-    SkipBlankLines(bool),
-    TrimSpace(bool),
-    EmptyFieldAsNull(bool),
-    IgnoreLastEmptyColumn(bool),
-    Compression(&'sql [u8]),
-    Hex,
-    Base64,
-    FileExtension(&'sql [u8]),
-    Error(CsvError<'sql>),
-}
-
-pub struct CsvExpression<'sql> {
-    pub expression: &'sql Node,
-    pub origin: &'sql Node,
-}
-
-pub enum CsvError<'sql> {
-    UnknownFormat(&'sql [u8]),
-    MissingFormatType,
-    InvalidSkipHeader,
-    SkipParseHeaderConflict,
-    UnknownBinaryFormat(&'sql [u8]),
-    FileExtensionSeparator,
-}
-
-pub struct FileField {
-    pub kind: FileFieldKind,
-    pub parameter: Option<usize>,
-    pub bytes: Vec<u8>,
-    pub binary: bool,
-}
-
-#[derive(Clone, Copy)]
-pub enum FileFieldKind {
-    Name,
-    FieldTerminated,
-    Enclosed,
-    Escaped,
-    LineTerminated,
-}
-
 pub(crate) fn bind_target<'sql>(
     syntax: &'sql Node,
     context: QueryContext<'_>,
@@ -181,9 +87,11 @@ pub(crate) fn bind_target<'sql>(
             } else if variable.kind() == NodeKind::Ident {
                 return match context.into_variables {
                     IntoVariables::Procedural => None,
-                    mode => Some(Some(OutputTarget::InvalidVariable(IntoVariableError::new(
-                        variable.as_text(), matches!(mode, IntoVariables::Prepared),
-                    )))),
+                    mode => Some(Some(OutputTarget::InvalidVariable(if matches!(mode, IntoVariables::Prepared) {
+                        IntoVariableError::UnsupportedPrepared
+                    } else {
+                        IntoVariableError::Undeclared(variable.as_text())
+                    }))),
                 };
             } else {
                 return None;

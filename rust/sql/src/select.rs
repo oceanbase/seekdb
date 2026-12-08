@@ -17,10 +17,10 @@ use std::{marker::PhantomData, num::NonZeroUsize};
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext};
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
 use executor::{RowEncoder, StatementReader};
-use logical_plan::{Expression, LogicalQuery, Predicate, RelationId, Source, ValueRef};
+use logical_plan::{Expression, BoundQuery, Predicate, RelationId, Source, ValueRef};
 use optimizer::{AnnIndex, FulltextIndex, IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::PhysicalQuery;
+use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
 use row_data::{ColumnDesc, RowLayout, Value};
 
 use crate::QueryError;
@@ -114,7 +114,29 @@ impl<T, I> SelectPlan<T, I> {
 
 }
 
+pub struct SelectExplanation<'a, T> {
+    pub table: &'a T,
+    pub access: &'static [u8],
+    pub key: Option<&'a [u8]>,
+}
+
 impl<T, I, C> SelectPlan<T, I, C> {
+    pub fn explain<'a>(
+        &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
+    ) -> Option<SelectExplanation<'a, T>> {
+        let ReadSource::Table { table, access } = &self.root.input.input else { return None };
+        let (access, key) = match access {
+            TableAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
+            TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
+            TableAccess::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
+            TableAccess::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
+            TableAccess::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),
+            TableAccess::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(index_name(storage))),
+        };
+        Some(SelectExplanation { table, access, key })
+    }
+
+
     pub fn map_columns<M, E>(
         self, map: impl FnMut(C) -> Result<M, E>,
     ) -> Result<SelectPlan<T, I, M>, E> {
@@ -148,13 +170,36 @@ impl<E: From<scalar::Error>> RowEncoder for TypedRows<E> {
     }
 }
 
+/// Admit the SQL clauses implemented by the native read pipeline.
+fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
+    if !query.has_only_projection_source_filter_limit() && !query.has_only_approximate_read_clauses() {
+        return None;
+    }
+    let parallel = match query.hints() {
+        [] => false,
+        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
+        _ => return None,
+    };
+    let limit = match query.limit() {
+        None => None,
+        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
+            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
+            .integer),
+        _ => return None,
+    };
+    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+        return None;
+    }
+    Some(parallel)
+}
+
 /// Bind and plan a SELECT against the caller's authorized catalog.
 pub fn prepare_select<C: ReadCatalog>(
     database: &[u8], node: &Node, sql: &[u8],
     catalog: impl FnOnce() -> Result<C, C::Error>,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
     let query = node.as_query().ok_or(QueryError::Unsupported)?;
-    let parallel = binding::native_read_parallel(query).ok_or(QueryError::Unsupported)?;
+    let parallel = native_read_parallel(query).ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else { return Err(QueryError::Unsupported) };
     let mut catalog = catalog().map_err(QueryError::Catalog)?;
     let mut inputs = Vec::new();
@@ -180,7 +225,7 @@ pub fn prepare_select<C: ReadCatalog>(
 
     let context = QueryContext::for_session(database, parallel);
     let snapshot = Snapshot(&inputs, PhantomData::<fn() -> C::Error>);
-    let bound = binding::bind_logical_query(node, sql, context, &snapshot)?
+    let bound = binding::bind_native_read(node, sql, context, &snapshot)?
         .ok_or(QueryError::Unsupported)?;
     match bound.sources.single_root() {
         Some(Source::Table(_)) => {
@@ -250,7 +295,7 @@ impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_
 }
 
 fn plan_table<C: ReadCatalog>(
-    catalog: &mut C, input: Input<C::Table>, index_hints: &[Node], bound: LogicalQuery<'_>, parallel: bool,
+    catalog: &mut C, input: Input<C::Table>, index_hints: &[Node], bound: BoundQuery<'_>, parallel: bool,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
     let Input { table, alias } = input;
     let hint = match index_hints {
@@ -281,7 +326,7 @@ fn plan_table<C: ReadCatalog>(
 }
 
 fn plan_join<C: ReadCatalog>(
-    catalog: &mut C, [outer, inner]: [Input<C::Table>; 2], bound: LogicalQuery<'_>,
+    catalog: &mut C, [outer, inner]: [Input<C::Table>; 2], bound: BoundQuery<'_>,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
     let optimized = optimizer::optimize_join(
         bound, inner.table.primary_key.ok_or(QueryError::Unsupported)?, |primary, column| {

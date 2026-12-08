@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
+use logical_plan::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::{column::ScalarType, IntegerType};
 
 use crate::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
@@ -24,8 +24,8 @@ pub struct FulltextIndex {
     pub column: u64,
 }
 
-pub fn optimize_fulltext<'sql, I>(
-    mut query: LogicalQuery<'sql>,
+pub(crate) fn optimize_fulltext<'sql, I>(
+    mut query: BoundQuery<'sql>,
     indexes: impl IntoIterator<Item = FulltextIndex>,
 ) -> Result<OptimizedQuery<'sql, I>, Unsupported> {
     let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
@@ -36,13 +36,14 @@ pub fn optimize_fulltext<'sql, I>(
         query.projection.as_slice() else {
         return Err(Unsupported);
     };
-    if !query.filter.is_empty() || query.ann.is_some() || output.generated
+    if query.ann.is_some() || output.generated
         || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.id;
-    let matched = query.fulltext.take().ok_or(Unsupported)?;
+    let (column, search) = match_predicate(&query.filter).ok_or(Unsupported)?;
+    let matched = FulltextMatch { column, search: search.into() };
     if matched.column.relation != relation {
         return Err(Unsupported);
     }
@@ -50,8 +51,26 @@ pub fn optimize_fulltext<'sql, I>(
         .filter(|index| index.column == matched.column.id)
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
+    query.filter.clear();
     Ok(OptimizedQuery {
         query,
         strategy: ReadStrategy::Table { relation, access: AccessStrategy::Fulltext { index, matched, output } },
     })
+}
+
+pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(logical_plan::ColumnRef, &[u8])> {
+    let [Predicate::Truth(Expression::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
+        filter else {
+        return None;
+    };
+    let [ValueRef::Column(column)] = columns.as_ref() else {
+        return None;
+    };
+    let Expression::Literal(literal) = search.as_ref() else {
+        return None;
+    };
+    if literal.form != LiteralForm::Text {
+        return None;
+    }
+    Some((*column, &literal.bytes))
 }

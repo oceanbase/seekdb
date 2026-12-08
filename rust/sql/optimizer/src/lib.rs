@@ -18,12 +18,14 @@ mod rewrite;
 
 mod ann;
 mod fulltext;
-pub use fulltext::{FulltextIndex, optimize_fulltext};
-pub use ann::{optimize_ann, AnnIndex};
+pub use fulltext::FulltextIndex;
+use fulltext::optimize_fulltext;
+pub use ann::AnnIndex;
+use ann::optimize_ann;
 
 use row_data::Value;
 use logical_plan::{
-    ColumnRef, Comparison, Expression, LiteralForm, LogicalQuery, Predicate, RelationId, Source,
+    ColumnRef, Comparison, Expression, LiteralForm, BoundQuery, Predicate, RelationId, Source,
     SourceId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -33,7 +35,7 @@ use sql_types::{CollationCoercibility, TextCollation, TextType};
 pub struct Unsupported;
 
 pub struct OptimizedQuery<'sql, I> {
-    pub query: LogicalQuery<'sql>,
+    pub query: BoundQuery<'sql>,
     pub strategy: ReadStrategy<I>,
 }
 
@@ -71,13 +73,35 @@ pub trait TableIndexes {
         -> Result<Option<(Self::Storage, Value)>, Self::Error>;
 }
 
+fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
+    if query.options.distinct || query.options.calc_found_rows || query.options.straight_join
+        || query.lock.is_some() || query.output_target.is_some()
+        || query.grouping.is_some() || !query.having.is_empty()
+        || !query.named_window_columns.is_empty() || !query.subqueries.is_empty()
+        || !query.common_tables.is_empty() || query.set.is_some()
+        || (!query.order.is_empty() && query.ann.is_none())
+    {
+        return Err(Unsupported);
+    }
+    Ok(())
+}
+
 pub fn optimize_native_table<'sql, C: TableIndexes>(
-    query: LogicalQuery<'sql>, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
+    query: BoundQuery<'sql>, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
     indexes: &mut C,
 ) -> Result<OptimizedQuery<'sql, C::Storage>, C::Error> {
+    check_native_query(&query)?;
+    let fulltext = fulltext::match_predicate(&query.filter).is_some();
+    if (query.ann.is_some() || fulltext)
+        && (parallel || !matches!(policy, IndexPolicy::Automatic)) {
+        return Err(Unsupported.into());
+    }
     if query.ann.is_some() {
+        if fulltext {
+            return Err(Unsupported.into());
+        }
         Ok(optimize_ann(query, indexes.ann()?)?)
-    } else if query.fulltext.is_some() {
+    } else if fulltext::match_predicate(&query.filter).is_some() {
         Ok(optimize_fulltext(query, indexes.fulltext()?)?)
     } else {
         indexes.ordinary()?;
@@ -174,14 +198,15 @@ pub fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
     })
 }
 
-pub fn optimize_table<I, E: From<Unsupported>>(
-    mut query: LogicalQuery<'_>,
+fn optimize_table<I, E: From<Unsupported>>(
+    mut query: BoundQuery<'_>,
     primary_key: Option<u64>,
     policy: IndexPolicy,
     parallel: bool,
     find_index: impl FnOnce(&[Predicate], u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
-    if query.ann.is_some() || query.fulltext.is_some() {
+    check_native_query(&query)?;
+    if query.ann.is_some() || fulltext::match_predicate(&query.filter).is_some() {
         return Err(Unsupported.into());
     }
     let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
@@ -203,11 +228,12 @@ pub fn optimize_table<I, E: From<Unsupported>>(
 }
 
 pub fn optimize_join<I, E: From<Unsupported>>(
-    mut query: LogicalQuery<'_>,
+    mut query: BoundQuery<'_>,
     primary_key: u64,
     find_index: impl FnOnce(u64, u64) -> Result<Option<I>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
-    if query.ann.is_some() || query.fulltext.is_some() {
+    check_native_query(&query)?;
+    if query.ann.is_some() || fulltext::match_predicate(&query.filter).is_some() {
         return Err(Unsupported.into());
     }
     rewrite::query(&mut query);
@@ -288,9 +314,22 @@ mod tests {
                 collation: BINARY_COLLATION,
             },
         };
-        let query = LogicalQuery {
+        let query = BoundQuery {
+            options: Default::default(),
+            hints: Default::default(),
+            lock: None,
+            output_target: None,
+            relations: Vec::new(),
+            named_window_columns: Vec::new(),
+            grouping: None,
+            having: Vec::new(),
+            warnings: Vec::new(),
+            order: Vec::new(),
+            approximate: None,
             ann: None,
-            fulltext: None,
+            subqueries: Vec::new(),
+            common_tables: Vec::new(),
+            set: None,
             sources: Sources {
                 nodes: vec![(root, Source::Table(relation))],
                 roots: vec![root],

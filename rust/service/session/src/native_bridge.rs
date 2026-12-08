@@ -603,7 +603,7 @@ impl ffi::NativeColumnType {
         }
     }
 
-    pub(crate) fn signed_column(width: sql_types::IntegerWidth) -> (Self, u32) {
+    pub fn signed_column(width: sql_types::IntegerWidth) -> (Self, u32) {
         use sql_types::IntegerWidth;
         match width {
             IntegerWidth::Bits8 => (Self::Signed8, 4),

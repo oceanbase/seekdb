@@ -22,7 +22,7 @@ use physical_plan::{
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use logical_plan::{Expression, LogicalQuery, Predicate};
+use logical_plan::{Expression, BoundQuery, Predicate};
 use optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{
@@ -121,7 +121,7 @@ pub fn generate<'sql, T, I, const N: usize>(
 }
 
 fn project_query<I>(
-    query: &LogicalQuery<'_>,
+    query: &BoundQuery<'_>,
     mut lowering: Lowering<'_>,
     join_conditions: &[Predicate],
     input: I,

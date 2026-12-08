@@ -27,9 +27,9 @@ use crate::native_bridge::ffi::{
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
-use crate::statement::{ddl, explain, select, write, QueryError};
+use crate::statement_adapter::{ddl, explain, select, write, QueryError};
 use codegen::ProgramError;
-use crate::statement::prepared::{PointBindError, PointSelect, bind_point_select};
+use crate::statement_adapter::prepared::{PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
@@ -61,6 +61,7 @@ pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
 
 /// Delivery callbacks run on the SQL worker within the live statement.
 pub trait TextResultSink {
+    fn column(&self, column: sql::SelectColumn) -> Option<NativeTextColumn>;
     fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
         deadline: std::time::Instant) -> bool;
     fn rows(&mut self, rows: &[NativeTextRow]) -> bool;
@@ -146,7 +147,9 @@ impl NativeConnection {
         let explained = root.explained_select();
         if root.kind() == NodeKind::Select || explained.is_some() {
             let select = explained.unwrap_or(root);
-            let plan = select::prepare(&self.session, select, sql);
+            let plan = select::prepare(&self.session, select, sql).and_then(|plan| {
+                plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
+            });
             let plan = match plan {
                 Ok(plan) if explained.is_some() => {
                     return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok));
@@ -186,8 +189,12 @@ impl NativeConnection {
                 Err(error) => execution_error(error),
             };
         }
-        if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex | NodeKind::CreateDatabase) {
-            let request = match ddl::bind(&self.session, root, sql) {
+        let ddl = match sql::prepare_ddl(root) {
+            Ok(ddl) => ddl,
+            Err(error) => return query_error(error),
+        };
+        if let Some(ddl) = ddl {
+            let request = match ddl::bind(&self.session, ddl, sql) {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
             };
@@ -208,7 +215,7 @@ impl NativeConnection {
         let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
             timeout, self.closed.as_deref(), |transaction| {
             let mut statement = transaction.statement(&self.session)?;
-            let result = plan.execute(&mut statement);
+            let result = write::execute(plan, &mut statement);
             let finish = statement.finish();
             result.and_then(|counts| finish.map(|()| counts))
         });
@@ -250,9 +257,7 @@ impl NativeConnection {
                     columns.push(plan.column.clone());
                     PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
                 }
-                Err(PointBindError::Catalog(error)) => return query_catalog_error(error),
-                Err(PointBindError::UnknownColumn) => return reply(Code::UnknownColumn),
-                Err(PointBindError::Unsupported) => return reply(Code::Unsupported),
+                Err(error) => return query_error(error),
             }
         };
         self.next_statement = next;
@@ -274,6 +279,7 @@ impl NativeConnection {
     pub fn native_point_select(
         &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
         columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+        encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     ) -> Reply {
         let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
             return reply(Code::UnknownStatement);
@@ -289,7 +295,7 @@ impl NativeConnection {
         if let Some(key) = key {
             let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
                 self.variables.timeout(60_000_000), self.closed.as_deref(),
-                |transaction| point_read(&self.session, transaction, plan, key, row, self.closed.as_deref()));
+                |transaction| point_read(&self.session, transaction, plan, key, row, encoder, self.closed.as_deref()));
             if let Err(error) = result {
                 return execution_error(error);
             }
@@ -365,14 +371,16 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 
 fn point_read(
     session: &Session, transaction: &mut ActiveTransaction, plan: &PointSelect,
-    key: i64, out: &mut NativePointRow, closed: Option<&AtomicBool>,
+    key: i64, out: &mut NativePointRow,
+    encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
+    closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
     let mut statement = transaction.statement(session)?;
     let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(
         &mut statement, closed, &plan.layout,
     );
     let result = executor::execute_point(
-        &plan.plan, key, &mut reader, &mut crate::statement::prepared::BinaryPointEncoder,
+        &plan.plan, key, &mut reader, encoder,
     ).map(|row| {
         if let Some(row) = row {
             *out = row;

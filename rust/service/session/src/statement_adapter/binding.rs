@@ -21,23 +21,25 @@ use parser::Node;
 use sql_types::IntegerType;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};
-use crate::native_catalog::{name_matches, CatalogError, Table};
+use crate::native_catalog::{name_matches, CatalogError};
 use super::QueryError;
 
-pub(crate) struct BindingSnapshot<'a> {
-    pub(crate) table: &'a Table,
+pub(crate) struct BindingSnapshot {
+    pub(crate) database: Vec<u8>,
+    pub(crate) table: Vec<u8>,
+    pub(crate) id: u64,
+    pub(crate) version: i64,
     pub(crate) columns: Vec<catalog::Column>,
 }
 
-impl CatalogSnapshot for BindingSnapshot<'_> {
+impl CatalogSnapshot for BindingSnapshot {
     type Error = CatalogError;
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, CatalogError>> {
-        let (database, table_name) = self.table.names();
         names.iter().map(|name| {
-            Ok(if name_matches(false, database, name.database) && name_matches(false, table_name, name.name) {
+            Ok(if name_matches(false, &self.database, name.database) && name_matches(false, &self.table, name.name) {
                 RelationLookup::Table(catalog::Table {
-                    id: self.table.id(), version: self.table.version(), has_triggers: false,
+                    id: self.id, version: self.version, has_triggers: false,
                     columns: self.columns.clone(),
                 })
             } else {
@@ -47,7 +49,7 @@ impl CatalogSnapshot for BindingSnapshot<'_> {
     }
 }
 
-impl ParameterFacts for BindingSnapshot<'_> {
+impl ParameterFacts for BindingSnapshot {
     fn parameter(&self, _index: usize) -> ParameterLookup { ParameterLookup::Missing }
     fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> { None }
 }

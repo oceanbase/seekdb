@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use logical_plan::{Expression, LogicalOperator, LogicalQuery, Predicate, Source};
+use logical_plan::{Expression, LogicalOperator, BoundQuery, Predicate, Source};
 
-pub(crate) fn query(query: &mut LogicalQuery<'_>) {
+pub(crate) fn query(query: &mut BoundQuery<'_>) {
     conditions(&mut query.filter);
     for (_, source) in &mut query.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {

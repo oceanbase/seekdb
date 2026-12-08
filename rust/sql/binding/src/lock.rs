@@ -14,14 +14,7 @@
 
 use parser::query::{LockClause, Query};
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum QueryLock {
-    DefaultWait,
-    WaitMicros(i64),
-    SkipLocked,
-    InvalidFraction,
-    DurationOverflow,
-}
+pub use logical_plan::{QueryLock};
 
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
     Some(match query.lock()? {

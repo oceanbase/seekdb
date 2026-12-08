@@ -31,6 +31,7 @@ sql-session = { path = "../session" }
 executor = { path = "../../sql/executor" }
 row-data = { path = "../../shared/row-data" }
 scalar = { path = "../../sql/expr" }
+sql-types = { path = "../../shared/sql-types" }
 # Direct-indexed storage for the reactor's mio Token -> connection hot table.
 slab = "0.4"
 # TLS for the MySQL channel. default-features=false drops the aws-lc-rs

@@ -31,7 +31,6 @@ mod load;
 mod load_source;
 mod map;
 mod lock;
-mod fulltext;
 mod namespace;
 mod options;
 mod output;
@@ -40,7 +39,7 @@ mod partition;
 mod predicate;
 mod projection;
 mod prepared;
-pub use prepared::prepared_point;
+pub use prepared::{prepared_point, PreparedPoint};
 mod scalar;
 mod set;
 mod sources;
@@ -105,7 +104,7 @@ pub use logical_plan::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundStatement, BoundTable, BoundValuesColumn,
     BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub use ::logical_plan::{Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub use ::logical_plan::{ColumnScope, Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -261,19 +260,6 @@ impl QueryUse {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColumnScope {
-    FieldList,
-    From,
-    Where,
-    On,
-    Group,
-    Having,
-    HavingAggregate,
-    Order,
-    NamedWindow,
-}
-
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
     InvalidAnnArgument,
@@ -354,66 +340,23 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
-/// Admit the SQL clauses implemented by the native read pipeline.
-pub fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
-    if !query.has_only_projection_source_filter_limit() && !query.has_only_approximate_read_clauses() {
-        return None;
-    }
-    let parallel = match query.hints() {
-        [] => false,
-        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
-        _ => return None,
-    };
-    let limit = match query.limit() {
-        None => None,
-        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
-            .integer),
-        _ => return None,
-    };
-    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
-        return None;
-    }
-    Some(parallel)
-}
-
-/// Bind a native read while leaving executable predicate rewrites to the optimizer.
-pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
+/// Bind a read for native planning and leave predicate rewrites to the optimizer.
+pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
     mut context: QueryContext<'sql>,
     catalog: &C,
-) -> Result<Option<::logical_plan::LogicalQuery<'sql>>, BindError<C::Error>> {
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
-    let Some(bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
-    let ann = if bound.approximate.is_some() {
-        match vector::bind_native_ann(&bound) {
+    let Some(mut bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
+    if bound.approximate.is_some() {
+        bound.ann = match vector::bind_native_ann(&bound) {
             Ok(order) => Some(order),
             Err(vector::AnnBindingError::Unsupported) => return Ok(None),
             Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::InvalidAnnArgument),
-        }
-    } else {
-        None
-    };
-    let mut filter = bound.filter;
-    let fulltext = fulltext::consume_match(&mut filter);
-    if ann.is_some() || fulltext.is_some() {
-        let Some(query) = node.as_query() else { return Ok(None) };
-        let [source] = query.sources() else { return Ok(None) };
-        if !query.hints().is_empty() || !source.as_named_query_table()
-            .is_some_and(|table| table.index_hints.is_empty())
-        {
-            return Ok(None);
-        }
+        };
     }
-    Ok(Some(::logical_plan::LogicalQuery {
-        sources: bound.sources,
-        filter,
-        projection: bound.projection,
-        limit: bound.limit,
-        ann,
-        fulltext,
-    }))
+    Ok(Some(bound))
 }
 
 /// Binds a query using the original SQL for field names.
@@ -519,7 +462,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         if let Some(error) = placement_error {
             return Err(error);
         }
-        if let Some(error) = output_target.as_ref().and_then(OutputTarget::variable_error) {
+        if let Some(error) = output_target.as_ref().and_then(output::variable_error) {
             return Err(error);
         }
         // Set statements validate the file target before resolving their branches.
@@ -876,6 +819,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         order,
         limit,
         approximate,
+        ann: None,
         subqueries: subqueries.into_inner(),
         common_tables,
         set: None,
@@ -1275,36 +1219,6 @@ fn qualified_name(path: &[Node], lowercase: usize, context: QueryContext<'_>) ->
         }
     }
     name
-}
-
-impl BoundRelation<'_> {
-    fn named_table(&self) -> Option<&BoundTable<'_>> {
-        match self {
-            Self::Table(table) | Self::View { table, .. } => Some(table),
-            _ => None,
-        }
-    }
-
-    fn database(&self) -> &[u8] {
-        match self {
-            Self::Table(table) | Self::View { table, .. } => &table.database,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::Unnest { .. } | Self::JsonTable(_) => &[],
-            Self::WorkingTable { database, .. } => database,
-        }
-    }
-
-    fn visible_name(&self) -> &[u8] {
-        match self {
-            Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
-            Self::Derived { alias, .. } => alias,
-            Self::Generator { alias, .. } => alias,
-            Self::Unnest { name, .. } => name,
-            Self::JsonTable(source) => source.name,
-            Self::Values { generated, .. } => generated.as_ref().map_or(&[], |(_, name)| name.as_slice()),
-            Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
-            Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),
-        }
-    }
 }
 
 fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {

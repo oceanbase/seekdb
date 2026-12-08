@@ -14,7 +14,7 @@
 
 //! Select a compatible vector index for a bound approximate ordering.
 
-use logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
+use logical_plan::{Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
@@ -29,8 +29,8 @@ pub struct AnnIndex {
 }
 
 /// Select from the ready HNSW L2 indexes exposed by the catalog adapter.
-pub fn optimize_ann<'sql, I>(
-    mut query: LogicalQuery<'sql>,
+pub(crate) fn optimize_ann<'sql, I>(
+    mut query: BoundQuery<'sql>,
     indexes: impl IntoIterator<Item = AnnIndex>,
 ) -> Result<OptimizedQuery<'sql, I>, Unsupported> {
     let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {

@@ -32,18 +32,7 @@ use crate::{
     types::{ColumnType, ScalarType},
 };
 
-pub struct BoundCommonTable<'sql> {
-    pub name: &'sql [u8],
-    pub query: BoundQuery<'sql>,
-    pub column_aliases: Vec<&'sql [u8]>,
-    pub(crate) columns: Vec<Column>,
-}
-
-#[derive(Clone, Copy)]
-pub struct CommonTableRef {
-    pub levels: usize,
-    pub index: usize,
-}
+pub use logical_plan::{BoundCommonTable, CommonTableRef};
 
 pub(crate) struct CteScope<'scope, 'sql> {
     entries: CteEntries<'scope, 'sql>,
@@ -176,7 +165,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         defer_host_group_checks(&query, frame.deferred_child_checks);
-        if let Some(error) = query.output_target.as_ref().and_then(OutputTarget::variable_error) {
+        if let Some(error) = query.output_target.as_ref().and_then(crate::output::variable_error) {
             return Err(error);
         }
         if matches!(query.output_target, Some(OutputTarget::File(_))) {
@@ -421,7 +410,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     if working_columns.len() != step.projection.len() {
         return Err(BindError::SetColumnCount);
     }
-    if let Some(error) = output.as_ref().and_then(OutputTarget::variable_error) {
+    if let Some(error) = output.as_ref().and_then(crate::output::variable_error) {
         return Err(error);
     }
     if matches!(output, Some(OutputTarget::File(_))) {

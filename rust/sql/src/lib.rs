@@ -14,8 +14,12 @@
 
 //! SQL statement planning and execution over caller-provided catalog and transaction access.
 
+mod ddl;
 mod select;
-pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectPlan};
+mod write;
+pub use ddl::{prepare_ddl, DdlStatement};
+pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
+pub use write::{prepare_write, MutationPlan, WriteColumn, WriteKind, WriteTable};
 
 pub enum QueryError<E> {
     Unsupported,
@@ -46,4 +50,18 @@ impl<E> From<binding::BindError<E>> for QueryError<E> {
             _ => Self::Unsupported,
         }
     }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Prepare the native single-key SELECT using the caller's authorized table layout.
+pub fn prepare_point<T, M, E>(
+    statement: &parser::Parsed,
+    resolve: impl FnOnce(binding::PreparedPoint<'_>) -> Result<(T, row_data::ColumnDesc, M), QueryError<E>>,
+) -> Result<(physical_plan::PreparedPoint<T>, M), QueryError<E>> {
+    let shape = binding::prepared_point(statement).ok_or(QueryError::Unsupported)?;
+    let (table, output, metadata) = resolve(shape)?;
+    let point = codegen::prepare_point(table, 1, output).map_err(|_| QueryError::Unsupported)?;
+    Ok((point, metadata))
 }

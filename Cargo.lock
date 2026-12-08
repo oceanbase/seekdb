@@ -1051,6 +1051,7 @@ dependencies = [
 name = "logical-plan"
 version = "0.1.0"
 dependencies = [
+ "catalog-metadata",
  "parser",
  "sql-types",
 ]
@@ -1989,6 +1990,7 @@ dependencies = [
  "catalog-metadata",
  "codegen",
  "executor",
+ "fulltext",
  "logical-plan",
  "optimizer",
  "parser",
@@ -2033,6 +2035,7 @@ dependencies = [
  "slab",
  "socket2",
  "sql-session",
+ "sql-types",
  "windows-sys 0.61.2",
  "x509-parser",
 ]

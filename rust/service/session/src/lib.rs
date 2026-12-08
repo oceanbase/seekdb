@@ -20,13 +20,14 @@ pub mod native_catalog;
 mod native_bridge;
 mod native_session_variables;
 mod native_connection;
-mod statement;
+mod statement_adapter;
 mod native_auth;
 mod connection_id;
 mod core_history;
 mod runtime_settings;
 /// Native command inputs and outputs shared with the MySQL service.
 pub mod native_client {
+    pub use sql::SelectColumn;
     pub use parser::StackBounds;
     pub use crate::connection_id::ConnectionId;
     #[cfg(not(target_os = "emscripten"))]

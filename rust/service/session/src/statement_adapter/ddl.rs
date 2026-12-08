@@ -17,7 +17,8 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parser::{DatabaseDefinitionSyntax, Node, NodeKind};
+use parser::{CreateTableSyntax, Node};
+use sql::DdlStatement;
 use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, DatabaseDefinition, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
 use table_access::publication::CatalogWriter;
 
@@ -53,23 +54,19 @@ impl Plan<'_> {
     }
 }
 
-pub(crate) fn bind<'sql>(session: &Session, node: &Node, sql: &'sql [u8]) -> Result<Option<Plan<'sql>>, QueryError> {
-    match node.kind() {
-        NodeKind::CreateTable => bind_create(session, node, sql).map(|plan| plan.map(Plan::Relation)),
-        NodeKind::CreateIndex => bind_create_index(session, node, sql).map(|plan| plan.map(Plan::Relation)),
-        NodeKind::CreateDatabase => {
-            let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) = node.database_definition()
-                else { return Err(QueryError::Unsupported) };
-            if !options.is_empty() {
-                return Err(QueryError::Unsupported);
-            }
+pub(crate) fn bind<'sql>(
+    session: &Session, ddl: DdlStatement<'_>, sql: &'sql [u8],
+) -> Result<Option<Plan<'sql>>, QueryError> {
+    match ddl {
+        DdlStatement::CreateTable(ddl) => bind_create(session, ddl, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::CreateIndex(index) => bind_create_index(session, index, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::CreateDatabase { name, if_not_exists } => {
             let (name, exists) = session.catalog()?.create_database_target(name)?;
             if exists {
                 return if if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5158).into()) };
             }
             Ok(Some(Plan::Database { name, sql, if_not_exists }))
         }
-        _ => Err(QueryError::Unsupported),
     }
 }
 
@@ -83,8 +80,7 @@ struct InlineIndex {
     slot: usize,
 }
 
-pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
-    let ddl = binding::ddl::create_table(node).ok_or(QueryError::Unsupported)?;
+fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
     let mut catalog = session.catalog()?;
     let (database, table, occupied) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
@@ -148,8 +144,9 @@ fn bind_inline_indexes(elements: &[&Node], columns: &[NativeCreateColumn]) -> Re
     Ok(indexes)
 }
 
-pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
-    let index = binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?;
+fn bind_create_index(
+    session: &Session, index: binding::ddl::CreateIndex<'_>, sql: &[u8],
+) -> Result<Option<CreatePlan>, QueryError> {
     let key_name = &index.column;
     let mut catalog = session.catalog()?;
     let base = catalog.resolve(index.database, index.table, Access::Index)?;

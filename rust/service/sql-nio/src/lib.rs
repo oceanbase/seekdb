@@ -58,7 +58,7 @@ mod conn;
 mod handshake;
 mod login;
 mod native_dispatch;
-mod select_encoder;
+mod result_encoder;
 pub use native_dispatch::CHARSET_UTF8MB4_GENERAL_CI;
 #[cfg(feature = "native-network")]
 mod native_listener;

@@ -218,7 +218,7 @@ fn dispatch(
                 MAX_BUFFERED_REPLY,
                 &mut rows,
                 &mut stream,
-                &mut crate::select_encoder::TextEncoder(MAX_BUFFERED_REPLY),
+                &mut crate::result_encoder::TextEncoder(MAX_BUFFERED_REPLY),
             );
             if let Some(error) = stream.error {
                 return Err(error);
@@ -307,7 +307,9 @@ fn execute_point(
         type_flags: value.type_flags,
         present: true,
     };
-    check_reply(connection.native_point_select(statement, key, parameter, &mut columns, &mut row))?;
+    check_reply(connection.native_point_select(
+        statement, key, parameter, &mut columns, &mut row, &mut crate::result_encoder::BinaryPointEncoder,
+    ))?;
     let [column] = columns.as_slice() else {
         return Err(sql_error(Code::Internal));
     };
@@ -328,6 +330,10 @@ struct QueryStream<'a, 'conn> {
 }
 
 impl TextResultSink for QueryStream<'_, '_> {
+    fn column(&self, column: sql_session::native_client::SelectColumn) -> Option<NativeTextColumn> {
+        crate::result_encoder::wire_column(column)
+    }
+
     fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
         deadline: std::time::Instant) -> bool
     {

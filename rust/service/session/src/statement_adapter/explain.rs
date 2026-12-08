@@ -14,21 +14,13 @@
 
 //! Native EXPLAIN renders a physical access description without opening a statement.
 
-use physical_plan::{ReadSource, RowSelection, TableAccess};
 use crate::native_bridge::ffi::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow};
 use super::QueryError;
 use super::select::Plan;
 
 pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), QueryError> {
-        let ReadSource::Table { table, access } = &plan.root.input.input else { return Err(QueryError::Unsupported) };
-        let (access, key) = match access {
-            TableAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            TableAccess::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
-            TableAccess::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
-            TableAccess::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),
-            TableAccess::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(storage.fact.name.as_slice())),
-        };
+        let sql::SelectExplanation { table, access, key } = plan.explain(|index| &index.fact.name)
+            .ok_or(QueryError::Unsupported)?;
         let (_, table) = table.names();
         for name in [b"access".as_slice(), b"table", b"key"] {
             out.columns.push(NativeTextColumn {

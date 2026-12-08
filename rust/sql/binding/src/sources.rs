@@ -71,32 +71,7 @@ impl GeneratedSourceKind {
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
-#[derive(Clone, Copy)]
-pub(crate) enum JsonTableName {
-    Valid,
-    Missing,
-    TrailingSpace,
-    Duplicate,
-}
-
-pub(crate) struct JsonTableColumn<'sql> {
-    pub syntax: &'sql Node,
-    pub id: i32,
-    pub parent: i32,
-    pub output: usize,
-    pub end: usize,
-    pub kind: parser::JsonColumnKind,
-    pub name: &'sql [u8],
-    pub name_quoted: bool,
-    pub name_status: JsonTableName,
-}
-
-pub struct BoundJsonTable<'sql> {
-    pub(crate) name: &'sql [u8],
-    pub(crate) document: Expression,
-    pub(crate) path: &'sql Node,
-    pub(crate) columns: Vec<JsonTableColumn<'sql>>,
-}
+pub use logical_plan::{JsonTableName, JsonTableColumn, BoundJsonTable};
 
 pub(crate) fn bind_json_table_columns(
     table: &Node,

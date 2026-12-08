@@ -12,20 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{IndexHintKind, Node, NodeKind, SampleMethod, SampleScope, query};
+use parser::{IndexHintKind, Node, NodeKind, query};
 
-pub(crate) struct Sampling {
-    pub(crate) method: SampleMethod,
-    pub(crate) scope: SampleScope,
-    pub(crate) percent: f64,
-    pub(crate) seed: Option<i64>,
-}
-
-impl Sampling {
-    pub(crate) fn seed_outside_documented_range(&self) -> bool {
-        self.seed.is_some_and(|seed| seed > i64::from(u32::MAX))
-    }
-}
+pub use logical_plan::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
 
 pub(crate) enum SamplingError {
     InvalidNumber,
@@ -56,29 +45,12 @@ pub(crate) fn bind_sampling(syntax: &Node) -> Result<Sampling, SamplingError> {
     Ok(Sampling { method: clause.method, scope: clause.scope, percent, seed })
 }
 
-pub(crate) struct TableIndexHints<'sql> {
-    pub(crate) exclude: bool,
-    pub(crate) names: Vec<&'sql [u8]>,
-}
-
 pub(crate) fn bind_table_index_hints(hints: &[Node]) -> Option<TableIndexHints<'_>> {
     let first = hints.first()?;
     Some(TableIndexHints {
         exclude: query::index_hint_kind(first) == IndexHintKind::Ignore,
         names: query::index_hint_names(first).iter().map(Node::as_text).collect(),
     })
-}
-
-#[derive(Default)]
-pub(crate) struct QueryHints<'sql> {
-    pub(crate) name: Vec<u8>,
-    pub(crate) items: Vec<QueryHint<'sql>>,
-    pub(crate) enable_hidden_rowid: bool,
-}
-
-pub(crate) enum QueryHint<'sql> {
-    Timeout(i64),
-    AccessPath(query::AccessPathHint<'sql>),
 }
 
 pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
@@ -122,13 +94,6 @@ pub(crate) fn bind_query_hints(
         }
     }
     Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items, enable_hidden_rowid })
-}
-
-#[derive(Default)]
-pub struct SelectOptions {
-    pub distinct: bool,
-    pub straight_join: bool,
-    pub calc_found_rows: bool,
 }
 
 #[derive(Debug)]

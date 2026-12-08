@@ -31,21 +31,7 @@ use crate::{
     types::ScalarType,
 };
 
-pub struct BoundSet<'sql> {
-    pub operator: SetOperator,
-    pub input: SetInput<'sql>,
-}
-
-pub enum SetInput<'sql> {
-    Compound(Vec<SetBranch<'sql>>),
-    Recursive(Box<[BoundQuery<'sql>; 2]>),
-    Values { rows: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
-}
-
-pub struct SetBranch<'sql> {
-    pub query: BoundQuery<'sql>,
-    pub pull_up: bool,
-}
+pub use logical_plan::{BoundSet, SetInput, SetBranch};
 
 pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     query: Query<'sql>,
@@ -247,6 +233,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         order: tail.order,
         limit: tail.limit,
         approximate: None,
+        ann: None,
         subqueries: frame.subqueries.take(),
         common_tables,
         set: Some(Box::new(set)),

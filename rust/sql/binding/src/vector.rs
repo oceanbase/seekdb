@@ -20,22 +20,7 @@ use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 pub use logical_plan::VectorFunction;
 
-#[derive(Debug, Default, PartialEq)]
-pub struct VectorQueryOptions {
-    pub ef_search: Option<i32>,
-    pub refine_k: Option<f32>,
-    pub drop_ratio_search: Option<f32>,
-    pub similarity: Option<f32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VectorQueryOptionError {
-    InvalidArgument,
-    Duplicate,
-    InvalidNumber,
-    RefineKOutOfRange,
-    DropRatioOutOfRange,
-}
+pub use logical_plan::{VectorQueryOptions, VectorQueryOptionError, ApproximateSortStatus, ApproximateSort, BoundApproximate};
 
 pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
     !query.is_approximate()
@@ -102,28 +87,6 @@ pub(crate) enum ApproximateOperand {
     Column,
     Unsupported,
     Missing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ApproximateSortStatus {
-    Bound,
-    MultipleOrderItems,
-    UnsupportedFunction,
-    UnsupportedOperand,
-    MissingOperand,
-    MissingConstant,
-}
-
-pub(crate) struct ApproximateSort {
-    pub(crate) status: ApproximateSortStatus,
-    // Check the catalog for columns before reporting the first invalid operand.
-    pub(crate) operand_prefix: usize,
-    pub(crate) can_use_index: bool,
-}
-
-pub(crate) struct BoundApproximate {
-    pub(crate) sort: Option<ApproximateSort>,
-    pub(crate) options: Result<VectorQueryOptions, VectorQueryOptionError>,
 }
 
 pub(crate) fn classify_approximate_sort(

@@ -20,7 +20,6 @@ pub(crate) mod prepared;
 pub(crate) mod select;
 pub(crate) mod write;
 mod binding;
-mod output;
 
 use crate::native_catalog::CatalogError;
 

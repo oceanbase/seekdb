@@ -28,16 +28,7 @@ use crate::{
     OutputColumn, QueryContext, ValueRef,
 };
 
-pub struct BindingWarning {
-    pub column: Vec<u8>,
-    pub location: ColumnScope,
-}
-
-pub struct BoundGrouping {
-    pub keys: Vec<BoundOrder>,
-    pub explicit_direction: bool,
-    pub rollup: bool,
-}
+pub use logical_plan::{BindingWarning, BoundGrouping};
 
 #[derive(Clone, Copy)]
 pub(crate) struct GroupScope<'a> {

@@ -1,0 +1,69 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Adapt authorized session catalog and transaction handles for SQL mutations.
+
+use parser::Node;
+use sql::{WriteKind, WriteTable};
+use sql_types::CollationCoercibility;
+
+use crate::native_catalog::{Access, Session, Table};
+use super::{binding::{binding_column, BindingSnapshot}, QueryError};
+use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
+
+pub(crate) type MutationPlan = sql::MutationPlan<Table>;
+
+fn access(kind: &WriteKind) -> Access {
+    match kind {
+        WriteKind::Insert => Access::Insert,
+        WriteKind::Update => Access::Update,
+        WriteKind::Delete => Access::Delete,
+    }
+}
+
+pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<MutationPlan, QueryError> {
+    sql::prepare_write(node, source_sql, |source, kind| {
+        let mut catalog = session.catalog().map_err(QueryError::Catalog)?;
+        let table = catalog.resolve(
+            source.database.map(Node::as_text), source.name.as_text(), access(kind),
+        ).map_err(QueryError::Catalog)?;
+        let mut columns = catalog.columns(&table).map_err(QueryError::Catalog)?;
+        columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
+        let mut bound_columns = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
+        bound_columns.sort_by_key(|column| column.id);
+        let columns = columns.iter().map(|column| {
+            Some(sql::WriteColumn {
+                id: column.id as u64,
+                ty: logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?,
+                has_current_default: column.storage.has_current_default,
+            })
+        }).collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
+        let (database, name) = table.names();
+        let database = database.to_vec();
+        let snapshot = BindingSnapshot {
+            database: database.clone(),
+            table: name.to_vec(),
+            id: table.id(),
+            version: table.version(),
+            columns: bound_columns,
+        };
+        Ok(WriteTable { handle: table, catalog: snapshot, database, columns })
+    })
+}
+
+pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
+    let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
+    let result = plan.execute(&mut crate::native_transaction::writer::WriteStatement(statement), &storage);
+    statement.record_failure(result)
+}

@@ -16,3 +16,6 @@ physical-plan = { path = "physical-plan" }
 row-data = { path = "../shared/row-data" }
 scalar = { path = "expr" }
 sql-types = { path = "../shared/sql-types" }
+
+[dev-dependencies]
+fulltext = { path = "../retrieval/fulltext" }

@@ -15,12 +15,12 @@
 //! Adapt an authenticated session to SELECT planning and result delivery.
 
 use parser::{query::NamedTable, Node};
-use sql::{ReadCatalog, ReadTable, SelectColumn, SelectPlan};
+use sql::{ReadCatalog, ReadTable, SelectPlan};
 
-use crate::native_bridge::ffi::{NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow};
+use crate::native_bridge::ffi::{NativeTextCell, NativeTextColumn, NativeTextRow};
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
 use crate::native_transaction::{ExecutionError, IndexStorage, ReadStatement, Statement};
-use super::{binding::binding_column, output::wire_type, QueryError};
+use super::{binding::binding_column, QueryError};
 
 pub(crate) type Plan = SelectPlan<Table, IndexStorage, NativeTextColumn>;
 
@@ -41,21 +41,10 @@ pub(crate) fn execute(
     plan.execute_encoded(&mut reader, encoder, max_rows, emit)
 }
 
-pub(crate) fn prepare(session: &Session, node: &Node, source: &[u8]) -> Result<Plan, QueryError> {
-    sql::prepare_select(session.database_name(), node, source, || session.catalog().map(AuthorizedCatalog))?
-        .map_columns(wire_column)
-}
-
-fn wire_column(column: SelectColumn) -> Result<NativeTextColumn, QueryError> {
-    let (kind, size, is_unsigned) = wire_type(column.descriptor.ty)?;
-    Ok(NativeTextColumn {
-        kind,
-        is_unsigned,
-        field: NativePointColumn {
-            database: column.database, table: column.table, original_table: column.original_table,
-            name: column.name, original_name: column.original_name, size, nullable: column.descriptor.nullable,
-        },
-    })
+pub(crate) fn prepare(
+    session: &Session, node: &Node, source: &[u8],
+) -> Result<SelectPlan<Table, IndexStorage>, QueryError> {
+    sql::prepare_select(session.database_name(), node, source, || session.catalog().map(AuthorizedCatalog))
 }
 
 struct AuthorizedCatalog<'a>(Catalog<'a>);
