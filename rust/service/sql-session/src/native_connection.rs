@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sql_engine::{ParsedStatement, PrepareError, PrepareStatement, StackBounds, Statement, TextStatement, TransactionCommand};
 
@@ -38,12 +38,29 @@ use transactions::{commit_open_connection, SessionStatementHost};
 enum CompiledStatement {
     Transaction(TransactionCommand),
     Select(select::Plan),
-    Write(write::MutationPlan),
+    Write(Arc<write::MutationPlan>),
 }
 
 struct PreparedStatement {
     plan: CompiledStatement,
     parameters: u16,
+}
+
+pub enum StatementReply {
+    Complete(Reply),
+    RetryWrite,
+}
+
+impl From<Reply> for StatementReply {
+    fn from(reply: Reply) -> Self {
+        Self::Complete(reply)
+    }
+}
+
+struct PendingWrite {
+    plan: Arc<write::MutationPlan>,
+    parameters: Vec<row_data::Value>,
+    deadline: Instant,
 }
 
 pub struct NativeConnection {
@@ -52,6 +69,7 @@ pub struct NativeConnection {
     variables: SessionVariables,
     transaction: Option<ActiveTransaction>,
     prepared: BTreeMap<u32, PreparedStatement>,
+    pending_write: Option<PendingWrite>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
     warnings: Vec<Diagnostic>,
@@ -90,6 +108,7 @@ impl NativeConnection {
             variables: defaults.variables(),
             transaction: None,
             prepared: BTreeMap::new(),
+            pending_write: None,
             next_statement: 1,
             closed: None,
             warnings: Vec::new(),
@@ -141,20 +160,20 @@ impl NativeConnection {
         sink: &mut impl TextResultSink,
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
-    ) -> Reply {
+    ) -> StatementReply {
         self.statement_insert_id = 0;
         let timeout = self.variables.timeout(timeout_us);
         match sql_engine::parse_text(sql, bounds) {
             Ok(TextStatement::Transaction(command)) => {
                 self.warnings.clear();
-                self.transaction_command(command, timeout)
+                self.transaction_command(command, timeout).into()
             }
             Ok(TextStatement::Sql(parsed)) => self.execute_sql(
                 parsed, timeout, ddl_timeout_us, response_budget, out, sink, encoder, mysql_port,
             ),
             Err(_) => {
                 self.warnings.clear();
-                reply(Code::Syntax)
+                reply(Code::Syntax).into()
             }
         }
     }
@@ -165,32 +184,32 @@ impl NativeConnection {
         sink: &mut impl TextResultSink,
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
-    ) -> Reply {
+    ) -> StatementReply {
         let statement = match parsed.classify() {
             Ok(statement) => statement,
             Err(error) => {
                 self.warnings.clear();
-                return query_error(error);
+                return query_error(error).into();
             }
         };
         if !matches!(statement, Statement::Session(sql_engine::SessionCommand::ShowWarnings(_))) {
             self.warnings.clear();
         }
         match statement {
-            Statement::Session(command) => self.session_command(command, out, mysql_port),
+            Statement::Session(command) => self.session_command(command, out, mysql_port).into(),
             Statement::Select { query, explain } => {
                 let plan = select::prepare(&self.session, query, false).and_then(|plan| {
                     plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
                 });
                 let plan = match plan {
                     Ok(plan) if explain => {
-                        return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok));
+                        return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok)).into();
                     }
                     Ok(plan) => plan,
-                    Err(error) => return query_error(error),
+                    Err(error) => return query_error(error).into(),
                 };
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], response_budget, sink, encoder)
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], response_budget, sink, encoder).into()
             }
             Statement::Ddl { mut command, source } => {
                 let engines = match &mut command {
@@ -199,17 +218,17 @@ impl NativeConnection {
                 };
                 let request = match ddl::bind(&self.session, command, source) {
                     Ok(request) => request,
-                    Err(error) => return query_error(error),
+                    Err(error) => return query_error(error).into(),
                 };
                 if let Some(transaction) = self.transaction.take() {
                     if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
-                        return execution_error(error);
+                        return execution_error(error).into();
                     }
                 }
                 if let Some(request) = request {
                     let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut self.warnings);
                     if code != 0 {
-                        return execution_error(ExecutionError::Engine(code));
+                        return execution_error(ExecutionError::Engine(code)).into();
                     }
                 }
                 self.warnings.extend(engines.into_iter().map(|name| {
@@ -218,15 +237,18 @@ impl NativeConnection {
                     message.push(b'\'');
                     Diagnostic { level: b"Warning", code: 1286, message }
                 }));
-                reply(Code::Ok)
+                reply(Code::Ok).into()
             }
             Statement::Write(source) => {
                 let plan = match write::bind(&self.session, source, false) {
                     Ok(plan) => plan,
-                    Err(error) => return query_error(error),
+                    Err(error) => return query_error(error).into(),
                 };
-                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                run_write(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], &mut self.statement_insert_id)
+                self.run_write(PendingWrite {
+                    plan: Arc::new(plan),
+                    parameters: Vec::new(),
+                    deadline: Instant::now() + timeout,
+                })
             }
         }
     }
@@ -252,7 +274,7 @@ impl NativeConnection {
                             let mut map_column = map_column;
                             plan.map_columns(|column| map_column(column).ok_or(QueryError::Unsupported))
                         }).map(CompiledStatement::Select),
-                    Ok(Statement::Write(source)) => write::bind(&self.session, source, true).map(CompiledStatement::Write),
+                    Ok(Statement::Write(source)) => write::bind(&self.session, source, true).map(Arc::new).map(CompiledStatement::Write),
                     Ok(_) => Err(QueryError::Unsupported),
                     Err(error) => Err(error),
                 };
@@ -285,15 +307,15 @@ impl NativeConnection {
     }
 
     pub fn native_execute_prepared(
-        &mut self, id: u32, parameters: &[row_data::Value], budget: usize,
+        &mut self, id: u32, parameters: Vec<row_data::Value>, budget: usize,
         sink: &mut impl TextResultSink,
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
-    ) -> Reply {
+    ) -> StatementReply {
         let Some(prepared) = self.prepared.get(&id) else {
-            return reply(Code::UnknownStatement);
+            return reply(Code::UnknownStatement).into();
         };
         if parameters.len() != usize::from(prepared.parameters) {
-            return reply(Code::MalformedExecute);
+            return reply(Code::MalformedExecute).into();
         }
         self.warnings.clear();
         self.statement_insert_id = 0;
@@ -301,9 +323,47 @@ impl NativeConnection {
         let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
         let autocommit = self.variables.autocommit;
         match &prepared.plan {
-            CompiledStatement::Transaction(command) => self.transaction_command(*command, timeout),
-            CompiledStatement::Select(plan) => run_select(&host, &mut self.transaction, autocommit, plan, parameters, budget, sink, encoder),
-            CompiledStatement::Write(plan) => run_write(&host, &mut self.transaction, autocommit, plan, parameters, &mut self.statement_insert_id),
+            CompiledStatement::Transaction(command) => self.transaction_command(*command, timeout).into(),
+            CompiledStatement::Select(plan) => run_select(&host, &mut self.transaction, autocommit, plan, &parameters, budget, sink, encoder).into(),
+            CompiledStatement::Write(plan) => self.run_write(PendingWrite {
+                plan: Arc::clone(plan),
+                parameters,
+                deadline: Instant::now() + timeout,
+            }),
+        }
+    }
+
+    pub fn resume_write(&mut self) -> StatementReply {
+        let Some(write) = self.pending_write.take() else {
+            return reply(Code::Internal).into();
+        };
+        self.run_write(write)
+    }
+
+    fn run_write(&mut self, pending: PendingWrite) -> StatementReply {
+        if disconnected(self.closed.as_deref()) {
+            return execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)).into();
+        }
+        let Some(timeout) = pending.deadline.checked_duration_since(Instant::now()) else {
+            const OB_ERR_EXCLUSIVE_LOCK_CONFLICT: i32 = -6003;
+            return execution_error(ExecutionError::Engine(OB_ERR_EXCLUSIVE_LOCK_CONFLICT)).into();
+        };
+        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+        let result = sql_engine::run_retryable_statement(
+            &host, &mut self.transaction, self.variables.autocommit, |statement| {
+                write::execute(&pending.plan, statement, &pending.parameters)
+            },
+        );
+        match result {
+            Ok(sql_engine::StatementAttempt::Complete((matched, changed, first_insert_id))) => {
+                self.statement_insert_id = first_insert_id;
+                Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }.into()
+            }
+            Ok(sql_engine::StatementAttempt::Retry) => {
+                self.pending_write = Some(pending);
+                StatementReply::RetryWrite
+            }
+            Err(error) => execution_error(error).into(),
         }
     }
 
@@ -312,6 +372,7 @@ impl NativeConnection {
     }
 
     pub fn native_disconnect(&mut self) -> Reply {
+        self.pending_write = None;
         self.prepared.clear();
         match self.transaction.take() {
             Some(transaction) => finish(transaction.rollback()),
@@ -401,18 +462,6 @@ fn run_select(
         Ok(()) => reply(Code::Ok),
         Err(error) => execution_error(error),
     }
-}
-
-fn run_write(
-    host: &SessionStatementHost<'_>, transaction: &mut Option<ActiveTransaction>, autocommit: bool,
-    plan: &write::MutationPlan, parameters: &[row_data::Value], insert_id: &mut u64,
-) -> Reply {
-    sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        write::execute(plan, statement, parameters)
-    }).map_or_else(execution_error, |(matched, changed, first_insert_id)| {
-        *insert_id = first_insert_id;
-        Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }
-    })
 }
 
 pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {

@@ -106,6 +106,19 @@ After wakeup, retry the full statement using its compiled plan and parameters.
 Use a fresh statement snapshot under READ COMMITTED. Keep the original
 deadline and match C++ behavior for affected rows and transaction state.
 
+The current bridge returns storage error `6005` when a write hits a row lock.
+After the failed attempt rolls back successfully, the MySQL service puts the
+same request at the tail of its existing worker queue with no backoff.
+The SQL session reuses the compiled plan, parameters, and original deadline.
+An explicit transaction keeps its earlier statements. An implicit transaction
+rolls back before the next attempt. The client gets error `1205` if the
+statement deadline expires. Storage can also report transaction timeout
+(`4012`) if the transaction expires first. The queue does not detect lock
+cycles. In the four-client sysbench mixed read/write workload, a lock cycle
+can last until transaction timeout and stop the run. Remove queue-based
+retries once the Rust transaction subsystem can wake lock waiters directly
+and detect deadlocks.
+
 ## Build and replay record
 
 * `eb770c5a9` moved the original crate sources and build inputs together. `1bcff7728` separated the shared row representation from scalar evaluation. `574491e9b` connected the bound read graph to the shared physical executor and moved catalog and transaction ownership.

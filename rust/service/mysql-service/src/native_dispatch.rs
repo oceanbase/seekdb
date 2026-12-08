@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::ptr;
 
 use sql_session::native_client::{
+    StatementReply,
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
     NativeConnectionResult as Reply, NativePointColumn,
     NativeTextColumn, NativeTextResult, NativeTextRow,
@@ -64,11 +65,13 @@ const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
 pub(crate) enum NativeCommandAction {
     Sent,
     NoResponse,
+    RetryWrite,
     Close,
     TransportError,
 }
 
 enum CommandError {
+    RetryWrite,
     Sql(Reply),
     ResultTooLarge,
     Transport,
@@ -163,7 +166,7 @@ pub(crate) fn dispatch_native_command(
     prepared_types: &mut PreparedTypes,
     handle: &NioConnectionHandle,
     generation: u64,
-    body: &[u8],
+    body: Option<&[u8]>,
     stack: &NativeStackBounds,
 ) -> NativeCommandAction {
     let initial_sequence = {
@@ -184,8 +187,18 @@ pub(crate) fn dispatch_native_command(
         caps,
         status: 0,
     };
-    match dispatch(connection, prepared_types, body, stack, &mut writer) {
+    let action = match body {
+        Some(body) => dispatch(connection, prepared_types, body, stack, &mut writer),
+        None => {
+            let reply = connection.resume_write();
+            check_statement_reply(reply)
+                .and_then(|reply| write_statement_ok(&mut writer, connection, &reply))
+                .map(|()| NativeCommandAction::Sent)
+        }
+    };
+    match action {
         Ok(action) => action,
+        Err(CommandError::RetryWrite) => NativeCommandAction::RetryWrite,
         Err(CommandError::Sql(reply)) => writer.terminal_error(&reply, initial_sequence),
         Err(CommandError::ResultTooLarge) => {
             writer.terminal_error(&reply_with_code(Code::ResultTooLarge), initial_sequence)
@@ -247,17 +260,12 @@ fn dispatch(
                 return Err(error);
             }
             let streamed = stream.fields.is_some();
-            let reply = check_reply(reply)?;
+            let reply = check_statement_reply(reply)?;
             writer.status = status_flags(connection);
             if streamed {
                 writer.eof()?;
             } else if rows.columns.is_empty() {
-                let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 {
-                    reply.matched_rows
-                } else {
-                    reply.affected_rows
-                };
-                writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())?;
+                write_statement_ok(writer, connection, &reply)?;
             } else {
                 reply_to_query(writer, rows)?;
             }
@@ -339,20 +347,34 @@ fn execute_prepared(
     }).collect::<Result<Vec<_>, _>>()?;
 
     let mut stream = QueryStream { writer, fields: None, error: None, protocol: RowProtocol::Binary };
-    let reply = connection.native_execute_prepared(statement, &parameters, MAX_BUFFERED_REPLY,
+    let reply = connection.native_execute_prepared(statement, parameters, MAX_BUFFERED_REPLY,
         &mut stream, &mut crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary: true });
     if let Some(error) = stream.error {
         return Err(error);
     }
     let streamed = stream.fields.is_some();
-    let reply = check_reply(reply)?;
-    writer.status = status_flags(connection);
+    let reply = check_statement_reply(reply)?;
     if streamed {
+        writer.status = status_flags(connection);
         writer.eof()
     } else {
-        let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 { reply.matched_rows } else { reply.affected_rows };
-        writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())
+        write_statement_ok(writer, connection, &reply)
     }
+}
+
+fn check_statement_reply(reply: StatementReply) -> Result<Reply, CommandError> {
+    match reply {
+        StatementReply::Complete(reply) => check_reply(reply),
+        StatementReply::RetryWrite => Err(CommandError::RetryWrite),
+    }
+}
+
+fn write_statement_ok(
+    writer: &mut PacketWriter<'_>, connection: &NativeConnection, reply: &Reply,
+) -> Result<(), CommandError> {
+    writer.status = status_flags(connection);
+    let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 { reply.matched_rows } else { reply.affected_rows };
+    writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())
 }
 
 struct QueryStream<'a, 'conn> {

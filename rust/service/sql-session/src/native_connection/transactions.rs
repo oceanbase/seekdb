@@ -80,7 +80,7 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
         commit_open_connection(transaction, self.closed)
     }
 
-    fn requires_transaction_restart(&self, error: &Self::Error) -> bool {
+    fn is_write_conflict(&self, error: &Self::Error) -> bool {
         matches!(error, ExecutionError::WriteConflict)
     }
 

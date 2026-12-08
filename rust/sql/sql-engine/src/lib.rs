@@ -21,7 +21,7 @@ mod statement;
 mod text;
 mod write;
 mod transaction;
-pub use transaction::{run_statement, StatementHost};
+pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
 pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
 pub use statement::{parse_prepare, parse_text, ParsedStatement, PrepareStatement,

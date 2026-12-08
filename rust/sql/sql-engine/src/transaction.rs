@@ -29,13 +29,17 @@ pub trait StatementHost {
     fn commit(&self, transaction: Self::Transaction) -> Result<(), Self::Error>;
     fn rollback(&self, transaction: Self::Transaction) -> Result<(), Self::Error>;
 
-    /// Errors that require the caller to restart the whole transaction.
-    fn requires_transaction_restart(&self, _error: &Self::Error) -> bool { false }
+    /// A row lock conflict that storage reported while executing the statement.
+    fn is_write_conflict(&self, _error: &Self::Error) -> bool { false }
+}
+
+pub enum StatementAttempt<T> {
+    Complete(T),
+    Retry,
 }
 
 /// Run one SQL statement. Ordinary failures roll back the statement savepoint.
-/// Restartable transaction conflicts roll back the enclosing transaction before
-/// returning the error to the caller.
+/// Restartable transaction conflicts roll back the enclosing transaction.
 pub fn run_statement<H, T>(
     host: &H, active: &mut Option<H::Transaction>, autocommit: bool,
     operation: impl FnOnce(&mut H::Statement<'_>) -> Result<T, H::Error>,
@@ -43,11 +47,39 @@ pub fn run_statement<H, T>(
 where
     H: StatementHost,
 {
+    match run_attempt(host, active, autocommit, false, operation)? {
+        StatementAttempt::Complete(value) => Ok(value),
+        StatementAttempt::Retry => unreachable!("this caller cannot retry statements"),
+    }
+}
+
+/// Return a retry only for a failed operation whose rollback completed.
+pub fn run_retryable_statement<H, T>(
+    host: &H, active: &mut Option<H::Transaction>, autocommit: bool,
+    operation: impl FnOnce(&mut H::Statement<'_>) -> Result<T, H::Error>,
+) -> Result<StatementAttempt<T>, H::Error>
+where
+    H: StatementHost,
+{
+    run_attempt(host, active, autocommit, true, operation)
+}
+
+fn run_attempt<H, T>(
+    host: &H, active: &mut Option<H::Transaction>, autocommit: bool, allow_retry: bool,
+    operation: impl FnOnce(&mut H::Statement<'_>) -> Result<T, H::Error>,
+) -> Result<StatementAttempt<T>, H::Error>
+where
+    H: StatementHost,
+{
     let run = |transaction: &mut H::Transaction| {
         let mut statement = host.begin_statement(transaction)?;
         let result = operation(&mut statement);
         let finish = host.finish_statement(statement, result.is_ok());
-        result.and_then(|value| finish.map(|()| value))
+        if allow_retry && result.as_ref().is_err_and(|error| host.is_write_conflict(error)) {
+            finish?;
+            return Ok(StatementAttempt::Retry);
+        }
+        result.and_then(|value| finish.map(|()| StatementAttempt::Complete(value)))
     };
 
     if active.is_some() || !autocommit {
@@ -55,20 +87,24 @@ where
             *active = Some(host.begin()?);
         }
         let result = run(active.as_mut().expect("active transaction was initialized"));
-        if result.as_ref().is_err_and(|error| host.requires_transaction_restart(error)) {
+        if result.as_ref().is_err_and(|error| host.is_write_conflict(error)) {
             host.rollback(active.take().expect("active transaction was initialized"))?;
         }
         return result;
     }
     let mut transaction = host.begin()?;
     match run(&mut transaction) {
-        Ok(value) => {
+        Ok(StatementAttempt::Complete(value)) => {
             host.commit(transaction)?;
-            Ok(value)
+            Ok(StatementAttempt::Complete(value))
+        }
+        Ok(StatementAttempt::Retry) => {
+            host.rollback(transaction)?;
+            Ok(StatementAttempt::Retry)
         }
         Err(error) => {
             let rollback = host.rollback(transaction);
-            if host.requires_transaction_restart(&error) {
+            if host.is_write_conflict(&error) {
                 rollback?;
             }
             Err(error)

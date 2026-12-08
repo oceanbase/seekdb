@@ -292,7 +292,7 @@ impl crate::StatementHost for TransactionHost {
         if self.fail_commit { Err(TransactionFailure::Commit) } else { Ok(()) }
     }
 
-    fn requires_transaction_restart(&self, error: &TransactionFailure) -> bool {
+    fn is_write_conflict(&self, error: &TransactionFailure) -> bool {
         *error == TransactionFailure::Conflict
     }
 
@@ -350,4 +350,46 @@ fn write_conflict_clears_the_explicit_transaction_after_rollback() {
     assert_eq!(result, Err(TransactionFailure::Conflict));
     assert_eq!(active, None);
     assert_eq!(&*host.trace.borrow(), &["savepoint", "rollback to savepoint", "rollback"]);
+}
+
+#[test]
+fn write_retry_keeps_the_explicit_transaction() {
+    let host = TransactionHost::default();
+    let mut active = Some(());
+    let attempt = crate::run_retryable_statement(&host, &mut active, true, |_| {
+        Err::<(), _>(TransactionFailure::Conflict)
+    });
+
+    assert!(matches!(attempt, Ok(crate::StatementAttempt::Retry)));
+    assert_eq!(active, Some(()));
+    assert_eq!(&*host.trace.borrow(), &["savepoint", "rollback to savepoint"]);
+}
+
+#[test]
+fn write_retry_rolls_back_the_implicit_transaction() {
+    let host = TransactionHost::default();
+    let mut active = None;
+    let attempt = crate::run_retryable_statement(&host, &mut active, true, |_| {
+        Err::<(), _>(TransactionFailure::Conflict)
+    });
+
+    assert!(matches!(attempt, Ok(crate::StatementAttempt::Retry)));
+    assert!(active.is_none());
+    assert_eq!(&*host.trace.borrow(), &["begin", "savepoint", "rollback to savepoint", "rollback"]);
+}
+
+#[test]
+fn write_retry_requires_successful_rollback() {
+    let mut active = Some(());
+    let host = TransactionHost { fail_finish: true, ..Default::default() };
+    let attempt = crate::run_retryable_statement(&host, &mut active, true, |_| {
+        Err::<(), _>(TransactionFailure::Conflict)
+    });
+    assert!(matches!(attempt, Err(TransactionFailure::Finish)));
+
+    let host = TransactionHost { fail_rollback: true, ..Default::default() };
+    let attempt = crate::run_retryable_statement(&host, &mut None, true, |_| {
+        Err::<(), _>(TransactionFailure::Conflict)
+    });
+    assert!(matches!(attempt, Err(TransactionFailure::Rollback)));
 }

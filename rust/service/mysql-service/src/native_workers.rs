@@ -64,6 +64,7 @@ pub(crate) struct PendingLogin {
 enum JobKind {
     Login(ParsedLogin),
     Command(Arc<SessionSlot>),
+    ResumeWrite(Arc<SessionSlot>),
 }
 
 struct Job {
@@ -223,6 +224,18 @@ impl WorkerQueue {
         true
     }
 
+    fn requeue_write(&self, job: Job) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.stopped {
+            return false;
+        }
+        // The worker may return its current job even when new requests filled
+        // the queue. Only this worker can use the extra slot.
+        state.queued_bytes += job.body.len();
+        state.jobs.push_back(job);
+        true
+    }
+
     fn run(&self, stack: NativeStackBounds) {
         let mut sessions = HashMap::<u32, WorkerSession>::new();
         loop {
@@ -298,16 +311,29 @@ fn process(
         );
         return;
     }
+    let body = match &job.kind {
+        JobKind::ResumeWrite(_) => None,
+        _ => Some(job.body.as_slice()),
+    };
     let (action, auth) = match job.kind {
-        JobKind::Command(session) => {
-            let action = if session.closed.load(Ordering::Acquire) {
+        JobKind::Command(slot) | JobKind::ResumeWrite(slot) => {
+            let action = if slot.closed.load(Ordering::Acquire) {
                 NativeCommandAction::Close
-            } else if let Some(session) = sessions.get_mut(&session.id) {
-                dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, &job.body, stack)
+            } else if let Some(session) = sessions.get_mut(&slot.id) {
+                dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, body, stack)
             } else {
                 NativeCommandAction::TransportError
             };
-            (action, NIO_AUTH_NO_CHANGE)
+            match action {
+                NativeCommandAction::RetryWrite => {
+                    let job = Job { kind: JobKind::ResumeWrite(slot), ..job };
+                    if handle.conn.native_queue.requeue_write(job) {
+                        return;
+                    }
+                    (NativeCommandAction::Close, NIO_AUTH_NO_CHANGE)
+                }
+                action => (action, NIO_AUTH_NO_CHANGE),
+            }
         }
         JobKind::Login(parsed) => {
             let (accepted, auth) = match authenticate(&job.conn, parsed, &job.body) {
@@ -484,6 +510,7 @@ fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind
 fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommandAction, auth: i32) {
     let raw = std::ptr::from_ref(handle).cast_mut();
     match action {
+        NativeCommandAction::RetryWrite => unreachable!("retry keeps the request open"),
         NativeCommandAction::Close => request_close(&handle.conn),
         NativeCommandAction::TransportError => mark_connection_error(&handle.conn),
         _ => {
