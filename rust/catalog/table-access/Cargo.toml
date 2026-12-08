@@ -7,6 +7,7 @@ description = "Transactional access to internal tables on the database storage e
 
 [dependencies]
 catalog-metadata = { path = "../metadata" }
+id-allocator = { path = "../../runtime/id-allocator" }
 cxx = "1"
 json = { path = "../../libraries/json" }
 sql-decimal = { path = "../../shared/sql-decimal" }

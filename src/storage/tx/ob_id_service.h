@@ -94,6 +94,7 @@ public:
     INVALID_ID_SERVICE_TYPE = -1,
     TimestampService,
     TransIDService,
+    CatalogObjectIdService,
     MAX_SERVICE_TYPE,
   };
 
@@ -153,6 +154,14 @@ protected:
   storage::ObLS *ls_;
   ObPresistIDLogCb cb_;
   common::ObTimeInterval log_interval_;
+};
+
+class CatalogObjectIdLog : public ObIDService
+{
+public:
+  int init();
+  uint64_t recovered_floor() const;
+  int reserve_through(int64_t upper, int64_t deadline);
 };
 
 class ObIDMeta

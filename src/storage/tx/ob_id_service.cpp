@@ -15,6 +15,7 @@
  */
 
 #include "ob_id_service.h"
+#include "rust/table_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_timestamp_service.h"
 #include "ob_trans_id_service.h"
@@ -26,6 +27,34 @@ using namespace share;
 using namespace wal;
 namespace transaction
 {
+int CatalogObjectIdLog::init()
+{
+  service_type_ = CatalogObjectIdService;
+  cb_.reset();
+  table_access::reset_catalog_object_ids();
+  return OB_SUCCESS;
+}
+
+uint64_t CatalogObjectIdLog::recovered_floor() const
+{
+  return static_cast<uint64_t>(ATOMIC_LOAD(&last_id_));
+}
+
+int CatalogObjectIdLog::reserve_through(const int64_t upper, const int64_t deadline)
+{
+  while (ATOMIC_LOAD(&limited_id_) < upper) {
+    if (common::ObTimeUtility::current_time() >= deadline) {
+      return OB_TIMEOUT;
+    }
+    const int ret = submit_log_with_lock_(upper, upper);
+    if (ret != OB_SUCCESS && ret != OB_EAGAIN) {
+      return ret;
+    }
+    ob_usleep(1000);
+  }
+  return OB_SUCCESS;
+}
+
 void ObIDService::reset()
 {
   service_type_ = INVALID_ID_SERVICE_TYPE;
@@ -368,6 +397,9 @@ int ObIDService::get_id_service(const int64_t id_service_type, ObIDService *&id_
   case transaction::ObIDService::TransIDService:
     id_service = (ObIDService *)::oceanbase::share::server_service<::oceanbase::transaction::ObTransIDService>();
     break;
+  case transaction::ObIDService::CatalogObjectIdService:
+    id_service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+    break;
   default:
     ret = OB_ERR_UNEXPECTED;
     TRANS_LOG(ERROR, "get wrong id_service_type", K(ret), K(id_service_type));
@@ -421,6 +453,13 @@ int ObPresistIDLogCb::serialize_ls_log(ObPresistIDLog &ls_log, int64_t service_t
 {
   int ret = OB_SUCCESS;
   switch (service_type) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      logservice::ObLogBaseHeader base_header(logservice::ObLogBaseType::CATALOG_OBJECT_ID_LOG_BASE_TYPE,
+                                               logservice::ObReplayBarrierType::NO_NEED_BARRIER,
+                                               service_type);
+      ret = base_header.serialize(log_buf_, MAX_LOG_BUFF_SIZE, pos_);
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       logservice::ObLogBaseHeader
         base_header(logservice::ObLogBaseType::TIMESTAMP_LOG_BASE_TYPE,
@@ -457,6 +496,16 @@ int ObPresistIDLogCb::on_success()
   int ret = OB_SUCCESS;
 
   switch (id_srv_type_) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      auto *service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+      if (OB_ISNULL(service)) {
+        ret = OB_NOT_INIT;
+      } else {
+        service->test_lock();
+        ret = service->handle_submit_callback(true, limited_id_, log_ts_);
+      }
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       transaction::ObTimestampService *timestamp_service = nullptr;
       if (OB_ISNULL(timestamp_service = ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampService>())) {
@@ -498,6 +547,16 @@ int ObPresistIDLogCb::on_failure()
   int ret = OB_SUCCESS;
 
   switch (id_srv_type_) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      auto *service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+      if (OB_ISNULL(service)) {
+        ret = OB_NOT_INIT;
+      } else {
+        service->test_lock();
+        ret = service->handle_submit_callback(false, limited_id_, log_ts_);
+      }
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       transaction::ObTimestampService *timestamp_service = nullptr;
       if (OB_ISNULL(timestamp_service = ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampService>())) {
@@ -604,5 +663,31 @@ int ObAllIDMeta::get_id_meta(const int64_t service_type,
   return ret;
 }
 
+}
+}
+
+
+namespace oceanbase::table_access
+{
+int32_t catalog_object_id_floor(uint64_t &floor) noexcept
+{
+  const auto *service = share::server_service<transaction::CatalogObjectIdLog>();
+  if (service == nullptr) {
+    return common::OB_NOT_INIT;
+  }
+  floor = service->recovered_floor();
+  return common::OB_SUCCESS;
+}
+
+int32_t reserve_catalog_object_id_range(const uint64_t upper, const int64_t deadline) noexcept
+{
+  auto *service = share::server_service<transaction::CatalogObjectIdLog>();
+  if (service == nullptr) {
+    return common::OB_NOT_INIT;
+  }
+  if (upper > INT64_MAX) {
+    return common::OB_SIZE_OVERFLOW;
+  }
+  return service->reserve_through(static_cast<int64_t>(upper), deadline);
 }
 }

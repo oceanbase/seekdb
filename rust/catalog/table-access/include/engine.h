@@ -198,6 +198,8 @@ struct WriteTransaction;
 using TransactionSlot = std::optional<rust::Box<WriteTransaction>>;
 int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept;
 uint64_t first_mapped_tablet_id() noexcept;
+int32_t catalog_object_id_floor(uint64_t &floor) noexcept;
+int32_t reserve_catalog_object_id_range(uint64_t upper, int64_t deadline) noexcept;
 
 // Supplies keys from the pinned ordered node for a single synchronous seek.
 // A returned slice may refer to decoder scratch until the next probe.

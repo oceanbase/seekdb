@@ -179,6 +179,7 @@ class ObTransService;
 class ObTimestampService;
 class ObTimestampAccess;
 class ObTransIDService;
+class CatalogObjectIdLog;
 class ObUniqueIDService;
 class ObTxLoopWorker;
 namespace tablelock
@@ -475,6 +476,7 @@ public:
   transaction::ObTimestampService * timestamp_service() { return mods_timestamp_service_; }
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
   transaction::ObTransIDService * trans_id_service() { return mods_trans_id_service_; }
+  transaction::CatalogObjectIdLog * catalog_object_id_log() { return mods_catalog_object_id_log_; }
   transaction::ObUniqueIDService * unique_id_service() { return mods_unique_id_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
@@ -618,6 +620,7 @@ private:
   transaction::ObTimestampService * mods_timestamp_service_ = nullptr;
   transaction::ObTimestampAccess * mods_timestamp_access_ = nullptr;
   transaction::ObTransIDService * mods_trans_id_service_ = nullptr;
+  transaction::CatalogObjectIdLog * mods_catalog_object_id_log_ = nullptr;
   transaction::ObUniqueIDService * mods_unique_id_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;

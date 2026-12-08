@@ -21,7 +21,7 @@ use catalog_metadata::change::{BaseRelation, ChangeSet, ObjectChange, Preconditi
 use catalog_metadata::name_matches;
 use transactions::{SavepointStatement, WriteTransaction};
 
-use crate::catalog::{committed_schema_version, finish_catalog_change, reserve_object_id, reserve_relation_ids, visit_databases};
+use crate::catalog::{committed_schema_version, finish_catalog_change, reserve_tablet_id, visit_databases};
 use crate::table_create::{self, StagedRelation};
 use crate::tables::{visit_definitions, visit_indexes};
 use crate::{Error, ReadStatement, Result, Statement};
@@ -66,20 +66,23 @@ impl CatalogWriter {
         before_commit: impl FnOnce() -> Result<()>,
     ) -> Result<i64> {
         validate_batch(changes)?;
-        // A queued tablet cleanup may outlive failure. Never recycle its reservation.
-        let mut reservations = WriteTransaction::begin(deadline)?;
-        let mut ids = Vec::with_capacity(changes.objects.len());
-        for change in changes.objects {
-            let mut reservation = Statement::from_handle(reservations.statement()?);
-            ids.push(match change {
-                ObjectChange::CreateDatabase(_) => (reserve_object_id(&mut reservation)?, None),
-                ObjectChange::CreateRelation(_) => {
-                    let (id, tablet) = reserve_relation_ids(&mut reservation)?;
-                    (id, Some(tablet))
+        let mut tablet_ids = vec![None; changes.objects.len()];
+        if changes.objects.iter().any(|item| matches!(item, ObjectChange::CreateRelation(_))) {
+            // A queued tablet cleanup may outlive failure. Never recycle its reservation.
+            let mut reservations = WriteTransaction::begin(deadline)?;
+            for (change, tablet) in changes.objects.iter().zip(&mut tablet_ids) {
+                if matches!(change, ObjectChange::CreateRelation(_)) {
+                    *tablet = Some(reserve_tablet_id(
+                        &mut Statement::from_handle(reservations.statement()?),
+                    )?);
                 }
-            });
+            }
+            reservations.commit()?;
         }
-        reservations.commit()?;
+        let mut ids = Vec::with_capacity(changes.objects.len());
+        for tablet in tablet_ids {
+            ids.push((crate::object_ids::allocate(1, deadline)?, tablet));
+        }
 
         let mut transaction = WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;

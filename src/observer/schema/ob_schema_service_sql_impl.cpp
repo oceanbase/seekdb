@@ -1412,15 +1412,13 @@ int ObSchemaServiceSQLImpl::fetch_all_database_info(
 int ObSchemaServiceSQLImpl::fetch_new_object_ids(const int64_t object_cnt,
     uint64_t &max_object_id)
 {
+  ObTimeoutCtx timeout;
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(mysql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
+  if (object_cnt <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
   } else {
-    lib::ObMutexGuard mutex_guard(object_ids_mutex_);
-    ObMaxIdFetcher id_fetcher(*mysql_proxy_, max_id_cache_);
-    if (OB_FAIL(id_fetcher.fetch_new_max_id( OB_MAX_USED_OBJECT_ID_TYPE,
-        max_object_id, UINT64_MAX/*initial value should exist*/, object_cnt))) {
-    }
+    ret = table_access::allocate_catalog_object_ids(object_cnt, timeout.get_abs_timeout(), max_object_id);
   }
   return ret;
 }
@@ -1479,13 +1477,19 @@ int ObSchemaServiceSQLImpl::fetch_new_schema_id_(const enum ObMaxIdType max_id_t
     uint64_t &new_schema_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(mysql_proxy_)) {
+  ObMaxIdType allocator_type = OB_MAX_ID_TYPE;
+  if (OB_FAIL(ObMaxIdFetcher::convert_id_type(max_id_type, allocator_type))) {
+  } else if (allocator_type == OB_MAX_USED_OBJECT_ID_TYPE) {
+    if (OB_FAIL(fetch_new_object_ids(1, new_schema_id))) {
+    } else {
+      ret = ObMaxIdFetcher::check_id_valid(max_id_type, new_schema_id);
+    }
+  } else if (OB_ISNULL(mysql_proxy_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ObMutexGuard mutex_guard(object_ids_mutex_);
     ObMaxIdFetcher id_fetcher(*mysql_proxy_, max_id_cache_);
-    if (OB_FAIL(id_fetcher.fetch_new_max_id( max_id_type, new_schema_id))) {
-    }
+    ret = id_fetcher.fetch_new_max_id(max_id_type, new_schema_id);
   }
   return ret;
 }

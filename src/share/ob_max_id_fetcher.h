@@ -87,6 +87,8 @@ public:
   static const char *get_max_id_name(const ObMaxIdType max_id_type);
   static const char *get_max_id_info(const ObMaxIdType max_id_type);
   static int str_to_uint(const common::ObString &str, uint64_t &value);
+  static int check_id_valid(const ObMaxIdType &max_id_type, const uint64_t &id);
+  static int convert_id_type(const ObMaxIdType &src, ObMaxIdType &dst);
 private:
   // (max_id - size, max_id] is valid
   int fetch_max_id_from_cache_(ObMaxIdType id_type,
@@ -103,13 +105,11 @@ private:
   int insert_initial_value(common::ObISQLClient &sql_client,
       ObMaxIdType max_id_type, const uint64_t initial_value);
 
-  static int check_id_valid(const ObMaxIdType &max_id_type, const uint64_t &id);
 
   static int check_use_max_id_cache_(const ObMaxIdType &max_id_type, bool &use_cache);
 
 private:
   static const char *max_id_name_info_[OB_MAX_ID_TYPE][2];
-  static int convert_id_type(const ObMaxIdType &src, ObMaxIdType &dst);
 
 private:
   common::ObMySQLProxy &proxy_;

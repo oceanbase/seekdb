@@ -20,6 +20,7 @@ pub mod columns;
 mod catalog_bootstrap;
 pub mod catalog_insert;
 mod catalog_publication;
+mod object_ids;
 mod catalog_refresh;
 mod catalog_replay;
 mod ddl_tasks;

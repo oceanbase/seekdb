@@ -73,10 +73,17 @@ const DATABASES: [InitialDatabase; 6] = [
 
 pub(crate) const DATABASE_REVISION_COUNT: usize = 2 * DATABASES.len();
 
-pub(crate) fn initial_database_id_floor() -> i64 {
-    DATABASES
-        .iter()
-        .fold(0, |highest, database| highest.max(database.id))
+pub(crate) const fn initial_database_id_floor() -> u64 {
+    let mut highest = 0;
+    let mut slot = 0;
+    while slot < DATABASES.len() {
+        let id = DATABASES[slot].id as u64;
+        if id > highest {
+            highest = id;
+        }
+        slot += 1;
+    }
+    highest
 }
 
 struct IdentityLayout {
