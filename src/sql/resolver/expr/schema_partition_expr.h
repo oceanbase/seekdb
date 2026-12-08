@@ -30,9 +30,9 @@ class ObRawExpr;
 class ObRawExprFactory;
 class ObSQLSessionInfo;
 struct ObQualifiedName;
-namespace command { struct PartitionProgram; }
+namespace binding { struct PartitionProgram; }
 enum class SchemaColumnUse { Generated, Default };
-int materialize_schema_expr(const command::PartitionProgram &program, ObRawExprFactory &factory,
+int materialize_schema_expr(const binding::PartitionProgram &program, ObRawExprFactory &factory,
                             ObSQLSessionInfo &session, ObRawExpr *&expr, common::ObIArray<ObQualifiedName> &columns);
 int build_schema_column_expr(ObRawExprFactory &factory, ObSQLSessionInfo &session,
                              const common::ObString &source, SchemaColumnUse use, ObRawExpr *&expr,

@@ -3795,30 +3795,6 @@ mod ffi {
         status: PartitionFunctionStatus,
         kind: BoundPartitionFunction,
     }
-    enum PartitionOp {
-        Column, Integer, Unsigned, Decimal, Double, String, NationalString, Binary, Null, Boolean,
-        Date, Time, Timestamp, DateUnit, Tuple, Call, Add, Subtract, Multiply, IntegerDivide, Modulo,
-        Positive, Negative, LogicalNot, BitwiseNot,
-        Divide, BitOr, BitAnd, BitXor, ShiftLeft, ShiftRight, Concat, Equal, NullSafeEqual, NotEqual, Less, LessEqual, Greater, GreaterEqual, LogicalAnd, LogicalOr, LogicalXor,
-        SimpleCase, SearchedCase, Is, IsNot, CastSigned, CastUnsigned, CastDecimal, CastFloat, CastDouble,
-        CastJson, CastDate, CastTime, CastDateTime, CastYear, CastChar, CastBinary, CastVarBinary,
-    }
-    #[derive(Default)]
-    struct SchemaCastType { length: i32, precision: i16, scale: i16 }
-    struct PartitionStep {
-        cast: SchemaCastType,
-        operation: PartitionOp,
-        arity: usize,
-        integer: u64,
-        value: Vec<u8>,
-        charset: String,
-    }
-    enum PartitionProgramStatus { Ok, Syntax, StackLimit, InvalidExpression, OutOfMemory }
-    struct PartitionProgram {
-        status: PartitionProgramStatus,
-        steps: Vec<PartitionStep>,
-    }
-
     enum StoredPartitionFunctionKind { Hash, ExplicitKey, Other }
     struct StoredPartitionFunctionSource { text: Vec<u8>, allocation_failed: bool }
 
@@ -5037,10 +5013,6 @@ mod ffi {
         real_as_float: bool,
     }
     extern "Rust" {
-        fn compile_schema_column(source: &[u8], mode: SqlTextMode, bounds: CatalogStackBounds) -> PartitionProgram;
-        fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SqlTextMode,
-                                    bounds: CatalogStackBounds) -> PartitionProgram;
-
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
         fn materialize_index_key_storage(ctx: Pin<&mut IndexKeyStorageWriter>, facts: IndexKeyStorageFacts) -> i32;
@@ -10616,7 +10588,7 @@ fn creation_column_collation() -> crate::table_creation::ColumnNameCollation {
 fn stored_partition_function_source(
     text: &[u8], kind: ffi::StoredPartitionFunctionKind, inner_table: bool,
 ) -> ffi::StoredPartitionFunctionSource {
-    use crate::partition_keys::{StoredFunctionKind, stored_function_source};
+    use binding::partition_expression::{StoredFunctionKind, stored_function_source};
     use ffi::StoredPartitionFunctionKind as Wire;
     let kind = match kind {
         Wire::Hash => StoredFunctionKind::Hash,
@@ -11687,7 +11659,7 @@ fn validate_range_bound_pair(bounds: &ffi::RangeBoundPair, mode: ffi::RangeBound
 }
 
 fn check_partition_expression(facts: &ffi::PartitionExpressionFacts<'_>) -> ffi::PartitionExpressionCheck {
-    use crate::partition_expression::{check, Check, Expression, Stage};
+    use binding::partition_expression::{check, Check, Expression, Stage};
     use ffi::{PartitionExpressionCheck as Wire, PartitionExpressionClass as Kind};
 
     let stage = if facts.check_operands {
@@ -11725,7 +11697,7 @@ fn accepts_partition_operand(
     operand: ffi::PartitionOperand,
     unit: &[u8],
 ) -> bool {
-    use crate::partition_expression::{accepts_operand, Check, Operand};
+    use binding::partition_expression::{accepts_operand, Check, Operand};
     use ffi::{PartitionExpressionCheck as Rule, PartitionOperand as Wire};
 
     let check = match check {
@@ -14926,9 +14898,3 @@ impl From<ffi::SqlTextMode> for parser::SqlMode {
         }
     }
 }
-
-#[path = "schema_scalar_forms.rs"]
-mod schema_scalar_forms;
-#[path = "stored_partition.rs"]
-mod stored_partition;
-use stored_partition::{compile_schema_column, compile_stored_partition};

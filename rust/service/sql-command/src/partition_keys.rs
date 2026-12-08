@@ -674,37 +674,6 @@ pub(crate) fn bind_function<B: FunctionBinder>(
     Ok(kind)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum StoredFunctionKind {
-    Hash,
-    ExplicitKey,
-    Other,
-}
-
-pub(crate) fn stored_function_source(
-    text: &[u8],
-    kind: StoredFunctionKind,
-    inner_table: bool,
-) -> Result<Vec<u8>, std::collections::TryReserveError> {
-    // The catalog text was formatted with a bounded C string.
-    let text = text.split(|&byte| byte == 0).next().unwrap_or_default();
-    let (prefix, suffix): (&[u8], &[u8]) = if inner_table {
-        (b"partition_", b"")
-    } else {
-        match kind {
-            StoredFunctionKind::Hash => (b"partition_hash(", b")"),
-            StoredFunctionKind::ExplicitKey => (b"partition_key(", b")"),
-            StoredFunctionKind::Other => (b"(", b")"),
-        }
-    };
-    let mut source = Vec::new();
-    source.try_reserve_exact(text.len().saturating_add(prefix.len() + suffix.len()))?;
-    source.extend_from_slice(prefix);
-    source.extend_from_slice(text);
-    source.extend_from_slice(suffix);
-    Ok(source)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,18 +909,6 @@ mod tests {
         );
         assert!(key.reused.is_empty());
         assert!(!key.finished);
-    }
-
-    #[test]
-    fn stored_partition_source_preserves_syntax_for_catalog_kinds() {
-        use StoredFunctionKind::{ExplicitKey, Hash, Other};
-        let build = |text, kind, inner| stored_function_source(text, kind, inner).unwrap();
-        assert_eq!(build(b"ABS(Ab)", Other, false), b"(ABS(Ab))");
-        assert_eq!(build(b"", Other, false), b"()");
-        assert_eq!(build(b"ab + 1", Hash, false), b"partition_hash(ab + 1)");
-        assert_eq!(build(b"`order`,b", ExplicitKey, false), b"partition_key(`order`,b)");
-        assert_eq!(build(b"use_table_key()", Hash, true), b"partition_use_table_key()");
-        assert_eq!(build(b"Ab\0ignored", ExplicitKey, false), b"partition_key(Ab)");
     }
 
     #[test]

@@ -12,16 +12,100 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::ffi::{
-    CatalogStackBounds, PartitionOp as Op, PartitionProgram, PartitionProgramStatus as Status,
-    PartitionStep, SqlTextMode,
-};
-use crate::partition_expression::{check, Check, Expression, Stage};
-use crate::partition_keys::{stored_function_source, StoredFunctionKind};
+mod scalar_forms;
+
+use crate::partition_expression::{check, stored_function_source, Check, Expression, Stage, StoredFunctionKind};
 use parser::{
-    BinaryOperator, LiteralKind, Node, NodeKind, ParseErrorKind, ParseMode, StackBounds,
+    BinaryOperator, LiteralKind, Node, NodeKind, ParseErrorKind, ParseMode, SqlMode, StackBounds,
     UnaryOperator,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Op {
+    Column,
+    Integer,
+    Unsigned,
+    Decimal,
+    Double,
+    String,
+    NationalString,
+    Binary,
+    Null,
+    Boolean,
+    Date,
+    Time,
+    Timestamp,
+    DateUnit,
+    Tuple,
+    Call,
+    Add,
+    Subtract,
+    Multiply,
+    IntegerDivide,
+    Modulo,
+    Positive,
+    Negative,
+    LogicalNot,
+    BitwiseNot,
+    Divide,
+    BitOr,
+    BitAnd,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    Concat,
+    Equal,
+    NullSafeEqual,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    LogicalAnd,
+    LogicalOr,
+    LogicalXor,
+    SimpleCase,
+    SearchedCase,
+    Is,
+    IsNot,
+    CastSigned,
+    CastUnsigned,
+    CastDecimal,
+    CastFloat,
+    CastDouble,
+    CastJson,
+    CastDate,
+    CastTime,
+    CastDateTime,
+    CastYear,
+    CastChar,
+    CastBinary,
+    CastVarBinary,
+}
+
+#[derive(Default)]
+pub(crate) struct SchemaCastType {
+    pub(crate) length: i32,
+    pub(crate) precision: i16,
+    pub(crate) scale: i16,
+}
+
+pub(crate) struct PartitionStep {
+    pub(crate) operation: Op,
+    pub(crate) arity: usize,
+    pub(crate) integer: u64,
+    pub(crate) value: Vec<u8>,
+    pub(crate) cast: SchemaCastType,
+    pub(crate) charset: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    Syntax,
+    StackLimit,
+    InvalidExpression,
+    OutOfMemory,
+}
 
 fn step(operation: Op, arity: usize, integer: u64, value: &[u8]) -> PartitionStep {
     PartitionStep {
@@ -39,7 +123,7 @@ enum Visit<'a> {
     Emit(PartitionStep),
 }
 
-fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
+fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Error> {
     let mut pending = vec![Visit::Input(root)];
     let mut result = Vec::new();
     while let Some(visit) = pending.pop() {
@@ -51,7 +135,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
             Visit::Input(node) => node,
         };
         if let Some(form) = (!partition)
-            .then(|| super::schema_scalar_forms::compile(node))
+            .then(|| scalar_forms::compile(node))
             .flatten()
         {
             let (term, operands) = form?;
@@ -62,7 +146,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                 parser::expression::parenthesized_expression(node),
             ));
         } else if let Some(parts) = node.column_path() {
-            let name = parts.last().ok_or(Status::InvalidExpression)?;
+            let name = parts.last().ok_or(Error::InvalidExpression)?;
             result.push(step(Op::Column, 0, 0, name.as_text()));
         } else if let Some(literal) = node.literal() {
             let operation = match literal.kind {
@@ -78,7 +162,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                 LiteralKind::Date => Op::Date,
                 LiteralKind::Time => Op::Time,
                 LiteralKind::Timestamp => Op::Timestamp,
-                LiteralKind::Placeholder => return Err(Status::InvalidExpression),
+                LiteralKind::Placeholder => return Err(Error::InvalidExpression),
             };
             let operation = if literal.date_unit.is_empty() {
                 operation
@@ -121,7 +205,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                 BinaryOperator::LogicalAnd if !partition => Op::LogicalAnd,
                 BinaryOperator::LogicalOr if !partition => Op::LogicalOr,
                 BinaryOperator::LogicalXor if !partition => Op::LogicalXor,
-                _ => return Err(Status::InvalidExpression),
+                _ => return Err(Error::InvalidExpression),
             };
             pending.push(Visit::Emit(step(operation, 2, 0, &[])));
             pending.push(Visit::Input(right));
@@ -132,7 +216,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                 UnaryOperator::Minus => Op::Negative,
                 UnaryOperator::LogicalNot if !partition => Op::LogicalNot,
                 UnaryOperator::BitwiseNot if !partition => Op::BitwiseNot,
-                _ => return Err(Status::InvalidExpression),
+                _ => return Err(Error::InvalidExpression),
             };
             pending.push(Visit::Emit(step(operation, 1, 0, &[])));
             pending.push(Visit::Input(unary.operand()));
@@ -154,7 +238,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                         },
                     ) != Check::Accept
                 {
-                    return Err(Status::InvalidExpression);
+                    return Err(Error::InvalidExpression);
                 }
                 if name == b"mod" && args.len() == 2 {
                     (step(Op::Modulo, 2, 0, &[]), args)
@@ -162,7 +246,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
                     (step(Op::Call, args.len(), 0, &name), args)
                 }
             } else {
-                return Err(Status::InvalidExpression);
+                return Err(Error::InvalidExpression);
             };
             pending.push(Visit::Emit(term));
             pending.extend(args.iter().rev().map(Visit::Input));
@@ -171,142 +255,98 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
     Ok(result)
 }
 
-pub(super) fn compile_stored_partition(
+pub(crate) fn compile_stored_partition(
     source: &[u8],
     explicit_key: bool,
-    mode: SqlTextMode,
-    bounds: CatalogStackBounds,
-) -> PartitionProgram {
+    mode: SqlMode,
+    bounds: StackBounds,
+) -> Result<Vec<PartitionStep>, Error> {
     let family = if explicit_key {
         StoredFunctionKind::ExplicitKey
     } else {
         StoredFunctionKind::Other
     };
-    let result = stored_function_source(source, family, false)
-        .map_err(|_| Status::OutOfMemory)
-        .and_then(|sql| {
-            let bounds = StackBounds {
-                low: bounds.low,
-                high: bounds.high,
-            };
-            let parsed = parser::parse(&sql, mode.into(), ParseMode::Expression, bounds)
-                .map_err(|error| {
-                    if error.kind == ParseErrorKind::StackLimit {
-                        Status::StackLimit
-                    } else {
-                        Status::Syntax
-                    }
-                })?;
-            compile(parsed.root(), true)
-        });
-    match result {
-        Ok(steps) => PartitionProgram {
-            status: Status::Ok,
-            steps,
-        },
-        Err(status) => PartitionProgram {
-            status,
-            steps: Vec::new(),
-        },
-    }
+    let sql = stored_function_source(source, family, false).map_err(|_| Error::OutOfMemory)?;
+    compile_text(&sql, mode, bounds, true)
 }
 
-pub(super) fn compile_schema_column(
+pub(crate) fn compile_schema_column(
     source: &[u8],
-    mode: SqlTextMode,
-    bounds: CatalogStackBounds,
-) -> PartitionProgram {
-    let bounds = StackBounds {
-        low: bounds.low,
-        high: bounds.high,
-    };
-    let result = parser::parse(source, mode.into(), ParseMode::Expression, bounds)
-        .map_err(|error| {
+    mode: SqlMode,
+    bounds: StackBounds,
+) -> Result<Vec<PartitionStep>, Error> {
+    compile_text(source, mode, bounds, false)
+}
+
+fn compile_text(
+    source: &[u8],
+    mode: SqlMode,
+    bounds: StackBounds,
+    partition: bool,
+) -> Result<Vec<PartitionStep>, Error> {
+    let parsed =
+        parser::parse(source, mode, ParseMode::Expression, bounds).map_err(|error| {
             if error.kind == ParseErrorKind::StackLimit {
-                Status::StackLimit
+                Error::StackLimit
             } else {
-                Status::Syntax
+                Error::Syntax
             }
-        })
-        .and_then(|parsed| compile(parsed.root(), false));
-    match result {
-        Ok(steps) => PartitionProgram {
-            status: Status::Ok,
-            steps,
-        },
-        Err(status) => PartitionProgram {
-            status,
-            steps: Vec::new(),
-        },
-    }
+        })?;
+    compile(parsed.root(), partition)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn program(sql: &[u8], key: bool) -> PartitionProgram {
+    fn program(sql: &[u8], key: bool) -> Vec<PartitionStep> {
         compile_stored_partition(
             sql,
             key,
-            SqlTextMode {
-                ansi_quotes: false,
-                no_backslash_escapes: false,
-                pipes_as_concat: false,
-                high_not_precedence: false,
-                real_as_float: false,
-            },
-            CatalogStackBounds {
+            SqlMode::default(),
+            StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
         )
+        .unwrap()
     }
 
     #[test]
     fn compiles_partition_inputs_and_arithmetic_in_evaluation_order() {
         let plan = program(b"year(created_at) * 100 + month(created_at)", false);
-        assert!(plan.status == Status::Ok);
-        assert_eq!(plan.steps.len(), 7);
-        assert!(plan.steps[0].operation == Op::Column && plan.steps[0].value == b"created_at");
-        assert!(plan.steps[1].operation == Op::Call && plan.steps[1].value == b"year");
-        assert!(plan.steps[2].operation == Op::Integer && plan.steps[2].integer == 100);
-        assert!(plan.steps[3].operation == Op::Multiply);
-        assert!(plan.steps[5].operation == Op::Call && plan.steps[5].value == b"month");
-        assert!(plan.steps[6].operation == Op::Add);
+        assert_eq!(plan.len(), 7);
+        assert!(plan[0].operation == Op::Column && plan[0].value == b"created_at");
+        assert!(plan[1].operation == Op::Call && plan[1].value == b"year");
+        assert!(plan[2].operation == Op::Integer && plan[2].integer == 100);
+        assert!(plan[3].operation == Op::Multiply);
+        assert!(plan[5].operation == Op::Call && plan[5].value == b"month");
+        assert!(plan[6].operation == Op::Add);
     }
 
     #[test]
     fn stored_generated_substring_keeps_column_and_offset() {
-        let mode = SqlTextMode {
-            ansi_quotes: false,
-            no_backslash_escapes: false,
-            pipes_as_concat: false,
-            high_not_precedence: false,
-            real_as_float: false,
-        };
         let plan = compile_schema_column(
             b"substring(c1,2)",
-            mode,
-            CatalogStackBounds {
+            SqlMode::default(),
+            StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-        );
-        assert!(plan.status == Status::Ok);
-        assert_eq!(plan.steps.len(), 3);
-        assert!(plan.steps[0].operation == Op::Column && plan.steps[0].value == b"c1");
-        assert!(plan.steps[1].operation == Op::Integer && plan.steps[1].integer == 2);
-        assert!(plan.steps[2].operation == Op::Call && plan.steps[2].value == b"substr");
+        )
+        .unwrap();
+        assert_eq!(plan.len(), 3);
+        assert!(plan[0].operation == Op::Column && plan[0].value == b"c1");
+        assert!(plan[1].operation == Op::Integer && plan[1].integer == 2);
+        assert!(plan[2].operation == Op::Call && plan[2].value == b"substr");
     }
 
     #[test]
     fn compiles_explicit_key_columns_in_schema_order() {
         let plan = program(b"`tenant`, `bucket`", true);
-        assert!(plan.status == Status::Ok);
-        assert_eq!(plan.steps.len(), 3);
-        assert_eq!(plan.steps[0].value, b"tenant");
-        assert_eq!(plan.steps[1].value, b"bucket");
-        assert!(plan.steps[2].operation == Op::Call && plan.steps[2].arity == 2);
+        assert_eq!(plan.len(), 3);
+        assert_eq!(plan[0].value, b"tenant");
+        assert_eq!(plan[1].value, b"bucket");
+        assert!(plan[2].operation == Op::Call && plan[2].arity == 2);
     }
 }

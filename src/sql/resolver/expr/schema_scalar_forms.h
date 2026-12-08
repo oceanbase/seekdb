@@ -20,7 +20,7 @@
 #include <cstdint>
 
 namespace oceanbase::sql {
-namespace command {
+namespace binding {
 enum class PartitionOp : uint8_t;
 struct PartitionStep;
 }
@@ -28,8 +28,8 @@ class ObRawExpr;
 class ObRawExprFactory;
 class ObSQLSessionInfo;
 
-bool is_schema_scalar_form(command::PartitionOp operation);
-int schema_scalar_form(const command::PartitionStep &step, ObRawExprFactory &factory,
+bool is_schema_scalar_form(binding::PartitionOp operation);
+int schema_scalar_form(const binding::PartitionStep &step, ObRawExprFactory &factory,
                        ObSQLSessionInfo &session, const common::ObIArray<ObRawExpr *> &values,
                        int64_t begin, ObRawExpr *&out);
 } // namespace oceanbase::sql

@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/expr/schema_scalar_forms.h"
-#include "rust/sql_command.h"
+#include "rust/sql_binding.h"
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -24,7 +24,7 @@
 namespace oceanbase::sql {
 using namespace common;
 namespace {
-using Op = command::PartitionOp;
+using Op = binding::PartitionOp;
 
 ObObjType cast_target(Op operation)
 {
@@ -46,7 +46,7 @@ ObObjType cast_target(Op operation)
   }
 }
 
-int cast_expression(const command::PartitionStep &step, ObRawExprFactory &factory,
+int cast_expression(const binding::PartitionStep &step, ObRawExprFactory &factory,
                     ObSQLSessionInfo &session, ObRawExpr *input, ObRawExpr *&out)
 {
   int ret = OB_SUCCESS;
@@ -122,7 +122,7 @@ bool is_schema_scalar_form(Op operation)
       || operation == Op::Is || operation == Op::IsNot || cast_target(operation) != ObMaxType;
 }
 
-int schema_scalar_form(const command::PartitionStep &step, ObRawExprFactory &factory,
+int schema_scalar_form(const binding::PartitionStep &step, ObRawExprFactory &factory,
                        ObSQLSessionInfo &session, const ObIArray<ObRawExpr *> &values,
                        int64_t begin, ObRawExpr *&out)
 {

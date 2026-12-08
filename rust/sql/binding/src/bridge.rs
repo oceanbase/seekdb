@@ -245,7 +245,43 @@ pub(crate) mod ffi {
         ) -> TemporalConversion;
     }
 
+    struct SchemaExpressionStackBounds { low: usize, high: usize }
+    struct SchemaExpressionSqlMode {
+        ansi_quotes: bool,
+        no_backslash_escapes: bool,
+        pipes_as_concat: bool,
+        high_not_precedence: bool,
+        real_as_float: bool,
+    }
+    enum PartitionOp {
+        Column, Integer, Unsigned, Decimal, Double, String, NationalString, Binary, Null, Boolean,
+        Date, Time, Timestamp, DateUnit, Tuple, Call, Add, Subtract, Multiply, IntegerDivide, Modulo,
+        Positive, Negative, LogicalNot, BitwiseNot,
+        Divide, BitOr, BitAnd, BitXor, ShiftLeft, ShiftRight, Concat, Equal, NullSafeEqual, NotEqual, Less, LessEqual, Greater, GreaterEqual, LogicalAnd, LogicalOr, LogicalXor,
+        SimpleCase, SearchedCase, Is, IsNot, CastSigned, CastUnsigned, CastDecimal, CastFloat, CastDouble,
+        CastJson, CastDate, CastTime, CastDateTime, CastYear, CastChar, CastBinary, CastVarBinary,
+    }
+    #[derive(Default)]
+    struct SchemaCastType { length: i32, precision: i16, scale: i16 }
+    struct PartitionStep {
+        cast: SchemaCastType,
+        operation: PartitionOp,
+        arity: usize,
+        integer: u64,
+        value: Vec<u8>,
+        charset: String,
+    }
+    enum PartitionProgramStatus { Ok, Syntax, StackLimit, InvalidExpression, OutOfMemory }
+    struct PartitionProgram {
+        status: PartitionProgramStatus,
+        steps: Vec<PartitionStep>,
+    }
+
     extern "Rust" {
+        fn compile_schema_column(source: &[u8], mode: SchemaExpressionSqlMode, bounds: SchemaExpressionStackBounds) -> PartitionProgram;
+        fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SchemaExpressionSqlMode,
+                                    bounds: SchemaExpressionStackBounds) -> PartitionProgram;
+
         fn plan_omitted_insert_default(
             column: InsertDefaultColumnFacts, ddl: bool, strict: bool, ignore: bool,
         ) -> OmittedInsertDefaultMode;
@@ -642,4 +678,145 @@ fn classify_resolved_approximate_sort(
         _ => ApproximateOperand::Missing,
     });
     encode_approximate_sort(Some(crate::vector::classify_approximate_sort(order_count, function, operands)))
+}
+
+impl From<ffi::SchemaExpressionSqlMode> for parser::SqlMode {
+    fn from(mode: ffi::SchemaExpressionSqlMode) -> Self {
+        Self {
+            ansi_quotes: mode.ansi_quotes,
+            no_backslash_escapes: mode.no_backslash_escapes,
+            pipes_as_concat: mode.pipes_as_concat,
+            high_not_precedence: mode.high_not_precedence,
+            real_as_float: mode.real_as_float,
+        }
+    }
+}
+
+impl From<ffi::SchemaExpressionStackBounds> for parser::StackBounds {
+    fn from(bounds: ffi::SchemaExpressionStackBounds) -> Self {
+        Self { low: bounds.low, high: bounds.high }
+    }
+}
+
+impl From<crate::schema_expression::Op> for ffi::PartitionOp {
+    fn from(op: crate::schema_expression::Op) -> Self {
+        use crate::schema_expression::Op;
+        match op {
+            Op::Column => Self::Column,
+            Op::Integer => Self::Integer,
+            Op::Unsigned => Self::Unsigned,
+            Op::Decimal => Self::Decimal,
+            Op::Double => Self::Double,
+            Op::String => Self::String,
+            Op::NationalString => Self::NationalString,
+            Op::Binary => Self::Binary,
+            Op::Null => Self::Null,
+            Op::Boolean => Self::Boolean,
+            Op::Date => Self::Date,
+            Op::Time => Self::Time,
+            Op::Timestamp => Self::Timestamp,
+            Op::DateUnit => Self::DateUnit,
+            Op::Tuple => Self::Tuple,
+            Op::Call => Self::Call,
+            Op::Add => Self::Add,
+            Op::Subtract => Self::Subtract,
+            Op::Multiply => Self::Multiply,
+            Op::IntegerDivide => Self::IntegerDivide,
+            Op::Modulo => Self::Modulo,
+            Op::Positive => Self::Positive,
+            Op::Negative => Self::Negative,
+            Op::LogicalNot => Self::LogicalNot,
+            Op::BitwiseNot => Self::BitwiseNot,
+            Op::Divide => Self::Divide,
+            Op::BitOr => Self::BitOr,
+            Op::BitAnd => Self::BitAnd,
+            Op::BitXor => Self::BitXor,
+            Op::ShiftLeft => Self::ShiftLeft,
+            Op::ShiftRight => Self::ShiftRight,
+            Op::Concat => Self::Concat,
+            Op::Equal => Self::Equal,
+            Op::NullSafeEqual => Self::NullSafeEqual,
+            Op::NotEqual => Self::NotEqual,
+            Op::Less => Self::Less,
+            Op::LessEqual => Self::LessEqual,
+            Op::Greater => Self::Greater,
+            Op::GreaterEqual => Self::GreaterEqual,
+            Op::LogicalAnd => Self::LogicalAnd,
+            Op::LogicalOr => Self::LogicalOr,
+            Op::LogicalXor => Self::LogicalXor,
+            Op::SimpleCase => Self::SimpleCase,
+            Op::SearchedCase => Self::SearchedCase,
+            Op::Is => Self::Is,
+            Op::IsNot => Self::IsNot,
+            Op::CastSigned => Self::CastSigned,
+            Op::CastUnsigned => Self::CastUnsigned,
+            Op::CastDecimal => Self::CastDecimal,
+            Op::CastFloat => Self::CastFloat,
+            Op::CastDouble => Self::CastDouble,
+            Op::CastJson => Self::CastJson,
+            Op::CastDate => Self::CastDate,
+            Op::CastTime => Self::CastTime,
+            Op::CastDateTime => Self::CastDateTime,
+            Op::CastYear => Self::CastYear,
+            Op::CastChar => Self::CastChar,
+            Op::CastBinary => Self::CastBinary,
+            Op::CastVarBinary => Self::CastVarBinary,
+        }
+    }
+}
+
+fn schema_expression_program(
+    result: Result<Vec<crate::schema_expression::PartitionStep>, crate::schema_expression::Error>,
+) -> ffi::PartitionProgram {
+    use crate::schema_expression::Error;
+    use ffi::PartitionProgramStatus as Status;
+
+    let steps = match result {
+        Ok(steps) => steps,
+        Err(error) => {
+            let status = match error {
+                Error::Syntax => Status::Syntax,
+                Error::StackLimit => Status::StackLimit,
+                Error::InvalidExpression => Status::InvalidExpression,
+                Error::OutOfMemory => Status::OutOfMemory,
+            };
+            return ffi::PartitionProgram { status, steps: Vec::new() };
+        }
+    };
+    ffi::PartitionProgram {
+        status: Status::Ok,
+        steps: steps.into_iter().map(|step| ffi::PartitionStep {
+            cast: ffi::SchemaCastType {
+                length: step.cast.length,
+                precision: step.cast.precision,
+                scale: step.cast.scale,
+            },
+            operation: step.operation.into(),
+            arity: step.arity,
+            integer: step.integer,
+            value: step.value,
+            charset: step.charset,
+        }).collect(),
+    }
+}
+
+fn compile_schema_column(
+    source: &[u8],
+    mode: ffi::SchemaExpressionSqlMode,
+    bounds: ffi::SchemaExpressionStackBounds,
+) -> ffi::PartitionProgram {
+    schema_expression_program(
+        crate::schema_expression::compile_schema_column(source, mode.into(), bounds.into()),
+    )
+}
+
+fn compile_stored_partition(
+    source: &[u8],
+    explicit_key: bool,
+    mode: ffi::SchemaExpressionSqlMode,
+    bounds: ffi::SchemaExpressionStackBounds,
+) -> ffi::PartitionProgram {
+    schema_expression_program(crate::schema_expression::compile_stored_partition(
+        source, explicit_key, mode.into(), bounds.into(),
+    ))
 }

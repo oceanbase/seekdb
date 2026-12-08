@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+binding = { workspace = true }
 cxx = "=1.0.202"
 config = { workspace = true }
 parser = { workspace = true }

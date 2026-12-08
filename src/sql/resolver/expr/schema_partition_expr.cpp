@@ -18,7 +18,7 @@
 #include "sql/resolver/expr/schema_partition_expr.h"
 #include "sql/resolver/expr/schema_scalar_forms.h"
 
-#include "rust/sql_command.h"
+#include "rust/sql_binding.h"
 #include "sql/resolver/dml/ob_delete_stmt.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_resolver_utils.h"
@@ -36,8 +36,8 @@ namespace oceanbase::sql {
 using namespace common;
 
 namespace {
-using Op = command::PartitionOp;
-using Step = command::PartitionStep;
+using Op = binding::PartitionOp;
+using Step = binding::PartitionStep;
 
 ObItemType operation_type(Op operation)
 {
@@ -168,7 +168,7 @@ int build_literal(const Step &step, ObRawExprFactory &factory, ObSQLSessionInfo 
 
 } // namespace
 
-int materialize_schema_expr(const command::PartitionProgram &program, ObRawExprFactory &factory,
+int materialize_schema_expr(const binding::PartitionProgram &program, ObRawExprFactory &factory,
                 ObSQLSessionInfo &session, ObRawExpr *&expr, ObIArray<ObQualifiedName> &columns)
 {
   int ret = OB_SUCCESS;
@@ -233,11 +233,11 @@ int materialize_schema_expr(const command::PartitionProgram &program, ObRawExprF
 int build_schema_column_expr(ObRawExprFactory &factory, ObSQLSessionInfo &session, const ObString &source,
                              SchemaColumnUse use, ObRawExpr *&expr, ObIArray<ObQualifiedName> &columns)
 {
-  using namespace command;
-  return run_parser<CatalogStackBounds>([&](CatalogStackBounds bounds, bool &stack_limit) -> int {
+  using namespace binding;
+  return run_parser<SchemaExpressionStackBounds>([&](SchemaExpressionStackBounds bounds, bool &stack_limit) -> int {
     const auto program = compile_schema_column(
         {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
-        read_parser_mode<SqlTextMode>(session.get_sql_mode()), bounds);
+        read_parser_mode<SchemaExpressionSqlMode>(session.get_sql_mode()), bounds);
     switch (program.status) {
       case PartitionProgramStatus::Ok: return materialize_schema_expr(program, factory, session, expr, columns);
       case PartitionProgramStatus::OutOfMemory: return OB_ALLOCATE_MEMORY_FAILED;
@@ -251,11 +251,11 @@ int build_schema_column_expr(ObRawExprFactory &factory, ObSQLSessionInfo &sessio
 int build_schema_partition_expr(ObRawExprFactory &factory, ObSQLSessionInfo &session, const ObString &source,
                                 bool explicit_key, ObRawExpr *&expr, ObIArray<ObQualifiedName> &columns)
 {
-  using namespace command;
-  return run_parser<CatalogStackBounds>([&](CatalogStackBounds bounds, bool &stack_limit) -> int {
+  using namespace binding;
+  return run_parser<SchemaExpressionStackBounds>([&](SchemaExpressionStackBounds bounds, bool &stack_limit) -> int {
     const auto program = compile_stored_partition(
         {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
-        explicit_key, read_parser_mode<SqlTextMode>(session.get_sql_mode()), bounds);
+        explicit_key, read_parser_mode<SchemaExpressionSqlMode>(session.get_sql_mode()), bounds);
     switch (program.status) {
       case PartitionProgramStatus::Ok: return materialize_schema_expr(program, factory, session, expr, columns);
       case PartitionProgramStatus::OutOfMemory: return OB_ALLOCATE_MEMORY_FAILED;

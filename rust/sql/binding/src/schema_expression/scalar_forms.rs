@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::ffi::{PartitionOp as Op, PartitionProgramStatus as Error, PartitionStep, SchemaCastType};
+use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
 use parser::{Node, NodeKind};

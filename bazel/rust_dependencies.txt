@@ -121,7 +121,7 @@ seekdb-rust:
     vector-kernels
     wal
     xml-parser
-sql-command: config parser sql-decimal sql-types
+sql-command: binding config parser sql-decimal sql-types
 sql-session:
     catalog-metadata
     executor

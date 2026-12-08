@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub(crate) enum Stage {
+pub enum Stage {
     Functions,
     Operands { columns: bool, integer_result: bool },
 }
 
-pub(crate) enum Expression<'a> {
+pub enum Expression<'a> {
     Operator(&'a [u8]),
     Builtin { name: &'a [u8], implicit_cast: bool },
     Case,
@@ -29,7 +29,7 @@ pub(crate) enum Expression<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Check {
+pub enum Check {
     Accept,
     Disallowed,
     IntegerRequired,
@@ -43,7 +43,7 @@ pub(crate) enum Check {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Operand {
+pub enum Operand {
     Date,
     DateTime,
     Time,
@@ -51,7 +51,7 @@ pub(crate) enum Operand {
     Other,
 }
 
-pub(crate) fn check(stage: Stage, expression: Expression<'_>) -> Check {
+pub fn check(stage: Stage, expression: Expression<'_>) -> Check {
     use Check::*;
     use Expression::*;
 
@@ -100,7 +100,7 @@ pub(crate) fn check(stage: Stage, expression: Expression<'_>) -> Check {
     }
 }
 
-pub(crate) fn accepts_operand(check: Check, operand: Operand, unit: &[u8]) -> bool {
+pub fn accepts_operand(check: Check, operand: Operand, unit: &[u8]) -> bool {
     use Operand::*;
 
     match check {
@@ -131,6 +131,37 @@ pub(crate) fn accepts_operand(check: Check, operand: Operand, unit: &[u8]) -> bo
         },
         _ => false,
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum StoredFunctionKind {
+    Hash,
+    ExplicitKey,
+    Other,
+}
+
+pub fn stored_function_source(
+    text: &[u8],
+    kind: StoredFunctionKind,
+    inner_table: bool,
+) -> Result<Vec<u8>, std::collections::TryReserveError> {
+    // The catalog text was formatted with a bounded C string.
+    let text = text.split(|&byte| byte == 0).next().unwrap_or_default();
+    let (prefix, suffix): (&[u8], &[u8]) = if inner_table {
+        (b"partition_", b"")
+    } else {
+        match kind {
+            StoredFunctionKind::Hash => (b"partition_hash(", b")"),
+            StoredFunctionKind::ExplicitKey => (b"partition_key(", b")"),
+            StoredFunctionKind::Other => (b"(", b")"),
+        }
+    };
+    let mut source = Vec::new();
+    source.try_reserve_exact(text.len().saturating_add(prefix.len() + suffix.len()))?;
+    source.extend_from_slice(prefix);
+    source.extend_from_slice(text);
+    source.extend_from_slice(suffix);
+    Ok(source)
 }
 
 #[cfg(test)]
@@ -168,5 +199,17 @@ mod tests {
             b"day_hour"
         ));
         assert!(!accepts_operand(Check::Extract, Operand::DateTime, b"week"));
+    }
+
+    #[test]
+    fn stored_partition_source_preserves_syntax_for_catalog_kinds() {
+        use StoredFunctionKind::{ExplicitKey, Hash, Other};
+        let build = |text, kind, inner| stored_function_source(text, kind, inner).unwrap();
+        assert_eq!(build(b"ABS(Ab)", Other, false), b"(ABS(Ab))");
+        assert_eq!(build(b"", Other, false), b"()");
+        assert_eq!(build(b"ab + 1", Hash, false), b"partition_hash(ab + 1)");
+        assert_eq!(build(b"`order`,b", ExplicitKey, false), b"partition_key(`order`,b)");
+        assert_eq!(build(b"use_table_key()", Hash, true), b"partition_use_table_key()");
+        assert_eq!(build(b"Ab\0ignored", ExplicitKey, false), b"partition_key(Ab)");
     }
 }
