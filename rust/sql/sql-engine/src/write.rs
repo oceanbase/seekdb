@@ -37,7 +37,7 @@ pub struct MutationPlan<T> {
 }
 
 pub fn prepare_write<T, E>(
-    statement: WriteSource<'_>,
+    statement: WriteSource<'_>, parameters: bool,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, QueryError<E>>,
 ) -> Result<MutationPlan<T>, QueryError<E>> {
     let WriteSource { node, source } = statement;
@@ -49,16 +49,20 @@ pub fn prepare_write<T, E>(
     };
     let snapshot = Snapshot::<_, E>::new(std::iter::once((
         table.database.as_slice(), table.name.as_slice(), &table.catalog,
-    )));
+    )), parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(QueryError::Unsupported)?;
     let write = planner::plan_write(bound, &table.columns)?;
     Ok(MutationPlan { table: table.handle, kind: target.kind, write })
 }
 
 impl<T> MutationPlan<T> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
+        self.write.program.parameter_types(count)
+    }
+
     pub fn execute<W: StatementWriter>(
-        self, writer: &mut W, storage: &W::Storage,
+        &self, writer: &mut W, storage: &W::Storage, parameters: &[row_data::Value],
     ) -> Result<(u64, u64), W::Error> {
-        executor::execute_write(self.write, writer, storage)
+        executor::execute_write(&self.write, parameters, writer, storage)
     }
 }

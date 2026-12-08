@@ -42,6 +42,7 @@ pub enum ExecutionError {
     Catalog(CatalogError),
     InvalidTimeout,
     ResultTooLarge,
+    WriteConflict,
     StatementFailed,
     Engine(i32),
     InvalidHandle,
@@ -179,8 +180,8 @@ impl ActiveTransaction {
 
 pub(crate) struct ReadStatement<'a, 'txn, 'session> {
     statement: std::cell::RefCell<&'a mut Statement<'txn, 'session>>,
-    prepared_layout: Option<&'a NativeRowLayout>,
     closed: Option<&'a std::sync::atomic::AtomicBool>,
+    deadline: std::time::Instant,
 }
 
 pub(crate) struct ReadCursor<'a> {
@@ -397,25 +398,6 @@ impl Statement<'_, '_> {
         layout.map_err(ExecutionError::Catalog)
     }
 
-    fn prepare_point_storage(
-        &mut self, table: &Table, layout: &NativeRowLayout,
-    ) -> Result<StorageTable, ExecutionError> {
-        self.validate(table, Access::Select)?;
-        let tablet_id = self.session.catalog()
-            .and_then(|mut catalog| catalog.require_base_storage(table, true))
-            .map_err(ExecutionError::Catalog)?;
-        let row_layout = storage::logical_layout(&layout.columns).ok_or(ExecutionError::InvalidHandle)?;
-        Ok(StorageTable {
-            id: table.id(),
-            tablet_id,
-            catalog_version: table.catalog_version(),
-            table_version: table.version(),
-            layout: layout.clone(),
-            row_layout,
-            indexes: Vec::new(),
-        })
-    }
-
     fn scan(
         &mut self, table: &Table, layout: &NativeRowLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
@@ -616,7 +598,12 @@ fn decode_value(
 }
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {
-    if code == 0 { Ok(()) } else { Err(ExecutionError::Engine(code)) }
+    const OB_TRY_LOCK_ROW_CONFLICT: i32 = -6005;
+    match code {
+        0 => Ok(()),
+        OB_TRY_LOCK_ROW_CONFLICT => Err(ExecutionError::WriteConflict),
+        _ => Err(ExecutionError::Engine(code)),
+    }
 }
 
 fn transaction_error(error: transactions::Error) -> ExecutionError {

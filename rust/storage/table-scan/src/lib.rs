@@ -88,6 +88,7 @@ impl<'key> IndexRange<'key> {
 pub enum Scan<'key> {
     All,
     Point(i64),
+    PrimaryRange { first: i64, last: i64 },
     Index(IndexRange<'key>),
 }
 

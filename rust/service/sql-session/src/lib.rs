@@ -34,8 +34,8 @@ pub mod native_client {
     pub use crate::native_auth::fresh_challenge;
     pub use crate::native_auth::{open_authenticated_connection, LoginRequest};
     pub use crate::native_bridge::ffi::{
-        NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
-        NativePointColumn, NativePointParameter, NativePointRow, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow,
+        NativeColumnType, NativeConnectionCode, NativeConnectionResult,
+        NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow,
     };
     pub use crate::native_connection::{NativeConnection, TextResultSink};
     pub use crate::native_session_variables::{SessionDefaults, SessionOverrides, MYSQL_COMPATIBILITY_VERSION};

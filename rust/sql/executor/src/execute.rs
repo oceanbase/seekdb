@@ -14,18 +14,18 @@
 
 //! Instantiation of resolved physical plans on one statement snapshot.
 
-use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, FulltextSearch, IndexJoin, PhysicalQuery, Projection, ReadOperator, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{OwnedRow, Row, RowEncoder, RowLayout, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, CandidateLookup, FulltextScan, FulltextSource};
+use crate::operators::pipeline;
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
 /// Advancing invalidates values borrowed from the preceding row.
@@ -53,6 +53,8 @@ pub trait StatementReader {
     type Error: From<scalar::Error> + Clone + Send;
     const INVALID_ROW: Self::Error;
     const WORKER_UNAVAILABLE: Self::Error;
+
+    fn check(&self) -> Result<(), Self::Error> { Ok(()) }
 
     fn prepare(&mut self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
     fn layout(storage: &Self::Storage) -> &RowLayout;
@@ -82,35 +84,46 @@ pub trait StatementReader {
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 
-fn qualify<E: RowEncoder>(
+fn qualify(
     project: &Projection,
     row: &(impl Row + ?Sized),
-    encoder: &mut E,
-) -> Result<Option<E::Output>, E::Error>
-where
-    E::Error: From<scalar::Error>,
-{
-    if project.expressions.matches_filter(&project.filter, row)? {
-        encoder
-            .encode(
-                &project.output,
-                crate::project(project, row).map(|value| value.map_err(E::Error::from)),
-            )
-            .map(Some)
+    parameters: &[Value],
+) -> Result<Option<Vec<Value>>, scalar::Error> {
+    if project.expressions.matches_filter_with_parameters(&project.filter, row, parameters)? {
+        Ok(Some(crate::project(project, row, parameters).collect::<Result<_, _>>()?))
     } else {
         Ok(None)
     }
 }
 
-struct BatchOutput<'a, T, E> {
+struct BatchOutput<'a, E: RowEncoder> {
     max_rows: NonZeroUsize,
-    emit: &'a mut dyn FnMut(Vec<T>) -> Result<(), E>,
+    operators: &'a [ReadOperator],
+    layout: &'a RowLayout,
+    encoder: &'a mut E,
+    emit: &'a mut dyn FnMut(Vec<E::Output>) -> Result<(), E::Error>,
 }
 
-impl<T, E> BatchOutput<'_, T, E> {
-    fn run(&mut self, source: impl BatchSource<Row = T, Error = E>, count: u64) -> Result<(), E> {
-        let mut root = Limit::new(source, count);
+impl<E: RowEncoder> BatchOutput<'_, E>
+where E::Error: From<scalar::Error>,
+{
+    fn run(
+        &mut self,
+        source: impl BatchSource<Row = Vec<Value>, Error = E::Error>,
+        check: impl Fn() -> Result<(), E::Error>,
+    ) -> Result<(), E::Error> {
+        match self.operators {
+            [] => self.pull(source),
+            [ReadOperator::Limit(count)] => self.pull(Limit::new(source, *count)),
+            operators => self.pull(pipeline(source, operators, &check)),
+        }
+    }
+
+    fn pull(&mut self, mut root: impl BatchSource<Row = Vec<Value>, Error = E::Error>) -> Result<(), E::Error> {
         while let Some(batch) = root.next_batch(self.max_rows)? {
+            let batch = batch.into_iter().map(|row| {
+                self.encoder.encode(self.layout, row.into_iter().take(self.layout.len()).map(Ok))
+            }).collect::<Result<_, _>>()?;
             (self.emit)(batch)?;
         }
         Ok(())
@@ -145,7 +158,8 @@ fn index_rows<'a, R: StatementReader, O: 'a>(
 
 /// Open the selected access path and pull the physical root to completion.
 pub fn execute<R, E>(
-    plan: PhysicalQuery<R::Table, R::Index>,
+    plan: &PhysicalQuery<R::Table, R::Index>,
+    parameters: &[Value],
     reader: &mut R,
     encoder: &mut E,
     max_rows: NonZeroUsize,
@@ -155,57 +169,36 @@ where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
 {
-    let LimitPlan {
-        count,
-        input: ProjectPlan { input, project },
-    } = plan;
-    let mut output = BatchOutput { max_rows, emit: &mut emit };
+    let PhysicalQuery { input, project, operators, output } = plan;
+    let count = match operators.last() {
+        Some(ReadOperator::Limit(count)) => *count,
+        _ => u64::MAX,
+    };
+    let mut output = BatchOutput { max_rows, operators, layout: output, encoder, emit: &mut emit };
     match input {
-        ReadSource::Table { table, access } => {
-            execute_table(&table, access, &project, count, reader, encoder, &mut output)
+        ReadSource::Singleton => {
+            let layout = RowLayout::new(Vec::new());
+            let mut row = Some(OwnedRow::nulls(&layout));
+            output.run(Scan(|| match row.take() {
+                Some(row) => qualify(project, &row, parameters).map_err(R::Error::from),
+                None => Ok(None),
+            }), || reader.check())
         }
-        ReadSource::Join(join) => execute_join(join, &project, count, reader, encoder, &mut output),
+        ReadSource::Table { table, access } => {
+            execute_table(table, access, project, count, reader, &mut output, parameters)
+        }
+        ReadSource::Join(join) => execute_join(join, project, count, reader, &mut output, parameters),
     }
-}
-
-/// Supply a bound key and run the same physical table read used by text queries.
-pub fn execute_point<R, E>(
-    point: &PreparedPoint<R::Table>,
-    key: i64,
-    reader: &mut R,
-    encoder: &mut E,
-) -> Result<Option<E::Output>, R::Error>
-where
-    R: StatementReader,
-    E: RowEncoder<Error = R::Error>,
-{
-    let mut row = None;
-    execute_table(
-        &point.table,
-        TableAccess::Base(RowSelection::PrimaryKey(key)),
-        &point.project,
-        1,
-        reader,
-        encoder,
-        &mut BatchOutput {
-            max_rows: NonZeroUsize::MIN,
-            emit: &mut |mut batch| {
-                row = batch.pop();
-                Ok(())
-            },
-        },
-    )?;
-    Ok(row)
 }
 
 fn execute_table<R, E>(
     table: &R::Table,
-    input: TableAccess<R::Index>,
+    input: &TableAccess<R::Index>,
     project: &Projection,
     count: u64,
     reader: &mut R,
-    encoder: &mut E,
-    output: &mut BatchOutput<'_, E::Output, R::Error>,
+    output: &mut BatchOutput<'_, E>,
+    parameters: &[Value],
 ) -> Result<(), R::Error>
 where
     R: StatementReader,
@@ -221,43 +214,46 @@ where
     }
     match input {
         TableAccess::Fulltext(search) => {
-            let source = reader.fulltext(table, &search)?;
+            let source = reader.fulltext(table, search)?;
             let mut scan = FulltextScan::new(source, &project.output)?;
             output.run(FilterProject {
                 input: &mut scan,
-                evaluate: |row| qualify(project, &row, encoder),
-            }, count)
+                evaluate: |row| qualify(project, &row, parameters).map_err(R::Error::from),
+            }, || reader.check())
         }
         TableAccess::Ann(search) => {
-            let (candidates, source) = reader.ann(table, &search, count)?;
+            let (candidates, source) = reader.ann(table, search, count)?;
             let mut scan = AnnScan::new(candidates, source, &project.output);
             output.run(FilterProject {
                 input: &mut scan,
-                evaluate: |row| qualify(project, &row, encoder),
-            }, count)
+                evaluate: |row| qualify(project, &row, parameters).map_err(R::Error::from),
+            }, || reader.check())
         }
         TableAccess::Base(selection) => {
+            let Some(selection) = crate::access::resolve(*selection, parameters)? else {
+                return output.run(Scan(|| Ok(None)), || reader.check());
+            };
             let mut cursor = reader.scan(storage.as_ref().ok_or(R::INVALID_ROW)?, selection)?;
             output.run(
                 Scan(|| loop {
                     let Some(row) = cursor.advance()? else {
                         return Ok(None);
                     };
-                    if let Some(row) = qualify(project, &row, encoder)? {
+                    if let Some(row) = qualify(project, &row, parameters).map_err(R::Error::from)? {
                         return Ok(Some(row));
                     }
                 }),
-                count,
+                || reader.check(),
             )
         }
         TableAccess::Index {
             storage: index,
             value,
         } => {
-            let source = index_rows(reader, storage.as_ref().ok_or(R::INVALID_ROW)?, &index, &value, |row| {
-                qualify(project, row, encoder)
+            let source = index_rows(reader, storage.as_ref().ok_or(R::INVALID_ROW)?, index, value, |row| {
+                qualify(project, row, parameters).map_err(R::Error::from)
             })?;
-            output.run(source, count)
+            output.run(source, || reader.check())
         }
         TableAccess::ParallelScan => {
             let storage = storage.as_ref().ok_or(R::INVALID_ROW)?;
@@ -284,9 +280,9 @@ where
                     output.run(
                         FilterProject {
                             input,
-                            evaluate: |row| qualify(project, &row, encoder),
+                            evaluate: |row| qualify(project, &row, parameters).map_err(R::Error::from),
                         },
-                        count,
+                        || reader.check(),
                     )
                 },
             )
@@ -313,12 +309,12 @@ impl Row for JoinedRow<'_> {
 }
 
 fn execute_join<R, E>(
-    input: IndexJoin<R::Table, R::Index>,
+    input: &IndexJoin<R::Table, R::Index>,
     project: &Projection,
     count: u64,
     reader: &mut R,
-    encoder: &mut E,
-    output: &mut BatchOutput<'_, E::Output, R::Error>,
+    output: &mut BatchOutput<'_, E>,
+    parameters: &[Value],
 ) -> Result<(), R::Error>
 where
     R: StatementReader,
@@ -352,7 +348,6 @@ where
             })
             .transpose()
     });
-    let encoder = RefCell::new(encoder);
     let probe = |row: Vec<Value>| {
         let Some(key) = row.get(input.outer_slot) else {
             return Err(R::INVALID_ROW);
@@ -360,7 +355,7 @@ where
         if key.is_null() {
             return Ok(None);
         }
-        let (encoder, layout, project) = (&encoder, &layout, project);
+        let layout = &layout;
         let key = key.clone();
         index_rows(reader, &inner, &input.index, &key, move |base| {
             let pair = JoinedRow {
@@ -368,9 +363,9 @@ where
                 outer: &row,
                 inner: base,
             };
-            qualify(project, &pair, *encoder.borrow_mut())
+            qualify(project, &pair, parameters).map_err(R::Error::from)
         })
         .map(Some)
     };
-    output.run(IndexNestedLoop::new(outer_scan, probe), count)
+    output.run(IndexNestedLoop::new(outer_scan, probe), || reader.check())
 }

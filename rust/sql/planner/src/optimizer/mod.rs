@@ -22,9 +22,10 @@ use fulltext::optimize_fulltext;
 use ann::optimize_ann;
 
 use catalog_metadata::{AnnIndex, FulltextIndex};
+use physical_plan::{KeyAccess, KeyOperand};
 use row_data::Value;
 use bound_statement::{
-    ColumnRef, Comparison, Expression, LiteralForm, BoundQuery, Predicate, RelationId, Source,
+    BoundParameter, ColumnRef, Comparison, Expression, LiteralForm, BoundQuery, Predicate, RelationId, Source,
     SourceId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -52,8 +53,7 @@ pub(super) enum ReadStrategy<I> {
 }
 
 pub(super) enum AccessStrategy<I> {
-    Full,
-    PrimaryKey(i64),
+    Base(KeyAccess),
     Index { storage: I, value: Value },
     ParallelScan,
     Ann { index: AnnIndex, order: bound_statement::AnnOrder, output: u64 },
@@ -74,13 +74,12 @@ pub trait TableIndexes {
     ) -> Result<Option<(Self::Storage, Value)>, Self::Error>;
 }
 
-fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
-    if query.options.distinct || query.options.calc_found_rows || query.options.straight_join
+pub(super) fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
+    if query.options.calc_found_rows || query.options.straight_join
         || query.lock.is_some() || query.output_target.is_some()
         || query.grouping.is_some() || !query.having.is_empty()
         || !query.named_window_columns.is_empty() || !query.subqueries.is_empty()
         || !query.common_tables.is_empty() || query.set.is_some()
-        || (!query.order.is_empty() && query.ann.is_none())
     {
         return Err(Unsupported);
     }
@@ -94,7 +93,7 @@ pub(super) fn optimize_native_table<'sql, C: TableIndexes>(
     check_native_query(&query)?;
     let fulltext = fulltext::match_predicate(&query.filter).is_some();
     if (query.ann.is_some() || fulltext)
-        && (parallel || !matches!(policy, IndexPolicy::Automatic)) {
+        && (query.options.distinct || parallel || !matches!(policy, IndexPolicy::Automatic)) {
         return Err(Unsupported.into());
     }
     if query.ann.is_some() {
@@ -128,10 +127,9 @@ fn read_access<I, E>(
     policy: IndexPolicy,
     find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
-    let base = primary_key_lookup(filter, base_key)
-        .map_or(AccessStrategy::Full, AccessStrategy::PrimaryKey);
-    if matches!(base, AccessStrategy::PrimaryKey(_)) && matches!(policy, IndexPolicy::Automatic) {
-        return Ok(Some(base));
+    let base = primary_access(filter, base_key);
+    if !matches!(base, KeyAccess::Full) && matches!(policy, IndexPolicy::Automatic) {
+        return Ok(Some(AccessStrategy::Base(base)));
     }
     if let Some(key) = base_key {
         if let Some((storage, value)) = find_index(key)? {
@@ -140,8 +138,8 @@ fn read_access<I, E>(
     }
     Ok(match policy {
         IndexPolicy::ForceIndex => None,
-        IndexPolicy::ExcludePrimary => Some(AccessStrategy::Full),
-        IndexPolicy::Automatic | IndexPolicy::AllowPrimary => Some(base),
+        IndexPolicy::ExcludePrimary => Some(AccessStrategy::Base(KeyAccess::Full)),
+        IndexPolicy::Automatic | IndexPolicy::AllowPrimary => Some(AccessStrategy::Base(base)),
     })
 }
 
@@ -165,12 +163,44 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
         })
 }
 
-pub(super) fn primary_key_lookup(filter: &[Predicate], key_id: Option<u64>) -> Option<i64> {
-    key_id.and_then(|id| {
-        equalities(filter, id).find_map(|(_, expression)| match expression {
-            Expression::SignedInteger { value, .. } => Some(*value),
-            _ => None,
-        })
+fn key_operand(expression: &Expression) -> Option<KeyOperand> {
+    match expression {
+        Expression::SignedInteger { value, .. } => Some(KeyOperand::Signed(*value)),
+        Expression::Parameter(BoundParameter::Prepare { index } | BoundParameter::Value { index, .. }) =>
+            Some(KeyOperand::Parameter(*index)),
+        _ => None,
+    }
+}
+
+pub(super) fn primary_access(filter: &[Predicate], key_id: Option<u64>) -> KeyAccess {
+    let Some(id) = key_id else { return KeyAccess::Full };
+    if let Some(key) = equalities(filter, id).find_map(|(_, value)| key_operand(value)) {
+        return KeyAccess::Point(key);
+    }
+    primary_range(filter, id).unwrap_or(KeyAccess::Full)
+}
+
+fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
+    let primary = |expression: &Expression| {
+        matches!(expression, Expression::Column(ValueRef::Column(column)) if column.id == id)
+    };
+    for predicate in filter {
+        if let Predicate::Between { subject, lower, upper, negated: false } = predicate {
+            if primary(subject) {
+                if let (Some(lower), Some(upper)) = (key_operand(lower), key_operand(upper)) {
+                    return Some(KeyAccess::Range { lower, upper });
+                }
+            }
+        }
+    }
+    let bound = |direction| filter.iter().find_map(|predicate| match predicate {
+        Predicate::Compare { operator, left, right } if *operator == direction && primary(left) =>
+            key_operand(right),
+        _ => None,
+    });
+    Some(KeyAccess::Range {
+        lower: bound(Comparison::GreaterEqual)?,
+        upper: bound(Comparison::LessEqual)?,
     })
 }
 
@@ -218,7 +248,7 @@ fn optimize_table<I, E: From<Unsupported>>(
     let access = match read_access(&query.filter, primary_key, policy, |key| {
         find_index(&query.filter, key)
     })? {
-        Some(AccessStrategy::Full) if parallel => AccessStrategy::ParallelScan,
+        Some(AccessStrategy::Base(KeyAccess::Full)) if parallel => AccessStrategy::ParallelScan,
         Some(access) => access,
         None => return Err(Unsupported.into()),
     };
@@ -358,7 +388,7 @@ mod tests {
         assert!(matches!(
             plan.strategy,
             ReadStrategy::Table {
-                access: AccessStrategy::PrimaryKey(7),
+                access: AccessStrategy::Base(KeyAccess::Point(KeyOperand::Signed(7))),
                 ..
             }
         ));

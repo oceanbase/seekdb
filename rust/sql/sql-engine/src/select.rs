@@ -21,7 +21,7 @@ use bound_statement::{Expression, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
+use physical_plan::{KeyAccess, PhysicalQuery, ReadSource, TableAccess};
 use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
 
 use crate::{catalog::Snapshot, QueryError, QuerySource, TableReference};
@@ -86,6 +86,17 @@ impl<T, I> SelectPlan<T, I> {
         self.execute_encoded(reader, &mut TypedRows(PhantomData), max_rows, emit)
     }
 
+    /// Run a compiled read with typed parameters and consume typed output batches.
+    pub fn execute_bound<R>(
+        &self, parameters: &[Value], reader: &mut R, max_rows: NonZeroUsize,
+        emit: impl FnMut(&[SelectColumn], Vec<Vec<Value>>) -> Result<(), R::Error>,
+    ) -> Result<(), R::Error>
+    where
+        R: StatementReader<Table = T, Index = I>,
+    {
+        self.execute_with_parameters(parameters, reader, &mut TypedRows(PhantomData), max_rows, emit)
+    }
+
 }
 
 pub struct SelectExplanation<'a, T> {
@@ -95,16 +106,21 @@ pub struct SelectExplanation<'a, T> {
 }
 
 impl<T, I, C> SelectPlan<T, I, C> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
+        self.root.project.expressions.parameter_types(count)
+    }
+
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
     ) -> Option<SelectExplanation<'a, T>> {
-        let ReadSource::Table { table, access } = &self.root.input.input else { return None };
+        let ReadSource::Table { table, access } = &self.root.input else { return None };
         let (access, key) = match access {
             TableAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
             TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
             TableAccess::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
-            TableAccess::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
-            TableAccess::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),
+            TableAccess::Base(KeyAccess::Point(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
+            TableAccess::Base(KeyAccess::Range { .. }) => (&b"PRIMARY KEY RANGE SCAN"[..], Some(b"PRIMARY".as_slice())),
+            TableAccess::Base(KeyAccess::Full) => (&b"TABLE SCAN"[..], None),
             TableAccess::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(index_name(storage))),
         };
         Some(SelectExplanation { table, access, key })
@@ -126,8 +142,19 @@ impl<T, I, C> SelectPlan<T, I, C> {
         R: StatementReader<Table = T, Index = I>,
         E: RowEncoder<Error = R::Error>,
     {
-        executor::execute(self.root, reader, encoder, max_rows, |rows| emit(&self.columns, rows))?;
+        self.execute_with_parameters(&[], reader, encoder, max_rows, &mut emit)?;
         Ok(self.columns)
+    }
+
+    pub fn execute_with_parameters<R, E>(
+        &self, parameters: &[Value], reader: &mut R, encoder: &mut E, max_rows: NonZeroUsize,
+        mut emit: impl FnMut(&[C], Vec<E::Output>) -> Result<(), R::Error>,
+    ) -> Result<(), R::Error>
+    where
+        R: StatementReader<Table = T, Index = I>,
+        E: RowEncoder<Error = R::Error>,
+    {
+        executor::execute(&self.root, parameters, reader, encoder, max_rows, |rows| emit(&self.columns, rows))
     }
 }
 
@@ -146,9 +173,6 @@ impl<E> RowEncoder for TypedRows<E> {
 
 /// Admit the SQL clauses implemented by the native read pipeline.
 fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
-    if !query.has_only_projection_source_filter_limit() && !query.has_only_approximate_read_clauses() {
-        return None;
-    }
     let parallel = match query.hints() {
         [] => false,
         [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
@@ -169,40 +193,45 @@ fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
 
 /// Bind and plan a SELECT against the caller's authorized catalog.
 pub fn prepare_select<C: ReadCatalog>(
-    database: &[u8], query: QuerySource<'_>,
+    database: &[u8], query: QuerySource<'_>, parameters: bool,
     catalog: impl FnOnce() -> Result<C, C::Error>,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
     let QuerySource { node, source: sql } = query;
     let query = node.as_query().ok_or(QueryError::Unsupported)?;
     let parallel = native_read_parallel(query).ok_or(QueryError::Unsupported)?;
-    let [source] = query.sources() else { return Err(QueryError::Unsupported) };
     let mut catalog = catalog().map_err(QueryError::Catalog)?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
-    if let Some(join) = source.as_joined_table() {
-        if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
-            return Err(QueryError::Unsupported);
-        }
-        for node in [join.left, join.right] {
-            let source = node.as_named_query_table().filter(|s| s.index_hints.is_empty())
-                .ok_or(QueryError::Unsupported)?;
-            let input = resolve(&mut catalog, &source)?;
-            if input.table.primary_key.is_none() || !input.table.ordinary_columns {
-                return Err(QueryError::Unsupported);
+    match query.sources() {
+        [] if !parallel => {}
+        [source] => {
+            if let Some(join) = source.as_joined_table() {
+                if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
+                    return Err(QueryError::Unsupported);
+                }
+                for node in [join.left, join.right] {
+                    let source = node.as_named_query_table().filter(|s| s.index_hints.is_empty())
+                        .ok_or(QueryError::Unsupported)?;
+                    let input = resolve(&mut catalog, &source)?;
+                    if input.table.primary_key.is_none() || !input.table.ordinary_columns {
+                        return Err(QueryError::Unsupported);
+                    }
+                    inputs.push(input);
+                }
+            } else {
+                let source = source.as_named_query_table().ok_or(QueryError::Unsupported)?;
+                index_hints = source.index_hints;
+                inputs.push(resolve(&mut catalog, &source)?);
             }
-            inputs.push(input);
         }
-    } else {
-        let source = source.as_named_query_table().ok_or(QueryError::Unsupported)?;
-        index_hints = source.index_hints;
-        inputs.push(resolve(&mut catalog, &source)?);
+        _ => return Err(QueryError::Unsupported),
     }
 
     let context = QueryContext::for_session(database, parallel);
     let snapshot = Snapshot::<_, C::Error>::new(inputs.iter().map(|input| {
         let table = &input.table;
         (table.database.as_slice(), table.name.as_slice(), &table.columns)
-    }));
+    }), parameters);
     let bound = binding::bind_native_read(node, sql, context, &snapshot)?
         .ok_or(QueryError::Unsupported)?;
     match bound.sources.single_root() {
@@ -217,6 +246,7 @@ pub fn prepare_select<C: ReadCatalog>(
             }
             plan_join(&mut catalog, pair, bound)
         }
+        None if inputs.is_empty() => make_plan(planner::plan_singleton::<_, _, QueryError<C::Error>>(bound)?, |_| None),
         None => Err(QueryError::Unsupported),
     }
 }
@@ -333,7 +363,7 @@ fn make_plan<'a, T, I, E>(
     origin: impl Fn(&Expression) -> Option<&'a ColumnOrigin>,
 ) -> Result<SelectPlan<T, I>, QueryError<E>> {
     let columns = projection.into_iter().enumerate().map(|(slot, item)| {
-        let descriptor = root.input.project.output.column(slot).ok_or(QueryError::<E>::Unsupported)?;
+        let descriptor = root.output.column(slot).ok_or(QueryError::<E>::Unsupported)?;
         let (database, table, original_table) = origin(&item.expression).cloned().unwrap_or_default();
         Ok(SelectColumn {
             descriptor: *descriptor, database, table, original_table,

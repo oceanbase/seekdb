@@ -80,6 +80,10 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
         commit_open_connection(transaction, self.closed)
     }
 
+    fn requires_transaction_restart(&self, error: &Self::Error) -> bool {
+        matches!(error, ExecutionError::WriteConflict)
+    }
+
     fn rollback(&self, transaction: Self::Transaction) -> Result<(), Self::Error> {
         transaction.rollback()
     }

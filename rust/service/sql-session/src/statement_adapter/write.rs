@@ -36,8 +36,8 @@ fn access(kind: &WriteKind) -> Access {
     }
 }
 
-pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<MutationPlan, QueryError> {
-    sql_engine::prepare_write(statement, |source, kind| {
+pub(crate) fn bind(session: &Session, statement: WriteSource<'_>, parameters: bool) -> Result<MutationPlan, QueryError> {
+    sql_engine::prepare_write(statement, parameters, |source, kind| {
         let mut catalog = session.catalog().map_err(QueryError::Catalog)?;
         let table = catalog.resolve(
             source.database, source.name, access(kind),
@@ -86,13 +86,13 @@ fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
     ColumnDefault::Unsupported
 }
 
-pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64, u64), ExecutionError> {
+pub(crate) fn execute(plan: &MutationPlan, statement: &mut Statement<'_, '_>, parameters: &[Value]) -> Result<(u64, u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
     let mut writer = crate::native_transaction::writer::WriteStatement {
         statement,
         generate_ids: matches!(plan.kind, WriteKind::Insert),
         first_insert_id: 0,
     };
-    let (matched, changed) = plan.execute(&mut writer, &storage)?;
+    let (matched, changed) = plan.execute(&mut writer, &storage, parameters)?;
     Ok((matched, changed, writer.first_insert_id))
 }

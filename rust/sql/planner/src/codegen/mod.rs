@@ -18,15 +18,15 @@ mod program;
 pub use program::{Lowering, ProgramError};
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, FulltextSearch, IndexJoin, PhysicalQuery, Projection, ReadOperator, ReadSource, SortKey, Sum,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{Expression, BoundQuery, Predicate};
+use bound_statement::{AggregateFunction, Expression, BoundQuery, Predicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
+    BinaryStringType, DecimalType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
     TextCollation, TextType,
 };
 
@@ -57,8 +57,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 ids
             };
             let access = match access {
-                AccessStrategy::Full => TableAccess::Base(RowSelection::Full),
-                AccessStrategy::PrimaryKey(key) => TableAccess::Base(RowSelection::PrimaryKey(key)),
+                AccessStrategy::Base(access) => TableAccess::Base(access),
                 AccessStrategy::Index { storage, value } => TableAccess::Index { storage, value },
                 AccessStrategy::ParallelScan => TableAccess::ParallelScan,
                 AccessStrategy::Fulltext { index, matched, output } => TableAccess::Fulltext(FulltextSearch {
@@ -120,12 +119,19 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
     })
 }
 
-fn project_query<I>(
+pub(super) fn generate_singleton<T, I>(
+    query: BoundQuery<'_>,
+) -> Result<GeneratedQuery<'_, T, I>, ProgramError> {
+    let root = project_query(&query, Lowering::new(&[]), &[], ReadSource::Singleton)?;
+    Ok(GeneratedQuery { root, projection: query.projection })
+}
+
+fn project_query<T, I>(
     query: &BoundQuery<'_>,
     mut lowering: Lowering<'_>,
     join_conditions: &[Predicate],
-    input: I,
-) -> Result<LimitPlan<ProjectPlan<I>>, ProgramError> {
+    input: ReadSource<T, I>,
+) -> Result<PhysicalQuery<T, I>, ProgramError> {
     let count = match &query.limit {
         None => u64::MAX,
         Some(limit) if limit.offset.is_none() => match &limit.count.expression {
@@ -144,19 +150,90 @@ fn project_query<I>(
         .collect::<Result<_, _>>()?;
     let mut slots = Vec::with_capacity(query.projection.len());
     let mut columns = Vec::with_capacity(query.projection.len());
+    let mut output = Vec::with_capacity(query.projection.len());
+    let mut operators = Vec::new();
+    let mut sums = Vec::new();
     for item in &query.projection {
-        columns.push(output_column(&item.expression)?);
-        slots.push(lowering.expression(&item.expression)?);
+        let descriptor = output_column(&item.expression)?;
+        output.push(descriptor);
+        let expression = match &item.expression {
+            Expression::Aggregate(aggregate) => {
+                let [argument] = aggregate.arguments.as_slice() else {
+                    return Err(ProgramError::Unsupported);
+                };
+                let SqlType::Decimal(ty) = descriptor.ty else {
+                    return Err(ProgramError::Unsupported);
+                };
+                if aggregate.function != AggregateFunction::Sum || aggregate.distinct
+                    || !aggregate.order.is_empty() || !matches!(output_column(argument)?.ty, SqlType::Integer(_))
+                {
+                    return Err(ProgramError::Unsupported);
+                }
+                sums.push(Sum { slot: slots.len(), ty });
+                argument
+            }
+            expression => expression,
+        };
+        columns.push(output_column(expression)?);
+        let slot = if matches!(expression, Expression::Parameter(_)) {
+            lowering.assignment(expression, descriptor.ty)?
+        } else {
+            lowering.expression(expression)?
+        };
+        slots.push(slot);
     }
-    let project = Projection {
-        expressions: lowering.finish()?,
-        filter,
-        projection: slots,
-        output: RowLayout::new(columns),
-    };
-    Ok(LimitPlan {
-        count,
-        input: ProjectPlan { input, project },
+    if !sums.is_empty() {
+        if sums.len() != slots.len() || !query.order.is_empty() || query.options.distinct {
+            return Err(ProgramError::Unsupported);
+        }
+        operators.push(ReadOperator::Sum(sums));
+    }
+    let ordered_ann = matches!(&input, ReadSource::Table { access: TableAccess::Ann(_), .. });
+    if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
+        let mut keys = Vec::new();
+        for order in &query.order {
+            let projected = match &order.expression {
+                Expression::OutputColumn { index, .. } if *index < output.len() => Some(*index),
+                expression => query.projection.iter().position(|item| item.expression == *expression),
+            };
+            let slot = if let Some(slot) = projected {
+                slot
+            } else {
+                if query.options.distinct {
+                    return Err(ProgramError::Unsupported);
+                }
+                let slot = slots.len();
+                slots.push(lowering.expression(&order.expression)?);
+                columns.push(output_column(&order.expression)?);
+                slot
+            };
+            keys.push(SortKey { slot, descending: order.descending, nulls_first: order.nulls_first });
+        }
+        if query.options.distinct {
+            for slot in 0..output.len() {
+                if !keys.iter().any(|key| key.slot == slot) {
+                    keys.push(SortKey { slot, descending: false, nulls_first: true });
+                }
+            }
+            operators.push(ReadOperator::Sort(keys.clone()));
+            operators.push(ReadOperator::Distinct(keys));
+        } else {
+            operators.push(ReadOperator::Sort(keys));
+        }
+    }
+    if count != u64::MAX {
+        operators.push(ReadOperator::Limit(count));
+    }
+    Ok(PhysicalQuery {
+        input,
+        project: Projection {
+            expressions: lowering.finish()?,
+            filter,
+            projection: slots,
+            output: RowLayout::new(columns),
+        },
+        operators,
+        output: RowLayout::new(output),
     })
 }
 
@@ -167,11 +244,16 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
     let ty = match expression {
         Expression::Column(column) => column.ty(),
         Expression::Literal(literal) => literal.ty,
+        Expression::Aggregate(aggregate) => aggregate.ty.ok_or(ProgramError::Unsupported)?,
         Expression::Arithmetic(arithmetic) => arithmetic.ty.ok_or(ProgramError::Unsupported)?,
         Expression::SignedInteger { .. } | Expression::Boolean(_) => return result(signed, false),
         Expression::UnsignedInteger { .. } => return result(unsigned, false),
         Expression::Predicate(_) | Expression::Negate(_) => return result(signed, true),
         Expression::Null => return result(SqlType::Null, true),
+        Expression::Parameter(_) => return result(SqlType::Varbinary(BinaryStringType {
+            max_bytes: u32::from(u16::MAX),
+            coercibility: CollationCoercibility::Coercible,
+        }), true),
         _ => return Err(ProgramError::Unsupported),
     };
     let coercibility = if matches!(expression, Expression::Literal(_)) {
@@ -183,6 +265,10 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
         ScalarType::Integer(IntegerType::Signed(width)) => {
             SqlType::Integer(IntegerType::Signed(width))
         }
+        ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
+            u8::try_from(ty.precision).map_err(|_| ProgramError::Unsupported)?,
+            u8::try_from(ty.scale).map_err(|_| ProgramError::Unsupported)?,
+        ).map_err(|_| ProgramError::Unsupported)?),
         ScalarType::Character | ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
             let text = CharacterType {
                 max_chars: ty.length as u32,
@@ -203,23 +289,6 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
         _ => return Err(ProgramError::Unsupported),
     };
     result(logical, ty.nullable)
-}
-
-pub fn prepare_point<T>(
-    table: T,
-    payload_slot: usize,
-    column: ColumnDesc,
-) -> Result<physical_plan::PreparedPoint<T>, ProgramError> {
-    let expressions = scalar::Program::prepare(vec![scalar::Node::Input(payload_slot)])?;
-    Ok(physical_plan::PreparedPoint {
-        table,
-        project: Projection {
-            expressions,
-            filter: Vec::new(),
-            projection: vec![0],
-            output: RowLayout::new(vec![column]),
-        },
-    })
 }
 
 mod write;

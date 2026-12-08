@@ -50,7 +50,7 @@ struct NativeScanRow::State
   storage::ObTableScanParam scan;
   ObStorageDatum key_value;
   ObSEArray<storage::DatumLookupKey, 1> keys;
-  ObObj partition_bounds[2];
+  ObObj primary_bounds[2];
   ObStorageDatum range_start[2];
   ObStorageDatum range_end[2];
   storage::DatumScanRange datum_range;
@@ -216,6 +216,29 @@ int check_bound_key(const NativeRowLayout &layout, int64_t key)
   }
   return layout.columns[0].data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)
       ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
+}
+
+int add_primary_range(storage::ObTableScanParam &scan, ObObj *bounds,
+    uint64_t table, NativeColumnType type, int64_t first, int64_t last)
+{
+  ObNewRange range;
+  range.table_id_ = table;
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+  int ret = OB_SUCCESS;
+  if (first == INT64_MIN) {
+    range.start_key_.set_min_row();
+  } else {
+    ret = encode_native_integer(type, first, bounds[0]);
+    range.start_key_.assign(bounds, 1);
+  }
+  if (last == INT64_MAX) {
+    range.end_key_.set_max_row();
+  } else if (OB_SUCC(ret)) {
+    ret = encode_native_integer(type, last, bounds[1]);
+    range.end_key_.assign(bounds + 1, 1);
+  }
+  return OB_SUCC(ret) ? scan.key_ranges_.push_back(range) : ret;
 }
 
 int start_snapshot_scan(const ObTxReadSnapshot &snapshot, const ObTransID &tx, int64_t seq, int64_t deadline, uint64_t table_id, uint64_t tablet_id,
@@ -459,23 +482,8 @@ std::unique_ptr<NativeScanRow> ScanSnapshot::open_partition(uint64_t table, uint
   if (code != OB_SUCCESS) {
     return nullptr;
   }
-  ObNewRange range;
-  range.table_id_ = table;
-  range.border_flag_.set_inclusive_start();
-  range.border_flag_.set_inclusive_end();
-  if (first == INT64_MIN) {
-    range.start_key_.set_min_row();
-  } else {
-    code = encode_native_integer(layout.columns[0].data_type, first, cursor->partition_bounds[0]);
-    range.start_key_.assign(cursor->partition_bounds, 1);
-  }
-  if (last == INT64_MAX) {
-    range.end_key_.set_max_row();
-  } else if (code == OB_SUCCESS) {
-    code = encode_native_integer(layout.columns[0].data_type, last, cursor->partition_bounds[1]);
-    range.end_key_.assign(cursor->partition_bounds + 1, 1);
-  }
-  if (code != OB_SUCCESS || (code = cursor->scan.key_ranges_.push_back(range)) != OB_SUCCESS) {
+  code = add_primary_range(cursor->scan, cursor->primary_bounds, table, layout.columns[0].data_type, first, last);
+  if (code != OB_SUCCESS) {
     return nullptr;
   }
   code = start_snapshot_scan(state_->snapshot, state_->tx, state_->seq, state_->deadline, table, tablet,
@@ -557,8 +565,19 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
       scan.datum_lookup_keys_ = &state->keys;
     }
   } else if (request.kind == NativeScanKind::Range) {
-    if (layout.key_columns != ARRAYSIZEOF(state->range_start)
-        || request.start.size() != layout.key_columns || request.end.size() != layout.key_columns) {
+    if (request.start.size() != layout.key_columns || request.end.size() != layout.key_columns) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (layout.key_columns == 1) {
+      const auto &lower = request.start[0];
+      const auto &upper = request.end[0];
+      if (lower.kind != NativeBoundCellKind::Signed || upper.kind != NativeBoundCellKind::Signed
+          || lower.integer > upper.integer) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        ret = add_primary_range(scan, state->primary_bounds, request.table_id,
+            layout.columns[0].data_type, lower.integer, upper.integer);
+      }
+    } else if (layout.key_columns != ARRAYSIZEOF(state->range_start)) {
       ret = OB_INVALID_ARGUMENT;
     } else {
       for (uint32_t i = 0; OB_SUCC(ret) && i < layout.key_columns; ++i) {

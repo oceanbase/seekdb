@@ -18,11 +18,11 @@ use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, Project
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
 use parser::Node;
 
-pub(crate) struct Snapshot<T, E>(T, PhantomData<fn() -> E>);
+pub(crate) struct Snapshot<T, E>(T, bool, PhantomData<fn() -> E>);
 
 impl<T, E> Snapshot<T, E> {
-    pub(crate) fn new(tables: T) -> Self {
-        Self(tables, PhantomData)
+    pub(crate) fn new(tables: T, parameters: bool) -> Self {
+        Self(tables, parameters, PhantomData)
     }
 }
 
@@ -49,6 +49,8 @@ where
 }
 
 impl<T, E> ParameterFacts for Snapshot<T, E> {
-    fn parameter(&self, _: usize) -> ParameterLookup { ParameterLookup::Missing }
+    fn parameter(&self, _: usize) -> ParameterLookup {
+        if self.1 { ParameterLookup::Prepare } else { ParameterLookup::Missing }
+    }
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
 }

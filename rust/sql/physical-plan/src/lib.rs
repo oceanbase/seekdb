@@ -14,9 +14,24 @@
 
 use scalar::{NodeId, Program, RowLayout};
 
+#[derive(Clone, Copy)]
 pub enum RowSelection {
     Full,
     PrimaryKey(i64),
+    PrimaryRange { first: i64, last: i64 },
+}
+
+#[derive(Clone, Copy)]
+pub enum KeyOperand {
+    Signed(i64),
+    Parameter(usize),
+}
+
+#[derive(Clone, Copy)]
+pub enum KeyAccess {
+    Full,
+    Point(KeyOperand),
+    Range { lower: KeyOperand, upper: KeyOperand },
 }
 
 pub struct Projection {
@@ -45,21 +60,30 @@ pub struct FulltextSearch {
 }
 
 pub enum TableAccess<I> {
-    Base(RowSelection),
+    Base(KeyAccess),
     Index { storage: I, value: scalar::Value },
     ParallelScan,
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
 }
 
-pub struct ProjectPlan<I> {
-    pub input: I,
-    pub project: Projection,
+#[derive(Clone, Copy)]
+pub struct SortKey {
+    pub slot: usize,
+    pub descending: bool,
+    pub nulls_first: bool,
 }
 
-pub struct LimitPlan<I> {
-    pub input: I,
-    pub count: u64,
+pub struct Sum {
+    pub slot: usize,
+    pub ty: scalar::DecimalType,
+}
+
+pub enum ReadOperator {
+    Sort(Vec<SortKey>),
+    Distinct(Vec<SortKey>),
+    Sum(Vec<Sum>),
+    Limit(u64),
 }
 
 /// Scan the outer table and probe the inner secondary index with its key slot.
@@ -72,16 +96,16 @@ pub struct IndexJoin<T, I> {
 }
 
 pub enum ReadSource<T, I> {
+    Singleton,
     Table { table: T, access: TableAccess<I> },
     Join(IndexJoin<T, I>),
 }
 
-pub type PhysicalQuery<T, I> = LimitPlan<ProjectPlan<ReadSource<T, I>>>;
-
-/// A reusable prepared read with a key supplied by the protocol at execution.
-pub struct PreparedPoint<T> {
-    pub table: T,
+pub struct PhysicalQuery<T, I> {
+    pub input: ReadSource<T, I>,
     pub project: Projection,
+    pub operators: Vec<ReadOperator>,
+    pub output: RowLayout,
 }
 
 pub mod write;

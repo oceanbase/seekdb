@@ -33,13 +33,21 @@ pub(super) fn open_scan(
     layout: &NativeRowLayout,
     code: &mut i32,
 ) -> UniquePtr<NativeScanRow> {
-    let bounds;
+    let primary;
+    let index;
     let (kind, integer, start, end) = match &request.scan {
         Scan::All => (NativeScanKind::Full, 0, &[][..], &[][..]),
         Scan::Point(key) => (NativeScanKind::IntegerPoint, *key, &[][..], &[][..]),
+        Scan::PrimaryRange { first, last } => {
+            primary = (
+                bound_cell(KeyPart::Value(IndexKey::Signed(*first))),
+                bound_cell(KeyPart::Value(IndexKey::Signed(*last))),
+            );
+            (NativeScanKind::Range, 0, std::slice::from_ref(&primary.0), std::slice::from_ref(&primary.1))
+        }
         Scan::Index(range) => {
-            bounds = (range.start().map(bound_cell), range.end().map(bound_cell));
-            (NativeScanKind::Range, 0, &bounds.0[..], &bounds.1[..])
+            index = (range.start().map(bound_cell), range.end().map(bound_cell));
+            (NativeScanKind::Range, 0, &index.0[..], &index.1[..])
         }
     };
     let request = NativeScanRequest {

@@ -154,6 +154,7 @@ pub(crate) mod ffi {
         ResultTooLarge,
         Internal,
         Engine,
+        WriteConflict,
     }
 
     struct NativeConnectionResult {
@@ -174,24 +175,6 @@ pub(crate) mod ffi {
         original_name: Vec<u8>,
         size: u32,
         nullable: bool,
-    }
-
-    #[derive(Clone, Copy, Default)]
-    struct NativePointParameter {
-        mysql_type: u16,
-        type_flags: u8,
-        present: bool,
-    }
-
-    enum NativeKeyKind {
-        Null,
-        Signed,
-        Unsigned,
-    }
-
-    struct NativeKeyValue {
-        kind: NativeKeyKind,
-        value: u64,
     }
 
     #[derive(Clone)]
@@ -340,18 +323,13 @@ pub(crate) mod ffi {
         current_default: Vec<u8>,
     }
 
-    struct NativePointRow {
-        found: bool,
-        is_null: bool,
-        payload: Vec<u8>,
-    }
-
     #[derive(Default)]
     struct NativeTextResult {
         columns: Vec<NativeTextColumn>,
         rows: Vec<NativeTextRow>,
     }
 
+    #[derive(Clone)]
     struct NativeTextColumn {
         field: NativePointColumn,
         kind: NativeColumnType,
@@ -492,6 +470,7 @@ pub(crate) mod ffi {
         Signed8,
         Signed24,
         Utf8mb4CharGeneralCi,
+        DecimalResult,
     }
 
     #[derive(Clone)]

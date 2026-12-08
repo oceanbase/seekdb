@@ -84,13 +84,13 @@ impl ReadCatalog for LocalCatalog {
 
 struct PointCursor<'a> {
     layout: &'a RowLayout,
-    key: Option<i64>,
+    keys: RangeInclusive<i64>,
 }
 
 impl Cursor for PointCursor<'_> {
     type Error = StorageError;
     fn advance(&mut self) -> Result<Option<impl Row + '_>, StorageError> {
-        Ok(self.key.take().map(|key| OwnedRow::new(self.layout, vec![Value::Signed(key)]).unwrap()))
+        Ok(self.keys.next().map(|key| OwnedRow::new(self.layout, vec![Value::Signed(key)]).unwrap()))
     }
 }
 
@@ -114,8 +114,12 @@ impl StatementReader for PointReader {
     fn layout(storage: &RowLayout) -> &RowLayout { storage }
 
     fn scan<'a>(&'a self, layout: &'a RowLayout, selection: RowSelection) -> Result<PointCursor<'a>, StorageError> {
-        let RowSelection::PrimaryKey(key) = selection else { panic!("expected a primary key lookup") };
-        Ok(PointCursor { layout, key: Some(key) })
+        let keys = match selection {
+            RowSelection::PrimaryKey(key) => key..=key,
+            RowSelection::PrimaryRange { first, last } => first..=last,
+            RowSelection::Full => panic!("expected a bounded primary key access"),
+        };
+        Ok(PointCursor { layout, keys })
     }
 
     fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &Value) -> Result<PointCursor<'a>, StorageError> {
@@ -172,7 +176,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
     let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, || Ok(LocalCatalog))
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
     let columns = plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |columns, batch| {
@@ -192,7 +196,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
     let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
-    let plan = prepare_select(b"test", query, || Ok(LocalCatalog))
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
     plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |_, batch| {
@@ -202,9 +206,54 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     assert_eq!(values, [vec![Value::Signed(-32768), Value::Signed(-32768), Value::Signed(9)]]);
 }
 
+#[test]
+fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
+    let compile = |source: Vec<u8>| {
+        use crate::{parse_prepare, PrepareStatement};
+        let PrepareStatement::Sql { statement, parameters: 2 } = parse_prepare(
+            &source, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("failed to parse prepared SELECT")) else { panic!("expected two parameters") };
+        let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
+        prepare_select(b"test", query, true, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
+    };
+    let run = |plan: &crate::SelectPlan<(), ()>, bounds: [Value; 2]| {
+        let mut values = Vec::new();
+        plan.execute_bound(&bounds, &mut PointReader, NonZeroUsize::MIN, |_, batch| {
+            values.extend(batch);
+            Ok(())
+        }).unwrap();
+        values
+    };
+
+    let ordered = compile(b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec());
+    let key_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    assert_eq!(ordered.parameter_types(2), [Some(key_type), Some(key_type)]);
+    assert_eq!(
+        run(&ordered, [Value::Signed(1), Value::Signed(3)]),
+        [vec![Value::Signed(3)], vec![Value::Signed(2)], vec![Value::Signed(1)]],
+    );
+    assert!(run(&ordered, [Value::Signed(3), Value::Signed(1)]).is_empty());
+    assert!(run(&ordered, [Value::Null, Value::Signed(1)]).is_empty());
+
+    let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN ? AND ? ORDER BY v".to_vec());
+    assert_eq!(
+        run(&distinct, [Value::Signed(1), Value::Signed(4)]),
+        [vec![Value::Signed(0)], vec![Value::Signed(1)]],
+    );
+
+    let sum = compile(b"SELECT SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
+    let values = run(&sum, [Value::Signed(1), Value::Signed(3)]);
+    let [Value::Decimal(value)] = values[0].as_slice() else { panic!("expected a decimal SUM") };
+    assert_eq!(value.to_sql_text(), "6");
+    assert_eq!(run(&sum, [Value::Signed(3), Value::Signed(1)]), [vec![Value::Null]]);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum TransactionFailure {
     Duplicate,
+    Conflict,
     Finish,
     Commit,
     Rollback,
@@ -215,6 +264,7 @@ struct TransactionHost {
     trace: std::cell::RefCell<Vec<&'static str>>,
     fail_finish: bool,
     fail_commit: bool,
+    fail_rollback: bool,
 }
 
 impl crate::StatementHost for TransactionHost {
@@ -242,9 +292,13 @@ impl crate::StatementHost for TransactionHost {
         if self.fail_commit { Err(TransactionFailure::Commit) } else { Ok(()) }
     }
 
+    fn requires_transaction_restart(&self, error: &TransactionFailure) -> bool {
+        *error == TransactionFailure::Conflict
+    }
+
     fn rollback(&self, _: ()) -> Result<(), Self::Error> {
         self.trace.borrow_mut().push("rollback");
-        Err(TransactionFailure::Rollback)
+        if self.fail_rollback { Err(TransactionFailure::Rollback) } else { Ok(()) }
     }
 }
 
@@ -262,7 +316,7 @@ fn autocommit_finishes_the_statement_before_committing() {
 
 #[test]
 fn autocommit_preserves_the_statement_error_during_cleanup() {
-    let host = TransactionHost { fail_finish: true, ..Default::default() };
+    let host = TransactionHost { fail_finish: true, fail_rollback: true, ..Default::default() };
     let mut active = None;
 
     let result = crate::run_statement(&host, &mut active, true, |_| Err::<(), _>(TransactionFailure::Duplicate));
@@ -284,4 +338,16 @@ fn disabled_autocommit_keeps_the_transaction_after_a_failed_statement() {
     assert_eq!(next, Ok(7));
     assert_eq!(active, Some(()));
     assert_eq!(host.trace.into_inner(), ["begin", "savepoint", "rollback to savepoint", "savepoint", "finish"]);
+}
+
+#[test]
+fn write_conflict_clears_the_explicit_transaction_after_rollback() {
+    let host = TransactionHost::default();
+    let mut active = Some(());
+    let result = crate::run_statement(&host, &mut active, true, |_| {
+        Err::<(), _>(TransactionFailure::Conflict)
+    });
+    assert_eq!(result, Err(TransactionFailure::Conflict));
+    assert_eq!(active, None);
+    assert_eq!(&*host.trace.borrow(), &["savepoint", "rollback to savepoint", "rollback"]);
 }

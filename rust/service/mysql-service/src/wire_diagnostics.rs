@@ -56,6 +56,13 @@ pub(crate) fn native_result_code(result: &Reply) -> i32 {
 }
 
 pub(crate) fn wire_diagnostic(result: &Reply) -> WireDiagnostic {
+    if result.code == Code::WriteConflict {
+        return WireDiagnostic {
+            number: 1213,
+            state: b"40001",
+            message: b"Write conflict; try restarting transaction",
+        };
+    }
     let code = native_result_code(result);
     lookup(code).unwrap_or_else(|| WireDiagnostic {
         number: u16::try_from(code.unsigned_abs()).unwrap_or(1105),

@@ -90,11 +90,17 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
     const WORKER_UNAVAILABLE: ExecutionError = ExecutionError::Engine(-4153);
 
     fn prepare(&mut self, table: &Table) -> Result<StorageTable, ExecutionError> {
-        let statement = self.statement.get_mut();
-        match self.prepared_layout {
-            Some(layout) => statement.prepare_point_storage(table, layout),
-            None => statement.prepare_storage(table, Access::Select),
+        self.statement.get_mut().prepare_storage(table, Access::Select)
+    }
+
+    fn check(&self) -> Result<(), Self::Error> {
+        if crate::native_connection::disconnected(self.closed) {
+            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
         }
+        if std::time::Instant::now() >= self.deadline {
+            return Err(ExecutionError::Engine(-4012));
+        }
+        Ok(())
     }
 
     fn layout(storage: &StorageTable) -> &RowLayout {
@@ -178,16 +184,15 @@ impl ReadCursor<'_> {
 
 impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
     pub(crate) fn new(statement: &'a mut Statement<'txn, 'session>, closed: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
-        Self { statement: std::cell::RefCell::new(statement), closed, prepared_layout: None }
+        let started = std::time::Instant::now();
+        let expires = point_adapter::statement(&mut statement.inner).deadline_micros();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_micros() as i64);
+        let remaining = std::time::Duration::from_micros(expires.saturating_sub(now).max(0) as u64);
+        Self { statement: std::cell::RefCell::new(statement), closed, deadline: started + remaining }
     }
 
-    pub(crate) fn for_prepared_point(
-        statement: &'a mut Statement<'txn, 'session>,
-        closed: Option<&'a std::sync::atomic::AtomicBool>,
-        layout: &'a NativeRowLayout,
-    ) -> Self {
-        Self { prepared_layout: Some(layout), ..Self::new(statement, closed) }
-    }
+
 
     fn open<'s>(&'s self, request: &ScanRequest<'_>, layout: &'s NativeRowLayout, row_layout: &'s RowLayout)
         -> Result<ReadCursor<'s>, ExecutionError>
@@ -206,6 +211,16 @@ impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
             RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
                 Scan::Point(key_value),
             RowSelection::PrimaryKey(_) => return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &storage.layout, row_layout: &storage.row_layout, point: None, done: true }),
+            RowSelection::PrimaryRange { first, last } => {
+                let width = storage.layout.columns[0].data_type.signed_width().ok_or(ExecutionError::InvalidHandle)?;
+                let maximum = (width.unsigned_max() >> 1) as i64;
+                let (first, last) = (first.max(-maximum - 1), last.min(maximum));
+                if first > last {
+                    return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &storage.layout,
+                        row_layout: &storage.row_layout, point: None, done: true });
+                }
+                Scan::PrimaryRange { first, last }
+            }
         };
         let request = ScanRequest {
             table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,

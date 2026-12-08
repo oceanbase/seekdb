@@ -109,29 +109,9 @@ pub enum PrepareError {
     TooManyParameters,
 }
 
-pub struct ParsedPrepare {
-    source: PrepareSource,
-    parameters: u16,
-}
-
-enum PrepareSource {
+pub enum PrepareStatement<'sql> {
     Transaction(TransactionCommand),
-    Query(Parsed),
-}
-
-pub enum PreparedShape<'sql> {
-    Transaction(TransactionCommand),
-    Projection,
-    Point(PointQuery<'sql>),
-}
-
-#[derive(Clone, Copy)]
-pub struct PointQuery<'sql> {
-    pub source: TableReference<'sql>,
-    pub table_alias: Option<&'sql [u8]>,
-    pub key: &'sql [u8],
-    pub payload: &'sql [u8],
-    pub output_alias: Option<&'sql [u8]>,
+    Sql { statement: ParsedStatement<'sql>, parameters: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -146,45 +126,17 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     }
 }
 
-pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<ParsedPrepare, PrepareError> {
-    if let Some(command) = transaction_command(source.trim_ascii()) {
-        return Ok(ParsedPrepare { source: PrepareSource::Transaction(command), parameters: 0 });
-    }
-    let parsed = parse(source, bounds).map_err(|_| PrepareError::Syntax)?;
-    if parsed.root().as_query().is_none() {
-        return Err(PrepareError::Unsupported);
-    }
-    let parameters = u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)?;
-    Ok(ParsedPrepare { source: PrepareSource::Query(parsed), parameters })
-}
-
-impl ParsedPrepare {
-    pub fn parameters(&self) -> u16 { self.parameters }
-
-    pub fn shape(&self) -> Option<PreparedShape<'_>> {
-        let parsed = match &self.source {
-            PrepareSource::Transaction(command) => return Some(PreparedShape::Transaction(*command)),
-            PrepareSource::Query(parsed) => parsed,
-        };
-        let query = parsed.root().as_query()?;
-        if !query.sources().is_empty() {
-            let point = binding::prepared_point(parsed)?;
-            return Some(PreparedShape::Point(PointQuery {
-                source: TableReference::from(&point.source),
-                table_alias: point.source.alias.map(Node::as_text),
-                key: point.key,
-                payload: point.payload,
-                output_alias: point.alias.map(Node::as_text),
-            }));
+pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<PrepareStatement<'_>, PrepareError> {
+    match parse_text(source, bounds).map_err(|_| PrepareError::Syntax)? {
+        TextStatement::Transaction(command) => Ok(PrepareStatement::Transaction(command)),
+        TextStatement::Sql(statement) => {
+            if statement.parsed.named_parameters() {
+                return Err(PrepareError::Unsupported);
+            }
+            let parameters = u16::try_from(statement.parsed.parameters())
+                .map_err(|_| PrepareError::TooManyParameters)?;
+            Ok(PrepareStatement::Sql { statement, parameters })
         }
-        if self.parameters == 0 || query.projections().len() != usize::from(self.parameters)
-            || parsed.named_parameters() || !query.has_only_projection_source_filter()
-            || query.projections().any(|p| p.alias().is_some() || p.expression().literal()
-                .is_none_or(|literal| literal.kind != LiteralKind::Placeholder))
-        {
-            return None;
-        }
-        Some(PreparedShape::Projection)
     }
 }
 

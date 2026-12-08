@@ -14,7 +14,7 @@
 
 use physical_plan::{
     write::{Assignment, PhysicalWrite, WriteOperation, WriteRows},
-    RowSelection,
+    KeyAccess,
 };
 use bound_statement::{AssignmentValue, BoundWrite};
 use scalar::Value;
@@ -37,7 +37,7 @@ pub enum ColumnDefault {
 pub fn generate_write(
     write: BoundWrite,
     columns: &[WriteColumn],
-    selection: RowSelection,
+    selection: KeyAccess,
 ) -> Result<PhysicalWrite, ProgramError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
@@ -92,7 +92,7 @@ pub fn generate_write(
 fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[bound_statement::Predicate],
-    selection: RowSelection,
+    selection: KeyAccess,
 ) -> Result<WriteRows, ProgramError> {
     let condition = filter
         .iter()

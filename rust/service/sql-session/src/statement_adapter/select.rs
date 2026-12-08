@@ -24,26 +24,27 @@ use super::{columns::catalog_column, QueryError};
 pub(crate) type Plan = SelectPlan<Table, IndexStorage, NativeTextColumn>;
 
 pub(crate) fn execute(
-    plan: Plan,
+    plan: &Plan,
+    parameters: &[row_data::Value],
     statement: &mut Statement<'_, '_>,
     budget: usize,
     encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
     closed: Option<&std::sync::atomic::AtomicBool>,
     emit: impl FnMut(&[NativeTextColumn], Vec<NativeTextRow>) -> Result<(), ExecutionError>,
-) -> Result<Vec<NativeTextColumn>, ExecutionError> {
+) -> Result<(), ExecutionError> {
     let mut reader = ReadStatement::new(statement, closed);
     let row_upper_bound = plan.columns.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
         bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
             .saturating_add((field.field.size as usize).max(22))
     });
     let max_rows = std::num::NonZeroUsize::new((budget / row_upper_bound).clamp(1, 64)).unwrap();
-    plan.execute_encoded(&mut reader, encoder, max_rows, emit)
+    plan.execute_with_parameters(parameters, &mut reader, encoder, max_rows, emit)
 }
 
 pub(crate) fn prepare(
-    session: &Session, query: QuerySource<'_>,
+    session: &Session, query: QuerySource<'_>, parameters: bool,
 ) -> Result<SelectPlan<Table, IndexStorage>, QueryError> {
-    sql_engine::prepare_select(session.database_name(), query, || session.catalog().map(AuthorizedCatalog))
+    sql_engine::prepare_select(session.database_name(), query, parameters, || session.catalog().map(AuthorizedCatalog))
 }
 
 struct AuthorizedCatalog<'a>(Catalog<'a>);

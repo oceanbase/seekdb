@@ -16,7 +16,6 @@
 
 pub(crate) mod ddl;
 pub(crate) mod explain;
-pub(crate) mod prepared;
 pub(crate) mod select;
 pub(crate) mod write;
 mod columns;

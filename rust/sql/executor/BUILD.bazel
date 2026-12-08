@@ -4,7 +4,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "executor",
-    srcs = ["src/execute.rs", "src/gather.rs", "src/lib.rs", "src/nested_loop.rs", "src/retrieval.rs", "src/write.rs"],
+    srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = [
         "//rust/retrieval/fulltext",

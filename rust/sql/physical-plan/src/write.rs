@@ -14,7 +14,7 @@
 
 use scalar::{NodeId, Program};
 
-use crate::RowSelection;
+use crate::KeyAccess;
 
 pub struct Assignment {
     pub slot: usize,
@@ -22,7 +22,7 @@ pub struct Assignment {
 }
 
 pub struct WriteRows {
-    pub selection: RowSelection,
+    pub selection: KeyAccess,
     pub condition: Vec<NodeId>,
 }
 

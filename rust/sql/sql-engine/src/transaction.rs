@@ -28,11 +28,14 @@ pub trait StatementHost {
     ) -> Result<(), Self::Error>;
     fn commit(&self, transaction: Self::Transaction) -> Result<(), Self::Error>;
     fn rollback(&self, transaction: Self::Transaction) -> Result<(), Self::Error>;
+
+    /// Errors that require the caller to restart the whole transaction.
+    fn requires_transaction_restart(&self, _error: &Self::Error) -> bool { false }
 }
 
-/// Run one SQL statement. Existing transactions remain open, including after
-/// a failed statement. Only transactions opened for this autocommit statement
-/// are committed or rolled back here.
+/// Run one SQL statement. Ordinary failures roll back the statement savepoint.
+/// Restartable transaction conflicts roll back the enclosing transaction before
+/// returning the error to the caller.
 pub fn run_statement<H, T>(
     host: &H, active: &mut Option<H::Transaction>, autocommit: bool,
     operation: impl FnOnce(&mut H::Statement<'_>) -> Result<T, H::Error>,
@@ -47,21 +50,27 @@ where
         result.and_then(|value| finish.map(|()| value))
     };
 
-    if let Some(transaction) = active {
-        return run(transaction);
+    if active.is_some() || !autocommit {
+        if active.is_none() {
+            *active = Some(host.begin()?);
+        }
+        let result = run(active.as_mut().expect("active transaction was initialized"));
+        if result.as_ref().is_err_and(|error| host.requires_transaction_restart(error)) {
+            host.rollback(active.take().expect("active transaction was initialized"))?;
+        }
+        return result;
     }
     let mut transaction = host.begin()?;
-    if !autocommit {
-        return run(active.insert(transaction));
-    }
     match run(&mut transaction) {
         Ok(value) => {
             host.commit(transaction)?;
             Ok(value)
         }
         Err(error) => {
-            // The statement failure is the primary diagnostic, even if cleanup fails.
-            let _ = host.rollback(transaction);
+            let rollback = host.rollback(transaction);
+            if host.requires_transaction_restart(&error) {
+                rollback?;
+            }
             Err(error)
         }
     }

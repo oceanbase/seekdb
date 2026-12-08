@@ -15,8 +15,10 @@
 mod retrieval;
 pub use retrieval::{CandidateLookup, FulltextSource};
 
+mod access;
 mod execute;
-pub use execute::{execute, execute_point, Cursor, PartitionReader, StatementReader};
+mod operators;
+pub use execute::{execute, Cursor, PartitionReader, StatementReader};
 
 mod gather;
 use gather::with_partitions;
@@ -25,8 +27,8 @@ use physical_plan::Projection;
 use row_data::{Row, Value};
 use scalar::Error;
 
-fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized)) -> impl Iterator<Item = Result<Value, Error>> + 'a {
-    plan.projection.iter().map(|&column| plan.expressions.evaluate_row(column, row))
+fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized), parameters: &'a [Value]) -> impl Iterator<Item = Result<Value, Error>> + 'a {
+    plan.projection.iter().map(|&column| plan.expressions.evaluate_row_with_parameters(column, row, parameters))
 }
 
 use std::num::NonZeroUsize;
@@ -36,6 +38,15 @@ pub trait BatchSource {
     type Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, Self::Error>;
+}
+
+impl<S: BatchSource + ?Sized> BatchSource for Box<S> {
+    type Row = S::Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, Self::Error> {
+        (**self).next_batch(max_rows)
+    }
 }
 
 /// The storage callback advances until it produces one qualifying output or reaches EOF.

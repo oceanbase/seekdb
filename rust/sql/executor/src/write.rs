@@ -47,7 +47,8 @@ pub trait StatementWriter {
 }
 
 pub fn execute_write<W: StatementWriter>(
-    plan: PhysicalWrite,
+    plan: &PhysicalWrite,
+    parameters: &[Value],
     writer: &mut W,
     storage: &W::Storage,
 ) -> Result<(u64, u64), W::Error> {
@@ -58,7 +59,7 @@ pub fn execute_write<W: StatementWriter>(
             for assignments in rows {
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
-                    let value = program.evaluate(assignment.value, &[])?;
+                    let value = program.evaluate_without_row(assignment.value, parameters)?;
                     row.set(assignment.slot, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -66,7 +67,7 @@ pub fn execute_write<W: StatementWriter>(
             Ok((count, count))
         }
         WriteOperation::Delete(input) => {
-            let rows = read_images(&program, input, writer, storage)?;
+            let rows = read_images(program, input, writer, storage, parameters)?;
             let count = rows.len() as u64;
             for row in rows {
                 writer.delete(storage, row.values())?;
@@ -74,7 +75,7 @@ pub fn execute_write<W: StatementWriter>(
             Ok((count, count))
         }
         WriteOperation::Update { rows, assignments } => {
-            let rows = read_images(&program, rows, writer, storage)?;
+            let rows = read_images(program, rows, writer, storage, parameters)?;
             let matched = rows.len() as u64;
             let columns = assignments
                 .iter()
@@ -83,8 +84,8 @@ pub fn execute_write<W: StatementWriter>(
             let mut changed = 0;
             for before in rows {
                 let mut after = before.clone();
-                for assignment in &assignments {
-                    let value = program.evaluate_row(assignment.value, &after)?;
+                for assignment in assignments {
+                    let value = program.evaluate_row_with_parameters(assignment.value, &after, parameters)?;
                     after.set(assignment.slot, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
@@ -103,14 +104,18 @@ pub fn execute_write<W: StatementWriter>(
 
 fn read_images<'a, W: StatementWriter>(
     program: &Program,
-    input: WriteRows,
+    input: &WriteRows,
     writer: &mut W,
     storage: &'a W::Storage,
+    parameters: &[Value],
 ) -> Result<Vec<OwnedRow<'a>>, W::Error> {
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
-    writer.visit(storage, input.selection, |row| {
-        if program.matches_filter(&input.condition, &row)? {
+    let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
+        return Ok(rows);
+    };
+    writer.visit(storage, selection, |row| {
+        if program.matches_filter_with_parameters(&input.condition, &row, parameters)? {
             rows.push(OwnedRow::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }
         Ok(())

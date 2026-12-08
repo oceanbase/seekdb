@@ -15,13 +15,16 @@
 //! MySQL text formatting for rows produced by SELECT.
 
 use row_data::{RowEncoder, Value};
-use sql_session::native_client::{NativeColumnType, NativePointColumn, NativePointRow, NativeTextCell, NativeTextColumn, NativeTextRow, SelectColumn};
+use sql_session::native_client::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow, SelectColumn};
 use sql_types::{IntegerType, SqlType};
 use sql_session::native_transaction::ExecutionError;
 
-pub(crate) struct TextEncoder(pub(crate) usize);
+pub(crate) struct ResultEncoder {
+    pub(crate) budget: usize,
+    pub(crate) binary: bool,
+}
 
-impl RowEncoder for TextEncoder {
+impl RowEncoder for ResultEncoder {
     type Output = NativeTextRow;
     type Error = ExecutionError;
 
@@ -29,13 +32,16 @@ impl RowEncoder for TextEncoder {
         -> Result<NativeTextRow, ExecutionError>
     {
         let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * layout.len();
-        let mut remaining = self.0.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
+        let mut remaining = self.budget.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
         let mut cells = Vec::with_capacity(layout.len());
         for value in values {
             let cell = match value? {
                 Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
+                Value::Signed(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
+                Value::Unsigned(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
                 Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
                 Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
+                Value::Decimal(value) => NativeTextCell { is_null: false, bytes: value.to_sql_text().into_bytes() },
                 Value::Text(value, _) | Value::Binary(value) => {
                     remaining = remaining.checked_sub(value.len()).ok_or(ExecutionError::ResultTooLarge)?;
                     cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
@@ -50,8 +56,9 @@ impl RowEncoder for TextEncoder {
     }
 }
 
-fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
+pub(crate) fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
     Some(match ty {
+        SqlType::Decimal(ty) if ty.scale() == 0 => (NativeColumnType::DecimalResult, u32::from(ty.precision()) + 1, false),
         SqlType::Null => (NativeColumnType::Other, 0, false),
         SqlType::Integer(ty) => {
             let (width, unsigned) = match ty {
@@ -78,29 +85,4 @@ pub(crate) fn wire_column(column: SelectColumn) -> Option<NativeTextColumn> {
             name: column.name, original_name: column.original_name, size, nullable: column.descriptor.nullable,
         },
     })
-}
-
-pub(crate) struct BinaryPointEncoder;
-
-impl RowEncoder for BinaryPointEncoder {
-    type Output = NativePointRow;
-    type Error = ExecutionError;
-
-    fn encode(
-        &mut self,
-        _: &row_data::RowLayout,
-        mut values: impl Iterator<Item = Result<Value, ExecutionError>>,
-    ) -> Result<Self::Output, Self::Error> {
-        use ExecutionError::InvalidHandle;
-        let value = values.next().ok_or(InvalidHandle)??;
-        match value {
-            row_data::Value::Null => Ok(Self::Output {
-                found: true, is_null: true, payload: Vec::new(),
-            }),
-            row_data::Value::Binary(payload) | row_data::Value::Text(payload, _) => Ok(Self::Output {
-                found: true, is_null: false, payload: payload.to_vec(),
-            }),
-            _ => Err(InvalidHandle),
-        }
-    }
 }

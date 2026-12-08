@@ -27,7 +27,7 @@ use sql_session::native_client::{
 use crate::bridge::ffi::ResponseStatus;
 use crate::native_dispatch::{
     dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
-    NativeCommandAction, SERVER_STATUS_AUTOCOMMIT,
+    NativeCommandAction, PreparedTypes, SERVER_STATUS_AUTOCOMMIT,
 };
 use crate::platform_stack::{stack_bounds, NativeStackBounds};
 use crate::{
@@ -224,7 +224,7 @@ impl WorkerQueue {
     }
 
     fn run(&self, stack: NativeStackBounds) {
-        let mut sessions = HashMap::<u32, (Arc<SessionSlot>, NativeConnection)>::new();
+        let mut sessions = HashMap::<u32, WorkerSession>::new();
         loop {
             let (job, cleanup) = {
                 let mut state = self.state.lock().unwrap();
@@ -253,9 +253,9 @@ impl WorkerQueue {
                 (job, std::mem::take(&mut state.cleanup))
             };
             if cleanup {
-                sessions.retain(|_, (session, connection)| {
-                    if session.closed.load(Ordering::Acquire) {
-                        let _ = connection.native_disconnect();
+                sessions.retain(|_, session| {
+                    if session.slot.closed.load(Ordering::Acquire) {
+                        let _ = session.connection.native_disconnect();
                         false
                     } else {
                         true
@@ -266,16 +266,22 @@ impl WorkerQueue {
                 process(job, &stack, &mut sessions);
             }
         }
-        for (_, (_, mut connection)) in sessions {
-            let _ = connection.native_disconnect();
+        for (_, mut session) in sessions {
+            let _ = session.connection.native_disconnect();
         }
     }
+}
+
+struct WorkerSession {
+    slot: Arc<SessionSlot>,
+    connection: NativeConnection,
+    prepared_types: PreparedTypes,
 }
 
 fn process(
     job: Job,
     stack: &NativeStackBounds,
-    sessions: &mut HashMap<u32, (Arc<SessionSlot>, NativeConnection)>,
+    sessions: &mut HashMap<u32, WorkerSession>,
 ) {
     let handle = NioConnectionHandle {
         conn: Arc::clone(&job.conn),
@@ -296,8 +302,8 @@ fn process(
         JobKind::Command(session) => {
             let action = if session.closed.load(Ordering::Acquire) {
                 NativeCommandAction::Close
-            } else if let Some((_, connection)) = sessions.get_mut(&session.id) {
-                dispatch_native_command(connection, &handle, generation, &job.body, stack)
+            } else if let Some(session) = sessions.get_mut(&session.id) {
+                dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, &job.body, stack)
             } else {
                 NativeCommandAction::TransportError
             };
@@ -322,7 +328,7 @@ fn process(
                     }
                     connection.attach_close_signal(Arc::clone(&session.closed));
                     let status = status_flags(&connection);
-                    sessions.insert(id, (session, connection));
+                    sessions.insert(id, WorkerSession { slot: session, connection, prepared_types: PreparedTypes::new() });
                     job.conn
                         .max_packet_size
                         .store(MAX_COMMAND_BYTES, Ordering::Release);

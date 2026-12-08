@@ -774,6 +774,7 @@ pub enum CharacterAssignment {
 #[derive(Clone, Debug)]
 pub enum Node {
     Input(usize),
+    Parameter { slot: usize, expected: Option<SqlType> },
     Constant(Value),
     Binary(BinaryOp, NodeId, NodeId),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
@@ -965,7 +966,7 @@ impl Program {
                 Ok(())
             };
             match node {
-                Node::Input(_) | Node::Constant(_) => {}
+                Node::Input(_) | Node::Parameter { .. } | Node::Constant(_) => {}
                 Node::Binary(_, left, right)
                 | Node::CaseWhenEqual { selector: left, candidate: right, .. } => {
                     visit(*left)?;
@@ -1051,6 +1052,18 @@ impl Program {
         })
     }
 
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
+        let mut types = vec![None; count];
+        for node in &self.nodes {
+            if let Node::Parameter { slot, expected: Some(ty) } = node {
+                if let Some(parameter) = types.get_mut(*slot) {
+                    *parameter = Some(*ty);
+                }
+            }
+        }
+        types
+    }
+
     pub fn evaluate(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
         self.evaluate_with_context(root, inputs, TemporalContext::default())
     }
@@ -1061,16 +1074,43 @@ impl Program {
         inputs: &[Value],
         context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
-        self.evaluate_input(root, &|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), context)
+        self.evaluate_input(root, &|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), &[], context)
     }
 
     pub fn evaluate_row(&self, root: NodeId, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
-        self.evaluate_input(root, &|slot| Ok(row.value(slot)?.into_owned()), TemporalContext::default())
+        self.evaluate_row_with_parameters(root, row, &[])
+    }
+
+    pub fn evaluate_row_with_parameters(
+        &self,
+        root: NodeId,
+        row: &(impl Row + ?Sized),
+        parameters: &[Value],
+    ) -> Result<Value, Error> {
+        self.evaluate_input(
+            root,
+            &|slot| Ok(row.value(slot)?.into_owned()),
+            parameters,
+            TemporalContext::default(),
+        )
+    }
+
+    pub fn evaluate_without_row(&self, root: NodeId, parameters: &[Value]) -> Result<Value, Error> {
+        self.evaluate_input(root, &|_| Err(Error::MissingInput), parameters, TemporalContext::default())
     }
 
     pub fn matches_filter(&self, filter: &[NodeId], row: &(impl Row + ?Sized)) -> Result<bool, Error> {
+        self.matches_filter_with_parameters(filter, row, &[])
+    }
+
+    pub fn matches_filter_with_parameters(
+        &self,
+        filter: &[NodeId],
+        row: &(impl Row + ?Sized),
+        parameters: &[Value],
+    ) -> Result<bool, Error> {
         for &test in filter {
-            if self.evaluate_row(test, row)?.truth()? != Truth::True {
+            if self.evaluate_row_with_parameters(test, row, parameters)?.truth()? != Truth::True {
                 return Ok(false);
             }
         }
@@ -1078,18 +1118,19 @@ impl Program {
     }
 
     fn evaluate_input(
-        &self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, context: TemporalContext<'_>,
+        &self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
         if !self.contains(root) {
             return Err(Error::InvalidProgram);
         }
-        self.eval(root, input, context)
+        self.eval(root, input, parameters, context)
     }
 
-    fn eval(&self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, context: TemporalContext<'_>) -> Result<Value, Error> {
-        let child = |id| self.eval(id, input, context);
+    fn eval(&self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
+        let child = |id| self.eval(id, input, parameters, context);
         match &self.nodes[root] {
             Node::Input(slot) => input(*slot),
+            Node::Parameter { slot, .. } => parameters.get(*slot).cloned().ok_or(Error::MissingInput),
             Node::Constant(value) => Ok(value.clone()),
             Node::Binary(op, left, right) => {
                 let left = child(*left)?;

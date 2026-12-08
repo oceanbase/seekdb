@@ -40,8 +40,6 @@ mod partition;
 pub mod partition_expression;
 mod predicate;
 mod projection;
-mod prepared;
-pub use prepared::{prepared_point, PreparedPoint};
 mod scalar;
 mod schema_expression;
 mod set;

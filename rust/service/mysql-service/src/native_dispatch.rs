@@ -13,12 +13,13 @@
 // limitations under the License.
 //! Native MySQL command dispatch and reply metadata.
 
+use std::collections::HashMap;
 use std::ptr;
 
 use sql_session::native_client::{
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
-    NativeConnectionResult as Reply, NativeKeyKind, NativeKeyValue, NativePointColumn,
-    NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
+    NativeConnectionResult as Reply, NativePointColumn,
+    NativeTextColumn, NativeTextResult, NativeTextRow,
     StackBounds, TextResultSink,
 };
 
@@ -29,7 +30,7 @@ use crate::bridge::ffi::{
 use crate::capability::{CLIENT_DEPRECATE_EOF, CLIENT_FOUND_ROWS};
 use crate::command::{
     self, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_CLOSE, COM_STMT_EXECUTE,
-    COM_STMT_PREPARE,
+    COM_STMT_PREPARE, COM_STMT_RESET,
 };
 use crate::platform_stack::NativeStackBounds;
 use crate::response_api::{
@@ -55,6 +56,7 @@ const MYSQL_TYPE_LONG: u32 = 3;
 const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
+const MYSQL_TYPE_NEWDECIMAL: u32 = 246;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
 const MYSQL_TYPE_STRING: u32 = 254;
 const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
@@ -154,8 +156,11 @@ pub(crate) fn reject_busy(handle: &NioConnectionHandle, generation: u64) -> Nati
 }
 
 /// The session worker owns the request generation and flushes the response.
+pub(crate) type PreparedTypes = HashMap<u32, Vec<NioMysqlExecuteParamMeta>>;
+
 pub(crate) fn dispatch_native_command(
     connection: &mut NativeConnection,
+    prepared_types: &mut PreparedTypes,
     handle: &NioConnectionHandle,
     generation: u64,
     body: &[u8],
@@ -179,7 +184,7 @@ pub(crate) fn dispatch_native_command(
         caps,
         status: 0,
     };
-    match dispatch(connection, body, stack, &mut writer) {
+    match dispatch(connection, prepared_types, body, stack, &mut writer) {
         Ok(action) => action,
         Err(CommandError::Sql(reply)) => writer.terminal_error(&reply, initial_sequence),
         Err(CommandError::ResultTooLarge) => {
@@ -191,6 +196,7 @@ pub(crate) fn dispatch_native_command(
 
 fn dispatch(
     connection: &mut NativeConnection,
+    prepared_types: &mut PreparedTypes,
     body: &[u8],
     stack: &NativeStackBounds,
     writer: &mut PacketWriter<'_>,
@@ -202,7 +208,14 @@ fn dispatch(
         COM_QUIT => return Ok(NativeCommandAction::Close),
         COM_STMT_CLOSE => {
             connection.native_close_statement(command.scalar0 as u32);
+            prepared_types.remove(&(command.scalar0 as u32));
             return Ok(NativeCommandAction::NoResponse);
+        }
+        COM_STMT_RESET => {
+            let id = command.scalar0 as u32;
+            connection.prepared_parameter_count(id).ok_or_else(|| sql_error(Code::UnknownStatement))?;
+            writer.status = status_flags(connection);
+            writer.ok(0)?;
         }
         COM_PING => {
             writer.status = status_flags(connection);
@@ -218,7 +231,7 @@ fn dispatch(
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            let mut stream = QueryStream { writer, columns: None, error: None };
+            let mut stream = QueryStream { writer, fields: None, error: None, protocol: RowProtocol::Text };
             let reply = connection.native_query(
                 argument,
                 60_000_000,
@@ -227,13 +240,13 @@ fn dispatch(
                 MAX_BUFFERED_REPLY,
                 &mut rows,
                 &mut stream,
-                &mut crate::result_encoder::TextEncoder(MAX_BUFFERED_REPLY),
+                &mut crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary: false },
                 listener_port,
             );
             if let Some(error) = stream.error {
                 return Err(error);
             }
-            let streamed = stream.columns.is_some();
+            let streamed = stream.fields.is_some();
             let reply = check_reply(reply)?;
             writer.status = status_flags(connection);
             if streamed {
@@ -251,14 +264,19 @@ fn dispatch(
         }
         COM_STMT_PREPARE => {
             let mut columns = Vec::new();
+            let mut parameters = Vec::new();
             let reply = check_reply(connection.native_prepare(
                 argument,
-                stack.low,
-                stack.high,
+                StackBounds { low: stack.low, high: stack.high },
                 &mut columns,
+                &mut parameters,
+                crate::result_encoder::wire_column,
             ))?;
             writer.status = status_flags(connection);
-            reply_to_prepare(writer, reply, &columns)?;
+            if let Err(error) = reply_to_prepare(writer, &reply, &columns, &parameters) {
+                connection.native_close_statement(reply.statement_id);
+                return Err(error);
+            }
         }
         COM_STMT_EXECUTE => {
             if command.scalar2 != 0 || command.scalar1 != 1 {
@@ -269,80 +287,78 @@ fn dispatch(
                 .get(10..)
                 .ok_or_else(|| sql_error(Code::MalformedExecute))?;
             let statement = command.scalar0 as u32;
-            if let Some(reply) = connection.execute_prepared_transaction(statement, tail) {
-                check_reply(reply)?;
-                writer.status = status_flags(connection);
-                writer.ok(0)?;
-            } else {
-                execute_point(connection, writer, statement, tail)?;
-            }
+            execute_prepared(connection, prepared_types, writer, statement, tail)?;
         }
         _ => return Err(sql_error(Code::Unsupported)),
     }
     Ok(NativeCommandAction::Sent)
 }
 
-fn execute_point(
+fn execute_prepared(
     connection: &mut NativeConnection,
+    prepared_types: &mut PreparedTypes,
     writer: &mut PacketWriter<'_>,
     statement: u32,
     tail: &[u8],
 ) -> Result<(), CommandError> {
-    let mut parameter = NativePointParameter::default();
-    check_reply(connection.native_point_parameter(statement, &mut parameter))?;
-    let cached = [NioMysqlExecuteParamMeta {
-        mysql_type: parameter.mysql_type,
-        type_flags: parameter.type_flags,
-        reserved: 0,
-    }];
-    let (values, _) = stmt_execute::parse(tail, 1, &cached[..usize::from(parameter.present)], &[])
-        .map_err(|error| {
-            sql_error(match error {
-                ParseError::ObExtension => Code::Unsupported,
-                _ => Code::MalformedExecute,
-            })
-        })?;
-    let value = &values[0];
-    let kind = match value.kind {
-        kind if kind == ExecuteKind::Null.repr => NativeKeyKind::Null,
-        kind if kind == ExecuteKind::I64.repr => NativeKeyKind::Signed,
-        kind if kind == ExecuteKind::U64.repr => NativeKeyKind::Unsigned,
-        _ => return Err(sql_error(Code::Unsupported)),
-    };
-    let key = NativeKeyValue {
-        kind,
-        value: value.value,
-    };
-    let mut row = NativePointRow {
-        found: false,
-        is_null: false,
-        payload: Vec::new(),
-    };
-    let mut columns = Vec::new();
-    let parameter = NativePointParameter {
-        mysql_type: value.mysql_type,
-        type_flags: value.type_flags,
-        present: true,
-    };
-    check_reply(connection.native_point_select(
-        statement, key, parameter, &mut columns, &mut row, &mut crate::result_encoder::BinaryPointEncoder,
-    ))?;
-    let [column] = columns.as_slice() else {
-        return Err(sql_error(Code::Internal));
-    };
-    writer.status = status_flags(connection);
-    writer.header(1)?;
-    writer.field(&text_field(column))?;
-    writer.eof()?;
-    if row.found {
-        writer.row(RowProtocol::Binary, &[cell(row.is_null, &row.payload)])?;
+    use row_data::Value;
+    let count = connection.prepared_parameter_count(statement)
+        .ok_or_else(|| sql_error(Code::UnknownStatement))?;
+    let cached = prepared_types.get(&statement).map_or(&[][..], Vec::as_slice);
+    let (values, parse) = stmt_execute::parse(tail, usize::from(count), cached, &[])
+        .map_err(|error| sql_error(match error {
+            ParseError::ObExtension => Code::Unsupported,
+            _ => Code::MalformedExecute,
+        }))?;
+    if parse.new_params_bound_flag == 1 {
+        prepared_types.insert(statement, values.iter().map(|value| NioMysqlExecuteParamMeta {
+            mysql_type: value.mysql_type,
+            type_flags: value.type_flags,
+            reserved: 0,
+        }).collect());
     }
-    writer.eof()
+    let parameters = values.iter().map(|value| {
+        Ok(match value.kind {
+            kind if kind == ExecuteKind::Null.repr => Value::Null,
+            kind if kind == ExecuteKind::I64.repr => Value::Signed(value.value as i64),
+            kind if kind == ExecuteKind::U64.repr => Value::Unsigned(value.value),
+            kind if kind == ExecuteKind::Bytes.repr => {
+                let start = value.value_off as usize;
+                let bytes = &tail[start..start + value.value_len as usize];
+                use sql_types::{CollationCoercibility, TextCollation, TextType};
+                if matches!(value.mysql_type, 249..=252) {
+                    Value::Binary(bytes.into())
+                } else {
+                    Value::Text(bytes.into(), TextType::utf8mb4(
+                        TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Coercible,
+                    ))
+                }
+            }
+            _ => return Err(sql_error(Code::Unsupported)),
+        })
+    }).collect::<Result<Vec<_>, _>>()?;
+
+    let mut stream = QueryStream { writer, fields: None, error: None, protocol: RowProtocol::Binary };
+    let reply = connection.native_execute_prepared(statement, &parameters, MAX_BUFFERED_REPLY,
+        &mut stream, &mut crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary: true });
+    if let Some(error) = stream.error {
+        return Err(error);
+    }
+    let streamed = stream.fields.is_some();
+    let reply = check_reply(reply)?;
+    writer.status = status_flags(connection);
+    if streamed {
+        writer.eof()
+    } else {
+        let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 { reply.matched_rows } else { reply.affected_rows };
+        writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())
+    }
 }
 
 struct QueryStream<'a, 'conn> {
     writer: &'a mut PacketWriter<'conn>,
-    columns: Option<usize>,
+    fields: Option<Vec<NativeColumnType>>,
+    protocol: RowProtocol,
     error: Option<CommandError>,
 }
 
@@ -367,16 +383,16 @@ impl TextResultSink for QueryStream<'_, '_> {
         writer.status = u16::from(in_transaction) * SERVER_STATUS_IN_TRANS
             | u16::from(autocommit) * SERVER_STATUS_AUTOCOMMIT;
         self.error = write_text_header(writer, fields).err();
-        self.columns = Some(fields.len());
+        self.fields = Some(fields.iter().map(|field| field.kind).collect());
         self.error.is_none()
     }
 
     fn rows(&mut self, rows: &[NativeTextRow]) -> bool {
-        let Some(columns) = self.columns else {
+        let Some(fields) = &self.fields else {
             self.error = Some(CommandError::Transport);
             return false;
         };
-        self.error = write_text_rows(self.writer, columns, rows)
+        self.error = write_rows(self.writer, fields.len(), rows, (self.protocol.repr == RowProtocol::Binary.repr).then_some(fields.as_slice()))
             .and_then(|()| self.writer.flush_batch()).err();
         self.error.is_none()
     }
@@ -390,7 +406,9 @@ fn write_text_header(writer: &mut PacketWriter<'_>, columns: &[NativeTextColumn]
     writer.eof()
 }
 
-fn write_text_rows(writer: &mut PacketWriter<'_>, columns: usize, rows: &[NativeTextRow])
+fn write_rows(
+    writer: &mut PacketWriter<'_>, columns: usize, rows: &[NativeTextRow], binary: Option<&[NativeColumnType]>,
+)
     -> Result<(), CommandError>
 {
     let mut scratch = Vec::with_capacity(columns);
@@ -398,10 +416,29 @@ fn write_text_rows(writer: &mut PacketWriter<'_>, columns: usize, rows: &[Native
         if row.cells.len() != columns {
             return Err(sql_error(Code::Internal));
         }
-        scratch.extend(
-            row.cells.iter().map(|value| cell(value.is_null, &value.bytes)),
-        );
-        writer.row(RowProtocol::Text, &scratch)?;
+        for (slot, value) in row.cells.iter().enumerate() {
+            let mut output = cell(value.is_null, &value.bytes);
+            if !value.is_null {
+                if let Some(kind) = binary.map(|types| types[slot]) {
+                    let integer = match kind {
+                        NativeColumnType::Signed8 => Some(CellKind::I8),
+                        NativeColumnType::Signed16 => Some(CellKind::I16),
+                        NativeColumnType::Signed24 | NativeColumnType::Signed32 => Some(CellKind::I32),
+                        NativeColumnType::Signed64 => Some(CellKind::I64),
+                        _ => None,
+                    };
+                    if let Some(kind) = integer {
+                        output.kind = kind.repr;
+                        output.bytes = bytes(b"");
+                        output.value = u64::from_le_bytes(value.bytes.as_slice().try_into()
+                            .map_err(|_| sql_error(Code::Internal))?);
+                    }
+                }
+            }
+            scratch.push(output);
+        }
+        let protocol = if binary.is_some() { RowProtocol::Binary } else { RowProtocol::Text };
+        writer.row(protocol, &scratch)?;
         scratch.clear();
     }
     Ok(())
@@ -409,45 +446,38 @@ fn write_text_rows(writer: &mut PacketWriter<'_>, columns: usize, rows: &[Native
 
 fn reply_to_query(writer: &mut PacketWriter<'_>, rows: NativeTextResult) -> Result<(), CommandError> {
     write_text_header(writer, &rows.columns)?;
-    write_text_rows(writer, rows.columns.len(), &rows.rows)?;
+    write_rows(writer, rows.columns.len(), &rows.rows, None)?;
     writer.eof()
 }
 
 fn reply_to_prepare(
     writer: &mut PacketWriter<'_>,
-    reply: Reply,
+    reply: &Reply,
     columns: &[NativeTextColumn],
+    parameters: &[Option<sql_types::SqlType>],
 ) -> Result<(), CommandError> {
-    let result_count = if columns.is_empty() {
-        reply.count
-    } else {
-        u16::try_from(columns.len()).map_err(|_| sql_error(Code::Internal))?
-    };
+    let result_count = u16::try_from(columns.len()).map_err(|_| sql_error(Code::Internal))?;
     writer.prepare_ok(reply.statement_id, result_count, reply.count)?;
 
-    let mut parameter = field(
-        b"?",
-        if columns.is_empty() {
-            MYSQL_TYPE_VAR_STRING
+    for ty in parameters {
+        let mut parameter = field(b"?", MYSQL_TYPE_VAR_STRING);
+        if let Some((kind, width, unsigned)) = ty.and_then(crate::result_encoder::wire_type) {
+            parameter.field_type = mysql_type(kind);
+            parameter.column_length = width;
+            parameter.charset = if kind.is_utf8mb4() { CHARSET_UTF8MB4_GENERAL_CI } else { CHARSET_BINARY };
+            if unsigned {
+                parameter.flags |= UNSIGNED_FLAG;
+            }
         } else {
-            MYSQL_TYPE_LONGLONG
-        },
-    );
-    parameter.column_length = u16::MAX.into();
-    for _ in 0..reply.count {
+            parameter.column_length = u16::MAX.into();
+        }
         writer.field(&parameter)?;
     }
     if reply.count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
     }
-    if columns.is_empty() {
-        for _ in 0..reply.count {
-            writer.field(&parameter)?;
-        }
-    } else {
-        for column in columns {
-            writer.field(&text_field(column))?;
-        }
+    for column in columns {
+        writer.field(&text_field(column))?;
     }
     if result_count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
@@ -493,18 +523,26 @@ fn point_field(column: &NativePointColumn) -> NioMysqlFieldView {
     field
 }
 
-fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
-    let mut field = point_field(&column.field);
-    field.field_type = match column.kind {
+fn mysql_type(kind: NativeColumnType) -> u32 {
+    match kind {
         NativeColumnType::Signed8 => MYSQL_TYPE_TINY,
         NativeColumnType::Signed16 => MYSQL_TYPE_SHORT,
         NativeColumnType::Signed24 => MYSQL_TYPE_INT24,
         NativeColumnType::Signed32 => MYSQL_TYPE_LONG,
         NativeColumnType::Signed64 => MYSQL_TYPE_LONGLONG,
         NativeColumnType::Other => MYSQL_TYPE_NULL,
+        NativeColumnType::DecimalResult => MYSQL_TYPE_NEWDECIMAL,
         NativeColumnType::Utf8mb4CharGeneralCi => MYSQL_TYPE_STRING,
         _ => MYSQL_TYPE_VAR_STRING,
-    };
+    }
+}
+
+fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
+    let mut field = point_field(&column.field);
+    field.field_type = mysql_type(column.kind);
+    if column.kind == NativeColumnType::DecimalResult {
+        field.decimals = 0;
+    }
     if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }

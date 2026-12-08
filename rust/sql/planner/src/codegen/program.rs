@@ -22,7 +22,7 @@ use scalar::{
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
 use bound_statement::{
-    ArithmeticOperator, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
+    ArithmeticOperator, BoundParameter, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -71,6 +71,8 @@ impl<'a> Lowering<'a> {
     pub fn expression(&mut self, expression: &Expression) -> Result<NodeId, ProgramError> {
         let node = match expression {
             Expression::Null => Node::Constant(Value::Null),
+            Expression::Parameter(BoundParameter::Prepare { index } | BoundParameter::Value { index, .. }) =>
+                Node::Parameter { slot: *index, expected: None },
             Expression::Boolean(value) => Node::Constant(Truth::from(*value).into()),
             Expression::SignedInteger { value, .. } => Node::Constant(Value::Signed(*value)),
             Expression::UnsignedInteger { value, .. } => Node::Constant(Value::Unsigned(*value)),
@@ -131,6 +133,14 @@ impl<'a> Lowering<'a> {
         Ok(self.push(node))
     }
 
+    fn operand(&mut self, expression: &Expression, peer: &Expression) -> Result<NodeId, ProgramError> {
+        let id = self.expression(expression)?;
+        if let Node::Parameter { expected, .. } = &mut self.nodes[id] {
+            *expected = super::output_column(peer).ok().map(|column| column.ty);
+        }
+        Ok(id)
+    }
+
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<NodeId, ProgramError> {
         let node = match predicate {
             Predicate::Compare {
@@ -147,10 +157,19 @@ impl<'a> Lowering<'a> {
                     BoundComparison::Greater => Comparison::Gt,
                     BoundComparison::GreaterEqual => Comparison::Ge,
                 };
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
+                let left_id = self.operand(left, right)?;
+                let right = self.operand(right, left)?;
+                let left = left_id;
                 Node::Binary(BinaryOp::Compare(operator), left, right)
             }
+            Predicate::Between { subject, lower, upper, negated } => Node::Between {
+                input: self.expression(subject)?,
+                lower: self.operand(lower, subject)?,
+                upper: self.operand(upper, subject)?,
+                collation: None,
+                fixed_scales: [None, None],
+                negated: *negated,
+            },
             Predicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
                 if *negated {
@@ -183,6 +202,9 @@ impl<'a> Lowering<'a> {
         target: SqlType,
     ) -> Result<NodeId, ProgramError> {
         let input = self.expression(expression)?;
+        if let Node::Parameter { expected, .. } = &mut self.nodes[input] {
+            *expected = Some(target);
+        }
         self.assign_input(input, target)
     }
 

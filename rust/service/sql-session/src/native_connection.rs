@@ -19,16 +19,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sql_engine::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement, TransactionCommand};
+use sql_engine::{ParsedStatement, PrepareError, PrepareStatement, StackBounds, Statement, TextStatement, TransactionCommand};
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeKeyKind, NativeKeyValue, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
+    NativeConnectionCode as Code, NativeConnectionResult as Reply,
+    NativeTextColumn, NativeTextResult, NativeTextRow,
 };
 use crate::connection_id::ConnectionId;
-use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
+use crate::native_catalog::{CatalogError, Session, SessionIdentity};
 use crate::statement_adapter::{ddl, explain, select, write, QueryError};
-use crate::statement_adapter::prepared::{PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
@@ -36,13 +35,15 @@ mod session_commands;
 mod transactions;
 use transactions::{commit_open_connection, SessionStatementHost};
 
-enum PreparedStatement {
+enum CompiledStatement {
     Transaction(TransactionCommand),
-    Projection,
-    Point {
-        plan: PointSelect,
-        parameter: NativePointParameter,
-    },
+    Select(select::Plan),
+    Write(write::MutationPlan),
+}
+
+struct PreparedStatement {
+    plan: CompiledStatement,
+    parameters: u16,
 }
 
 pub struct NativeConnection {
@@ -178,7 +179,7 @@ impl NativeConnection {
         match statement {
             Statement::Session(command) => self.session_command(command, out, mysql_port),
             Statement::Select { query, explain } => {
-                let plan = select::prepare(&self.session, query).and_then(|plan| {
+                let plan = select::prepare(&self.session, query, false).and_then(|plan| {
                     plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
                 });
                 let plan = match plan {
@@ -188,34 +189,8 @@ impl NativeConnection {
                     Ok(plan) => plan,
                     Err(error) => return query_error(error),
                 };
-                let autocommit = self.variables.autocommit;
-                let in_transaction = self.transaction.is_some() || !autocommit;
-                let deadline = std::time::Instant::now() + timeout;
-                let mut started = false;
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                let result = sql_engine::run_statement(&host, &mut self.transaction, autocommit, |statement| {
-                    select::execute(plan, statement, response_budget, encoder, host.closed, |fields, rows| {
-                        if !started {
-                            started = sink.begin(fields, in_transaction, autocommit, deadline);
-                            if !started {
-                                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-                            }
-                        }
-                        if !sink.rows(&rows) {
-                            return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-                        }
-                        Ok(())
-                    })
-                });
-                match result {
-                    Ok(fields) if !started
-                        && !sink.begin(&fields, self.transaction.is_some(), autocommit, deadline) =>
-                    {
-                        execution_error(ExecutionError::Engine(QUERY_INTERRUPTED))
-                    }
-                    Ok(_) => reply(Code::Ok),
-                    Err(error) => execution_error(error),
-                }
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], response_budget, sink, encoder)
             }
             Statement::Ddl { mut command, source } => {
                 let engines = match &mut command {
@@ -246,113 +221,90 @@ impl NativeConnection {
                 reply(Code::Ok)
             }
             Statement::Write(source) => {
-                let plan = match write::bind(&self.session, source) {
+                let plan = match write::bind(&self.session, source, false) {
                     Ok(plan) => plan,
                     Err(error) => return query_error(error),
                 };
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                let result = sql_engine::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
-                    write::execute(plan, statement)
-                });
-                result.map_or_else(execution_error, |(matched, changed, first_insert_id)| {
-                    self.statement_insert_id = first_insert_id;
-                    Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }
-                })
+                run_write(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], &mut self.statement_insert_id)
             }
         }
     }
 
     pub fn native_prepare(
-        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativeTextColumn>,
+        &mut self, sql: &[u8], bounds: StackBounds,
+        columns: &mut Vec<NativeTextColumn>,
+        parameter_types: &mut Vec<Option<sql_types::SqlType>>,
+        map_column: impl FnMut(sql_engine::SelectColumn) -> Option<NativeTextColumn>,
     ) -> Reply {
-        let parsed = match sql_engine::parse_prepare(sql, StackBounds { low, high }) {
+        let parsed = match sql_engine::parse_prepare(sql, bounds) {
             Ok(parsed) => parsed,
             Err(PrepareError::Syntax) => return reply(Code::Syntax),
             Err(PrepareError::Unsupported) => return reply(Code::Unsupported),
             Err(PrepareError::TooManyParameters) => return reply(Code::TooManyStatements),
         };
-        let count = parsed.parameters();
-        let prepared = match parsed.shape() {
-            Some(PreparedShape::Transaction(command)) => PreparedStatement::Transaction(command),
-            Some(PreparedShape::Projection) => PreparedStatement::Projection,
-            Some(PreparedShape::Point(query)) => match bind_point_select(&self.session, query) {
-                Ok(plan) => {
-                    columns.push(plan.wire_column());
-                    PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
+        let (plan, parameters) = match parsed {
+            PrepareStatement::Transaction(command) => (CompiledStatement::Transaction(command), 0),
+            PrepareStatement::Sql { statement, parameters } => {
+                let result = match statement.classify() {
+                    Ok(Statement::Select { query, explain: false }) => select::prepare(&self.session, query, true)
+                        .and_then(|plan| {
+                            let mut map_column = map_column;
+                            plan.map_columns(|column| map_column(column).ok_or(QueryError::Unsupported))
+                        }).map(CompiledStatement::Select),
+                    Ok(Statement::Write(source)) => write::bind(&self.session, source, true).map(CompiledStatement::Write),
+                    Ok(_) => Err(QueryError::Unsupported),
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(plan) => (plan, parameters),
+                    Err(error) => return query_error(error),
                 }
-                Err(error) => return query_error(error),
-            },
-            None => return reply(Code::Unsupported),
+            }
         };
-        self.register_prepared(prepared, count)
-    }
-
-    fn register_prepared(&mut self, prepared: PreparedStatement, count: u16) -> Reply {
         let id = self.next_statement;
         let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
             return reply(Code::TooManyStatements);
         };
+        let count = usize::from(parameters);
+        *parameter_types = match &plan {
+            CompiledStatement::Transaction(_) => Vec::new(),
+            CompiledStatement::Select(plan) => {
+                columns.clone_from(&plan.columns);
+                plan.parameter_types(count)
+            }
+            CompiledStatement::Write(plan) => plan.parameter_types(count),
+        };
         self.next_statement = next;
-        self.prepared.insert(id, prepared);
-        Reply { statement_id: id, count, ..reply(Code::Ok) }
+        self.prepared.insert(id, PreparedStatement { plan, parameters });
+        Reply { statement_id: id, count: parameters, ..reply(Code::Ok) }
     }
 
-    pub fn execute_prepared_transaction(&mut self, id: u32, tail: &[u8]) -> Option<Reply> {
-        let Some(PreparedStatement::Transaction(command)) = self.prepared.get(&id) else {
-            return None;
+    pub fn prepared_parameter_count(&self, id: u32) -> Option<u16> {
+        self.prepared.get(&id).map(|prepared| prepared.parameters)
+    }
+
+    pub fn native_execute_prepared(
+        &mut self, id: u32, parameters: &[row_data::Value], budget: usize,
+        sink: &mut impl TextResultSink,
+        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+    ) -> Reply {
+        let Some(prepared) = self.prepared.get(&id) else {
+            return reply(Code::UnknownStatement);
         };
-        if !tail.is_empty() {
-            return Some(reply(Code::MalformedExecute));
+        if parameters.len() != usize::from(prepared.parameters) {
+            return reply(Code::MalformedExecute);
         }
         self.warnings.clear();
         self.statement_insert_id = 0;
-        Some(self.transaction_command(*command, self.variables.timeout(60_000_000)))
-    }
-
-    pub fn native_point_parameter(&self, id: u32, meta: &mut NativePointParameter) -> Reply {
-        match self.prepared.get(&id) {
-            Some(PreparedStatement::Point { parameter, .. }) => {
-                *meta = *parameter;
-                reply(Code::Ok)
-            }
-            Some(PreparedStatement::Projection | PreparedStatement::Transaction(_)) => reply(Code::Unsupported),
-            None => reply(Code::UnknownStatement),
+        let timeout = self.variables.timeout(60_000_000);
+        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+        let autocommit = self.variables.autocommit;
+        match &prepared.plan {
+            CompiledStatement::Transaction(command) => self.transaction_command(*command, timeout),
+            CompiledStatement::Select(plan) => run_select(&host, &mut self.transaction, autocommit, plan, parameters, budget, sink, encoder),
+            CompiledStatement::Write(plan) => run_write(&host, &mut self.transaction, autocommit, plan, parameters, &mut self.statement_insert_id),
         }
-    }
-
-    pub fn native_point_select(
-        &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
-        columns: &mut Vec<NativeTextColumn>, row: &mut NativePointRow,
-        encoder: &mut impl row_data::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
-    ) -> Reply {
-        let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
-            return reply(Code::UnknownStatement);
-        };
-        *parameter = meta;
-        let key = match key.kind {
-            NativeKeyKind::Null => None,
-            NativeKeyKind::Signed => Some(key.value as i64),
-            NativeKeyKind::Unsigned => i64::try_from(key.value).ok(),
-            _ => return reply(Code::Internal),
-        };
-        let key = key.filter(|value| plan.layout.columns[0].data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
-        if let Some(key) = key {
-            let host = SessionStatementHost {
-                session: &self.session, timeout: self.variables.timeout(60_000_000), closed: self.closed.as_deref(),
-            };
-            let result = sql_engine::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
-                point_read(statement, plan, key, row, encoder, host.closed)
-            });
-            if let Err(error) = result {
-                return execution_error(error);
-            }
-        } else if let Err(error) = self.session.catalog().and_then(|mut catalog| {
-            catalog.validate(&plan.plan.table, Access::Select)
-        }) {
-            return query_catalog_error(error);
-        }
-        columns.push(plan.wire_column());
-        reply(Code::Ok)
     }
 
     pub fn native_close_statement(&mut self, id: u32) {
@@ -401,6 +353,7 @@ fn query_error(error: QueryError) -> Reply {
 fn execution_error(error: ExecutionError) -> Reply {
     match error {
         ExecutionError::Engine(code) => Reply { engine_error: code, ..reply(Code::Engine) },
+        ExecutionError::WriteConflict => reply(Code::WriteConflict),
         ExecutionError::ResultTooLarge => reply(Code::ResultTooLarge),
         ExecutionError::Catalog(error) => query_catalog_error(error),
         _ => reply(Code::Internal),
@@ -419,20 +372,47 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
     }
 }
 
-fn point_read(
-    statement: &mut crate::native_transaction::Statement<'_, '_>, plan: &PointSelect,
-    key: i64, out: &mut NativePointRow,
-    encoder: &mut impl row_data::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
-    closed: Option<&AtomicBool>,
-) -> Result<(), ExecutionError> {
-    let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(
-        statement, closed, &plan.layout,
-    );
-    let result = executor::execute_point(&plan.plan, key, &mut reader, encoder)?;
-    if let Some(row) = result {
-        *out = row;
+fn run_select(
+    host: &SessionStatementHost<'_>, transaction: &mut Option<ActiveTransaction>, autocommit: bool,
+    plan: &select::Plan, parameters: &[row_data::Value], budget: usize,
+    sink: &mut impl TextResultSink,
+    encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+) -> Reply {
+    let in_transaction = transaction.is_some() || !autocommit;
+    let deadline = std::time::Instant::now() + host.timeout;
+    let mut started = false;
+    let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
+        select::execute(plan, parameters, statement, budget, encoder, host.closed, |fields, rows| {
+            if !started {
+                started = sink.begin(fields, in_transaction, autocommit, deadline);
+                if !started {
+                    return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+                }
+            }
+            if !sink.rows(&rows) {
+                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+            }
+            Ok(())
+        })
+    });
+    match result {
+        Ok(()) if !started && !sink.begin(&plan.columns, transaction.is_some(), autocommit, deadline) =>
+            execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)),
+        Ok(()) => reply(Code::Ok),
+        Err(error) => execution_error(error),
     }
-    Ok(())
+}
+
+fn run_write(
+    host: &SessionStatementHost<'_>, transaction: &mut Option<ActiveTransaction>, autocommit: bool,
+    plan: &write::MutationPlan, parameters: &[row_data::Value], insert_id: &mut u64,
+) -> Reply {
+    sql_engine::run_statement(host, transaction, autocommit, |statement| {
+        write::execute(plan, statement, parameters)
+    }).map_or_else(execution_error, |(matched, changed, first_insert_id)| {
+        *insert_id = first_insert_id;
+        Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }
+    })
 }
 
 pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {

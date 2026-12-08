@@ -19,11 +19,11 @@
 mod codegen;
 mod optimizer;
 
-pub use codegen::{prepare_point, ColumnDefault, GeneratedQuery, ProgramError, WriteColumn};
+pub use codegen::{ColumnDefault, GeneratedQuery, ProgramError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundWrite};
-use physical_plan::{write::PhysicalWrite, RowSelection};
+use physical_plan::{write::PhysicalWrite, KeyAccess};
 
 pub fn plan_table<'sql, C: TableIndexes>(
     query: BoundQuery<'sql>, input: (C::Table, &[u64]), primary: Option<u64>,
@@ -34,6 +34,16 @@ where
 {
     let plan = optimizer::optimize_native_table(query, &input.0, primary, policy, parallel, indexes)?;
     Ok(codegen::generate(plan, [input])?)
+}
+
+pub fn plan_singleton<T, I, E: From<Unsupported> + From<ProgramError>>(
+    query: BoundQuery<'_>,
+) -> Result<GeneratedQuery<'_, T, I>, E> {
+    optimizer::check_native_query(&query)?;
+    if query.sources.single_root().is_some() || query.ann.is_some() {
+        return Err(Unsupported.into());
+    }
+    Ok(codegen::generate_singleton(query)?)
 }
 
 pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
@@ -48,10 +58,9 @@ pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, ProgramError> {
     let selection = match &write {
-        BoundWrite::Insert(_) => RowSelection::Full,
+        BoundWrite::Insert(_) => KeyAccess::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            optimizer::primary_key_lookup(filter, columns.first().map(|column| column.id))
-                .map_or(RowSelection::Full, RowSelection::PrimaryKey)
+            optimizer::primary_access(filter, columns.first().map(|column| column.id))
         }
     };
     codegen::generate_write(write, columns, selection)

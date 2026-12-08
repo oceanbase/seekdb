@@ -325,7 +325,7 @@ pub(crate) fn parse(
     }
     let bitmap_len = param_count.checked_add(7).ok_or(ParseError::Capacity)? / 8;
     let flag_off = bitmap_len;
-    let new_flag = *tail.get(flag_off).ok_or(ParseError::Malformed)?;
+    let new_flag = *tail.get(flag_off).filter(|&&flag| flag <= 1).ok_or(ParseError::Malformed)?;
     let mut pos = flag_off.checked_add(1).ok_or(ParseError::Capacity)?;
 
     let mut metas = Vec::new();
