@@ -183,6 +183,22 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
 
+#[test]
+fn native_signed_arithmetic_preserves_smallint_boundary() {
+    let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
+    let parsed = parser::parse(source, SqlMode::default(), ParseMode::Sql, StackBounds {
+        low: 0, high: usize::MAX,
+    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
+    let plan = prepare_select(b"test", parsed.root(), source, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
+    let mut values = Vec::new();
+    plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |_, batch| {
+        values.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(values, [vec![Value::Signed(-32768), Value::Signed(-32768), Value::Signed(9)]]);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum TransactionFailure {
     Duplicate,

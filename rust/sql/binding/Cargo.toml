@@ -15,6 +15,3 @@ parser = { path = "../parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
 scalar = { path = "../expr" }
 sql-types = { path = "../../shared/sql-types" }
-
-[dev-dependencies]
-codegen = { path = "../codegen" }

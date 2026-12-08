@@ -172,7 +172,6 @@ name = "binding"
 version = "0.1.0"
 dependencies = [
  "catalog-metadata",
- "codegen",
  "cxx",
  "json",
  "logger",
