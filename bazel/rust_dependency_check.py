@@ -8,14 +8,22 @@ import sys
 def main(graph_path, policy_path, stamp_path):
     graph = json.loads(graph_path.read_text(encoding="utf-8"))
     policy = {}
+    current_crate = None
     for number, line in enumerate(policy_path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.partition("#")[0].strip()
+        line = line.partition("#")[0].rstrip()
         if not line:
+            current_crate = None
+            continue
+        if line[0].isspace():
+            if current_crate is None or ":" in line:
+                sys.exit(f"{policy_path}:{number}: expected dependencies under a crate entry")
+            policy[current_crate].update(line.split())
             continue
         name, separator, dependencies = line.partition(":")
-        if not separator or not name or name in policy:
+        if not separator or name.split() != [name] or name in policy:
             sys.exit(f"{policy_path}:{number}: expected a unique crate name followed by ':'")
         policy[name] = set(dependencies.split())
+        current_crate = name
 
     errors = []
     for name in sorted(graph.keys() | policy.keys()):
