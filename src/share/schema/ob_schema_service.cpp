@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "share/schema/ob_schema_service.h"
 #include "lib/utility/ob_fast_convert.h"
-#include "rust/sql_command.h"
+#include "rust/table_access.h"
 #include "share/ob_core_table_cells.h"
 #include "share/schema/ob_schema_struct.h"
 
@@ -34,7 +34,7 @@ static_assert(OB_DDL_TABLE_OPERATION_BEGIN == 1 && OB_DDL_TABLE_OPERATION_END ==
 
 bool is_table_operation(ObSchemaOperationType type)
 {
-  return sql::command::is_table_ddl_operation(type);
+  return table_access::is_table_ddl_operation(type);
 }
 
 int ObSchemaService::read_ddl_operations(const ObRefreshSchemaStatus &status, int64_t after, int64_t through,
@@ -71,7 +71,7 @@ int ObSchemaService::has_ddl_table_changes(const ObRefreshSchemaStatus &status, 
     changed = false;
     return OB_SUCCESS;
   }
-  auto filter = sql::command::table_change_filter({&tables.at(0), static_cast<size_t>(tables.count())});
+  auto filter = table_access::table_change_filter({&tables.at(0), static_cast<size_t>(tables.count())});
   return find_ddl_table_change(after, through, status.snapshot_timestamp_,
       [&](int64_t code, uint64_t id) { return filter->matches(code, id); }, changed);
 }

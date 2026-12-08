@@ -16,6 +16,7 @@
 
 pub mod change;
 pub mod column_history;
+pub mod ddl_history;
 pub mod grants;
 pub mod integer_defaults;
 pub mod revision;

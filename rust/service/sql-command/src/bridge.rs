@@ -14,7 +14,6 @@
 
 use crate::schema_identifier::format_schema_identifier;
 use crate::constraint_snapshot::{self, SnapshotPhase, SnapshotWaitError};
-use crate::ddl_history::{is_table_ddl_operation, TableChangeFilter};
 use crate::ddl_parallelism::{self, ParallelHint};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
@@ -45,10 +44,6 @@ use crate::view_definition::ViewChange;
 use parser::StandaloneRoutineKind;
 use std::pin::Pin;
 use std::time::Duration;
-
-fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter> {
-    Box::new(TableChangeFilter::new(tables))
-}
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
@@ -5172,10 +5167,6 @@ mod ffi {
         fn statement_digest_text(sql: &[u8], mode: SqlTextMode, preserve_case: bool,
             no_unsigned_subtraction: bool, bounds: SqlTextStackBounds) -> DigestText;
         fn format_schema_identifier(ident: &[u8], quote: bool, ansi_quotes: bool) -> Vec<u8>;
-        type TableChangeFilter;
-        fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
-        fn matches(self: &TableChangeFilter, code: i64, table: u64) -> bool;
-        fn is_table_ddl_operation(code: i64) -> bool;
 
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
