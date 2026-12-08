@@ -61,10 +61,10 @@ mod tests;
 /// Prepare the native single-key SELECT using the caller's authorized table layout.
 pub fn prepare_point<T, M, E>(
     statement: &parser::Parsed,
-    resolve: impl FnOnce(binding::PreparedPoint<'_>) -> Result<(T, row_data::ColumnDesc, M), QueryError<E>>,
+    resolve: impl FnOnce(binding::PreparedPoint<'_>) -> Result<(T, usize, row_data::ColumnDesc, M), QueryError<E>>,
 ) -> Result<(physical_plan::PreparedPoint<T>, M), QueryError<E>> {
     let shape = binding::prepared_point(statement).ok_or(QueryError::Unsupported)?;
-    let (table, output, metadata) = resolve(shape)?;
-    let point = codegen::prepare_point(table, 1, output).map_err(|_| QueryError::Unsupported)?;
+    let (table, payload_slot, output, metadata) = resolve(shape)?;
+    let point = codegen::prepare_point(table, payload_slot, output).map_err(|_| QueryError::Unsupported)?;
     Ok((point, metadata))
 }

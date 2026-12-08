@@ -260,7 +260,14 @@ fn dispatch(
             let tail = body
                 .get(10..)
                 .ok_or_else(|| sql_error(Code::MalformedExecute))?;
-            execute_point(connection, writer, command.scalar0 as u32, tail)?;
+            let statement = command.scalar0 as u32;
+            if let Some(reply) = connection.execute_prepared_transaction(statement, tail) {
+                check_reply(reply)?;
+                writer.status = status_flags(connection);
+                writer.ok(0)?;
+            } else {
+                execute_point(connection, writer, statement, tail)?;
+            }
         }
         _ => return Err(sql_error(Code::Unsupported)),
     }
@@ -317,7 +324,7 @@ fn execute_point(
     };
     writer.status = status_flags(connection);
     writer.header(1)?;
-    writer.field(&point_field(column))?;
+    writer.field(&text_field(column))?;
     writer.eof()?;
     if row.found {
         writer.row(RowProtocol::Binary, &[cell(row.is_null, &row.payload)])?;
@@ -401,7 +408,7 @@ fn reply_to_query(writer: &mut PacketWriter<'_>, rows: NativeTextResult) -> Resu
 fn reply_to_prepare(
     writer: &mut PacketWriter<'_>,
     reply: Reply,
-    columns: &[NativePointColumn],
+    columns: &[NativeTextColumn],
 ) -> Result<(), CommandError> {
     let result_count = if columns.is_empty() {
         reply.count
@@ -422,7 +429,7 @@ fn reply_to_prepare(
     for _ in 0..reply.count {
         writer.field(&parameter)?;
     }
-    if writer.caps & CLIENT_DEPRECATE_EOF == 0 {
+    if reply.count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
     }
     if columns.is_empty() {
@@ -431,10 +438,10 @@ fn reply_to_prepare(
         }
     } else {
         for column in columns {
-            writer.field(&point_field(column))?;
+            writer.field(&text_field(column))?;
         }
     }
-    if writer.caps & CLIENT_DEPRECATE_EOF == 0 {
+    if result_count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
     }
     Ok(())

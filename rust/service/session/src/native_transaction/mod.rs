@@ -401,7 +401,9 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, layout: &NativeRowLayout,
     ) -> Result<StorageTable, ExecutionError> {
         self.validate(table, Access::Select)?;
-        let tablet_id = self.require_row_storage(table, layout)?;
+        let tablet_id = self.session.catalog()
+            .and_then(|mut catalog| catalog.require_base_storage(table, true))
+            .map_err(ExecutionError::Catalog)?;
         let row_layout = storage::logical_layout(&layout.columns).ok_or(ExecutionError::InvalidHandle)?;
         Ok(StorageTable {
             id: table.id(),

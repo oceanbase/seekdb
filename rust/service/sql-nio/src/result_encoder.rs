@@ -97,7 +97,7 @@ impl executor::RowEncoder for BinaryPointEncoder {
             row_data::Value::Null => Ok(Self::Output {
                 found: true, is_null: true, payload: Vec::new(),
             }),
-            row_data::Value::Binary(payload) => Ok(Self::Output {
+            row_data::Value::Binary(payload) | row_data::Value::Text(payload, _) => Ok(Self::Output {
                 found: true, is_null: false, payload: payload.to_vec(),
             }),
             _ => Err(InvalidHandle),

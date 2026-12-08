@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
+use parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
+    NativeKeyKind, NativeKeyValue, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
@@ -38,6 +38,7 @@ mod transactions;
 use transactions::{commit_open_connection, SessionStatementHost};
 
 enum PreparedStatement {
+    Transaction(TransactionCommand),
     Projection,
     Point {
         plan: PointSelect,
@@ -255,8 +256,13 @@ impl NativeConnection {
     }
 
     pub fn native_prepare(
-        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
+        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativeTextColumn>,
     ) -> Reply {
+        let transaction = sql.trim_ascii();
+        let transaction = parser::transaction_command(transaction.strip_suffix(b";").unwrap_or(transaction).trim_ascii_end());
+        if transaction != TransactionCommand::None {
+            return self.register_prepared(PreparedStatement::Transaction(transaction), 0);
+        }
         let Ok(parsed) = parser::parse(
             sql, SqlMode::default(), ParseMode::Sql, StackBounds { low, high },
         ) else {
@@ -266,10 +272,6 @@ impl NativeConnection {
             return reply(Code::Unsupported);
         };
         let Ok(count) = u16::try_from(parsed.parameters()) else {
-            return reply(Code::TooManyStatements);
-        };
-        let id = self.next_statement;
-        let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
             return reply(Code::TooManyStatements);
         };
         let prepared = if query.sources().is_empty() {
@@ -284,15 +286,35 @@ impl NativeConnection {
         } else {
             match bind_point_select(&self.session, &parsed) {
                 Ok(plan) => {
-                    columns.push(plan.column.clone());
+                    columns.push(plan.wire_column());
                     PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
                 }
                 Err(error) => return query_error(error),
             }
         };
+        self.register_prepared(prepared, count)
+    }
+
+    fn register_prepared(&mut self, prepared: PreparedStatement, count: u16) -> Reply {
+        let id = self.next_statement;
+        let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
+            return reply(Code::TooManyStatements);
+        };
         self.next_statement = next;
         self.prepared.insert(id, prepared);
         Reply { statement_id: id, count, ..reply(Code::Ok) }
+    }
+
+    pub fn execute_prepared_transaction(&mut self, id: u32, tail: &[u8]) -> Option<Reply> {
+        let Some(PreparedStatement::Transaction(command)) = self.prepared.get(&id) else {
+            return None;
+        };
+        if !tail.is_empty() {
+            return Some(reply(Code::MalformedExecute));
+        }
+        self.warnings.clear();
+        self.statement_insert_id = 0;
+        self.transaction_command(*command, self.variables.timeout(60_000_000))
     }
 
     pub fn native_point_parameter(&self, id: u32, meta: &mut NativePointParameter) -> Reply {
@@ -301,14 +323,14 @@ impl NativeConnection {
                 *meta = *parameter;
                 reply(Code::Ok)
             }
-            Some(PreparedStatement::Projection) => reply(Code::Unsupported),
+            Some(PreparedStatement::Projection | PreparedStatement::Transaction(_)) => reply(Code::Unsupported),
             None => reply(Code::UnknownStatement),
         }
     }
 
     pub fn native_point_select(
         &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
-        columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+        columns: &mut Vec<NativeTextColumn>, row: &mut NativePointRow,
         encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     ) -> Reply {
         let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
@@ -337,7 +359,7 @@ impl NativeConnection {
         }) {
             return query_catalog_error(error);
         }
-        columns.push(plan.column.clone());
+        columns.push(plan.wire_column());
         reply(Code::Ok)
     }
 
