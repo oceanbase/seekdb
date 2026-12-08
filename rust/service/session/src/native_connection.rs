@@ -119,6 +119,7 @@ impl NativeConnection {
         &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
+        encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
     ) -> Reply {
         let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
@@ -126,13 +127,14 @@ impl NativeConnection {
         if let Some(reply) = self.transaction_command(parser::transaction_command(transaction), timeout) {
             return reply;
         }
-        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink)
+        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink, encoder)
     }
 
     fn execute_sql(
         &mut self, sql: &[u8], timeout: Duration, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
+        encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
     ) -> Reply {
         let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
@@ -159,7 +161,7 @@ impl NativeConnection {
             let result = with_transaction(&self.session, &mut self.transaction, autocommit, timeout,
                 self.closed.as_deref(), |transaction| {
                     let mut statement = transaction.statement(&self.session)?;
-                    let result = plan.execute(&mut statement, response_budget, self.closed.as_deref(), |fields, rows| {
+                    let result = select::execute(plan, &mut statement, response_budget, encoder, self.closed.as_deref(), |fields, rows| {
                         if !started {
                             started = sink.begin(fields, in_transaction, autocommit, deadline);
                             if !started {

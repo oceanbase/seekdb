@@ -20,29 +20,12 @@ pub(crate) mod prepared;
 pub(crate) mod select;
 pub(crate) mod write;
 mod binding;
-mod join;
 mod output;
-mod single_table;
 
 use crate::native_catalog::CatalogError;
-use codegen::ProgramError;
 
-pub(crate) enum QueryError {
-    Unsupported,
-    InvalidArgument,
-    UnknownColumn,
-    Catalog(CatalogError),
-    Program(ProgramError),
-}
+pub(crate) type QueryError = sql::QueryError<CatalogError>;
 
 impl From<CatalogError> for QueryError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
-}
-
-impl From<ProgramError> for QueryError {
-    fn from(error: ProgramError) -> Self { Self::Program(error) }
-}
-
-impl From<optimizer::Unsupported> for QueryError {
-    fn from(_: optimizer::Unsupported) -> Self { Self::Unsupported }
 }

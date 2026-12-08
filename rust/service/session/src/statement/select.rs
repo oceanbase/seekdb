@@ -12,78 +12,70 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind a text SELECT against one authorized catalog snapshot and select a physical plan.
+//! Adapt an authenticated session to SELECT planning and result delivery.
 
-use catalog_metadata::{Column, RelationLookup, TableName};
-use binding::catalog::CatalogSnapshot;
-use binding::{ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, Source};
-use parser::{JoinKind, Node};
+use parser::{query::NamedTable, Node};
+use sql::{ReadCatalog, ReadTable, SelectColumn, SelectPlan};
 
-use crate::native_catalog::{name_matches, Access, Catalog, CatalogError, Session, Table};
-use super::{join, single_table};
-use super::{binding::{binding_column, binding_error}, output::TextEncoder, QueryError};
+use crate::native_bridge::ffi::{NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow};
+use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
+use crate::native_transaction::{ExecutionError, IndexStorage, ReadStatement, Statement};
+use super::{binding::binding_column, output::wire_type, QueryError};
 
-pub(crate) struct Plan {
-    pub root: physical_plan::PhysicalQuery<Table, crate::native_transaction::IndexStorage>,
-    pub fields: Vec<crate::native_bridge::ffi::NativeTextColumn>,
+pub(crate) type Plan = SelectPlan<Table, IndexStorage, NativeTextColumn>;
+
+pub(crate) fn execute(
+    plan: Plan,
+    statement: &mut Statement<'_, '_>,
+    budget: usize,
+    encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+    closed: Option<&std::sync::atomic::AtomicBool>,
+    emit: impl FnMut(&[NativeTextColumn], Vec<NativeTextRow>) -> Result<(), ExecutionError>,
+) -> Result<Vec<NativeTextColumn>, ExecutionError> {
+    let mut reader = ReadStatement::new(statement, closed);
+    let row_upper_bound = plan.columns.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
+        bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
+            .saturating_add((field.field.size as usize).max(22))
+    });
+    let max_rows = std::num::NonZeroUsize::new((budget / row_upper_bound).clamp(1, 64)).unwrap();
+    plan.execute_encoded(&mut reader, encoder, max_rows, emit)
 }
 
-impl Plan {
-    pub(crate) fn execute(
-        self,
-        statement: &mut crate::native_transaction::Statement<'_, '_>,
-        budget: usize,
-        closed: Option<&std::sync::atomic::AtomicBool>,
-        mut emit: impl FnMut(&[crate::native_bridge::ffi::NativeTextColumn],
-            Vec<crate::native_bridge::ffi::NativeTextRow>) -> Result<(), crate::native_transaction::ExecutionError>,
-    ) -> Result<Vec<crate::native_bridge::ffi::NativeTextColumn>, crate::native_transaction::ExecutionError> {
-        use crate::native_bridge::ffi::{NativeTextCell, NativeTextRow};
-        let mut reader = crate::native_transaction::ReadStatement::new(statement, closed);
-        let row_upper_bound = self.fields.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
-            bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
-                .saturating_add((field.field.size as usize).max(22))
-        });
-        let max_rows = (budget / row_upper_bound).clamp(1, 64);
-        executor::execute(
-            self.root,
-            &mut reader,
-            &mut TextEncoder(budget),
-            std::num::NonZeroUsize::new(max_rows).unwrap(),
-            |rows| emit(&self.fields, rows),
-        )?;
-        Ok(self.fields)
-    }
+pub(crate) fn prepare(session: &Session, node: &Node, source: &[u8]) -> Result<Plan, QueryError> {
+    sql::prepare_select(session.database_name(), node, source, || session.catalog().map(AuthorizedCatalog))?
+        .map_columns(wire_column)
 }
 
-pub(crate) struct Input {
-    pub table: Table,
-    pub alias: Vec<u8>,
-    pub slots: Vec<u64>,
-    pub key_id: Option<u64>,
-    columns: Vec<Column>,
-    pub ann_indexes: Vec<optimizer::AnnIndex>,
-    pub(crate) ordinary_columns: bool,
-    pub(crate) fulltext_columns: bool,
+fn wire_column(column: SelectColumn) -> Result<NativeTextColumn, QueryError> {
+    let (kind, size, is_unsigned) = wire_type(column.descriptor.ty)?;
+    Ok(NativeTextColumn {
+        kind,
+        is_unsigned,
+        field: NativePointColumn {
+            database: column.database, table: column.table, original_table: column.original_table,
+            name: column.name, original_name: column.original_name, size, nullable: column.descriptor.nullable,
+        },
+    })
 }
 
-impl Input {
-    fn resolve(
-        catalog: &mut Catalog<'_>,
-        source: &parser::query::NamedTable<'_>,
-    ) -> Result<Self, QueryError> {
-        if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
-            return Err(QueryError::Unsupported);
-        }
-        let table = catalog.resolve(
+struct AuthorizedCatalog<'a>(Catalog<'a>);
+
+impl ReadCatalog for AuthorizedCatalog<'_> {
+    type Table = Table;
+    type Index = IndexStorage;
+    type Error = CatalogError;
+
+    fn resolve(&mut self, source: &NamedTable<'_>) -> Result<ReadTable<Table>, QueryError> {
+        let table = self.0.resolve(
             source.database.map(Node::as_text),
             source.name.as_text(),
             Access::Select,
         )?;
-        let mut physical = catalog.columns(&table)?;
+        let mut physical = self.0.columns(&table)?;
         let ann_indexes = if physical.iter().any(|column| {
             column.visible && column.data_type == crate::native_bridge::ffi::NativeColumnType::Other
         }) {
-            catalog.ann_indexes(&table)?
+            self.0.ann_indexes(&table)?
         } else {
             Vec::new()
         };
@@ -114,102 +106,77 @@ impl Input {
         }
         let slots = columns.iter().map(|c| c.id).collect();
         columns.sort_by_key(|c| c.id);
-        Ok(Self {
-            table,
-            alias: source.alias.unwrap_or(source.name).as_text().to_vec(),
+        let (database, name) = table.names();
+        Ok(ReadTable {
+            columns: catalog_metadata::Table {
+                id: table.id(), version: table.version(), has_triggers: false, columns,
+            },
+            database: database.to_vec(),
+            name: name.to_vec(),
+            handle: table,
             slots,
-            key_id,
-            columns,
+            primary_key: key_id,
             ann_indexes,
             ordinary_columns,
             fulltext_columns,
         })
     }
-}
 
-struct Snapshot(Vec<Input>);
-
-impl CatalogSnapshot for Snapshot {
-    type Error = CatalogError;
-
-    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, CatalogError>> {
-        names
-            .iter()
-            .map(|name| {
-                let found = self.0.iter().find(|input| {
-                    let (db, table) = input.table.names();
-                    name_matches(false, db, name.database) && name_matches(false, table, name.name)
-                });
-                Ok(found.map_or(RelationLookup::Missing, |input| {
-                    RelationLookup::Table(catalog_metadata::Table {
-                        id: input.table.id(),
-                        version: input.table.version(),
-                        has_triggers: false,
-                        columns: input.columns.clone(),
-                    })
-                }))
-            })
-            .collect()
+    fn require_base_storage(&mut self, table: &Table) -> Result<(), CatalogError> {
+        self.0.require_base_storage(table, true).map(|_| ())
     }
-}
 
-impl ParameterFacts for Snapshot {
-    fn parameter(&self, _: usize) -> ParameterLookup {
-        ParameterLookup::Missing
+    fn fulltext_indexes(&mut self, table: &Table) -> Result<Vec<optimizer::FulltextIndex>, CatalogError> {
+        self.0.fulltext_indexes(table)
     }
-    fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> {
-        None
-    }
-}
 
-pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan, QueryError> {
-    let query = node.as_query().ok_or(QueryError::Unsupported)?;
-    let parallel = binding::native_read_parallel(query).ok_or(QueryError::Unsupported)?;
-    let [source] = query.sources() else {
-        return Err(QueryError::Unsupported);
-    };
-    let mut catalog = session.catalog()?;
-    let mut inputs = Vec::new();
-    let mut index_hints = &[][..];
-    if let Some(join) = source.as_joined_table() {
-        if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
-            return Err(QueryError::Unsupported);
-        }
-        for node in [join.left, join.right] {
-            let source = node
-                .as_named_query_table()
-                .filter(|s| s.index_hints.is_empty())
-                .ok_or(QueryError::Unsupported)?;
-            let input = Input::resolve(&mut catalog, &source)?;
-            if input.key_id.is_none() || !input.ordinary_columns {
-                return Err(QueryError::Unsupported);
+    fn find_index<V>(
+        &mut self, table: &Table, primary: u64,
+        allowed: impl Fn(&[u8]) -> bool,
+        mut match_column: impl FnMut(u64) -> Option<V>,
+    ) -> Result<Option<(IndexStorage, V)>, CatalogError> {
+        for fact in self.0.indexes(table)? {
+            if allowed(&fact.name) {
+                if let Some(index) = Statement::index_storage(&self.0, fact, primary)? {
+                    if let Some(value) = match_column(index.key_column) {
+                        return Ok(Some((index, value)));
+                    }
+                }
             }
-            inputs.push(input);
         }
-    } else {
-        let source = source
-            .as_named_query_table()
-            .ok_or(QueryError::Unsupported)?;
-        index_hints = source.index_hints;
-        inputs.push(Input::resolve(&mut catalog, &source)?);
+        Ok(None)
     }
-    let snapshot = Snapshot(inputs);
-    let context = QueryContext::for_session(session.database_name(), parallel);
-    let bound = binding::bind_logical_query(node, sql, context, &snapshot)
-        .map_err(binding_error)?
-        .ok_or(QueryError::Unsupported)?;
-    match bound.sources.single_root() {
-        Some(Source::Table(_)) => {
-            let [input]: [Input; 1] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
-            single_table::plan(&mut catalog, input, index_hints, bound, parallel)
-        }
-        Some(Source::Join { .. }) => {
-            let pair: [Input; 2] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
-            for input in &pair {
-                catalog.require_base_storage(&input.table, true)?;
-            }
-            join::plan(&mut catalog, pair, bound)
-        }
-        None => Err(QueryError::Unsupported),
+}
+
+#[cfg(test)]
+mod tests {
+    use binding::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
+    use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
+    use row_data::Value;
+    use codegen::Lowering;
+    use sql_types::{TextCollation, TextType, CollationCoercibility};
+
+    #[test]
+    fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
+        let text = |id| {
+            Expression::Column(ValueRef::Column(ColumnRef {
+                relation: RelationId(0), id, generated: false,
+                ty: ColumnType {
+                    scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
+                    length: 20, length_in_characters: true, collation: UTF8MB4_GENERAL_CI,
+                },
+            }))
+        };
+        let text_type = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit);
+        let mut compiler = Lowering::new(&[19, 21, 16]);
+        let equivalent = compiler.predicate(&Predicate::Compare {
+            operator: Comparison::Equal, left: text(16), right: text(21),
+        }).unwrap();
+        let projection = compiler.expression(&text(16)).unwrap();
+        let program = compiler.finish().unwrap();
+        let row = [Value::Signed(5), Value::Text(b"e"[..].into(), text_type),
+            Value::Text("É ".as_bytes().into(), text_type)];
+        assert_eq!(program.evaluate(equivalent, &row).unwrap().truth(), Ok(row_data::Truth::True));
+        assert_eq!(program.evaluate(projection, &row).unwrap(), row[2]);
     }
 }

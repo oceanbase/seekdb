@@ -19,7 +19,7 @@ use parser::Node;
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
-use super::{binding::{binding_column, binding_error, BindingSnapshot}, QueryError};
+use super::{binding::{binding_column, BindingSnapshot}, QueryError};
 use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
 
 pub(crate) struct MutationPlan {
@@ -73,8 +73,7 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
         safe_updates: false,
     };
     let write = target
-        .bind(node, sql, context, &snapshot)
-        .map_err(binding_error)?
+        .bind(node, sql, context, &snapshot)?
         .ok_or(QueryError::Unsupported)?;
     let write = codegen::generate_write(write, &columns)?;
     Ok(MutationPlan {

@@ -1982,6 +1982,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql"
+version = "0.1.0"
+dependencies = [
+ "binding",
+ "catalog-metadata",
+ "codegen",
+ "executor",
+ "logical-plan",
+ "optimizer",
+ "parser",
+ "physical-plan",
+ "row-data",
+ "scalar",
+ "sql-types",
+]
+
+[[package]]
 name = "sql-command"
 version = "0.1.0"
 dependencies = [
@@ -2006,10 +2023,13 @@ dependencies = [
  "compression",
  "config",
  "cxx",
+ "executor",
  "libc",
  "mio",
+ "row-data",
  "rustls",
  "rustls-pki-types",
+ "scalar",
  "slab",
  "socket2",
  "sql-session",
@@ -2035,6 +2055,7 @@ dependencies = [
  "ring",
  "row-data",
  "scalar",
+ "sql",
  "sql-types",
  "subtle",
  "table-access",

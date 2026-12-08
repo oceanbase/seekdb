@@ -1,0 +1,18 @@
+[package]
+name = "sql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+binding = { path = "binding" }
+catalog-metadata = { path = "../catalog/metadata" }
+codegen = { path = "codegen" }
+executor = { path = "executor" }
+logical-plan = { path = "logical-plan" }
+optimizer = { path = "optimizer" }
+parser = { path = "parser" }
+physical-plan = { path = "physical-plan" }
+row-data = { path = "../shared/row-data" }
+scalar = { path = "expr" }
+sql-types = { path = "../shared/sql-types" }

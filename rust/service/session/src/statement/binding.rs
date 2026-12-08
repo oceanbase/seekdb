@@ -15,7 +15,7 @@
 //! Adapt authorized catalog columns to the Rust binder.
 
 use catalog_metadata::{self as catalog, ColumnType, ColumnVisibility, RelationLookup, TableName};
-use binding::{catalog::CatalogSnapshot, BindError, ParameterFacts, ParameterLookup, ProjectionTemplate};
+use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
 use binding::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
 use parser::Node;
 use sql_types::IntegerType;
@@ -50,15 +50,6 @@ impl CatalogSnapshot for BindingSnapshot<'_> {
 impl ParameterFacts for BindingSnapshot<'_> {
     fn parameter(&self, _index: usize) -> ParameterLookup { ParameterLookup::Missing }
     fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> { None }
-}
-
-pub(crate) fn binding_error(error: BindError<CatalogError>) -> QueryError {
-    match error {
-        BindError::InvalidAnnArgument => QueryError::InvalidArgument,
-        BindError::UnknownColumn(..) => QueryError::UnknownColumn,
-        BindError::Catalog(error) => QueryError::Catalog(error),
-        _ => QueryError::Unsupported,
-    }
 }
 
 pub(crate) fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {

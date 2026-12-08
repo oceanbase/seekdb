@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+sql = { path = "../../sql" }
 fulltext = { path = "../../retrieval/fulltext" }
 transactions = { path = "../../transaction/transactions" }
 catalog-metadata = { path = "../../catalog/metadata" }

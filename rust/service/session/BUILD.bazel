@@ -17,6 +17,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/retrieval/fulltext",
         "//rust/catalog/metadata:catalog_metadata",
+        "//rust/sql",
         "//rust/sql/binding:binding",
         "//rust/sql/optimizer:optimizer",
         "//rust/sql/codegen:codegen",

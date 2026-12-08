@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "sql",
+    srcs = glob(["src/*.rs"]),
+    edition = "2021",
+    deps = [
+        "//rust/catalog/metadata:catalog_metadata",
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/binding:binding",
+        "//rust/sql/codegen:codegen",
+        "//rust/sql/executor:executor",
+        "//rust/sql/expr:scalar",
+        "//rust/sql/logical-plan:logical_plan",
+        "//rust/sql/optimizer:optimizer",
+        "//rust/sql/parser:parser",
+        "//rust/sql/physical-plan:physical_plan",
+    ],
+)

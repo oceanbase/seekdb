@@ -32,7 +32,8 @@ The directories immediately under `rust/` group related crates. Each row below n
 | rust/rpc | `rust/runtime/rpc` | `rpc` | — |
 | rust/in-process | `rust/service/in-process` | `in-process` | file-io |
 | rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext, fulltext-analysis, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, binding, sql-command, sql-nio, parser, scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-engine, vector-kernels, wal, xml-parser |
-| extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, binding, codegen, executor, logical-plan, optimizer, parser, scalar, sql-types, table-access, table-scan, transactions |
+| extracted | `rust/sql` | `sql` | binding, catalog-metadata, codegen, executor, logical-plan, optimizer, parser, physical-plan, row-data, scalar, sql-types |
+| extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, binding, codegen, executor, logical-plan, optimizer, parser, scalar, sql, sql-types, table-access, table-scan, transactions |
 | rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, parser, sql-types |
 | rust/sql-nio | `rust/service/sql-nio` | `sql-nio` | compression, config, sql-session |
 | extracted | `rust/shared/row-data` | `row-data` | sql-decimal, sql-types |
@@ -62,10 +63,9 @@ All paths in the following table start at `rust/`. Files under `src/` are Rust m
 |---|---|---|
 | `service/sql-nio/src/native_dispatch.rs::dispatch` | `service/session/src/native_connection.rs::native_query`, then `execute_sql` | COM_QUERY payload and authenticated connection → SQL bytes and session SQL mode |
 | `NativeConnection::execute_sql` | `sql/parser/src/parser.rs::parse` | bytes, mode and stack bounds → `Result<Parsed, ParseFailure>` containing the syntax root or diagnostic |
-| `service/session/src/statement/select.rs::prepare` | `Input::resolve`, `service/session/src/native_catalog/mod.rs`, then `sql/binding/src/lib.rs::bind_logical_query` | syntax, session database and authorized catalog snapshot → `logical_plan::LogicalQuery` with relation IDs, column IDs and typed expressions |
-| `statement::single_table::plan` and `statement::join::plan` | `sql/optimizer/src/lib.rs::optimize_table` or `optimize_join`, via `optimizer/src/rewrite.rs` | logical query and catalog index eligibility → `OptimizedQuery` with rewritten predicates and the selected scan, key lookup or index nested-loop strategy |
-| `statement::single_table::plan` and `statement::join::plan` | `sql/codegen/src/lib.rs::generate` and `codegen/src/program.rs::Lowering` | optimized query, authorized table handles and scan column order → slot-bound expression program and `PhysicalQuery` |
-| `select::Plan::execute` | `sql/executor/src/execute.rs::execute` | physical Limit/Project/read tree, statement reader and encoder → instantiated operators and pulled batches |
+| `service/session/src/statement/select.rs::prepare` | `sql::prepare_select` | syntax, session database and an authorized catalog adapter → a SELECT plan and type information |
+| `sql/src/select.rs::prepare_select` | binder, optimizer, then codegen | bound expressions and relations → access strategy → executable physical plan |
+| `SelectPlan::execute` or `execute_encoded` | `sql/executor/src/execute.rs::execute` | physical plan and statement reader → typed batches or batches formatted by a caller-provided encoder |
 | Cursor, filter and project operators | `sql/expr` and `shared/row-data` | typed scalar program over a borrowed `Row` → predicate truth and projected values |
 | Point, scan, index join and partition operators | `service/session/src/native_transaction/reader.rs` and `storage.rs` | `StatementReader` requests → statement/cursor handles, `table_scan::ScanRequest`, borrowed rows |
 | Session statement adapter | `transaction/transactions`, `catalog/table-access`, storage engine CXX | savepoint and read snapshot → primary-key/secondary-index/partition storage operations |
@@ -73,9 +73,22 @@ All paths in the following table start at `rust/`. Files under `src/` are Rust m
 
 The logical-plan crate owns the recursive expression and predicate types in `expression.rs`. The query and relation graph live in `lib.rs`. It reuses parser enums for operator and function descriptors. The native binder leaves singleton membership, constant-range normalization and conjunction splitting for optimizer. The shared predicate rule functions also serve existing non-native binder clients, which retain their historical normalization. The session adapters authorize tables, resolve index names and attach wire metadata. Codegen resolves column IDs to slots, builds the scalar program and instantiates the physical plan description. The executor creates and pulls its operators against that description. Storage converts shared values to write cells and transactions own savepoints and rollback.
 
-The read pipeline invokes four crates through the session. Binder depends on logical-plan. Optimizer depends on logical-plan and row-data. Codegen depends on optimizer, logical-plan, expr and physical-plan. Executor depends on physical-plan, expr and row-data. Neither a slot number nor a physical operator is needed to choose the index nested loop.
+The `sql` crate orchestrates native SELECT planning and execution. Session supplies an authorized catalog and a statement reader. The MySQL service supplies text value encoding and writes packets. Internal callers can use `SelectPlan::execute` to receive typed values. Binder depends on logical-plan. Optimizer depends on logical-plan and row-data. Codegen depends on optimizer, logical-plan, expr and physical-plan. Executor depends on physical-plan, expr and row-data. Neither a slot number nor a physical operator is needed to choose the index nested loop.
 
 DDL, writes and prepared command handling have their own session paths. The WAL polling worker that depends on engine handles still lives under `storage/storage-io/src/bridge/standby_log_poll.rs`. Their behavior is outside this SELECT replay.
+
+## Parser and binding ownership
+
+Parser projection accessors expose the expression, explicit alias and source span. Binding computes result column names and alias visibility. The parameterization pass still derives parameterized projection templates because its output is consumed by digest and prepared-statement paths.
+
+| Surface | Production consumers | Ownership and migration |
+| --- | --- | --- |
+| Parsing, scanning, statement splitting and AST access | Session dispatch, binding, SQL commands, PL compiler | Parser owns syntax and source positions. |
+| SELECT output names and alias resolution | Binding and result metadata consumers | Binding owns the naming rules. Explicit alias and source text come from parser. |
+| Cast targets and type declaration constraints | Query binding, SQL commands and PL compiler | Preserve syntax extraction in parser. Move type defaults and validation into the shared type semantics used by all three callers. Temporal casts also have a parser-internal caller in embedded SQL inspection. |
+| Literal classification, SQL rewriting and parameterization | SQL command digest, PL, query binding | Keep the transformation separate from catalog-backed binding. Identify the output contract for each caller before moving it. |
+| DDL, accounts, session commands, routines and embedded SQL | SQL command, session, PL compiler | Parser describes the written command. The owning consumer applies catalog and session policy. |
+| Fulltext, vector, JSON, hints and index shapes | Binding and native planning | Parser exposes written options and arguments. Binding resolves them. Optimizer owns execution eligibility and access selection. |
 
 ## Build and replay record
 

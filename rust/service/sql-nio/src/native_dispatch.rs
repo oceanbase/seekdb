@@ -218,6 +218,7 @@ fn dispatch(
                 MAX_BUFFERED_REPLY,
                 &mut rows,
                 &mut stream,
+                &mut crate::select_encoder::TextEncoder(MAX_BUFFERED_REPLY),
             );
             if let Some(error) = stream.error {
                 return Err(error);
