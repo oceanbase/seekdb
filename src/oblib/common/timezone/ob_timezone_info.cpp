@@ -412,16 +412,12 @@ int ObTimeZoneInfoPos::compare_upgrade(const ObTimeZoneInfoPos &other, bool &is_
       || OB_UNLIKELY(default_type_ != other.get_default_trans_type())
       || OB_UNLIKELY(tz_tran_types.count() > other_type.count())) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("time zone reload changed the zone identity or default rule, or removed transitions",
-              "zone", get_tz_name(), K_(tz_id), "requested_id", other.get_tz_id(),
-              K_(default_type), "requested_default", other.get_default_trans_type(),
-              "active_count", tz_tran_types.count(), "requested_count", other_type.count(), KR(ret));
+    LOG_ERROR("it should not happened", KPC(this), K(other), K(ret));
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < tz_tran_types.count(); i++) {
       if (OB_UNLIKELY(other_type[i] != tz_tran_types[i])) {
         ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("time zone reload changed an existing transition", "zone", get_tz_name(),
-                  "active", tz_tran_types[i], "requested", other_type[i], KR(ret));
+        LOG_ERROR("it should not happened", K(other_type[i]), K(tz_tran_types[i]), K(ret));
       }
     }
 
