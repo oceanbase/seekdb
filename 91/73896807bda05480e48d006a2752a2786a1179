@@ -1,0 +1,14 @@
+src/oblib/lib/utility/ob_print_utils.h
+  h_a1f5dc757e55fc 422
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9173896807bda05480e48d006a2752a2786a1179",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}

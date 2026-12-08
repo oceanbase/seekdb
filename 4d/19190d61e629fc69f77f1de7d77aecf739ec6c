@@ -1,0 +1,21 @@
+sign-msi.ps1
+  s_b93b8c39533497::t_9630fcf8ee474e 1-90
+remove-memory-limit.ps1
+  s_b93b8c39533497::t_3ff06e7e869687 1-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d19190d61e629fc69f77f1de7d77aecf739ec6c",
+  "prompts": {},
+  "sessions": {
+    "s_b93b8c39533497": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a234ea-bf1a-7601-8baf-80e85b516315",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "zx534097 <zx534097@oceanbase.com>"
+    }
+  }
+}

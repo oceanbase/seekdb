@@ -1,0 +1,22 @@
+.bazelrc
+  h_a1f5dc757e55fc 35
+bazel/third_party/repositories.bzl
+  h_a1f5dc757e55fc 17
+bazel/third_party/targets.bzl
+  h_a1f5dc757e55fc 92-100
+deps.lock.json
+  h_a1f5dc757e55fc 250-283
+deps/init/prepare.py
+  h_a1f5dc757e55fc 90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "158424da74567c6ee53c3a65c6fd0de231f44a79",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
