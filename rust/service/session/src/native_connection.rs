@@ -35,7 +35,7 @@ use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
 mod session_commands;
 mod transactions;
-use transactions::{commit_open_connection, with_transaction};
+use transactions::{commit_open_connection, SessionStatementHost};
 
 enum PreparedStatement {
     Projection,
@@ -121,6 +121,7 @@ impl NativeConnection {
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
         encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
@@ -128,7 +129,7 @@ impl NativeConnection {
         if let Some(reply) = self.transaction_command(parser::transaction_command(transaction), timeout) {
             return reply;
         }
-        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink, encoder)
+        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink, encoder, mysql_port)
     }
 
     fn execute_sql(
@@ -136,12 +137,13 @@ impl NativeConnection {
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
         encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
         };
         let root = parsed.root();
-        if let Some(reply) = self.session_command(root, sql, out) {
+        if let Some(reply) = self.session_command(root, sql, out, mysql_port) {
             return reply;
         }
         let explained = root.explained_select();
@@ -161,24 +163,21 @@ impl NativeConnection {
             let in_transaction = self.transaction.is_some() || !autocommit;
             let deadline = std::time::Instant::now() + timeout;
             let mut started = false;
-            let result = with_transaction(&self.session, &mut self.transaction, autocommit, timeout,
-                self.closed.as_deref(), |transaction| {
-                    let mut statement = transaction.statement(&self.session)?;
-                    let result = select::execute(plan, &mut statement, response_budget, encoder, self.closed.as_deref(), |fields, rows| {
+            let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+            let result = sql::run_statement(&host, &mut self.transaction, autocommit, |statement| {
+                select::execute(plan, statement, response_budget, encoder, host.closed, |fields, rows| {
+                    if !started {
+                        started = sink.begin(fields, in_transaction, autocommit, deadline);
                         if !started {
-                            started = sink.begin(fields, in_transaction, autocommit, deadline);
-                            if !started {
-                                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-                            }
-                        }
-                        if !sink.rows(&rows) {
                             return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
                         }
-                        Ok(())
-                    });
-                    let finish = statement.finish();
-                    result.and_then(|fields| finish.map(|()| fields))
-                });
+                    }
+                    if !sink.rows(&rows) {
+                        return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+                    }
+                    Ok(())
+                })
+            });
             return match result {
                 Ok(fields) if !started
                     && !sink.begin(&fields, self.transaction.is_some(), autocommit, deadline) =>
@@ -212,12 +211,9 @@ impl NativeConnection {
             Ok(plan) => plan,
             Err(error) => return query_error(error),
         };
-        let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
-            timeout, self.closed.as_deref(), |transaction| {
-            let mut statement = transaction.statement(&self.session)?;
-            let result = write::execute(plan, &mut statement);
-            let finish = statement.finish();
-            result.and_then(|counts| finish.map(|()| counts))
+        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+        let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
+            write::execute(plan, statement)
         });
         result.map_or_else(execution_error, |(matched, changed)| Reply {
             matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
@@ -293,9 +289,12 @@ impl NativeConnection {
         };
         let key = key.filter(|value| plan.layout.columns[0].data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
-            let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
-                self.variables.timeout(60_000_000), self.closed.as_deref(),
-                |transaction| point_read(&self.session, transaction, plan, key, row, encoder, self.closed.as_deref()));
+            let host = SessionStatementHost {
+                session: &self.session, timeout: self.variables.timeout(60_000_000), closed: self.closed.as_deref(),
+            };
+            let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
+                point_read(statement, plan, key, row, encoder, host.closed)
+            });
             if let Err(error) = result {
                 return execution_error(error);
             }
@@ -370,24 +369,19 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 }
 
 fn point_read(
-    session: &Session, transaction: &mut ActiveTransaction, plan: &PointSelect,
+    statement: &mut crate::native_transaction::Statement<'_, '_>, plan: &PointSelect,
     key: i64, out: &mut NativePointRow,
     encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
-    let mut statement = transaction.statement(session)?;
     let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(
-        &mut statement, closed, &plan.layout,
+        statement, closed, &plan.layout,
     );
-    let result = executor::execute_point(
-        &plan.plan, key, &mut reader, encoder,
-    ).map(|row| {
-        if let Some(row) = row {
-            *out = row;
-        }
-    });
-    let result = statement.record_failure(result);
-    result.and(statement.finish())
+    let result = executor::execute_point(&plan.plan, key, &mut reader, encoder)?;
+    if let Some(row) = result {
+        *out = row;
+    }
+    Ok(())
 }
 
 pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {

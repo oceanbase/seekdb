@@ -17,6 +17,8 @@
 mod ddl;
 mod select;
 mod write;
+mod transaction;
+pub use transaction::{run_statement, StatementHost};
 pub use ddl::{prepare_ddl, DdlStatement};
 pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
 pub use write::{prepare_write, MutationPlan, WriteColumn, WriteKind, WriteTable};

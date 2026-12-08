@@ -18,7 +18,7 @@ use parser::{Node, NodeKind};
 
 impl NativeConnection {
     pub(super) fn session_command(
-        &mut self, root: &Node, sql: &[u8], out: &mut NativeTextResult,
+        &mut self, root: &Node, sql: &[u8], out: &mut NativeTextResult, mysql_port: impl Fn() -> u16,
     ) -> Option<Reply> {
         if let Some((charset, collation)) = parser::set_names(root) {
             // Admission pins the native connection's UTF-8 profile. Only a
@@ -46,7 +46,7 @@ impl NativeConnection {
             self.variables = next;
             return Some(reply(Code::Ok));
         }
-        if let Some(result) = self.variables.project(root, sql) {
+        if let Some(result) = self.variables.project(root, sql, mysql_port) {
             return Some(match result {
                 Ok(result) => {
                     *out = result;

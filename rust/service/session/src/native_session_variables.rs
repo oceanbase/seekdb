@@ -230,11 +230,12 @@ impl SessionVariables {
         Ok(next)
     }
 
-    /// Recognize standalone system-variable projections.
+    /// Recognize standalone projections backed by session or instance settings.
     pub(crate) fn project(
         self,
         root: &Node,
         sql: &[u8],
+        mysql_port: impl Fn() -> u16,
     ) -> Option<Result<NativeTextResult, VariableError>> {
         let query = root.as_query()?;
         if !query.has_only_projection_source_filter()
@@ -245,7 +246,10 @@ impl SessionVariables {
         }
         if !query
             .projections()
-            .any(|projection| projection.expression().kind() == NodeKind::SystemVariable)
+            .any(|projection| {
+                let expression = projection.expression();
+                expression.kind() == NodeKind::SystemVariable || is_mysql_port(expression)
+            })
         {
             return None;
         }
@@ -256,12 +260,17 @@ impl SessionVariables {
             };
             for projection in query.projections() {
                 let expression = projection.expression();
-                if expression.kind() != NodeKind::SystemVariable
-                    || expression::variable_scope(expression) == VariableScope::Global
-                {
-                    return Err(VariableError::Unsupported);
-                }
-                let variable = Variable::named(expression::variable_name(expression).as_bytes())?;
+                let value = if is_mysql_port(expression) {
+                    i64::from(mysql_port())
+                } else {
+                    if expression.kind() != NodeKind::SystemVariable
+                        || expression::variable_scope(expression) == VariableScope::Global
+                    {
+                        return Err(VariableError::Unsupported);
+                    }
+                    let variable = Variable::named(expression::variable_name(expression).as_bytes())?;
+                    variable.read(self)
+                };
                 let span = expression.span();
                 let name = match projection.alias() {
                     Some(alias) => alias.as_text(),
@@ -283,7 +292,7 @@ impl SessionVariables {
                     is_unsigned: false,
                 });
                 row.cells.push(NativeTextCell {
-                    bytes: variable.read(self).to_string().into_bytes(),
+                    bytes: value.to_string().into_bytes(),
                     is_null: false,
                 });
             }
@@ -291,4 +300,10 @@ impl SessionVariables {
             Ok(out)
         })())
     }
+}
+
+
+fn is_mysql_port(expression: &Node) -> bool {
+    expression.unqualified_function()
+        .is_some_and(|(name, args)| name.eq_ignore_ascii_case("mysql_port") && args.is_empty())
 }

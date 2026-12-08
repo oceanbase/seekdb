@@ -387,11 +387,6 @@ impl Statement<'_, '_> {
         Ok(())
     }
 
-    pub(crate) fn record_failure<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {
-        self.failed |= result.is_err();
-        result
-    }
-
     fn load_layout(&mut self, table: &Table) -> Result<NativeRowLayout, ExecutionError> {
         let layout = self.session.catalog().and_then(|mut catalog| {
             let columns = catalog.columns(table)?;
@@ -456,7 +451,11 @@ impl Statement<'_, '_> {
     }
 
     pub fn finish(self) -> Result<(), ExecutionError> {
-        self.inner.finish(!self.failed).map_err(transaction_error)
+        self.finish_statement(true)
+    }
+
+    pub(crate) fn finish_statement(self, succeeded: bool) -> Result<(), ExecutionError> {
+        self.inner.finish(succeeded && !self.failed).map_err(transaction_error)
     }
 
     fn require_row_storage(

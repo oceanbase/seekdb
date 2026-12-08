@@ -182,3 +182,87 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     assert_eq!(columns[0].name, b"n");
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum TransactionFailure {
+    Duplicate,
+    Finish,
+    Commit,
+    Rollback,
+}
+
+#[derive(Default)]
+struct TransactionHost {
+    trace: std::cell::RefCell<Vec<&'static str>>,
+    fail_finish: bool,
+    fail_commit: bool,
+}
+
+impl crate::StatementHost for TransactionHost {
+    type Transaction = ();
+    type Statement<'txn> = &'txn mut ();
+    type Error = TransactionFailure;
+
+    fn begin(&self) -> Result<(), Self::Error> {
+        self.trace.borrow_mut().push("begin");
+        Ok(())
+    }
+
+    fn begin_statement<'txn>(&self, transaction: &'txn mut ()) -> Result<&'txn mut (), Self::Error> {
+        self.trace.borrow_mut().push("savepoint");
+        Ok(transaction)
+    }
+
+    fn finish_statement(&self, _: &mut (), succeeded: bool) -> Result<(), Self::Error> {
+        self.trace.borrow_mut().push(if succeeded { "finish" } else { "rollback to savepoint" });
+        if self.fail_finish { Err(TransactionFailure::Finish) } else { Ok(()) }
+    }
+
+    fn commit(&self, _: ()) -> Result<(), Self::Error> {
+        self.trace.borrow_mut().push("commit");
+        if self.fail_commit { Err(TransactionFailure::Commit) } else { Ok(()) }
+    }
+
+    fn rollback(&self, _: ()) -> Result<(), Self::Error> {
+        self.trace.borrow_mut().push("rollback");
+        Err(TransactionFailure::Rollback)
+    }
+}
+
+#[test]
+fn autocommit_finishes_the_statement_before_committing() {
+    let host = TransactionHost { fail_commit: true, ..Default::default() };
+    let mut active = None;
+
+    let result = crate::run_statement(&host, &mut active, true, |_| Ok(7));
+
+    assert_eq!(result, Err(TransactionFailure::Commit));
+    assert!(active.is_none());
+    assert_eq!(host.trace.into_inner(), ["begin", "savepoint", "finish", "commit"]);
+}
+
+#[test]
+fn autocommit_preserves_the_statement_error_during_cleanup() {
+    let host = TransactionHost { fail_finish: true, ..Default::default() };
+    let mut active = None;
+
+    let result = crate::run_statement(&host, &mut active, true, |_| Err::<(), _>(TransactionFailure::Duplicate));
+
+    assert_eq!(result, Err(TransactionFailure::Duplicate));
+    assert!(active.is_none());
+    assert_eq!(host.trace.into_inner(), ["begin", "savepoint", "rollback to savepoint", "rollback"]);
+}
+
+#[test]
+fn disabled_autocommit_keeps_the_transaction_after_a_failed_statement() {
+    let host = TransactionHost::default();
+    let mut active = None;
+
+    let failed = crate::run_statement(&host, &mut active, false, |_| Err::<(), _>(TransactionFailure::Duplicate));
+    let next = crate::run_statement(&host, &mut active, false, |_| Ok(7));
+
+    assert_eq!(failed, Err(TransactionFailure::Duplicate));
+    assert_eq!(next, Ok(7));
+    assert_eq!(active, Some(()));
+    assert_eq!(host.trace.into_inner(), ["begin", "savepoint", "rollback to savepoint", "savepoint", "finish"]);
+}

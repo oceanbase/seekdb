@@ -64,6 +64,5 @@ pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<
 
 pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
-    let result = plan.execute(&mut crate::native_transaction::writer::WriteStatement(statement), &storage);
-    statement.record_failure(result)
+    plan.execute(&mut crate::native_transaction::writer::WriteStatement(statement), &storage)
 }

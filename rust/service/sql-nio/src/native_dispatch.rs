@@ -219,6 +219,7 @@ fn dispatch(
                 &mut rows,
                 &mut stream,
                 &mut crate::result_encoder::TextEncoder(MAX_BUFFERED_REPLY),
+                crate::native_listener::native_listener_port,
             );
             if let Some(error) = stream.error {
                 return Err(error);

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
-use crate::native_catalog::Session;
+use crate::{native_catalog::Session, native_transaction::Statement};
 use parser::TransactionCommand;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -51,21 +51,40 @@ impl NativeConnection {
     }
 }
 
-pub(super) fn with_transaction<T>(
-    session: &Session, active: &mut Option<ActiveTransaction>, autocommit: bool, timeout: Duration,
-    closed: Option<&AtomicBool>,
-    operation: impl FnOnce(&mut ActiveTransaction) -> Result<T, ExecutionError>,
-) -> Result<T, ExecutionError> {
-    if let Some(transaction) = active {
-        return operation(transaction);
+pub(super) struct SessionStatementHost<'a> {
+    pub session: &'a Session,
+    pub timeout: Duration,
+    pub closed: Option<&'a AtomicBool>,
+}
+
+impl<'session> sql::StatementHost for SessionStatementHost<'session> {
+    type Transaction = ActiveTransaction;
+    type Statement<'txn> = Statement<'txn, 'session>;
+    type Error = ExecutionError;
+
+    fn begin(&self) -> Result<Self::Transaction, Self::Error> {
+        ActiveTransaction::begin(self.session, self.timeout)
     }
-    let mut transaction = ActiveTransaction::begin(session, timeout)?;
-    if !autocommit {
-        return operation(active.insert(transaction));
+
+    fn begin_statement<'txn>(&self, transaction: &'txn mut Self::Transaction)
+        -> Result<Self::Statement<'txn>, Self::Error>
+    {
+        transaction.statement(self.session)
     }
-    let result = operation(&mut transaction)?;
-    commit_open_connection(transaction, closed)?;
-    Ok(result)
+
+    fn finish_statement(&self, statement: Self::Statement<'_>, succeeded: bool)
+        -> Result<(), Self::Error>
+    {
+        statement.finish_statement(succeeded)
+    }
+
+    fn commit(&self, transaction: Self::Transaction) -> Result<(), Self::Error> {
+        commit_open_connection(transaction, self.closed)
+    }
+
+    fn rollback(&self, transaction: Self::Transaction) -> Result<(), Self::Error> {
+        transaction.rollback()
+    }
 }
 
 pub(super) fn commit_open_connection(
