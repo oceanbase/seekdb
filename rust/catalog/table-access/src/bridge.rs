@@ -1025,6 +1025,7 @@ pub(crate) mod ffi {
         ) -> i32;
         fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
+        fn erase_catalog_prefix(self: Pin<&mut EngineStatement>, layouts: &[CatalogLayout], prefix: i64) -> i32;
         fn register_catalog_change(self: Pin<&mut EngineStatement>) -> i32;
         type CatalogRowBatch;
         fn insert_catalog_rows(

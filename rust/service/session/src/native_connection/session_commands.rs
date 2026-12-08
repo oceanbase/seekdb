@@ -47,8 +47,8 @@ impl NativeConnection {
                 rows: self.warnings.iter()
                     .skip(usize::try_from(offset).unwrap_or(usize::MAX))
                     .take(usize::try_from(count).unwrap_or(usize::MAX))
-                    .map(|(code, message)| NativeTextRow { cells: vec![
-                        cell(b"Warning".to_vec()), cell(code.to_string().into_bytes()), cell(message.clone()),
+                    .map(|warning| NativeTextRow { cells: vec![
+                        cell(warning.level.to_vec()), cell(warning.code.to_string().into_bytes()), cell(warning.message.clone()),
                     ] })
                     .collect(),
             },

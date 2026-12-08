@@ -270,7 +270,7 @@ fn integer_id(id: u64) -> Result<i64> {
     i64::try_from(id).map_err(|_| Error::InvalidData)
 }
 
-fn layouts(statement: &Statement<'_>, tables: &[CatalogTable]) -> Result<Vec<CatalogLayout>> {
+pub(crate) fn layouts(statement: &Statement<'_>, tables: &[CatalogTable]) -> Result<Vec<CatalogLayout>> {
     let reader = statement.reader();
     tables
         .iter()
@@ -283,7 +283,7 @@ fn layouts(statement: &Statement<'_>, tables: &[CatalogTable]) -> Result<Vec<Cat
         .collect()
 }
 
-fn insert_fields(
+pub(crate) fn insert_fields(
     statement: &mut Statement<'_>,
     layouts: &[CatalogLayout],
     fields: &[(&str, FieldValue<'_>)],

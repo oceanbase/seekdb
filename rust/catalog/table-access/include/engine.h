@@ -248,6 +248,7 @@ public:
   int32_t create_savepoint(int64_t &savepoint) noexcept;
   int32_t rollback_to_savepoint(int64_t savepoint) noexcept;
   int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
+  int32_t erase_catalog_prefix(rust::Slice<const CatalogLayout> layouts, int64_t prefix) noexcept;
   int32_t register_catalog_change() noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_catalog_fields(rust::Slice<const CatalogLayout> layouts,

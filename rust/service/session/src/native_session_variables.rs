@@ -324,7 +324,7 @@ fn version_comment() -> Result<Vec<u8>, VariableError> {
     .map_err(|error| VariableError::Engine(error.code()))
 }
 
-fn system_variable_at<T>(
+pub(crate) fn system_variable_at<T>(
     statement: &ReadStatement<'_>,
     version: i64,
     name: &[u8],

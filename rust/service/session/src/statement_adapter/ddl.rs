@@ -17,7 +17,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parser::{CreateTableSyntax, Node};
+use parser::{CreateTableSyntax, Node, TableNameSyntax};
 use sql::DdlStatement;
 use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition};
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
@@ -26,12 +26,12 @@ use table_access::publication::{CatalogEdit, CatalogWriter, reserve_tablets};
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
     allocate_native_object_id, allocate_native_schema_revision, create_native_tablet, lock_native_index_base,
-    physical_schema_version, refresh_physical_catalog,
+    physical_schema_version, refresh_physical_catalog, remove_native_tablets,
 };
 use crate::native_catalog::{
-    Access, CatalogError, LOCAL_TENANT_ID, Session, adapt_column, name_matches, storage_column,
+    Access, Catalog, CatalogError, LOCAL_TENANT_ID, Session, Table, adapt_column, name_matches, storage_column,
 };
-use crate::native_connection::{QUERY_INTERRUPTED, disconnected};
+use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, disconnected};
 use super::QueryError;
 use crate::native_transaction::backfill_native_index;
 
@@ -43,13 +43,18 @@ fn check_storage(code: i32) -> table_access::Result<()> {
 
 pub(crate) enum Plan<'sql> {
     Relation(CreatePlan),
+    Drop { names: Vec<DropTarget>, sql: &'sql [u8], if_exists: bool },
     Database { name: Vec<u8>, sql: &'sql [u8], if_not_exists: bool },
 }
 
 impl Plan<'_> {
-    pub(crate) fn execute(&self, session: &Session, timeout_us: i64, closed: Option<&AtomicBool>) -> i32 {
+    pub(crate) fn execute(&self, session: &Session, timeout_us: i64, closed: Option<&AtomicBool>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> i32 {
         match self {
             Self::Relation(plan) => publish_native_table(session, plan, timeout_us, closed),
+            Self::Drop { names, sql, if_exists } =>
+                publish_drop(session, names, sql, *if_exists, timeout_us, closed, diagnostics),
             Self::Database { name, sql, if_not_exists } => publish_database(session, name, sql, *if_not_exists, timeout_us, closed),
         }
     }
@@ -60,6 +65,17 @@ pub(crate) fn bind<'sql>(
 ) -> Result<Option<Plan<'sql>>, QueryError> {
     match ddl {
         DdlStatement::CreateTable(ddl) => bind_create(session, ddl.syntax, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::DropTables { relations, if_exists } => {
+            let names: Vec<_> = relations.iter().map(|name| {
+                let name = TableNameSyntax::from_relation(name);
+                DropTarget {
+                    database: name.database.map(|database| database.as_text().to_vec()),
+                    table: name.table.as_text().to_vec(),
+                }
+            }).collect();
+            resolve_drop_targets(&mut session.catalog()?, &names, if_exists)?;
+            Ok(Some(Plan::Drop { names, sql, if_exists }))
+        }
         DdlStatement::CreateIndex(index) => bind_create_index(session, index, sql).map(|plan| plan.map(Plan::Relation)),
         DdlStatement::CreateDatabase { name, if_not_exists } => {
             let (name, exists) = session.catalog()?.create_database_target(name)?;
@@ -68,6 +84,98 @@ pub(crate) fn bind<'sql>(
             }
             Ok(Some(Plan::Database { name, sql, if_not_exists }))
         }
+    }
+}
+
+pub(crate) struct DropTarget {
+    database: Option<Vec<u8>>,
+    table: Vec<u8>,
+}
+
+fn resolve_drop_targets(
+    catalog: &mut Catalog<'_>, names: &[DropTarget], if_exists: bool,
+) -> Result<(Vec<Table>, Vec<Diagnostic>), CatalogError> {
+    let mut tables = Vec::<Table>::new();
+    let mut notes = Vec::new();
+    for target in names {
+        match catalog.resolve(target.database.as_deref(), &target.table, Access::Drop) {
+            Ok(table) if tables.iter().any(|other| other.id() == table.id()) => (),
+            Ok(table) => tables.push(table),
+            Err(CatalogError::UnknownTable) => {
+                let database = catalog.authorize_drop(target.database.as_deref(), &target.table)?;
+                if !if_exists {
+                    return Err(CatalogError::Engine(-5201));
+                }
+                let mut message = b"Unknown table '".to_vec();
+                message.extend_from_slice(&database);
+                message.push(b'.');
+                message.extend_from_slice(&target.table);
+                message.push(b'\'');
+                notes.push(Diagnostic { level: b"Note", code: 1051, message });
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((tables, notes))
+}
+
+fn publish_drop(
+    session: &Session, names: &[DropTarget], sql: &[u8], if_exists: bool,
+    timeout_us: i64, closed: Option<&AtomicBool>, diagnostics: &mut Vec<Diagnostic>,
+) -> i32 {
+    use catalog_metadata::revision::StoredValue;
+    use table_access::{catalog::committed_schema_version, read_transaction, Error};
+
+    let publish = || -> table_access::Result<Vec<Diagnostic>> {
+        let (expires, deadline) = publication_deadlines(timeout_us)?;
+        let cancelled = || check_connected(closed);
+        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let mut catalog = session.catalog().map_err(publication_error)?;
+        let (mut tables, notes) = resolve_drop_targets(&mut catalog, names, if_exists)
+            .map_err(|error| match error {
+                CatalogError::AccessDenied => Error::Engine(-5171),
+                CatalogError::NoDatabase => Error::Engine(-5134),
+                CatalogError::UnknownDatabase => Error::Engine(-5154),
+                CatalogError::UnsupportedTable => Error::Unsupported,
+                other => publication_error(other),
+            })?;
+        if tables.is_empty() {
+            return Ok(notes);
+        }
+        let recycle_disabled = read_transaction(|statement| {
+            let version = committed_schema_version(statement)?;
+            let value = crate::native_session_variables::system_variable_at(
+                statement, version, b"recyclebin", |value| Some(value.to_vec()),
+            )?;
+            Ok(matches!(value, Some(StoredValue::Value(value)) if value == b"0" || value.eq_ignore_ascii_case(b"off")))
+        })?;
+        if !recycle_disabled {
+            return Err(Error::Unsupported);
+        }
+        tables.sort_by_key(|table| table.id());
+        let published = writer.publish(deadline, allocate_revision, |catalog| {
+            for table in &tables {
+                check_storage(lock_native_index_base(
+                    table_access::point_adapter::statement(catalog.statement()), table.id(),
+                ))?;
+            }
+            let mut tablets = Vec::new();
+            for table in &tables {
+                tablets.extend(catalog.drop_table(ObjectId(table.id()), table.version(), sql)?);
+            }
+            check_storage(remove_native_tablets(
+                table_access::point_adapter::statement(catalog.statement()), &tablets,
+            ))
+        }, cancelled)?;
+        refresh_committed(published, deadline)?;
+        Ok(notes)
+    };
+    match publish() {
+        Ok(notes) => {
+            diagnostics.extend(notes);
+            0
+        }
+        Err(error) => error.code(),
     }
 }
 

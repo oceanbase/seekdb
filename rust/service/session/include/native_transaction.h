@@ -107,6 +107,8 @@ int32_t allocate_native_object_id(int64_t deadline, uint64_t &id) noexcept;
 int32_t allocate_native_schema_revision(int64_t &version) noexcept;
 int32_t create_native_tablet(table_access::EngineStatement &statement, const NativeCreateTable &request,
     rust::Slice<const uint8_t> catalog_name, uint64_t id, uint64_t tablet, int64_t version) noexcept;
+int32_t remove_native_tablets(table_access::EngineStatement &statement,
+    rust::Slice<const uint64_t> tablets) noexcept;
 int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept;
 int32_t refresh_physical_catalog(int64_t expected_version, int64_t deadline) noexcept;
 

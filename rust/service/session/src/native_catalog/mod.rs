@@ -93,6 +93,7 @@ pub enum Access {
     Delete,
     Create,
     Index,
+    Drop,
 }
 
 impl Access {
@@ -105,6 +106,7 @@ impl Access {
             Self::Delete => 1 | 8,
             Self::Create => 16,
             Self::Index => 32,
+            Self::Drop => 64,
         }
     }
 }
@@ -500,6 +502,20 @@ impl<S: SnapshotSource> Catalog<'_, S> {
             return Err(CatalogError::StaleCatalog);
         }
         Ok(())
+    }
+
+    pub(crate) fn authorize_drop(
+        &mut self, database: Option<&[u8]>, table: &[u8],
+    ) -> Result<Vec<u8>, CatalogError> {
+        if !valid_identifier(table) {
+            return Err(CatalogError::InvalidIdentifier);
+        }
+        let database = self.database(database)?;
+        let name = if self.stamp.case_sensitive { table.to_vec() } else { table.to_ascii_lowercase() };
+        if self.permissions(&database.name, Some(&name))? & Access::Drop.mask() == 0 {
+            return Err(CatalogError::AccessDenied);
+        }
+        Ok(database.name)
     }
 
     pub fn resolve(

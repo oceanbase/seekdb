@@ -54,10 +54,16 @@ pub struct NativeConnection {
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
-    warnings: Vec<(u16, Vec<u8>)>,
+    warnings: Vec<Diagnostic>,
     statement_insert_id: u64,
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
+}
+
+pub(crate) struct Diagnostic {
+    pub(crate) level: &'static [u8],
+    pub(crate) code: u16,
+    pub(crate) message: Vec<u8>,
 }
 
 pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
@@ -228,7 +234,7 @@ impl NativeConnection {
                 }
             }
             if let Some(request) = request {
-                let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
+                let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut self.warnings);
                 if code != 0 {
                     return execution_error(ExecutionError::Engine(code));
                 }
@@ -237,7 +243,7 @@ impl NativeConnection {
                 let mut message = b"Unknown storage engine '".to_vec();
                 message.extend_from_slice(name);
                 message.push(b'\'');
-                (1286, message)
+                Diagnostic { level: b"Warning", code: 1286, message }
             }));
             return reply(Code::Ok);
         }

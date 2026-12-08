@@ -223,6 +223,62 @@ impl<'tx> CatalogEdit<'_, 'tx> {
         Ok(relation)
     }
 
+    /// Stage deletion of one ordinary table and its local indexes.
+    /// The caller must remove the resulting tablets in this same transaction.
+    pub fn drop_table(&mut self, id: ObjectId, expected: i64, sql: &[u8]) -> Result<Vec<u64>> {
+        use crate::relations::Relation;
+        use crate::table_drop;
+        use crate::tables::{auxiliary_tables, AuxiliaryTableKind};
+
+        self.require_table(id, expected)?;
+        let statement = Statement::from_handle(self.statement.handle());
+        let reader = statement.reader();
+        for relation in [Relation::ForeignKey, Relation::Constraint, Relation::Trigger] {
+            relation.visit_live(&reader, id.0, self.base_version, |_| Err(Error::Unsupported))?;
+        }
+
+        let auxiliaries = auxiliary_tables(&reader, id.0, self.base_version)?;
+        if auxiliaries.iter().any(|table| !matches!(table.kind, AuxiliaryTableKind::Index) || table.index_type != 1) {
+            return Err(Error::Unsupported);
+        }
+        let mut ids: Vec<_> = auxiliaries.into_iter().map(|table| table.id).collect();
+        ids.push(id.0);
+        let mut objects = Vec::with_capacity(ids.len());
+        visit_definitions(&reader, self.base_version, Some(&ids), |table| {
+            let supported = if table.id == id.0 {
+                table.is_index_organized()
+            } else {
+                table.is_available_index() && table.data_table == id.0
+            };
+            if !supported || table.is_partitioned() || table.is_user_hidden() || table.tablet == 0 {
+                return Err(Error::Unsupported);
+            }
+            objects.push(table_drop::Relation {
+                id: table.id,
+                database: table.database,
+                owner: if table.id == id.0 { 0 } else { id.0 },
+                name: table.name.to_vec(),
+                tablet: table.tablet,
+            });
+            Ok(())
+        })?;
+        if objects.len() != ids.len() {
+            return Err(STALE);
+        }
+        objects.sort_by_key(|object| object.id == id.0);
+
+        let mut tablets = Vec::with_capacity(objects.len());
+        for object in objects {
+            let revision = self.next_revision()?;
+            let mut statement = Statement::from_handle(self.statement.handle());
+            table_drop::stage(&mut statement, &object, revision, sql)?;
+            crate::catalog::delete_tablet_mappings(&mut statement, &[object.tablet])?;
+            crate::catalog::append_tablet_tombstones(&mut statement, revision, &[object.tablet])?;
+            tablets.push(object.tablet);
+        }
+        Ok(tablets)
+    }
+
     fn next_revision(&mut self) -> Result<i64> {
         let next = (self.allocate_revision)()?;
         if next <= self.version {
