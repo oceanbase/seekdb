@@ -1,16 +1,17 @@
 ---
 name: submit-pull-request
-description: Prepare, describe, submit, and update seekdb pull requests with concrete root cause, before/after verification evidence, explicit platform and version scope, and honest merge rationale. Use for preparing, opening, or updating a seekdb pull request, filling the pull request template, or organizing a PR summary; not for reviewing another author's pull request.
+description: Prepare, describe, submit, and update seekdb pull requests for features, engineering tasks, and bug fixes. Use when opening a PR, filling its template, or updating its description and verification evidence.
 ---
 
 # SeekDB Pull Request Submission
 
 ## Submission Goal
 
-Deliver a pull request that a maintainer can review without re-deriving the
-investigation: reproduce the problem from the description, trace it to a
-concrete root cause, and decide the merge from evidence rather than
-promises.
+Write one sentence in `变更摘要` stating what the PR changes and its effect.
+In `变更说明`, use `解决方案` for features and engineering tasks and
+`根因与修复` for bug fixes. A PR that also fixes an independent defect can
+use both. Describe how a user exercises a feature or what an engineering
+task delivers.
 
 Follow the repository pull request template,
 `.github/pull_request_template.md`. Write the description in Simplified
@@ -23,8 +24,8 @@ language.
    implementation. Follow callers, callees, and serializers far enough to
    explain the mechanism; do not explain implementation from the title.
 2. If the change has an associated Multica issue, include its link or
-   identifier (for example, `SEEK-xxx`) in the Task Description section.
-3. Use the work log to explain decisions in `解决方案` and link evidence
+   identifier (for example, `SEEK-xxx`) in `变更说明`.
+3. Use the work log to explain decisions in `变更说明` and link evidence
    reviewers can access in `验证`. Reuse verifiable original logs and
    upstream test cases. See [Keep a Log](../../../AGENTS.md#keep-a-log).
 4. Label four evidence classes separately: prior measurement, current
@@ -64,10 +65,10 @@ or results.
 
 ## Verification Evidence Rules
 
-- Write reproduction steps in execution order: prepare the baseline or
-  build, set up the environment, establish the connection path, prepare the
-  input, execute, observe the original failure, switch to the fixed build,
-  then rerun identically and compare.
+- For a feature, show an operation and the behavior observed. For an
+  engineering task, report the resulting artifact or measurement. For a
+  bug fix, record the triggering input or sequence, the original failure,
+  and the result of repeating it on the fixed build.
 - Record case names, versions, platforms, modes, and pass/fail/skip/block
   counts with key semantic assertions such as returned rows, order,
   warnings, byte round-trips, type tags, and session liveness. Selected
@@ -91,11 +92,9 @@ or results.
   actually introduced the defect. An old version failing only proves the
   defect existed then; a client adding a check does not date the server
   defect.
-- Fill the template's platform and version section separately: measured
-  reproduction per platform, inferred-only paths, fix verification builds,
-  and untested versions. Shared source proves a shared code path, not a
-  shared test result. Record migration compatibility with separate source
-  and target versions and platforms.
+- Record tested platforms, builds, and relevant coverage gaps in `验证`.
+  Use `影响范围` when usage, upgrade steps, or downstream dependencies change.
+  For migrations, identify the source and target versions and platforms.
 - Commands must use explicit placeholders or safe inputs. Never include
   passwords, private keys, or internal machine addresses, and distinguish
   SSH ports from SQL ports.

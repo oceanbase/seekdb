@@ -17,9 +17,11 @@ Write review comments in English.
 
 1. Read the pull request title, description, linked issue, changed tests, and
    available CI results. Check the description against the current repository
-   pull request template, `.github/pull_request_template.md`: identify missing
-   or incomplete sections and ask the author to supply the information or state
-   why it does not apply. Report template gaps separately from code findings;
+   pull request template, `.github/pull_request_template.md`. Check the
+   sections applicable to the change. For features and engineering tasks,
+   look for the design and its outcome. For fixes, look for the root cause
+   and how the change addresses it. Ask for missing evidence in those sections.
+   Report template gaps separately from code findings;
    do not treat a missing section alone as a Blocker or Major.
 2. State the behavior the change promises before judging its implementation.
 3. Inspect enough surrounding code to understand the existing invariant. Do
