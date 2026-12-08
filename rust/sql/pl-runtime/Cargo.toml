@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-type-rules = { path = "../type-rules" }
+sql-types = { path = "../../shared/sql-types" }
 row-data = { path = "../../shared/row-data" }
 scalar = { path = "../expr" }
 parser = { path = "../parser" }

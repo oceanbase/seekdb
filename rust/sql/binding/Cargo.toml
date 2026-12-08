@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-type-rules = { path = "../type-rules" }
 catalog-metadata = { path = "../../catalog/metadata" }
 bound-statement = { path = "../bound-statement" }
 json = { path = "../../libraries/json" }

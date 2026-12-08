@@ -15,7 +15,6 @@
 use std::fmt::Write;
 
 use crate::column_definition::{character_type, ColumnTypeError};
-use type_rules::declared_integer_type;
 use parser::{
     type_parameter_integer_part, CollectionChildren, Node, TypeName,
 };
@@ -117,7 +116,7 @@ fn write_scalar<'a>(node: &'a Node, descriptor: &mut String) -> Result<(), Colum
             type_parameter_integer_part(parameter)?;
         }
     }
-    let name = match declared_integer_type(&syntax) {
+    let name = match syntax.integer_type() {
         Some(ty) => {
             use IntegerWidth::*;
             let (width, unsigned) = match ty {

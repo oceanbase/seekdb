@@ -34,8 +34,11 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         let op = if expression::predicate_negated(node) { Op::IsNot } else { Op::Is };
         (op, vec![expression::predicate_subject(node), expression::is_test(node)])
     } else if node.kind() == NodeKind::Cast {
-        let Some(target) = type_rules::scalar_cast(node) else { return Some(Err(Error::InvalidExpression)) };
-        let operation = match target.target {
+        let Some((operand, declaration, encoding)) = node.scalar_cast_declaration() else {
+            return Some(Err(Error::InvalidExpression));
+        };
+        let Some(target) = declaration.bind() else { return Some(Err(Error::InvalidExpression)) };
+        let operation = match target {
             CastTarget::Integer(IntegerType::Signed(_)) => Op::CastSigned,
             CastTarget::Integer(IntegerType::Unsigned(_)) => Op::CastUnsigned,
             CastTarget::Decimal { ty, .. } => {
@@ -61,7 +64,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
             }
             CastTarget::String { length, kind } => {
                 cast.length = length;
-                charset = match std::str::from_utf8(target.charset) {
+                charset = match std::str::from_utf8(encoding) {
                     Ok(s) => s.to_owned(),
                     Err(_) => return Some(Err(Error::InvalidExpression)),
                 };
@@ -72,7 +75,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 }
             }
         };
-        (operation, vec![target.value])
+        (operation, vec![operand])
     } else {
         return None;
     };

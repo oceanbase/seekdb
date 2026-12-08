@@ -20,7 +20,6 @@ rust_library(
         "//rust/libraries/json",
         "//rust/runtime/logger",
         "//rust/sql/parser:parser",
-        "//rust/sql/type-rules:type_rules",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",
     ],

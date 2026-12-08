@@ -14,11 +14,7 @@
 
 use crate::{Node, NodeKind};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegerDeclarationError<'a> {
-    InvalidParameter(&'a [u8]),
-    DisplayWidthTooLarge,
-}
+pub use sql_types::declaration::IntegerDeclarationError;
 
 /// Read the integer part of a numeric type parameter accepted by the grammar.
 pub fn type_parameter_integer_part(

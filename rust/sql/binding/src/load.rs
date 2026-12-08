@@ -257,17 +257,17 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
         return Ok(Some(Expression::Collate { value: Box::new(value), collation, ty: None }));
     }
-    if let Some(cast) = type_rules::scalar_cast(input) {
-        let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
+    if let Some((operand, target, charset)) = crate::scalar::scalar_cast(input) {
+        let Some(value) = bind_set_value(operand, context, catalog, depth + 1)? else {
             return Ok(None);
         };
-        let Some(collation) = cast_target_collation(cast.target, cast.charset, context, catalog)
+        let Some(collation) = cast_target_collation(target, charset, context, catalog)
         else {
             return Ok(None);
         };
         return Ok(Some(Expression::Cast {
             value: Box::new(value),
-            target: cast.target,
+            target,
             output: CastOutput::Deferred { collation },
         }));
     }

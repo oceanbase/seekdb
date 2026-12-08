@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
-use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, IntegerType, IntegerWidth};
 
 #[derive(Debug)]
 pub enum ColumnError { Unsupported, UnknownColumn }
@@ -103,7 +103,10 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
             return Err(ColumnError::Unsupported);
         }
         let syntax = parser::expression::type_syntax(column.data_type);
-        let (kind, size) = match type_rules::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+        let integer = syntax.integer_declaration()
+            .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
+            .map_err(|_| ColumnError::Unsupported)?;
+        let (kind, size) = match integer {
             Some(integer) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);

@@ -16,6 +16,7 @@
 
 pub mod cast;
 pub mod column;
+pub mod declaration;
 pub mod collation;
 mod ddl_history;
 

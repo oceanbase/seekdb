@@ -17,7 +17,10 @@ use crate::{
     Slot, WarningScope,
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
-use type_rules::{bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, IntegerDeclaration, TemporalDeclarationError};
+use sql_types::declaration::{
+    FloatingDeclaration, IntegerDeclaration, IntegerDeclarationInput, StringDeclaration,
+    TemporalDeclarationError, INTEGER_DISPLAY_WIDTH_LIMIT,
+};
 use parser::{
     decode_binary_literal,
     embedded_sql_symbols,
@@ -841,9 +844,9 @@ enum DeclaredType<'a> {
         scale: u64,
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
-    Floating(Result<type_rules::FloatingDeclaration, IntegerDeclarationError<'a>>),
+    Floating(Result<FloatingDeclaration, IntegerDeclarationError<'a>>),
     String {
-        ty: type_rules::StringDeclaration,
+        ty: StringDeclaration,
         collation: Option<TextCollation>,
     },
     TextLob {
@@ -1390,11 +1393,15 @@ impl<'a> Declaration<'a> {
             TypeName::LongText | TypeName::LongBlob => Some(LobKind::Long),
             _ => None,
         };
-        let ty = match bind_integer_declaration(&syntax) {
+        let integer = syntax.integer_declaration()
+            .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose());
+        let ty = match integer {
             Ok(Some(ty)) => DeclaredType::Integer(Ok(ty)),
             Err(error) => DeclaredType::Integer(Err(error)),
             Ok(None) if syntax.name == TypeName::Bit && syntax.argument_count <= 1 => {
-                DeclaredType::Bit(bind_bit_declaration(&syntax))
+                DeclaredType::Bit(syntax.bit_width().and_then(|width| {
+                    BitType::declare(width).ok_or(IntegerDeclarationError::DisplayWidthTooLarge)
+                }))
             }
             Ok(None)
                 if syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill =>
@@ -1408,7 +1415,7 @@ impl<'a> Declaration<'a> {
                 if matches!(syntax.name, TypeName::Float | TypeName::Double)
                     && !syntax.zerofill =>
             {
-                DeclaredType::Floating(type_rules::floating_declaration(&syntax).transpose()?)
+                DeclaredType::Floating(syntax.floating_declaration().transpose()?)
             }
             Ok(None) if lob.is_some() => {
                 let kind = lob?;
@@ -1417,7 +1424,7 @@ impl<'a> Declaration<'a> {
                 }
                 let binary = matches!(syntax.name, TypeName::TinyBlob | TypeName::Blob | TypeName::MediumBlob | TypeName::LongBlob);
                 let kind = if kind == LobKind::Regular {
-                    let width = type_rules::string_declaration_width(&syntax, 0);
+                    let width = StringDeclaration::width(syntax.string_length(0));
                     let bytes_per_unit = if binary { 1 } else { 4 };
                     LobKind::from_regular_width(width, std::num::NonZeroU32::new(bytes_per_unit)?)
                 } else {
@@ -1447,7 +1454,7 @@ impl<'a> Declaration<'a> {
             Ok(None) if matches!(syntax.name, TypeName::Enum | TypeName::Set) => {
                 DeclaredType::EnumSet(node_type)
             }
-            Ok(None) => match type_rules::bind_string_declaration(&syntax) {
+            Ok(None) => match syntax.string_declaration().map(|input| input.bind()) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
                         return None;
@@ -1471,7 +1478,13 @@ impl<'a> Declaration<'a> {
                     };
                     DeclaredType::String { ty, collation }
                 }
-                None => DeclaredType::Temporal(bind_temporal_declaration(&syntax).transpose()?),
+                None => {
+                    let temporal = parser::temporal_declaration(&syntax)
+                        .map_err(TemporalDeclarationError::InvalidParameter)
+                        .and_then(|declaration| declaration.map(|item| item.bind()
+                            .map_err(TemporalDeclarationError::FractionalPrecisionTooLarge)).transpose());
+                    DeclaredType::Temporal(temporal.transpose()?)
+                }
             },
         };
         let names = declaration_names(node)
@@ -1557,11 +1570,13 @@ impl<'a> Input<'a> {
                 Box::new(Self::decode_at(operand, depth + 1)?),
             ));
         }
-        if let Some((operand, target)) = type_rules::temporal_cast(node) {
-            return Some(Self::TemporalCast(
-                target,
-                Box::new(Self::decode_at(operand, depth + 1)?),
-            ));
+        if let Some((operand, declaration)) = node.temporal_cast_syntax() {
+            if let Ok(target) = declaration.bind() {
+                return Some(Self::TemporalCast(
+                    target,
+                    Box::new(Self::decode_at(operand, depth + 1)?),
+                ));
+            }
         }
         if let Some(binary) = node.as_binary() {
             let operands = || {
@@ -3161,7 +3176,7 @@ impl<'a> Binder<'a> {
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
-                    limit: type_rules::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                    limit: INTEGER_DISPLAY_WIDTH_LIMIT as u64,
                 });
             }
         };

@@ -37,3 +37,56 @@ pub enum TemporalCastKind {
     Time,
     Year,
 }
+
+/// The explicitly supplied arguments of a scalar CAST target.
+#[derive(Clone, Copy)]
+pub enum CastDeclaration {
+    Integer(crate::IntegerType),
+    Decimal { precision: Option<u64>, scale: Option<u64> },
+    Float { precision: u64 },
+    Double,
+    Json,
+    Temporal { kind: TemporalCastKind, scale: u64 },
+    String { length: Option<u32>, kind: StringCastKind },
+}
+
+impl CastDeclaration {
+    pub fn bind(self) -> Option<CastTarget> {
+        let target = match self {
+            Self::Integer(kind) => CastTarget::Integer(kind),
+            Self::Decimal { precision, scale } => {
+                let precision = precision.unwrap_or(10);
+                let scale = scale.unwrap_or(0);
+                if precision == 0 && scale != 0 {
+                    return None;
+                }
+                let zero_precision = precision == 0;
+                let precision = if zero_precision { 10 } else { precision };
+                let ty = crate::DecimalType::new(
+                    precision.try_into().ok()?, scale.try_into().ok()?,
+                ).ok()?;
+                CastTarget::Decimal { ty, zero_precision }
+            }
+            Self::Float { precision } => {
+                if precision > u64::from(f64::MANTISSA_DIGITS) {
+                    return None;
+                }
+                CastTarget::Float { precision: precision as u8 }
+            }
+            Self::Double => CastTarget::Double,
+            Self::Json => CastTarget::Json,
+            Self::Temporal { kind, scale } => {
+                if matches!(kind, TemporalCastKind::Time | TemporalCastKind::DateTime) && scale > 6 {
+                    return None;
+                }
+                CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 }
+            }
+            Self::String { length, kind } => {
+                // The descriptor uses -1 for an omitted length or one beyond its signed range.
+                let length = length.and_then(|length| i32::try_from(length).ok()).unwrap_or(-1);
+                CastTarget::String { length, kind }
+            }
+        };
+        Some(target)
+    }
+}

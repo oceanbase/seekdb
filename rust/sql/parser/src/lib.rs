@@ -96,6 +96,7 @@ pub use ddl::TablePrimaryKey;
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 pub use expression::CollectionChildren;
+mod type_declaration;
 mod type_parameter;
 pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};
 mod temporal_declaration;

@@ -1,9 +1,0 @@
-[package]
-name = "type-rules"
-version = "0.1.0"
-edition = "2021"
-publish = false
-
-[dependencies]
-parser = { path = "../parser" }
-sql-types = { path = "../../shared/sql-types" }

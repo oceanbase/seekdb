@@ -18,8 +18,7 @@ use parser::{
     type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TypeName, TypeSyntax,
 };
-use type_rules::{bind_bit_declaration, bind_integer_declaration, bind_string_declaration,
-    bind_temporal_declaration, floating_declaration, string_declaration_width, TemporalDeclarationError};
+use sql_types::declaration::StringDeclaration;
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
 
 #[derive(Clone, Copy)]
@@ -114,7 +113,7 @@ pub enum ColumnType<'a> {
     Collection,
 }
 
-pub use type_rules::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
+pub use sql_types::declaration::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
@@ -157,9 +156,8 @@ impl IntegerColumnType {
     fn from_syntax<'a>(syntax: &TypeSyntax<'a>) -> Result<Option<Self>, ColumnTypeError<'a>> {
         use IntegerType::*;
         use IntegerWidth::*;
-        let Some(declaration) = bind_integer_declaration(syntax)? else {
-            return Ok(None);
-        };
+        let Some(input) = syntax.integer_declaration()? else { return Ok(None) };
+        let declaration = input.bind()?;
         let display_width = declaration.declared_display_width.unwrap_or(match declaration.ty {
             Signed(Bits8) => 4,
             Unsigned(Bits8) => 3,
@@ -228,14 +226,10 @@ fn temporal_type<'a>(
     mysql_compatible_dates: bool,
 ) -> Result<Option<TemporalColumnType>, ColumnTypeError<'a>> {
     use TemporalStorage::*;
-    let Some(logical) = bind_temporal_declaration(syntax).map_err(|error| match error {
-        TemporalDeclarationError::InvalidParameter(error) => ColumnTypeError::from(error),
-        TemporalDeclarationError::FractionalPrecisionTooLarge(precision) => {
-            ColumnTypeError::TemporalScaleTooLarge(i16::try_from(precision).unwrap_or(i16::MAX))
-        }
-    })? else {
-        return Ok(None);
-    };
+    let Some(declaration) = parser::temporal_declaration(syntax)? else { return Ok(None) };
+    let logical = declaration.bind().map_err(|precision| {
+        ColumnTypeError::TemporalScaleTooLarge(i16::try_from(precision).unwrap_or(i16::MAX))
+    })?;
     let scale = logical.fractional_seconds().map_or(0, |precision| i16::from(precision.digits()));
     let (storage, base_precision) = match logical {
         TemporalType::Date if mysql_compatible_dates => (MySqlDate, 10),
@@ -272,7 +266,7 @@ pub(crate) fn character_type<'a>(
         T::Set => (Set, false),
         _ => return Ok(None),
     };
-    let pl_declaration = for_pl.then(|| bind_string_declaration(syntax)).flatten();
+    let pl_declaration = for_pl.then(|| syntax.string_declaration()).flatten().map(|input| input.bind());
     let (length, length_error_limit) = if let Some(declaration) = pl_declaration {
         let exceeded_limit = declaration.exceeded_limit().map(|limit| limit as i32);
         if declaration.binary {
@@ -282,7 +276,7 @@ pub(crate) fn character_type<'a>(
         }
         (declaration.width as i32, exceeded_limit)
     } else if for_pl && matches!(syntax.name, T::Text | T::Blob) {
-        (string_declaration_width(syntax, 0) as i32, None)
+        (StringDeclaration::width(syntax.string_length(0)) as i32, None)
     } else {
         let default_length = u64::from(matches!(storage, Char));
         let mut length = if syntax.has_length { syntax.length } else { default_length };
@@ -327,7 +321,9 @@ impl<'a> ColumnType<'a> {
             TypeName::Date | TypeName::DateTime | TypeName::Timestamp | TypeName::Time | TypeName::Year => {
                 temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| ty.map(Self::Temporal))
             }
-            TypeName::Bit => bind_bit_declaration(&syntax)
+            TypeName::Bit => syntax.bit_width().and_then(|width| {
+                BitType::declare(width).ok_or(IntegerDeclarationError::DisplayWidthTooLarge)
+            })
                 .map(|ty| Some(Self::Bit(ty)))
                 .map_err(|error| match error {
                     IntegerDeclarationError::DisplayWidthTooLarge => ColumnTypeError::BitWidthTooLarge,
@@ -353,7 +349,7 @@ impl<'a> ColumnType<'a> {
         syntax: &TypeSyntax<'a>,
         convert_real_to_decimal: bool,
     ) -> Result<Self, ColumnTypeError<'a>> {
-        let declaration = floating_declaration(syntax)?
+        let declaration = syntax.floating_declaration()?
             .ok_or(ColumnTypeError::InvalidFloatingPrecision)?;
         let precision = if syntax.has_precision { declaration.precision } else { 0 };
         let scale = declaration.scale.unwrap_or(0);

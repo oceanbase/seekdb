@@ -437,13 +437,9 @@ impl<'sql> OperandInput<'sql> {
             let value = Self::read_nested(value, context, false, depth + 1)?;
             return Some(Self::Collate { value: Box::new(value), name });
         }
-        if let Some(cast) = type_rules::scalar_cast(node) {
-            let value = Self::read_nested(cast.value, context, false, depth + 1)?;
-            return Some(Self::Cast {
-                value: Box::new(value),
-                target: cast.target,
-                charset: cast.charset,
-            });
+        if let Some((operand, target, charset)) = scalar_cast(node) {
+            let value = Self::read_nested(operand, context, false, depth + 1)?;
+            return Some(Self::Cast { value: Box::new(value), target, charset });
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
@@ -1431,8 +1427,14 @@ pub(crate) enum JsonValueInput<'sql> {
     Call { target: CastTarget, charset: &'sql [u8], arguments: [JsonValueArgument<'sql>; 10] },
 }
 
+pub(crate) fn scalar_cast(node: &Node) -> Option<(&Node, CastTarget, &[u8])> {
+    let (operand, declaration, charset) = node.scalar_cast_declaration()?;
+    Some((operand, declaration.bind()?, charset))
+}
+
 fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
-    let (target, charset) = type_rules::scalar_cast_type(syntax)?;
+    let (declaration, charset) = syntax.scalar_cast_target_declaration()?;
+    let target = declaration.bind()?;
     match target {
         CastTarget::Json if returns_json(syntax) => {},
         CastTarget::Integer(_) | CastTarget::Decimal { .. }

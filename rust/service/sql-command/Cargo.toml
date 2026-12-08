@@ -5,7 +5,6 @@ edition = "2021"
 publish = false
 
 [dependencies]
-type-rules = { path = "../../sql/type-rules" }
 cxx = "=1.0.202"
 config = { path = "../../runtime/config" }
 parser = { path = "../../sql/parser" }
