@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "share/schema/schema_publish_timing.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "ob_multi_version_schema_service.h"
@@ -1217,6 +1218,11 @@ int ObMultiVersionSchemaService::add_schema(
     const bool force_add)
 {
   int ret = OB_SUCCESS;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t alloc_put_us = 0;
+  int64_t switch_us = 0;
+  int64_t gc_us = 0;
+  bool did_switch = false;
 
   ObSchemaMgr *schema_mgr_for_cache = NULL;
   ObSchemaMemMgr *mem_mgr = NULL;
@@ -1252,7 +1258,9 @@ int ObMultiVersionSchemaService::add_schema(
     if (FAILEDx(schema_mgr_cache->check_schema_mgr_exist(new_schema_version, is_exist))) {
     } else if (is_exist) {
       LOG_INFO("schema mgr already exist, just skip", K(ret), K(new_schema_version));
-    } else if (OB_FAIL(alloc_and_put_schema_mgr_(*mem_mgr, *schema_mgr_for_cache, *schema_mgr_cache))) {
+    } else if (OB_FAIL(SchemaPublishTiming::measure(alloc_put_us, [&] {
+        return alloc_and_put_schema_mgr_(*mem_mgr, *schema_mgr_for_cache, *schema_mgr_cache);
+      }))) {
     }
     // try switch allocator
     if (OB_SUCC(ret)) {
@@ -1261,8 +1269,11 @@ int ObMultiVersionSchemaService::add_schema(
       const int64_t switch_cnt = max_schema_slot_num;
       if (OB_FAIL(mem_mgr->check_can_switch_allocator(switch_cnt, can_switch))) {
       } else if (can_switch) {
+        did_switch = true;
         // Switch allocator && rewrite schema_mgr_for_cache_
-        if (OB_FAIL(switch_allocator_(*mem_mgr, schema_mgr_for_cache))) {
+        if (OB_FAIL(SchemaPublishTiming::measure(switch_us, [&] {
+            return switch_allocator_(*mem_mgr, schema_mgr_for_cache);
+          }))) {
         }
       }
     }
@@ -1275,11 +1286,18 @@ int ObMultiVersionSchemaService::add_schema(
       schema_store->update_refreshed_version(new_schema_version);
       FLOG_INFO("[REFRESH_SCHEMA] change refreshed_schema_version with new mode", K(new_schema_version));
       // To reduce allocator's memory more frequently
-      if (OB_FAIL(try_gc_allocator_when_add_schema_(mem_mgr, schema_mgr_cache))) {
+      if (OB_FAIL(SchemaPublishTiming::measure(gc_us, [&] {
+          return try_gc_allocator_when_add_schema_(mem_mgr, schema_mgr_cache);
+        }))) {
       }
     }
     int64_t end_time = ObTimeUtility::current_time();
     LOG_INFO("finish add schema", KR(ret), K(new_schema_version), "cost_ts", end_time - start_time);
+  }
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    LOG_INFO("[SCHEMA_TIMING] publish", KR(ret), K(new_schema_version), K(timing_start_us),
+             K(total_us), K(alloc_put_us), K(switch_us), K(gc_us), K(did_switch));
   }
   return ret;
 }
@@ -1292,6 +1310,9 @@ int ObMultiVersionSchemaService::alloc_and_put_schema_mgr_(
     ObSchemaMgrCache &schema_mgr_cache)
 {
   int ret = OB_SUCCESS;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t assign_us = 0;
+  int64_t cache_put_us = 0;
   ObSchemaMgr *new_mgr = NULL;
   ObSchemaMgr *eli_schema_mgr = NULL;
   
@@ -1303,10 +1324,12 @@ int ObMultiVersionSchemaService::alloc_and_put_schema_mgr_(
     } else if (OB_FAIL(new_mgr->init())) {
     } else if (OB_UNLIKELY(ERRSIM_ASSIGN_NEW_MGR)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(new_mgr->assign(latest_schema_mgr))) {
+    } else if (OB_FAIL(SchemaPublishTiming::measure(assign_us, [&] { return new_mgr->assign(latest_schema_mgr); }))) {
     } else if (OB_UNLIKELY(ERRSIM_PUT_SCHEMA)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(schema_mgr_cache.put(new_mgr, eli_schema_mgr))) {
+    } else if (OB_FAIL(SchemaPublishTiming::measure(cache_put_us, [&] {
+        return schema_mgr_cache.put(new_mgr, eli_schema_mgr);
+      }))) {
     } else {
       LOG_INFO("put schema mgr succeed",
                 "schema_version", new_mgr->get_schema_version(),
@@ -1325,6 +1348,11 @@ int ObMultiVersionSchemaService::alloc_and_put_schema_mgr_(
       if (OB_TMP_FAIL(mem_mgr.free_schema_mgr(new_mgr))) {
       }
     }
+  }
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    LOG_INFO("[SCHEMA_TIMING] mgr_copy", KR(ret), K(schema_version), K(timing_start_us),
+             K(total_us), K(assign_us), K(cache_put_us));
   }
   return ret;
 }
@@ -1461,10 +1489,14 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
   FLOG_INFO("[REFRESH_SCHEMA] start to refresh and add schema");
   const int64_t start = ObTimeUtility::current_time();
   int ret = OB_SUCCESS;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t lock_wait_us = 0;
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else {
+    const int64_t lock_start_us = SchemaPublishTiming::now();
     lib::ObMutexGuard guard(schema_refresh_mutex_);
+    lock_wait_us = SchemaPublishTiming::elapsed(lock_start_us);
     auto func = [&]() {
       if (OB_FAIL(ret)) {
       } else if (check_bootstrap) {
@@ -1494,6 +1526,10 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
     } else {
       func();
     }
+  }
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    LOG_INFO("[SCHEMA_TIMING] refresh", KR(ret), K(timing_start_us), K(total_us), K(lock_wait_us));
   }
   FLOG_INFO("[REFRESH_SCHEMA] end refresh and add schema", KR(ret),
             "cost", ObTimeUtility::current_time() - start);

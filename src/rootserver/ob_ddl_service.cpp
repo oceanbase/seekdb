@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "share/schema/schema_publish_timing.h"
 
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
@@ -18391,6 +18392,10 @@ int ObDDLService::refresh_schema(const bool inc_sequence_id, int64_t *refreshed_
 int ObDDLService::refresh_schema_and_get_published_version(int64_t &published_schema_version)
 {
   int ret = OB_SUCCESS;
+  using share::schema::SchemaPublishTiming;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t target_read_us = 0;
+  int64_t refresh_us = 0;
   ObRefreshSchemaStatus schema_status;
   int64_t target_schema_version = OB_INVALID_VERSION;
   int64_t refreshed_schema_version = OB_INVALID_VERSION;
@@ -18398,13 +18403,23 @@ int ObDDLService::refresh_schema_and_get_published_version(int64_t &published_sc
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_retry_to_die(&ObDDLService::retry_to_get_schema_version_,
-                                         schema_status, target_schema_version))) {
-  } else if (OB_FAIL(refresh_schema(true /* inc_sequence_id */, &refreshed_schema_version))) {
+  } else if (OB_FAIL(SchemaPublishTiming::measure(target_read_us, [&] {
+      return schema_retry_to_die(&ObDDLService::retry_to_get_schema_version_,
+                                schema_status, target_schema_version);
+    }))) {
+  } else if (OB_FAIL(SchemaPublishTiming::measure(refresh_us, [&] {
+      return refresh_schema(true /* inc_sequence_id */, &refreshed_schema_version);
+    }))) {
   } else if (OB_UNLIKELY(refreshed_schema_version < target_schema_version)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     published_schema_version = target_schema_version;
+  }
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    LOG_INFO("[SCHEMA_TIMING] ddl_publish", KR(ret), K(target_schema_version),
+             K(refreshed_schema_version), K(timing_start_us), K(total_us),
+             K(target_read_us), K(refresh_us));
   }
   LOG_INFO("refresh local schema finished", KR(ret), K(refreshed_schema_version), K(published_schema_version));
   return ret;

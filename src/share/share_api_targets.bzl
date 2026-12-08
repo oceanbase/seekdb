@@ -416,6 +416,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "schema/ob_schema_getter_guard.h",
             "schema/ob_schema_guard_wrapper.h",
             "schema/ob_schema_service.h",
+            "schema/schema_publish_timing.h",
             "schema/ob_server_schema_service.h",
         ],
         deps = [

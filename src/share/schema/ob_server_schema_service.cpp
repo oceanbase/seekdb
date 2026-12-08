@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "share/schema/schema_publish_timing.h"
 
 #include "ob_server_schema_service.h"
 #include "share/ob_schema_status_proxy.h"
@@ -1778,6 +1779,10 @@ int ObServerSchemaService::update_schema_mgr(ObISQLClient &sql_client,
                                              AllSchemaKeys &all_keys)
 {
   int ret = OB_SUCCESS;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t fetch_us = 0;
+  int64_t apply_us = 0;
+  int64_t validate_us = 0;
   
 
   if (!check_inner_stat()) {
@@ -1791,17 +1796,28 @@ int ObServerSchemaService::update_schema_mgr(ObISQLClient &sql_client,
 
     if (OB_SUCC(ret)) {
       AllSimpleIncrementSchema simple_incre_schemas;
-      if (OB_FAIL(fetch_increment_schemas(schema_status, all_keys, schema_version, sql_client, simple_incre_schemas))) {
-      } else if (OB_FAIL(apply_increment_schema_to_cache(all_keys, simple_incre_schemas, schema_mgr))) {
+      if (OB_FAIL(SchemaPublishTiming::measure(fetch_us, [&] {
+          return fetch_increment_schemas(schema_status, all_keys, schema_version, sql_client, simple_incre_schemas);
+        }))) {
+      } else if (OB_FAIL(SchemaPublishTiming::measure(apply_us, [&] {
+          return apply_increment_schema_to_cache(all_keys, simple_incre_schemas, schema_mgr);
+        }))) {
       } else if (OB_FAIL(update_non_sys_schemas_in_cache_(schema_mgr, simple_incre_schemas.non_sys_tables_))) {
       }
     }
   }
 
   // check shema consistent at last
-  if (FAILEDx(schema_mgr.rebuild_schema_meta_if_not_consistent())) {
+  if (FAILEDx(SchemaPublishTiming::measure(validate_us, [&] {
+      return schema_mgr.rebuild_schema_meta_if_not_consistent();
+    }))) {
   }
 
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    LOG_INFO("[SCHEMA_TIMING] update_mgr", KR(ret), K(schema_version), K(timing_start_us),
+             K(total_us), K(fetch_us), K(apply_us), K(validate_us));
+  }
   return ret;
 }
 
@@ -2605,6 +2621,11 @@ int ObServerSchemaService::refresh_increment_all_schema_(
       ObSchemaMgr *&schema_mgr_for_cache)
 {
   int ret = OB_SUCCESS;
+  const int64_t timing_start_us = SchemaPublishTiming::now();
+  int64_t operations_us = 0;
+  int64_t replay_us = 0;
+  int64_t update_us = 0;
+  int64_t publish_us = 0;
   const int64_t fetch_version = std::max(core_schema_version, schema_version_in_inner_table);
   
   ObSchemaService::SchemaOperationSetWithAlloc schema_operations;
@@ -2613,24 +2634,37 @@ int ObServerSchemaService::refresh_increment_all_schema_(
   } else if (FALSE_IT(schema_mgr_for_cache = ATOMIC_LOAD(&schema_mgr_for_cache_))) {
   } else if (OB_ISNULL(schema_mgr_for_cache)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_increment_schema_operations(schema_status,
-          local_schema_version, fetch_version, sql_client, schema_operations))) {
+  } else if (OB_FAIL(SchemaPublishTiming::measure(operations_us, [&] {
+      return schema_service_->get_increment_schema_operations(schema_status,
+          local_schema_version, fetch_version, sql_client, schema_operations);
+    }))) {
   } else if (schema_operations.count() > 0) {
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
-      if (OB_FAIL(replay_log(*schema_mgr_for_cache, schema_operations, all_keys))) {
-      } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status,
-              *schema_mgr_for_cache, fetch_version, all_keys))){
+      if (OB_FAIL(SchemaPublishTiming::measure(replay_us, [&] {
+          return replay_log(*schema_mgr_for_cache, schema_operations, all_keys);
+        }))) {
+      } else if (OB_FAIL(SchemaPublishTiming::measure(update_us, [&] {
+          return update_schema_mgr(sql_client, schema_status,
+              *schema_mgr_for_cache, fetch_version, all_keys);
+        }))){
       }
     }
   }
   if (OB_SUCC(ret)) {
     schema_mgr_for_cache->set_schema_version(fetch_version);
-    if (OB_FAIL(publish_schema())) {
+    if (OB_FAIL(SchemaPublishTiming::measure(publish_us, [&] { return publish_schema(); }))) {
     } else {
       LOG_INFO("change schema version", K(schema_status),
           K(schema_version_in_inner_table), K(core_schema_version));
     }
+  }
+  if (SchemaPublishTiming::enabled()) {
+    const int64_t total_us = SchemaPublishTiming::elapsed(timing_start_us);
+    const int64_t operation_count = schema_operations.count();
+    LOG_INFO("[SCHEMA_TIMING] increment", KR(ret), K(local_schema_version), K(fetch_version),
+             K(timing_start_us), K(total_us), K(operation_count), K(operations_us),
+             K(replay_us), K(update_us), K(publish_us));
   }
   return ret;
 }
