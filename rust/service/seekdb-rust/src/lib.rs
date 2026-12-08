@@ -36,7 +36,6 @@ pub use spatial_covering;
 pub use mysql_service as network;
 #[cfg(not(target_family = "wasm"))]
 pub use standby_rpc;
-pub use sql_command;
 pub use fulltext_query;
 pub use parser;
 pub use scalar;

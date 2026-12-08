@@ -23,7 +23,7 @@
 #include "lib/compress/ob_compress_util.h"
 #include "share/schema/ob_partition_array_utils.h"
 #include "share/schema/ob_part_mgr_util.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 
 namespace oceanbase::sql::command
 {

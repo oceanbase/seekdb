@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "lib/hash/ob_hashset.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"

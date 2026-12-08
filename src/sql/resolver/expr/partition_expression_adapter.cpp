@@ -16,7 +16,7 @@
 
 #include "sql/resolver/expr/partition_expression_adapter.h"
 #include "lib/ob_date_unit_type.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include <string_view>

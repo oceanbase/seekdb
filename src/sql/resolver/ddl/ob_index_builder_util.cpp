@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE
 #include "ob_index_builder_util.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include <inttypes.h>
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"

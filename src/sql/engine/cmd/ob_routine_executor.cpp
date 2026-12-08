@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "ob_routine_executor.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"

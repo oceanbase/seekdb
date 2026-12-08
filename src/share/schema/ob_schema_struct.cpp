@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "lib/worker.h"
 #include "rust/config.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include <inttypes.h>
 #include "ob_schema_struct.h"
 #include "share/system_variable/ob_system_variable_alias.h"  // OB_SV_READ_ONLY, previously hidden behind a removed sql include chain, make the dependency explicit

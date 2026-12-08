@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "ob_constraint_task.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/sql_text.h"
 #include <array>
 #include <inttypes.h>

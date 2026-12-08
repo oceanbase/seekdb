@@ -18,7 +18,7 @@
 #define OCEANBASE_SQL_RESOLVER_DML_OB_LOCK_TABLE_STMT_
 #include <optional>
 #include <utility>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/dml/ob_dml_stmt.h"
 #include "sql/resolver/ob_cmd.h"
 

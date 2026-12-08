@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX  SQL_ENG
 
 #include <optional>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "sql/engine/cmd/ob_variable_set_executor.h"

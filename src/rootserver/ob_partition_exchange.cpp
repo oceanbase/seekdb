@@ -18,7 +18,7 @@
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "common/mysqlclient/ob_mysql_result.h"
 #include "rust/config.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include <inttypes.h>
 #include <utility>
 #include "ob_partition_exchange.h"

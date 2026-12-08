@@ -38,7 +38,6 @@ row-data = { path = "rust/shared/row-data" }
 rpc = { path = "rust/runtime/rpc" }
 scalar = { path = "rust/sql/scalar" }
 spatial-covering = { path = "rust/libraries/spatial-covering" }
-sql-command = { path = "rust/service/sql-command" }
 sql-decimal = { path = "rust/shared/sql-decimal" }
 sql-engine = { path = "rust/sql/sql-engine" }
 sql-session = { path = "rust/service/sql-session" }

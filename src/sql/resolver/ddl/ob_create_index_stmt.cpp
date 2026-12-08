@@ -15,7 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/ddl/ob_create_index_stmt.h"
 
 namespace oceanbase

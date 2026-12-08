@@ -110,7 +110,6 @@ seekdb-rust:
     regex-engine
     scalar
     spatial-covering
-    sql-command
     sql-session
     standby-rpc
     storage-io
@@ -121,7 +120,6 @@ seekdb-rust:
     vector-kernels
     wal
     xml-parser
-sql-command: binding config parser sql-decimal sql-types
 sql-session:
     catalog-metadata
     executor

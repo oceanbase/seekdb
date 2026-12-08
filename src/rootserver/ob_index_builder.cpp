@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX RS
 #include "sql/resolver/ob_resolver_utils.h"
 #include "rust/config.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "ob_index_builder.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 

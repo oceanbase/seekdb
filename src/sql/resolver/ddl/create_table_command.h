@@ -18,7 +18,7 @@
 
 #include <optional>
 #include <utility>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 
 namespace oceanbase::sql

@@ -18,7 +18,7 @@
 
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "ob_raw_expr_util.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/sql_text.h"
 #include "sql/resolver/expr/schema_partition_expr.h"
 #include "sql/pl/resolve_context.h"

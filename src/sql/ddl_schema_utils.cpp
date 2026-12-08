@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/ddl_schema_utils.h"
 
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_table_schema.h"

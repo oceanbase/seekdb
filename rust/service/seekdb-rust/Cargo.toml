@@ -30,7 +30,6 @@ fulltext-analysis = { workspace = true, features = ["cxx"] }
 micro-block = { workspace = true }
 fulltext-query = { workspace = true }
 parser = { workspace = true }
-sql-command = { workspace = true }
 scalar = { workspace = true, features = ["cxx"] }
 pl-runtime = { workspace = true }
 binding = { workspace = true }

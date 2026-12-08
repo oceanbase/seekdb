@@ -18,7 +18,7 @@
 
 
 #include "ob_alter_table_constraint_checker.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "share/schema/ob_table_schema.h"
 #include "share/schema/ob_schema_service.h"
 #include "share/ob_rpc_struct.h"

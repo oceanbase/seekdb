@@ -13,7 +13,7 @@
 // limitations under the License.
 
 #define USING_LOG_PREFIX SQL_ENG
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/sql_text.h"
 #include "sql/engine/ob_exec_context.h"
 #include "share/ob_local_ddl_serial_call.h"

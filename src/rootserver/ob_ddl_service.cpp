@@ -22,7 +22,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "rust/config.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include <algorithm>
 #include "rootserver/ob_dependency_ddl_helper.h"
 #include "share/ob_sys_time_zone_util.h"

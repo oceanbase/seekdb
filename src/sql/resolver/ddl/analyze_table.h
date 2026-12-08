@@ -18,7 +18,7 @@
 
 #include <optional>
 #include <utility>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/ob_cmd.h"
 #include "sql/optimizer/stat/ob_stat_define.h"
 #include "sql/resolver/ob_stmt.h"

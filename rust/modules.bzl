@@ -104,11 +104,6 @@ MODULES = {
         "exclude_platforms": ["emscripten"],
     },
     "json": {"package": "//rust/libraries/json", "bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/libraries/json:schema_pattern"]},
-    "sql-command": {
-        "package": "//rust/service/sql-command",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/command_services.h"],
-    },
     "sql-text": {"package": "//rust/sql/sql-engine", "bridge": "src/text/bridge.rs"},
     "sql-scalar": {"package": "//rust/sql/scalar", "bridge": "src/bridge.rs"},
     "pl-runtime": {

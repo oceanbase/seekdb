@@ -18,7 +18,7 @@
 #define OCEANBASE_RESOLVER_CMD_OB_ALTER_SYSTEM_STMT_
 
 #include <optional>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "share/cache/ob_cache_type.h"
 #include "sql/resolver/cmd/ob_system_cmd_stmt.h"
 #include "share/ob_rpc_struct.h"

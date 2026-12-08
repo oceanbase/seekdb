@@ -1830,7 +1830,6 @@ dependencies = [
  "regex-engine",
  "scalar",
  "spatial-covering",
- "sql-command",
  "sql-session",
  "standby-rpc",
  "storage-io",
@@ -1996,18 +1995,6 @@ dependencies = [
  "spdlog-macros",
  "value-bag",
  "winapi",
-]
-
-[[package]]
-name = "sql-command"
-version = "0.1.0"
-dependencies = [
- "binding",
- "config",
- "cxx",
- "parser",
- "sql-decimal",
- "sql-types",
 ]
 
 [[package]]

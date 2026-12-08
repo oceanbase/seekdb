@@ -21,7 +21,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include <optional>
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/sql_text.h"
 #include "share/config/ob_config_helper.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"

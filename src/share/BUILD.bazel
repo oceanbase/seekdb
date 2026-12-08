@@ -1,3 +1,4 @@
+load("//bazel:cxx.bzl", "cxx_generate")
 load(
     "//bazel:defs.bzl",
     "unity_cc_library",
@@ -33,6 +34,19 @@ load(
 
 
 declare_share_semantic_header_targets()
+
+cxx_generate(
+    name = "legacy_ddl_header",
+    src = "schema/legacy_ddl_declarations.rs",
+    header = "schema/legacy_ddl.h",
+)
+
+cc_library(
+    name = "legacy_ddl_declarations",
+    hdrs = ["schema/legacy_ddl.h", "schema/legacy_ddl_services.h"],
+    deps = ["//rust:cxx_headers"],
+    visibility = ["//src/rootserver:__pkg__", "//src/sql:__pkg__"],
+)
 
 _VECTOR_UNITY_GROUP = select_unity_sources(
     SHARE_UNITY_GROUPS,
@@ -1625,7 +1639,7 @@ grouped_unity_cc_library(
         "//rust:mvt_headers",
         "//rust:table_access_headers",
         "//rust:json",
-        "//rust:sql_command_headers",
+        ":legacy_ddl_declarations",
         "//rust:file_io_headers",
         "//rust:storage_io_headers",
     ] + _SHARE_RUNTIME_COMPILE_DEPS + [

@@ -328,7 +328,7 @@ grouped_unity_cc_library(
         ":rootserver_internal_headers",
         "//rust:config_headers",
         "//rust:native_sql_headers",
-        "//rust:sql_command_headers",
+        "//src/share:legacy_ddl_declarations",
         "//rust:storage_io_headers",
         "//rust:table_access_headers",
     ] + _ROOTSERVER_RUNTIME_COMMON_DEPS + [

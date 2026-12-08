@@ -16,7 +16,7 @@
 #include <optional>
 #include <utility>
 
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/cmd/ob_cmd_stmt.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 

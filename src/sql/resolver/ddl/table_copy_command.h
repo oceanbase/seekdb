@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "sql/resolver/ddl/command_stmt.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 

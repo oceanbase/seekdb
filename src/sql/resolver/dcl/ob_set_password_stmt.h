@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "share/ob_rpc_struct.h"
 #include "sql/resolver/ddl/command_stmt.h"
 

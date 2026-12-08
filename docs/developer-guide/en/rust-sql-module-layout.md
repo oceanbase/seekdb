@@ -28,7 +28,7 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 
 `sql-session` calls the `sql-engine` entry and supplies catalog, transaction, and storage adapters. The reader and writer implementations use the executor and physical plan contracts. Result encoding uses the incremental `row-data::RowEncoder` interface. A typed caller can use `SelectPlan::execute` directly.
 
-Some catalog, storage, and legacy schema paths still use `sql-command` through CXX. Trace each caller before moving its rules or removing its bridge. The native MySQL dispatcher has its own SQL entry. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
+C++ schema code uses the binding bridge for stored expressions and generated-column dependencies. Native DDL publishes catalog changes through `table-access` and uses the storage adapter for tablet creation. The `legacy_ddl_declarations` Bazel target allows mixed C++ source files to compile while those files still contain retired DDL code. It generates a header and provides no link library. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
 
 ## Where to make a change
 

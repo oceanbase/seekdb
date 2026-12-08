@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ddl/ob_ddl_helper.h"
-#include "rust/sql_command.h"
+#include "share/schema/legacy_ddl.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_debug_sync_point.h"
 #include "share/schema/ob_dependency_info.h"
