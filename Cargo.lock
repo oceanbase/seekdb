@@ -207,7 +207,6 @@ name = "bound-statement"
 version = "0.1.0"
 dependencies = [
  "catalog-metadata",
- "parser",
  "sql-types",
 ]
 
@@ -2043,7 +2042,6 @@ dependencies = [
  "executor",
  "fulltext",
  "logger",
- "parser",
  "physical-plan",
  "ring",
  "row-data",
