@@ -18,13 +18,15 @@ use parser::{
     expression, setting_assignments, setting_scope, setting_target_value, LiteralKind, Node,
     NodeKind, VariableScope,
 };
-use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error};
+use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
 use catalog_metadata::revision::{Revision, StoredValue};
 use crate::native_bridge::ffi::{
     NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult,
     NativeTextRow,
 };
+
+pub const MYSQL_COMPATIBILITY_VERSION: &[u8] = b"5.7.25";
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionVariables {
@@ -80,34 +82,10 @@ impl SessionOverrides {
                 let value = match override_value {
                     Some(value) => value,
                     None => {
-                        let mut visible = Revision::default();
-                        statement.scan_text_prefix(
-                            CatalogTable::SystemVariableHistory,
-                            name,
-                            &["name", "schema_version", "is_deleted", "value"],
-                            |row| {
-                                let stored_name = row.bytes(0)?.ok_or(Error::NullValue)?;
-                                let revision = row.integer(1)?.ok_or(Error::NullValue)?;
-                                if !name.eq_ignore_ascii_case(stored_name)
-                                    || revision < 0 || revision > version
-                                {
-                                    return Ok(());
-                                }
-                                let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
-                                let text = row.bytes(3)?;
-                                visible.observe(revision, || {
-                                    if deleted {
-                                        StoredValue::Deleted
-                                    } else {
-                                        text.and_then(|value| std::str::from_utf8(value).ok())
-                                            .and_then(|value| variable.parse_text(value).ok())
-                                            .map_or(StoredValue::Invalid, StoredValue::Value)
-                                    }
-                                });
-                                Ok(())
-                            },
-                        )?;
-                        match visible.value() {
+                        match system_variable_at(statement, version, name, |value| {
+                            std::str::from_utf8(value).ok()
+                                .and_then(|value| variable.parse_text(value).ok())
+                        })? {
                             Some(StoredValue::Value(value)) => value,
                             Some(StoredValue::Invalid) => return Err(Error::Unexpected),
                             None | Some(StoredValue::Deleted) => variable.read(variables),
@@ -206,6 +184,7 @@ pub(crate) enum VariableError {
     Unsupported,
     Unknown,
     Invalid,
+    Engine(i32),
 }
 
 impl SessionVariables {
@@ -238,7 +217,7 @@ impl SessionVariables {
         mysql_port: impl Fn() -> u16,
     ) -> Option<Result<NativeTextResult, VariableError>> {
         let query = root.as_query()?;
-        if !query.has_only_projection_source_filter()
+        if !query.has_only_projection_source_filter_limit()
             || !query.sources().is_empty()
             || query.filter().is_some()
         {
@@ -254,22 +233,35 @@ impl SessionVariables {
             return None;
         }
         Some((|| {
+            let has_row = if let Some(limit) = query.limit() {
+                limit_value(limit.count)? != 0
+                    && limit.offset.map(limit_value).transpose()?.unwrap_or_default() == 0
+            } else {
+                true
+            };
             let mut out = NativeTextResult::default();
             let mut row = NativeTextRow {
                 cells: Vec::with_capacity(query.projections().len()),
             };
             for projection in query.projections() {
                 let expression = projection.expression();
-                let value = if is_mysql_port(expression) {
-                    i64::from(mysql_port())
+                let (bytes, kind, size) = if is_mysql_port(expression) {
+                    integer_result(i64::from(mysql_port()))
                 } else {
-                    if expression.kind() != NodeKind::SystemVariable
-                        || expression::variable_scope(expression) == VariableScope::Global
-                    {
+                    if expression.kind() != NodeKind::SystemVariable {
                         return Err(VariableError::Unsupported);
                     }
-                    let variable = Variable::named(expression::variable_name(expression).as_bytes())?;
-                    variable.read(self)
+                    let name = expression::variable_name(expression).as_bytes();
+                    if name.eq_ignore_ascii_case(b"version_comment") {
+                        text_result(version_comment()?)
+                    } else if name.eq_ignore_ascii_case(b"version") {
+                        text_result(MYSQL_COMPATIBILITY_VERSION.to_vec())
+                    } else {
+                        if expression::variable_scope(expression) == VariableScope::Global {
+                            return Err(VariableError::Unsupported);
+                        }
+                        integer_result(Variable::named(name)?.read(self))
+                    }
                 };
                 let span = expression.span();
                 let name = match projection.alias() {
@@ -285,23 +277,84 @@ impl SessionVariables {
                         original_table: Vec::new(),
                         name: name.to_vec(),
                         original_name: Vec::new(),
-                        size: 20,
+                        size,
                         nullable: false,
                     },
-                    kind: NativeColumnType::Signed64,
+                    kind,
                     is_unsigned: false,
                 });
                 row.cells.push(NativeTextCell {
-                    bytes: value.to_string().into_bytes(),
+                    bytes,
                     is_null: false,
                 });
             }
-            out.rows.push(row);
+            if has_row {
+                out.rows.push(row);
+            }
             Ok(out)
         })())
     }
 }
 
+
+fn limit_value(node: &Node) -> Result<u64, VariableError> {
+    node.literal()
+        .filter(|literal| matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned))
+        .map(|literal| literal.integer)
+        .ok_or(VariableError::Unsupported)
+}
+
+fn integer_result(value: i64) -> (Vec<u8>, NativeColumnType, u32) {
+    (value.to_string().into_bytes(), NativeColumnType::Signed64, 20)
+}
+
+fn text_result(value: Vec<u8>) -> (Vec<u8>, NativeColumnType, u32) {
+    let size = u32::try_from(value.len()).unwrap_or(u32::MAX);
+    (value, NativeColumnType::Utf8mb4GeneralCi, size)
+}
+
+fn version_comment() -> Result<Vec<u8>, VariableError> {
+    read_transaction(|statement| {
+        let version = committed_schema_version(statement)?;
+        match system_variable_at(statement, version, b"version_comment", |value| Some(value.to_vec()))? {
+            Some(StoredValue::Value(value)) => Ok(value),
+            _ => Err(Error::Unexpected),
+        }
+    })
+    .map_err(|error| VariableError::Engine(error.code()))
+}
+
+fn system_variable_at<T>(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    name: &[u8],
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Result<Option<StoredValue<T>>, Error> {
+    let mut visible = Revision::default();
+    statement.scan_text_prefix(
+        CatalogTable::SystemVariableHistory,
+        name,
+        &["name", "schema_version", "is_deleted", "value"],
+        |row| {
+            let stored_name = row.bytes(0)?.ok_or(Error::NullValue)?;
+            let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+            if !stored_name.eq_ignore_ascii_case(name) || revision < 0 || revision > version {
+                return Ok(());
+            }
+            let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+            let value = row.bytes(3)?;
+            visible.observe(revision, || {
+                if deleted {
+                    StoredValue::Deleted
+                } else {
+                    value.and_then(&decode).map_or(StoredValue::Invalid, StoredValue::Value)
+                }
+            });
+            Ok(())
+        },
+    )?;
+    Ok(visible.value())
+}
 
 fn is_mysql_port(expression: &Node) -> bool {
     expression.unqualified_function()

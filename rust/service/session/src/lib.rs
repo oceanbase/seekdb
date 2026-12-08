@@ -38,5 +38,5 @@ pub mod native_client {
         NativePointColumn, NativePointParameter, NativePointRow, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow,
     };
     pub use crate::native_connection::{NativeConnection, TextResultSink};
-    pub use crate::native_session_variables::{SessionDefaults, SessionOverrides};
+    pub use crate::native_session_variables::{SessionDefaults, SessionOverrides, MYSQL_COMPATIBILITY_VERSION};
 }

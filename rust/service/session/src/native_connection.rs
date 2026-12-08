@@ -333,6 +333,7 @@ fn variable_error(error: VariableError) -> Reply {
         VariableError::Unsupported => return reply(Code::Unsupported),
         VariableError::Unknown => -5044,
         VariableError::Invalid => -5145,
+        VariableError::Engine(code) => code,
     };
     Reply { engine_error, ..reply(Code::Engine) }
 }
