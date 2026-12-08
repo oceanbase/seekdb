@@ -46,6 +46,15 @@ create table ai_enhance_batch(id int primary key, content text);
 insert into ai_enhance_batch values(1,'first'),(2,null),(3,'third');
 select id, json_length(ai_embed('enhance_embed', content)) as dimension
   from ai_enhance_batch order by id;
+truncate table ai_enhance_batch;
+insert into ai_enhance_batch
+with recursive seq(n) as (select 1 union all select n + 1 from seq where n < 27)
+select n, case when n = 13 then null when n = 27 then 'last' else 'first' end from seq;
+set @first_embedding = ai_embed('enhance_embed', 'first');
+set @last_embedding = ai_embed('enhance_embed', 'last');
+select count(*) as matched_rows from (
+  select id, ai_embed('enhance_embed', content) as embedding from ai_enhance_batch
+) t where embedding <=> case when id = 13 then null when id = 27 then @last_embedding else @first_embedding end;
 drop table ai_enhance_batch;
 
 --error 0,11118

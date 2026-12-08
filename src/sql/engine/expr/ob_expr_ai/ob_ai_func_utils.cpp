@@ -1400,6 +1400,39 @@ int ObAIFuncModel::call_dense_embedding(ObString &content, ObIJsonBase *&config,
 
 int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, ObIJsonBase *&config, ObArray<ObString> &results)
 {
+  int64_t limit = content.count();
+  const ObString &provider = endpoint_info_.get_provider();
+  if (provider.case_compare(ObAIFuncProviderUtils::DASHSCOPE) == 0
+      || provider.case_compare(ObAIFuncProviderUtils::ALIYUN) == 0
+      || provider.case_compare(ObAIFuncProviderUtils::OPENAI) == 0) {
+    const ObString model = get_request_model_name();
+    if (model.case_compare("text-embedding-v1") == 0 || model.case_compare("text-embedding-v2") == 0) {
+      limit = 25;
+    } else if (model.case_compare("text-embedding-v3") == 0 || model.case_compare("text-embedding-v4") == 0) {
+      limit = 10;
+    } else if (model.case_compare("qwen3.7-text-embedding") == 0
+               || model.case_compare("qwen3.7-text-embedding-flash") == 0) {
+      limit = 20;
+    }
+  }
+  if (content.count() <= limit) {
+    return send_embedding_batch(content, config, results);
+  }
+  int ret = OB_SUCCESS;
+  ObArray<ObString> batch;
+  for (int64_t i = 0; OB_SUCC(ret) && i < content.count(); ++i) {
+    if (OB_FAIL(batch.push_back(content.at(i)))) {
+    } else if (batch.count() == limit || i + 1 == content.count()) {
+      ret = send_embedding_batch(batch, config, results);
+      batch.reuse();
+    }
+  }
+  return ret;
+}
+
+int ObAIFuncModel::send_embedding_batch(ObArray<ObString> &content, ObIJsonBase *config,
+                                       ObArray<ObString> &results)
+{
   int ret = OB_SUCCESS;
   ObArray<ObString> headers;
   ObIJsonBase *body = nullptr;
@@ -1448,7 +1481,7 @@ int ObAIFuncModel::call_dense_embedding_vector_v2(ObArray<ObString> &content, Ob
           LOG_USER_ERROR(OB_INVALID_ARGUMENT, "ai_embed, invalid embedding result");
         } else if (OB_FAIL(ObAIFuncJsonUtils::print_json_to_str(*allocator_, j_base, result_str))) {
         } else {
-          results.push_back(result_str);
+          ret = results.push_back(result_str);
         } 
       }
     }

@@ -43,6 +43,17 @@ id	dimension
 1	768
 2	NULL
 3	768
+truncate table ai_enhance_batch;
+insert into ai_enhance_batch
+with recursive seq(n) as (select 1 union all select n + 1 from seq where n < 27)
+select n, case when n = 13 then null when n = 27 then 'last' else 'first' end from seq;
+set @first_embedding = ai_embed('enhance_embed', 'first');
+set @last_embedding = ai_embed('enhance_embed', 'last');
+select count(*) as matched_rows from (
+select id, ai_embed('enhance_embed', content) as embedding from ai_enhance_batch
+) t where embedding <=> case when id = 13 then null when id = 27 then @last_embedding else @first_embedding end;
+matched_rows
+27
 drop table ai_enhance_batch;
 call DBMS_AI_SERVICE.DROP_AI_MODEL('enhance_rerank');
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('enhance_rerank_ep');
