@@ -687,6 +687,21 @@ int ObSSTable::get_frozen_schema_version(int64_t &schema_version) const
   return ret;
 }
 
+bool ObSSTable::is_after_last_rowkey(const ObDatumRowkey &key, const ObStorageDatumUtils &utils)
+{
+  if (!is_loaded() || !(is_row_store_major_sstable() || is_minor_sstable())
+      || meta_->get_root_info().get_block_data().get_extra_buf() == nullptr) {
+    return false;
+  }
+  const ObDatumRowkey *end = nullptr;
+  int cmp = 0;
+  // Minor end keys may include the MVCC suffix. Equality of the schema key
+  // still requires a probe at the requested snapshot.
+  return get_last_rowkey(end) == OB_SUCCESS && end != nullptr
+      && end->get_datum_cnt() >= key.get_datum_cnt()
+      && key.compare(*end, utils, cmp, false /* compare_datum_cnt */) == OB_SUCCESS && cmp > 0;
+}
+
 int ObSSTable::get_last_rowkey(
     ObIAllocator &allocator,
     ObDatumRowkey &endkey)

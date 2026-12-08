@@ -1183,7 +1183,7 @@ int ObDMLService::insert_local_rows(data_plane::ILocalStatementWriter &tx,
                                     const ObDASDMLBaseCtDef &def,
                                     const ObTxReadSnapshot &snapshot,
                                     const int64_t deadline,
-                                    blocksstable::ObDatumRow *rows, const int64_t count)
+                                    blocksstable::ObDatumRow *rows, const int64_t count, const bool base_row_inserted)
 {
   const auto table = def.table_param_.get_data_table();
   const auto &columns = def.table_param_.get_col_descs();
@@ -1202,8 +1202,11 @@ int ObDMLService::insert_local_rows(data_plane::ILocalStatementWriter &tx,
     }
   }
   int64_t duplicate_row = -1;
+  auto write_schema = data_plane::LocalWriteSchema::from(table);
+  write_schema.base_row_inserted = base_row_inserted && table.get_index_type() == schema::INDEX_TYPE_NORMAL_LOCAL
+      && table.can_read_index();
   const int ret = tx.write_rows(data_plane::LocalWriteMode::INSERT, tablet,
-      data_plane::LocalWriteSchema::from(table), snapshot, deadline, columns, def.rowkey_cnt_,
+      write_schema, snapshot, deadline, columns, def.rowkey_cnt_,
       rows, count, nullptr, -1, &duplicate_row);
   if (ret == OB_ERR_PRIMARY_KEY_DUPLICATE && duplicate_row >= 0 && duplicate_row < count) {
     const auto &row = rows[duplicate_row];

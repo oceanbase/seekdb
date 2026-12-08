@@ -1425,12 +1425,12 @@ int ObLS::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t start_time = ObClockGenerator::getClock();
     const int64_t abs_timeout_ts =
         (0 == input_abs_timeout_ts) ? start_time + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME : input_abs_timeout_ts;
-    bool transaction_checkpoint_pending = source == ObFreezeSourceFlag::USER_MINOR_FREEZE;
+    bool rust_materialization_pending = source == ObFreezeSourceFlag::USER_MINOR_FREEZE;
     bool is_retry_code = false;
     bool is_not_timeout = false;
     do {
       ret = tablet_freeze_task(tablet_ids, need_rewrite_meta, is_sync, abs_timeout_ts,
-                               freeze_epoch, &transaction_checkpoint_pending);
+                               freeze_epoch, &rust_materialization_pending);
       const int64_t current_time = ObClockGenerator::getClock();
       if (OB_FAIL(ret) &&
           current_time - start_time > 10LL * 1000LL * 1000LL &&
@@ -1440,11 +1440,11 @@ int ObLS::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
 
       is_retry_code = OB_EAGAIN == ret || OB_MINOR_FREEZE_NOT_ALLOW == ret || OB_ALLOCATE_MEMORY_FAILED == ret;
       is_not_timeout = current_time < abs_timeout_ts;
-      if (transaction_checkpoint_pending && ret == OB_EAGAIN && is_not_timeout) {
+      if (rust_materialization_pending && ret == OB_EAGAIN && is_not_timeout) {
         ob_usleep(1000);
       }
     } while (is_retry_code && is_not_timeout);
-    if (transaction_checkpoint_pending && ret == OB_EAGAIN && !is_not_timeout) {
+    if (rust_materialization_pending && ret == OB_EAGAIN && !is_not_timeout) {
       ret = OB_TIMEOUT;
     }
   } else {
@@ -1466,7 +1466,7 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
                              const bool is_sync,
                              const int64_t abs_timeout_ts,
                              const int64_t freeze_epoch,
-                             bool *transaction_checkpoint_pending)
+                             bool *rust_materialization_pending)
 {
   int ret = OB_SUCCESS;
 
@@ -1487,12 +1487,12 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
       ret = OB_LS_OFFLINE;
       STORAGE_LOG(WARN, "ls has offlined", K(ret), K_(ls_meta));
     } else {
-      if (transaction_checkpoint_pending != nullptr && *transaction_checkpoint_pending) {
+      if (rust_materialization_pending != nullptr && *rust_materialization_pending) {
         for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
           ret = materialize_rust_tablet_(tablet_ids.at(i), 0 /* minimum */, abs_timeout_ts);
         }
-        if (OB_SUCC(ret) && OB_SUCC(ret = flush_rust_transaction_checkpoint_())) {
-          *transaction_checkpoint_pending = false;
+        if (OB_SUCC(ret)) {
+          *rust_materialization_pending = false;
         }
       }
       if (OB_SUCC(ret) && OB_FAIL(ls_freezer_.tablet_freeze(
@@ -1580,7 +1580,8 @@ int ObLS::materialize_rust_tablets_(const uint64_t minimum, const int64_t deadli
 
 static int evict_transaction_rows(const TransactionEngineLease &lease, const ObTabletID &tablet_id,
                                   const TransactionRowCoverage &coverage, const int64_t deadline_us,
-                                  const transaction::transaction_rs::FrozenTabletHandle *frozen)
+                                  const transaction::transaction_rs::FrozenTabletHandle *frozen,
+                                  const bool no_pending_sstables = false)
 {
   using namespace transaction::transaction_rs;
   const TabletCoverage installed{tablet_id.id(), coverage.from_version_, coverage.through_version_,
@@ -1589,8 +1590,8 @@ static int evict_transaction_rows(const TransactionEngineLease &lease, const ObT
     if (ObClockGenerator::getClock() >= deadline_us) {
       return OB_TIMEOUT;
     }
-    const auto progress = frozen == nullptr ? lease.get()->evict_installed_tablet_rows(installed)
-                                            : lease.get()->evict_published_tablet_rows(*frozen, installed);
+    const auto progress = frozen == nullptr ? lease.get()->evict_installed_tablet_rows(installed, no_pending_sstables)
+                                            : lease.get()->evict_published_tablet_rows(*frozen, installed, no_pending_sstables);
     if (progress.code == Code::PhysicalMergeRequired && frozen == nullptr) {
       // Another publication can supersede the pinned root while resuming eviction.
       return OB_SUCCESS;
@@ -1609,7 +1610,7 @@ static int evict_transaction_rows(const TransactionEngineLease &lease, const ObT
 }
 
 int ObLS::resume_installed_rust_eviction_(const ObTabletID &tablet_id, const int64_t deadline_us,
-                                          TransactionEngineLease &lease)
+                                          TransactionEngineLease &lease, const bool no_pending_sstables)
 {
   ObTabletHandle pinned;
   int ret = get_tablet(tablet_id, pinned, ObTabletCommon::DEFAULT_GET_TABLET_NO_WAIT,
@@ -1625,7 +1626,7 @@ int ObLS::resume_installed_rust_eviction_(const ObTabletID &tablet_id, const int
     const auto &coverage = meta.transaction_row_coverage_;
     if (tablet.get_tablet_addr().is_block() && !meta.is_empty_shell_
         && meta.tablet_id_ == tablet_id && meta.has_readable_transaction_row_coverage()) {
-      ret = evict_transaction_rows(lease, tablet_id, coverage, deadline_us, nullptr);
+      ret = evict_transaction_rows(lease, tablet_id, coverage, deadline_us, nullptr, no_pending_sstables);
     }
   }
   return ret;
@@ -1661,22 +1662,56 @@ static int64_t transaction_freeze_lower_bound(const ObTablet &tablet, const ObTa
   return tablet.get_tablet_meta().transaction_row_coverage_.is_valid() ? start : MAX(start, major);
 }
 
-int64_t ObLS::get_transaction_freeze_bytes(const int64_t limit)
+int ObLS::writeback_transaction_tablet(const ObTabletID &id)
+{
+  const int64_t deadline = ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, deadline);
+  if (!guard.locked() || IS_NOT_INIT || is_offline() || !is_local_append_mode_ || !rust_transaction_runtime_) {
+    return OB_EAGAIN;
+  }
+  return materialize_rust_tablet_(id, 0, deadline, nullptr, nullptr, 0, false, false);
+}
+
+int64_t ObLS::prepare_transaction_writeback(const int64_t limit, common::ObIArray<ObTabletID> &writeback)
 {
   using transaction::transaction_rs::Code;
+  constexpr int64_t writeback_bytes = 40L << 20;
+  constexpr int64_t idle_writeback_bytes = 16L << 20;
   int64_t bytes = 0;
   TransactionEngineLease lease;
   ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, ObClockGenerator::getClock() + 10000);
   if (limit <= 0 || !guard.locked() || IS_NOT_INIT || is_offline() || !is_local_append_mode_
-      || !rust_transaction_runtime_ || rust_transaction_runtime_->lease_engine(lease) != OB_SUCCESS
-      || lease.get()->retained_row_bytes() < static_cast<uint64_t>(limit)) {
+      || !rust_transaction_runtime_ || rust_transaction_runtime_->lease_engine(lease) != OB_SUCCESS) {
     return bytes;
   }
 
+  const auto due = lease.get()->tablets_for_eviction();
+  if (!due.empty()) {
+    std::unique_lock checkpoint_guard(rust_transaction_checkpoint_mutex_, std::try_to_lock);
+    if (checkpoint_guard.owns_lock()) {
+      for (const uint64_t id : due) {
+        const int rc = resume_installed_rust_eviction_(ObTabletID(id),
+            ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME, lease, !rust_transaction_pending_sstables_);
+        if (rc != OB_SUCCESS && rc != OB_EAGAIN) {
+          LOG_WARN_RET(rc, "could not resume transaction row eviction", K(id));
+        }
+      }
+    }
+  }
+
+  const uint64_t retained = lease.get()->retained_row_bytes();
+  if (retained < static_cast<uint64_t>(MIN(limit, idle_writeback_bytes))) {
+    return bytes;
+  }
+  const bool sample = retained < static_cast<uint64_t>(limit);
+  // Start one batch with room for concurrent writes while its SSTables are built.
+  const bool active_pressure = retained >= static_cast<uint64_t>(limit - limit / 4);
   const auto plan = lease.get()->tablets_for_freeze(0);
   if (plan.code != Code::Ok) {
     return bytes;
   }
+  const uint64_t idle_batch_bytes = static_cast<uint64_t>(MAX(idle_writeback_bytes, limit / 4));
+  uint64_t idle_bytes = 0;
   for (const uint64_t id : plan.tablets) {
     const ObTabletID tablet_id(id);
     ObTabletHandle pinned;
@@ -1698,7 +1733,28 @@ int64_t ObLS::get_transaction_freeze_bytes(const int64_t limit)
         && tablet.fetch_table_store(store) == OB_SUCCESS) {
       const auto lower = transaction_freeze_lower_bound(tablet, *store.get_member());
       if (lower >= 0) {
-        bytes += lease.get()->unpublished_tablet_bytes(id, lower, limit - bytes);
+        bool idle = false;
+        const auto dirty = lease.get()->unpublished_tablet_bytes(id, lower, limit - bytes, sample, idle);
+        const bool eligible = idle ? idle_bytes < idle_batch_bytes : !sample || active_pressure;
+        if (eligible && dirty >= (idle ? idle_writeback_bytes : writeback_bytes)) {
+          const auto *last = static_cast<const blocksstable::ObSSTable *>(
+              store.get_member()->get_minor_sstables().get_boundary_table(true /* last */));
+          blocksstable::ObSSTableMetaHandle metadata;
+          // A sparse update can require a full predecessor image in the new MINI.
+          // Allow small updates to accumulate after a large physical publication.
+          if (last == nullptr || (last->get_meta(metadata) == OB_SUCCESS
+              && dirty >= static_cast<uint64_t>(metadata.get_sstable_meta().get_basic_meta().original_size_ / 2))) {
+            const int rc = writeback.push_back(tablet_id);
+            if (rc != OB_SUCCESS) {
+              LOG_WARN_RET(rc, "could not enqueue transaction tablet for writeback", K(rc), K(tablet_id));
+            } else if (idle) {
+              idle_bytes += dirty;
+            }
+          }
+        }
+        if (!sample) {
+          bytes += dirty;
+        }
         if (bytes == limit) {
           break;
         }
@@ -1713,7 +1769,7 @@ int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t m
                                    const TransactionEffectSource *effect_source,
                                    const share::schema::ObTableSchema *effect_schema,
                                    const int64_t effect_storage_schema_version,
-                                    const bool allow_truncate_info)
+                                    const bool allow_truncate_info, const bool include_pending)
 {
   namespace native_tx = transaction::transaction_rs;
   int ret = OB_SUCCESS;
@@ -1789,8 +1845,10 @@ int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t m
       }
     }
     const auto &minors = store.get_member()->get_minor_sstables();
+    bool contains_pending = false;
     for (int64_t i = 0; i < minors.count(); ++i) {
       const auto *sstable = minors.at(i);
+      contains_pending |= sstable->contain_uncommitted_row();
       const auto upper = sstable->contain_uncommitted_row() ? sstable->get_max_merged_trans_version()
           : MAX(sstable->get_max_merged_trans_version(), sstable->get_upper_trans_version());
       const auto certified = sstable->get_transaction_coverage_through();
@@ -1805,7 +1863,7 @@ int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t m
       checkpoint_guard.lock();
     }
     auto installed_coverage = previous;
-    auto frozen = effect_source == nullptr ? lease.get()->freeze_tablet(tablet_id.id(), lower)
+    auto frozen = effect_source == nullptr ? lease.get()->freeze_tablet(tablet_id.id(), lower, !contains_pending, include_pending)
         : effect_source->freeze(tablet_id.id(), lower, minimum);
     SCN end;
     const auto status = frozen->status();
@@ -1864,7 +1922,8 @@ int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t m
       }
     }
     if (OB_SUCC(ret) && effect_source == nullptr && status == native_tx::Code::Ok && installed_coverage.is_valid()) {
-      ret = evict_transaction_rows(lease, tablet_id, installed_coverage, deadline_us, &*frozen);
+      ret = evict_transaction_rows(lease, tablet_id, installed_coverage, deadline_us, &*frozen,
+                                   !rust_transaction_pending_sstables_);
     }
   }
   return ret;

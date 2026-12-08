@@ -618,6 +618,19 @@ fn freeze_pressure_counts_unpublished_durable_rows() {
 }
 
 #[test]
+fn freeze_pressure_charges_the_resident_key_and_chain() {
+    let (_dir, engine) = new_engine();
+    let tablet = TabletId(7);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_insert(&engine, &writer, tablet, &[Mutation::insert(b"a", b"one")]).unwrap();
+    let committed = engine.commit(&writer).unwrap();
+
+    let resident = engine.retained_row_bytes();
+    assert_eq!(engine.unpublished_tablet_bytes(tablet, 0, usize::MAX), resident);
+    assert_eq!(engine.unpublished_tablet_bytes(tablet, committed, usize::MAX), 0);
+}
+
+#[test]
 fn evict_published_rows_and_recover_with_the_physical_base() {
     let (dir, wal) = new_wal();
     let mut recovery = Recovery::open(wal, None).unwrap();

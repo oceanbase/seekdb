@@ -184,21 +184,21 @@ public:
       const bool need_submit_io,
       const bool use_multi_block_prefetch,
       ObMicroBlockDataHandle &micro_block_handle,
-      int16_t cur_level);
+      int16_t cur_level, bool cache_data = true);
   int prefetch_multi_data_block(
       ObTableAccessContext *access_ctx,
       const ObMicroIndexInfo *micro_data_infos,
       ObMicroBlockDataHandle *micro_data_handles,
       const int64_t max_micro_handle_cnt,
       const int64_t max_prefetch_idx,
-      const ObMultiBlockIOParam &multi_io_params);
+      const ObMultiBlockIOParam &multi_io_params, bool cache_data);
 
   int submit_async_io(
       blocksstable::ObIMicroBlockCache *cache, 
       const blocksstable::ObMicroIndexInfo &index_block_info,
       const bool is_data_block,
       const bool use_multi_block_prefetch,
-      ObMicroBlockDataHandle &micro_block_handle);
+      ObMicroBlockDataHandle &micro_block_handle, bool cache_data);
   void dec_hold_size(ObMicroBlockDataHandle &handle);
   bool reach_hold_limit() const;
   OB_INLINE bool is_valid() const { return is_inited_; }

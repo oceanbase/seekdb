@@ -163,16 +163,24 @@ int build_logical_projection(
 }
 
 int append_frozen_version(blocksstable::ObMacroBlockWriter &writer,
-                          blocksstable::ObDatumRow &row, const int64_t key_count,
+                          blocksstable::ObDatumRow &row, blocksstable::ObDatumRow *shadow,
+                          const int64_t key_count,
                           const bool last)
 {
   int ret = OB_SUCCESS;
+  if (last && !row.is_uncommitted_row() && !row.is_compacted_multi_version_row()) {
+    return OB_INVALID_DATA;
+  }
   row.mvcc_row_flag_.set_last_multi_version_row(last);
   if (!last && row.mvcc_row_flag_.is_first_multi_version_row() && !row.is_uncommitted_row()) {
-    // A committed first row in a multi-version chain is also a shadow.
+    // A complete shadow serves readers at the newest commit. A sparse
+    // version below it still participates in reads at older snapshots.
+    auto &image = shadow == nullptr ? row : *shadow;
     const int64_t sql_sequence_index = key_count + 1;
-    if (OB_FAIL(blocksstable::ObShadowRowUtil::make_shadow_row(sql_sequence_index, row))) {
-    } else if (OB_FAIL(writer.append_row(row, nullptr))) {
+    if (!image.is_compacted_multi_version_row()) {
+      ret = OB_INVALID_DATA;
+    } else if (OB_FAIL(blocksstable::ObShadowRowUtil::make_shadow_row(sql_sequence_index, image))) {
+    } else if (OB_FAIL(writer.append_row(image, nullptr))) {
     } else {
       row.mvcc_row_flag_.set_shadow_row(false);
       row.mvcc_row_flag_.set_first_multi_version_row(false);
@@ -194,10 +202,15 @@ bool valid_frozen_row(const native_tx::FrozenTabletRow &row,
   const bool valid_version = pending
       ? row.transaction <= INT64_MAX && row.sequence > 0 && row.sequence <= INT64_MAX && row.version == 0
       : row.sequence == 0 && row.version > lower && row.version <= upper;
-  return valid_version && !(row.is_delta && (pending || row.is_delete))
+  const auto valid_range = [&](const native_tx::ByteRange &range) {
+    return range.offset <= payload_size && range.len <= payload_size - range.offset;
+  };
+  return valid_version
+      && !(row.is_delta && (pending || row.is_delete || row.is_sparse))
+      && !(row.is_sparse && (pending || row.is_delete))
+      && (row.shadow.len == 0 ? !row.shadow_is_delta : row.is_sparse)
       && row.key.len > 0 && row.payload.len > 0
-      && row.key.offset <= payload_size && row.key.len <= payload_size - row.key.offset
-      && row.payload.offset <= payload_size && row.payload.len <= payload_size - row.payload.offset;
+      && valid_range(row.key) && valid_range(row.payload) && valid_range(row.shadow);
 }
 
 int read_frozen_predecessors(ObLS &ls,
@@ -216,7 +229,7 @@ int read_frozen_predecessors(ObLS &ls,
   using namespace blocksstable;
   std::map<uint64_t, std::vector<size_t>> indices_by_version;
   for (size_t i = 0; i < page.rows.size(); ++i) {
-    if (page.rows[i].is_delta) {
+    if (page.rows[i].is_delta || page.rows[i].shadow_is_delta) {
       indices_by_version[page.rows[i].version].push_back(i);
     }
   }
@@ -315,12 +328,61 @@ int append_frozen_tablet_rows(ObLS &ls,
   constexpr size_t TARGET_BYTES = 1024 * 1024;
   common::ObArenaAllocator datum_allocator("FrozenRowDatum");
   blocksstable::ObDatumRow row;
+  blocksstable::ObDatumRow shadow;
   common::ObArenaAllocator default_allocator("FrozenDefaults");
   blocksstable::ObDatumRow defaults;
   common::ObSqlString previous_key;
   common::ObSqlString decoded_key;
   bool pending = false;
+  bool has_shadow = false;
   int ret = OB_SUCCESS;
+
+  const auto decode_row = [&](const native_tx::FrozenTabletBatch &page, const native_tx::ByteRange &payload,
+                              const blocksstable::ObDatumRow *predecessor, const bool sparse,
+                              const bool deleted, const std::string_view key, blocksstable::ObDatumRow &output) {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(TransactionRowBatch::decode_row(
+            {page.bytes.data() + payload.offset, payload.len},
+            columns, datum_allocator, output, true /* require_full_projection */))) {
+      return ret;
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      auto &datum = output.storage_datums_[i];
+      if (i >= key_count + 2 && predecessor != nullptr && datum.is_nop()) {
+        ret = datum.deep_copy(predecessor->storage_datums_[i], datum_allocator);
+      }
+      if (OB_FAIL(ret)) {
+      } else if (i < key_count) {
+        if (datum.is_ext() || (!allow_null_keys && datum.is_null())) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      } else if (i >= key_count + 2 && !deleted && !sparse && datum.is_nop()) {
+        if (!defaults.is_valid()) {
+          if (OB_FAIL(defaults.init(default_allocator, physical_columns.count()))) {
+          } else if (OB_FAIL(schema.get_orig_default_row(physical_columns, true /* need_trim */, defaults))) {
+          } else if (OB_FAIL(data_plane::fill_lob_header(default_allocator, physical_columns, defaults))) {
+          }
+        }
+        if (OB_FAIL(ret)) {
+        } else if (defaults.storage_datums_[i].is_nop()) {
+          ret = OB_NOT_SUPPORTED;
+        } else {
+          datum = defaults.storage_datums_[i];
+        }
+      } else if (i >= key_count + 2 && deleted && !datum.is_nop()) {
+        ret = OB_NOT_SUPPORTED;
+      }
+      if (OB_SUCC(ret) && datum.has_lob_header()) {
+        datum.set_flag_none();
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(TransactionRowBatch::encode_key(output.storage_datums_, key_count, columns, decoded_key))) {
+    } else if (key != std::string_view(decoded_key.ptr(), decoded_key.length())) {
+      ret = OB_INVALID_ARGUMENT;
+    }
+    return ret;
+  };
 
   while (OB_SUCC(ret)) {
     auto page = frozen.next_rows(MAX_ROWS, TARGET_BYTES);
@@ -348,56 +410,22 @@ int append_frozen_tablet_rows(ObLS &ls,
             reinterpret_cast<const char *>(page.bytes.data() + entry.key.offset), entry.key.len);
         const bool first = !pending
             || key != std::string_view(previous_key.ptr(), previous_key.length());
-        if (pending && OB_FAIL(append_frozen_version(writer, row, key_count, first))) {
+        if (pending && OB_FAIL(append_frozen_version(writer, row, has_shadow ? &shadow : nullptr, key_count, first))) {
           break;
         }
 
         row.reuse();
+        shadow.reuse();
         datum_allocator.reuse();
-        if (OB_FAIL(TransactionRowBatch::decode_row(
-                {page.bytes.data() + entry.payload.offset, entry.payload.len},
-                columns, datum_allocator, row, true /* require_full_projection */))) {
+        has_shadow = entry.shadow.len != 0;
+        if ((has_shadow && !first) || (first && entry.is_sparse && !has_shadow)) {
+          ret = OB_INVALID_DATA;
           break;
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-          auto &datum = row.storage_datums_[i];
-          if (entry.is_delta && i >= key_count + 2 && datum.is_nop()) {
-            ret = datum.deep_copy(predecessors[page_index]->storage_datums_[i], datum_allocator);
-          }
-          if (OB_FAIL(ret)) {
-          } else if (i < key_count) {
-            if (datum.is_ext() || (!allow_null_keys && datum.is_null())) {
-              ret = OB_NOT_SUPPORTED;
-            }
-          } else if (i >= key_count + 2 && !entry.is_delete && datum.is_nop()) {
-            if (!defaults.is_valid()) {
-              if (OB_FAIL(defaults.init(default_allocator, physical_columns.count()))) {
-              } else if (OB_FAIL(schema.get_orig_default_row(physical_columns, true /* need_trim */, defaults))) {
-              } else if (OB_FAIL(data_plane::fill_lob_header(default_allocator, physical_columns, defaults))) {
-              }
-            }
-            if (OB_FAIL(ret)) {
-            } else if (defaults.storage_datums_[i].is_nop()) {
-              ret = OB_NOT_SUPPORTED;
-            } else {
-              datum = defaults.storage_datums_[i];
-            }
-          } else if (i >= key_count + 2 && entry.is_delete && !datum.is_nop()) {
-            ret = OB_NOT_SUPPORTED;
-          }
-          if (OB_SUCC(ret) && datum.has_lob_header()) {
-            // The microblock persists the locator bytes for keys and values.
-            datum.set_flag_none();
-          }
-        }
-        if (OB_FAIL(ret)) {
+        } else if (OB_FAIL(decode_row(page, entry.payload, entry.is_delta ? predecessors[page_index].get() : nullptr,
+                                     entry.is_sparse, entry.is_delete, key, row))) {
           break;
-        }
-        if (OB_FAIL(TransactionRowBatch::encode_key(
-                row.storage_datums_, key_count, columns, decoded_key))) {
-          break;
-        } else if (key != std::string_view(decoded_key.ptr(), decoded_key.length())) {
-          ret = OB_INVALID_ARGUMENT;
+        } else if (has_shadow && OB_FAIL(decode_row(page, entry.shadow,
+                       entry.shadow_is_delta ? predecessors[page_index].get() : nullptr, false, false, key, shadow))) {
           break;
         }
         row.storage_datums_[key_count].set_int(unresolved ? -INT64_MAX : -static_cast<int64_t>(entry.version));
@@ -411,7 +439,14 @@ int append_frozen_tablet_rows(ObLS &ls,
             ? blocksstable::DF_TYPE_INSERT_DELETE : blocksstable::DF_TYPE_NORMAL;
         row.row_flag_.set_flag(flag, flag_type);
         row.mvcc_row_flag_.set_first_multi_version_row(first);
-        row.set_compacted_multi_version_row();
+        row.mvcc_row_flag_.set_compacted_multi_version_row(!entry.is_sparse);
+        if (has_shadow) {
+          shadow.row_flag_ = row.row_flag_;
+          shadow.mvcc_row_flag_ = row.mvcc_row_flag_;
+          shadow.set_compacted_multi_version_row();
+          shadow.storage_datums_[key_count].set_int(-static_cast<int64_t>(entry.version));
+          shadow.storage_datums_[key_count + 1].set_int(0);
+        }
         if (first) {
           previous_key.reuse();
           if (OB_FAIL(previous_key.append(key.data(), key.size()))) {
@@ -423,7 +458,7 @@ int append_frozen_tablet_rows(ObLS &ls,
     }
   }
   if (OB_SUCC(ret) && pending) {
-    if (OB_FAIL(append_frozen_version(writer, row, key_count, true))) {
+    if (OB_FAIL(append_frozen_version(writer, row, has_shadow ? &shadow : nullptr, key_count, true))) {
     } else {
       has_rows = true;
     }
@@ -526,7 +561,10 @@ int build_transaction_sstable(ObLS &ls,
   ObWholeDataStoreDesc data_desc;
   ObSSTableIndexBuilder index_builder(false);
   ObMacroBlockWriter writer;
+  // MINI publication releases resident versions. Let readers admit data
+  // blocks on demand; the macro writer still prewarms the index blocks.
   share::ObPreWarmerParam pre_warm;
+  pre_warm.type_ = share::PRE_WARM_TYPE_NONE;
   ObMacroSeqParam macro_seq;
   macro_seq.seq_type_ = ObMacroSeqParam::SEQ_TYPE_INC;
   macro_seq.start_ = ObMacroDataSeq(0).macro_data_seq_;
@@ -544,7 +582,6 @@ int build_transaction_sstable(ObLS &ls,
   } else if (OB_FAIL(build_logical_projection(
       *table, data_desc.get_desc().get_full_stored_col_descs(), logical_columns))) {
   } else if (OB_FAIL(index_builder.init(data_desc.get_desc(), ObSSTableIndexBuilder::DISABLE))) {
-  } else if (OB_FAIL(pre_warm.init(tablet_id))) {
   } else {
     data_desc.get_desc().sstable_index_builder_ = &index_builder;
     if (OB_FAIL(writer.open(data_desc.get_desc(), 0, macro_seq, pre_warm))) {

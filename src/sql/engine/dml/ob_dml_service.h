@@ -169,7 +169,8 @@ public:
                                const ObDASDMLBaseCtDef &def,
                                const transaction::ObTxReadSnapshot &snapshot,
                                int64_t deadline,
-                               blocksstable::ObDatumRow *rows, int64_t count);
+                               blocksstable::ObDatumRow *rows, int64_t count,
+                               bool base_row_inserted = false);
 
   static int init_das_dml_rtdef(ObDMLRtCtx &dml_rtctx,
                                 const ObDASDMLBaseCtDef &das_ctdef,

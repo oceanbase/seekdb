@@ -340,6 +340,14 @@ inline int ObIndexTreePrefetcher::check_bloom_filter(
   return ret;
 }
 
+// A whole-table scan still reuses cached blocks. Admit cold data only for
+// small SSTables, based on their uncompressed size in the block cache.
+inline bool ObIndexTreePrefetcher::should_cache_data() const
+{
+  return !access_ctx_->bulk_scan_ || sstable_meta_handle_.get_sstable_meta().get_basic_meta().original_size_
+      <= OB_DEFAULT_MACRO_BLOCK_SIZE;
+}
+
 inline int ObIndexTreePrefetcher::prefetch_block_data(
     blocksstable::ObMicroIndexInfo &index_block_info,
     ObMicroBlockDataHandle &micro_handle,
@@ -359,7 +367,7 @@ inline int ObIndexTreePrefetcher::prefetch_block_data(
                          !is_data || need_submit_io, /* need submit io */
                          use_multi_block_prefetch,
                          micro_handle,
-                         cur_level_))) {
+                         cur_level_, !is_data || should_cache_data()))) {
     if (is_data && !need_submit_io && OB_ENTRY_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
     } else {
@@ -1533,7 +1541,7 @@ inline int ObIndexTreeMultiPassPrefetcher<DATA_PREFETCH_DEPTH, INDEX_PREFETCH_DE
                 micro_data_handles_,
                 max_micro_handle_cnt_,
                 max_prefetch_idx,
-                multi_io_params_))) {
+                multi_io_params_, should_cache_data()))) {
     } else {
       multi_io_params_.reuse();
     }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod reclamation;
-use reclamation::{PendingPublication, PhysicalReadPins};
+use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
 mod parallel;
 mod directory;
@@ -45,7 +45,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockWriteGuard, Weak,
         mpsc::{self, Receiver, SyncSender, TrySendError},
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Instant,
@@ -210,6 +210,17 @@ enum TransactionOperation {
     Parallel(Arc<ParallelScope>),
 }
 
+struct OperationHandle {
+    state: Mutex<TransactionOperation>,
+    visibility: Arc<TxVisibility>,
+}
+
+impl Drop for OperationHandle {
+    fn drop(&mut self) {
+        self.visibility.handle_live.store(false, Ordering::Release);
+    }
+}
+
 impl TransactionOperation {
     fn release_read(&mut self) {
         if let Self::Unmodified(access) = self {
@@ -233,7 +244,7 @@ pub struct Transaction {
     isolation: Isolation,
     read_only: bool,
     deadline: Option<Instant>,
-    operation: Arc<Mutex<TransactionOperation>>,
+    operation: Arc<OperationHandle>,
 }
 
 impl Transaction {
@@ -247,7 +258,7 @@ impl Transaction {
     }
 
     fn lock_for_rollback(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
-        let mut operation = self.operation.lock().unwrap();
+        let mut operation = self.operation.state.lock().unwrap();
         if matches!(*operation, TransactionOperation::Unmodified(_)) {
             *operation = TransactionOperation::Idle;
         }
@@ -914,38 +925,38 @@ pub(crate) struct TxEntry {
     // The SCN of the durable decision, including ABORT. A transaction that
     // finishes without a decision record has no end SCN.
     pub(crate) end_scn: Option<NonZeroU64>,
-    live: LiveTransaction,
+    workspace: OnceLock<Box<TransactionWorkspace>>,
 }
 
 /// Process-local visibility shared by the transaction table and all of its rows.
 /// State serializes publication and undo updates. A writer holding a row latch
 /// reads the published outcome atomically and checks undo through the undo lock.
 pub(crate) struct TxVisibility {
-    state: AtomicU64,
+    handle_live: AtomicBool,
+    state: AtomicU8,
     commit_version: AtomicU64,
     buffered_rows: AtomicU64,
     pub(crate) resident_rows: AtomicUsize,
-    has_undo: AtomicBool,
-    undo: RwLock<BTreeMap<u64, u64>>,
+    undo: OnceLock<Box<RwLock<BTreeMap<u64, u64>>>>,
 }
 
 impl Default for TxVisibility {
     fn default() -> Self {
         Self {
-            state: AtomicU64::new(0),
+            state: AtomicU8::new(0),
+            handle_live: AtomicBool::new(false),
             commit_version: AtomicU64::new(0),
             buffered_rows: AtomicU64::new(0),
             resident_rows: AtomicUsize::new(0),
-            has_undo: AtomicBool::new(false),
-            undo: RwLock::new(BTreeMap::new()),
+            undo: OnceLock::new(),
         }
     }
 }
 
 impl TxVisibility {
-    const ACTIVE: u64 = 0;
-    const ABORTED: u64 = 1;
-    const COMMITTED: u64 = 2;
+    const ACTIVE: u8 = 0;
+    const ABORTED: u8 = 1;
+    const COMMITTED: u8 = 2;
 
     pub(crate) fn outcome(&self) -> Outcome {
         match self.state.load(Ordering::Acquire) {
@@ -971,37 +982,37 @@ impl TxVisibility {
     }
 
     pub(crate) fn undo(&self, after: u64, through: u64) {
-        let mut undo = self.undo.write().unwrap();
+        let mut undo = self.undo.get_or_init(Box::default).write().unwrap();
         insert_range(&mut undo, after, through);
-        self.has_undo.store(true, Ordering::Release);
     }
 
     pub(crate) fn is_undone(&self, sequence: u64) -> bool {
-        self.has_undo.load(Ordering::Acquire)
-            && range_contains(&self.undo.read().unwrap(), sequence)
+        self.undo.get().is_some_and(|undo| range_contains(&undo.read().unwrap(), sequence))
     }
 
     pub(crate) fn rolled_back(&self, sequence: u64) -> bool {
         self.outcome() == Outcome::Aborted || self.is_undone(sequence)
     }
 
-    pub(crate) fn undo_ranges(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<u64, u64>> {
-        self.undo.read().unwrap()
+    pub(crate) fn with_undo_ranges<T>(&self, read: impl FnOnce(&BTreeMap<u64, u64>) -> T) -> T {
+        match self.undo.get() {
+            Some(undo) => read(&undo.read().unwrap()),
+            None => read(&BTreeMap::new()),
+        }
     }
 }
 
 #[derive(Default)]
-struct LiveTransaction {
+struct TransactionWorkspace {
     client_id: u32,
     explicit: bool,
     read_only: bool,
-    handle: Weak<Mutex<TransactionOperation>>,
     deadline: Option<Instant>,
+    effects: Option<Arc<log::EffectBatch>>,
+    suspended_on: Option<TxId>,
     // Statement boundaries and the repeatable-read reservation share one
     // owner. When both locks are needed, acquire the engine State guard first.
     read: Arc<Mutex<TransactionReadState>>,
-    effects: Option<Arc<log::EffectBatch>>,
-    suspended_on: Option<TxId>,
     writer: Mutex<ActiveWriter>,
 }
 
@@ -1028,12 +1039,21 @@ impl Default for TxEntry {
             part: 0,
             sequence: 0,
             end_scn: None,
-            live: LiveTransaction::default(),
+            workspace: OnceLock::new(),
         }
     }
 }
 
 impl TxEntry {
+    fn workspace(&self) -> &TransactionWorkspace {
+        self.workspace.get_or_init(Box::default)
+    }
+
+    fn workspace_mut(&mut self) -> &mut TransactionWorkspace {
+        self.workspace();
+        self.workspace.get_mut().unwrap()
+    }
+
     pub(crate) fn outcome(&self) -> Outcome {
         self.visibility.outcome()
     }
@@ -1054,7 +1074,7 @@ impl TxEntry {
     }
 
     fn read_state(&self) -> MutexGuard<'_, TransactionReadState> {
-        self.live.read.lock().unwrap()
+        self.workspace().read.lock().unwrap()
     }
 
     fn view_clock(&self) -> u64 {
@@ -1175,6 +1195,7 @@ pub(crate) struct State {
 struct LiveState {
     current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     pending_publications: BTreeMap<TabletId, PendingPublication>,
+    deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
     selected_checkpoint_tablets: Vec<TabletId>,
     selected_checkpoint_generation: u64,
     row_locks: RowLocks,
@@ -1194,18 +1215,18 @@ struct LiveState {
 
 impl State {
     fn last_part(&self, id: TxId) -> u64 {
-        let writer = self.transactions[&id].live.writer.lock().unwrap();
+        let writer = self.transactions[&id].workspace().writer.lock().unwrap();
         let buffered = writer.buffered_redo.as_ref();
         self.transactions[&id].part + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
     }
 
     fn buffered_records(&self, id: TxId) -> Vec<Vec<u8>> {
-        self.transactions[&id].live.writer.lock().unwrap().buffered_redo.as_ref()
+        self.transactions[&id].workspace().writer.lock().unwrap().buffered_redo.as_ref()
             .map(|redo| redo.lock().unwrap().iter().map(|(_, record)| record.to_vec()).collect()).unwrap_or_default()
     }
 
     fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
-        let writer = self.transactions.get_mut(&id).unwrap().live.writer.get_mut().unwrap();
+        let writer = self.transactions.get_mut(&id).unwrap().workspace_mut().writer.get_mut().unwrap();
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
         debug_assert_eq!(applied.len(), redo.records);
@@ -1318,7 +1339,7 @@ impl State {
         // A schema floor can advance while a durable reservation already excludes DML.
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
             || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != owner)
-            || self.transactions.active_entries().any(|(_, e)| e.live.writer.lock().unwrap().tablets.contains_key(&tablet))
+            || self.transactions.active_entries().any(|(_, e)| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
             || self.live.row_locks.get(&tablet).is_some_and(|locks| !locks.is_empty())
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
@@ -1349,7 +1370,7 @@ impl State {
         lower_exclusive: u64,
         through: u64,
     ) -> Result<TabletRowsExport> {
-        self.freeze_tablet_rows(tablet, lower_exclusive, through, false)
+        self.freeze_tablet_rows(tablet, lower_exclusive, through, false, false)
     }
 
     fn freeze_tablet_rows(
@@ -1358,21 +1379,30 @@ impl State {
         lower_exclusive: u64,
         through: u64,
         include_pending: bool,
+        sparse_history: bool,
     ) -> Result<TabletRowsExport> {
+        if !self.can_export_tablet(tablet, lower_exclusive, through, include_pending)? {
+            return Ok(TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) });
+        }
+        self.rows.freeze_tablet_rows(tablet, lower_exclusive, through,
+            include_pending.then_some(&self.transactions),
+            self.published_writes(tablet),
+            sparse_history,
+        )
+    }
+
+    fn can_export_tablet(&self, tablet: TabletId, lower_exclusive: u64, through: u64, include_pending: bool) -> Result<bool> {
         self.running()?;
         if through > self.latest_version {
             return Err(Error::InvalidVersion);
         }
         if (!include_pending && lower_exclusive >= through) || self.tablet_retired_at(tablet, through) {
-            return Ok(TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) });
+            return Ok(false);
         }
         if self.discarded_versions.get(&tablet).is_some_and(|&discarded| lower_exclusive < discarded) {
             return Err(Error::PhysicalMergeRequired);
         }
-        self.rows.freeze_tablet_rows(tablet, lower_exclusive, through,
-            include_pending.then_some(&self.transactions),
-            self.published_writes(tablet),
-        )
+        Ok(true)
     }
 
     fn fence(&mut self) {
@@ -1399,7 +1429,7 @@ impl State {
 
     fn pending_object_locks(&self) -> impl Iterator<Item = (TxId, ObjectLockUpdate<'_>)> {
         self.live.object_lock_transactions.iter().flat_map(|&owner| {
-            self.transactions[&owner].live.effects.iter().flat_map(move |effects| {
+            self.transactions[&owner].workspace().effects.iter().flat_map(move |effects| {
                 effects.iter().filter_map(StorageEffect::object_lock_update).map(move |update| (owner, update))
             })
         })
@@ -1436,7 +1466,7 @@ impl State {
                     && update.locks_for(tablet).any(|lock| conflicts(lock.mode))
             })
             || (self.live.lock_waits.has_conflicting_request(tx, tablet, requested)
-                && !self.transactions.get(&tx).is_some_and(|e| e.live.writer.lock().unwrap().tablets.contains_key(&tablet_id))
+                && !self.transactions.get(&tx).is_some_and(|e| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet_id))
                 && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|&owner| owner == tx))
                 && !self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
                     locks.iter().any(|&(object, mode)| object == tablet && mode.covers(requested))
@@ -1449,7 +1479,7 @@ impl State {
             if self.held_write_reservations.contains_key(&tablet)
                 || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx)
                 || (!mode.compatible(ObjectLockMode::RowExclusive)
-                    && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.live.writer.lock().unwrap().tablets.contains_key(&tablet))
+                    && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
                         || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|&owner| owner != tx))))
             {
                 return Err(Error::Conflict);
@@ -1554,6 +1584,7 @@ impl State {
             }
             if let Some(tablets) = effect.removed_tablets() {
                 for tablet in tablets {
+                    self.live.deferred_evictions.remove(&tablet);
                     self.retired_tablets.entry(tablet).or_insert(version);
                     self.held_write_reservations.remove(&tablet);
                     self.write_schema_versions.remove(&tablet);
@@ -1685,7 +1716,7 @@ impl Reader {
                 reader: Arc::clone(self),
                 transaction: transaction.map(|entry| SnapshotTransaction {
                     visibility: Arc::clone(&entry.visibility),
-                    read: Arc::clone(&entry.live.read),
+                    read: Arc::clone(&entry.workspace().read),
                 }),
             }),
             view,
@@ -1724,8 +1755,8 @@ impl Reader {
         Ok(state.read_floor(&self.snapshots))
     }
 
-    /// Bytes in resident MVCC keys, version entries and row payloads.
-    /// The count excludes allocation overhead, spare capacity and temporary exports.
+    /// Estimated bytes in resident MVCC keys, indexes, chains and row payloads.
+    /// The count excludes allocator rounding, spare capacity and temporary exports.
     pub fn retained_row_bytes(&self) -> usize {
         self.state.read().unwrap().rows.retained_bytes()
     }
@@ -1875,7 +1906,7 @@ struct DeadlineQueue {
 #[derive(Default)]
 struct DeadlineState {
     stopped: bool,
-    pending: BTreeMap<(Instant, TxId), Arc<Mutex<TransactionOperation>>>,
+    pending: BTreeMap<(Instant, TxId), Arc<OperationHandle>>,
 }
 
 impl DeadlineQueue {
@@ -1889,7 +1920,7 @@ impl DeadlineQueue {
                 .spawn(move || {
                     while let Some((id, operation)) = queue.next() {
                         let Some(engine) = engine.upgrade() else { break };
-                        let mut operation = operation.lock().unwrap();
+                        let mut operation = operation.state.lock().unwrap();
                         operation.release_read();
                         if !matches!(*operation, TransactionOperation::InstallingEffects | TransactionOperation::Committing) {
                             if let TransactionOperation::Parallel(scope) = &*operation {
@@ -1931,7 +1962,7 @@ impl DeadlineQueue {
         self.changed.notify_one();
     }
 
-    fn next(&self) -> Option<(TxId, Arc<Mutex<TransactionOperation>>)> {
+    fn next(&self) -> Option<(TxId, Arc<OperationHandle>)> {
         let mut state = self.state.lock().unwrap();
         while !state.stopped {
             if let Some((&(deadline, _), _)) = state.pending.first_key_value() {
@@ -1955,9 +1986,26 @@ type PendingCommits = BTreeMap<u64, PendingCommit>;
 
 #[derive(Default)]
 struct PendingCommit {
-    turn: Arc<CommitTurn>,
     rows: Option<RowPublication>,
-    notify: Option<CommitCallback>,
+    delivery: CommitDelivery,
+}
+
+enum CommitDelivery {
+    Wait(Arc<CommitTurn>),
+    Callback(CommitCallback),
+}
+
+impl Default for CommitDelivery {
+    fn default() -> Self { Self::Wait(Arc::default()) }
+}
+
+impl CommitDelivery {
+    fn waiter(&self) -> Result<Arc<CommitTurn>> {
+        match self {
+            Self::Wait(turn) => Ok(Arc::clone(turn)),
+            Self::Callback(_) => Err(Error::CommitUnknown),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2027,7 +2075,7 @@ fn release_decision_resources(
     id: TxId,
     outcome: Outcome,
     wait_end: WaitEnd,
-) {
+) -> Option<Box<TransactionWorkspace>> {
     state.live.undecided.fetch_sub(1, Ordering::Relaxed);
     state.release_row_locks(id, 0);
     if state.live.schema_locks.remove(&id).is_some() {
@@ -2035,16 +2083,20 @@ fn release_decision_resources(
     }
     state.live.object_lock_transactions.remove(&id);
     state.live.transient_object_locks.remove(&id);
-    {
-        let writer = std::mem::take(state.transactions.get_mut(&id).unwrap().live.writer.get_mut().unwrap());
+    let entry = state.transactions.get_mut(&id).unwrap();
+    entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
+    let mut retired = entry.workspace.take();
+    if let Some(workspace) = retired.as_mut() {
+        if let Some(deadline) = workspace.deadline {
+            deadlines.remove(deadline, id);
+        }
+        *workspace.read.lock().unwrap() = TransactionReadState::default();
+        let writer = workspace.writer.get_mut().unwrap();
         if let Some(redo) = writer.buffered_redo.as_ref() {
-            // A terminal decision publishes its buffered rows and drops the
-            // writer in the same critical section.
             state.live.buffered_redo_bytes.fetch_sub(redo.lock().unwrap().capacity(), Ordering::Relaxed);
         }
         if matches!(outcome, Outcome::Committed { .. }) {
-            let entry = &state.transactions[&id];
-            for delta in writer.dml_stats {
+            for delta in &writer.dml_stats {
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
                 }
@@ -2052,15 +2104,8 @@ fn release_decision_resources(
         }
     }
     state.live.tablet_write_reservations.retain(|_, reservation| reservation.owner != id);
-    let entry = state.transactions.get_mut(&id).unwrap();
-    entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
-    if let Some(deadline) = entry.live.deadline.take() {
-        deadlines.remove(deadline, id);
-    }
-    *entry.read_state() = TransactionReadState::default();
-    entry.live.effects = None;
-    entry.live.suspended_on = None;
     state.live.lock_waits.finish(id, wait_end);
+    retired
 }
 
 const MAX_DEFERRED_COMMITS: usize = 4096;
@@ -2115,8 +2160,10 @@ impl CommitPublisher {
         self.stopped.store(true, Ordering::Relaxed);
         self.ready.notify_one();
         self.failed_callbacks.lock().unwrap().extend(std::mem::take(pending).into_values().filter_map(|entry| {
-            entry.turn.signal(CommitStatus::Fenced);
-            entry.notify
+            match entry.delivery {
+                CommitDelivery::Wait(turn) => { turn.signal(CommitStatus::Fenced); None }
+                CommitDelivery::Callback(notify) => Some(notify),
+            }
         }));
     }
 
@@ -2130,8 +2177,8 @@ impl CommitPublisher {
         if let Some((_, next)) = pending.first_key_value() {
             if next.rows.is_some() {
                 self.ready.notify_one();
-            } else {
-                next.turn.signal(CommitStatus::Head);
+            } else if let CommitDelivery::Wait(turn) = &next.delivery {
+                turn.signal(CommitStatus::Head);
             }
         }
     }
@@ -2209,7 +2256,7 @@ impl CommitPublisher {
                 for ((id, part, notify), ticket) in completions.into_iter().zip(tickets) {
                     let lsn = ticket.position().lsn;
                     let rows = Some(RowPublication { id, part, receipt: RowCommitReceipt::Queued(ticket) });
-                    pending.insert(lsn, PendingCommit { rows, notify: Some(notify), ..PendingCommit::default() });
+                    pending.insert(lsn, PendingCommit { rows, delivery: CommitDelivery::Callback(notify) });
                 }
                 if wake {
                     self.ready.notify_one();
@@ -2248,6 +2295,7 @@ impl CommitPublisher {
             ready.push(self.await_rows(rows)?);
         }
 
+        let mut retired = Vec::with_capacity(ready.len());
         let mut state = self.reader.state.write().unwrap();
         state.running().map_err(|_| Error::CommitUnknown)?;
         let mut receipts = Vec::new();
@@ -2255,12 +2303,13 @@ impl CommitPublisher {
         for (id, part, mut apply) in ready {
             let position = apply.decision.position();
             let outcome = state.apply_decision::<&[u8]>(id, part, Decision::Commit, position.scn, &[]);
-            release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
+            retired.extend(release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled));
             receipts.append(&mut apply.redo);
             receipts.push(apply.decision);
             completed.push((id, outcome));
         }
         drop(state);
+        drop(retired);
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             for &(id, _) in &completed {
@@ -2279,10 +2328,9 @@ impl CommitPublisher {
         let mut callbacks = Vec::new();
         for (_, outcome) in completed {
             let (_, entry) = pending.pop_first().expect("published entries are at the head");
-            if let Some(notify) = entry.notify {
-                callbacks.push((notify, outcome));
-            } else {
-                entry.turn.signal(CommitStatus::Published(outcome));
+            match entry.delivery {
+                CommitDelivery::Callback(notify) => callbacks.push((notify, outcome)),
+                CommitDelivery::Wait(turn) => turn.signal(CommitStatus::Published(outcome)),
             }
         }
         self.wake_head(&pending);
@@ -2357,7 +2405,7 @@ pub struct EffectCommit {
     engine: Arc<Engine>,
     transaction: TxId,
     part: u64,
-    operation: Arc<Mutex<TransactionOperation>>,
+    operation: Arc<OperationHandle>,
     apply: Option<DurableCommit>,
     effects: Arc<log::EffectBatch>,
 }
@@ -2408,7 +2456,7 @@ impl EffectCommit {
         if result.is_err() {
             self.engine.fence_unpublished_effects();
         } else {
-            *self.operation.lock().unwrap() = TransactionOperation::Idle;
+            *self.operation.state.lock().unwrap() = TransactionOperation::Idle;
         }
         match result? {
             Outcome::Committed { version } => Ok(version),
@@ -2562,7 +2610,7 @@ impl Engine {
     pub fn tablets_for_freeze(&self, minimum: u64) -> Result<Vec<TabletId>> {
         let state = self.state.read().unwrap();
         state.running()?;
-        if self.wal.applied_tail().map_err(Error::Wal)?.prev_scn < minimum {
+        if minimum != 0 && self.wal.applied_tail().map_err(Error::Wal)?.prev_scn < minimum {
             return Err(Error::Wal(wal::Error::ApplyPending));
         }
         Ok(state.rows.tablets().filter(|tablet| {
@@ -2579,13 +2627,19 @@ impl Engine {
         published_through: u64,
         limit: usize,
     ) -> usize {
+        self.measure_unpublished_bytes(tablet, published_through, limit, false).0
+    }
+
+    pub(crate) fn measure_unpublished_bytes(
+        &self, tablet: TabletId, published_through: u64, limit: usize, sample: bool,
+    ) -> (usize, bool) {
         let state = self.state.read().unwrap();
         if limit == 0 || state.live.fenced
             || state.tablet_retired_at(tablet, state.latest_version)
         {
-            return 0;
+            return (0, false);
         }
-        state.rows.unpublished_tablet_bytes(tablet, published_through, limit, &state.transactions)
+        state.rows.unpublished_tablet_bytes(tablet, published_through, limit, sample, &state.transactions)
     }
 
     /// Freeze the committed versions of one tablet in (lower_exclusive, latest_version].
@@ -2593,30 +2647,47 @@ impl Engine {
     /// Fails if any selected deletion lacks a lossless storage rowkey. This
     /// export neither publishes storage data nor grants WAL retention authority.
     pub fn freeze_tablet(&self, tablet: TabletId, lower_exclusive: u64) -> Result<FrozenTablet> {
-        self.freeze_tablet_at_applied_cutoff(tablet, lower_exclusive, false)
+        self.freeze_tablet_at_applied_cutoff(tablet, lower_exclusive, false, false)
     }
 
     /// Capture the committed interval and all currently active writes with redo
     /// at the applied boundary. Pending writes have stable identities across
     /// captures. Their contribution to the committed row count is deferred.
     pub fn freeze_tablet_with_pending(&self, tablet: TabletId, lower_exclusive: u64) -> Result<FrozenTablet> {
-        self.freeze_tablet_at_applied_cutoff(tablet, lower_exclusive, true)
+        self.freeze_tablet_at_applied_cutoff(tablet, lower_exclusive, true, false)
     }
 
-    fn freeze_tablet_at_applied_cutoff(
+    pub(crate) fn freeze_tablet_at_applied_cutoff(
         &self,
         tablet: TabletId,
         lower_exclusive: u64,
         include_pending: bool,
+        sparse_history: bool,
     ) -> Result<FrozenTablet> {
         let state = self.state.read().unwrap();
         state.running()?;
-        let latest_version = state.latest_version;
-        let position = self.wal.applied_tail().map_err(Error::Wal)?;
+        let position = match self.wal.applied_tail() {
+            Err(wal::Error::ApplyPending) if !include_pending => self.wal.applied_segment_boundary(),
+            result => result,
+        }.map_err(Error::Wal)?;
+        let latest_version = state.latest_version.min(position.prev_scn);
         if lower_exclusive > position.prev_scn {
             return Err(Error::InvalidVersion);
         }
-        let rows = state.freeze_tablet_rows(tablet, lower_exclusive, latest_version, include_pending)?;
+        let rows = if include_pending {
+            state.freeze_tablet_rows(tablet, lower_exclusive, latest_version, true, sparse_history)?
+        } else if state.can_export_tablet(tablet, lower_exclusive, latest_version, false)? {
+            // The applied WAL boundary fixes committed visibility. Pin the row images
+            // against reclamation while encoding them without holding the engine lock.
+            let snapshot = state.rows.committed_export(tablet);
+            drop(state);
+            match snapshot {
+                Some(snapshot) => snapshot.read(lower_exclusive, latest_version, sparse_history)?,
+                None => TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) },
+            }
+        } else {
+            TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) }
+        };
         Ok(FrozenTablet::new(
             Arc::clone(&self.owner),
             tablet,
@@ -2723,11 +2794,11 @@ impl Engine {
                 (last < state.transactions.admission_limit()).then(|| last + 1)
             }) {
                 let id = TxId(previous + 1);
-                let mut entry = TxEntry {
-                    live: LiveTransaction {
+                let entry = TxEntry {
+                    workspace: OnceLock::from(Box::new(TransactionWorkspace {
                         client_id, explicit, read_only, deadline,
-                        ..LiveTransaction::default()
-                    },
+                        ..TransactionWorkspace::default()
+                    })),
                     ..TxEntry::default()
                 };
                 // Reuse an already published read frontier if it is still current
@@ -2738,15 +2809,15 @@ impl Engine {
                             reader: Arc::clone(&self.reader),
                             transaction: Some(SnapshotTransaction {
                                 visibility: Arc::clone(&entry.visibility),
-                                read: Arc::clone(&entry.live.read),
+                                read: Arc::clone(&entry.workspace().read),
                             }),
                         }))
                     })
                 } else {
                     None
                 };
-                let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading));
-                entry.live.handle = Arc::downgrade(&tx.operation);
+                let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading),
+                    Arc::clone(&entry.visibility));
                 state.transactions.admit(id, entry);
                 state.live.undecided.fetch_add(1, Ordering::Relaxed);
                 drop(state);
@@ -2830,14 +2901,16 @@ impl Engine {
         read_only: bool,
         deadline: Option<Instant>,
         initial: TransactionOperation,
+        visibility: Arc<TxVisibility>,
     ) -> Transaction {
+        visibility.handle_live.store(true, Ordering::Release);
         Transaction {
             owner: Arc::clone(&self.owner),
             id,
             isolation,
             read_only,
             deadline,
-            operation: Arc::new(Mutex::new(initial)),
+            operation: Arc::new(OperationHandle { state: Mutex::new(initial), visibility }),
         }
     }
 
@@ -2864,7 +2937,7 @@ impl Engine {
         }
         let checkpoint = ChangeCheckpoint {
             replay_lsn: state.transactions.active_entries()
-                .filter_map(|(_, e)| e.live.writer.lock().unwrap().first_lsn)
+                .filter_map(|(_, e)| e.workspace().writer.lock().unwrap().first_lsn)
                 .min()
                 .unwrap_or(boundary.curr_lsn),
             delivered_through_lsn: boundary.curr_lsn,
@@ -2905,7 +2978,7 @@ impl Engine {
         let mut read = entry.read_state();
         if entry.part == 0
             && read.savepoints.is_none()
-            && entry.live.effects.is_none()
+            && entry.workspace().effects.is_none()
             && !state.live.locks_by_transaction.contains_key(&tx.id)
             && !state.live.schema_locks.contains_key(&tx.id)
             && !state.live.transient_object_locks.contains_key(&tx.id)
@@ -2921,7 +2994,7 @@ impl Engine {
     pub fn snapshot(&self, transaction: Option<&Transaction>) -> Result<Snapshot> {
         if let Some(tx) = transaction {
             self.check_owner(&tx.owner)?;
-            let mut operation = tx.operation.lock().unwrap();
+            let mut operation = tx.operation.state.lock().unwrap();
             match &*operation {
                 TransactionOperation::Idle | TransactionOperation::Unmodified(_) => {
                     self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
@@ -3308,16 +3381,15 @@ impl Engine {
             }
             self.validate_statement(&state, tx.id, statement)?;
             let statement_version = matches!(mode, WriteMode::Write).then(|| statement.snapshot.version());
-            let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
-            let first = entry.current_sequence().checked_add(1).ok_or(Error::Exhausted)?;
-            let through = entry
-                .current_sequence()
-                .checked_add(mutations.len() as u64)
-                .ok_or(Error::Exhausted)?;
-            let buffered = entry.live.writer.lock().unwrap().buffered_redo.clone();
+            let buffered = entry.workspace().writer.lock().unwrap().buffered_redo.clone();
+            let records = buffered.as_ref().map_or(0, |redo| redo.lock().unwrap().records as u64);
+            let part = entry.part.checked_add(records).and_then(|part| part.checked_add(1)).ok_or(Error::Exhausted)?;
+            let sequence = entry.current_sequence();
+            let first = sequence.checked_add(1).ok_or(Error::Exhausted)?;
+            let through = sequence.checked_add(mutations.len() as u64).ok_or(Error::Exhausted)?;
             (part, first, through, statement_version, buffered)
         };
-        let payload = log::encode(
+        let mut payload = log::encode(
             tx.id,
             part,
             Event::Redo {
@@ -3366,8 +3438,13 @@ impl Engine {
                     return Err(Error::Conflict);
                 }
             }
+            let entry = &state.transactions[&tx.id];
+            let (reserved_version, view_clock) = {
+                let read = entry.read_state();
+                (read.version(), read.view_clock())
+            };
             if let WriteMode::Insert(base) = mode {
-                let base_limit = state.transactions[&tx.id].read_state().version().unwrap_or(state.latest_version);
+                let base_limit = reserved_version.unwrap_or(state.latest_version);
                 if state.physical_dependencies.get(&tablet).is_some_and(|required| {
                     let through = required.through.min(state.discarded_versions.get(&tablet)
                         .copied().unwrap_or(base_limit));
@@ -3382,19 +3459,27 @@ impl Engine {
                     return Err(Error::PhysicalMergeRequired);
                 }
             }
-            let entry = &state.transactions[&tx.id];
             let visibility = Arc::clone(&entry.visibility);
-            let read_version = statement_version.or_else(|| {
-                (tx.isolation == Isolation::RepeatableRead).then(|| entry.read_state().version()).flatten()
+            let read_version = statement_version.or(match tx.isolation {
+                Isolation::RepeatableRead => reserved_version,
+                Isolation::ReadCommitted => None,
             });
             let view = ReadView {
                 version: state.latest_version,
-                transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock: entry.view_clock() }),
+                transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock }),
             };
 
             let retained = mutations.iter().any(|row| matches!(row.dml, Some(Dml::Update { .. } | Dml::UpdateColumns { .. })))
                 .then(|| Arc::clone(&state.rows.retained_bytes));
-            let chains = state.rows.reserve_batch(tablet, mutations);
+            let chains = match state.rows.try_reserve_batch(tablet, mutations) {
+                Ok(chains) => chains,
+                Err(index) => {
+                    drop(state);
+                    drop(index.write().unwrap());
+                    self.check_deadline_locked(tx)?;
+                    continue;
+                }
+            };
             let mut guards = match chains.try_lock() {
                 Ok(guards) => guards,
                 Err(busy) => {
@@ -3414,7 +3499,7 @@ impl Engine {
                     continue;
                 }
             };
-            let mut writer = entry.live.writer.lock().unwrap();
+            let mut writer = entry.workspace().writer.lock().unwrap();
             let previous = writer.tablets.get(&tablet).copied();
             let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
                 oldest_schema: target.schema_version, first_version: None,
@@ -3424,8 +3509,7 @@ impl Engine {
             // the tablet first so DDL observes the writer throughout staging.
             let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
             let new_buffer = if can_buffer && !reuse_buffer {
-                let mut buffer = log::RedoBuffer::default();
-                buffer.reserve(&payload, &state.live.buffered_redo_bytes, budget).then_some(buffer)
+                log::RedoBuffer::prepare_first(&mut payload, &state.live.buffered_redo_bytes, budget)
             } else {
                 None
             };
@@ -3451,7 +3535,13 @@ impl Engine {
             drop(chains);
             if let (Some(redo), Ok(count)) = (&buffered, &stage) {
                 if !self.reader.fenced.load(Ordering::Acquire) {
-                    redo.lock().unwrap().push(&payload);
+                    let mut redo = redo.lock().unwrap();
+                    if allocated != 0 {
+                        redo.publish_first();
+                    } else {
+                        redo.push(&payload);
+                    }
+                    drop(redo);
                     visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
                     visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
                     if let Some(affected) = affected_rows { *affected = *count; }
@@ -3475,7 +3565,7 @@ impl Engine {
                     if !installed {
                         for row in mutations { state.rows.cancel_reservation(tablet, row); }
                     }
-                    let writer = state.transactions.get_mut(&tx.id).unwrap().live.writer.get_mut().unwrap();
+                    let writer = state.transactions.get_mut(&tx.id).unwrap().workspace_mut().writer.get_mut().unwrap();
                     if buffered.is_some() && dml_counts != DmlCounts::default() {
                         writer.dml_stats.pop();
                     }
@@ -3503,7 +3593,7 @@ impl Engine {
         };
 
         let mut state = self.state.write().unwrap();
-        let writer = state.transactions.get_mut(&tx.id).unwrap().live.writer.get_mut().unwrap();
+        let writer = state.transactions.get_mut(&tx.id).unwrap().workspace_mut().writer.get_mut().unwrap();
         if dml_counts != DmlCounts::default() {
             writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
         }
@@ -3588,9 +3678,11 @@ impl Engine {
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot> {
-        let state = self.state.read().unwrap();
-        self.validate_snapshot(&state, &statement.snapshot)?;
-        Ok(statement.snapshot.clone())
+        let snapshot = &statement.snapshot;
+        self.check_owner(&snapshot.handles.reader.owner)?;
+        snapshot.validate_view()?;
+        if self.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
+        Ok(snapshot.clone())
     }
 
     /// Refresh the transaction's own writes without advancing the statement's committed snapshot.
@@ -3643,14 +3735,13 @@ impl Engine {
         if rollback {
             self.rollback_to_locked(tx, boundary.index, true)
         } else {
-            let state = self.state.read().unwrap();
-            state.running()?;
-            let entry = &state.transactions[&tx.id];
-            if entry.outcome() != Outcome::Active {
+            let transaction = statement.snapshot.handles.transaction.as_ref().ok_or(Error::InvalidStatement)?;
+            let mut read = transaction.read.lock().unwrap();
+            if self.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
+            if transaction.visibility.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            if entry
-                .read_state().savepoints
+            if read.savepoints
                 .as_deref_mut()
                 .and_then(|points| points.boundaries.remove(&boundary.index))
                 .is_none()
@@ -3672,10 +3763,10 @@ impl Engine {
         if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let live_rows = entry.current_sequence() != 0 && entry.visibility.undo_ranges().get(&0) != Some(&entry.current_sequence());
+        let live_rows = entry.current_sequence() != 0 && entry.visibility.with_undo_ranges(|undo| undo.get(&0) != Some(&entry.current_sequence()));
         let mut read = entry.read_state();
         if live_rows
-            || entry.live.effects.is_some()
+            || entry.workspace().effects.is_some()
             || read.savepoints.as_ref().is_some_and(|points| !points.boundaries.is_empty())
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
@@ -3790,10 +3881,12 @@ impl Engine {
             }
             None => (0, 0),
         };
-        let all_rows_undone = entry.visibility.undo_ranges().range(..entry.current_sequence()).next_back()
-            .is_some_and(|(&after, &through)| after <= sequence && through >= entry.current_sequence());
+        let all_rows_undone = entry.visibility.with_undo_ranges(|undo| {
+            undo.range(..entry.current_sequence()).next_back()
+                .is_some_and(|(&after, &through)| after <= sequence && through >= entry.current_sequence())
+        });
         Ok((sequence < entry.current_sequence() && !all_rows_undone)
-            || entry.live.effects.as_deref().is_some_and(|effects| effects.len() > effect_count))
+            || entry.workspace().effects.as_deref().is_some_and(|effects| effects.len() > effect_count))
     }
 
     fn set_named_savepoint(&self, tx: &Transaction, name: &[u8], replace: bool) -> Result<()> {
@@ -3875,7 +3968,7 @@ impl Engine {
                 sequence: entry.current_sequence(),
                 row_lock_count: state.live.locks_by_transaction.get(&tx.id).map_or(0, Vec::len),
                 object_lock_count: state.live.transient_object_locks.get(&tx.id).map_or(0, Vec::len),
-                effect_count: entry.live.effects.as_deref().map_or(0, log::EffectBatch::len),
+                effect_count: entry.workspace().effects.as_deref().map_or(0, log::EffectBatch::len),
                 name: name.map(Box::from),
             },
         );
@@ -3942,11 +4035,11 @@ impl Engine {
         if let Some(part) = part {
             entry.part = part;
         }
-        let discarded_effects = entry.live.effects.as_ref().is_some_and(|effects| effects.len() > effect_count);
+        let discarded_effects = entry.workspace().effects.as_ref().is_some_and(|effects| effects.len() > effect_count);
         if effect_count == 0 {
-            entry.live.effects = None;
+            entry.workspace_mut().effects = None;
         } else {
-            Arc::get_mut(entry.live.effects.as_mut().unwrap()).unwrap().truncate(effect_count);
+            Arc::get_mut(entry.workspace_mut().effects.as_mut().unwrap()).unwrap().truncate(effect_count);
         }
         // Views issued after the target inherit at least its clock. Views
         // issued after this rollback use a new clock outside the invalid range.
@@ -4046,7 +4139,7 @@ impl Engine {
             return Err(Error::Finished);
         }
         if let Some((owner, true)) = effect.write_reservation() {
-            if let Some(effects) = entry.live.effects.as_deref() {
+            if let Some(effects) = entry.workspace().effects.as_deref() {
                 let tablets: BTreeSet<_> = effect.reserved_tablets().unwrap().collect();
                 let overlaps = effects.iter().any(|pending| {
                     pending.write_reservation().is_some_and(|(current, hold)| hold && current != owner)
@@ -4057,7 +4150,7 @@ impl Engine {
                 }
             }
         }
-        let effect_index = if let Some(effects) = &mut entry.live.effects {
+        let effect_index = if let Some(effects) = &mut entry.workspace_mut().effects {
             let effects = Arc::get_mut(effects).unwrap();
             let index = effects.len();
             effects.push(effect)?;
@@ -4065,7 +4158,7 @@ impl Engine {
         } else {
             let mut effects = log::EffectBatch::default();
             effects.push(effect)?;
-            entry.live.effects = Some(Arc::new(effects));
+            entry.workspace_mut().effects = Some(Arc::new(effects));
             0
         };
         if let Some(tablets) = effect.reserved_tablets() {
@@ -4244,13 +4337,13 @@ impl Engine {
     pub fn commit_with_storage(self: &Arc<Self>, tx: &Transaction) -> Result<CommitProgress> {
         self.check_owner(&tx.owner)?;
         {
-            let mut operation = tx.operation.lock().unwrap();
+            let mut operation = tx.operation.state.lock().unwrap();
             if matches!(*operation, TransactionOperation::Unmodified(_)) {
                 self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
                 let state = self.state.read().unwrap();
                 state.running()?;
                 let entry = &state.transactions[&tx.id];
-                if entry.outcome() == Outcome::Active && entry.live.suspended_on.is_none()
+                if entry.outcome() == Outcome::Active && entry.workspace().suspended_on.is_none()
                     && !state.live.lock_waits.needs_finish(tx.id)
                 {
                     if let Err(error) = self.wal.check_local_append_enabled() {
@@ -4277,7 +4370,7 @@ impl Engine {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            match &entry.live.effects {
+            match &entry.workspace().effects {
                 Some(effects) => {
                     let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
                     let payload = log::encode(tx.id, part, Event::CommitEffects(effects))?;
@@ -4295,7 +4388,7 @@ impl Engine {
         self.flush_buffered_redo(tx.id)?;
         let apply = self.enqueue_commit(tx.id, payload)?;
         let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
-        let effects = Arc::clone(state.transactions[&tx.id].live.effects.as_ref().unwrap());
+        let effects = Arc::clone(state.transactions[&tx.id].workspace().effects.as_ref().unwrap());
         drop(state);
         drop(pending);
         if effects.iter().all(StorageEffect::installs_in_engine) {
@@ -4324,7 +4417,7 @@ impl Engine {
         let state = self.state.read().unwrap();
         state.running()?;
         let blocker = state.transactions.active_entries().find_map(|(&tx, entry)| {
-            let writer = entry.live.writer.lock().unwrap();
+            let writer = entry.workspace().writer.lock().unwrap();
             let write = writer.tablets.get(&tablet)?;
             let crosses = match barrier {
                 TabletWriteBarrier::Schema(version) => write.oldest_schema < Some(version),
@@ -4346,11 +4439,11 @@ impl Engine {
         for (&id, entry) in state.transactions.active_entries() {
             activity.push(TransactionActivity {
                 id,
-                client_id: entry.live.client_id,
-                explicit: entry.live.explicit,
-                read_only: entry.live.read_only,
+                client_id: entry.workspace().client_id,
+                explicit: entry.workspace().explicit,
+                read_only: entry.workspace().read_only,
                 sequence: entry.current_sequence(),
-                has_writes: entry.visibility.resident_rows.load(Ordering::Acquire) > 0 || entry.live.effects.is_some(),
+                has_writes: entry.visibility.resident_rows.load(Ordering::Acquire) > 0 || entry.workspace().effects.is_some(),
                 read_version: entry.read_state().version(),
             });
         }
@@ -4445,7 +4538,7 @@ impl Engine {
             let mut state = self.state.write().unwrap();
             state.running()?;
             let entry = &state.transactions[&id];
-            if entry.live.effects.is_some() && decision == Decision::Commit {
+            if entry.workspace().effects.is_some() && decision == Decision::Commit {
                 return Err(Error::EffectsPending);
             }
             match (decision, entry.outcome()) {
@@ -4460,7 +4553,9 @@ impl Engine {
                     }
                     let outcome = Outcome::Committed { version: state.latest_version };
                     state.transactions.decide(id, 0, outcome, None);
-                    release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
+                    let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
+                    drop(state);
+                    drop(retired);
                     return Ok(outcome);
                 }
                 (_, Outcome::Active) => state.last_part(id),
@@ -4477,8 +4572,9 @@ impl Engine {
         let position = apply.position();
         let mut state = self.state.write().unwrap();
         let outcome = state.apply_decision::<&[u8]>(id, next_part, decision, position.scn, &[]);
-        release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
+        let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
         drop(state);
+        drop(retired);
         self.check_append(apply.mark_applied())?;
         Ok(outcome)
     }
@@ -4491,7 +4587,7 @@ impl Engine {
         notify: impl FnOnce(Result<Outcome>) + Send + 'static,
     ) -> Result<bool> {
         self.check_owner(&tx.owner)?;
-        if matches!(*tx.operation.lock().unwrap(), TransactionOperation::Unmodified(_)) {
+        if matches!(*tx.operation.state.lock().unwrap(), TransactionOperation::Unmodified(_)) {
             return Ok(false);
         }
         let mut operation = self.lock_active_operation(tx)?;
@@ -4501,7 +4597,7 @@ impl Engine {
             state.running()?;
             let entry = &state.transactions[&id];
             let part = state.last_part(id);
-            if entry.outcome() != Outcome::Active || entry.live.effects.is_some() || part == 0 {
+            if entry.outcome() != Outcome::Active || entry.workspace().effects.is_some() || part == 0 {
                 return Ok(false);
             }
             (part.checked_add(1).ok_or(Error::Exhausted)?, state.buffered_records(id))
@@ -4540,7 +4636,7 @@ impl Engine {
             let mut pending = self.publisher.pending.lock().unwrap();
             let entry = pending.get_mut(&lsn).ok_or(Error::CommitUnknown)?;
             entry.rows = Some(RowPublication { id, part, receipt });
-            let turn = Arc::clone(&entry.turn);
+            let turn = entry.delivery.waiter()?;
             self.publisher.wake_head(&pending);
             drop(pending);
             return turn.wait_outcome();
@@ -4548,7 +4644,7 @@ impl Engine {
         let turn = self.reserve_commit(id, payload, |ticket| {
             let rows = Some(RowPublication { id, part, receipt: RowCommitReceipt::Queued(ticket) });
             let turn = Arc::new(CommitTurn::default());
-            (PendingCommit { turn: Arc::clone(&turn), rows, notify: None }, turn)
+            (PendingCommit { rows, delivery: CommitDelivery::Wait(Arc::clone(&turn)) }, turn)
         })?;
         turn.wait_outcome()
     }
@@ -4615,7 +4711,7 @@ impl Engine {
     ) -> Result<(MutexGuard<'_, PendingCommits>, RwLockWriteGuard<'_, State>)> {
         let mut pending = self.publisher.pending.lock().unwrap();
         if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
-            let turn = Arc::clone(&pending.get(&lsn).ok_or(Error::CommitUnknown)?.turn);
+            let turn = pending.get(&lsn).ok_or(Error::CommitUnknown)?.delivery.waiter()?;
             drop(pending);
             if !matches!(turn.wait(), CommitStatus::Head) {
                 return Err(Error::CommitUnknown);
@@ -4640,8 +4736,9 @@ impl Engine {
         let receipt = apply.decision.position();
         let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
         let outcome = state.apply_decision(id, part, Decision::Commit, receipt.scn, effects);
-        release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
+        let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
+        drop(retired);
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             callback(id);
@@ -4715,15 +4812,15 @@ impl Engine {
             let pending: Vec<_> = state
                 .transactions
                 .active_entries()
-                .map(|(&id, _)| id)
+                .map(|(&id, entry)| (id, Arc::clone(&entry.visibility)))
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
             state.live.last_id.store(state.reserved_until, Ordering::Relaxed);
             state.live.undecided.store(pending.len(), Ordering::Relaxed);
             pending
         };
-        for id in pending {
-            let tx = self.handle(id, Isolation::ReadCommitted, false, None, TransactionOperation::Idle);
+        for (id, visibility) in pending {
+            let tx = self.handle(id, Isolation::ReadCommitted, false, None, TransactionOperation::Idle, visibility);
             self.abort(&tx)?;
         }
         Ok(())

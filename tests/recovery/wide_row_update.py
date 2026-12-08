@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import socket
 import tempfile
+import time
 
 from pending_tablet_root import connect, expect, instance, query
 
@@ -161,11 +162,29 @@ def check_pending_predecessor(writer, reader, first_image, pending_on_disk):
     expect(query(writer, point), visible)
 
 
+def major_compact(conn):
+    query(conn, "ALTER SYSTEM SET merger_check_interval='10s'")
+    query(conn, "ALTER SYSTEM SET ob_compaction_schedule_interval='3s'")
+    status = "SELECT frozen_scn,last_scn,is_error FROM oceanbase.DBA_OB_MAJOR_COMPACTION"
+    start = query(conn, status)[0][0]
+    query(conn, "ALTER SYSTEM MAJOR FREEZE")
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        frozen, merged, error = query(conn, status)[0]
+        if error == "YES":
+            raise AssertionError(f"major compaction failed at {frozen}")
+        if frozen > start and merged == frozen:
+            return
+        time.sleep(1)
+    raise AssertionError("major compaction did not finish")
+
+
 def run(binary, directory):
     with closing(socket.socket()) as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    with instance(binary, directory, port) as (_, writer), closing(connect(port)) as reader:
+    with instance(binary, directory, port) as (_, writer), \
+            closing(connect(port)) as reader, closing(connect(port)) as middle:
         query(writer, "CREATE DATABASE IF NOT EXISTS test")
         query(writer, "USE test")
         query(writer, "CREATE TABLE wide_updates(id INT PRIMARY KEY, v INT, pad VARBINARY(4096))")
@@ -180,6 +199,11 @@ def run(binary, directory):
         check_narrow_update(writer, "UPDATE wide_updates SET v=1", 1024)
         for value in range(2, 11):
             query(writer, f"UPDATE wide_updates SET v={value}")
+            if value == 5:
+                middle_scn = int(query(writer, "SELECT CURRENT_SCN()")[0][0])
+                query(middle, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                query(middle, "START TRANSACTION READ ONLY")
+                check(middle, 5, b"y", 1024)
         check_point_projection(writer, 10)
         check_point_projection(reader, 0)
         # Decode multiple scan pages while both complete and older rows are pinned.
@@ -192,6 +216,7 @@ def run(binary, directory):
                              f"WHERE tablet_id={tablet} AND table_type=12"), ((1,),))
         check_scan(writer, 10)
         check_scan(reader, 0)
+        check_scan(middle, 5)
         check_narrow_update(writer, "UPDATE wide_updates SET v=11", 1024)
         check_point_projection(writer, 11)
         check_scan(writer, 11)
@@ -215,6 +240,9 @@ def run(binary, directory):
         expect(query(writer, combined), ((66, b"z" * 4096),))
         expect(query(reader, combined), ((0, b"x" * 4096),))
         query(reader, "COMMIT")
+        check_point_projection(middle, 5)
+        check_scan(middle, 5)
+        query(middle, "COMMIT")
         check_pending_predecessor(writer, reader, "FULL", 1)
         check_pending_predecessor(writer, reader, "MINIMAL", 0)
         update_generated(writer, reader)
@@ -245,6 +273,8 @@ def run(binary, directory):
         # SIGKILL on leaving instance() forces recovery of the committed update
         # against the previously frozen tablet and the rolled-back assignment.
     with instance(binary, directory, port) as (_, writer), closing(connect(port)) as reader:
+        historical = f"SELECT v,pad FROM test.wide_updates AS OF SNAPSHOT {middle_scn} WHERE id=1"
+        expect(query(writer, historical), ((5, b"y" * 1024),))
         check_generated(writer, 3, 4)
         expect(query(writer, "SELECT b FROM test.lob_redo WHERE id=33"), ((b"z" * 600000,),))
         expect(query(writer, read_lob), ((3, large),))
@@ -258,6 +288,10 @@ def run(binary, directory):
         query(writer, "INSERT INTO test.wide_updates VALUES(1,99,'')")
         check(writer, 99, b"", 0)
         check(reader, None, b"y", 1024)
+        major_compact(writer)
+        check(writer, 99, b"", 0)
+        check(reader, None, b"y", 1024)
+        expect(query(writer, historical), ((5, b"y" * 1024),))
         query(reader, "COMMIT")
 
 

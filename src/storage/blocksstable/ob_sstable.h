@@ -269,6 +269,7 @@ public:
   virtual void dec_macro_ref() const;
   OB_INLINE bool is_valid() const { return valid_for_reading_; }
   OB_INLINE bool is_loaded() const { return nullptr != meta_; }
+  bool is_after_last_rowkey(const ObDatumRowkey &key, const ObStorageDatumUtils &utils);
   int persist_linked_block_if_need(
       ObArenaAllocator &allocator,
       ObObjectsWriteCtx &linked_block_write_ctx);

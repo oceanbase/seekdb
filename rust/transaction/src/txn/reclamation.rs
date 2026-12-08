@@ -13,33 +13,46 @@
 // limitations under the License.
 
 //! Reclamation after storage installs a tablet publication. Eviction takes the
-//! state write lock, then the pin mutex. It publishes new read requirements
+//! state write lock, then the tablet’s pin shard. It publishes new read requirements
 //! under both locks before releasing either. A physical reader checks the
-//! mirrored requirement and registers its lease under the pin mutex alone.
+//! mirrored requirement and registers its lease under the same shard.
 
 use super::{Engine, Error, PhysicalReadLease, Result, Snapshot, State, TabletId, TxId};
 use crate::TabletPublication;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     num::NonZeroUsize,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, RwLock, atomic::Ordering},
 };
 
 #[derive(Default)]
-pub(super) struct PhysicalReadPins(Mutex<PhysicalReadPinState>);
+pub(super) struct PhysicalReadPins([RwLock<PhysicalReadPinState>; 32]);
 
 #[derive(Default)]
 struct PhysicalReadPinState {
-    leases: BTreeMap<TabletId, BTreeMap<Option<TabletPublication>, usize>>,
+    leases: BTreeMap<(TabletId, Option<TabletPublication>), usize>,
     dependencies: BTreeMap<TabletId, TabletPublication>,
 }
 
+impl PhysicalReadPinState {
+    fn blocks(&self, root: TabletPublication) -> bool {
+        self.leases.range((root.tablet, None)..)
+            .take_while(|((tablet, _), _)| *tablet == root.tablet)
+            .any(|((_, proof), _)| !proof.is_some_and(|proof| proof.covers(root)))
+    }
+}
+
 impl PhysicalReadPins {
+    fn shard(&self, tablet: TabletId) -> &RwLock<PhysicalReadPinState> {
+        &self.0[tablet.0 as usize % self.0.len()]
+    }
+
     pub(super) fn from_state(state: &State) -> Self {
-        Self(Mutex::new(PhysicalReadPinState {
-            dependencies: state.physical_dependencies.clone(),
-            ..Default::default()
-        }))
+        let pins = Self::default();
+        for (&tablet, &root) in &state.physical_dependencies {
+            pins.shard(tablet).write().unwrap().dependencies.insert(tablet, root);
+        }
+        pins
     }
 }
 
@@ -50,6 +63,13 @@ fn require_coverage(required: Option<&TabletPublication>, supplied: Option<Table
     Ok(())
 }
 
+pub(super) struct DeferredEviction {
+    installed: TabletPublication,
+    position: wal::BaseInfo,
+    ready_after: u64,
+    full_pass: bool,
+}
+
 pub(super) struct PendingPublication {
     coverage: TabletPublication,
     writes: BTreeMap<TxId, u64>,
@@ -57,6 +77,18 @@ pub(super) struct PendingPublication {
 }
 
 impl State {
+    fn defer_eviction(&mut self, installed: TabletPublication, position: wal::BaseInfo, ready_after: u64) {
+        let entry = self.live.deferred_evictions.entry(installed.tablet).or_insert(DeferredEviction {
+            installed, position, ready_after, full_pass: false,
+        });
+        if installed.covers(entry.installed) {
+            entry.installed = installed;
+            entry.position = position;
+            entry.ready_after = entry.ready_after.max(ready_after);
+            entry.full_pass = false;
+        }
+    }
+
     pub(super) fn require_physical_coverage(
         &self,
         tablet: TabletId,
@@ -90,17 +122,13 @@ impl Snapshot {
             return Err(Error::Fenced);
         }
         let _view = self.validate_view()?;
-        let mut pins = self.handles.reader.physical_read_pins.0.lock().unwrap();
+        let shard = self.handles.reader.physical_read_pins.shard(tablet);
+        let mut pins = shard.write().unwrap();
         if self.handles.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
         require_coverage(pins.dependencies.get(&tablet), coverage)?;
-        *pins
-            .leases
-            .entry(tablet)
-            .or_default()
-            .entry(coverage)
-            .or_default() += 1;
+        *pins.leases.entry((tablet, coverage)).or_default() += 1;
         Ok(PhysicalReadLease {
             snapshot: self.clone(),
             tablet,
@@ -113,17 +141,13 @@ impl Snapshot {
 
 impl Drop for PhysicalReadLease {
     fn drop(&mut self) {
-        let mut all_pins = self.snapshot.handles.reader.physical_read_pins.0.lock().unwrap();
-        let pins = all_pins.leases.get_mut(&self.tablet).unwrap();
-        let Entry::Occupied(mut pin) = pins.entry(self.coverage) else {
+        let mut pins = self.snapshot.handles.reader.physical_read_pins.shard(self.tablet).write().unwrap();
+        let Entry::Occupied(mut pin) = pins.leases.entry((self.tablet, self.coverage)) else {
             unreachable!("a physical read lease owns a pin");
         };
         *pin.get_mut() -= 1;
         if *pin.get() == 0 {
             pin.remove();
-        }
-        if pins.is_empty() {
-            all_pins.leases.remove(&self.tablet);
         }
     }
 }
@@ -140,6 +164,13 @@ impl Engine {
         boundary: &crate::TabletFreezeBoundary,
         installed: TabletPublication,
         budget: NonZeroUsize,
+    ) -> Result<(usize, bool)> {
+        self.evict_published_rows(boundary, installed, budget, false)
+    }
+
+    pub(crate) fn evict_published_rows(
+        &self, boundary: &crate::TabletFreezeBoundary, installed: TabletPublication,
+        budget: NonZeroUsize, no_pending_sstables: bool,
     ) -> Result<(usize, bool)> {
         if installed.tablet.0 == 0 {
             return Err(Error::InvalidVersion);
@@ -169,7 +200,7 @@ impl Engine {
                 publication.after = None;
             }
         }
-        self.evict_installed_tablet_rows(installed, budget)
+        self.evict_at_applied_position(installed, budget, Some(boundary.position), no_pending_sstables)
     }
 
     /// Resume eviction from the durable Tablet root, including after restart.
@@ -180,7 +211,37 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        let position = self.wal.applied_tail().map_err(Error::Wal)?;
+        self.evict_at_applied_position(installed, budget, None, false)
+    }
+
+    /// Nominate installed tablets once their previously protected interval is readable from disk.
+    /// The storage owner reopens the current root before authorizing any removal.
+    pub fn tablets_for_eviction(&self) -> Vec<TabletId> {
+        let state = self.state.read().unwrap();
+        if state.live.deferred_evictions.is_empty() || state.live.fenced {
+            return Vec::new();
+        }
+        let floor = self.snapshots.oldest().unwrap_or(u64::MAX);
+        state.live.deferred_evictions.iter().filter_map(|(&id, work)| {
+            (work.ready_after <= floor && !self.physical_read_pins.shard(id).read().unwrap().blocks(work.installed) && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
+        }).collect()
+    }
+
+    pub(crate) fn evict_at_applied_position(
+        &self, installed: TabletPublication, budget: NonZeroUsize, certified: Option<wal::BaseInfo>,
+        no_pending_sstables: bool,
+    ) -> Result<(usize, bool)> {
+        // A live export certifies its applied position even while later
+        // appends are pending. Recovery must establish its own applied cutoff.
+        let position = match self.wal.applied_tail() {
+            Err(wal::Error::ApplyPending) => certified.or_else(|| {
+                // A retry must confirm the exact root certified by the earlier publication.
+                let state = self.state.read().unwrap();
+                state.live.deferred_evictions.get(&installed.tablet)
+                    .filter(|work| work.installed == installed).map(|work| work.position)
+            }).ok_or(Error::Wal(wal::Error::ApplyPending))?,
+            result => result.map_err(Error::Wal)?,
+        };
         if installed.tablet.0 == 0
             || installed.from_exclusive >= installed.through
             || installed.replay_lsn == 0
@@ -190,31 +251,30 @@ impl Engine {
         {
             return Err(Error::InvalidVersion);
         }
-        let (reclaimed, more) = {
+        let index;
+        let mut tablet_rows;
+        let (mut result, more) = {
             let mut state = self.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.contains_key(&installed.tablet) {
                 state.live.pending_publications.remove(&installed.tablet);
                 return Ok((0, false));
             }
-            let through = state
-                .latest_version
-                .min(installed.through)
-                .min(self.snapshots.oldest().unwrap_or(u64::MAX));
-            let mut pins = self.physical_read_pins.0.lock().unwrap();
-            if pins.leases.get(&installed.tablet).is_some_and(|pins| {
-                pins.keys()
-                    .any(|proof| !proof.is_some_and(|proof| proof.covers(installed)))
-            }) {
+            let target = state.latest_version.min(installed.through);
+            let through = target.min(self.snapshots.oldest().unwrap_or(u64::MAX));
+            let mut pins = self.physical_read_pins.shard(installed.tablet).write().unwrap();
+            state.require_physical_coverage(installed.tablet, Some(installed))?;
+            if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
+                state.defer_eviction(installed, position, through);
                 return Ok((0, false));
             }
-            state.require_physical_coverage(installed.tablet, Some(installed))?;
+            let at_start = !state.rows.has_pending_committed_reclaim(installed);
             let State { live, rows, .. } = &mut *state;
             let mut pending_images = Vec::new();
             let mut more_pending = false;
             if let Entry::Occupied(mut entry) = live.pending_publications.entry(installed.tablet) {
                 let publication = entry.get_mut();
-                if installed.covers(publication.coverage) && !rows.scan_images_are_borrowed() {
+                if installed.covers(publication.coverage) {
                     pending_images = rows.release_published_images(
                         installed.tablet,
                         &publication.writes,
@@ -234,34 +294,52 @@ impl Engine {
                 physical_dependencies,
                 ..
             } = &mut *state;
-            let mut discarded = 0;
-            let mut reclaimed = if through > installed.from_exclusive {
-                rows.reclaim_committed(
-                    installed.tablet,
-                    through,
-                    installed.from_exclusive,
-                    budget,
-                    transactions,
-                    &mut discarded,
-                )
+            index = if through > installed.from_exclusive {
+                rows.reclaim_index(installed.tablet)
             } else {
-                Vec::new()
+                None
             };
-            if !reclaimed.is_empty() {
+            tablet_rows = index.as_ref().map(|index| index.write().unwrap());
+            let mut result = if let Some(tablet_rows) = tablet_rows.as_mut() {
+                rows.reclaim_versions(tablet_rows, installed, through, budget, transactions, no_pending_sstables)
+            } else {
+                // The entire interval is still protected; leave the index untouched.
+                crate::mvcc::CommittedReclaim {
+                    protected_through: if rows.contains_tablet(installed.tablet) { target } else { 0 },
+                    ..Default::default()
+                }
+            };
+            if result.removed_versions() > 0 {
                 let prior = discarded_versions.entry(installed.tablet).or_default();
-                *prior = (*prior).max(discarded);
+                *prior = (*prior).max(result.discarded_through);
             }
-            if !pending_images.is_empty() || !reclaimed.is_empty() {
+            if !pending_images.is_empty() || result.removed_versions() > 0 {
                 physical_dependencies.insert(installed.tablet, installed);
                 pins.dependencies.insert(installed.tablet, installed);
             }
-            reclaimed.append(&mut pending_images);
-            (
-                reclaimed,
-                more_pending || rows.has_pending_committed_reclaim(installed.tablet),
-            )
+            result.images.append(&mut pending_images);
+            let more = more_pending || rows.has_pending_committed_reclaim(installed);
+            if result.protected_through > through {
+                state.defer_eviction(installed, position, result.protected_through);
+            } else if let Some(entry) = state.live.deferred_evictions.get_mut(&installed.tablet) {
+                if at_start {
+                    entry.full_pass = through >= entry.ready_after && installed.covers(entry.installed);
+                }
+                if entry.full_pass && !more {
+                    state.live.deferred_evictions.remove(&installed.tablet);
+                }
+            }
+            (result, more)
         };
-        Ok((reclaimed.len(), more))
+        // The tablet latch still excludes new reservations on these slots.
+        // The coverage and visibility changes above are already published.
+        let empty = tablet_rows.as_mut().is_some_and(|rows| rows.unlink_reclaimed(&mut result));
+        drop(tablet_rows);
+        drop(index);
+        if empty {
+            self.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
+        }
+        Ok((result.removed_versions(), more))
     }
 
     fn validate_tablet_publication(

@@ -83,10 +83,20 @@ def crash_at_install(process, freezer, freeze, point, logfile):
                 process.kill()
 
 
-def run(binary, directory, scenario):
+def reserve_port():
     with closing(socket.socket()) as listener:
         listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+        return listener.getsockname()[1]
+
+
+def minor_sstable_end(conn, tablet):
+    return int(query(conn, "SELECT COALESCE(MAX(end_log_scn),0) "
+                           "FROM oceanbase.__all_virtual_table_mgr "
+                           f"WHERE tablet_id={tablet} AND table_type=12")[0][0])
+
+
+def run(binary, directory, scenario):
+    port = reserve_port()
     with instance(binary, directory, port) as (process, writer), closing(connect(port)) as freezer:
         query(writer, "CREATE DATABASE IF NOT EXISTS test")
         query(writer, "USE test")
@@ -100,12 +110,12 @@ def run(binary, directory, scenario):
         query(writer, "BEGIN")
         query(writer, "UPDATE root_probe SET v=21 WHERE id=2")
         if scenario == "replace_checkpoint_root":
-            # A successful user freeze publishes and acknowledges the checkpoint
-            # after installing this mixed SSTable. Replace that same tablet next.
+            # Install this mixed SSTable and publish the LS checkpoint that
+            # references it. The next freeze replaces that tablet's root.
             query(writer, "SAVEPOINT first_root")
             query(writer, "INSERT INTO root_probe VALUES(98,98)")
             query(writer, "ROLLBACK TO SAVEPOINT first_root")
-            query(freezer, freeze)
+            query(freezer, "ALTER SYSTEM MINOR FREEZE")
             expect(query(freezer, "SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_table_mgr "
                          f"WHERE tablet_id={tablet} AND contain_uncommitted_row='YES'"), ((1,),))
         query(writer, "COMMIT")
@@ -116,15 +126,13 @@ def run(binary, directory, scenario):
         query(writer, "INSERT INTO root_probe VALUES(99,99)")
         query(writer, "ROLLBACK TO SAVEPOINT keep_rows")
         expect(query(writer, "SELECT id,v FROM root_probe ORDER BY id"), ((1, 11), (2, 21), (3, 30)))
-        minor_end = ("SELECT COALESCE(MAX(end_log_scn),0) FROM oceanbase.__all_virtual_table_mgr "
-                     f"WHERE tablet_id={tablet} AND table_type=12")
-        previous_end = int(query(freezer, minor_end)[0][0])
+        previous_end = minor_sstable_end(freezer, tablet)
         point = ("BEFORE_PENDING_SSTABLE_ROOT_INSTALL" if scenario == "before_install"
                  else "AFTER_PENDING_SSTABLE_ROOT_INSTALL")
         crash_at_install(process, freezer, freeze, point, directory / "log/seekdb.log")
     with instance(binary, directory, port) as (_, conn):
         query(conn, "USE test")
-        recovered_end = int(query(conn, minor_end)[0][0])
+        recovered_end = minor_sstable_end(conn, tablet)
         if scenario == "before_install":
             expect(recovered_end, previous_end)
         elif recovered_end <= previous_end:
@@ -136,14 +144,67 @@ def run(binary, directory, scenario):
         expect(query(conn, "SELECT v FROM root_probe WHERE id=3"), ((33,),))
 
 
+def run_scoped_freeze(binary, directory):
+    port = reserve_port()
+    logfile = directory / "log/seekdb.log"
+    with instance(binary, directory, port,
+                  extra_args=("--parameter", "enable_async_syslog=False")) as (process, writer):
+        query(writer, "ALTER SYSTEM SET syslog_level='INFO'")
+        query(writer, "CREATE DATABASE IF NOT EXISTS test")
+        query(writer, "USE test")
+        query(writer, "CREATE TABLE frozen(id INT PRIMARY KEY, v INT)")
+        query(writer, "CREATE TABLE unfrozen(id INT PRIMARY KEY, v INT)")
+        query(writer, "INSERT INTO frozen VALUES(1,10)")
+        old_scn = int(query(writer, "SELECT CURRENT_SCN()")[0][0])
+        query(writer, "ALTER SYSTEM MINOR FREEZE")
+        marker = b"published transaction checkpoint"
+        if marker not in logfile.read_bytes():
+            raise AssertionError("global freeze did not publish a transaction checkpoint")
+        tablets = dict(query(writer, "SELECT table_name, tablet_id FROM oceanbase.__all_table "
+                                    "WHERE table_name IN ('frozen','unfrozen')"))
+        previous_end = minor_sstable_end(writer, tablets["frozen"])
+
+        query(writer, "BEGIN")
+        query(writer, "UPDATE frozen SET v=11 WHERE id=1")
+        query(writer, "INSERT INTO unfrozen VALUES(1,20)")
+        query(writer, "COMMIT")
+        query(writer, "BEGIN")
+        query(writer, "INSERT INTO frozen VALUES(2,12)")
+        query(writer, "SAVEPOINT pending")
+        query(writer, "INSERT INTO frozen VALUES(3,13)")
+        query(writer, "ROLLBACK TO SAVEPOINT pending")
+        with closing(connect(port)) as freezer, logfile.open("rb") as log:
+            log.seek(0, os.SEEK_END)
+            query(freezer, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablets['frozen']}")
+            if marker in log.read():
+                raise AssertionError("scoped freeze published a transaction checkpoint")
+            installed_end = minor_sstable_end(freezer, tablets["frozen"])
+            if installed_end <= previous_end:
+                raise AssertionError("scoped freeze did not install a new minor SSTable")
+            expect(minor_sstable_end(freezer, tablets["unfrozen"]), 0)
+        process.kill()
+        expect(process.wait(timeout=15), -signal.SIGKILL)
+
+    with instance(binary, directory, port) as (_, conn):
+        query(conn, "USE test")
+        expect(minor_sstable_end(conn, tablets["frozen"]), installed_end)
+        expect(query(conn, "SELECT id,v FROM frozen ORDER BY id"), ((1, 11),))
+        expect(query(conn, f"SELECT id,v FROM frozen AS OF SNAPSHOT {old_scn} ORDER BY id"),
+               ((1, 10),))
+        expect(query(conn, "SELECT id,v FROM unfrozen ORDER BY id"), ((1, 20),))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("seekdb", type=Path)
     parser.add_argument("--run-dir", type=Path, default=Path.cwd())
     args = parser.parse_args()
-    for scenario in ("before_install", "after_install", "replace_checkpoint_root"):
+    for scenario in ("before_install", "after_install", "replace_checkpoint_root", "scoped_freeze"):
         directory = Path(tempfile.mkdtemp(prefix=scenario + "-", dir=args.run_dir)).resolve()
         print(f"RUN {scenario} in {directory}", flush=True)
-        run(args.seekdb.resolve(), directory, scenario)
+        if scenario == "scoped_freeze":
+            run_scoped_freeze(args.seekdb.resolve(), directory)
+        else:
+            run(args.seekdb.resolve(), directory, scenario)
         shutil.rmtree(directory)
         print(f"PASS {scenario}", flush=True)

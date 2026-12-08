@@ -424,6 +424,31 @@ impl RedoBuffer {
         record.len() + Self::PREFIX <= Self::BYTES
     }
 
+    /// Adopt the encoded first record. The owning transaction publishes it
+    /// after staging the rows, or releases the entire charge on failure.
+    pub fn prepare_first(record: &mut Vec<u8>, used: &AtomicUsize, limit: usize) -> Option<Self> {
+        if !Self::fits_empty(record) { return None; }
+        let target = (record.len() + Self::PREFIX).next_power_of_two();
+        if record.try_reserve_exact(target - record.len()).is_err() {
+            return None;
+        }
+        let charge = record.capacity();
+        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(charge).filter(|&bytes| bytes <= limit)
+        }).ok()?;
+        let len = record.len();
+        let mut bytes = std::mem::take(record);
+        bytes.extend_from_slice(&[0; Self::PREFIX]);
+        bytes.copy_within(..len, Self::PREFIX);
+        bytes[..Self::PREFIX].copy_from_slice(&(len as u16).to_le_bytes());
+        Some(Self { bytes, last: 0, records: 0 })
+    }
+
+    pub fn publish_first(&mut self) {
+        debug_assert_eq!(self.records, 0);
+        self.records = 1;
+    }
+
     pub fn capacity(&self) -> usize {
         self.bytes.capacity()
     }
@@ -498,7 +523,7 @@ impl RedoBuffer {
             rest = tail;
             let tablet = TabletId(u64::from_le_bytes(record[HEADER_LEN..HEADER_LEN + 8].try_into().unwrap()));
             Some((tablet, record))
-        })
+        }).take(self.records)
     }
 }
 
@@ -507,7 +532,19 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         Event::Redo { rows, .. } if rows.len() == 1 => MAX_SINGLE_ROW_REDO_SIZE,
         _ => MAX_LOG_BODY_SIZE,
     };
-    let mut data = Vec::new();
+    let capacity = match event {
+        Event::Redo { rows: [row], .. } => {
+            let mut len = redo_row_end(REDO_ROWS_OFFSET, row);
+            if row.dml.is_some() {
+                len = len.saturating_add(dml_encoded_len(dml_tag_and_image(row).1));
+            }
+            if len > redo_limit { return Err(Error::InvalidBatch); }
+            let framed_len = len + RedoBuffer::PREFIX;
+            if framed_len <= RedoBuffer::BYTES { framed_len.next_power_of_two() } else { len }
+        }
+        _ => HEADER_LEN,
+    };
+    let mut data = Vec::with_capacity(capacity);
     let needs_pre_barrier = matches!(
         event,
         Event::CommitEffects(effects) if effects.effects.iter().any(|effect| effect.kind.has_independent_checkpoint())

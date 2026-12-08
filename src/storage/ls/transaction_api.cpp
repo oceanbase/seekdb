@@ -1413,7 +1413,7 @@ static int write_local_rows(const LocalWriteMode mode, const common::ObTabletID 
   bool needs_unique_key_reservation = false;
   ret = access->probe_insert_base(tablet_id, snapshot, deadline_us, keys, columns,
       false /* unique_keys_reserved */, pinned, physical_read, probe.upper_version, probe.physical_after,
-      probe.physical_through, present, needs_unique_key_reservation);
+      probe.physical_through, present, needs_unique_key_reservation, schema.base_row_inserted);
   if (ret == OB_REPLICA_NOT_READABLE && needs_unique_key_reservation) {
     ret = status(lock(batch, target), batch, target, deadline_us);
     if (OB_SUCC(ret)) {

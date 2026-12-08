@@ -662,7 +662,9 @@ static bool supports_local_update(const ObUpdCtDef &update, bool coordinator_das
   }
   const auto &projector = def.new_row_projector_;
   for (int64_t i = 0; i < projector.count(); ++i) {
-    if (projector.at(i) < 0) {
+    if (projector.at(i) < 0 && (!def.is_minimal_row_image_ || def.is_update_pk_
+        || def.table_param_.get_data_table().is_storage_index_table() || i < def.rowkey_cnt_
+        || i >= def.column_ids_.count() || has_exist_in_array(def.updated_column_ids_, def.column_ids_.at(i)))) {
       return false;
     }
   }

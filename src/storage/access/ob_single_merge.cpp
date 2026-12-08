@@ -213,6 +213,27 @@ int ObSingleMerge::get_and_fuse_cache_row(const int64_t read_snapshot_version,
     }
   }
 
+  // Avoid decoding large omitted columns just to populate a missing cache entry.
+  const auto &param = access_param_->iter_param_;
+  if (OB_SUCC(ret) && !handle_.is_valid() && fuse_row.row_flag_.is_not_exist()
+      && param.get_out_col_cnt() < param.get_read_info()->get_schema_column_count()) {
+    for (int64_t i = end_table_idx; i < tables_.count(); ++i) {
+      const auto *source = tables_.at(i);
+      if (source != nullptr && source->is_sstable()) {
+        ObSSTableMetaHandle meta;
+        const auto *sstable = static_cast<const ObSSTable *>(source);
+        if (sstable->get_meta(meta) == OB_SUCCESS) {
+          const auto &basic = meta.get_sstable_meta().get_basic_meta();
+          if (basic.row_count_ > 0 && basic.original_size_ / basic.row_count_ > 1024) {
+            access_ctx_->use_fuse_row_cache_ = false;
+            need_update_fuse_cache = false;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   for (int64_t i = tables_.count() - 1; OB_SUCC(ret) && !final_result && i >= end_table_idx; --i) {
     if (OB_ISNULL(table = tables_.at(i))) {
       ret = OB_ERR_UNEXPECTED;
@@ -291,7 +312,7 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
       } else {
         const ObColumnIndexArray &cols_index = read_info->get_columns_index();
         row.count_ = read_info->get_request_count();
-        const ObIArray<int32_t> *projector = (cols_index.rowkey_mode_ || !enable_fuse_row_cache) ? nullptr : &cols_index.array_;
+        const ObIArray<int32_t> *projector = (cols_index.rowkey_mode_ || !access_ctx_->use_fuse_row_cache_) ? nullptr : &cols_index.array_;
         if (OB_FAIL(project_row(full_row_, projector, 0/*range idx delta*/, row))) {
         } else {
           row.row_flag_ = full_row_.row_flag_;

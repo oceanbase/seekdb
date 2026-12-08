@@ -372,12 +372,20 @@ int ObMemstoreFreezer::check_and_freeze_normal_data_(ObMemstoreFreezeCtx &ctx)
   if (OB_FAIL(get_freeze_trigger_(ctx))) {
   } else if (OB_FAIL(get_memory_usage_(ctx))) {
   } else {
+    common::ObSEArray<ObTabletID, 8> writeback;
     const int64_t remaining = ctx.memstore_freeze_trigger_ - ctx.freezable_active_memstore_used_;
     ObLSService *ls_srv = share::server_service<ObLSService>();
     ObLS *ls = nullptr;
     if (remaining >= 0 && remaining < INT64_MAX && ls_srv != nullptr
         && ls_srv->get_ls(ls) == OB_SUCCESS && ls != nullptr) {
-      ctx.freezable_active_memstore_used_ += ls->get_transaction_freeze_bytes(remaining + 1);
+      ctx.freezable_active_memstore_used_ += ls->prepare_transaction_writeback(remaining + 1, writeback);
+      for (int64_t i = 0; ctx.freezable_active_memstore_used_ <= ctx.memstore_freeze_trigger_ && i < writeback.count(); ++i) {
+        const auto tablet = writeback.at(i);
+        const int rc = ls->writeback_transaction_tablet(tablet);
+        if (rc != OB_SUCCESS && rc != OB_EAGAIN) {
+          LOG_WARN("transaction tablet writeback failed", K(rc), K(tablet));
+        }
+      }
     }
     need_freeze = need_freeze_(ctx);
     log_frozen_memstore_info_if_need_(ctx);

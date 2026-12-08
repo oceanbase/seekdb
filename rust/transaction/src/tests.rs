@@ -621,6 +621,14 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
         let mut frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
         let row = frozen.rows.next().unwrap();
         assert_eq!(row.data, crate::FrozenTabletData::Value(Arc::from(updated.clone())));
+        let compact = engine.freeze_tablet_at_applied_cutoff(TEST_TABLET, 0, true, true).unwrap();
+        let rows: Vec<_> = compact.rows.collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].data, crate::FrozenTabletData::Sparse(
+            Arc::from(columns(&[(16, b"new"), (18, b"second")]))));
+        assert_eq!(rows[0].shadow, Some(crate::FrozenTabletData::Value(Arc::from(updated.clone()))));
+        assert_eq!(rows[1].data, crate::FrozenTabletData::Value(Arc::from(original.clone())));
+        assert_eq!(rows[1].shadow, None);
         let mut physical = snapshot.pin_physical(PHYSICAL_BASE_TABLET, None).unwrap();
         let partial = physical.read_changes(&[KEY]).unwrap().pop().unwrap().unwrap();
         assert_eq!(partial.value, Some(columns(&[(16, b"new"), (18, b"second")])));
@@ -689,7 +697,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
         assert!(engine.freeze_tablet_with_pending(PHYSICAL_BASE_TABLET, 0).unwrap().rows.next().is_none());
         let version = engine.commit(&writer).unwrap();
         assert!(engine.retained_row_bytes() - previous_bytes < original.len());
-        assert_eq!(read(&engine, &old), Some(original));
+        assert_eq!(read(&engine, &old), Some(original.clone()));
         check(&engine, version);
         (version, engine.checkpoint().unwrap())
     };
@@ -720,6 +728,104 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
 }
 
 #[test]
+fn installed_tablet_becomes_reclaimable_after_an_old_snapshot_drops() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let old = engine.snapshot(None).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"value"), put(b"other", b"value")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+    let position = frozen.applied_position();
+    let coverage = crate::TabletPublication {
+        tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let budget = NonZeroUsize::new(1).unwrap();
+    assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, coverage, budget), Ok((0, false)));
+    assert!(engine.tablets_for_eviction().is_empty());
+    assert_eq!(read(&engine, &old), None);
+    drop(old);
+    assert_eq!(engine.tablets_for_eviction(), [TEST_TABLET]);
+    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
+    let different_root = crate::TabletPublication { replay_lsn: coverage.replay_lsn + 1, ..coverage };
+    assert_eq!(engine.evict_installed_tablet_rows(different_root, budget), Err(Error::Wal(wal::Error::ApplyPending)));
+    assert_eq!(engine.evict_installed_tablet_rows(coverage, budget), Ok((1, true)));
+    assert_eq!(engine.evict_installed_tablet_rows(coverage, budget), Ok((1, false)));
+    assert!(engine.tablets_for_eviction().is_empty());
+    later.mark_applied().unwrap();
+}
+
+#[test]
+fn writeback_samples_observe_activity_on_the_measured_tablet() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let write = |tablet| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(&engine, &tx, tablet, &[put(KEY, b"value")]).unwrap();
+        engine.commit(&tx).unwrap();
+    };
+    let sample = || engine.measure_unpublished_bytes(TEST_TABLET, 0, usize::MAX, true);
+    write(TEST_TABLET);
+    assert!(engine.unpublished_tablet_bytes(TEST_TABLET, 0, usize::MAX) > 0);
+    let (bytes, idle) = sample();
+    assert!(bytes > 0 && !idle);
+    write(TabletId(TEST_TABLET.0 + 1));
+    assert_eq!(sample(), (bytes, true));
+    write(TEST_TABLET);
+    assert!(!sample().1);
+}
+
+#[test]
+fn old_physical_lease_defers_reclamation_until_release() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"value")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let lease = engine.snapshot(None).unwrap().pin_physical(TEST_TABLET, None).unwrap();
+    let frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+    let position = frozen.applied_position();
+    let coverage = crate::TabletPublication {
+        tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let budget = NonZeroUsize::new(1).unwrap();
+    assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, coverage, budget), Ok((0, false)));
+    assert!(engine.tablets_for_eviction().is_empty());
+    drop(lease);
+    assert_eq!(engine.tablets_for_eviction(), [TEST_TABLET]);
+    assert_eq!(engine.evict_installed_tablet_rows(coverage, budget), Ok((1, false)));
+    assert!(engine.tablets_for_eviction().is_empty());
+}
+
+#[test]
+fn eviction_revisits_earlier_keys_when_the_snapshot_drops_mid_pass() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let write = |value: &[u8]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"a", value), put(b"b", value)]).unwrap();
+        engine.commit(&tx).unwrap();
+    };
+    write(b"initial");
+    let old = engine.snapshot(None).unwrap();
+    write(b"replacement");
+    let frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+    let position = frozen.applied_position();
+    let installed = crate::TabletPublication {
+        tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
+    };
+    let budget = NonZeroUsize::new(1).unwrap();
+    assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, installed, budget), Ok((1, true)));
+    drop(old);
+    assert_eq!(engine.evict_installed_tablet_rows(installed, budget), Ok((2, false)));
+    assert_eq!(engine.tablets_for_eviction(), [TEST_TABLET]);
+    assert_eq!(engine.evict_installed_tablet_rows(installed, budget), Ok((1, false)));
+    assert!(engine.tablets_for_eviction().is_empty());
+}
+
+#[test]
 fn native_delta_can_project_after_its_base_is_published_and_evicted() {
     let row = |fields: &[(u32, u8)]| {
         let mut bytes = (-1_i32).to_be_bytes().to_vec();
@@ -735,7 +841,8 @@ fn native_delta_can_project_after_its_base_is_published_and_evicted() {
     let before = row(&[(16, 10)]);
     let delta = row(&[(16, 11)]);
     let fixture = Fixture::new();
-    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
     let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &seed, TEST_TABLET, &[Mutation::insert(KEY, &original)]).unwrap();
     engine.commit(&seed).unwrap();
@@ -745,7 +852,12 @@ fn native_delta_can_project_after_its_base_is_published_and_evicted() {
         tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
     };
     let budget = NonZeroUsize::new(128).unwrap();
+    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
+    assert!(matches!(wal.applied_tail(), Err(wal::Error::ApplyPending)));
+    assert_eq!(engine.tablets_for_freeze(0).unwrap(), [TEST_TABLET]);
     assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, coverage, budget), Ok((1, false)));
+    later.mark_applied().unwrap();
 
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &writer, TEST_TABLET, &[Mutation::patch_columns(KEY, &delta, &before)]).unwrap();
@@ -1090,6 +1202,33 @@ fn clean_commit_survives_admission_rotation_and_releases_its_snapshot() {
     drop(tx);
     engine.checkpoint().unwrap();
     assert_eq!(engine.outcome(id), Ok(None));
+}
+
+#[test]
+fn published_rows_release_decisions_only_when_storage_and_handles_allow_it() {
+    for no_pending_sstables in [false, true] {
+        let fixture = Fixture::new();
+        let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+        let write = |key| {
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            fixture_write(&engine, &tx, TEST_TABLET, &[Mutation::insert(key, b"row")]).unwrap();
+            engine.commit(&tx).unwrap();
+            tx
+        };
+        let held = write(b"a");
+        let released = write(b"b").id();
+        let frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
+        let position = frozen.applied_position();
+        let installed = crate::TabletPublication {
+            tablet: TEST_TABLET, from_exclusive: 0,
+            through: position.prev_scn, replay_lsn: position.curr_lsn,
+        };
+        let budget = NonZeroUsize::new(8).unwrap();
+        assert_eq!(engine.evict_published_rows(&frozen.boundary, installed, budget, no_pending_sstables),
+                   Ok((2, false)));
+        assert!(engine.outcome(held.id()).unwrap().is_some());
+        assert_eq!(engine.outcome(released).unwrap().is_none(), no_pending_sstables);
+    }
 }
 
 #[test]
@@ -1903,6 +2042,41 @@ fn disjoint_keys_in_one_tablet_can_finish_while_one_version_chain_is_locked() {
     let view = engine.snapshot(None).unwrap();
     assert_eq!(engine.read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
                [Some(b"1".to_vec()), Some(b"2".to_vec())]);
+}
+
+#[test]
+fn waiting_for_one_tablet_index_allows_another_tablet_to_commit() {
+    use std::{sync::mpsc, thread, time::{Duration, Instant}};
+
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_insert(&engine, &first, TEST_TABLET, &[put(b"a", b"1")]).unwrap();
+    engine.commit(&first).unwrap();
+    let blocked = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_insert(&engine, &other, TabletId(TEST_TABLET.0 + 1), &[put(b"c", b"3")]).unwrap();
+
+    let index = engine.state.write().unwrap().rows.reclaim_index(TEST_TABLET).unwrap();
+    let owners = Arc::strong_count(&index);
+    let timeout = Duration::from_secs(5);
+    let (published, done) = mpsc::channel();
+    thread::scope(|threads| {
+        let latch = index.write().unwrap();
+        let waiter = threads.spawn(|| fixture_insert(&engine, &blocked, TEST_TABLET, &[put(b"b", b"2")]));
+        let deadline = Instant::now() + timeout;
+        while Arc::strong_count(&index) == owners && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let waiting = Arc::strong_count(&index) > owners;
+        threads.spawn(|| published.send(engine.commit(&other)).unwrap());
+        let committed = done.recv_timeout(timeout);
+        drop(latch);
+        assert!(waiting);
+        committed.unwrap().unwrap();
+        waiter.join().unwrap().unwrap();
+    });
+    engine.commit(&blocked).unwrap();
 }
 
 #[test]

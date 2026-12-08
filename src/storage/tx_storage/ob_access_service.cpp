@@ -182,7 +182,7 @@ int ObAccessService::probe_insert_base(
     uint64_t &upper_version,
     uint64_t &physical_after, uint64_t &physical_through,
     ObIArray<uint8_t> &present,
-    bool &needs_unique_key_reservation)
+    bool &needs_unique_key_reservation, const bool base_row_inserted)
 {
   int ret = OB_SUCCESS;
   ObLS *ls = nullptr;
@@ -424,12 +424,21 @@ int ObAccessService::probe_insert_base(
         physical_after = proof.from_version_;
         physical_through = MIN(proof.through_version_, static_cast<uint64_t>(version));
       }
-      int64_t need_lookup = lookup_keys.count();
+      // A normal local index includes the base primary key. Its physical
+      // presence is immaterial after the base insert validated that key.
+      // Keep the snapshot coverage and the native writer conflict checks.
+      int64_t need_lookup = base_row_inserted && forks == nullptr && !needs_truncate_filter
+          ? 0 : lookup_keys.count();
       // The table store returns the base first, followed by newer SSTables.
       // A delete resolves the key as absent without consulting older tables.
       for (int64_t t = tables.count(); OB_SUCC(ret) && t > 0 && need_lookup > 0; --t) {
         ObStoreRowIterator *rows = nullptr;
         const auto &physical = tables.at(t - 1);
+        if (lookup_keys.count() == 1 && physical.fork == nullptr
+            && static_cast<blocksstable::ObSSTable *>(physical.table)->is_after_last_rowkey(
+                   lookup_keys.at(0), read_info.get_datum_utils())) {
+          continue;
+        }
         ObStoreCtx fork_store;
         ObTableAccessContext fork_access;
         ObTableAccessContext *physical_access = &access_ctx;

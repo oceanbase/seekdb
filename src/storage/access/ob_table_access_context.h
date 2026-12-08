@@ -328,6 +328,7 @@ public:
   // whether this ctx is initialized via init_for_fork(); fork ctx shallow-copies many pointer
   // members from the main ctx, thus it must NOT manage/release their lifecycles.
   bool is_fork_ctx_;
+  bool bulk_scan_ = false;
   bool use_fuse_row_cache_; // temporary code
   bool need_scn_;
   bool need_release_truncate_part_filter_;

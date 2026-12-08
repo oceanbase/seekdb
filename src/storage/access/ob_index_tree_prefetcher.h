@@ -229,6 +229,7 @@ protected:
       ObSSTable &sstable,
       const ObTableIterParam &iter_param,
       ObTableAccessContext &access_ctx);
+  bool should_cache_data() const;
   OB_INLINE bool is_first_scan() const { return nullptr == sstable_; }
   OB_INLINE bool is_rescan() const { return 1 < table_scan_cnt_; }
   OB_INLINE bool is_multi_get() const { return prefetcher_type_ == MULTI_GET; }

@@ -194,12 +194,9 @@ impl FrozenCheckpoint {
                     sequence: entry.checkpoint_sequence(),
                     outcome: entry.outcome(),
                     end_scn: entry.end_scn,
-                    undo: entry
-                        .visibility
-                        .undo_ranges()
-                        .iter()
-                        .map(|(&after, &through)| (after, through))
-                        .collect(),
+                    undo: entry.visibility.with_undo_ranges(|undo| {
+                        undo.iter().map(|(&after, &through)| (after, through)).collect()
+                    }),
                 })
                 .collect(),
             rows: state
@@ -472,11 +469,9 @@ impl Checkpoint {
                 let through = reader.u64()?;
                 if after >= through
                     || through > entry.sequence
-                    || entry
-                        .visibility
-                        .undo_ranges()
-                        .last_key_value()
-                        .is_some_and(|(_, &end)| end >= after)
+                    || entry.visibility.with_undo_ranges(|undo| {
+                        undo.last_key_value().is_some_and(|(_, &end)| end >= after)
+                    })
                 {
                     return Err(Error::InvalidCheckpoint);
                 }

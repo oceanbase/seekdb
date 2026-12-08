@@ -169,6 +169,8 @@ struct LocalWriteSchema
   // row encoder still falls back to FULL when the before projection is not
   // serializable.
   bool allow_update_patch = false;
+  // A successful base insert established absence of this nonunique local index key.
+  bool base_row_inserted = false;
 
   template <typename Schema>
   static LocalWriteSchema from(const Schema &schema)

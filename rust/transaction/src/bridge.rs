@@ -272,11 +272,14 @@ mod ffi {
     struct FrozenTabletRow {
         key: ByteRange,
         payload: ByteRange,
+        shadow: ByteRange,
         version: u64,
         transaction: u64,
         sequence: u64,
         is_delete: bool,
         is_delta: bool,
+        is_sparse: bool,
+        shadow_is_delta: bool,
         logical_row_delta: i8,
     }
 
@@ -516,9 +519,10 @@ mod ffi {
         fn bytes(self: &CheckpointHandle) -> &[u8];
         fn acknowledge_checkpoint(self: &EngineHandle, checkpoint: &CheckpointHandle) -> Code;
         fn can_release_tablet(self: &EngineHandle, tablet: u64) -> bool;
+        fn tablets_for_eviction(self: &EngineHandle) -> Vec<u64>;
         fn retained_row_bytes(self: &EngineHandle) -> usize;
         fn unpublished_tablet_bytes(
-            self: &EngineHandle, tablet: u64, published_through: u64, limit: usize,
+            self: &EngineHandle, tablet: u64, published_through: u64, limit: usize, sample: bool, idle: &mut bool,
         ) -> usize;
         fn seal_freeze_boundary(self: &EngineHandle, minimum: u64) -> Code;
         fn advance_history_floor(self: &EngineHandle, floor: u64) -> Code;
@@ -527,15 +531,19 @@ mod ffi {
             self: &EngineHandle,
             tablet: u64,
             lower_exclusive: u64,
+            sparse_history: bool,
+            include_pending: bool,
         ) -> Box<FrozenTabletHandle>;
         fn evict_published_tablet_rows(
             self: &EngineHandle,
             frozen: &FrozenTabletHandle,
             installed: &TabletCoverage,
+            no_pending_sstables: bool,
         ) -> TabletEviction;
         fn evict_installed_tablet_rows(
             self: &EngineHandle,
             installed: &TabletCoverage,
+            no_pending_sstables: bool,
         ) -> TabletEviction;
         fn status(self: &FrozenTabletHandle) -> Code;
         fn tablet_id(self: &FrozenTabletHandle) -> u64;
@@ -1541,7 +1549,8 @@ impl FrozenTabletHandle {
                 break;
             };
             let payload = row.data.payload();
-            let row_bytes = row.key.len().saturating_add(payload.len());
+            let shadow = row.shadow.as_ref().map_or(&[][..], FrozenTabletData::payload);
+            let row_bytes = row.key.len().saturating_add(payload.len()).saturating_add(shadow.len());
             if !batch.rows.is_empty() && row_bytes > target_bytes.saturating_sub(batch.bytes.len())
             {
                 break;
@@ -1553,11 +1562,14 @@ impl FrozenTabletHandle {
             batch.rows.push(ffi::FrozenTabletRow {
                 key: push_bytes(&mut batch.bytes, &row.key),
                 payload: push_bytes(&mut batch.bytes, payload),
+                shadow: push_bytes(&mut batch.bytes, shadow),
                 version,
                 transaction,
                 sequence,
                 is_delete: matches!(row.data, FrozenTabletData::Delete(_)),
                 is_delta: matches!(row.data, FrozenTabletData::Delta(_)),
+                is_sparse: matches!(row.data, FrozenTabletData::Sparse(_)),
+                shadow_is_delta: matches!(row.shadow, Some(FrozenTabletData::Delta(_))),
                 logical_row_delta: row.logical_row_delta.unwrap_or(i8::MIN),
             });
             tablet.rows.next();
@@ -1614,14 +1626,21 @@ impl EngineHandle {
         }
     }
 
+    fn tablets_for_eviction(&self) -> Vec<u64> {
+        self.0.as_ref().map(|engine| engine.tablets_for_eviction().into_iter().map(|id| id.0).collect())
+            .unwrap_or_default()
+    }
+
     fn retained_row_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |engine| engine.retained_row_bytes())
     }
 
-    fn unpublished_tablet_bytes(&self, tablet: u64, published_through: u64, limit: usize) -> usize {
-        self.0.as_ref().map_or(0, |engine| {
-            engine.unpublished_tablet_bytes(TabletId(tablet), published_through, limit)
-        })
+    fn unpublished_tablet_bytes(&self, tablet: u64, published_through: u64, limit: usize, sample: bool, idle: &mut bool) -> usize {
+        let (bytes, inactive) = self.0.as_ref().map_or((0, false), |engine| {
+            engine.measure_unpublished_bytes(TabletId(tablet), published_through, limit, sample)
+        });
+        *idle = inactive;
+        bytes
     }
 
     fn checkpoint(&self, oldest_pending: u64) -> Box<CheckpointHandle> {
@@ -1638,9 +1657,9 @@ impl EngineHandle {
         self.with_engine(|engine| engine.can_release_tablet(TabletId(tablet))).unwrap_or(false)
     }
 
-    fn freeze_tablet(&self, tablet: u64, lower_exclusive: u64) -> Box<FrozenTabletHandle> {
+    fn freeze_tablet(&self, tablet: u64, lower_exclusive: u64, sparse_history: bool, include_pending: bool) -> Box<FrozenTabletHandle> {
         Box::new(FrozenTabletHandle(self.with_engine(|engine| {
-            engine.freeze_tablet_with_pending(TabletId(tablet), lower_exclusive)
+            engine.freeze_tablet_at_applied_cutoff(TabletId(tablet), lower_exclusive, include_pending, sparse_history)
                 .map(|frozen| FrozenTabletExport::from_tablet(frozen, Arc::clone(engine.reader())))
         })))
     }
@@ -1667,18 +1686,18 @@ impl EngineHandle {
     }
 
     fn evict_published_tablet_rows(
-        &self, frozen: &FrozenTabletHandle, installed: &ffi::TabletCoverage,
+        &self, frozen: &FrozenTabletHandle, installed: &ffi::TabletCoverage, no_pending_sstables: bool,
     ) -> ffi::TabletEviction {
         self.with_engine(|engine| {
             let frozen = frozen.0.as_ref()?;
             let boundary = frozen.boundary.as_ref().ok_or(Error::InvalidHandle)?;
-            engine.evict_published_tablet_rows(boundary, installed.into(), EVICTION_BUDGET)
+            engine.evict_published_rows(boundary, installed.into(), EVICTION_BUDGET, no_pending_sstables)
         }).into()
     }
 
-    fn evict_installed_tablet_rows(&self, installed: &ffi::TabletCoverage) -> ffi::TabletEviction {
+    fn evict_installed_tablet_rows(&self, installed: &ffi::TabletCoverage, no_pending_sstables: bool) -> ffi::TabletEviction {
         self.with_engine(|engine| {
-            engine.evict_installed_tablet_rows(installed.into(), EVICTION_BUDGET)
+            engine.evict_at_applied_position(installed.into(), EVICTION_BUDGET, None, no_pending_sstables)
         }).into()
     }
 
@@ -2647,7 +2666,7 @@ impl ReadTransactionHandle {
     }
 }
 
-const EVICTION_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+const EVICTION_BUDGET: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 impl From<&ffi::TabletCoverage> for crate::TabletPublication {
     fn from(coverage: &ffi::TabletCoverage) -> Self {

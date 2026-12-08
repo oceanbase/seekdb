@@ -20,7 +20,7 @@ use std::{
 
 use super::{
     Decision, Engine, Error, LockObject, ObjectLock, ObjectLockAction, ObjectLockMode, ObjectLockOwner,
-    ObjectLockUpdate, Outcome, Result, SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, TransactionOperation,
+    ObjectLockUpdate, Outcome, Result, SchemaLockMode, SchemaResource, State, StorageEffect, Transaction, OperationHandle, TransactionOperation,
     TxId,
 };
 
@@ -35,7 +35,7 @@ pub(super) enum WaitEnd {
 
 struct WaitEdge {
     holder: TxId,
-    waiter_operation: Arc<Mutex<TransactionOperation>>,
+    waiter_operation: Arc<OperationHandle>,
     released: Arc<AtomicBool>,
     cancelled: AtomicBool,
 }
@@ -193,7 +193,7 @@ impl State {
     }
 
     fn suspended_child(&self, parent: TxId) -> Option<TxId> {
-        let child = self.transactions.get(&parent)?.live.suspended_on?;
+        let child = self.transactions.get(&parent)?.workspace().suspended_on?;
         (self.transactions.get(&child)?.outcome() == Outcome::Active).then_some(child)
     }
 }
@@ -271,7 +271,7 @@ impl Engine {
         {
             return Err(Error::Conflict);
         }
-        state.transactions.get_mut(&parent).unwrap().live.suspended_on = Some(child.id);
+        state.transactions.get_mut(&parent).unwrap().workspace_mut().suspended_on = Some(child.id);
         Ok(())
     }
 
@@ -307,7 +307,7 @@ impl Engine {
                 Some((victim, Some(edge))) => {
                     // The waiting transaction ordinarily has no operation in flight.
                     // Do not wait for its operation lock while holding the state lock.
-                    let mut operation = edge.waiter_operation.try_lock().map_err(|_| Error::Conflict)?;
+                    let mut operation = edge.waiter_operation.state.try_lock().map_err(|_| Error::Conflict)?;
                     if !matches!(*operation, TransactionOperation::Idle | TransactionOperation::Unmodified(_)) {
                         return Err(Error::Conflict);
                     }

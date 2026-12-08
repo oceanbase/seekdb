@@ -88,7 +88,7 @@ public:
                         uint64_t &upper_version,
                         uint64_t &physical_after, uint64_t &physical_through,
                         common::ObIArray<uint8_t> &present,
-                        bool &needs_unique_key_reservation);
+                        bool &needs_unique_key_reservation, bool base_row_inserted = false);
 public:
   // ObITabletScan interface
   int count_tablet_rows(const ObTableScanParam &param, int64_t &rows) override;

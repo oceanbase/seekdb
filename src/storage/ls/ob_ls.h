@@ -239,12 +239,12 @@ private:
   int publish_rust_transaction_checkpoint_();
   int materialize_rust_tablets_(uint64_t minimum, int64_t deadline_us, bool installed_only = false);
   int resume_installed_rust_eviction_(const ObTabletID &tablet_id, int64_t deadline_us,
-                                     TransactionEngineLease &lease);
+                                     TransactionEngineLease &lease, bool no_pending_sstables = false);
   int materialize_rust_tablet_(const ObTabletID &tablet_id, uint64_t minimum, int64_t deadline_us,
                               const TransactionEffectSource *effect_source = nullptr,
                               const share::schema::ObTableSchema *effect_schema = nullptr,
                               int64_t effect_storage_schema_version = 0,
-                              bool allow_truncate_info = false);
+                              bool allow_truncate_info = false, bool include_pending = true);
   int online_local_log_(const LocalLogMode log_mode);
   int finish_local_replay_(int64_t deadline_us);
   int start_local_log_(const int64_t deadline_us = INT64_MAX,
@@ -416,7 +416,8 @@ public:
                        const int64_t abs_timeout_ts = 0,
                        const ObFreezeSourceFlag source = ObFreezeSourceFlag::INVALID_SOURCE);
   int logstream_freeze_task(const int64_t abs_timeout_ts);
-  int64_t get_transaction_freeze_bytes(const int64_t limit);
+  int64_t prepare_transaction_writeback(const int64_t limit, common::ObIArray<ObTabletID> &writeback);
+  int writeback_transaction_tablet(const ObTabletID &id);
 
   int tablet_freeze(const ObTabletID &tablet_id,
                     const bool is_sync,
@@ -445,7 +446,7 @@ public:
                          const bool is_sync,
                          const int64_t abs_timeout_ts,
                          const int64_t freeze_epoch,
-                         bool *transaction_checkpoint_pending = nullptr);
+                         bool *rust_materialization_pending = nullptr);
 
 
   // ObCheckpointExecutor interface:

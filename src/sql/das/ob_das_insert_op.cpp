@@ -359,7 +359,8 @@ int ObDASInsertOp::insert_local_rows()
     while (OB_SUCC(ret)) {
       if (OB_FAIL(iter.get_next_rows(rows, count))) {
       } else if (OB_FAIL(ObDMLService::insert_local_rows(
-          *local_write_, tablet, def, *snapshot_, deadline, rows, count))) {
+          *local_write_, tablet, def, *snapshot_, deadline, rows, count,
+          &def != &ctdef && !table.is_storage_index_table()))) {
       } else {
         affected += count;
       }

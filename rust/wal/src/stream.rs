@@ -343,6 +343,7 @@ impl WriteFailure {
 }
 
 struct AppendBatch {
+    previous: BaseInfo,
     records: Vec<PlannedRecord>,
     segments: BTreeMap<u64, SegmentMeta>,
     last_record: Option<RecordMeta>,
@@ -772,6 +773,21 @@ impl Stream {
             }))
     }
 
+    /// Return a segment boundary known to precede every pending application.
+    /// Segment headers already carry the preceding record and checksum.
+    pub fn applied_segment_boundary(&self) -> Result<BaseInfo> {
+        let state = self.lock()?;
+        state.check_open()?;
+        if !state.integrity { return Err(Error::Corrupt); }
+        let (limit, scn) = state.pending_apply.first_key_value().map_or(
+            (state.end_lsn, state.end_scn), |(&lsn, &scn)| (lsn.min(state.end_lsn), scn.min(state.end_scn)),
+        );
+        state.segments.range(..=block_id(limit)).rev().map(|(_, segment)| segment.base_info())
+            .find(|base| base.curr_lsn >= state.manifest.base_lsn && base.prev_scn <= scn)
+            .or_else(|| (state.manifest.previous.prev_scn <= scn).then_some(state.manifest.previous))
+            .ok_or(Error::ApplyPending)
+    }
+
     fn enqueue_append(
         &self,
         payload: Cow<'_, [u8]>,
@@ -969,10 +985,10 @@ impl Stream {
         let mut state = self.lock_for_write()?;
         let mut plan = AppendBatch::new(&state);
         for group in groups {
-            plan.push_imported(&state, group)?;
+            plan.push_imported(group)?;
         }
         let last = groups.last().ok_or(Error::Invalid)?;
-        if let Err(failure) = state.persist_append_batch(&plan) {
+        if let Err(failure) = state.persist_append_batch(&mut plan) {
             let code = failure.code;
             State::fail_write(&self.inner, Some(state), Vec::new(), failure);
             return Err(code);
@@ -1410,13 +1426,30 @@ impl AppendBatch {
     fn new(state: &State) -> Self {
         Self {
             records: Vec::new(),
-            segments: state.segments.clone(),
+            previous: state.manifest.previous,
+            segments: state.segments.range(block_id(state.end_lsn)..).map(|(&id, segment)| (id, segment.clone())).collect(),
             last_record: state.last_record.clone(),
             end_lsn: state.end_lsn,
             end_scn: state.end_scn,
             next_log_id: state.next_log_id,
             accumulated_checksum: state.accumulated_checksum,
         }
+    }
+
+    fn plan_appends(
+        &mut self,
+        requests: &[PendingAppend],
+    ) -> std::result::Result<(), WriteFailure> {
+        self.records.reserve(requests.len());
+        for request in requests {
+            let result = self
+                .push(&request.payload, request.ref_scn)
+                .map_err(|error| WriteFailure::new(error, "plan append batch"))?;
+            if result != request.result {
+                return Err(WriteFailure::new(Error::Corrupt, "verify append reservation"));
+            }
+        }
+        Ok(())
     }
 
     fn note_write(&mut self, lsn: u64, length: usize) -> Result<()> {
@@ -1430,7 +1463,6 @@ impl AppendBatch {
 
     fn push_record(
         &mut self,
-        state: &State,
         lsn: u64,
         bytes: Vec<u8>,
         meta: Option<RecordMeta>,
@@ -1442,7 +1474,7 @@ impl AppendBatch {
             let mut previous =
                 self.last_record
                     .as_ref()
-                    .map_or(state.manifest.previous, |record| BaseInfo {
+                    .map_or(self.previous, |record| BaseInfo {
                         curr_lsn: lsn,
                         prev_lsn: record.lsn,
                         prev_scn: record.header.max_scn,
@@ -1480,7 +1512,7 @@ impl AppendBatch {
         Ok(())
     }
 
-    fn push(&mut self, state: &State, payload: &[u8], ref_scn: u64) -> Result<AppendResult> {
+    fn push(&mut self, payload: &[u8], ref_scn: u64) -> Result<AppendResult> {
         let scn = ref_scn.max(self.end_scn.saturating_add(1));
         let group_len = GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + payload.len();
         let mut lsn = self.end_lsn;
@@ -1488,7 +1520,7 @@ impl AppendBatch {
         if remaining < group_len as u64 {
             if remaining < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64 {
                 let bytes = zeroed_bytes(remaining as usize)?;
-                self.push_record(state, lsn, bytes, None)?;
+                self.push_record(lsn, bytes, None)?;
             } else {
                 let payload_len = remaining as usize - GROUP_HEADER_SIZE - ENTRY_HEADER_SIZE;
                 let entry = encode_entry(&zeroed_bytes(payload_len)?, scn, true)?;
@@ -1502,7 +1534,6 @@ impl AppendBatch {
                 )?;
                 let header = validate_group(&group, lsn)?;
                 self.push_record(
-                    state,
                     lsn,
                     group,
                     Some(RecordMeta {
@@ -1525,7 +1556,6 @@ impl AppendBatch {
             self.accumulated_checksum,
         )?;
         self.push_record(
-            state,
             lsn,
             group,
             Some(RecordMeta {
@@ -1546,7 +1576,7 @@ impl AppendBatch {
         })
     }
 
-    fn push_imported(&mut self, state: &State, group: &ImportedGroup) -> Result<()> {
+    fn push_imported(&mut self, group: &ImportedGroup) -> Result<()> {
         if group.source_lsn < self.end_lsn {
             return Err(Error::Duplicate);
         }
@@ -1574,10 +1604,9 @@ impl AppendBatch {
             return Err(Error::Invalid);
         }
         if padding != 0 {
-            self.push_record(state, self.end_lsn, zeroed_bytes(padding as usize)?, None)?;
+            self.push_record(self.end_lsn, zeroed_bytes(padding as usize)?, None)?;
         }
         self.push_record(
-            state,
             group.source_lsn,
             copied_bytes(group.bytes)?,
             Some(RecordMeta {
@@ -1675,43 +1704,25 @@ impl State {
         })
     }
 
-    fn plan_appends(
-        &self,
-        requests: &[PendingAppend],
-    ) -> std::result::Result<AppendBatch, WriteFailure> {
-        #[cfg(test)]
-        if self.fail_append_plan {
-            return Err(WriteFailure::new(Error::NoMemory, "plan append batch"));
-        }
-        let mut plan = AppendBatch::new(self);
-        for request in requests {
-            let result = plan
-                .push(self, &request.payload, request.ref_scn)
-                .map_err(|error| WriteFailure::new(error, "plan append batch"))?;
-            if result != request.result {
-                return Err(WriteFailure::new(Error::Corrupt, "verify append reservation"));
-            }
-        }
-        Ok(plan)
-    }
-
     fn execute_append_batch(
         mut state: MutexGuard<'_, State>,
         inner: &Arc<StreamInner>,
         requests: Vec<PendingAppend>,
     ) {
-        let plan = match state.plan_appends(&requests) {
-            Ok(plan) => plan,
-            Err(failure) => {
-                Self::fail_write(inner, Some(state), requests, failure);
-                return;
-            }
-        };
+        #[cfg(test)]
+        if state.fail_append_plan {
+            let failure = WriteFailure::new(Error::NoMemory, "plan append batch");
+            Self::fail_write(inner, Some(state), requests, failure);
+            return;
+        }
+        let mut plan = AppendBatch::new(&state);
         state.io_in_progress = true;
         let directory = state.directory.clone();
         let mut append_file = state.append_file.take();
         drop(state);
-        let write_result = Self::write_planned_records(&directory, &mut append_file, &plan.records);
+        let write_result = plan.plan_appends(&requests).and_then(|()| {
+            Self::write_planned_records(&directory, &mut append_file, &plan.records)
+        });
         let mut state = match inner.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
@@ -1730,7 +1741,7 @@ impl State {
         }
         state.io_in_progress = false;
         state.unflushed_appends = state.unflushed_appends.saturating_sub(requests.len());
-        state.publish_append_batch(&plan);
+        state.publish_append_batch(&mut plan);
         inner.durable_end_lsn.store(state.end_lsn, Ordering::Release);
         inner.changed.notify_all();
         let flush_result = requests.last().map(|request| request.result);
@@ -1782,15 +1793,15 @@ impl State {
         }
     }
 
-    fn persist_append_batch(&mut self, plan: &AppendBatch) -> std::result::Result<(), WriteFailure> {
+    fn persist_append_batch(&mut self, plan: &mut AppendBatch) -> std::result::Result<(), WriteFailure> {
         Self::write_planned_records(&self.directory, &mut self.append_file, &plan.records)?;
         self.publish_append_batch(plan);
         Ok(())
     }
 
-    fn publish_append_batch(&mut self, plan: &AppendBatch) {
-        self.segments = plan.segments.clone();
-        self.last_record = plan.last_record.clone();
+    fn publish_append_batch(&mut self, plan: &mut AppendBatch) {
+        self.segments.extend(std::mem::take(&mut plan.segments));
+        self.last_record = plan.last_record.take();
         self.end_lsn = plan.end_lsn;
         self.end_scn = plan.end_scn;
         self.next_log_id = plan.next_log_id;
@@ -1823,31 +1834,20 @@ impl State {
                     .ok_or_else(|| WriteFailure::new(Error::Invalid, "assemble segment write"))?;
                 end += 1;
             }
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(write_len)
-                .map_err(|_| WriteFailure::new(Error::NoMemory, "assemble segment write"))?;
-            if let Some(header) = &records[index].new_segment {
-                let encoded = encode_segment_header(id, header)
-                    .map_err(|error| WriteFailure::new(error, "encode segment header"))?;
-                bytes.extend_from_slice(&encoded);
-            }
-            let mut expected = if create {
-                SEGMENT_HEADER_SIZE
-            } else {
-                start
-            };
-            while index < end {
-                let record = &records[index];
+            let header = records[index].new_segment.as_ref()
+                .map(|header| encode_segment_header(id, header))
+                .transpose()
+                .map_err(|error| WriteFailure::new(error, "encode segment header"))?;
+            let chunk = &records[index..end];
+            let mut expected = if create { SEGMENT_HEADER_SIZE } else { start };
+            for record in chunk {
                 if physical_offset(record.lsn) != expected {
                     return Err(WriteFailure::new(Error::Invalid, "assemble segment write"));
                 }
-                bytes.extend_from_slice(&record.bytes);
-                expected = expected
-                    .checked_add(record.bytes.len() as u64)
+                expected = expected.checked_add(record.bytes.len() as u64)
                     .ok_or_else(|| WriteFailure::new(Error::Invalid, "assemble segment write"))?;
-                index += 1;
             }
+            index = end;
             if create {
                 *append_file = Some(open_append_file_with_failure(
                     id,
@@ -1860,7 +1860,9 @@ impl State {
                 .as_mut()
                 .filter(|file| file.id == id)
                 .ok_or_else(|| WriteFailure::new(Error::Io, "get append file"))?;
-            file.write(start, &bytes)?;
+            let pieces = header.as_ref().map(|bytes| bytes.as_slice()).into_iter()
+                .chain(chunk.iter().map(|record| record.bytes.as_slice()));
+            file.write(start, write_len, pieces)?;
             if create {
                 file.publish(directory)?;
             }
@@ -2491,10 +2493,11 @@ impl AppendFile {
             .map_err(|error| WriteFailure::from_io(error, &self.path, "fsync directory"))
     }
 
-    fn write(
+    fn write<'a>(
         &mut self,
         start: u64,
-        bytes: &[u8],
+        length: usize,
+        pieces: impl Iterator<Item = &'a [u8]>,
     ) -> std::result::Result<(), WriteFailure> {
         let prefix_len = self.tail.len();
         let aligned_start = start
@@ -2502,7 +2505,7 @@ impl AppendFile {
             .filter(|offset| *offset % DIO_ALIGNMENT as u64 == 0)
             .ok_or_else(|| WriteFailure::new(Error::Invalid, "align segment write"))?;
         let logical_len = prefix_len
-            .checked_add(bytes.len())
+            .checked_add(length)
             .ok_or_else(|| WriteFailure::new(Error::Invalid, "align segment write"))?;
         let write_len = logical_len
             .checked_add(DIO_ALIGNMENT - 1)
@@ -2512,16 +2515,19 @@ impl AppendFile {
             .map_err(|_| WriteFailure::new(Error::NoMemory, "allocate aligned WAL buffer"))?;
         let output = buffer.as_mut_slice();
         output[..prefix_len].copy_from_slice(&self.tail);
-        output[prefix_len..logical_len].copy_from_slice(bytes);
-        output[logical_len..].fill(0);
+        let mut offset = prefix_len;
+        for piece in pieces {
+            output[offset..offset + piece.len()].copy_from_slice(piece);
+            offset += piece.len();
+        }
+        debug_assert_eq!(offset, logical_len);
         file_io::write_all_data_synchronous_at(&self.file, output, aligned_start)
             .map_err(|error| WriteFailure::from_io(error, &self.path, "write segment"))?;
         let tail_len = logical_len % DIO_ALIGNMENT;
-        let mut tail = Vec::new();
-        tail.try_reserve_exact(tail_len)
+        self.tail.clear();
+        self.tail.try_reserve_exact(tail_len)
             .map_err(|_| WriteFailure::new(Error::NoMemory, "save segment tail"))?;
-        tail.extend_from_slice(&output[logical_len - tail_len..logical_len]);
-        self.tail = tail;
+        self.tail.extend_from_slice(&output[logical_len - tail_len..logical_len]);
         Ok(())
     }
 }
@@ -2613,6 +2619,24 @@ mod tests {
         last.mark_applied().unwrap();
         assert!(!stream.apply_progress().unwrap().has_pending);
         assert_eq!(stream.apply_progress().unwrap().end_scn, stream.progress().unwrap().end_scn);
+    }
+
+    #[test]
+    fn applied_segment_boundary_excludes_padding_with_an_unapplied_scn() {
+        let directory = Directory::new();
+        let stream = Stream::create(directory.0.to_str().unwrap(), base(), 0);
+        let payload = vec![1; MAX_LOG_BODY_SIZE];
+        for _ in 0..4 {
+            stream.append(&payload, 0).unwrap();
+        }
+        let pending = stream.submit_for_apply(&payload, 0).unwrap().wait().unwrap();
+        let segment = stream.base_info(BLOCK_SIZE).unwrap();
+        assert_eq!(segment.prev_scn, pending.position().scn);
+        assert_eq!(stream.applied_segment_boundary().unwrap(), base());
+        pending.mark_applied().unwrap();
+        let later = stream.submit_for_apply(b"later", 0).unwrap().wait().unwrap();
+        assert_eq!(stream.applied_segment_boundary().unwrap(), segment);
+        later.mark_applied().unwrap();
     }
 
     #[test]

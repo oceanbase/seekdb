@@ -168,6 +168,9 @@ int ObTableAccessContext::init(ObTableScanParam &scan_param,
     range_allocator_ = nullptr;
     tablet_id_ = scan_param.tablet_id_;
     query_flag_ = scan_param.scan_flag_;
+    bulk_scan_ = scan_param.key_ranges_.count() == 1
+        && scan_param.key_ranges_.at(0).is_whole_range() && !query_flag_.is_prewarm()
+        && !scan_param.limit_param_.is_valid();
     sql_mode_ = scan_param.sql_mode_;
     timeout_ = scan_param.timeout_;
     store_ctx_ = &ctx;
@@ -383,6 +386,7 @@ void ObTableAccessContext::reset()
   timeout_ = 0;
   tablet_id_.reset();
   query_flag_.reset();
+  bulk_scan_ = false;
   sql_mode_ = 0;
   store_ctx_ = nullptr;
   pending_row_read_.reset();
@@ -431,6 +435,7 @@ void ObTableAccessContext::reuse()
   timeout_ = 0;
   tablet_id_.reset();
   query_flag_.reset();
+  bulk_scan_ = false;
   sql_mode_ = 0;
   store_ctx_ = nullptr;
   limit_param_ = NULL;

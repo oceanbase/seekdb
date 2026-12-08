@@ -317,6 +317,31 @@ int ObUpdateResolver::resolve_table_list(rust::Slice<const peg::Node> sources)
   return ret;
 }
 
+// A plain primary-key update consumes the rowkey and assigned columns.
+// Key moves, indexes and schema expressions may require the complete image.
+static bool can_project_minimal_update(const ObTableSchema &schema, const TableItem &item,
+                                       const ObIArray<ObAssignment> &assignments, const int64_t row_image)
+{
+  if (row_image != ObBinlogRowImage::MINIMAL || !item.is_basic_table()
+      || !schema.is_user_table() || schema.is_table_without_pk() || schema.is_partitioned_table()
+      || schema.get_index_tid_count() != 0 || schema.has_generated_column()
+      || schema.has_check_constraint() || !schema.get_foreign_key_infos().empty()
+      || !schema.get_trigger_list().empty() || schema.has_lob_column(false)) {
+    return false;
+  }
+  for (int64_t i = 0; i < assignments.count(); ++i) {
+    const auto &assign = assignments.at(i);
+    if (assign.column_expr_ == nullptr) {
+      return false;
+    }
+    const auto *column = schema.get_column_schema(assign.column_expr_->get_column_id());
+    if (column == nullptr || column->is_rowkey_column()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 int ObUpdateResolver::generate_update_table_info(ObTableAssignment &table_assign)
 {
   int ret = OB_SUCCESS;
@@ -349,7 +374,8 @@ int ObUpdateResolver::generate_update_table_info(ObTableAssignment &table_assign
     } else if (OB_FAIL(table_info->part_ids_.assign(table_item->get_base_table_item().part_ids_))) {
     } else {
       if (OB_FAIL(add_all_rowkey_columns_to_stmt(*table_item, table_info->column_exprs_))) {
-      } else if (need_all_columns(*table_schema, binlog_row_image)) {
+      } else if (need_all_columns(*table_schema, binlog_row_image)
+                 && !can_project_minimal_update(*table_schema, *table_item, table_assign.assignments_, binlog_row_image)) {
         if (OB_FAIL(add_all_columns_to_stmt(*table_item, table_info->column_exprs_))) {
         }
       } else {
