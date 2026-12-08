@@ -351,7 +351,7 @@ impl Catalog<'_, EngineSnapshot> {
         self.columns_at(table.id(), table.version())
     }
 
-    pub(crate) fn fulltext_indexes(&mut self, table: &Table) -> Result<Vec<optimizer::FulltextIndex>, CatalogError> {
+    pub(crate) fn fulltext_indexes(&mut self, table: &Table) -> Result<Vec<catalog_metadata::FulltextIndex>, CatalogError> {
         self.validate(table, Access::Select)?;
         let mut indexes = Vec::new();
         let code = crate::native_bridge::ffi::native_fulltext_indexes(
@@ -361,12 +361,12 @@ impl Catalog<'_, EngineSnapshot> {
             return Err(CatalogError::Engine(code));
         }
         self.ensure_current()?;
-        Ok(indexes.into_iter().map(|index| optimizer::FulltextIndex {
+        Ok(indexes.into_iter().map(|index| catalog_metadata::FulltextIndex {
             id: index.id, version: index.version, name: index.name, column: index.column,
         }).collect())
     }
 
-    pub(crate) fn ann_indexes(&mut self, table: &Table) -> Result<Vec<optimizer::AnnIndex>, CatalogError> {
+    pub(crate) fn ann_indexes(&mut self, table: &Table) -> Result<Vec<catalog_metadata::AnnIndex>, CatalogError> {
         self.validate(table, Access::Select)?;
         let mut indexes = Vec::new();
         let code = crate::native_bridge::ffi::native_ann_indexes(
@@ -376,7 +376,7 @@ impl Catalog<'_, EngineSnapshot> {
             return Err(CatalogError::Engine(code));
         }
         self.ensure_current()?;
-        Ok(indexes.into_iter().map(|index| optimizer::AnnIndex {
+        Ok(indexes.into_iter().map(|index| catalog_metadata::AnnIndex {
             id: index.id, version: index.version, name: index.name,
             column: index.column, dimension: index.dimension,
         }).collect())

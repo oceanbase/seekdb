@@ -14,19 +14,12 @@
 
 //! Select a compatible vector index for a bound approximate ordering.
 
+use catalog_metadata::AnnIndex;
 use logical_plan::{Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
 use crate::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
-
-pub struct AnnIndex {
-    pub id: u64,
-    pub version: i64,
-    pub name: Vec<u8>,
-    pub column: u64,
-    pub dimension: u16,
-}
 
 /// Select from the ready HNSW L2 indexes exposed by the catalog adapter.
 pub(crate) fn optimize_ann<'sql, I>(

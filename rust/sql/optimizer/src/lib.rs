@@ -18,11 +18,10 @@ mod rewrite;
 
 mod ann;
 mod fulltext;
-pub use fulltext::FulltextIndex;
 use fulltext::optimize_fulltext;
-pub use ann::AnnIndex;
 use ann::optimize_ann;
 
+use catalog_metadata::{AnnIndex, FulltextIndex};
 use row_data::Value;
 use logical_plan::{
     ColumnRef, Comparison, Expression, LiteralForm, BoundQuery, Predicate, RelationId, Source,

@@ -18,7 +18,8 @@ use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, Project
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
 use executor::{RowEncoder, StatementReader};
 use logical_plan::{Expression, BoundQuery, Predicate, RelationId, Source, ValueRef};
-use optimizer::{AnnIndex, FulltextIndex, IndexPolicy, TableIndexes};
+use catalog_metadata::{AnnIndex, FulltextIndex};
+use optimizer::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
 use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
 use row_data::{ColumnDesc, RowLayout, Value};

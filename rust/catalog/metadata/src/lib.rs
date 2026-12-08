@@ -42,6 +42,21 @@ pub struct Table {
     pub columns: Vec<Column>,
 }
 
+pub struct AnnIndex {
+    pub id: u64,
+    pub version: i64,
+    pub name: Vec<u8>,
+    pub column: u64,
+    pub dimension: u16,
+}
+
+pub struct FulltextIndex {
+    pub id: u64,
+    pub version: i64,
+    pub name: Vec<u8>,
+    pub column: u64,
+}
+
 pub struct View {
     pub id: u64,
     pub version: i64,

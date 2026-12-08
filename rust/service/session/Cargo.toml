@@ -9,9 +9,6 @@ sql = { path = "../../sql" }
 fulltext = { path = "../../retrieval/fulltext" }
 transactions = { path = "../../transaction/transactions" }
 catalog-metadata = { path = "../../catalog/metadata" }
-optimizer = { path = "../../sql/optimizer" }
-codegen = { path = "../../sql/codegen" }
-logical-plan = { path = "../../sql/logical-plan" }
 table-scan = { path = "../../storage/table-scan" }
 row-data = { path = "../../shared/row-data" }
 cxx = "=1.0.202"

@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+catalog-metadata = { path = "../../catalog/metadata" }
 row-data = { path = "../../shared/row-data" }
 logical-plan = { path = "../logical-plan" }
 sql-types = { path = "../../shared/sql-types" }

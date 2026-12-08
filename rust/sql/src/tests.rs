@@ -17,7 +17,7 @@ use std::{num::NonZeroUsize, ops::RangeInclusive};
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, Table};
 use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
-use optimizer::FulltextIndex;
+use catalog_metadata::FulltextIndex;
 use parser::{ParseMode, SqlMode, StackBounds, query::NamedTable};
 use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};

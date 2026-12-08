@@ -28,7 +28,6 @@ use crate::native_bridge::ffi::{
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
 use crate::statement_adapter::{ddl, explain, select, write, QueryError};
-use codegen::ProgramError;
 use crate::statement_adapter::prepared::{PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
@@ -342,8 +341,8 @@ fn query_error(error: QueryError) -> Reply {
         QueryError::Catalog(error) => query_catalog_error(error),
         QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),
-        QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported) => reply(Code::Unsupported),
-        QueryError::Program(ProgramError::Evaluation(error)) => execution_error(crate::native_transaction::scalar_error(error)),
+        QueryError::Unsupported => reply(Code::Unsupported),
+        QueryError::Evaluation(error) => execution_error(crate::native_transaction::scalar_error(error)),
     }
 }
 

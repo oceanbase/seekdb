@@ -28,12 +28,15 @@ pub enum QueryError<E> {
     InvalidArgument,
     UnknownColumn,
     Catalog(E),
-    Program(codegen::ProgramError),
+    Evaluation(scalar::Error),
 }
 
 impl<E> From<codegen::ProgramError> for QueryError<E> {
     fn from(error: codegen::ProgramError) -> Self {
-        Self::Program(error)
+        match error {
+            codegen::ProgramError::Unsupported => Self::Unsupported,
+            codegen::ProgramError::Evaluation(error) => Self::Evaluation(error),
+        }
     }
 }
 
