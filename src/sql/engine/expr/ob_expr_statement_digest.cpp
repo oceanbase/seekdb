@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_statement_digest.h"
-#include "rust/sql_command.h"
+#include "rust/sql_text.h"
 #include "sql/parse_diagnostic.h"
 #include "sql/parser_stack.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -36,7 +36,7 @@ namespace sql
 static int calc_digest_text(ObIAllocator &allocator, const ObString query, ObCollationType collation,
                             ObSQLMode sql_mode, ObString &text)
 {
-  using namespace command;
+  using namespace sql::text;
   return run_parser<SqlTextStackBounds>([&](SqlTextStackBounds bounds, bool &stack_limit) -> int {
     auto result = statement_digest_text(
         {reinterpret_cast<const uint8_t *>(query.ptr()), static_cast<size_t>(query.length())},

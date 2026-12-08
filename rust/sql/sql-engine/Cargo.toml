@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+cxx = "=1.0.202"
 binding = { workspace = true }
 catalog-metadata = { workspace = true }
 executor = { workspace = true }

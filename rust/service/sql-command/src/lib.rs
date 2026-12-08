@@ -13,8 +13,6 @@
 // limitations under the License.
 
 mod bridge;
-mod schema_identifier;
-mod catalog_outline;
 pub mod check_constraint;
 mod constraint_cleanup;
 mod constraint_diagnostic;
@@ -51,7 +49,6 @@ mod enum_set_definition;
 pub mod database_definition;
 pub mod ddl_parallelism;
 pub mod ddl_wait;
-mod digest;
 pub mod foreign_key;
 pub mod index_build;
 pub mod index_definition;

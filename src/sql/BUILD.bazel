@@ -218,6 +218,7 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
     "//rust:sql_command_headers",
+    "//rust:sql_text_headers",
     "//rust:fulltext_query_headers",
     "//rust:sql_scalar_headers",
     "//rust:pl_runtime_headers",

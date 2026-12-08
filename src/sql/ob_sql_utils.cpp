@@ -31,7 +31,7 @@
 #include "sql/printer/ob_schema_printer.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "rust/crypto.h"
-#include "rust/sql_command.h"
+#include "rust/sql_text.h"
 #include "sql/parse_diagnostic.h"
 #include "sql/sql_text.h"
 #include "share/ob_encryption_util.h"
@@ -3011,14 +3011,14 @@ int ObSQLUtils::get_outline_sql(const share::schema::ObOutlineInfo &outline_info
                                    ObString &outline_sql)
 {
   int ret = OB_SUCCESS;
-  const auto rendered = command::render_catalog_outline(
+  const auto rendered = text::render_catalog_outline(
       sql_bytes(outline_info.get_sql_text_str()), sql_bytes(outline_info.get_outline_content_str()),
-      read_parser_mode<command::SqlTextMode>(session.get_sql_mode()));
+      read_parser_mode<text::SqlTextMode>(session.get_sql_mode()));
   switch (rendered.status) {
-    case command::OutlineStatus::Ok:
+    case text::OutlineStatus::Ok:
       ret = ob_write_string(allocator, syntax_text(rendered.text), outline_sql);
       break;
-    case command::OutlineStatus::Unsupported:
+    case text::OutlineStatus::Unsupported:
       ret = OB_NOT_SUPPORTED;
       break;
     default:

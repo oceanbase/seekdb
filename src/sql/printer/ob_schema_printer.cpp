@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "sql/routine_display.h"
-#include "rust/sql_command.h"
+#include "rust/sql_text.h"
 #include "sql/printer/ob_schema_printer.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
@@ -2837,7 +2837,7 @@ int ObSchemaPrinter::print_identifier(char* buf,
                                       int64_t& pos,
                                       const ObString &ident) const
 {
-  const auto rendered = sql::command::format_schema_identifier(
+  const auto rendered = sql::text::format_schema_identifier(
       {reinterpret_cast<const uint8_t *>(ident.ptr()), static_cast<size_t>(ident.length())},
       sql_quote_show_create_, ansi_quotes_);
   return databuff_printf(buf, buf_len, pos, "%.*s", static_cast<int>(rendered.size()),

@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_stmt.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
-#include "rust/sql_command.h"
+#include "rust/sql_text.h"
 #include "sql/parse_diagnostic.h"
 #include "sql/parser_stack.h"
 #include "sql/sql_text.h"
@@ -82,8 +82,8 @@ int ObStmt::get_first_stmt(common::ObString &first_stmt)
 {
   if (OB_ISNULL(query_ctx_)) return OB_ERR_UNEXPECTED;
   const ObString &source = query_ctx_->get_sql_stmt();
-  return run_parser<command::SqlTextStackBounds>([&](command::SqlTextStackBounds bounds, bool &stack_limit) -> int {
-    const auto prefix = command::ddl_text_prefix(sql_bytes(source), read_parser_mode<command::SqlTextMode>(DEFAULT_MYSQL_MODE), bounds);
+  return run_parser<text::SqlTextStackBounds>([&](text::SqlTextStackBounds bounds, bool &stack_limit) -> int {
+    const auto prefix = text::ddl_text_prefix(sql_bytes(source), read_parser_mode<text::SqlTextMode>(DEFAULT_MYSQL_MODE), bounds);
     stack_limit = prefix.stack_limit;
     if (!prefix.available || stack_limit) return OB_ERR_UNEXPECTED;
     first_stmt.assign_ptr(source.ptr(), prefix.length);

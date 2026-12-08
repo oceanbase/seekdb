@@ -2023,6 +2023,7 @@ dependencies = [
  "binding",
  "bound-statement",
  "catalog-metadata",
+ "cxx",
  "executor",
  "fulltext",
  "parser",

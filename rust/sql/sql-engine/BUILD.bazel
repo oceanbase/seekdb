@@ -1,12 +1,15 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
+exports_files(["src/text/bridge.rs"], visibility = ["//rust:__pkg__"])
+
 rust_library(
     name = "sql_engine",
-    srcs = glob(["src/*.rs"]),
+    srcs = glob(["src/**/*.rs"]),
     edition = "2021",
-    deps = [
+    deps = all_crate_deps(normal = True) + [
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
@@ -18,4 +21,6 @@ rust_library(
         "//rust/sql/parser:parser",
         "//rust/sql/physical-plan:physical_plan",
     ],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    aliases = aliases(),
 )

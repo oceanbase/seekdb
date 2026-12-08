@@ -109,6 +109,7 @@ MODULES = {
         "bridge": "src/bridge.rs",
         "headers": ["include/command_services.h"],
     },
+    "sql-text": {"package": "//rust/sql/sql-engine", "bridge": "src/text/bridge.rs"},
     "sql-scalar": {"package": "//rust/sql/scalar", "bridge": "src/bridge.rs"},
     "pl-runtime": {
         "package": "//rust/sql/pl-runtime",

@@ -18,6 +18,7 @@ mod catalog;
 mod ddl;
 mod select;
 mod statement;
+mod text;
 mod write;
 mod transaction;
 pub use transaction::{run_statement, StatementHost};

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::schema_identifier::format_schema_identifier;
 use crate::constraint_snapshot::{self, SnapshotPhase, SnapshotWaitError};
 use crate::ddl_parallelism::{self, ParallelHint};
 use crate::ddl_wait::{
@@ -5037,26 +5036,10 @@ mod ffi {
         high_not_precedence: bool,
         real_as_float: bool,
     }
-    struct DdlTextPrefix { length: usize, available: bool, stack_limit: bool }
-    enum OutlineStatus { Ok, Unsupported, Syntax }
-    struct OutlineText { status: OutlineStatus, text: Vec<u8> }
-    struct SqlTextStackBounds { low: usize, high: usize }
-    enum DigestStatus { Ok, Empty, Argument, StackLimit, Unsupported, InvalidOutline, Syntax }
-    struct DigestText {
-        status: DigestStatus,
-        text: Vec<u8>,
-        error_start: usize,
-        error_end: usize,
-    }
     extern "Rust" {
         fn compile_schema_column(source: &[u8], mode: SqlTextMode, bounds: CatalogStackBounds) -> PartitionProgram;
         fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SqlTextMode,
                                     bounds: CatalogStackBounds) -> PartitionProgram;
-        fn ddl_text_prefix(sql: &[u8], mode: SqlTextMode, bounds: SqlTextStackBounds) -> DdlTextPrefix;
-        fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: SqlTextMode) -> OutlineText;
-        fn statement_digest_text(sql: &[u8], mode: SqlTextMode, preserve_case: bool,
-            no_unsigned_subtraction: bool, bounds: SqlTextStackBounds) -> DigestText;
-        fn format_schema_identifier(ident: &[u8], quote: bool, ansi_quotes: bool) -> Vec<u8>;
 
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
@@ -14932,30 +14915,6 @@ fn apply_partition_name_policy(
 }
 
 
-fn statement_digest_text(
-    sql: &[u8],
-    mode: ffi::SqlTextMode,
-    preserve_case: bool,
-    no_unsigned_subtraction: bool,
-    bounds: ffi::SqlTextStackBounds,
-) -> ffi::DigestText {
-    use crate::digest::DigestError;
-    use ffi::DigestStatus as Status;
-    let mode = mode.into();
-    let bounds = parser::StackBounds { low: bounds.low, high: bounds.high };
-    let result = crate::digest::digest_text(sql, mode, preserve_case, no_unsigned_subtraction, bounds);
-    let (status, text, error_start, error_end) = match result {
-        Ok(text) => (Status::Ok, text, 0, 0),
-        Err(DigestError::Syntax { source, start, end }) => (Status::Syntax, source, start, end),
-        Err(DigestError::Empty) => (Status::Empty, Vec::new(), 0, 0),
-        Err(DigestError::Argument) => (Status::Argument, Vec::new(), 0, 0),
-        Err(DigestError::Stack) => (Status::StackLimit, Vec::new(), 0, 0),
-        Err(DigestError::Unsupported) => (Status::Unsupported, Vec::new(), 0, 0),
-        Err(DigestError::InvalidOutline) => (Status::InvalidOutline, Vec::new(), 0, 0),
-    };
-    ffi::DigestText { status, text, error_start, error_end }
-}
-
 impl From<ffi::SqlTextMode> for parser::SqlMode {
     fn from(mode: ffi::SqlTextMode) -> Self {
         Self {
@@ -14968,32 +14927,8 @@ impl From<ffi::SqlTextMode> for parser::SqlMode {
     }
 }
 
-
-fn render_catalog_outline(sql: &[u8], hint: &[u8], mode: ffi::SqlTextMode) -> ffi::OutlineText {
-    use crate::catalog_outline::OutlineError;
-    let (status, text) = match crate::catalog_outline::render(sql, hint, mode.into()) {
-        Ok(text) => (ffi::OutlineStatus::Ok, text),
-        Err(OutlineError::Syntax) => (ffi::OutlineStatus::Syntax, Vec::new()),
-        Err(OutlineError::MixedParameters) => (ffi::OutlineStatus::Unsupported, Vec::new()),
-    };
-    ffi::OutlineText { status, text }
-}
-
 #[path = "schema_scalar_forms.rs"]
 mod schema_scalar_forms;
 #[path = "stored_partition.rs"]
 mod stored_partition;
 use stored_partition::{compile_schema_column, compile_stored_partition};
-
-
-fn ddl_text_prefix(sql: &[u8], mode: ffi::SqlTextMode, bounds: ffi::SqlTextStackBounds) -> ffi::DdlTextPrefix {
-    if parser::is_single_statement(sql) {
-        return ffi::DdlTextPrefix { length: sql.len(), available: true, stack_limit: false };
-    }
-    let split = parser::split_sql(sql, mode.into(), true, parser::StackBounds { low: bounds.low, high: bounds.high });
-    ffi::DdlTextPrefix {
-        length: split.ends.first().copied().unwrap_or(0),
-        available: !split.ends.is_empty(),
-        stack_limit: split.failed && split.error_kind == parser::ParseErrorKind::StackLimit,
-    }
-}
