@@ -20,7 +20,7 @@ use physical_plan::write::PhysicalWrite;
 use crate::QueryError;
 
 pub use binding::WriteKind;
-pub use codegen::WriteColumn;
+pub use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T, C> {
     pub handle: T,

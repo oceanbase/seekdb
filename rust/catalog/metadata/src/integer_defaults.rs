@@ -48,7 +48,7 @@ impl StoredDefaults<'_> {
     }
 }
 
-fn decode_integer(kind: IntegerType, raw: &[u8]) -> Result<IntegerDefault, DecodeError> {
+pub fn decode_integer(kind: IntegerType, raw: &[u8]) -> Result<IntegerDefault, DecodeError> {
     let text = std::str::from_utf8(raw).map_err(|_| DecodeError::Invalid)?;
     let value = text.parse::<i128>().map_err(|error| match error.kind() {
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => DecodeError::OutOfRange,

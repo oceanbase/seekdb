@@ -16,7 +16,8 @@ use physical_plan::{
     write::{Assignment, PhysicalWrite, WriteOperation, WriteRows},
     RowSelection,
 };
-use logical_plan::{AssignmentValue, Expression, LogicalWrite};
+use logical_plan::{AssignmentValue, LogicalWrite};
+use scalar::Value;
 use sql_types::SqlType;
 
 use crate::{Lowering, ProgramError};
@@ -24,7 +25,13 @@ use crate::{Lowering, ProgramError};
 pub struct WriteColumn {
     pub id: u64,
     pub ty: SqlType,
-    pub has_current_default: bool,
+    pub default: ColumnDefault,
+}
+
+pub enum ColumnDefault {
+    Absent,
+    Constant(Value),
+    Unsupported,
 }
 
 pub fn generate_write(
@@ -37,15 +44,16 @@ pub fn generate_write(
         LogicalWrite::Insert(rows) => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
-                let row = row
+                let mut row = row
                     .into_iter()
                     .map(|assignment| lower(&mut lowering, columns, assignment))
                     .collect::<Result<Vec<_>, _>>()?;
-                if columns.iter().enumerate().any(|(slot, column)| {
-                    column.has_current_default
+                for (slot, column) in columns.iter().enumerate() {
+                    if !matches!(column.default, ColumnDefault::Absent)
                         && !row.iter().any(|assignment| assignment.slot == slot)
-                }) {
-                    return Err(ProgramError::Unsupported);
+                    {
+                        row.push(Assignment { slot, value: lower_default(&mut lowering, column)? });
+                    }
                 }
                 compiled.push(row);
             }
@@ -107,13 +115,21 @@ fn lower(
         .position(|column| column.id == assignment.column)
         .ok_or(ProgramError::Unsupported)?;
     let column = &columns[slot];
-    let expression = match assignment.value {
-        AssignmentValue::Default if column.has_current_default => {
-            return Err(ProgramError::Unsupported)
-        }
-        AssignmentValue::Default => Expression::Null,
-        AssignmentValue::Scalar(expr) => expr,
+    let value = match assignment.value {
+        AssignmentValue::Default => lower_default(lowering, column)?,
+        AssignmentValue::Scalar(expr) => lowering.assignment(&expr, column.ty)?,
     };
-    let value = lowering.assignment(&expression, column.ty)?;
     Ok(Assignment { slot, value })
+}
+
+fn lower_default(
+    lowering: &mut Lowering<'_>,
+    column: &WriteColumn,
+) -> Result<scalar::NodeId, ProgramError> {
+    let value = match &column.default {
+        ColumnDefault::Absent => Value::Null,
+        ColumnDefault::Constant(value) => value.clone(),
+        ColumnDefault::Unsupported => return Err(ProgramError::Unsupported),
+    };
+    lowering.constant_assignment(value, column.ty)
 }

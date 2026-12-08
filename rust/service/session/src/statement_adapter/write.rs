@@ -15,7 +15,11 @@
 //! Adapt authorized session catalog and transaction handles for SQL mutations.
 
 use parser::Node;
-use sql::{WriteKind, WriteTable};
+use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
+use scalar::Value;
+use sql::{ColumnDefault, WriteKind, WriteTable};
+use sql_types::{IntegerType, SqlType};
+use crate::native_bridge::ffi::NativeStorageColumn;
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
@@ -43,10 +47,11 @@ pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<
         let mut bound_columns = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
         bound_columns.sort_by_key(|column| column.id);
         let columns = columns.iter().map(|column| {
+            let ty = logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?;
             Some(sql::WriteColumn {
                 id: column.id as u64,
-                ty: logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?,
-                has_current_default: column.storage.has_current_default,
+                ty,
+                default: column_default(ty, &column.storage),
             })
         }).collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
         let (database, name) = table.names();
@@ -60,6 +65,23 @@ pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<
         };
         Ok(WriteTable { handle: table, catalog: snapshot, database, columns })
     })
+}
+
+fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
+    if !storage.has_current_default {
+        return ColumnDefault::Absent;
+    }
+    if storage.current_default_is_expression {
+        return ColumnDefault::Unsupported;
+    }
+    if let SqlType::Integer(IntegerType::Signed(width)) = ty {
+        if let Ok(IntegerDefault::Signed(value)) =
+            decode_integer(IntegerType::Signed(width), &storage.current_default)
+        {
+            return ColumnDefault::Constant(Value::Signed(value));
+        }
+    }
+    ColumnDefault::Unsupported
 }
 
 pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {

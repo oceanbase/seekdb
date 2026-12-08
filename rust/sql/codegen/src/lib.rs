@@ -218,4 +218,4 @@ pub fn prepare_point<T>(
 }
 
 mod write;
-pub use write::{generate_write, WriteColumn};
+pub use write::{generate_write, ColumnDefault, WriteColumn};

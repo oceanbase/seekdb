@@ -14,10 +14,11 @@
 
 //! Bind the table and index syntax accepted by the native SQL service.
 
-use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
+use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 
 #[derive(Debug)]
 pub enum ColumnError { Unsupported, UnknownColumn }
@@ -120,20 +121,31 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let mut key = false;
         let mut nullable = true;
         let mut allow_null = false;
+        let mut default = None;
         for attribute in column.attributes {
             match attribute.kind() {
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
+                NodeKind::ColumnDefault if default.is_none() => {
+                    default = Some(integer_default(kind, attribute)?);
+                }
                 NodeKind::Collation if kind == ColumnKind::Utf8mb4 && native_collation(attribute.as_text()) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
         }
         explicit_nullable.push(allow_null);
-        columns.push(ColumnDefinition::for_create(
+        let mut definition = ColumnDefinition::for_create(
             FIRST_USER_COLUMN_ID + columns.len() as i64,
             name.to_vec(), kind, size, i64::from(key), nullable,
-        ));
+        );
+        if let Some(bytes) = default {
+            definition.storage.has_current_default = true;
+            definition.storage.has_original_default = true;
+            definition.storage.current_default = bytes.clone();
+            definition.storage.original_default = bytes;
+        }
+        columns.push(definition);
     }
     if let Some(name) = table_primary {
         if columns.iter().any(|column| column.key_position != 0) {
@@ -156,6 +168,44 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
     Ok(columns)
 }
 
+fn integer_default(kind: ColumnKind, attribute: &Node) -> Result<Vec<u8>, ColumnError> {
+    use parser::DefaultForm;
+
+    let ColumnKind::Signed(width) = kind else {
+        return Err(ColumnError::Unsupported);
+    };
+    let syntax = parser::default_expression(attribute);
+    let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
+    let text = match (syntax.form, literal.kind) {
+        (DefaultForm::Literal, LiteralKind::String)
+            if literal.charset.is_empty() && !literal.concatenated =>
+        {
+            std::str::from_utf8(literal.text)
+                .map_err(|_| ColumnError::Unsupported)?.trim_ascii().to_owned()
+        }
+        (DefaultForm::Literal | DefaultForm::Positive | DefaultForm::NegateValue
+            | DefaultForm::MinimumInteger, LiteralKind::Integer | LiteralKind::Unsigned) =>
+        {
+            let value = if literal.kind == LiteralKind::Integer {
+                i128::from(literal.integer as i64)
+            } else {
+                i128::from(literal.integer)
+            };
+            if matches!(syntax.form, DefaultForm::NegateValue | DefaultForm::MinimumInteger) {
+                (-value).to_string()
+            } else {
+                value.to_string()
+            }
+        }
+        _ => return Err(ColumnError::Unsupported),
+    };
+    let IntegerDefault::Signed(value) = decode_integer(IntegerType::Signed(width), text.as_bytes())
+        .map_err(|_| ColumnError::Unsupported)? else {
+            return Err(ColumnError::Unsupported);
+        };
+    Ok(value.to_string().into_bytes())
+}
+
 fn native_collation(name: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"utf8mb4_general_ci")
 }
@@ -164,6 +214,21 @@ fn native_collation(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn create_binds_integer_defaults_as_catalog_bytes() {
+        let sql = b"CREATE TABLE sbtest1 (id INTEGER NOT NULL, k INTEGER DEFAULT '0' NOT NULL, n TINYINT DEFAULT -128, PRIMARY KEY (id))";
+        let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
+        assert!(!columns[0].storage.has_current_default);
+        for (column, expected) in [(&columns[1], b"0".as_slice()), (&columns[2], b"-128".as_slice())] {
+            assert!(column.storage.has_original_default);
+            assert!(column.storage.has_current_default);
+            assert_eq!(column.storage.original_default, expected);
+            assert_eq!(column.storage.current_default, expected);
+        }
+    }
 
     #[test]
     fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
