@@ -29,6 +29,15 @@ class EngineStatement;
 
 namespace oceanbase::sql::binding
 {
+struct NativeAnnIndex;
+struct NativeAnnRequest;
+struct NativeAnnRow;
+
+int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_version,
+    rust::Vec<NativeAnnIndex> &out) noexcept;
+int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAnnRequest &request,
+    rust::Vec<NativeAnnRow> &out) noexcept;
+
 struct NativeRowLayout;
 struct NativeScanRequest;
 struct NativeRowWrite;

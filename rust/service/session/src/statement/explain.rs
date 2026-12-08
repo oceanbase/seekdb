@@ -22,6 +22,7 @@ use super::select::Plan;
 pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), QueryError> {
         let ReadSource::Table { table, access } = &plan.root.input.input else { return Err(QueryError::Unsupported) };
         let (access, key) = match access {
+            TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
             TableAccess::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
             TableAccess::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
             TableAccess::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),

@@ -302,6 +302,7 @@ fn variable_error(error: VariableError) -> Reply {
 fn query_error(error: QueryError) -> Reply {
     match error {
         QueryError::Catalog(error) => query_catalog_error(error),
+        QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),
         QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported) => reply(Code::Unsupported),
         QueryError::Program(ProgramError::Evaluation(error)) => execution_error(crate::native_transaction::scalar_error(error)),

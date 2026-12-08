@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 
 use physical_plan::{
-    IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Value, ValueRef};
@@ -66,6 +66,13 @@ pub trait StatementReader {
         index: &'a Self::Index,
         key: &Value,
     ) -> Result<Self::Cursor<'a>, Self::Error>;
+    fn ann<'a>(
+        &'a self,
+        table: &'a Self::Table,
+        search: &'a AnnSearch,
+        layout: &'a RowLayout,
+        count: u64,
+    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
     fn snapshot<'a>(
         &'a self,
         table: &'a Self::Storage,
@@ -188,13 +195,27 @@ where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
 {
-    let storage = reader.prepare(table)?;
+    let storage = if matches!(&input, TableAccess::Ann(_)) {
+        None
+    } else {
+        Some(reader.prepare(table)?)
+    };
     if count == 0 {
         return Ok(Vec::new());
     }
     match input {
+        TableAccess::Ann(search) => {
+            let mut cursor = reader.ann(table, &search, &project.output, count)?;
+            collect(
+                Scan(|| {
+                    let Some(row) = cursor.advance()? else { return Ok(None) };
+                    qualify(project, &row, encoder)
+                }),
+                count,
+            )
+        }
         TableAccess::Base(selection) => {
-            let mut cursor = reader.scan(&storage, selection)?;
+            let mut cursor = reader.scan(storage.as_ref().ok_or(R::INVALID_ROW)?, selection)?;
             collect(
                 Scan(|| loop {
                     let Some(row) = cursor.advance()? else {
@@ -211,14 +232,15 @@ where
             storage: index,
             value,
         } => {
-            let source = index_rows(reader, &storage, &index, &value, |row| {
+            let source = index_rows(reader, storage.as_ref().ok_or(R::INVALID_ROW)?, &index, &value, |row| {
                 qualify(project, row, encoder)
             })?;
             collect(source, count)
         }
         TableAccess::ParallelScan => {
-            let snapshot = reader.snapshot(&storage)?;
-            let layout = R::layout(&storage);
+            let storage = storage.as_ref().ok_or(R::INVALID_ROW)?;
+            let snapshot = reader.snapshot(storage)?;
+            let layout = R::layout(storage);
             with_partitions(
                 [i64::MIN..=-1, 0..=i64::MAX],
                 |range, cancelled| {

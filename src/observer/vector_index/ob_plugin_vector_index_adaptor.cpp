@@ -2847,7 +2847,7 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
                                                               nullptr,
                                                               false,
                                                               false,
-                                                              &base_scn))) {
+                                                              &base_scn, ctx->statement_scan_))) {
       } else {
         ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(incr_iter);
         while (OB_SUCC(ret)) {

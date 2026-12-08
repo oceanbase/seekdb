@@ -54,6 +54,7 @@ impl ParameterFacts for BindingSnapshot<'_> {
 
 pub(crate) fn binding_error(error: BindError<CatalogError>) -> QueryError {
     match error {
+        BindError::InvalidAnnArgument => QueryError::InvalidArgument,
         BindError::UnknownColumn(..) => QueryError::UnknownColumn,
         BindError::Catalog(error) => QueryError::Catalog(error),
         _ => QueryError::Unsupported,
@@ -65,6 +66,14 @@ pub(crate) fn binding_column(column: &NativeColumnDefinition) -> Result<catalog:
         NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi => ScalarType::Varchar,
         kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(QueryError::Unsupported)?)),
     };
+    binding_typed_column(column, scalar)
+}
+
+pub(crate) fn binding_vector_column(column: &NativeColumnDefinition, dimension: u16) -> Result<catalog::Column, QueryError> {
+    binding_typed_column(column, ScalarType::DenseVector(dimension))
+}
+
+fn binding_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, QueryError> {
     let text = column.data_type == NativeColumnType::Utf8mb4GeneralCi;
     Ok(catalog::Column {
         id: u64::try_from(column.id).map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?,

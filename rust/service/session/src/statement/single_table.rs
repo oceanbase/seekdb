@@ -35,7 +35,7 @@ pub(crate) fn plan(
     catalog: &mut crate::native_catalog::Catalog<'_>, input: super::select::Input,
     index_hints: &[Node], bound: sql_logical_plan::LogicalQuery<'_>, parallel: bool,
 ) -> Result<Plan, QueryError> {
-    let super::select::Input { table, alias, slots: ids, key_id, .. } = input;
+    let super::select::Input { table, alias, slots: ids, key_id, ann_indexes, .. } = input;
     use sql_parser::query::{index_hint_kind, index_hint_names};
     let hint = match index_hints {
         [] => None,
@@ -54,18 +54,22 @@ pub(crate) fn plan(
         _ if allowed(b"PRIMARY") => sql_optimizer::IndexPolicy::AllowPrimary,
         _ => sql_optimizer::IndexPolicy::ExcludePrimary,
     };
-    let optimized = sql_optimizer::optimize_table(bound, key_id, policy, parallel, |filter, base_key| {
-        for fact in catalog.indexes(&table)? {
-            if allowed(&fact.name) {
-                if let Some(storage) = Statement::index_storage(catalog, fact, base_key)? {
-                    if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
-                        return Ok::<_, QueryError>(Some((storage, value)));
+    let optimized = if bound.ann.is_some() {
+        sql_optimizer::optimize_ann(bound, ann_indexes)?
+    } else {
+        sql_optimizer::optimize_table(bound, key_id, policy, parallel, |filter, base_key| {
+            for fact in catalog.indexes(&table)? {
+                if allowed(&fact.name) {
+                    if let Some(storage) = Statement::index_storage(catalog, fact, base_key)? {
+                        if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
+                            return Ok::<_, QueryError>(Some((storage, value)));
+                        }
                     }
                 }
             }
-        }
-        Ok(None)
-    })?;
+            Ok(None)
+        })?
+    };
     let sql_codegen::GeneratedQuery { root, projection } =
         sql_codegen::generate(optimized, [(table, &ids)])?;
     let ReadSource::Table { table, .. } = &root.input.input else { return Err(QueryError::Unsupported) };

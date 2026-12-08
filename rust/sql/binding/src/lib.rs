@@ -85,9 +85,9 @@ pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, OutputTarget};
-pub use options::{
-    SelectOptionError, SelectOptions, VectorQueryOptionError, VectorQueryOptions,
-    approximate_query_has_valid_shape, bind_select_options, bind_vector_query_options,
+pub use options::{SelectOptionError, SelectOptions, bind_select_options};
+pub use vector::{
+    VectorQueryOptionError, VectorQueryOptions, approximate_query_has_valid_shape, bind_vector_query_options,
 };
 use namespace::Namespace;
 pub use parameters::{
@@ -274,6 +274,7 @@ pub enum ColumnScope {
 
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
+    InvalidAnnArgument,
     InvalidView { database: Vec<u8>, name: Vec<u8> },
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,
@@ -359,11 +360,22 @@ pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     catalog: &C,
 ) -> Result<Option<sql_logical_plan::LogicalQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
-    Ok(bind_query(node, source, context, catalog)?.map(|bound| sql_logical_plan::LogicalQuery {
+    let Some(bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
+    let ann = if bound.approximate.is_some() {
+        match vector::bind_native_ann(&bound) {
+            Ok(order) => Some(order),
+            Err(vector::AnnBindingError::Unsupported) => return Ok(None),
+            Err(vector::AnnBindingError::InvalidArgument) => return Err(BindError::InvalidAnnArgument),
+        }
+    } else {
+        None
+    };
+    Ok(Some(sql_logical_plan::LogicalQuery {
         sources: bound.sources,
         filter: bound.filter,
         projection: bound.projection,
         limit: bound.limit,
+        ann,
     }))
 }
 
@@ -457,7 +469,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
         Some(error)
     };
-    if !options::approximate_query_has_valid_shape(query) {
+    if !vector::approximate_query_has_valid_shape(query) {
         return Ok(None);
     }
     let subqueries = RefCell::new(Vec::new());
@@ -809,7 +821,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let approximate = query.is_approximate().then(|| vector::BoundApproximate {
         sort: vector::classify_bound_approximate_sort(&order, &projection),
-        options: options::bind_vector_query_options(query),
+        options: vector::bind_vector_query_options(query),
     });
     Ok(Some(BoundQuery {
         options,

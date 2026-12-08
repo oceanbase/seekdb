@@ -53,12 +53,14 @@ pub(crate) struct Input {
     pub slots: Vec<u64>,
     pub key_id: Option<u64>,
     columns: Vec<Column>,
+    pub ann_indexes: Vec<sql_optimizer::AnnIndex>,
 }
 
 impl Input {
     fn resolve(
         catalog: &mut Catalog<'_>,
         source: &sql_parser::query::NamedTable<'_>,
+        approximate: bool,
     ) -> Result<Self, QueryError> {
         if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
             return Err(QueryError::Unsupported);
@@ -68,7 +70,16 @@ impl Input {
             source.name.as_text(),
             Access::Select,
         )?;
-        catalog.require_base_storage(&table, true)?;
+        let ann_indexes = if approximate {
+            let indexes = catalog.ann_indexes(&table)?;
+            if indexes.is_empty() {
+                return Err(QueryError::Unsupported);
+            }
+            indexes
+        } else {
+            catalog.require_base_storage(&table, true)?;
+            Vec::new()
+        };
         let mut physical = catalog.columns(&table)?;
         physical.sort_by_key(|c| (c.key_position == 0, c.key_position, c.id));
         let key_id = physical
@@ -77,7 +88,20 @@ impl Input {
             .map(|c| c.id as u64);
         let mut columns = physical
             .iter()
-            .map(binding_column)
+            .filter_map(|column| {
+                if approximate {
+                    let vector = ann_indexes.iter().find(|index| Some(index.column) == u64::try_from(column.id).ok());
+                    if let Some(index) = vector {
+                        Some(super::binding::binding_vector_column(column, index.dimension))
+                    } else if column.data_type.signed_width().is_some() {
+                        Some(binding_column(column))
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(binding_column(column))
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let slots = columns.iter().map(|c| c.id).collect();
         columns.sort_by_key(|c| c.id);
@@ -87,6 +111,7 @@ impl Input {
             slots,
             key_id,
             columns,
+            ann_indexes,
         })
     }
 }
@@ -129,7 +154,7 @@ impl ParameterFacts for Snapshot {
 pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan, QueryError> {
     let query = node
         .as_query()
-        .filter(|q| q.has_only_projection_source_filter_limit())
+        .filter(|q| q.has_only_projection_source_filter_limit() || q.has_only_approximate_read_clauses())
         .ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else {
         return Err(QueryError::Unsupported);
@@ -139,12 +164,16 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
         [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
         _ => return Err(QueryError::Unsupported),
     };
-    single_table::literal_limit(query)?;
+    let limit = single_table::literal_limit(query)?;
+    let approximate = query.is_approximate();
+    if approximate && (parallel || query.limit().is_none() || limit > u32::MAX.into()) {
+        return Err(QueryError::Unsupported);
+    }
     let mut catalog = session.catalog()?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
     if let Some(join) = source.as_joined_table() {
-        if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
+        if approximate || parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
             return Err(QueryError::Unsupported);
         }
         for node in [join.left, join.right] {
@@ -152,7 +181,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
                 .as_named_query_table()
                 .filter(|s| s.index_hints.is_empty())
                 .ok_or(QueryError::Unsupported)?;
-            let input = Input::resolve(&mut catalog, &source)?;
+            let input = Input::resolve(&mut catalog, &source, false)?;
             if input.key_id.is_none() {
                 return Err(QueryError::Unsupported);
             }
@@ -163,7 +192,10 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
             .as_named_query_table()
             .ok_or(QueryError::Unsupported)?;
         index_hints = source.index_hints;
-        inputs.push(Input::resolve(&mut catalog, &source)?);
+        if approximate && !index_hints.is_empty() {
+            return Err(QueryError::Unsupported);
+        }
+        inputs.push(Input::resolve(&mut catalog, &source, approximate)?);
     }
     let snapshot = Snapshot(inputs);
     let context = QueryContext::for_session(session.database_name(), parallel);

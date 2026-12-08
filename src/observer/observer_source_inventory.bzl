@@ -269,6 +269,7 @@ OBSERVER_RETRIEVAL_COMPOSITION_SOURCES = [
 ]
 
 OBSERVER_STANDALONE_SOURCES = [
+    "src/observer/composition/retrieval/native_ann_scan.cpp",
     "src/observer/ob_server.cpp",
     "src/observer/ob_service.cpp",
 ]

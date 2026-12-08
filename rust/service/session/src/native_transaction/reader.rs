@@ -118,6 +118,16 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
         self.index(table, index, key)
     }
 
+    fn ann<'a>(
+        &'a self,
+        table: &'a Table,
+        search: &'a physical_plan::AnnSearch,
+        layout: &'a RowLayout,
+        count: u64,
+    ) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
+        super::ann::open(self, table, search, layout, count)
+    }
+
     fn snapshot<'a>(
         &'a self,
         table: &'a StorageTable,

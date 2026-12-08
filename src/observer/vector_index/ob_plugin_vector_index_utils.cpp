@@ -460,7 +460,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         vid_id_scan_allocator,
                                         vid_id_scan_param,
                                         vid_table_param,
-                                        vid_id_iter))) {
+                                        vid_id_iter, nullptr, false, false, nullptr, ada_ctx.statement_scan_))) {
     } else if (OB_FAIL(read_local_tablet(adapter,
                                         target_scn, 
                                         data_table_type,
@@ -470,7 +470,7 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
                                         data_table_param,
                                         data_iter,
                                         nullptr,
-                                        is_hybrid_vector))) {
+                                        is_hybrid_vector, false, nullptr, ada_ctx.statement_scan_))) {
     } else if (OB_FAIL(get_extra_column_count(*adapter, extra_column_count))) {
     } else if (extra_column_count > 0) {
       if (OB_ISNULL(output_extra_info_obj = static_cast<ObVecExtraInfoObj *>(allocator.alloc(sizeof(ObVecExtraInfoObj) * extra_column_count * alloc_size)))) { // use lots of memory
@@ -924,7 +924,8 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
                                                 ObIArray<uint64_t> *out_column_ids,
                                                 const bool need_all_columns,
                                                 const bool need_ora_scn,
-                                                const SCN *min_scn)
+                                                const SCN *min_scn,
+                                                const storage::ObTableScanParam *statement_scan)
 {
   int ret = OB_SUCCESS;
   scan_iter = nullptr;
@@ -1050,6 +1051,14 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
           range.border_flag_.set_inclusive_start();
           range.border_flag_.set_inclusive_end();
         }
+      }
+
+      if (OB_SUCC(ret) && OB_NOT_NULL(statement_scan)) {
+        scan_param.tx_id_ = statement_scan->tx_id_;
+        scan_param.tx_seq_base_ = statement_scan->tx_seq_base_;
+        scan_param.timeout_ = statement_scan->timeout_;
+        scan_param.runtime_schema_version_ = statement_scan->runtime_schema_version_;
+        ret = scan_param.snapshot_.assign(statement_scan->snapshot_);
       }
 
       // need lob helper for read aux table 5?

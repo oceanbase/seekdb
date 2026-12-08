@@ -26,10 +26,21 @@ pub struct Projection {
     pub output: RowLayout,
 }
 
+/// Search a ready HNSW L2 index on the statement snapshot.
+pub struct AnnSearch {
+    pub index_id: u64,
+    pub index_version: i64,
+    pub output_column: u64,
+    pub index_name: Vec<u8>,
+    pub vector: Box<[f32]>,
+    pub ef_search: Option<u32>,
+}
+
 pub enum TableAccess<I> {
     Base(RowSelection),
     Index { storage: I, value: sql_scalar::Value },
     ParallelScan,
+    Ann(AnnSearch),
 }
 
 pub struct ProjectPlan<I> {

@@ -18,7 +18,7 @@ mod program;
 pub use program::{Lowering, ProgramError};
 
 use physical_plan::{
-    IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -46,14 +46,29 @@ pub fn generate<'sql, T, I, const N: usize>(
             .and_then(Option::take)
             .ok_or(ProgramError::Unsupported)
     };
+    let ann_columns;
     let (input, lowering, conditions) = match plan.strategy {
         ReadStrategy::Table { relation, access } => {
             let (table, ids) = take_input(relation)?;
+            let ids = if let AccessStrategy::Ann { output, .. } = &access {
+                ann_columns = [*output];
+                &ann_columns[..]
+            } else {
+                ids
+            };
             let access = match access {
                 AccessStrategy::Full => TableAccess::Base(RowSelection::Full),
                 AccessStrategy::PrimaryKey(key) => TableAccess::Base(RowSelection::PrimaryKey(key)),
                 AccessStrategy::Index { storage, value } => TableAccess::Index { storage, value },
                 AccessStrategy::ParallelScan => TableAccess::ParallelScan,
+                AccessStrategy::Ann { index, order, output } => TableAccess::Ann(AnnSearch {
+                    index_id: index.id,
+                    index_version: index.version,
+                    output_column: output,
+                    index_name: index.name,
+                    vector: order.vector,
+                    ef_search: order.ef_search,
+                }),
             };
             (
                 ReadSource::Table { table, access },

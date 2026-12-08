@@ -12,13 +12,82 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, VectorMetric};
+use sql_parser::{Node, NodeKind, VectorMetric, query};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
-use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef, VectorQueryOptionError, VectorQueryOptions};
+use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 pub use sql_logical_plan::VectorFunction;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct VectorQueryOptions {
+    pub ef_search: Option<i32>,
+    pub refine_k: Option<f32>,
+    pub drop_ratio_search: Option<f32>,
+    pub similarity: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorQueryOptionError {
+    InvalidArgument,
+    Duplicate,
+    InvalidNumber,
+    RefineKOutOfRange,
+    DropRatioOutOfRange,
+}
+
+pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
+    !query.is_approximate()
+        || (query.order().len() > 0
+            && query.limit().is_some()
+            && !query.sources().is_empty()
+            && query.set_query().is_none())
+}
+
+pub fn bind_vector_query_options(
+    query: query::Query<'_>,
+) -> Result<VectorQueryOptions, VectorQueryOptionError> {
+    use VectorQueryOptionError as Error;
+
+    let mut options = VectorQueryOptions::default();
+    for (name, value) in query.vector_parameters() {
+        // Numeric nodes retain the exact token. An identifier's text can be unquoted
+        // by the parser, so it must never be used as a numeric spelling.
+        let spelling = (value.kind() == NodeKind::Number)
+            .then(|| str::from_utf8(value.as_text()).ok()).flatten().unwrap_or_default();
+        if name.eq_ignore_ascii_case("ef_search") {
+            if options.ef_search.is_some() {
+                return Err(Error::Duplicate);
+            }
+            let value = spelling.parse::<i32>().ok()
+                .filter(|value| (1..=160_000).contains(value))
+                .filter(|_| spelling.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(Error::InvalidArgument)?;
+            options.ef_search = Some(value);
+        } else {
+            let (target, minimum, maximum, range_error) = if name.eq_ignore_ascii_case("refine_k") {
+                (&mut options.refine_k, 1.0, 1000.0, Error::RefineKOutOfRange)
+            } else if name.eq_ignore_ascii_case("drop_ratio_search") {
+                (&mut options.drop_ratio_search, 0.0, 0.9, Error::DropRatioOutOfRange)
+            } else if name.eq_ignore_ascii_case("similarity") {
+                (&mut options.similarity, 0.0, 1.0, Error::InvalidArgument)
+            } else {
+                return Err(Error::InvalidArgument);
+            };
+            if target.is_some() {
+                return Err(Error::Duplicate);
+            }
+            let value = spelling.parse::<f64>().ok()
+                .filter(|value| value.is_finite()).ok_or(Error::InvalidNumber)?;
+            if !(minimum..=maximum).contains(&value) {
+                return Err(range_error);
+            }
+            *target = Some(value as f32);
+        }
+    }
+    Ok(options)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApproximateFunction {
@@ -236,4 +305,65 @@ pub(crate) fn metric_code(metric: VectorMetric) -> Option<i64> {
         VectorMetric::Manhattan => Some(3),
         _ => None,
     }
+}
+
+
+pub(crate) enum AnnBindingError {
+    Unsupported,
+    InvalidArgument,
+}
+
+pub(crate) fn bind_native_ann(
+    query: &crate::BoundQuery<'_>,
+) -> Result<sql_logical_plan::AnnOrder, AnnBindingError> {
+    use AnnBindingError::{InvalidArgument, Unsupported};
+    let approximate = query.approximate.as_ref().ok_or(Unsupported)?;
+    if !approximate.sort.as_ref().is_some_and(|sort| {
+        sort.status == ApproximateSortStatus::Bound && sort.can_use_index
+    }) {
+        return Err(Unsupported);
+    }
+    let [order] = query.order.as_slice() else { return Err(Unsupported) };
+    if order.descending {
+        return Err(Unsupported);
+    }
+    let expression = match &order.expression {
+        Expression::OutputColumn { index, .. } => &query.projection.get(*index).ok_or(Unsupported)?.expression,
+        expression => expression,
+    };
+    let Expression::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
+        return Err(Unsupported);
+    };
+    let [left, right] = operands.as_ref() else { return Err(Unsupported) };
+    let (column, literal) = match (left, right) {
+        (Expression::Column(ValueRef::Column(column)), Expression::Literal(literal))
+        | (Expression::Literal(literal), Expression::Column(ValueRef::Column(column))) => (*column, literal),
+        _ => return Err(Unsupported),
+    };
+    let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
+    if literal.form != sql_logical_plan::LiteralForm::Text {
+        return Err(Unsupported);
+    }
+    let json::Document::Array(values) = json::parse(
+        &literal.bytes, json::ParseOptions { max_depth: 1, ..Default::default() },
+    ).map_err(|_| InvalidArgument)? else {
+        return Err(InvalidArgument);
+    };
+    if values.len() != usize::from(dimension) {
+        return Err(InvalidArgument);
+    }
+    let vector = values.into_iter().map(|value| {
+        let component = match value {
+            json::Document::Number(json::Number::F64(value)) => value as f32,
+            json::Document::Number(json::Number::I64(value)) => value as f32,
+            json::Document::Number(json::Number::U64(value)) => value as f32,
+            _ => return Err(InvalidArgument),
+        };
+        component.is_finite().then_some(component).ok_or(InvalidArgument)
+    }).collect::<Result<Box<_>, _>>()?;
+    let options = approximate.options.as_ref().map_err(|_| InvalidArgument)?;
+    if options.refine_k.is_some() || options.drop_ratio_search.is_some() || options.similarity.is_some() {
+        return Err(Unsupported);
+    }
+    Ok(sql_logical_plan::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
 }

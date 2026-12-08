@@ -201,6 +201,31 @@ pub(crate) mod ffi {
         key_columns: u32,
     }
 
+    struct NativeAnnIndex {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        column: u64,
+        dimension: u16,
+    }
+
+    struct NativeAnnRequest<'a> {
+        table: u64,
+        table_version: i64,
+        catalog_version: i64,
+        index: u64,
+        index_version: i64,
+        projection: u64,
+        vector: &'a [f32],
+        ef_search: u32,
+        count: u32,
+    }
+
+    struct NativeAnnRow {
+        value: i64,
+        is_null: bool,
+    }
+
     enum NativeScanKind {
         Full,
         IntegerPoint,
@@ -512,6 +537,10 @@ pub(crate) mod ffi {
             code: &mut i32,
         ) -> UniquePtr<NativeScanRow>;
         fn cell<'a>(self: &'a NativeScanRow, column: usize) -> NativePointCell<'a>;
+        fn native_ann_indexes(table: u64, version: i64, catalog_version: i64,
+            out: &mut Vec<NativeAnnIndex>) -> i32;
+        fn native_ann_read(statement: Pin<&mut EngineStatement>, request: &NativeAnnRequest,
+            out: &mut Vec<NativeAnnRow>) -> i32;
         fn scan_native_rows(
             statement: Pin<&mut EngineStatement>,
             request: &NativeScanRequest,

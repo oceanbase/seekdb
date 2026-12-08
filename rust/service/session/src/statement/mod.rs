@@ -29,6 +29,7 @@ use sql_codegen::ProgramError;
 
 pub(crate) enum QueryError {
     Unsupported,
+    InvalidArgument,
     UnknownColumn,
     Catalog(CatalogError),
     Program(ProgramError),

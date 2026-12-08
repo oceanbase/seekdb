@@ -140,7 +140,8 @@ public:
                                ObIArray<uint64_t> *out_column_ids = nullptr,
                                const bool need_all_columns = false,
                                const bool need_ora_scn = false,
-                               const SCN *min_scn = nullptr);
+                               const SCN *min_scn = nullptr,
+                               const storage::ObTableScanParam *statement_scan = nullptr);
 
   static int erase_ivf_build_helper(const ObIvfHelperKey &key);
   static int get_mem_context_detail_info(ObPluginVectorIndexService *service,

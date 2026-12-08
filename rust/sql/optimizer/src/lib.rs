@@ -16,6 +16,9 @@
 
 mod rewrite;
 
+mod ann;
+pub use ann::{optimize_ann, AnnIndex};
+
 use row_data::Value;
 use sql_logical_plan::{
     ColumnRef, Comparison, Expression, LiteralForm, LogicalQuery, Predicate, RelationId, Source,
@@ -50,6 +53,7 @@ pub enum AccessStrategy<I> {
     PrimaryKey(i64),
     Index { storage: I, value: Value },
     ParallelScan,
+    Ann { index: AnnIndex, order: sql_logical_plan::AnnOrder, output: u64 },
 }
 
 /// Index hints after the session resolves their names against the table.
@@ -146,6 +150,9 @@ pub fn optimize_table<I, E: From<Unsupported>>(
     parallel: bool,
     find_index: impl FnOnce(&[Predicate], u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
+    if query.ann.is_some() {
+        return Err(Unsupported.into());
+    }
     let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
         return Err(Unsupported.into());
     };
@@ -169,6 +176,9 @@ pub fn optimize_join<I, E: From<Unsupported>>(
     primary_key: u64,
     find_index: impl FnOnce(u64, u64) -> Result<Option<I>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
+    if query.ann.is_some() {
+        return Err(Unsupported.into());
+    }
     rewrite::query(&mut query);
     let root = query.sources.root_id().ok_or(Unsupported)?;
     let Some(Source::Join {
@@ -248,6 +258,7 @@ mod tests {
             },
         };
         let query = LogicalQuery {
+            ann: None,
             sources: Sources {
                 nodes: vec![(root, Source::Table(relation))],
                 roots: vec![root],

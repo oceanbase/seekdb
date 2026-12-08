@@ -138,12 +138,20 @@ impl CoalescedColumn {
 mod expression;
 pub use expression::*;
 
+/// An ascending approximate L2 ordering over a bound vector column.
+pub struct AnnOrder {
+    pub column: ColumnRef,
+    pub vector: Box<[f32]>,
+    pub ef_search: Option<u32>,
+}
+
 /// Bound relational input for native read planning, independent of the binder.
 pub struct LogicalQuery<'sql> {
     pub sources: Sources<Predicate>,
     pub filter: Vec<Predicate>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub limit: Option<BoundLimit>,
+    pub ann: Option<AnnOrder>,
 }
 
 mod predicate_rules;

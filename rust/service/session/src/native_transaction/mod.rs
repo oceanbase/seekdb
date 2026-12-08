@@ -31,6 +31,7 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{Access, CatalogError, NativeIndexFact, Session, Table, point_layout, row_columns, storage_column};
 
 pub mod storage;
+mod ann;
 mod reader;
 pub(crate) mod writer;
 use storage::RowRef;

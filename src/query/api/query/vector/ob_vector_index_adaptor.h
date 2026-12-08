@@ -313,6 +313,8 @@ public:
   void set_ls_leader(const bool ls_leader) { ls_leader_ = ls_leader; }
   bool get_ls_leader() { return ls_leader_; }
 
+  const storage::ObTableScanParam *statement_scan_ = nullptr;
+
   inline void set_sparse_vector(const bool is_sparse) { is_sparse_vector_ = is_sparse; }
 
   inline bool is_sparse_vector() { return is_sparse_vector_; }
