@@ -419,6 +419,12 @@ pub(crate) fn relation_database(relation: &Node) -> &Node {
 pub(crate) fn relation_name(relation: &Node) -> &Node {
     name_parts(relation).last().unwrap()
 }
+pub(crate) fn file_table_path(node: &Node) -> &Node {
+    &node.children[0]
+}
+pub(crate) fn file_table_options(node: &Node) -> &[Node] {
+    &node.children[1..]
+}
 pub(crate) fn table_source(table: &Node) -> &Node {
     &table.children[0]
 }

@@ -912,6 +912,11 @@ pub(crate) mod ffi {
         ObjectAccess,
         JsonTable,
         HybridSearchTable,
+        FileReaderTable,
+        FileSchemaTable,
+        FileGlobTable,
+        NamedLiteralOption,
+        CopyOptions,
         JsonColumn,
         HiddenNull,
         NullClause,
@@ -1798,6 +1803,8 @@ pub(crate) mod ffi {
     enum IntoKind { Absent, Variables, Outfile, Dumpfile }
     struct FileOutputDefinition<'a> {
         filename: &'a Node,
+        is_copy: bool,
+        copy_options: &'a [Node],
         has_charset: bool,
         charset: &'a [u8],
         fields: &'a [Node],
@@ -2560,6 +2567,8 @@ pub(crate) mod ffi {
         fn relation_has_database(relation: &Node) -> bool;
         fn relation_database(relation: &Node) -> &Node;
         fn relation_name(relation: &Node) -> &Node;
+        fn file_table_path(node: &Node) -> &Node;
+        fn file_table_options(node: &Node) -> &[Node];
         fn table_source(table: &Node) -> &Node;
         fn table_has_alias(table: &Node) -> bool;
         fn table_alias(table: &Node) -> &Node;
@@ -2829,7 +2838,7 @@ use crate::query::{
     sample_percent, sample_scope, sample_seed, sort_direction, sort_expression, sort_null_placement, table_alias,
     table_columns, table_has_alias, table_has_sample, table_has_snapshot, table_index_hints,
     table_lateral, table_partitions, table_sample, table_snapshot,
-    table_source, values_rows, vector_parameter_name, vector_parameter_value, RelationReferences,
+    file_table_path, file_table_options, table_source, values_rows, vector_parameter_name, vector_parameter_value, RelationReferences,
 };
 
 use crate::expression::{
