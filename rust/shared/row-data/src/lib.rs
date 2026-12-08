@@ -25,6 +25,18 @@ pub use temporal::{
 };
 pub use value::{EnumSetInner, NullOrder, Truth, Value, ValueRef};
 
+/// Encodes one projected row incrementally so callers can apply a size limit.
+pub trait RowEncoder {
+    type Output;
+    type Error;
+
+    fn encode(
+        &mut self,
+        layout: &RowLayout,
+        values: impl Iterator<Item = Result<Value, Self::Error>>,
+    ) -> Result<Self::Output, Self::Error>;
+}
+
 use sql_types::SqlType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

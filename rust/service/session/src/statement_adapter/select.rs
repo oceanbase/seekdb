@@ -28,7 +28,7 @@ pub(crate) fn execute(
     plan: Plan,
     statement: &mut Statement<'_, '_>,
     budget: usize,
-    encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+    encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
     closed: Option<&std::sync::atomic::AtomicBool>,
     emit: impl FnMut(&[NativeTextColumn], Vec<NativeTextRow>) -> Result<(), ExecutionError>,
 ) -> Result<Vec<NativeTextColumn>, ExecutionError> {

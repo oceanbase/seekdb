@@ -23,7 +23,7 @@ use physical_plan::{
     AnnSearch, FulltextSearch, IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
-use row_data::{OwnedRow, Row, RowLayout, Value, ValueRef};
+use row_data::{OwnedRow, Row, RowEncoder, RowLayout, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, CandidateLookup, FulltextScan, FulltextSource};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
@@ -82,25 +82,20 @@ pub trait StatementReader {
     ) -> Result<impl PartitionReader<Error = Self::Error> + 'a, Self::Error>;
 }
 
-pub trait RowEncoder {
-    type Output;
-    type Error: From<scalar::Error>;
-
-    fn encode(
-        &mut self,
-        layout: &RowLayout,
-        values: impl Iterator<Item = Result<Value, scalar::Error>>,
-    ) -> Result<Self::Output, Self::Error>;
-}
-
 fn qualify<E: RowEncoder>(
     project: &Projection,
     row: &(impl Row + ?Sized),
     encoder: &mut E,
-) -> Result<Option<E::Output>, E::Error> {
+) -> Result<Option<E::Output>, E::Error>
+where
+    E::Error: From<scalar::Error>,
+{
     if project.expressions.matches_filter(&project.filter, row)? {
         encoder
-            .encode(&project.output, crate::project(project, row))
+            .encode(
+                &project.output,
+                crate::project(project, row).map(|value| value.map_err(E::Error::from)),
+            )
             .map(Some)
     } else {
         Ok(None)

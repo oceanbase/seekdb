@@ -14,18 +14,18 @@
 
 //! MySQL text formatting for rows produced by SELECT.
 
-use row_data::Value;
+use row_data::{RowEncoder, Value};
 use sql_session::native_client::{NativeColumnType, NativePointColumn, NativePointRow, NativeTextCell, NativeTextColumn, NativeTextRow, SelectColumn};
 use sql_types::{IntegerType, SqlType};
 use sql_session::native_transaction::ExecutionError;
 
 pub(crate) struct TextEncoder(pub(crate) usize);
 
-impl executor::RowEncoder for TextEncoder {
+impl RowEncoder for TextEncoder {
     type Output = NativeTextRow;
     type Error = ExecutionError;
 
-    fn encode(&mut self, layout: &row_data::RowLayout, values: impl Iterator<Item = Result<Value, scalar::Error>>)
+    fn encode(&mut self, layout: &row_data::RowLayout, values: impl Iterator<Item = Result<Value, ExecutionError>>)
         -> Result<NativeTextRow, ExecutionError>
     {
         let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * layout.len();
@@ -81,14 +81,14 @@ pub(crate) fn wire_column(column: SelectColumn) -> Option<NativeTextColumn> {
 
 pub(crate) struct BinaryPointEncoder;
 
-impl executor::RowEncoder for BinaryPointEncoder {
+impl RowEncoder for BinaryPointEncoder {
     type Output = NativePointRow;
     type Error = ExecutionError;
 
     fn encode(
         &mut self,
         _: &row_data::RowLayout,
-        mut values: impl Iterator<Item = Result<row_data::Value, scalar::Error>>,
+        mut values: impl Iterator<Item = Result<Value, ExecutionError>>,
     ) -> Result<Self::Output, Self::Error> {
         use ExecutionError::InvalidHandle;
         let value = values.next().ok_or(InvalidHandle)??;

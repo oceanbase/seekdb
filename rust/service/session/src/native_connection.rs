@@ -119,7 +119,7 @@ impl NativeConnection {
         &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
-        encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
@@ -135,7 +135,7 @@ impl NativeConnection {
         &mut self, sql: &[u8], timeout: Duration, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
-        encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
@@ -274,7 +274,7 @@ impl NativeConnection {
     pub fn native_point_select(
         &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
         columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
-        encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
+        encoder: &mut impl row_data::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     ) -> Reply {
         let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
             return reply(Code::UnknownStatement);
@@ -370,7 +370,7 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 fn point_read(
     statement: &mut crate::native_transaction::Statement<'_, '_>, plan: &PointSelect,
     key: i64, out: &mut NativePointRow,
-    encoder: &mut impl executor::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
+    encoder: &mut impl row_data::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
     let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(

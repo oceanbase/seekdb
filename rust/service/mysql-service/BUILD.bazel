@@ -44,8 +44,6 @@ rust_library(
         "//rust/service/session:sql_session",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
-        "//rust/sql/executor:executor",
-        "//rust/sql/expr:scalar",
     ] + all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),

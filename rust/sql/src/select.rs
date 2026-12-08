@@ -16,13 +16,13 @@ use std::{marker::PhantomData, num::NonZeroUsize};
 
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext};
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
-use executor::{RowEncoder, StatementReader};
+use executor::StatementReader;
 use bound_statement::{Expression, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
 use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
-use row_data::{ColumnDesc, RowLayout, Value};
+use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
 
 use crate::QueryError;
 
@@ -160,14 +160,14 @@ impl<T, I, C> SelectPlan<T, I, C> {
 
 struct TypedRows<E>(PhantomData<fn() -> E>);
 
-impl<E: From<scalar::Error>> RowEncoder for TypedRows<E> {
+impl<E> RowEncoder for TypedRows<E> {
     type Output = Vec<Value>;
     type Error = E;
 
     fn encode(
-        &mut self, _: &RowLayout, values: impl Iterator<Item = Result<Value, scalar::Error>>,
+        &mut self, _: &RowLayout, values: impl Iterator<Item = Result<Value, E>>,
     ) -> Result<Self::Output, E> {
-        values.collect::<Result<_, _>>().map_err(E::from)
+        values.collect()
     }
 }
 

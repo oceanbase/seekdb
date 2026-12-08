@@ -29,9 +29,7 @@ compression = { path = "../../libraries/compression" }
 config = { path = "../../runtime/config" }
 nio = { path = "../../runtime/nio", default-features = false }
 sql-session = { path = "../session" }
-executor = { path = "../../sql/executor" }
 row-data = { path = "../../shared/row-data" }
-scalar = { path = "../../sql/expr" }
 sql-types = { path = "../../shared/sql-types" }
 # Direct-indexed storage for the reactor's mio Token -> connection hot table.
 slab = "0.4"
