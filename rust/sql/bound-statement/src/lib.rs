@@ -148,7 +148,7 @@ pub struct AnnOrder {
     pub ef_search: Option<u32>,
 }
 
-pub use parser::FulltextMode;
+pub use sql_types::query::FulltextMode;
 
 /// One fulltext predicate satisfied by a chosen index.
 pub struct FulltextMatch {

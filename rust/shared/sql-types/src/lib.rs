@@ -18,6 +18,8 @@ pub mod cast;
 pub mod column;
 pub mod declaration;
 pub mod collation;
+pub mod expression;
+pub mod query;
 mod ddl_history;
 
 pub use ddl_history::is_table_ddl_operation;

@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::cast::CastTarget;
+pub use sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
+};
+
 use crate::ast::{
     AggregateQuantifier, BinaryNotation, BinaryOperator, ExpressionLiteral,
     FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode, GeometryType, JsonColumnKind, JsonOptions, JsonResponse,
@@ -35,30 +38,6 @@ pub enum CollectionChildren<'a> {
     SparseVector,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum NumericFunction {
-    Abs,
-    Sign,
-    Ceil,
-    Ceiling,
-    Floor,
-    Sqrt,
-    Exp,
-    Log2,
-    Log10,
-    Sin,
-    Cos,
-    Tan,
-    Cot,
-    Asin,
-    Acos,
-    Atan,
-    Atan2,
-    Degrees,
-    Radians,
-    Pi,
-}
-
 #[derive(Clone, Copy)]
 pub enum ScalarFunction {
     Numeric(NumericFunction),
@@ -78,94 +57,6 @@ pub enum ScalarFunction {
     IfNull,
     Coalesce,
     NullIf,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum JsonDocumentFunction {
-    Valid,
-    Length,
-    Type,
-    Extract,
-    Unquote,
-    Set,
-    Insert,
-    Replace,
-    Remove,
-    Contains,
-    ContainsPath,
-    Keys,
-    Overlaps,
-    MemberOf,
-    Array,
-    Object,
-    ArrayAppend,
-    ArrayInsert,
-    Depth,
-    StorageSize,
-    StorageFree,
-    Pretty,
-    Quote,
-    Merge,
-    MergePatch,
-    MergePreserve,
-    Search,
-    Query(CastTarget),
-    Value(CastTarget),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StringLengthKind {
-    Bytes,
-    Characters,
-    Bits,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StringIntegerFunction {
-    Locate,
-    Instr,
-    Position,
-    FindInSet,
-    Field,
-    Compare,
-    Ascii,
-    Ord,
-    Coercibility,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum TrimFunction {
-    Trim,
-    Left,
-    Right,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StringEditFunction {
-    Replace,
-    Insert,
-    Repeat,
-    Space,
-    LeftPad,
-    RightPad,
-    Left,
-    Right,
-    Reverse,
-    Substring,
-    SubstringIndex,
-    Elt,
-    MakeSet,
-    ExportSet,
-    Hex,
-    Unhex,
-    ConvertBase,
-    ToBase64,
-    FromBase64,
-    Charset,
-    CollationName,
-    CharacterCodes,
-    ConvertCharset,
-    WeightString,
 }
 
 impl Node {

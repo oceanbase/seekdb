@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub use sql_types::query::{FrameUnit, FrameBound, FrameIntervalUnit, FulltextMode, JsonColumnKind};
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -189,61 +191,12 @@ pub enum NthOrigin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FrameUnit {
-    Rows,
-    Range,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FrameBound {
-    CurrentRow,
-    UnboundedPreceding,
-    UnboundedFollowing,
-    Preceding,
-    Following,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FrameIntervalUnit {
-    Absent,
-    Microsecond,
-    Second,
-    Minute,
-    Hour,
-    Day,
-    Week,
-    Month,
-    Quarter,
-    Year,
-    SecondMicrosecond,
-    MinuteMicrosecond,
-    MinuteSecond,
-    HourMicrosecond,
-    HourSecond,
-    HourMinute,
-    DayMicrosecond,
-    DaySecond,
-    DayMinute,
-    DayHour,
-    YearMonth,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorMetric {
     Unspecified,
     Cosine,
     Dot,
     Euclidean,
     Manhattan,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FulltextMode {
-    Natural,
-    NaturalExpansion,
-    Boolean,
-    Expansion,
-    Phrase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -276,14 +229,6 @@ pub enum JsonWrapper {
     Conditional,
     UnconditionalArray,
     ConditionalArray,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum JsonColumnKind {
-    Ordinality,
-    Exists,
-    Value,
-    Nested,
 }
 
 pub struct JsonOptions {

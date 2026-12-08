@@ -15,7 +15,10 @@
 use std::borrow::Cow;
 
 use sql_types::cast::CastTarget;
-use parser::{FrameBound, FrameIntervalUnit, FrameUnit};
+use sql_types::expression::{
+    JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
+};
+use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
 use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
@@ -79,7 +82,7 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     Numeric {
-        function: parser::expression::NumericFunction,
+        function: NumericFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
@@ -104,31 +107,31 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     StringEdit {
-        function: parser::expression::StringEditFunction,
+        function: StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     Trim {
-        function: parser::expression::TrimFunction,
+        function: TrimFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     StringLength {
-        kind: parser::expression::StringLengthKind,
+        kind: StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     StringInteger {
-        function: parser::expression::StringIntegerFunction,
+        function: StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     JsonDocument {
-        function: parser::expression::JsonDocumentFunction,
+        function: JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
@@ -160,7 +163,7 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     MatchAgainst {
-        mode: parser::FulltextMode,
+        mode: FulltextMode,
         columns: Box<[ValueRef]>,
         search: Box<Expression>,
     },

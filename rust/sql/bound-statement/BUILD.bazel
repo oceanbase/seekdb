@@ -6,5 +6,5 @@ rust_library(
     name = "bound_statement",
     srcs = glob(["src/*.rs"]),
     edition = "2021",
-    deps = ["//rust/catalog/metadata:catalog_metadata", "//rust/shared/sql-types:sql_types", "//rust/sql/parser:parser"],
+    deps = ["//rust/catalog/metadata:catalog_metadata", "//rust/shared/sql-types:sql_types"],
 )

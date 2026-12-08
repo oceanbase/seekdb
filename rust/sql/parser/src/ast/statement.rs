@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub use sql_types::query::{SampleMethod, SampleScope, SetOperator};
+
 use super::*;
 
 pub struct ScanOptions {
@@ -252,15 +254,6 @@ pub struct PrivilegeTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SetOperator {
-    None,
-    Union,
-    UnionAll,
-    Intersect,
-    Except,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AliasForm {
     Absent,
     Identifier,
@@ -304,20 +297,6 @@ pub enum JoinCondition {
     On,
     Using,
     Natural,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SampleMethod {
-    Row,
-    Block,
-    Hybrid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SampleScope {
-    All,
-    Base,
-    Incremental,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

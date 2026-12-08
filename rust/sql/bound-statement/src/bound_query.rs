@@ -15,7 +15,7 @@
 use std::{borrow::Cow, ops::Range};
 
 use catalog_metadata::Column;
-use parser::{SampleMethod, SampleScope, SetOperator};
+use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
 use sql_types::column::ColumnType;
 
 use crate::{AnnOrder, BoundLimit, BoundOrder, Expression, OutputColumn, Predicate, Sources, ValueRef};
@@ -246,7 +246,7 @@ pub struct JsonTableColumn<'sql> {
     pub parent: i32,
     pub output: usize,
     pub end: usize,
-    pub kind: parser::JsonColumnKind,
+    pub kind: JsonColumnKind,
     pub name: &'sql [u8],
     pub name_quoted: bool,
     pub name_status: JsonTableName,

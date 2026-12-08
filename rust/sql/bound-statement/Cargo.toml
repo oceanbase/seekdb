@@ -6,5 +6,4 @@ publish = false
 
 [dependencies]
 catalog-metadata = { path = "../../catalog/metadata" }
-parser = { path = "../parser" }
 sql-types = { path = "../../shared/sql-types" }
