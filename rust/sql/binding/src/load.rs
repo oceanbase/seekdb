@@ -257,7 +257,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
         return Ok(Some(Expression::Collate { value: Box::new(value), collation, ty: None }));
     }
-    if let Some(cast) = input.scalar_cast() {
+    if let Some(cast) = type_rules::scalar_cast(input) {
         let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
             return Ok(None);
         };

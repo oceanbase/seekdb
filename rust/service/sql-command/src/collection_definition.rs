@@ -15,8 +15,9 @@
 use std::fmt::Write;
 
 use crate::column_definition::{character_type, ColumnTypeError};
+use type_rules::declared_integer_type;
 use parser::{
-    declared_integer_type, type_parameter_integer_part, CollectionChildren, Node, TypeName,
+    type_parameter_integer_part, CollectionChildren, Node, TypeName,
 };
 use sql_types::{IntegerType, IntegerWidth};
 

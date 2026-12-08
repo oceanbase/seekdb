@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+type-rules = { path = "../type-rules" }
 catalog-metadata = { path = "../../catalog/metadata" }
 logical-plan = { path = "../logical-plan" }
 json = { path = "../../libraries/json" }

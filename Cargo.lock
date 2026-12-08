@@ -181,6 +181,7 @@ dependencies = [
  "scalar",
  "sql-decimal",
  "sql-types",
+ "type-rules",
 ]
 
 [[package]]
@@ -1428,6 +1429,7 @@ dependencies = [
  "row-data",
  "scalar",
  "sql-decimal",
+ "type-rules",
 ]
 
 [[package]]
@@ -2009,6 +2011,7 @@ dependencies = [
  "parser",
  "sql-decimal",
  "sql-types",
+ "type-rules",
 ]
 
 [[package]]
@@ -2532,6 +2535,14 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "type-rules"
+version = "0.1.0"
+dependencies = [
+ "parser",
+ "sql-types",
+]
 
 [[package]]
 name = "typeid"

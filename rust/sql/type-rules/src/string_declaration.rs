@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{integer_declaration::saturating_decimal_prefix, NodeKind, TypeName, TypeSyntax};
+use parser::{saturating_decimal_prefix, NodeKind, TypeName, TypeSyntax};
 use sql_types::{BinaryStringType, CharacterType};
 
 #[derive(Clone, Copy)]
@@ -65,7 +65,7 @@ pub fn string_declaration_width(syntax: &TypeSyntax<'_>, default: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use parser::{
         expression::type_syntax,
         parse,
         routine::{block_declarations, declaration_type},

@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use parser::expression::CastTarget;
+use sql_types::cast::CastTarget;
 use parser::{BinaryOperator, LiteralKind, Node};
 use parser::{FrameBound, FrameIntervalUnit, FrameUnit};
 use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};

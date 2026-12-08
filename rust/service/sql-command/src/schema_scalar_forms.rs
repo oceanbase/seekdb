@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use super::ffi::{PartitionOp as Op, PartitionProgramStatus as Error, PartitionStep, SchemaCastType};
-use parser::expression::{self, CastTarget, StringCastKind, TemporalCastKind};
+use parser::expression;
+use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
 use parser::{Node, NodeKind};
 use sql_types::IntegerType;
 
@@ -33,7 +34,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         let op = if expression::predicate_negated(node) { Op::IsNot } else { Op::Is };
         (op, vec![expression::predicate_subject(node), expression::is_test(node)])
     } else if node.kind() == NodeKind::Cast {
-        let Some(target) = node.scalar_cast() else { return Some(Err(Error::InvalidExpression)) };
+        let Some(target) = type_rules::scalar_cast(node) else { return Some(Err(Error::InvalidExpression)) };
         let operation = match target.target {
             CastTarget::Integer(IntegerType::Signed(_)) => Op::CastSigned,
             CastTarget::Integer(IntegerType::Unsigned(_)) => Op::CastUnsigned,

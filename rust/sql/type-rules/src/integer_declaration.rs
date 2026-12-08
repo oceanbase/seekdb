@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Node, NodeKind, TypeName, TypeSyntax};
+use parser::{IntegerDeclarationError, TypeName, TypeSyntax, type_parameter_integer_part};
 use sql_types::{BitType, IntegerType, IntegerWidth};
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
@@ -21,34 +21,6 @@ pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
 pub struct IntegerDeclaration {
     pub ty: IntegerType,
     pub declared_display_width: Option<i16>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegerDeclarationError<'a> {
-    InvalidParameter(&'a [u8]),
-    DisplayWidthTooLarge,
-}
-
-/// Read the integer part of a numeric type parameter accepted by the grammar.
-pub fn type_parameter_integer_part(
-    parameter: &Node,
-) -> Result<Option<u64>, IntegerDeclarationError<'_>> {
-    if parameter.kind() != NodeKind::Number {
-        return Ok(None);
-    }
-    let text = parameter.as_text();
-    if !text.contains(&b'.') {
-        return Err(IntegerDeclarationError::InvalidParameter(text));
-    }
-    Ok(Some(saturating_decimal_prefix(text)))
-}
-
-pub(crate) fn saturating_decimal_prefix(text: &[u8]) -> u64 {
-    text.iter().take_while(|&&byte| byte != b'.').fold(0u64, |value, &digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit - b'0'))
-    })
 }
 
 /// Select the logical integer representation independently of display width.

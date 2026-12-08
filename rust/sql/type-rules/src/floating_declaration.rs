@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{type_parameter_integer_part, IntegerDeclarationError, TypeName, TypeSyntax};
+use parser::{type_parameter_integer_part, IntegerDeclarationError, TypeName, TypeSyntax};
 use sql_types::{FloatingDeclarationError, FloatingType, FloatingWidth};
 
 #[derive(Clone, Copy)]

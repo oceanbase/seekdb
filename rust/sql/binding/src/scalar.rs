@@ -20,10 +20,11 @@ use crate::map::BindMap;
 use crate::vector::BindVector;
 use std::borrow::Cow;
 
+use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
 use parser::expression::{
-    CastTarget, JsonDocumentFunction, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
-    StringLengthKind, TemporalCastKind, TrimFunction,
+    JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TrimFunction,
 };
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
@@ -461,7 +462,7 @@ impl<'sql> OperandInput<'sql> {
             let value = Self::read_nested(value, context, false, depth + 1)?;
             return Some(Self::Collate { value: Box::new(value), name });
         }
-        if let Some(cast) = node.scalar_cast() {
+        if let Some(cast) = type_rules::scalar_cast(node) {
             let value = Self::read_nested(cast.value, context, false, depth + 1)?;
             return Some(Self::Cast {
                 value: Box::new(value),
@@ -1460,7 +1461,7 @@ pub(crate) enum JsonValueInput<'sql> {
 }
 
 fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
-    let (target, charset) = parser::expression::scalar_cast_type(syntax)?;
+    let (target, charset) = type_rules::scalar_cast_type(syntax)?;
     match target {
         CastTarget::Json if returns_json(syntax) => {},
         CastTarget::Integer(_) | CastTarget::Decimal { .. }

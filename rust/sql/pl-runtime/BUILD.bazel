@@ -13,7 +13,7 @@ rust_library(
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
-    deps = all_crate_deps(normal = True) + ["//rust/shared/row-data:row_data", "//rust/sql/expr:scalar", "//rust/sql/parser:parser", "//rust/shared/sql-decimal:sql_decimal"],
+    deps = all_crate_deps(normal = True) + ["//rust/shared/row-data:row_data", "//rust/sql/expr:scalar", "//rust/sql/parser:parser", "//rust/sql/type-rules:type_rules", "//rust/shared/sql-decimal:sql_decimal"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],

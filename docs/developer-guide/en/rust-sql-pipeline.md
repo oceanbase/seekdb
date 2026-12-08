@@ -85,7 +85,7 @@ Parser projection accessors expose the expression, explicit alias and source spa
 | --- | --- | --- |
 | Parsing, scanning, statement splitting and AST access | Session dispatch, binding, SQL commands, PL compiler | Parser owns syntax and source positions. |
 | SELECT output names and alias resolution | Binding and result metadata consumers | Binding owns the naming rules. Explicit alias and source text come from parser. |
-| Cast targets and type declaration constraints | Query binding, SQL commands and PL compiler | Preserve syntax extraction in parser. Move type defaults and validation into the shared type semantics used by all three callers. Temporal casts also have a parser-internal caller in embedded SQL inspection. |
+| Cast targets and type declaration constraints | Query binding, SQL commands and PL compiler | Parser exposes declaration syntax. Shared `type-rules` resolves scalar casts and integer, bit, floating and string declarations for query binding, DDL and PL. Temporal declarations still serve embedded SQL inspection inside parser. |
 | Literal classification, SQL rewriting and parameterization | SQL command digest, PL, query binding | Keep the transformation separate from catalog-backed binding. Identify the output contract for each caller before moving it. |
 | DDL, accounts, session commands, routines and embedded SQL | SQL command, session, PL compiler | Parser describes the written command. The owning consumer applies catalog and session policy. |
 | Fulltext, vector, JSON, hints and index shapes | Binding and native planning | Parser exposes written options and arguments. Binding resolves them. Optimizer owns execution eligibility and access selection. |

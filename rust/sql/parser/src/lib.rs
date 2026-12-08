@@ -97,16 +97,8 @@ pub use command::{set_names, setting_assignments, setting_scope, setting_target_
 pub use ddl::TablePrimaryKey;
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
-mod integer_declaration;
 pub use expression::CollectionChildren;
-pub use integer_declaration::{
-    bind_bit_declaration, bind_integer_declaration, declared_integer_type, type_parameter_integer_part,
-    IntegerDeclaration, IntegerDeclarationError, INTEGER_DISPLAY_WIDTH_LIMIT,
-};
-
+mod type_parameter;
+pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};
 mod temporal_declaration;
 pub use temporal_declaration::{bind_temporal_declaration, TemporalDeclarationError};
-mod floating_declaration;
-pub use floating_declaration::{floating_declaration, FloatingDeclaration};
-mod string_declaration;
-pub use string_declaration::{bind_string_declaration, string_declaration_width, StringDeclaration};

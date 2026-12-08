@@ -103,7 +103,7 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
             return Err(ColumnError::Unsupported);
         }
         let syntax = parser::expression::type_syntax(column.data_type);
-        let (kind, size) = match parser::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+        let (kind, size) = match type_rules::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
             Some(integer) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);

@@ -17,8 +17,9 @@ use crate::{
     Slot, WarningScope,
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
+use type_rules::{bind_bit_declaration, bind_integer_declaration, IntegerDeclaration};
 use parser::{
-    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, decode_binary_literal,
+    bind_temporal_declaration, decode_binary_literal,
     embedded_sql_symbols,
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
@@ -41,7 +42,7 @@ use parser::{
         signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
-    routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
+    routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql,
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlSqlExpression, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
@@ -840,9 +841,9 @@ enum DeclaredType<'a> {
         scale: u64,
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
-    Floating(Result<parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
+    Floating(Result<type_rules::FloatingDeclaration, IntegerDeclarationError<'a>>),
     String {
-        ty: parser::StringDeclaration,
+        ty: type_rules::StringDeclaration,
         collation: Option<TextCollation>,
     },
     TextLob {
@@ -1407,7 +1408,7 @@ impl<'a> Declaration<'a> {
                 if matches!(syntax.name, TypeName::Float | TypeName::Double)
                     && !syntax.zerofill =>
             {
-                DeclaredType::Floating(parser::floating_declaration(&syntax).transpose()?)
+                DeclaredType::Floating(type_rules::floating_declaration(&syntax).transpose()?)
             }
             Ok(None) if lob.is_some() => {
                 let kind = lob?;
@@ -1416,7 +1417,7 @@ impl<'a> Declaration<'a> {
                 }
                 let binary = matches!(syntax.name, TypeName::TinyBlob | TypeName::Blob | TypeName::MediumBlob | TypeName::LongBlob);
                 let kind = if kind == LobKind::Regular {
-                    let width = parser::string_declaration_width(&syntax, 0);
+                    let width = type_rules::string_declaration_width(&syntax, 0);
                     let bytes_per_unit = if binary { 1 } else { 4 };
                     LobKind::from_regular_width(width, std::num::NonZeroU32::new(bytes_per_unit)?)
                 } else {
@@ -1446,7 +1447,7 @@ impl<'a> Declaration<'a> {
             Ok(None) if matches!(syntax.name, TypeName::Enum | TypeName::Set) => {
                 DeclaredType::EnumSet(node_type)
             }
-            Ok(None) => match parser::bind_string_declaration(&syntax) {
+            Ok(None) => match type_rules::bind_string_declaration(&syntax) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
                         return None;
@@ -3160,7 +3161,7 @@ impl<'a> Binder<'a> {
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
-                    limit: parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                    limit: type_rules::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
                 });
             }
         };

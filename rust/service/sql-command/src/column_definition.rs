@@ -15,10 +15,11 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use parser::{
-    bind_bit_declaration, bind_integer_declaration, bind_string_declaration, bind_temporal_declaration,
-    floating_declaration, string_declaration_width, type_parameter_integer_part,
+    bind_temporal_declaration, type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
 };
+use type_rules::{bind_bit_declaration, bind_integer_declaration, bind_string_declaration,
+    floating_declaration, string_declaration_width};
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
 
 #[derive(Clone, Copy)]
@@ -113,7 +114,7 @@ pub enum ColumnType<'a> {
     Collection,
 }
 
-pub use parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
+pub use type_rules::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
