@@ -123,7 +123,7 @@ private:
   int64_t hop_{0};
   int64_t peak_memory_bytes_{0};
   // Frozen for the whole hop, including all yielded output/input batches.
-  GraphPathDirection active_direction_{GraphPathDirection::OUT};
+  GraphPathDirection active_direction_{GraphPathDirection::OUTGOING};
   GraphPathMode active_path_mode_{GraphPathMode::WALK};
   bool active_prune_duplicate_states_{false};
   int64_t shortest_lower_bound_{-1};

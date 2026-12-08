@@ -42,8 +42,8 @@ enum class GraphPathMode : int8_t
 
 enum class GraphPathDirection : int8_t
 {
-  OUT = 0,
-  IN = 1,
+  OUTGOING = 0,
+  INCOMING = 1,
   // Each hop may follow either endpoint orientation of the stored edge.
   BOTH = 2
 };
@@ -79,7 +79,7 @@ struct GraphPathDesc
         && lower_bound_ >= 0
         && lower_bound_ <= upper_bound_
         && upper_bound_ <= GRAPH_PATH_MAX_HOPS
-        && (direction_ == GraphPathDirection::OUT || direction_ == GraphPathDirection::IN
+        && (direction_ == GraphPathDirection::OUTGOING || direction_ == GraphPathDirection::INCOMING
             || direction_ == GraphPathDirection::BOTH)
         && (path_mode_ == GraphPathMode::WALK || path_mode_ == GraphPathMode::TRAIL
             || path_mode_ == GraphPathMode::ACYCLIC)
@@ -95,7 +95,7 @@ struct GraphPathDesc
   // Inclusive hop range after normalizing the edge quantifier {n}, {n,m}, or {,m}.
   int64_t lower_bound_ = 0;
   int64_t upper_bound_ = 0;
-  GraphPathDirection direction_ = GraphPathDirection::OUT;
+  GraphPathDirection direction_ = GraphPathDirection::OUTGOING;
   // WALK permits repeated edges and vertices. TRAIL rejects an edge identity
   // already present in the same path while still permitting repeated vertices.
   GraphPathMode path_mode_ = GraphPathMode::WALK;

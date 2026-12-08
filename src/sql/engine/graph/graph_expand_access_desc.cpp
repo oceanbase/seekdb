@@ -130,7 +130,7 @@ int build_graph_expand_access_desc(const GraphPathDesc &path_desc,
     LOG_WARN("graph path element kind is inconsistent", K(ret), K(path_desc),
              KPC(source), KPC(edge), KPC(target));
   } else {
-    const bool reverse = path_desc.direction_ == GraphPathDirection::IN;
+    const bool reverse = path_desc.direction_ == GraphPathDirection::INCOMING;
     const uint64_t current_element_id = reverse ? edge->destination_id_
                                                 : edge->source_id_;
     const uint64_t next_element_id = reverse ? edge->source_id_

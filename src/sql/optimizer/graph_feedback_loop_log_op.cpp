@@ -807,8 +807,8 @@ int GraphFeedbackLoopLogOp::initialize_reverse_access(
   if (is_bound_pair_shortest_candidate()) {
     GraphPathDesc reverse_path = path_desc_;
     std::swap(reverse_path.source_element_id_, reverse_path.target_element_id_);
-    reverse_path.direction_ = reverse_path.direction_ == GraphPathDirection::OUT
-        ? GraphPathDirection::IN : GraphPathDirection::OUT;
+    reverse_path.direction_ = reverse_path.direction_ == GraphPathDirection::OUTGOING
+        ? GraphPathDirection::INCOMING : GraphPathDirection::OUTGOING;
     const share::schema::ObTableSchema *edge_table = nullptr;
     common::ObSEArray<share::schema::ObAuxTableMetaInfo, 8> indexes;
     if (OB_FAIL(schema_guard.get_table_schema(
@@ -1304,7 +1304,7 @@ int GraphFeedbackLoopLogOp::get_plan_item_info(PlanText &plan_text,
   } else {
     BEGIN_BUF_PRINT;
     if (OB_FAIL(BUF_PRINTF("direction=%s, hops={%ld,%ld}, access=%s, mode=%s, runtime=%s, states=%s, search=%s, visited=%s, goal=%s, adjacency_reuse=%s",
-                           path_desc_.direction_ == GraphPathDirection::IN
+                           path_desc_.direction_ == GraphPathDirection::INCOMING
                                ? "IN" : path_desc_.direction_ == GraphPathDirection::BOTH ? "BOTH" : "OUT",
                            path_desc_.lower_bound_,
                            path_desc_.upper_bound_,

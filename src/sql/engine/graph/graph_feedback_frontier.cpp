@@ -346,8 +346,8 @@ int GraphFeedbackFrontier::expand(GraphPathDirection direction,
   } else if (current_state_ids_->empty()) {
     ret = OB_ITER_END;
   } else if (OB_UNLIKELY(hop_ >= GRAPH_PATH_MAX_HOPS
-                         || (direction != GraphPathDirection::OUT
-                             && direction != GraphPathDirection::IN)
+                         || (direction != GraphPathDirection::OUTGOING
+                             && direction != GraphPathDirection::INCOMING)
                          || (path_mode != GraphPathMode::WALK
                              && path_mode != GraphPathMode::TRAIL)
                          || (prune_duplicate_states && path_mode != GraphPathMode::WALK)
@@ -462,7 +462,7 @@ void GraphFeedbackFrontier::reset()
   hop_ = 0;
   peak_memory_bytes_ = 0;
   hop_stats_.reset();
-  active_direction_ = GraphPathDirection::OUT;
+  active_direction_ = GraphPathDirection::OUTGOING;
   active_path_mode_ = GraphPathMode::WALK;
   active_prune_duplicate_states_ = false;
   shortest_lower_bound_ = -1;

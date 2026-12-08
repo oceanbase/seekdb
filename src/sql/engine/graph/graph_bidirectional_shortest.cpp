@@ -115,7 +115,7 @@ void GraphBidirectionalShortest::SearchSide::reset()
   lookup_existing_.reset();
   probe_sources_.reset();
   identity_allocator_.reset();
-  direction_ = GraphPathDirection::OUT;
+  direction_ = GraphPathDirection::OUTGOING;
   depth_ = 0;
   frontier_a_active_ = true;
 }
@@ -450,8 +450,8 @@ int GraphBidirectionalShortest::search(
   found = false;
   if (OB_UNLIKELY(memory_limit_ <= 0
                   || upper_bound < 1 || upper_bound > GRAPH_PATH_MAX_HOPS
-                  || (forward_direction != GraphPathDirection::OUT
-                      && forward_direction != GraphPathDirection::IN)
+                  || (forward_direction != GraphPathDirection::OUTGOING
+                      && forward_direction != GraphPathDirection::INCOMING)
                   || !source_identity.is_valid() || !goal_identity.is_valid()
                   || source_identity.graph_id_ != goal_identity.graph_id_
                   || source_identity.element_id_ != goal_identity.element_id_
@@ -462,8 +462,8 @@ int GraphBidirectionalShortest::search(
              K(upper_bound), K_(memory_limit));
   } else {
     forward_.direction_ = forward_direction;
-    reverse_.direction_ = forward_direction == GraphPathDirection::OUT
-        ? GraphPathDirection::IN : GraphPathDirection::OUT;
+    reverse_.direction_ = forward_direction == GraphPathDirection::OUTGOING
+        ? GraphPathDirection::INCOMING : GraphPathDirection::OUTGOING;
     if (OB_FAIL(validate_and_seed(forward_, source_identity, source_exists))) {
     } else if (source_exists
                && OB_FAIL(validate_and_seed(reverse_, goal_identity, goal_exists))) {

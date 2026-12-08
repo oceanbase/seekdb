@@ -98,7 +98,7 @@ private:
     common::ObArray<GraphElementIdentity> lookup_request_;
     common::ObArray<GraphElementIdentity> lookup_existing_;
     common::ObArray<GraphElementIdentity> probe_sources_;
-    GraphPathDirection direction_{GraphPathDirection::OUT};
+    GraphPathDirection direction_{GraphPathDirection::OUTGOING};
     int64_t depth_{0};
     bool frontier_a_active_{true};
   };
