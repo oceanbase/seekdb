@@ -376,9 +376,10 @@ int ObFileScanOp::inner_get_next_batch(const int64_t max_row_cnt)
 
 int ObFileScanOp::inner_rescan()
 {
-  int ret = inner_close();
+  int ret = ObOperator::inner_rescan();
   if (OB_SUCC(ret)) {
-    ret = inner_open();
+    OZ(inner_close());
+    OZ(inner_open());
   }
   return ret;
 }

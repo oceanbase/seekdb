@@ -1,0 +1,13 @@
+[package]
+name = "file-sql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+csv-core = { version = "=0.1.13", default-features = false }
+cxx = "=1.0.202"
+parquet = { version = "=60.2.0", default-features = false, features = ["snap"] }
+
+[target.'cfg(windows)'.dependencies]
+libc = "=0.2.189"

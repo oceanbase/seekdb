@@ -790,7 +790,8 @@ int ObSelectIntoOp::print_str_or_json_with_escape(const ObObj &obj, ObCsvFileWri
   return ret;
 }
 
-int ObSelectIntoOp::print_normal_obj_without_escape(const ObObj &obj, ObCsvFileWriter &data_writer)
+int ObSelectIntoOp::print_normal_obj_without_escape(const ObObj &obj, ObCsvFileWriter &data_writer,
+                                                 bool check_csv_enclosure)
 {
   int ret = OB_SUCCESS;
   char* buf = NULL;
@@ -819,7 +820,25 @@ int ObSelectIntoOp::print_normal_obj_without_escape(const ObObj &obj, ObCsvFileW
     }
   }
   if (OB_SUCC(ret)) {
-    data_writer.set_curr_pos(pos);
+    const int64_t start = data_writer.get_curr_pos();
+    const ObString &marker = MY_SPEC.copy_nullstr_;
+    const ObString field(static_cast<int32_t>(pos - start), buf + start);
+    if (check_csv_enclosure && (field == marker || field.find(char_enclose_) != nullptr
+        || field.find(field_str_.get_varchar().ptr()[0]) != nullptr
+        || field.find('\r') != nullptr || field.find('\n') != nullptr)) {
+      // Writing the opening quote can overwrite or flush the rendered bytes.
+      ObEvalCtx::TempAllocGuard guard(eval_ctx_);
+      ObString saved;
+      ObObj text;
+      OZ(ob_write_string(guard.get_allocator(), field, saved));
+      text.set_varchar(saved);
+      text.set_collation_type(cs_type_);
+      OZ(write_single_char_to_file(&char_enclose_, data_writer));
+      OZ(write_obj_to_file(text, data_writer, has_escape_));
+      OZ(write_single_char_to_file(&char_enclose_, data_writer));
+    } else {
+      data_writer.set_curr_pos(pos);
+    }
   }
   return ret;
 }
@@ -1020,7 +1039,9 @@ int ObSelectIntoOp::print_field(const ObObj &obj, ObCsvFileWriter &data_writer)
     ObObj null_obj;
     null_obj.set_varchar(MY_SPEC.copy_nullstr_);
     null_obj.set_collation_type(cs_type_);
-    OZ(write_obj_to_file(null_obj, data_writer, true));
+    OZ(print_normal_obj_without_escape(null_obj, data_writer));
+  } else if (MY_SPEC.is_copy_ && has_enclose_ && !need_enclose) {
+    OZ(print_normal_obj_without_escape(obj, data_writer, true));
   } else if (!has_escape_) {
     OZ(write_obj_to_file(obj, data_writer, false));
   } else if (obj.is_null()) {

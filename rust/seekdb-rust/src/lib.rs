@@ -19,6 +19,7 @@ pub use crypto;
 #[cfg(feature = "native-http")]
 pub use http_client;
 pub use file_io;
+pub use file_sql;
 pub use fulltext;
 pub use fulltext_analysis;
 pub use in_process;

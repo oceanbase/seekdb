@@ -19,6 +19,7 @@ rust_static_library(
         "//rust/fulltext-analysis:fulltext_analysis",
         "//rust/mvt",
         "//rust/file-io:file_io",
+        "//rust/file-sql:file_sql",
         "//rust/storage-io:storage_io",
         "//rust/micro-block:micro_block",
         "//rust/config",

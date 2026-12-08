@@ -1036,6 +1036,21 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree)
       }
     }
   }
+  // A set operation gets its output column names after its operands are resolved.
+  if (OB_SUCC(ret) && select_stmt->get_select_into() != nullptr
+      && select_stmt->get_select_into()->is_copy_ && select_stmt->get_select_into()->write_header_) {
+    auto &headers = select_stmt->get_select_into()->copy_header_names_;
+    headers.reuse();
+    for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
+      const SelectItem &select_item = select_stmt->get_select_item(i);
+      ObString header_name;
+      if (OB_FAIL(ob_write_string(*allocator_, select_item.alias_name_, header_name))) {
+        LOG_WARN("failed to copy COPY header name", K(ret), K(i));
+      } else if (OB_FAIL(headers.push_back(header_name))) {
+        LOG_WARN("failed to append COPY header name", K(ret), K(i));
+      }
+    }
+  }
   if (OB_SUCC(ret) && !cte_ctx_.has_cte_param_list_) {
     cte_ctx_.cte_col_names_.reuse();
     for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); i++) {
@@ -2550,7 +2565,6 @@ int ObSelectResolver::resolve_copy_outfile(const peg::FileOutputDefinition &outp
                                            ObSelectIntoItem &into_item)
 {
   int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = get_select_stmt();
   char delimiter = ',';
   char quote = '"';
   char escape = '"';
@@ -2610,6 +2624,12 @@ int ObSelectResolver::resolve_copy_outfile(const peg::FileOutputDefinition &outp
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "this COPY option");
     }
   }
+  if (OB_SUCC(ret) && (nullstr.find(delimiter) != std::string::npos
+                       || nullstr.find(quote) != std::string::npos
+                       || nullstr.find_first_of("\r\n") != std::string::npos)) {
+    ret = OB_INVALID_ARGUMENT;
+    LOG_USER_ERROR(OB_INVALID_ARGUMENT, "COPY NULLSTR contains a CSV delimiter, quote or line break");
+  }
   if (OB_SUCC(ret) && !has_format) {
     const ObString target_path = into_item.outfile_name_.get_varchar();
     const char *unsupported_suffixes[] = {".parquet", ".json", ".jsonl", ".ndjson"};
@@ -2645,15 +2665,6 @@ int ObSelectResolver::resolve_copy_outfile(const peg::FileOutputDefinition &outp
     const ObString null_value(static_cast<int32_t>(nullstr.length()), nullstr.data());
     if (OB_SUCC(ret) && OB_FAIL(ob_write_string(*allocator_, null_value, into_item.copy_nullstr_))) {
       LOG_WARN("failed to copy COPY null string", K(ret));
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
-    const SelectItem &select_item = select_stmt->get_select_item(i);
-    ObString header_name;
-    if (OB_FAIL(ob_write_string(*allocator_, select_item.alias_name_, header_name))) {
-      LOG_WARN("failed to copy COPY header name", K(ret), K(i));
-    } else if (OB_FAIL(into_item.copy_header_names_.push_back(header_name))) {
-      LOG_WARN("failed to append COPY header name", K(ret), K(i));
     }
   }
   return ret;

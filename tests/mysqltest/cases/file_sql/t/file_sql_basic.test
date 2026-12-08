@@ -70,6 +70,62 @@ eval select hex(payload) as payload_hex, hex(marker_text) as marker_hex, length(
             missing is null as is_missing
        from read_csv('$MYSQL_TMP_DIR/export_nul.csv', header = true, nullstr = 'NULL', all_varchar = true);
 
+--echo # COPY distinguishes numeric zero from a matching NULL marker
+eval copy (select 0 as v union all select null)
+       to '$MYSQL_TMP_DIR/export_zero.csv' (format csv, header, nullstr '0');
+eval select count(*) as total, count(v) as present, sum(v) as value_sum
+       from read_csv('$MYSQL_TMP_DIR/export_zero.csv', header = true, nullstr = '0');
+
+--echo # COPY quotes the decimal point when it is the field delimiter
+eval copy (select 1.5 as v) to '$MYSQL_TMP_DIR/export_decimal.csv' (delimiter '.');
+eval select count(*) as total, sum(v = 1.5) as matched
+       from read_csv('$MYSQL_TMP_DIR/export_decimal.csv', delim = '.', header = true);
+
+--echo # COPY keeps an escape byte literal in a NULL marker
+eval copy (select '!N' as v union all select null)
+       to '$MYSQL_TMP_DIR/export_escape.csv' (escape '!', nullstr '!N');
+eval select count(*) as total, count(v) as present, sum(hex(v) = '214E') as literal_marker
+       from read_csv('$MYSQL_TMP_DIR/export_escape.csv', escape = '!', nullstr = '!N', header = true);
+
+--echo # reject an unrepresentable NULL marker before creating the output file
+--disable_result_log
+--error 1210
+eval copy (select null as v) to '$MYSQL_TMP_DIR/export_checked.csv' (nullstr 'a|b', delimiter '|');
+eval copy (select null as v) to '$MYSQL_TMP_DIR/export_checked.csv' (nullstr 'NA', delimiter '|');
+--enable_result_log
+
+--echo # a stored view retains an explicit numeric CSV header
+eval create view file_sql_numeric_header as
+     select count(*) as n from read_csv('$PWD/cases/file_sql/regression_data/numeric_header.csv', header = true);
+select n from file_sql_numeric_header;
+drop view file_sql_numeric_header;
+
+--echo # nested loop rescans the file for each outer row
+create table file_sql_outer (k int primary key);
+insert into file_sql_outer values (1), (2);
+eval select /*+ leading(o f) use_nl(f) no_use_nl_materialization(f) */ o.k, f.id
+       from file_sql_outer o join read_csv('$FILE_SQL_DATA_DIR/basic.csv') f on f.id <= o.k
+      order by o.k, f.id;
+drop table file_sql_outer;
+
+--echo # OR expansion preserves headerless CSV options
+eval select /*+ use_concat */ column0, column1, column2
+       from read_csv('$PWD/cases/file_sql/regression_data/headerless.csv',
+                     header = false, delim = '|', quote = '!', escape = '!',
+                     all_varchar = true, nullstr = 'NA') f
+      where column1 = 'first' or column2 = 'NA'
+      order by column0;
+
+--echo # OR expansion preserves the glob pattern
+eval select /*+ use_concat */ substring_index(file, '/', -1) as name
+       from glob('$FILE_SQL_DATA_DIR/basic.*') g
+      where file like '%.csv' or file like '%.jsonl'
+      order by name;
+
+--echo # count and narrow projections skip the large Parquet payload
+eval select count(*) as total from read_parquet('$PWD/cases/file_sql/regression_data/wide.parquet');
+eval select sum(id) as id_sum from read_parquet('$PWD/cases/file_sql/regression_data/wide.parquet');
+
 --echo # reading files requires global FILE privilege
 --disable_result_log
 create user file_sql_reader@'%';

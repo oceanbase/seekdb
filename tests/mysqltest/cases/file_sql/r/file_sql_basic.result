@@ -41,4 +41,35 @@ id	name	score
 # COPY preserves embedded NUL, marker text, empty strings and SQL NULL
 payload_hex	marker_hex	empty_length	is_missing
 610062	4E554C4C	0	1
+# COPY distinguishes numeric zero from a matching NULL marker
+total	present	value_sum
+2	1	0
+# COPY quotes the decimal point when it is the field delimiter
+total	matched
+1	1
+# COPY keeps an escape byte literal in a NULL marker
+total	present	literal_marker
+2	1	1
+# reject an unrepresentable NULL marker before creating the output file
+# a stored view retains an explicit numeric CSV header
+n
+1
+# nested loop rescans the file for each outer row
+k	id
+1	1
+2	1
+2	2
+# OR expansion preserves headerless CSV options
+column0	column1	column2
+1	first	NULL
+2	second	NA
+# OR expansion preserves the glob pattern
+name
+basic.csv
+basic.jsonl
+# count and narrow projections skip the large Parquet payload
+total
+1025
+id_sum
+7175
 # reading files requires global FILE privilege

@@ -242,7 +242,8 @@ private:
                            int64_t str_len);
   int write_obj_to_file(const ObObj &obj, ObCsvFileWriter &data_writer, bool need_escape = false);
   int print_str_or_json_with_escape(const ObObj &obj, ObCsvFileWriter &data_writer);
-  int print_normal_obj_without_escape(const ObObj &obj, ObCsvFileWriter &data_writer);
+  int print_normal_obj_without_escape(const ObObj &obj, ObCsvFileWriter &data_writer,
+                                      bool check_csv_enclosure = false);
   int print_json_to_json_buf(const ObObj &obj,
                              char* &buf,
                              int64_t &buf_len,

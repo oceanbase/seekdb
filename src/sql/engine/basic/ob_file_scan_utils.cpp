@@ -29,6 +29,8 @@
 #include <limits>
 #include <list>
 #include <mutex>
+#include <optional>
+#include "rust/file_sql.h"
 #include <unordered_map>
 #include <fcntl.h>
 #include <unistd.h>
@@ -67,6 +69,13 @@ public:
       close(fd_);
     }
   }
+  file_sql::CsvFile &csv(char delimiter, char quote, char escape)
+  {
+    if (!csv_) {
+      csv_.emplace(file_sql::new_csv_file(fd_, delimiter, quote, escape));
+    }
+    return **csv_;
+  }
 protected:
   virtual int_type underflow() override
   {
@@ -83,6 +92,7 @@ protected:
     return result;
   }
 private:
+  std::optional<rust::Box<file_sql::CsvFile>> csv_;
   int fd_;
   char buffer_[64 * 1024];
 };
@@ -288,119 +298,24 @@ struct CsvField
   bool quoted_;
 };
 
-void consume_csv_bom(std::istream &stream)
+int read_csv_record(std::streambuf &buffer, std::vector<CsvField> &fields,
+                    char delimiter, char quote, char escape)
 {
-  if (stream.peek() == 0xef) {
-    char prefix[3];
-    stream.read(prefix, sizeof(prefix));
-    const int count = static_cast<int>(stream.gcount());
-    if (count != 3 || memcmp(prefix, "\xef\xbb\xbf", 3) != 0) {
-      stream.clear();
-      for (int i = count; i > 0; --i) stream.putback(prefix[i - 1]);
-    }
-  }
-}
-
-int read_csv_record(std::istream &stream,
-                    std::vector<CsvField> &fields,
-                    bool &has_record,
-                    const char delimiter = ',',
-                    const char quote = '"',
-                    const char escape = '"')
-{
-  int ret = OB_SUCCESS;
+  auto &reader = static_cast<SafeFileStreamBuf &>(buffer).csv(delimiter, quote, escape);
+  const auto record = reader.next_record();
   fields.clear();
-  has_record = false;
-  std::string field;
-  bool in_quotes = false;
-  bool quoted_field = false;
-  bool after_quote = false;
-  bool first_char = true;
-  while (OB_SUCC(ret)) {
-    const int next = stream.get();
-    if (std::char_traits<char>::eof() == next) {
-      if (in_quotes) {
-        ret = OB_INVALID_DATA;
-      } else if (!has_record && field.empty() && fields.empty()) {
-        ret = OB_ITER_END;
-      } else {
-        fields.push_back({std::move(field), quoted_field});
-        has_record = true;
-      }
-      break;
-    }
-    has_record = true;
-    const char ch = static_cast<char>(next);
-    if (in_quotes) {
-      if (escape != quote && escape == ch) {
-        const int escaped = stream.get();
-        if (std::char_traits<char>::eof() == escaped) {
-          ret = OB_INVALID_DATA;
-        } else {
-          field.push_back(static_cast<char>(escaped));
-        }
-      } else if (quote == ch) {
-        if (escape == quote && quote == stream.peek()) {
-          stream.get();
-          field.push_back(quote);
-        } else {
-          in_quotes = false;
-          after_quote = true;
-        }
-      } else {
-        field.push_back(ch);
-        if (field.length() > static_cast<size_t>(MAX_FIELD_SIZE)) {
-          ret = OB_SIZE_OVERFLOW;
-        }
-      }
-    } else if (after_quote) {
-      if (delimiter == ch) {
-        fields.push_back({std::move(field), quoted_field});
-        field.clear();
-        quoted_field = false;
-        after_quote = false;
-        first_char = true;
-      } else if ('\n' == ch) {
-        fields.push_back({std::move(field), quoted_field});
-        break;
-      } else if ('\r' == ch) {
-        if ('\n' == stream.peek()) {
-          stream.get();
-        }
-        fields.push_back({std::move(field), quoted_field});
-        break;
-      } else {
-        ret = OB_INVALID_DATA;
-      }
-    } else if (first_char && quote == ch) {
-      in_quotes = true;
-      quoted_field = true;
-      first_char = false;
-    } else if (delimiter == ch) {
-      fields.push_back({std::move(field), quoted_field});
-      field.clear();
-      quoted_field = false;
-      first_char = true;
-    } else if ('\n' == ch) {
-      fields.push_back({std::move(field), quoted_field});
-      break;
-    } else if ('\r' == ch) {
-      if ('\n' == stream.peek()) {
-        stream.get();
-      }
-      fields.push_back({std::move(field), quoted_field});
-      break;
-    } else if (quote == ch && !quoted_field) {
-      ret = OB_INVALID_DATA;
-    } else {
-      field.push_back(ch);
-      if (field.length() > static_cast<size_t>(MAX_FIELD_SIZE)) {
-        ret = OB_SIZE_OVERFLOW;
-      }
-      first_char = false;
-    }
+  switch (record.status) {
+    case file_sql::CsvStatus::Ok: break;
+    case file_sql::CsvStatus::End: return OB_ITER_END;
+    case file_sql::CsvStatus::TooLarge: return OB_SIZE_OVERFLOW;
+    case file_sql::CsvStatus::Io: return OB_IO_ERROR;
+    default: return OB_INVALID_DATA;
   }
-  return ret;
+  fields.reserve(record.fields.size());
+  for (const auto &field : record.fields) {
+    fields.push_back({std::string(field.bytes.begin(), field.bytes.end()), field.quoted});
+  }
+  return OB_SUCCESS;
 }
 
 bool parse_strict_date(const std::string &text, int32_t &date_value)
@@ -699,13 +614,11 @@ int infer_csv_schema(const std::string &path,
   std::unique_ptr<std::streambuf> stream_buffer;
   std::unique_ptr<std::istream> stream;
   std::vector<CsvField> fields;
-  bool has_record = false;
   columns.clear();
   row_count = 0;
   if (OB_FAIL(open_safe_input_stream(path, stream_buffer, stream))) {
     LOG_WARN("failed to safely open csv file", K(ret));
-  } else if (FALSE_IT(consume_csv_bom(*stream))) {
-  } else if (OB_FAIL(read_csv_record(*stream, fields, has_record, delimiter, quote, escape))) {
+  } else if (OB_FAIL(read_csv_record(*stream_buffer, fields, delimiter, quote, escape))) {
     if (OB_ITER_END == ret) {
       ret = OB_INVALID_DATA;
     }
@@ -740,8 +653,7 @@ int infer_csv_schema(const std::string &path,
   }
   while (OB_SUCC(ret)) {
     fields.clear();
-    has_record = false;
-    ret = read_csv_record(*stream, fields, has_record, delimiter, quote, escape);
+    ret = read_csv_record(*stream_buffer, fields, delimiter, quote, escape);
     if (OB_ITER_END == ret) {
       ret = OB_SUCCESS;
       break;
@@ -1254,12 +1166,10 @@ int ObFileScanReader::open_inner()
   }
   current_row_number_ = 0;
   csv_header_read_ = false;
-  if (OB_SUCC(ret) && ObFileFormat::CSV == format_) consume_csv_bom(*stream_);
   if (OB_FAIL(ret)) {
   } else if (ObFileFormat::CSV == format_ && csv_header_) {
     std::vector<CsvField> header;
-    bool has_record = false;
-    if (OB_FAIL(read_csv_record(*stream_, header, has_record,
+    if (OB_FAIL(read_csv_record(*stream_buffer_, header,
                                 csv_delimiter_, csv_quote_, csv_escape_))) {
       LOG_WARN("failed to read csv header", K(ret));
     } else if (header.size() != columns_.size()) {
@@ -1316,11 +1226,10 @@ int ObFileScanReader::get_next_csv_row(std::vector<ObFileCell> &cells)
 {
   int ret = OB_SUCCESS;
   std::vector<CsvField> fields;
-  bool has_record = false;
   cells.assign(columns_.size(), ObFileCell());
   if (!csv_header_read_) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(read_csv_record(*stream_, fields, has_record,
+  } else if (OB_FAIL(read_csv_record(*stream_buffer_, fields,
                                      csv_delimiter_, csv_quote_, csv_escape_))) {
     // return iterator end or parse error
   } else if (fields.size() > columns_.size()) {

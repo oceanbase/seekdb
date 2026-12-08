@@ -351,9 +351,7 @@ int ObDMLStmtPrinter::print_table(const TableItem *table_item,
           }
           OZ (path_obj.print_sql_literal(buf_, buf_len_, *pos_, print_params_));
           if (OB_SUCC(ret) && ObFileFormat::CSV == def.format_) {
-            if (!def.csv_header_) {
-              DATA_PRINTF(", header = false");
-            }
+            DATA_PRINTF(", header = %s", def.csv_header_ ? "true" : "false");
             if (',' != def.csv_delimiter_) {
               DATA_PRINTF(", delim = '%c'", def.csv_delimiter_);
             }
