@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 cxx = { version = "=1.0.202", optional = true }
-serde_json = { version = "=1.0.151" }
+serde_json = { version = "=1.0.157" }
