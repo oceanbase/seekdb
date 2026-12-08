@@ -28,7 +28,7 @@ use crate::{
     OutputColumn, QueryContext, ValueRef,
 };
 
-pub use logical_plan::{BindingWarning, BoundGrouping};
+pub use bound_statement::{BindingWarning, BoundGrouping};
 
 #[derive(Clone, Copy)]
 pub(crate) struct GroupScope<'a> {

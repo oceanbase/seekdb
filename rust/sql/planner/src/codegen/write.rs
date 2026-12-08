@@ -16,7 +16,7 @@ use physical_plan::{
     write::{Assignment, PhysicalWrite, WriteOperation, WriteRows},
     RowSelection,
 };
-use logical_plan::{AssignmentValue, Expression, LogicalWrite};
+use bound_statement::{AssignmentValue, Expression, BoundWrite};
 use sql_types::SqlType;
 
 use super::{Lowering, ProgramError};
@@ -28,14 +28,14 @@ pub struct WriteColumn {
 }
 
 pub fn generate_write(
-    write: LogicalWrite,
+    write: BoundWrite,
     columns: &[WriteColumn],
     selection: RowSelection,
 ) -> Result<PhysicalWrite, ProgramError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
-        LogicalWrite::Insert(rows) => {
+        BoundWrite::Insert(rows) => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
                 let row = row
@@ -52,7 +52,7 @@ pub fn generate_write(
             }
             WriteOperation::Insert(compiled)
         }
-        LogicalWrite::Update {
+        BoundWrite::Update {
             filter,
             assignments,
         } => {
@@ -71,7 +71,7 @@ pub fn generate_write(
                 assignments: updates,
             }
         }
-        LogicalWrite::Delete { filter } => {
+        BoundWrite::Delete { filter } => {
             WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
         }
     };
@@ -83,7 +83,7 @@ pub fn generate_write(
 
 fn select_rows(
     lowering: &mut Lowering<'_>,
-    filter: &[logical_plan::Predicate],
+    filter: &[bound_statement::Predicate],
     selection: RowSelection,
 ) -> Result<WriteRows, ProgramError> {
     let condition = filter
@@ -99,7 +99,7 @@ fn select_rows(
 fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
-    assignment: logical_plan::Assignment,
+    assignment: bound_statement::Assignment,
 ) -> Result<Assignment, ProgramError> {
     let slot = columns
         .iter()

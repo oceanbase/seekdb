@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod aggregate;
-mod logical_plan;
+mod statement;
 mod arithmetic;
 mod array;
 mod bridge;
@@ -100,11 +100,12 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use logical_plan::{
-    BitwiseOperator, BoundQuery, BoundRelation, BoundStatement, BoundTable, BoundValuesColumn,
+pub use statement::BoundStatement;
+pub(crate) use statement::{
+    BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
     BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub use ::logical_plan::{ColumnScope, Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub(crate) use bound_statement::{ColumnScope, Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;

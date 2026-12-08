@@ -19,7 +19,7 @@ use crate::scalar::OperandInput;
 use crate::types::{ColumnType, ScalarType};
 use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
 
-pub use logical_plan::LambdaFunction;
+pub use bound_statement::LambdaFunction;
 
 pub(crate) struct LambdaInput<'sql> {
     function: LambdaFunction,

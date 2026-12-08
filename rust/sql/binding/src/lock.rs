@@ -14,7 +14,7 @@
 
 use parser::query::{LockClause, Query};
 
-pub use logical_plan::{QueryLock};
+pub use bound_statement::{QueryLock};
 
 pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
     Some(match query.lock()? {

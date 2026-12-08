@@ -14,7 +14,7 @@
 
 use parser::{IndexHintKind, Node, NodeKind, query};
 
-pub use logical_plan::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
+pub use bound_statement::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
 
 pub(crate) enum SamplingError {
     InvalidNumber,

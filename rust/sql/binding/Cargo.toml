@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 type-rules = { path = "../type-rules" }
 catalog-metadata = { path = "../../catalog/metadata" }
-logical-plan = { path = "../logical-plan" }
+bound-statement = { path = "../bound-statement" }
 json = { path = "../../libraries/json" }
 logger = { path = "../../runtime/logger" }
 cxx = "=1.0.202"

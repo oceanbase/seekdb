@@ -171,11 +171,11 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 name = "binding"
 version = "0.1.0"
 dependencies = [
+ "bound-statement",
  "catalog-metadata",
  "cxx",
  "json",
  "logger",
- "logical-plan",
  "parser",
  "sql-decimal",
  "sql-types",
@@ -202,6 +202,15 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "bound-statement"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "parser",
+ "sql-types",
+]
 
 [[package]]
 name = "bstr"
@@ -1035,15 +1044,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "logical-plan"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "parser",
- "sql-types",
-]
-
-[[package]]
 name = "logos"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1413,8 +1413,8 @@ dependencies = [
 name = "planner"
 version = "0.1.0"
 dependencies = [
+ "bound-statement",
  "catalog-metadata",
- "logical-plan",
  "physical-plan",
  "row-data",
  "scalar",
@@ -1978,10 +1978,10 @@ name = "sql"
 version = "0.1.0"
 dependencies = [
  "binding",
+ "bound-statement",
  "catalog-metadata",
  "executor",
  "fulltext",
- "logical-plan",
  "parser",
  "physical-plan",
  "planner",

@@ -30,7 +30,7 @@ use crate::{
     ValueRef,
 };
 
-pub use logical_plan::WindowFunction;
+pub use bound_statement::WindowFunction;
 
 pub(crate) trait BindWindow: Sized {
     fn accepts_arguments(self, count: usize) -> bool;
@@ -61,9 +61,9 @@ impl BindWindow for WindowFunction {
     }
 }
 
-pub use logical_plan::Window;
+pub use bound_statement::Window;
 
-pub use logical_plan::BoundWindowSpec;
+pub use bound_statement::BoundWindowSpec;
 
 #[derive(Debug)]
 pub enum WindowError {

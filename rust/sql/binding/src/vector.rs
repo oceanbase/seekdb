@@ -18,9 +18,9 @@ use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
-pub use logical_plan::VectorFunction;
+pub use bound_statement::VectorFunction;
 
-pub use logical_plan::{VectorQueryOptions, VectorQueryOptionError, ApproximateSortStatus, ApproximateSort, BoundApproximate};
+pub use bound_statement::{VectorQueryOptions, VectorQueryOptionError, ApproximateSortStatus, ApproximateSort, BoundApproximate};
 
 pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
     !query.is_approximate()
@@ -278,7 +278,7 @@ pub(crate) enum AnnBindingError {
 
 pub(crate) fn bind_native_ann(
     query: &crate::BoundQuery<'_>,
-) -> Result<logical_plan::AnnOrder, AnnBindingError> {
+) -> Result<bound_statement::AnnOrder, AnnBindingError> {
     use AnnBindingError::{InvalidArgument, Unsupported};
     let approximate = query.approximate.as_ref().ok_or(Unsupported)?;
     if !approximate.sort.as_ref().is_some_and(|sort| {
@@ -304,7 +304,7 @@ pub(crate) fn bind_native_ann(
         _ => return Err(Unsupported),
     };
     let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
-    if literal.form != logical_plan::LiteralForm::Text {
+    if literal.form != bound_statement::LiteralForm::Text {
         return Err(Unsupported);
     }
     let json::Document::Array(values) = json::parse(
@@ -328,5 +328,5 @@ pub(crate) fn bind_native_ann(
     if options.refine_k.is_some() || options.drop_ratio_search.is_some() || options.similarity.is_some() {
         return Err(Unsupported);
     }
-    Ok(logical_plan::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
+    Ok(bound_statement::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
 }

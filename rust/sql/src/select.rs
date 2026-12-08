@@ -17,7 +17,7 @@ use std::{marker::PhantomData, num::NonZeroUsize};
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext};
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
 use executor::{RowEncoder, StatementReader};
-use logical_plan::{Expression, BoundQuery, RelationId, Source, ValueRef};
+use bound_statement::{Expression, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};

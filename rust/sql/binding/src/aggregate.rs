@@ -24,7 +24,7 @@ use crate::{
     QueryContext,
 };
 
-pub use logical_plan::AggregateFunction;
+pub use bound_statement::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
@@ -46,7 +46,7 @@ impl BindAggregate for AggregateFunction {
     }
 }
 
-pub use logical_plan::Aggregate;
+pub use bound_statement::Aggregate;
 
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,

@@ -27,11 +27,11 @@ pub enum OrderParameter {
     Constant,
 }
 
-pub use logical_plan::BoundOrder;
+pub use bound_statement::BoundOrder;
 
-pub use logical_plan::BoundLimit;
+pub use bound_statement::BoundLimit;
 
-pub use logical_plan::LimitValue;
+pub use bound_statement::LimitValue;
 
 pub struct BoundTail {
     pub order: Vec<BoundOrder>,

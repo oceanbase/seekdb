@@ -42,7 +42,7 @@ impl BoundAssignment {
     }
 }
 
-pub use logical_plan::AssignmentValue;
+pub use bound_statement::AssignmentValue;
 
 pub(crate) struct AssignmentInput<'sql> {
     target: &'sql [Node],

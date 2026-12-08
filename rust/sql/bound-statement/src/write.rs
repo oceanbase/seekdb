@@ -24,7 +24,7 @@ pub struct Assignment {
     pub value: AssignmentValue,
 }
 
-pub enum LogicalWrite {
+pub enum BoundWrite {
     Insert(Vec<Vec<Assignment>>),
     Update {
         filter: Vec<Predicate>,

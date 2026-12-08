@@ -32,7 +32,7 @@ use crate::{
     types::{ColumnType, ScalarType},
 };
 
-pub use logical_plan::{BoundCommonTable, CommonTableRef};
+pub use bound_statement::{BoundCommonTable, CommonTableRef};
 
 pub(crate) struct CteScope<'scope, 'sql> {
     entries: CteEntries<'scope, 'sql>,

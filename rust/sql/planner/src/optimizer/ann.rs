@@ -15,7 +15,7 @@
 //! Select a compatible vector index for a bound approximate ordering.
 
 use catalog_metadata::AnnIndex;
-use logical_plan::{Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 

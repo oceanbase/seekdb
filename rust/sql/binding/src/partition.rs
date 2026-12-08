@@ -12,4 +12,4 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use logical_plan::{PartitionSelection};
+pub use bound_statement::{PartitionSelection};

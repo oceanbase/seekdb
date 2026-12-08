@@ -18,7 +18,7 @@ use crate::{
     BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     Predicate, StatementContext,
 };
-use logical_plan::{Assignment, LogicalWrite};
+use bound_statement::{Assignment, BoundWrite};
 
 pub enum WriteKind {
     Insert,
@@ -82,7 +82,7 @@ impl WriteTarget<'_> {
         sql: &'sql [u8],
         context: StatementContext<'sql>,
         catalog: &C,
-    ) -> Result<Option<LogicalWrite>, BindError<C::Error>> {
+    ) -> Result<Option<BoundWrite>, BindError<C::Error>> {
         let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
             return Ok(None);
         };
@@ -121,7 +121,7 @@ impl WriteTarget<'_> {
                             .collect(),
                     );
                 }
-                LogicalWrite::Insert(rows)
+                BoundWrite::Insert(rows)
             }
             BoundStatement::Update(update) => {
                 let Some(filter) = filter(update.filter?) else {
@@ -135,7 +135,7 @@ impl WriteTarget<'_> {
                         value: assignment.value,
                     })
                     .collect();
-                LogicalWrite::Update {
+                BoundWrite::Update {
                     filter,
                     assignments,
                 }
@@ -144,7 +144,7 @@ impl WriteTarget<'_> {
                 let Some(filter) = filter(delete.filter?) else {
                     return Ok(None);
                 };
-                LogicalWrite::Delete { filter }
+                BoundWrite::Delete { filter }
             }
             _ => return Ok(None),
         }))

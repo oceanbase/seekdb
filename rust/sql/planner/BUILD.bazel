@@ -11,7 +11,7 @@ rust_library(
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/expr:scalar",
-        "//rust/sql/logical-plan:logical_plan",
+        "//rust/sql/bound-statement:bound_statement",
         "//rust/sql/physical-plan:physical_plan",
     ],
 )

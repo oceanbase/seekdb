@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use logical_plan::{Expression, LogicalOperator, BoundQuery, Predicate, Source};
+use bound_statement::{Expression, LogicalOperator, BoundQuery, Predicate, Source};
 
 pub(crate) fn query(query: &mut BoundQuery<'_>) {
     conditions(&mut query.filter);

@@ -22,7 +22,7 @@ mod optimizer;
 pub use codegen::{prepare_point, GeneratedQuery, ProgramError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
-use logical_plan::{BoundQuery, LogicalWrite};
+use bound_statement::{BoundQuery, BoundWrite};
 use physical_plan::{write::PhysicalWrite, RowSelection};
 
 pub fn plan_table<'sql, C: TableIndexes>(
@@ -46,10 +46,10 @@ pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
     Ok(codegen::generate(plan, inputs)?)
 }
 
-pub fn plan_write(write: LogicalWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, ProgramError> {
+pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, ProgramError> {
     let selection = match &write {
-        LogicalWrite::Insert(_) => RowSelection::Full,
-        LogicalWrite::Update { filter, .. } | LogicalWrite::Delete { filter } => {
+        BoundWrite::Insert(_) => RowSelection::Full,
+        BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             optimizer::primary_key_lookup(filter, columns.first().map(|column| column.id))
                 .map_or(RowSelection::Full, RowSelection::PrimaryKey)
         }

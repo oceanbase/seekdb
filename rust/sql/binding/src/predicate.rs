@@ -22,11 +22,11 @@ use crate::{
     QueryContext, ValueRef,
 };
 
-pub use logical_plan::Comparison;
+pub use bound_statement::Comparison;
 
-pub use logical_plan::LogicalOperator;
+pub use bound_statement::LogicalOperator;
 
-pub use logical_plan::Predicate;
+pub use bound_statement::Predicate;
 
 pub(crate) struct ImplicitLikeEscape {
     pub(crate) text: &'static [u8],
@@ -446,7 +446,7 @@ pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 
-pub use logical_plan::same_comparison_type;
+pub use bound_statement::same_comparison_type;
 
 
 fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {

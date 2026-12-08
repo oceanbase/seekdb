@@ -22,13 +22,13 @@ pub enum ParameterLookup {
     Unsupported,
 }
 
-pub use logical_plan::ParameterType;
+pub use bound_statement::ParameterType;
 
-pub use logical_plan::BoundParameter;
+pub use bound_statement::BoundParameter;
 
 pub trait ParameterFacts {
     fn parameter(&self, index: usize) -> ParameterLookup;
     fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate>;
 }
 
-pub use logical_plan::ProjectionTemplate;
+pub use bound_statement::ProjectionTemplate;

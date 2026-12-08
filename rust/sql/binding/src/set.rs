@@ -31,7 +31,7 @@ use crate::{
     types::ScalarType,
 };
 
-pub use logical_plan::{BoundSet, SetInput, SetBranch};
+pub use bound_statement::{BoundSet, SetInput, SetBranch};
 
 pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     query: Query<'sql>,

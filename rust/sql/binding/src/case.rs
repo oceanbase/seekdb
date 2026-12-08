@@ -19,7 +19,7 @@ use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_in
 use crate::types::{ColumnType, ScalarType};
 use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
 
-pub use logical_plan::BoundCase;
+pub use bound_statement::BoundCase;
 
 pub(crate) trait BindCase: Sized {
     fn bind_parts<T, E>(

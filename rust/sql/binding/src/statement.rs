@@ -16,8 +16,8 @@
 
 use crate::{BoundCommonTable, BoundDelete, BoundInsert, BoundUpdate, Predicate};
 
-pub type Source = logical_plan::Source<Predicate>;
-pub type Sources = logical_plan::Sources<Predicate>;
+pub type Source = bound_statement::Source<Predicate>;
+pub type Sources = bound_statement::Sources<Predicate>;
 
 pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),
@@ -33,10 +33,10 @@ pub struct BoundWriteFrom<'sql> {
     pub subqueries: Vec<BoundQuery<'sql>>,
 }
 
-pub use logical_plan::{BoundQuery, BoundValuesColumn, BoundRelation, BoundTable};
+pub use bound_statement::{BoundQuery, BoundValuesColumn, BoundRelation, BoundTable};
 
-pub use logical_plan::OutputColumn;
+pub use bound_statement::OutputColumn;
 
-pub use logical_plan::ConcatSyntax;
+pub use bound_statement::ConcatSyntax;
 
-pub use logical_plan::BitwiseOperator;
+pub use bound_statement::BitwiseOperator;

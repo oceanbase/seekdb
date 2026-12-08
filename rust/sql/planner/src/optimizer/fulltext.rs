@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use catalog_metadata::FulltextIndex;
-use logical_plan::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::{column::ScalarType, IntegerType};
 
 use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
@@ -52,7 +52,7 @@ pub(crate) fn optimize_fulltext<'sql, I>(
     })
 }
 
-pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(logical_plan::ColumnRef, &[u8])> {
+pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(bound_statement::ColumnRef, &[u8])> {
     let [Predicate::Truth(Expression::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
         filter else {
         return None;

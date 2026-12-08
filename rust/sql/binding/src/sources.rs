@@ -20,7 +20,7 @@ use std::{
 };
 
 use crate::{Source, SourceId, Sources};
-use logical_plan::{CoalescedColumn, JoinKey};
+use bound_statement::{CoalescedColumn, JoinKey};
 
 use parser::{
     query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
@@ -71,7 +71,7 @@ impl GeneratedSourceKind {
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
-pub use logical_plan::{JsonTableName, JsonTableColumn, BoundJsonTable};
+pub use bound_statement::{JsonTableName, JsonTableColumn, BoundJsonTable};
 
 pub(crate) fn bind_json_table_columns(
     table: &Node,
@@ -1227,11 +1227,11 @@ impl<'sql> JoinInput<'sql> {
             table.null_extended = true;
         }
         let kind = match kind {
-            JoinKind::Inner => logical_plan::JoinKind::Inner,
-            JoinKind::Straight => logical_plan::JoinKind::Straight,
-            JoinKind::Left => logical_plan::JoinKind::Left,
-            JoinKind::Right => logical_plan::JoinKind::Right,
-            JoinKind::Full => logical_plan::JoinKind::Full,
+            JoinKind::Inner => bound_statement::JoinKind::Inner,
+            JoinKind::Straight => bound_statement::JoinKind::Straight,
+            JoinKind::Left => bound_statement::JoinKind::Left,
+            JoinKind::Right => bound_statement::JoinKind::Right,
+            JoinKind::Full => bound_statement::JoinKind::Full,
             _ => return Ok(None),
         };
         Ok(Some(Source::Join {

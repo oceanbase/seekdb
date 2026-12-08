@@ -81,7 +81,7 @@ pub(crate) fn name_case_collation(
     }
 }
 
-pub use logical_plan::CastOutput;
+pub use bound_statement::CastOutput;
 
 pub(crate) fn cast_target_collation(
     target: CastTarget,

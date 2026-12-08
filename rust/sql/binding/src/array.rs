@@ -24,7 +24,7 @@ use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 const COLLECTION_COLLATION: u16 = 46;
 const MAX_COLLECTION_LENGTH: i32 = 536_870_911;
 
-pub use logical_plan::ArrayFunction;
+pub use bound_statement::ArrayFunction;
 
 pub(crate) trait BindArray: Sized {
     fn read(node: &Node) -> Option<(Self, &[Node])>;

@@ -30,7 +30,7 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
     }
 }
 
-pub use logical_plan::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
+pub use bound_statement::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
 pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E>> {
     match target {

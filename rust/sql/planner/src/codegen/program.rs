@@ -21,7 +21,7 @@ use scalar::{
 };
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
-use logical_plan::{
+use bound_statement::{
     ArithmeticOperator, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };

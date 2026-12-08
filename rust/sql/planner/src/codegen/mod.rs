@@ -22,7 +22,7 @@ use physical_plan::{
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use logical_plan::{Expression, BoundQuery, Predicate};
+use bound_statement::{Expression, BoundQuery, Predicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{
@@ -32,7 +32,7 @@ use sql_types::{
 
 pub struct GeneratedQuery<'sql, T, I> {
     pub root: PhysicalQuery<T, I>,
-    pub projection: Vec<logical_plan::OutputColumn<'sql>>,
+    pub projection: Vec<bound_statement::OutputColumn<'sql>>,
 }
 
 pub(super) fn generate<'sql, T, I, const N: usize>(
@@ -40,7 +40,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
     inputs: [(T, &[u64]); N],
 ) -> Result<GeneratedQuery<'sql, T, I>, ProgramError> {
     let mut inputs = inputs.map(Some);
-    let mut take_input = |logical_plan::RelationId(relation)| {
+    let mut take_input = |bound_statement::RelationId(relation)| {
         inputs
             .get_mut(relation)
             .and_then(Option::take)
@@ -101,7 +101,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 outer_slot,
                 index,
             };
-            let Some(logical_plan::Source::Join { conditions, .. }) =
+            let Some(bound_statement::Source::Join { conditions, .. }) =
                 plan.query.sources.get(conditions)
             else {
                 return Err(ProgramError::Unsupported);
@@ -222,7 +222,7 @@ pub use write::{generate_write, WriteColumn};
 
 #[cfg(test)]
 mod tests {
-    use logical_plan::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
+    use bound_statement::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
     use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
     use row_data::Value;
     use super::Lowering;

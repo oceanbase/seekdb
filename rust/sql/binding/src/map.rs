@@ -18,7 +18,7 @@ use crate::Expression;
 use crate::array::{collection_type, constructor_type};
 use crate::types::{ArrayElement, ColumnType, ScalarType};
 
-pub use logical_plan::MapFunction;
+pub use bound_statement::MapFunction;
 
 pub(crate) trait BindMap: Sized {
     fn read(node: &Node) -> Option<(Self, &[Node])>;

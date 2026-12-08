@@ -22,9 +22,9 @@ use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
-pub use logical_plan::ArithmeticOperator;
+pub use bound_statement::ArithmeticOperator;
 
-pub use logical_plan::Arithmetic;
+pub use bound_statement::Arithmetic;
 
 pub(crate) trait BindArithmeticOperator: Sized {
     fn from_syntax(operator: BinaryOperator) -> Option<Self>;
