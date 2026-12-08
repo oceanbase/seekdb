@@ -1,4 +1,12 @@
 load(":build_settings.bzl", "bool_flag")
+load(":rust_dependencies.bzl", "rust_dependency_check")
+
+rust_dependency_check(
+    name = "rust_dependency_check",
+    graph = "@rust_workspace_metadata//:dependencies.json",
+    policy = "rust_dependencies.txt",
+    visibility = ["//rust/service/seekdb-rust:__pkg__"],
+)
 
 exports_files([
     "build_metadata.py",

@@ -50,6 +50,7 @@ rust_static_library(
     crate_name = "seekdb_rust",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
+    compile_data = ["//bazel:rust_dependency_check"],
     edition = crate_edition(),
     version = "0.1.0",
     crate_features = select({
@@ -78,7 +79,7 @@ rust_static_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     version = "0.1.0",
-    compile_data = [":server_build_identity.txt"],
+    compile_data = [":server_build_identity.txt", "//bazel:rust_dependency_check"],
     crate_features = ["default", "native-network", "native-http"],
     rustc_env = startup_logging_env({
         "PRODUCT_VERSION": VERSION,

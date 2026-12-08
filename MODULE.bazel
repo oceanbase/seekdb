@@ -20,6 +20,13 @@ rust.toolchain(versions = [])
 installed_rust_repository = use_repo_rule("//bazel:rust_toolchain.bzl", "installed_rust_repository")
 installed_rust_repository(name = "rust_native")
 register_toolchains("@rust_native//:all")
+rust_workspace_repository = use_repo_rule("//bazel:rust_dependencies.bzl", "rust_workspace_repository")
+rust_workspace_repository(
+    name = "rust_workspace_metadata",
+    cargo_sdk = "@rust_native//:BUILD.bazel",
+    lockfile = "//:Cargo.lock",
+    manifest = "//:Cargo.toml",
+)
 installed_rust_repository(name = "rust_wasm", kind = "wasm")
 register_toolchains("@rust_wasm//:all")
 wasm_std_repository = use_repo_rule("//bazel:rust_toolchain.bzl", "wasm_std_repository")

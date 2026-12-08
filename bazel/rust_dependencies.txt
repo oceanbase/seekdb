@@ -1,0 +1,54 @@
+# Approved direct dependencies between packages in the root Cargo workspace.
+# Each row lists a package and its dependencies. dev/ and build/ identify non-normal dependencies.
+# Platform-specific dependencies count under their Cargo dependency kind.
+binding: bound-statement catalog-metadata json logger parser sql-decimal sql-types
+bound-statement: catalog-metadata sql-types
+catalog-metadata: sql-types
+compression:
+config: kv local
+crypto:
+executor: fulltext physical-plan row-data scalar
+file-io:
+fulltext: fulltext-query
+fulltext-analysis:
+fulltext-query:
+http-client:
+in-process: file-io
+json:
+kv: file-io
+local: file-io kv
+logger: file-io
+math:
+micro-block:
+mvt:
+mysql-service: compression config nio row-data sql-session sql-types
+nio:
+number-parser:
+parser: sql-types
+path-utils:
+physical-plan: scalar
+pl-runtime: parser row-data scalar sql-decimal sql-types
+planner: bound-statement catalog-metadata physical-plan row-data scalar sql-types
+prost-codegen:
+regex-engine:
+row-data: sql-decimal sql-types
+rpc:
+scalar: row-data sql-decimal sql-types
+seekdb-rust: binding compression config crypto file-io fulltext fulltext-analysis fulltext-query http-client in-process json local logger math micro-block mvt mysql-service number-parser parser path-utils pl-runtime regex-engine scalar spatial-covering sql-command sql-session standby-rpc storage-io table-access tmp-file uuid-generator vector-engine vector-kernels wal xml-parser
+spatial-covering:
+sql: binding bound-statement catalog-metadata dev/fulltext executor parser physical-plan planner row-data scalar sql-types
+sql-command: config parser sql-decimal sql-types
+sql-decimal:
+sql-session: catalog-metadata executor fulltext logger physical-plan row-data scalar sql sql-types table-access table-scan transactions
+sql-types: sql-decimal
+standby-rpc: rpc
+storage-io: file-io local
+table-access: catalog-metadata json sql-decimal sql-types table-scan transactions
+table-scan: row-data sql-types
+tmp-file: file-io
+transactions:
+uuid-generator:
+vector-engine: vector-kernels
+vector-kernels:
+wal: file-io
+xml-parser:
