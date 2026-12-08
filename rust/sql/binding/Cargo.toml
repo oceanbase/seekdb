@@ -13,5 +13,4 @@ logger = { path = "../../runtime/logger" }
 cxx = "=1.0.202"
 parser = { path = "../parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
-scalar = { path = "../expr" }
 sql-types = { path = "../../shared/sql-types" }

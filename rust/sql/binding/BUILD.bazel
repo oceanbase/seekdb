@@ -22,7 +22,6 @@ rust_library(
         "//rust/sql/parser:parser",
         "//rust/sql/type-rules:type_rules",
         "//rust/shared/sql-decimal:sql_decimal",
-        "//rust/sql/expr:scalar",
         "//rust/shared/sql-types:sql_types",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),

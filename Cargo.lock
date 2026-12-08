@@ -177,7 +177,6 @@ dependencies = [
  "logger",
  "logical-plan",
  "parser",
- "scalar",
  "sql-decimal",
  "sql-types",
  "type-rules",

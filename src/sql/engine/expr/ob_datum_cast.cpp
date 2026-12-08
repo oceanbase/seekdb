@@ -621,24 +621,6 @@ static OB_INLINE int common_int_year(const ObExpr &expr,
   return common_int_year(expr, in_val, res_datum, warning);
 }
 
-static OB_INLINE bool is_smallint_column_conversion(const ObExpr &expr, const ObObjType type)
-{
-  return CM_IS_COLUMN_CONVERT(expr.extra_) && expr.datum_meta_.type_ == type;
-}
-
-template <typename Input, typename Output>
-static OB_INLINE int smallint_assignment_check(const Input input, Output &output)
-{
-  const auto result = binding::assign_smallint(static_cast<uint64_t>(input),
-      std::is_unsigned<Input>::value, std::is_unsigned<Output>::value);
-  using Status = binding::SmallintAssignmentStatus;
-  if (result.status == Status::Invalid) {
-    return OB_ERR_UNEXPECTED;
-  }
-  output = static_cast<Output>(result.value);
-  return result.status == Status::OutOfRange ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
-}
-
 static OB_INLINE int common_uint_int(const ObExpr &expr,
                                      const ObObjType &out_type,
                                      uint64_t in_val,
@@ -2426,8 +2408,7 @@ CAST_FUNC_NAME(int, int)
   {
     DEF_IN_OUT_TYPE();
     int64_t val_int = child_res->get_int();
-    if (in_type > out_type && CAST_FAIL(is_smallint_column_conversion(expr, ObSmallIntType)
-        ? smallint_assignment_check(val_int, val_int) : int_range_check(out_type, val_int, val_int))) {
+    if (in_type > out_type && CAST_FAIL(int_range_check(out_type, val_int, val_int))) {
     } else {
       res_datum.set_int(val_int);
       log_integer_range_warning(expr, ctx, warning);
@@ -2446,8 +2427,7 @@ CAST_FUNC_NAME(int, uint)
       ObObjType out_type = expr.datum_meta_.type_;
       DEF_IN_OUT_VAL(int64_t, uint64_t, static_cast<uint64_t>(in_val));
       if (CM_NEED_RANGE_CHECK(expr.extra_) &&
-          CAST_FAIL(is_smallint_column_conversion(expr, ObUSmallIntType)
-              ? smallint_assignment_check(in_val, out_val) : uint_range_check(out_type, in_val, out_val))) {
+          CAST_FAIL(uint_range_check(out_type, in_val, out_val))) {
       } else {
         res_datum.set_uint(out_val);
         log_integer_range_warning(expr, ctx, warning);
@@ -2684,11 +2664,7 @@ CAST_FUNC_NAME(uint, int)
     const uint64_t in_val = child_res->get_uint();
     int64_t out_val = 0;
     int warning = OB_SUCCESS;
-    if (CM_NEED_RANGE_CHECK(expr.extra_) && is_smallint_column_conversion(expr, ObSmallIntType)) {
-      ret = get_cast_ret(expr.extra_, smallint_assignment_check(in_val, out_val), warning);
-    } else {
-      ret = common_uint_int(expr, expr.datum_meta_.type_, in_val, ctx, out_val, warning);
-    }
+    ret = common_uint_int(expr, expr.datum_meta_.type_, in_val, ctx, out_val, warning);
     if (OB_SUCC(ret)) {
       res_datum.set_int(out_val);
       log_integer_range_warning(expr, ctx, warning);
@@ -2704,8 +2680,7 @@ CAST_FUNC_NAME(uint, uint)
     DEF_IN_OUT_TYPE();
     uint64_t in_val = child_res->get_uint();
     if (in_type > out_type &&
-        CAST_FAIL(is_smallint_column_conversion(expr, ObUSmallIntType)
-            ? smallint_assignment_check(in_val, in_val) : uint_upper_check(out_type, in_val))) {
+        CAST_FAIL(uint_upper_check(out_type, in_val))) {
     } else {
       res_datum.set_uint(in_val);
       log_integer_range_warning(expr, ctx, warning);
