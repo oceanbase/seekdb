@@ -71,7 +71,9 @@ impl<'a> Lowering<'a> {
     pub fn expression(&mut self, expression: &Expression) -> Result<NodeId, ProgramError> {
         let node = match expression {
             Expression::Null => Node::Constant(Value::Null),
-            Expression::Parameter(BoundParameter::Prepare { index } | BoundParameter::Value { index, .. }) =>
+            Expression::Parameter(BoundParameter::Prepare { index, expected }) =>
+                Node::Parameter { slot: *index, expected: *expected },
+            Expression::Parameter(BoundParameter::Value { index, .. }) =>
                 Node::Parameter { slot: *index, expected: None },
             Expression::Boolean(value) => Node::Constant(Truth::from(*value).into()),
             Expression::SignedInteger { value, .. } => Node::Constant(Value::Signed(*value)),
@@ -133,14 +135,6 @@ impl<'a> Lowering<'a> {
         Ok(self.push(node))
     }
 
-    fn operand(&mut self, expression: &Expression, peer: &Expression) -> Result<NodeId, ProgramError> {
-        let id = self.expression(expression)?;
-        if let Node::Parameter { expected, .. } = &mut self.nodes[id] {
-            *expected = super::output_column(peer).ok().map(|column| column.ty);
-        }
-        Ok(id)
-    }
-
     pub fn predicate(&mut self, predicate: &Predicate) -> Result<NodeId, ProgramError> {
         let node = match predicate {
             Predicate::Compare {
@@ -157,15 +151,14 @@ impl<'a> Lowering<'a> {
                     BoundComparison::Greater => Comparison::Gt,
                     BoundComparison::GreaterEqual => Comparison::Ge,
                 };
-                let left_id = self.operand(left, right)?;
-                let right = self.operand(right, left)?;
-                let left = left_id;
+                let left = self.expression(left)?;
+                let right = self.expression(right)?;
                 Node::Binary(BinaryOp::Compare(operator), left, right)
             }
             Predicate::Between { subject, lower, upper, negated } => Node::Between {
                 input: self.expression(subject)?,
-                lower: self.operand(lower, subject)?,
-                upper: self.operand(upper, subject)?,
+                lower: self.expression(lower)?,
+                upper: self.expression(upper)?,
                 collation: None,
                 fixed_scales: [None, None],
                 negated: *negated,

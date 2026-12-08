@@ -24,11 +24,7 @@ use physical_plan::{
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, Expression, BoundQuery, Predicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
-use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
-use sql_types::{
-    BinaryStringType, DecimalType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
-    TextCollation, TextType,
-};
+use sql_types::{BinaryStringType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 
 pub struct GeneratedQuery<'sql, T, I> {
     pub root: PhysicalQuery<T, I>,
@@ -261,33 +257,7 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
     } else {
         CollationCoercibility::Implicit
     };
-    let logical = match ty.scalar {
-        ScalarType::Integer(IntegerType::Signed(width)) => {
-            SqlType::Integer(IntegerType::Signed(width))
-        }
-        ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
-            u8::try_from(ty.precision).map_err(|_| ProgramError::Unsupported)?,
-            u8::try_from(ty.scale).map_err(|_| ProgramError::Unsupported)?,
-        ).map_err(|_| ProgramError::Unsupported)?),
-        ScalarType::Character | ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
-            let text = CharacterType {
-                max_chars: ty.length as u32,
-                text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
-            };
-            if ty.scalar == ScalarType::Character {
-                SqlType::Char(text)
-            } else {
-                SqlType::Varchar(text)
-            }
-        }
-        ScalarType::Varchar if ty.collation == BINARY_COLLATION => {
-            SqlType::Varbinary(BinaryStringType {
-                max_bytes: ty.length as u32,
-                coercibility,
-            })
-        }
-        _ => return Err(ProgramError::Unsupported),
-    };
+    let logical = ty.native_sql_type(coercibility).ok_or(ProgramError::Unsupported)?;
     result(logical, ty.nullable)
 }
 

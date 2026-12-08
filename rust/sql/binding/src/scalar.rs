@@ -760,7 +760,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
-                    ParameterLookup::Prepare => BoundParameter::Prepare { index },
+                    ParameterLookup::Prepare => BoundParameter::Prepare { index, expected: None },
                     ParameterLookup::Value(ty) => BoundParameter::Value { index, ty },
                     ParameterLookup::Missing => return Err(BindError::MissingParameter),
                     ParameterLookup::Unsupported => return Ok(None),

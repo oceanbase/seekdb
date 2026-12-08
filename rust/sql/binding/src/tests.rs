@@ -1041,7 +1041,7 @@ fn generator_binds_numeric_literals_and_parameters_at_prepare() {
     let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
     assert!(matches!(integer, Expression::SignedInteger { value: -1, .. }));
     let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
-    assert!(matches!(parameter, Expression::Parameter(BoundParameter::Prepare { index: 0 })));
+    assert!(matches!(parameter, Expression::Parameter(BoundParameter::Prepare { index: 0, .. })));
 }
 
 #[test]
@@ -2213,11 +2213,11 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     .unwrap();
     assert!(matches!(
         bound.projection[0].expression,
-        Expression::Parameter(BoundParameter::Prepare { index: 0 })
+        Expression::Parameter(BoundParameter::Prepare { index: 0, .. })
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        Expression::Parameter(BoundParameter::Prepare { index: 1 })
+        Expression::Parameter(BoundParameter::Prepare { index: 1, .. })
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
     assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
@@ -2280,7 +2280,10 @@ fn binds_native_literals_and_parameters_in_predicates() {
         bound.filter.as_slice(),
         [
             Predicate::Compare {
-                right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+                right: Expression::Parameter(BoundParameter::Prepare {
+                    index: 0,
+                    expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
+                }),
                 ..
             },
             Predicate::Compare {
@@ -2293,6 +2296,36 @@ fn binds_native_literals_and_parameters_in_predicates() {
             },
         ]
     ));
+}
+
+#[test]
+fn binds_parameter_expectations_before_range_and_membership_rewrites() {
+    for sql in [
+        b"SELECT Id FROM db.tab WHERE Id BETWEEN ? AND ?".as_slice(),
+        b"SELECT Id FROM db.tab WHERE Id IN (?, ?)",
+    ] {
+        let parsed = parse_query(sql);
+        let bound = bind_native_read(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+            .unwrap()
+            .unwrap();
+        let [predicate] = bound.filter.as_slice() else {
+            panic!("expected one bound predicate");
+        };
+        let parameters = match predicate {
+            Predicate::Between { lower, upper, .. } => [lower, upper],
+            Predicate::Membership { values, .. } => [&values[0], &values[1]],
+            _ => panic!("expected a range or membership predicate before planning"),
+        };
+        for (slot, parameter) in parameters.into_iter().enumerate() {
+            assert!(matches!(
+                parameter,
+                Expression::Parameter(BoundParameter::Prepare {
+                    index,
+                    expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
+                }) if *index == slot
+            ));
+        }
+    }
 }
 
 #[test]
@@ -2322,7 +2355,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
             BoundAssignment {
                 target: ColumnRef { id: 19, .. },
                 value: AssignmentValue::Scalar(Expression::Parameter(BoundParameter::Prepare {
-                    index: 0
+                    index: 0, ..
                 })),
             },
             BoundAssignment {
@@ -2507,9 +2540,9 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     };
     assert!(matches!(operation.left, Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
     let limit = query.limit.unwrap();
-    assert!(matches!(limit.count.expression, Expression::Parameter(BoundParameter::Prepare { index: 1 })));
+    assert!(matches!(limit.count.expression, Expression::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
-    assert!(matches!(offset.expression, Expression::Parameter(BoundParameter::Prepare { index: 0 })));
+    assert!(matches!(offset.expression, Expression::Parameter(BoundParameter::Prepare { index: 0, .. })));
     assert!(limit.count.cast_signed && offset.cast_signed);
 }
 
@@ -2546,7 +2579,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         &query.having[1],
         Predicate::Compare {
             left: Expression::OutputColumn { index: 1, .. },
-            right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+            right: Expression::Parameter(BoundParameter::Prepare { index: 0, .. }),
             ..
         }
     ));

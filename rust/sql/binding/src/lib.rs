@@ -46,6 +46,7 @@ mod set;
 mod sources;
 mod tail;
 mod temporal;
+mod type_rules;
 pub use sql_types::column as types;
 mod update;
 mod values;

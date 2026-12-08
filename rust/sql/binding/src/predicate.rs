@@ -16,7 +16,7 @@ use parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::ScalarType;
+use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range};
 use crate::{
     BindError, ColumnScope, Expression,
     QueryContext, ValueRef,
@@ -327,7 +327,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Compare(operator, [left, right]) => {
                 let row_comparison = matches!(left, OperandInput::Subquery(_) | OperandInput::Row(_))
                     && matches!(right, OperandInput::Subquery(_) | OperandInput::Row(_));
-                let (left, right) = if row_comparison {
+                let (mut left, mut right) = if row_comparison {
                     let Some(left) = left.bind_comparison_operand(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
@@ -341,7 +341,7 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
-                if !comparable_expressions(&left, &right) {
+                if !bind_comparison(&mut left, &mut right) {
                     return Ok(None);
                 }
                 Predicate::Compare {
@@ -361,15 +361,16 @@ impl<'sql> PredicateInput<'sql> {
                 }
             }
             Self::Membership(subject, list, negated) => {
-                let subject = bind!(subject);
+                let mut subject = bind!(subject);
                 let mut values = Vec::with_capacity(list.len());
                 for input in list {
-                    let value = bind!(input);
-                    if !comparable_membership_operands(&subject, &value) {
+                    let mut value = bind!(input);
+                    if !bind_membership_item(&subject, &mut value) {
                         return Ok(None);
                     }
                     values.push(value);
                 }
+                bind_membership_subject(&mut subject, &values);
                 if context.defer_predicate_rewrite {
                     Predicate::Membership { subject, values, negated: *negated }
                 } else {
@@ -385,10 +386,8 @@ impl<'sql> PredicateInput<'sql> {
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
             }
             Self::Between([subject, lower, upper], negated) => {
-                let (subject, lower, upper) = (bind!(subject), bind!(lower), bind!(upper));
-                if !comparable_expressions(&subject, &lower)
-                    || !comparable_expressions(&subject, &upper)
-                {
+                let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
+                if !bind_range(&mut subject, &mut lower, &mut upper) {
                     return Ok(None);
                 }
                 if context.defer_predicate_rewrite {
@@ -399,20 +398,6 @@ impl<'sql> PredicateInput<'sql> {
             }
         };
         Ok(Some(predicate))
-    }
-}
-
-fn comparable_membership_operands(left: &Expression, right: &Expression) -> bool {
-    match (left, right) {
-        (Expression::Row(left), Expression::Row(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| comparable_expressions(left, right))
-        }
-        (Expression::Row(_), _) | (_, Expression::Row(_)) => false,
-        _ => comparable_expressions(left, right),
     }
 }
 
@@ -480,46 +465,4 @@ impl<'sql> Conditions<'sql> {
         }
         Ok(Some(result))
     }
-}
-
-pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
-    let (left, right) = (left.ty(), right.ty());
-    same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
-}
-
-pub use bound_statement::same_comparison_type;
-
-
-fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
-    // Explicit predicates use the operator's coercion of labels or numeric values.
-    let comparable = |other: ScalarType| {
-        other.is_enum_or_set()
-            || other.is_numeric()
-            || matches!(other, ScalarType::Character | ScalarType::Varchar)
-    };
-    (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
-}
-
-fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
-    let left_explicit = matches!(left, Expression::Collate { .. });
-    let right_explicit = matches!(right, Expression::Collate { .. });
-    let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
-        return true;
-    };
-    same_comparison_type(left, right)
-        || enum_set_comparison(left.scalar, right.scalar)
-        || (left_explicit != right_explicit
-            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character)
-            && matches!(right.scalar, ScalarType::Varchar | ScalarType::Character)
-            && crate::scalar::same_utf8mb4_charset(left.collation, right.collation))
-        || (left.scalar.is_numeric() && right.scalar.is_numeric())
-        || (left.scalar == right.scalar && left.collation == right.collation
-            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character))
-        || (left.scalar == right.scalar
-            && matches!(left.scalar, ScalarType::Time | ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp))
-        || (left.collation == crate::types::BINARY_COLLATION && right.collation == crate::types::BINARY_COLLATION && matches!(
-            (left.scalar, right.scalar),
-            (ScalarType::HexString, ScalarType::Varchar | ScalarType::Character)
-                | (ScalarType::Varchar | ScalarType::Character, ScalarType::HexString)
-        ))
 }

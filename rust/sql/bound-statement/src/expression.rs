@@ -23,6 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
+    SqlType,
 };
 
 use crate::{BoundLiteral, ColumnRef, ValueRef};
@@ -360,7 +361,7 @@ pub enum VectorFunction {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum BoundParameter {
-    Prepare { index: usize },
+    Prepare { index: usize, expected: Option<SqlType> },
     Value { index: usize, ty: ParameterType },
 }
 

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use crate::{
+    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlType,
+    TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
@@ -32,6 +34,31 @@ pub struct ColumnType {
 }
 
 impl ColumnType {
+    /// Convert the catalog type families supported by the native SQL planner.
+    pub fn native_sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
+        Some(match self.scalar {
+            ScalarType::Integer(Signed(width)) => SqlType::Integer(Signed(width)),
+            ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
+                u8::try_from(self.precision).ok()?,
+                u8::try_from(self.scale).ok()?,
+            ).ok()?),
+            ScalarType::Character | ScalarType::Varchar if self.collation == UTF8MB4_GENERAL_CI => {
+                let ty = CharacterType {
+                    max_chars: u32::try_from(self.length).ok()?,
+                    text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
+                };
+                if self.scalar == ScalarType::Character { SqlType::Char(ty) } else { SqlType::Varchar(ty) }
+            }
+            ScalarType::Varchar if self.collation == BINARY_COLLATION => {
+                SqlType::Varbinary(BinaryStringType {
+                    max_bytes: u32::try_from(self.length).ok()?,
+                    coercibility,
+                })
+            }
+            _ => return None,
+        })
+    }
+
     pub fn enum_set_labels(self) -> Self {
         if !self.scalar.is_enum_or_set() {
             return self;

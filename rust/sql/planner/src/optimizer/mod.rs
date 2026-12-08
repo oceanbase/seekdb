@@ -166,7 +166,7 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
 fn key_operand(expression: &Expression) -> Option<KeyOperand> {
     match expression {
         Expression::SignedInteger { value, .. } => Some(KeyOperand::Signed(*value)),
-        Expression::Parameter(BoundParameter::Prepare { index } | BoundParameter::Value { index, .. }) =>
+        Expression::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
             Some(KeyOperand::Parameter(*index)),
         _ => None,
     }

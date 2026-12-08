@@ -28,7 +28,8 @@ use parser::{
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
-use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
+use crate::predicate::{Comparison, Conditions, Predicate};
+use crate::type_rules::comparable_columns;
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
