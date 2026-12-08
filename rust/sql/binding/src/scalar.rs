@@ -941,7 +941,9 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::StringLength(kind, name, _) => {
-                        let Some(ty) = string_length_type(*kind, &values[0]) else { return Ok(None) };
+                        let [value] = values.as_mut_slice() else { return Ok(None) };
+                        let Some(ty) = string_length_type(*kind, value) else { return Ok(None) };
+                        crate::type_rules::bind_string_parameter(value, context.connection_collation);
                         Expression::StringLength {
                             kind: *kind, name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty,
                         }
@@ -1303,8 +1305,13 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
             return Some(None);
         }
         true
+    } else if matches!(input, Expression::Parameter(BoundParameter::Prepare { .. })) {
+        true
     } else {
-        let ty = input.scalar_type()?;
+        let ty = input.scalar_type().or_else(|| match input {
+            Expression::Negate(value) => value.scalar_type(),
+            _ => None,
+        })?;
         match ty.scalar {
             Varchar | Character | HexString | TinyText | Text | MediumText | LongText | Enum | Set
             | Integer(_) | Decimal | CompactDecimal | UnsignedDecimal

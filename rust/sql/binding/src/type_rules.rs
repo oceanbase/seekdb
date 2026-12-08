@@ -114,6 +114,19 @@ pub(crate) fn bind_projection_parameter(expression: &mut Expression) {
     );
 }
 
+pub(crate) fn bind_string_parameter(expression: &mut Expression, collation: u16) {
+    let expected = ColumnType {
+        scalar: ScalarType::Varchar,
+        nullable: true,
+        precision: -1,
+        scale: -1,
+        length: i32::from(u16::MAX),
+        length_in_characters: true,
+        collation,
+    }.sql_type(CollationCoercibility::Coercible);
+    constrain_parameter(expression, expected);
+}
+
 pub(crate) fn comparison_type(left: &Expression, right: &Expression) -> ComparisonType {
     fn text(operand: &Expression) -> Option<TextType> {
         let ty = match operand.result_type() {

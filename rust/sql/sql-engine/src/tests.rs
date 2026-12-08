@@ -251,6 +251,37 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn length_functions_execute_bound_text_binary_and_numeric_operands() {
+    let sql = "SELECT LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
+        CHARACTER_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH(-123), \
+        CHAR_LENGTH(-12.30), LENGTH(0.00), LENGTH(NULL), CHAR_LENGTH(NULL)";
+    let parsed = parse_text(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+        .unwrap_or_else(|_| panic!("expected length projections"));
+    let TextStatement::Sql(statement) = parsed else {
+        panic!("expected a SQL statement");
+    };
+    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else {
+            panic!("expected SELECT");
+        };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected an executable length projection"));
+    let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let mut values = Vec::new();
+    plan.execute(&mut PointReader, NonZeroUsize::MIN, |columns, batch| {
+        assert_eq!(columns[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
+        assert_eq!(columns[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
+        values.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(values, [vec![
+        Value::Signed(3), Value::Signed(1), Value::Signed(3), Value::Signed(3),
+        Value::Signed(0), Value::Signed(4), Value::Signed(6), Value::Signed(4),
+        Value::Null, Value::Null,
+    ]]);
+}
+
+#[test]
 fn result_layout_uses_bound_predicate_types_and_nullability() {
     let parsed = parse_text(
         b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",

@@ -1232,6 +1232,7 @@ impl Program {
                 Ok(Value::Null)
             }
             Node::ByteLength(id) | Node::CharacterLength(id) => {
+                let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
                 let length = match child(*id)? {
                     Value::Null => return Ok(Value::Null),
                     Value::Text(bytes, text) if matches!(&self.nodes[root], Node::CharacterLength(_)) =>
@@ -1240,6 +1241,9 @@ impl Program {
                             SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                         },
                     Value::Binary(bytes) | Value::Text(bytes, _) => bytes.len(),
+                    Value::Signed(value) => digits(value.unsigned_abs()) + usize::from(value < 0),
+                    Value::Unsigned(value) => digits(value),
+                    Value::Decimal(value) => value.to_sql_text().len(),
                     _ => return Err(Error::TypeMismatch),
                 };
                 Ok(Value::Signed(i64::try_from(length).map_err(|_| Error::StringTooLong)?))

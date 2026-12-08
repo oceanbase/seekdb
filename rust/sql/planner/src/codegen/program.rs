@@ -17,15 +17,16 @@
 use std::sync::Arc;
 
 use scalar::{
-    BinaryOp, Comparison, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value,
+    BinaryOp, Comparison, Decimal, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value,
 };
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
 use bound_statement::{
-    ArithmeticOperator, BoundParameter, Comparison as BoundComparison, ComparisonType, Expression, LiteralForm, LogicalOperator,
+    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, Expression, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
+use sql_types::expression::StringLengthKind;
 
 #[derive(Debug)]
 pub enum ProgramError {
@@ -95,6 +96,9 @@ impl<'a> Lowering<'a> {
                 };
                 Node::Constant(value)
             }
+            Expression::Literal(literal) if literal.form == LiteralForm::Decimal => {
+                decimal_literal(literal, false)?
+            }
             Expression::Column(ValueRef::Column(column)) => {
                 let (ids, offset) = match column.relation {
                     RelationId(0) => (self.columns, 0),
@@ -124,10 +128,23 @@ impl<'a> Lowering<'a> {
                 let right = self.expression(&operation.right)?;
                 Node::Binary(operator, left, right)
             }
-            Expression::Negate(operand) => {
-                let zero = self.push(Node::Constant(Value::Signed(0)));
-                let operand = self.expression(operand)?;
-                Node::Binary(BinaryOp::SubSigned, zero, operand)
+            Expression::Negate(operand) => match operand.as_ref() {
+                Expression::Literal(literal) if literal.form == LiteralForm::Decimal => {
+                    decimal_literal(literal, true)?
+                }
+                _ => {
+                    let zero = self.push(Node::Constant(Value::Signed(0)));
+                    let operand = self.expression(operand)?;
+                    Node::Binary(BinaryOp::SubSigned, zero, operand)
+                }
+            },
+            Expression::StringLength { kind, operands, .. } => {
+                let [operand] = operands.as_ref() else { return Err(ProgramError::Unsupported) };
+                match kind {
+                    StringLengthKind::Bytes => Node::ByteLength(self.expression(operand)?),
+                    StringLengthKind::Characters => Node::CharacterLength(self.expression(operand)?),
+                    StringLengthKind::Bits => return Err(ProgramError::Unsupported),
+                }
             }
             Expression::Predicate(predicate) => return self.predicate(predicate),
             _ => return Err(ProgramError::Unsupported),
@@ -220,4 +237,19 @@ impl<'a> Lowering<'a> {
             .ok_or(ProgramError::Unsupported)?;
         Ok(self.push(assignment))
     }
+}
+
+fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<Node, ProgramError> {
+    let Some(SqlType::Decimal(ty)) = literal.ty.sql_type(CollationCoercibility::Numeric) else {
+        return Err(ProgramError::Unsupported);
+    };
+    let signed;
+    let bytes = if negative {
+        signed = [b"-".as_slice(), literal.bytes.as_ref()].concat();
+        &signed
+    } else {
+        literal.bytes.as_ref()
+    };
+    let value = Decimal::parse_literal(bytes, ty).map_err(scalar::Error::Decimal)?;
+    Ok(Node::Constant(Value::Decimal(Arc::new(value))))
 }

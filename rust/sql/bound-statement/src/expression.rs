@@ -736,10 +736,21 @@ impl Expression {
                 Resolved { ty: SqlType::Null, nullable: true }
             }
             Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
-            Self::Negate(operand) => Resolved {
-                ty: SqlType::Integer(Signed(Bits64)),
-                nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
+            Self::Negate(operand) => match operand.as_ref() {
+                Self::Literal(literal) if literal.form == crate::LiteralForm::Decimal => {
+                    operand.result_type()
+                }
+                _ => Resolved {
+                    ty: SqlType::Integer(Signed(Bits64)),
+                    nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
+                },
             },
+            Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
+                if matches!(operands.as_ref(), [input]
+                    if matches!(input.result_type(), Resolved { ty: SqlType::Null, .. })) =>
+            {
+                Resolved { ty: SqlType::Null, nullable: true }
+            }
             _ => {
                 let Some(ty) = self.scalar_type() else {
                     return Unresolved;
