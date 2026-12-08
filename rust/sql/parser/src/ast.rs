@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Node, ParameterEffects};
+use crate::Node;
 
 mod diagnostic;
 mod expression;

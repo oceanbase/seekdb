@@ -14,7 +14,7 @@
 
 use parser::{
     BinaryNotation, ExternalFormatKind, FileOptionKind, FileOutputDefinition, IntoKind,
-    LiteralKind, LoadFormatKind, Node, NodeKind, ParameterEffects, decode_binary_literal,
+    LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal,
     external_format_option, file_option, load_format_option,
 };
 
@@ -102,19 +102,18 @@ pub(crate) fn bind_target<'sql>(
     let Some((kind, file)) = query.into_file() else {
         return Some(None);
     };
-    let output = bind_file(kind, file, context.parameterization)?;
+    let output = bind_file(kind, file)?;
     Some(Some(OutputTarget::File(Box::new(output))))
 }
 
-pub fn bind_file<'sql>(
+fn bind_file<'sql>(
     kind: IntoKind,
     file: FileOutputDefinition<'sql>,
-    effects: Option<&ParameterEffects>,
 ) -> Option<FileOutput<'sql>> {
     let mut output = FileOutput {
         dumpfile: kind == IntoKind::Dumpfile,
         charset: file.charset.map(<[u8]>::to_vec),
-        fields: vec![bind_field(FileFieldKind::Name, file.filename, effects)?],
+        fields: vec![bind_field(FileFieldKind::Name, file.filename)?],
         optionally_enclosed: false,
         invalid_delimiter: false,
         options: file.file_options.iter().map(bind_file_setting).collect::<Option<_>>()?,
@@ -134,11 +133,8 @@ pub fn bind_file<'sql>(
             _ => return None,
         };
         output.optionally_enclosed |= option.kind == LoadFormatKind::OptionallyEnclosed;
-        let field = bind_field(field_kind, option.value, effects)?;
+        let field = bind_field(field_kind, option.value)?;
         if matches!(field_kind, FileFieldKind::Enclosed | FileFieldKind::Escaped) {
-            if field.parameter.is_some() {
-                return None;
-            }
             if field.bytes.len() > 1 {
                 output.invalid_delimiter = true;
                 continue;
@@ -157,20 +153,13 @@ pub(crate) fn file_literal_bytes(literal: &parser::ExpressionLiteral<'_>) -> Vec
     }
 }
 
-fn bind_field(kind: FileFieldKind, syntax: &Node, effects: Option<&ParameterEffects>) -> Option<FileField> {
-    let parameter = effects.and_then(|effects| effects.binding(syntax))
-        .map(|binding| binding.parameter_index);
+fn bind_field(kind: FileFieldKind, syntax: &Node) -> Option<FileField> {
     let literal = syntax.literal()?;
     if !matches!(literal.kind, LiteralKind::String | LiteralKind::Binary) {
         return None;
     }
     let binary = literal.binary_notation != BinaryNotation::None;
-    let bytes = if parameter.is_some() {
-        Vec::new()
-    } else {
-        file_literal_bytes(&literal)
-    };
-    Some(FileField { kind, parameter, bytes, binary })
+    Some(FileField { kind, bytes: file_literal_bytes(&literal), binary })
 }
 
 fn bind_file_setting(node: &Node) -> Option<FileSetting<'_>> {

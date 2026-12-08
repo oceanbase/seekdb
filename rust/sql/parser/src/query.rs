@@ -635,17 +635,14 @@ impl<'a> Query<'a> {
         })
     }
 
-    pub fn is_literal_query(self, effects: Option<&crate::ParameterEffects>) -> bool {
+    pub fn is_literal_query(self) -> bool {
         let ([projection] | [Node { kind: Kind::SelectOptions, .. }, projection]) =
             self.0.children.as_slice()
         else {
             return false;
         };
-        projection.kind == Kind::ProjectList && self.projections().all(|item| {
-            let expression = item.expression();
-            crate::expression::is_literal(expression)
-                || effects.is_some_and(|effects| effects.binding(expression).is_some())
-        })
+        projection.kind == Kind::ProjectList
+            && self.projections().all(|item| crate::expression::is_literal(item.expression()))
     }
 }
 
@@ -672,10 +669,6 @@ fn limit_parts(query: &Node) -> Option<Limit<'_>> {
 }
 
 impl<'a> Projection<'a> {
-    pub(crate) fn new(node: &'a Node) -> Self {
-        Self(node)
-    }
-
     pub fn node(self) -> &'a Node {
         self.0
     }

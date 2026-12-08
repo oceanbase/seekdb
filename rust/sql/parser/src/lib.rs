@@ -15,7 +15,7 @@
 mod access;
 mod batch;
 mod budget;
-mod parameterize;
+mod literal_context;
 mod prefix;
 mod ast;
 mod command;
@@ -54,11 +54,8 @@ pub use ast::{
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
     JsonColumnKind, JsonOptions, ParallelPolicy, ReadConsistency, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,
     TransactionSetting, CacheKind, SqlReferenceKind, SqlReference,
-    SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterMode, ParameterOptions,
-    ParameterAction, ParameterError, ParameterOrigin, ParameterLoweringKind, ParameterScalePolicy,
-    NumericSignMode, NumericSignResult, ParameterToken,
-    ParameterValue, ParameterTokenPolicy, ParameterBindingRecord, ParameterBinding, NumericValue, ParameterLowering, ParameterProjection,
-    Parameterization, StatementClass, TransactionCommand,
+    SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterError, NumericSignMode, NumericSignResult,
+    StatementClass, TransactionCommand,
     PlPrefix, StatementInfo, RestoreParameter, RestoredParameter, RestoredSql,
     BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition,
     PartitionKind,
@@ -88,7 +85,8 @@ pub use inspect::{
 };
 pub use batch::{compress_insert, compress_values, restore_parameter_sql};
 pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint};
-pub use parameterize::{resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize};
+pub use literal_context::{LiteralContext, LiteralContextError, literal_contexts};
+pub use numeric::{UnaryOperand, UnaryResolution};
 pub use scan::scan_sql;
 pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands, ParameterDefaultExpression, PlSqlExpression};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};

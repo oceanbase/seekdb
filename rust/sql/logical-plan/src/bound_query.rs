@@ -310,7 +310,6 @@ pub enum CsvError<'sql> {
 
 pub struct FileField {
     pub kind: FileFieldKind,
-    pub parameter: Option<usize>,
     pub bytes: Vec<u8>,
     pub binary: bool,
 }

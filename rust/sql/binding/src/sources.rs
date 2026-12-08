@@ -764,7 +764,6 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some((syntax, sql)) = frame.view.parse_generated(sql) else { return Ok(None) };
     frame.deferred_child_checks.set(true);
     let generated = QueryContext {
-        parameterization: None,
         allow_into: false,
         allow_found_rows: false,
         allow_inserted_values: false,

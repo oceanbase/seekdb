@@ -66,7 +66,7 @@ use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLoo
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
-use parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
+use parser::{query::NamedTable, Node, NodeKind};
 pub use temporal::{
     BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
@@ -135,7 +135,6 @@ pub struct QueryContext<'a> {
     pub inlist_rewrite_threshold: usize,
     pub order_parameter: OrderParameter,
     pub(crate) unicode_column_names: bool,
-    pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
@@ -191,7 +190,6 @@ impl Default for QueryContext<'_> {
             inlist_rewrite_threshold: usize::MAX,
             order_parameter: OrderParameter::Unsupported,
             unicode_column_names: false,
-            parameterization: None,
             default_database: &[],
             case_sensitive_table_names: false,
             lowercase_table_names: false,
@@ -631,7 +629,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         let span = item.expression().span();
                         let source = original_sql.get(span.start..span.end)?;
                         source.is_ascii().then(|| {
-                            projection::names(item, source, context.parameterization, false).alias
+                            projection::names(item, source, false).alias
                         })
                     });
                     let matches_alias = |name: &[u8]| {
@@ -735,7 +733,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             .as_ref()
             .is_some_and(|template| template.null_literal);
         let names =
-            projection::names(item, source, context.parameterization, null_template);
+            projection::names(item, source, null_template);
         projection.push(OutputColumn {
             expression,
             source_name: Cow::Borrowed(names.expression),

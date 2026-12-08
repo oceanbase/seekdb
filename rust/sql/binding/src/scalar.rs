@@ -26,7 +26,7 @@ use parser::expression::{
     JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
 };
-use parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
+use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -214,28 +214,6 @@ impl<'sql> OperandInput<'sql> {
         {
             return Some(Self::ViewVariable);
         }
-        if let Some(binding) = context
-            .parameterization
-            .and_then(|effects| effects.literal_binding(node))
-        {
-            return Some(Self::Parameter(binding.parameter_index));
-        }
-        let lowering = context
-            .parameterization
-            .and_then(|effects| effects.literal_lowering(node));
-        if let Some(lowering) = lowering
-            .filter(|lowering| lowering.operation != ParameterLoweringKind::AddNegatedOperand)
-        {
-            let value = &lowering.value;
-            return numeric_literal(
-                value.kind,
-                value.integer,
-                &value.text,
-                context,
-                arithmetic_precision,
-            )
-            .map(Self::Constant);
-        }
         if let Some(literal) = node.literal() {
             if literal.kind == LiteralKind::Placeholder {
                 return Some(Self::Parameter(literal.integer as usize));
@@ -366,9 +344,6 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::WeightString(Box::new(value), options));
         }
         if let Some((function, values, charset)) = node.charset_function() {
-            if context.parameterization.is_some_and(|effects| effects.literal_binding(charset).is_some()) {
-                return None;
-            }
             let charset = charset.function_charset()?;
             let values = values.iter()
                 .map(|value| Self::read_array_operand(value, context, depth + 1))
@@ -497,11 +472,7 @@ impl<'sql> OperandInput<'sql> {
             let right = Self::read_nested(right, context, false, depth + 1)?;
             return Some(Self::Bitwise(operator, Box::new([left, right])));
         }
-        let operator = if lowering.is_some() {
-            ArithmeticOperator::Add
-        } else {
-            ArithmeticOperator::from_syntax(operator)?
-        };
+        let operator = ArithmeticOperator::from_syntax(operator)?;
         let precision = operator.adjusts_literal_precision();
         let left = Self::read_nested(left, context, precision, depth + 1)?;
         let right = Self::read_nested(right, context, precision, depth + 1)?;

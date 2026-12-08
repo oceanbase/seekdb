@@ -79,14 +79,14 @@ DDL, writes and prepared command handling have their own session paths. The WAL 
 
 ## Parser and binding ownership
 
-Parser projection accessors expose the expression, explicit alias and source span. Binding computes result column names and alias visibility. SQL command digest invokes the AST parameterization pass, applies its literal policy to scanned SQL, and folds parameter lists in the resulting text. Binding accepts optional literal effects through the binding context.
+Parser projection accessors expose the expression, explicit alias and source span. Binding computes result column names and alias visibility. SQL command digest asks the parser for one AST context per scanned literal. It uses those contexts and the SQL mode to rewrite the text and fold parameter lists. Binding reads placeholders directly from parsed syntax.
 
 | Surface | Production consumers | Ownership and migration |
 | --- | --- | --- |
 | Parsing, scanning, statement splitting and AST access | Session dispatch, binding, SQL commands, PL compiler | Parser owns syntax and source positions. |
 | SELECT output names and alias resolution | Binding and result metadata consumers | Binding owns the naming rules. Explicit alias and source text come from parser. |
 | Cast targets and type declaration constraints | Query binding, SQL commands and PL compiler | Parser exposes declaration syntax. Shared `type-rules` resolves scalar casts and integer, bit, floating and string declarations for query binding, DDL and PL. Temporal syntax also feeds embedded SQL inspection. The parser and type rules share the same precision validation in `sql-types`. |
-| AST parameterization and digest formatting | SQL command digest, optional query binding context | Parser collects AST parameterization facts. SQL command digest owns text rewriting and `IN`-list folding. Binding applies literal effects when the caller supplies them. |
+| Literal contexts and digest formatting | SQL command digest | Parser aligns scanned literals with the AST and identifies exclusions and signs. SQL command digest applies the subtraction mode, rewrites the text and folds `IN` lists. |
 | DDL, accounts, session commands, routines and embedded SQL | SQL command, session, PL compiler | Parser describes the written command. The owning consumer applies catalog and session policy. |
 | Fulltext, vector, JSON, hints and index shapes | Binding and native planning | Parser exposes written options and arguments. Binding resolves them. Optimizer owns execution eligibility and access selection. |
 

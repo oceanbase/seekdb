@@ -48,7 +48,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         && set.operands.iter().all(|operand| {
             operand
                 .as_query()
-                .is_some_and(|query| query.is_literal_query(context.parameterization))
+                .is_some_and(Query::is_literal_query)
         });
     let Some(tail) = TailInput::read(query.order(), query.limit(), context, TailScope::Select)
     else {

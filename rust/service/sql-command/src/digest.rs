@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use parser::{
-    LiteralKind, NodeKind, ParameterAction, ParameterError, ParameterMode, ParameterOptions,
-    ParameterToken, ParseErrorKind, ParseMode, ScanOptions, SqlMode, StackBounds,
+    LiteralContext, LiteralContextError, LiteralKind, NodeKind, ParseErrorKind, ParseMode,
+    ScanOptions, ScanResult, SqlMode, StackBounds,
 };
 
 #[derive(Debug)]
@@ -25,15 +25,6 @@ pub(crate) enum DigestError {
     Unsupported,
     InvalidOutline,
     Syntax { source: Vec<u8>, start: usize, end: usize },
-}
-
-fn check_parameterization(error: ParameterError) -> Result<(), DigestError> {
-    match error {
-        ParameterError::None => Ok(()),
-        ParameterError::InvalidArgument => Err(DigestError::Argument),
-        ParameterError::Unsupported => Err(DigestError::Unsupported),
-        ParameterError::InvalidOutline => Err(DigestError::InvalidOutline),
-    }
 }
 
 pub(crate) fn digest_text(
@@ -103,62 +94,52 @@ fn format_dml(
     if !scan.error.is_empty() {
         return Err(DigestError::Syntax { source: sql.to_vec(), start: scan.error_offset, end: scan.error_offset });
     }
-    let mut tokens: Vec<_> = scan.literals.iter().map(|literal| {
-        let source = &sql[literal.start..literal.end];
-        let text = match literal.kind {
-            LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float => source,
-            _ => &scan.literal_text[literal.content_start..literal.content_end],
-        };
-        ParameterToken {
-            kind: literal.kind,
-            integer: literal.value,
-            start: literal.start,
-            end: literal.end,
-            sql_offset: literal.sql_offset,
-            text,
-            source,
-            concatenated: literal.concatenated,
-            first_part_length: literal.first_part_length,
-            action: ParameterAction::Normal,
+    let contexts = parser::literal_contexts(parsed, &scan.literals, sql.len()).map_err(|error| {
+        match error {
+            LiteralContextError::Unsupported => DigestError::Unsupported,
+            LiteralContextError::ExcludedPlaceholder => DigestError::InvalidOutline,
         }
-    }).collect();
-    let policy = parser::parameterize(parsed.root(), sql, &tokens, ParameterOptions {
-        mode: ParameterMode::Text, outline: true, from_pl: false, no_unsigned_subtraction,
-        projection_names: false, projection_name_limit: 0, parameter_base: 0,
-    });
-    check_parameterization(policy.error)?;
-    if tokens.len() != policy.tokens.len() {
-        return Err(DigestError::Unsupported);
-    }
-    for (token, policy) in tokens.iter_mut().zip(policy.tokens) {
-        token.action = match (token.kind, policy.action) {
-            (LiteralKind::String, ParameterAction::UnaryNegation) => ParameterAction::Normal,
-            (_, action) => action,
-        };
-    }
-    rewrite_parameter_sql(&scan.sql, &tokens)
+    })?;
+    rewrite_parameter_sql(sql, &scan, contexts, no_unsigned_subtraction)
 }
 
-fn rewrite_parameter_sql(sql: &[u8], tokens: &[ParameterToken<'_>]) -> Result<Vec<u8>, DigestError> {
+fn rewrite_parameter_sql(
+    source: &[u8],
+    scan: &ScanResult,
+    contexts: Vec<LiteralContext>,
+    no_unsigned_subtraction: bool,
+) -> Result<Vec<u8>, DigestError> {
+    let sql = &scan.sql;
     let mut result = Vec::with_capacity(sql.len());
     let mut position = 0;
-    for token in tokens {
-        if token.action == ParameterAction::Normal {
+    for (token, context) in scan.literals.iter().zip(contexts) {
+        let context = match context {
+            LiteralContext::Subtraction { unsigned } if unsigned || no_unsigned_subtraction => {
+                LiteralContext::Excluded
+            }
+            LiteralContext::UnaryMinus if token.kind == LiteralKind::String => LiteralContext::Ordinary,
+            context => context,
+        };
+        if matches!(context, LiteralContext::Ordinary) {
             continue;
         }
         if token.sql_offset < position || sql.get(token.sql_offset) != Some(&b'?') {
             return Err(DigestError::Unsupported);
         }
         result.extend_from_slice(&sql[position..token.sql_offset]);
-        match token.action {
-            ParameterAction::Preserve => result.extend_from_slice(token.source),
-            ParameterAction::UnaryNegation => result.push(b'?'),
-            ParameterAction::Subtraction => {
-                let mut text = token
-                    .text
-                    .iter()
-                    .copied()
-                    .skip_while(u8::is_ascii_whitespace);
+        match context {
+            LiteralContext::Excluded => {
+                result.extend_from_slice(&source[token.start..token.end]);
+            }
+            LiteralContext::UnaryMinus => result.push(b'?'),
+            LiteralContext::Subtraction { .. } => {
+                let text = match token.kind {
+                    LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float => {
+                        &source[token.start..token.end]
+                    }
+                    _ => &scan.literal_text[token.content_start..token.content_end],
+                };
+                let mut text = text.iter().copied().skip_while(u8::is_ascii_whitespace);
                 if text.next() != Some(b'-') {
                     return Err(DigestError::Unsupported);
                 }
@@ -167,7 +148,7 @@ fn rewrite_parameter_sql(sql: &[u8], tokens: &[ParameterToken<'_>]) -> Result<Ve
                 result.resize(result.len() + spaces, b' ');
                 result.push(b'?');
             }
-            _ => return Err(DigestError::Argument),
+            LiteralContext::Ordinary => unreachable!(),
         }
         position = token.sql_offset + 1;
     }
@@ -250,6 +231,26 @@ mod tests {
         assert_eq!(digest(sql, false).unwrap(), b"SELECT A FROM T WHERE A IN (...) ORDER BY 1 ");
         assert_eq!(digest(sql, true).unwrap(), b"select a from t where a in (...) order by 1 ");
         assert_eq!(digest(b"show create table t", false).unwrap(), b"show create table t");
+    }
+
+    #[test]
+    fn preserves_alias_and_subtraction_context() {
+        assert_eq!(
+            digest(b"select 'hi' as 'example', null, true, false", false).unwrap(),
+            b"SELECT ? AS 'example' , ? , ? , ? ",
+        );
+
+        let sql = b"select 6-2, 6 - 2, 6-2*3, 6-2/3, 6-18446744073709551615";
+        assert_eq!(
+            digest(sql, false).unwrap(),
+            b"SELECT ? -? , ? - ? , ? -? * ? , ? -? / ? , ? -18446744073709551615 ",
+        );
+        assert_eq!(
+            digest_text(
+                sql, SqlMode::default(), false, true, StackBounds { low: 0, high: usize::MAX },
+            ).unwrap(),
+            b"SELECT ? -2 , ? - 2 , ? -2 * ? , ? -2 / ? , ? -18446744073709551615 ",
+        );
     }
 
     #[test]

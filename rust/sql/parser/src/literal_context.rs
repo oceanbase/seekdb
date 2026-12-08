@@ -12,113 +12,56 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod numeric;
-mod projection;
-
-pub use numeric::{resolve_unary, UnaryOperand, UnaryResolution};
-use projection::parameter_template;
-
-use std::collections::{HashMap, HashSet};
-
 use crate::ast::*;
 use crate::expression::*;
 use crate::ddl::{outline_definition, outline_statement, outline_target};
 use crate::inspect::syntax_literals;
 use crate::node::{Kind, Node};
-use crate::numeric::{negative_operand, negative_unsigned_kind, NegativeOperand, UnaryPath};
+use crate::numeric::{negative_operand, NegativeOperand, UnaryPath};
 use crate::query::*;
 use crate::select_into::{query_into_kind, file_output_definition, output_metadata};
 use crate::routine::routine_call_arguments;
 
-type Result<T> = std::result::Result<T, ParameterError>;
-
-#[derive(Default)]
-pub struct ParameterEffects {
-    by_node: HashMap<*const Node, NodeEffect>,
+/// How a scanned literal relates to its surrounding AST nodes.
+#[derive(Clone, Copy)]
+pub enum LiteralContext {
+    Ordinary,
+    Excluded,
+    UnaryMinus,
+    Subtraction { unsigned: bool },
 }
 
-#[derive(Default)]
-struct NodeEffect {
-    binding: Option<ParameterBinding>,
-    lowering: Option<ParameterLowering>,
+#[derive(Debug)]
+pub enum LiteralContextError {
+    Unsupported,
+    ExcludedPlaceholder,
 }
 
-impl ParameterEffects {
-    pub fn literal_binding(&self, node: &Node) -> Option<&ParameterBinding> {
-        self.binding(node.unparenthesized())
-    }
-
-    pub fn lowers_literal(&self, node: &Node) -> bool {
-        self.literal_lowering(node).is_some()
-    }
-
-    pub fn literal_lowering(&self, node: &Node) -> Option<&ParameterLowering> {
-        self.lowering(node.unparenthesized())
-    }
-
-    pub fn binding(&self, node: &Node) -> Option<&ParameterBinding> {
-        self.by_node.get(&(node as *const Node))?.binding.as_ref()
-    }
-
-    pub fn lowering(&self, node: &Node) -> Option<&ParameterLowering> {
-        self.by_node.get(&(node as *const Node))?.lowering.as_ref()
-    }
-
-    fn bind(&mut self, node: &Node, binding: ParameterBinding) {
-        self.by_node.entry(node as *const Node).or_default().binding = Some(binding);
-    }
-
-    fn lower(&mut self, node: &Node, operation: ParameterLoweringKind, value: ParameterValue) {
-        self.by_node.entry(node as *const Node).or_default().lowering = Some(ParameterLowering {
-            operation,
-            value: NumericValue { kind: value.kind, integer: value.integer, text: value.text },
-        });
-    }
-}
+type Result<T> = std::result::Result<T, LiteralContextError>;
 
 #[derive(Clone, Copy, Default)]
 struct Scope<'a> {
     excluded: bool,
-    projection: bool,
-    direct_value: bool,
-    assigned_value: bool,
-    arithmetic: bool,
-    ignore_scale: bool,
-    positive: bool,
     subtraction: Option<(&'a Node, &'a Node)>,
 }
 
 impl Scope<'_> {
-    fn expression(self) -> Self {
-        Self {
-            direct_value: false,
-            arithmetic: false,
-            ignore_scale: false,
-            ..self
-        }
-    }
     fn excluded(self) -> Self {
-        Self {
-            excluded: true,
-            ..self
-        }
+        Self { excluded: true, ..self }
     }
 }
 
 struct Occurrence<'a> {
     literal: &'a Node,
-    expression: &'a Node,
-    scope: Scope<'a>,
-    origin: ParameterOrigin,
+    context: LiteralContext,
     source_begin: usize,
+    unary_expression: bool,
 }
 
+#[derive(Default)]
 struct Collector<'a> {
     literals: Vec<Occurrence<'a>>,
     exclusions: Vec<&'a Node>,
-    projections: Vec<&'a Node>,
-    user_variables: Vec<String>,
-    ps_eligible: bool,
 }
 
 fn numeric(kind: LiteralKind) -> bool {
@@ -134,36 +77,32 @@ impl<'a> Collector<'a> {
         node: &'a Node,
         expression: &'a Node,
         scope: Scope<'a>,
-        origin: ParameterOrigin,
+        unary_minus: bool,
     ) {
-        let value = expression_literal(node);
-        if value.hidden {
+        if expression_literal(node).hidden {
             if scope.excluded && node.start < node.end {
                 self.exclusions.push(node);
             }
             return;
         }
-        if scope.excluded
-            || !value.charset.is_empty()
-            || (scope.projection && value.kind != LiteralKind::Placeholder)
-        {
-            self.ps_eligible = false;
-        }
-        let source_begin = scope
-            .subtraction
-            .filter(|(_, operand)| std::ptr::eq(*operand, node))
-            .map_or(expression.start, |(parent, _)| binary_left(parent).end);
+        let subtraction = scope.subtraction
+            .filter(|(_, operand)| std::ptr::eq(*operand, node));
+        let source_begin = subtraction.map_or(expression.start, |(parent, _)| binary_left(parent).end);
+        let context = if scope.excluded {
+            LiteralContext::Excluded
+        } else if subtraction.is_some() {
+            LiteralContext::Subtraction { unsigned: node.kind == Kind::Uint }
+        } else if unary_minus {
+            LiteralContext::UnaryMinus
+        } else {
+            LiteralContext::Ordinary
+        };
         self.literals.push(Occurrence {
-            literal: node,
-            expression,
-            scope,
-            origin,
-            source_begin,
+            literal: node, context, source_begin, unary_expression: expression.kind == Kind::Unary,
         });
     }
 
     fn exclude(&mut self, node: &'a Node) {
-        self.ps_eligible = false;
         if node.kind == Kind::JsonColumn && json_column_kind(node) == JsonColumnKind::Nested {
             self.exclude(json_path(node));
             for column in json_nested_columns(node) {
@@ -176,7 +115,7 @@ impl<'a> Collector<'a> {
                 reference.node,
                 reference.node,
                 Scope::default().excluded(),
-                ParameterOrigin::Literal,
+                false,
             );
         }
         if node.kind == Kind::JsonColumn && json_column_kind(node) == JsonColumnKind::Value {
@@ -196,7 +135,6 @@ impl<'a> Collector<'a> {
     }
 
     fn query(&mut self, node: &'a Node, scope: Scope<'a>) -> Result<()> {
-        let scope = scope.expression();
         for cte in query_ctes(node) {
             self.collect(cte_query(cte), scope)?;
         }
@@ -204,14 +142,7 @@ impl<'a> Collector<'a> {
             Kind::Select | Kind::PlSubquery => {
                 self.list(query_set_operands(node), scope)?;
                 for projection in query_projection(node) {
-                    self.projections.push(projection);
-                    self.collect(
-                        projection_expression(projection),
-                        Scope {
-                            projection: true,
-                            ..scope
-                        },
-                    )?;
+                    self.collect(projection_expression(projection), scope)?;
                     if projection_alias_form(projection) == AliasForm::String {
                         self.exclude(projection_alias(projection));
                     }
@@ -229,38 +160,26 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::Insert | Kind::Replace => {
-                let value_scope = Scope {
-                    direct_value: true,
-                    assigned_value: true,
-                    ..scope
-                };
                 match insert_source(node) {
                     InsertSource::Query | InsertSource::AliasedRows => self.collect(insert_query(node), scope)?,
                     InsertSource::Rows => {
                         for row in insert_rows(node) {
-                            self.list(row_elements(row), value_scope)?;
+                            self.list(row_elements(row), scope)?;
                         }
                     }
                     _ => {
                         for assignment in insert_assignments(node) {
-                            self.collect(assignment_value(assignment), value_scope)?;
+                            self.collect(assignment_value(assignment), scope)?;
                         }
                     }
                 }
                 for assignment in insert_on_duplicate(node) {
-                    self.collect(assignment_value(assignment), value_scope)?;
+                    self.collect(assignment_value(assignment), scope)?;
                 }
             }
             Kind::Update => {
                 for assignment in query_assignments(node) {
-                    self.collect(
-                        assignment_value(assignment),
-                        Scope {
-                            direct_value: true,
-                            assigned_value: true,
-                            ..scope
-                        },
-                    )?;
+                    self.collect(assignment_value(assignment), scope)?;
                 }
             }
             _ => {}
@@ -270,7 +189,6 @@ impl<'a> Collector<'a> {
             if let Some(metadata) = output_metadata(node) {
                 self.exclude(metadata);
             }
-            self.ps_eligible = false;
         }
         for source in query_sources(node) {
             self.table(source, scope)?;
@@ -303,10 +221,6 @@ impl<'a> Collector<'a> {
         }
         if query_has_limit(node) {
             let limit = query_limit(node);
-            let scope = Scope {
-                positive: true,
-                ..scope
-            };
             self.collect(limit_count(limit), scope)?;
             if limit_has_offset(limit) {
                 self.collect(limit_offset(limit), scope)?;
@@ -360,7 +274,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::Select => self.query(node, scope)?,
-            _ => return Err(ParameterError::Unsupported),
+            _ => return Err(LiteralContextError::Unsupported),
         }
         Ok(())
     }
@@ -393,7 +307,6 @@ impl<'a> Collector<'a> {
         let args = call_arguments(node);
         let name = call_name(node).to_ascii_lowercase();
         if name == "weight_string" {
-            self.ps_eligible = false;
             let syntax = weight_string_definition(node);
             for length in syntax.length { self.exclude(length); }
             for level in syntax.levels { self.exclude(level); }
@@ -410,20 +323,6 @@ impl<'a> Collector<'a> {
             ("name_const" | "json_schema_valid" | "json_schema_validation_report", 2) => 0..1,
             ("json_overlaps" | "json_extract" | "json_member_of", 2) => 0..2,
             _ => args.len()..args.len(),
-        };
-        if node.kind == Kind::StringConcat
-            || matches!(
-                name.as_str(),
-                "json_equal" | "json_member_of" | "json_contains"
-            )
-            || !excluded.is_empty()
-        {
-            self.ps_eligible = false;
-        }
-        let scope = Scope {
-            direct_value: false,
-            arithmetic: false,
-            ..scope
         };
         if matches!(
             node.kind,
@@ -446,7 +345,6 @@ impl<'a> Collector<'a> {
                 Scope {
                     excluded: scope.excluded || excluded.contains(&i) || time_precision
                         || node.kind == Kind::PercentileCont && i == 0,
-                    ignore_scale: node.kind == Kind::Point || name == "st_point",
                     ..scope
                 },
             )?;
@@ -460,45 +358,26 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    fn unary(&mut self, node: &'a Node, mut scope: Scope<'a>) -> Result<()> {
+    fn unary(&mut self, node: &'a Node, scope: Scope<'a>) -> Result<()> {
         let mut path = UnaryPath::new(node);
         for step in path.by_ref() {
-            let Some(operator) = step.operator else { continue };
-            scope.ignore_scale = false;
-            let negative = (operator == UnaryOperator::Minus)
-                .then(|| negative_operand(step.operand));
-            if let Some(NegativeOperand::DirectLiteral(operand)) = negative {
-                let value = expression_literal(operand);
-                if numeric(value.kind) {
-                    self.literal(operand, step.node, scope, ParameterOrigin::UnaryNegation);
-                } else {
-                    scope.direct_value = false;
-                    scope.arithmetic = false;
-                    self.literal(
-                        operand,
-                        operand,
-                        scope,
-                        if value.kind == LiteralKind::String {
-                            ParameterOrigin::UnaryNegation
-                        } else {
-                            ParameterOrigin::Literal
-                        },
-                    );
-                }
+            if step.operator != Some(UnaryOperator::Minus) {
+                continue;
+            }
+            if let NegativeOperand::DirectLiteral(operand) = negative_operand(step.operand) {
+                let kind = expression_literal(operand).kind;
+                let numeric_operand = numeric(kind);
+                let expression = if numeric_operand { step.node } else { operand };
+                self.literal(operand, expression, scope, numeric_operand || kind == LiteralKind::String);
                 return Ok(());
             }
-            scope.direct_value = false;
-            scope.arithmetic = false;
         }
         self.collect(path.operand(), scope)
     }
 
     fn collect(&mut self, node: &'a Node, mut scope: Scope<'a>) -> Result<()> {
-        if scope.excluded {
-            self.ps_eligible = false;
-        }
         if is_literal(node) {
-            self.literal(node, node, scope, ParameterOrigin::Literal);
+            self.literal(node, node, scope, false);
             return Ok(());
         }
         match node.kind {
@@ -531,35 +410,24 @@ impl<'a> Collector<'a> {
             | Kind::Relation
             | Kind::Default
             | Kind::SystemVariable
+            | Kind::UserVariable
+            | Kind::GetUserVariable
             | Kind::MatchScore => {}
             Kind::Parenthesized => self.unary(node, scope)?,
-            Kind::OdbcEscape => self.collect(odbc_operand(node), scope.expression())?,
-            Kind::UserVariable | Kind::GetUserVariable => {
-                self.user_variables.push(variable_name(node).into())
-            }
+            Kind::OdbcEscape => self.collect(odbc_operand(node), scope)?,
             Kind::UserAssignment => self.collect(variable_assignment_value(node), scope)?,
             Kind::Unary => {
                 if matches!(unary_operator(node), UnaryOperator::Plus | UnaryOperator::Minus) {
                     self.unary(node, scope)?;
                 } else {
-                    self.collect(unary_operand(node), scope.expression())?;
+                    self.collect(unary_operand(node), scope)?;
                 }
             }
             Kind::Binary => {
                 let op = binary_operator(node);
-                scope.direct_value = false;
-                scope.ignore_scale = false;
-                scope.arithmetic = matches!(
-                    op,
-                    BinaryOperator::Add
-                        | BinaryOperator::Subtract
-                        | BinaryOperator::Multiply
-                        | BinaryOperator::Divide
-                );
                 self.collect(binary_left(node), scope)?;
                 if op == BinaryOperator::Like && like_has_escape(node) {
                     scope.excluded = true;
-                    self.ps_eligible = false;
                 }
                 if op == BinaryOperator::Subtract {
                     let mut operand = binary_right(node);
@@ -584,7 +452,6 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::In => {
-                scope = scope.expression();
                 self.collect(predicate_subject(node), scope)?;
                 if membership_source(node) == MembershipSource::Query {
                     self.collect(membership_query(node), scope)?;
@@ -593,13 +460,11 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::Between => {
-                scope = scope.expression();
                 self.collect(predicate_subject(node), scope)?;
                 self.collect(between_lower(node), scope)?;
                 self.collect(between_upper(node), scope)?;
             }
             Kind::Is => {
-                scope = scope.expression();
                 self.collect(predicate_subject(node), scope)?;
                 self.collect(is_test(node), scope.excluded())?;
             }
@@ -607,7 +472,6 @@ impl<'a> Collector<'a> {
             Kind::Exists => self.collect(exists_query(node), scope)?,
             Kind::ExprList | Kind::ValueVector => self.list(row_elements(node), scope)?,
             Kind::Case => {
-                scope = scope.expression();
                 if case_has_operand(node) {
                     self.collect(case_operand(node), scope)?;
                 }
@@ -620,7 +484,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::Cast => {
-                self.collect(cast_argument(node), scope.expression())?;
+                self.collect(cast_argument(node), scope)?;
                 self.exclude(cast_target(node));
             }
             Kind::SetCollation => {
@@ -662,298 +526,53 @@ impl<'a> Collector<'a> {
             }
             Kind::Values => self.list(values_rows(node), scope)?,
             _ if is_call_expression(node) => self.call(node, scope)?,
-            _ => return Err(ParameterError::Unsupported),
+            _ => return Err(LiteralContextError::Unsupported),
         }
         Ok(())
     }
 }
 
-fn syntax_value(node: &Node) -> ParameterValue {
-    let value = expression_literal(node);
-    ParameterValue {
-        kind: value.kind,
-        integer: value.integer,
-        text: if value.binary_notation == BinaryNotation::None {
-            value.text.to_vec()
-        } else {
-            crate::lex::decode_binary_literal(value.text, value.binary_notation)
-        },
-        charset: value.charset.into(),
-        date_unit: value.date_unit.into(),
-        concatenated: value.concatenated,
-        first_part_length: value.first_part_length,
-    }
-}
+/// Return one AST context per scanner literal, in the scanner's order.
+pub fn literal_contexts(
+    parsed: &crate::Parsed,
+    literals: &[Literal],
+    source_len: usize,
+) -> Result<Vec<LiteralContext>> {
+    let mut collector = Collector::default();
+    collector.collect(parsed.root(), Scope::default())?;
+    collector.literals.sort_by_key(|occurrence| occurrence.literal.start);
 
-fn token_value(token: &ParameterToken<'_>) -> ParameterValue {
-    ParameterValue {
-        kind: token.kind,
-        integer: token.integer,
-        text: token.text.to_vec(),
-        charset: String::new(),
-        date_unit: String::new(),
-        concatenated: token.concatenated,
-        first_part_length: token.first_part_length,
-    }
-}
-
-fn numeric_value(node: &Node, negative: bool) -> ParameterValue {
-    let mut value = syntax_value(node);
-    if value.kind == LiteralKind::Unsigned && negative {
-        value.kind = negative_unsigned_kind(value.integer);
-    }
-    if negative {
-        value.text.insert(0, b'-');
-        if value.kind == LiteralKind::Integer {
-            value.integer = value.integer.wrapping_neg();
+    let mut occurrences = collector.literals.iter().peekable();
+    let mut contexts = Vec::with_capacity(literals.len());
+    for token in literals {
+        if token.start > token.end || token.end > source_len {
+            return Err(LiteralContextError::Unsupported);
         }
-    }
-    value
-}
-
-fn empty_value() -> ParameterValue {
-    ParameterValue {
-        kind: LiteralKind::Null,
-        integer: 0,
-        text: Vec::new(),
-        charset: String::new(),
-        date_unit: String::new(),
-        concatenated: false,
-        first_part_length: 0,
-    }
-}
-
-fn empty_result() -> Parameterization<'static> {
-    Parameterization {
-        tokens: Vec::new(),
-        bindings: Vec::new(),
-        effects: ParameterEffects::default(),
-        projections: Vec::new(),
-        user_variables: Vec::new(),
-        unchecked_placeholders: Vec::new(),
-        ps_eligible: true,
-        error: ParameterError::None,
-    }
-}
-
-fn apply<'a>(
-    collector: &mut Collector<'a>,
-    original_sql: &[u8],
-    tokens: &[ParameterToken<'_>],
-    options: ParameterOptions,
-) -> Result<Parameterization<'a>> {
-    let mut result = empty_result();
-    let mut unchecked = Vec::new();
-    let mut checked = HashSet::new();
-    collector
-        .literals
-        .sort_by_key(|occurrence| occurrence.literal.start);
-    let mut occurrence_index = 0;
-    let mut placeholder_count = 0;
-    for (raw_index, token) in tokens.iter().enumerate() {
-        if token.start > token.end || token.end > original_sql.len() {
-            return Err(ParameterError::Unsupported);
+        while occurrences.peek().is_some_and(|item| item.literal.end <= token.start) {
+            occurrences.next();
         }
-        while occurrence_index < collector.literals.len()
-            && collector.literals[occurrence_index].literal.end <= token.start
-        {
-            occurrence_index += 1;
-        }
-        let occurrence = collector
-            .literals
-            .get_mut(occurrence_index)
-            .filter(|candidate| {
-                candidate.source_begin <= token.start && token.end <= candidate.literal.end
-            });
-        let Some(occurrence) = occurrence else {
-            if !collector
-                .exclusions
-                .iter()
-                .any(|node| node.start <= token.start && token.end <= node.end)
-            {
-                return Err(ParameterError::Unsupported);
-            }
-            collector.ps_eligible = false;
-            result.tokens.push(ParameterTokenPolicy {
-                action: ParameterAction::Preserve,
-                charset: String::new(),
-                positive: false,
-                arithmetic: false,
-                placeholder: -1,
-                excluded_placeholder: false,
-            });
-            continue;
-        };
-        let syntax = expression_literal(occurrence.literal);
-        let placeholder = syntax.kind == LiteralKind::Placeholder;
-        let placeholder_offset = if placeholder {
-            placeholder_index(occurrence.literal) as i64
-        } else {
-            -1
-        };
-        if placeholder {
-            // Independent question marks cannot preserve a repeated bind's shared slot.
-            collector.ps_eligible &= placeholder_offset == placeholder_count;
-            placeholder_count += 1;
-        }
-        let subtraction = occurrence.scope.subtraction.filter(|(_, operand)| {
-            std::ptr::eq(*operand, occurrence.literal) && token.start < operand.start
-        });
-        let preserve_subtraction = subtraction.is_some_and(|(_, operand)| {
-            operand.kind == Kind::Uint || options.no_unsigned_subtraction
-        });
-        let mut lowered = None;
-        if let Some((parent, _)) = subtraction.filter(|_| !preserve_subtraction) {
-            lowered = Some(numeric_value(occurrence.literal, !options.from_pl));
-            result.effects.lower(
-                occurrence.literal,
-                ParameterLoweringKind::NegateLiteral,
-                numeric_value(occurrence.literal, !options.from_pl),
-            );
-            result.effects.lower(parent, ParameterLoweringKind::AddNegatedOperand, empty_value());
-        }
-        let preserve = occurrence.scope.excluded || preserve_subtraction;
-        let mut policy = ParameterTokenPolicy {
-            action: ParameterAction::Normal,
-            charset: syntax.charset.into(),
-            positive: false,
-            arithmetic: false,
-            placeholder: placeholder_offset,
-            excluded_placeholder: preserve && placeholder,
-        };
-        if preserve {
-            collector.ps_eligible = false;
-            policy.action = ParameterAction::Preserve;
-            result.tokens.push(policy);
-            continue;
-        }
-        if occurrence.origin == ParameterOrigin::UnaryNegation
-            && occurrence.expression.kind == Kind::Unary
-        {
-            if token.start < occurrence.literal.start {
-                lowered = Some(numeric_value(occurrence.literal, true));
-                result.effects.lower(
-                    occurrence.expression,
-                    ParameterLoweringKind::FoldUnaryExpression,
-                    numeric_value(occurrence.literal, true),
-                );
-            } else {
-                occurrence.expression = occurrence.literal;
-                occurrence.origin = ParameterOrigin::Literal;
-                occurrence.scope.arithmetic = false;
-            }
-        }
-        let origin = if subtraction.is_some() {
-            ParameterOrigin::Subtraction
-        } else {
-            occurrence.origin
-        };
-        let value = lowered.unwrap_or_else(|| {
-            if placeholder
-                && options.mode == ParameterMode::Text
-                && token.kind != LiteralKind::Placeholder
-            {
-                token_value(token)
-            } else {
-                syntax_value(occurrence.literal)
-            }
-        });
-        policy.action = match origin {
-            ParameterOrigin::UnaryNegation => ParameterAction::UnaryNegation,
-            ParameterOrigin::Subtraction => ParameterAction::Subtraction,
-            _ => ParameterAction::Normal,
-        };
-        policy.arithmetic = occurrence.scope.arithmetic
-            && !occurrence.scope.assigned_value
-            && syntax.kind == LiteralKind::Integer;
-        policy.positive = occurrence.scope.positive
-            && (numeric(value.kind) || value.kind == LiteralKind::Boolean || placeholder);
-        if placeholder {
-            if occurrence.scope.direct_value {
-                unchecked.push(placeholder_offset as usize);
-            } else {
-                checked.insert(placeholder_offset as usize);
-            }
-        }
-        let append = options.mode != ParameterMode::Execute;
-        let parameter_index =
-            options.parameter_base + if append { result.bindings.len() } else { 0 };
-        if append {
-            result.effects.bind(occurrence.expression, ParameterBinding {
-                parameter_index,
-                raw_index,
-                origin,
-            });
-        }
-        result.bindings.push(ParameterBindingRecord {
-            node: occurrence.expression,
-            raw_index,
-            parameter_index,
-            origin,
-            value,
-            check_type: !occurrence.scope.direct_value,
-            scale_policy: if !placeholder && occurrence.scope.ignore_scale {
-                ParameterScalePolicy::IgnoreNonDecimalScale
-            } else {
-                ParameterScalePolicy::Check
+        let context = match occurrences.peek().filter(|item| {
+            item.source_begin <= token.start && token.end <= item.literal.end
+        }) {
+            Some(item) => match item.context {
+                LiteralContext::Subtraction { .. } if token.start >= item.literal.start => {
+                    LiteralContext::Ordinary
+                }
+                LiteralContext::UnaryMinus if item.unary_expression
+                    && token.start >= item.literal.start => LiteralContext::Ordinary,
+                context => context,
             },
-            boolean: syntax.kind == LiteralKind::Boolean,
-            fixed: !placeholder,
-            append,
-        });
-        result.tokens.push(policy);
+            None if collector.exclusions.iter().any(|node| {
+                node.start <= token.start && token.end <= node.end
+            }) => LiteralContext::Excluded,
+            None => return Err(LiteralContextError::Unsupported),
+        };
+        contexts.push(context);
     }
-    if options.outline
-        && collector.literals.iter().any(|occurrence| {
-            occurrence.literal.kind == Kind::Parameter && occurrence.scope.excluded
-        })
-    {
-        return Err(ParameterError::InvalidOutline);
+    if collector.literals.iter().any(|item| {
+        item.literal.kind == Kind::Parameter && matches!(item.context, LiteralContext::Excluded)
+    }) {
+        return Err(LiteralContextError::ExcludedPlaceholder);
     }
-    if options.projection_names {
-        for projection in &collector.projections {
-            if let Some(template) = parameter_template(
-                Projection::new(projection),
-                original_sql,
-                collector.literals.iter().map(|occurrence| (occurrence.literal, occurrence.expression)),
-                tokens,
-                &result.effects,
-                options.projection_name_limit,
-            )? {
-                result.projections.push(template);
-            }
-        }
-    }
-    result.unchecked_placeholders = unchecked
-        .into_iter()
-        .filter(|offset| !checked.contains(offset))
-        .collect();
-    result.user_variables = std::mem::take(&mut collector.user_variables);
-    result.ps_eligible = collector.ps_eligible;
-    Ok(result)
-}
-
-pub fn parameterize<'a>(
-    tree: &'a Node,
-    original_sql: &[u8],
-    tokens: &[ParameterToken<'_>],
-    options: ParameterOptions,
-) -> Parameterization<'a> {
-    let mut collector = Collector {
-        literals: Vec::new(),
-        exclusions: Vec::new(),
-        projections: Vec::new(),
-        user_variables: Vec::new(),
-        ps_eligible: true,
-    };
-    match collector
-        .collect(tree, Scope::default())
-        .and_then(|()| apply(&mut collector, original_sql, tokens, options))
-    {
-        Ok(result) => result,
-        Err(error) => Parameterization {
-            error,
-            ..empty_result()
-        },
-    }
+    Ok(contexts)
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, NodeKind, ParameterEffects, query::Projection};
+use parser::{LiteralKind, NodeKind, query::Projection};
 
 pub(crate) struct ProjectionNames<'a> {
     pub expression: &'a [u8],
@@ -24,7 +24,6 @@ pub(crate) struct ProjectionNames<'a> {
 pub(crate) fn names<'a>(
     projection: Projection<'a>,
     expression_source: &'a [u8],
-    effects: Option<&ParameterEffects>,
     null_template: bool,
 ) -> ProjectionNames<'a> {
     let mut expression_node = projection.expression();
@@ -41,9 +40,7 @@ pub(crate) fn names<'a>(
     } else {
         expression_source
     };
-    let alias = if expression_node.kind() == NodeKind::Null
-        && effects.and_then(|effects| effects.binding(expression_node)).is_none()
-    {
+    let alias = if expression_node.kind() == NodeKind::Null {
         b"NULL"
     } else {
         expression

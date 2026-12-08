@@ -185,7 +185,6 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let ancestor = ViewAncestor { id: table.id, parent: frame.view.ancestor };
     let context = QueryContext {
         default_database: &table.database,
-        parameterization: None,
         allow_into: false,
         allow_found_rows: false,
         allow_inserted_values: false,

@@ -292,7 +292,7 @@ impl Node {
         let node = self.unparenthesized();
         let unary = node.as_unary()?;
         matches!(unary.operator(), ast::UnaryOperator::Plus | ast::UnaryOperator::Minus)
-            .then(|| crate::resolve_unary(node, None))
+            .then(|| crate::numeric::resolve_unary(node))
     }
 
     pub fn logical_negation(&self) -> Option<&Self> {
