@@ -32,7 +32,6 @@
 #include "rootserver/ob_rootserver_local_runtime.h"
 
 namespace oceanbase::storage_io { struct BlockOwner; }
-namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
 namespace oceanbase
 {
@@ -92,7 +91,6 @@ public:
 
   int init(common::ObMySQLProxy &sql_proxy);
   int init(common::ObMySQLProxy &sql_proxy, bool start_schema_updater);
-  int bootstrap(const table_access::RuntimeVariableInputs &variables);
   int report_bootstrap_telemetry();
   int start();
   void set_stop();

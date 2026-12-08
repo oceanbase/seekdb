@@ -655,40 +655,6 @@ int ObService::check_ddl_tablet_merge_status(
   return ret;
 }
 
-int ObService::bootstrap(const table_access::RuntimeVariableInputs &variables)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(ret)) {
-  } else if (!inited_) {
-    ret = OB_NOT_INIT;
-    BOOTSTRAP_LOG(WARN, "not init", K(ret));
-  } else if (OB_ISNULL(
-                 share::server_service<rootserver::ObLocalManagementService>())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    BOOTSTRAP_LOG(INFO, "begin bootstrap");
-    ObPreBootstrap pre_bootstrap;
-    ObAddr master_rs;
-    bool server_empty = false;
-    if (OB_FAIL(check_server_empty(server_empty))) {
-    } else if (!server_empty) {
-      ret = OB_ERR_SYS;
-      BOOTSTRAP_LOG(WARN, "this observer is not empty", KR(ret), K(GCTX.self_addr()));
-    } else if (OB_FAIL(pre_bootstrap.prepare_bootstrap(master_rs))) {
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(
-                   share::server_service<rootserver::ObLocalManagementService>()
-                       ->execute_bootstrap(variables))) {
-    } else {
-      BOOTSTRAP_LOG(INFO, "succeed to do_boot_strap", K(master_rs));
-    }
-  }
-
-  return ret;
-}
-
 int ObService::report_bootstrap_telemetry()
 {
   return telemetry_task_.report();

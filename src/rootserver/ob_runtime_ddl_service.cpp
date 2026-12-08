@@ -20,6 +20,7 @@
 #include <inttypes.h>
 #include "rootserver/ob_runtime_ddl_service.h"
 
+#include "data_plane/ddl/ob_ddl_coordinator.h"
 #include "rootserver/ob_ddl_sql_generator.h"
 #include "rootserver/ob_ddl_service.h"
 #include "rootserver/ob_table_creator.h"
@@ -752,3 +753,18 @@ int32_t create_native_tablet(table_access::EngineStatement &statement, const Nat
       : ret;
 }
 } // namespace oceanbase::sql::binding
+
+namespace oceanbase::data_plane
+{
+// These reports target the retired C++ DDL coordinator. Native DDL has no
+// coordinator task to receive them and publishes storage changes synchronously.
+int report_column_checksum_response(const obcall::ObCalcColumnChecksumResponseArg &)
+{
+  return common::OB_ERR_UNEXPECTED;
+}
+
+int report_ddl_single_replica_response(const obcall::ObDDLLocalBuildResponse &)
+{
+  return common::OB_ERR_UNEXPECTED;
+}
+} // namespace oceanbase::data_plane

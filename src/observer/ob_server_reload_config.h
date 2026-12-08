@@ -44,7 +44,7 @@ private:
   void reload_scheduler_config_();
   void reload_memstore_freezer_config_();
 private:
-  ObGlobalContext &gctx_;
+  share::ObGlobalContext &gctx_;
   const storage_io::BlockOwner &block_file_;
 };
 

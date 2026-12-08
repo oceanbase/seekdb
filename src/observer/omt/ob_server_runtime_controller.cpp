@@ -55,8 +55,6 @@
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "rootserver/freeze/ob_major_freeze_service.h"
 #include "observer/omt/ob_srs_service.h"
-#include "rootserver/ddl_task/ob_ddl_scheduler.h" // ObDDLScheduler
-#include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "sql/plan_cache/ob_ps_cache.h"
 #include "storage/access/ob_empty_read_bucket.h"
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
@@ -1029,28 +1027,11 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_access_service_))) { SERVER_LOG(WARN, "mods_access_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_multi_version_garbage_collector_))) { SERVER_LOG(WARN, "mods_multi_version_garbage_collector_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_empty_read_bucket_))) { SERVER_LOG(WARN, "mods_empty_read_bucket_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && !rust_manages_catalog_lifecycle_ &&
-      OB_FAIL(server_module_new_default(mods_opt_stat_monitor_manager_))) {
-    SERVER_LOG(WARN, "mods_opt_stat_monitor_manager_ fail", KR(ret));
-  }
-  if (OB_SUCC(ret) && !rust_manages_catalog_lifecycle_ &&
-      OB_FAIL(server_module_new_default(mods_srs_service_))) {
-    SERVER_LOG(WARN, "mods_srs_service_ fail", KR(ret));
-  }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_tablet_memtable_mgr_pool_))) { SERVER_LOG(WARN, "mods_tablet_memtable_mgr_pool_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_resource_limit_calculator_))) { SERVER_LOG(WARN, "mods_resource_limit_calculator_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_global_iterator_pool_))) { SERVER_LOG(WARN, "mods_global_iterator_pool_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_rb_mem_mgr_))) { SERVER_LOG(WARN, "mods_rb_mem_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_plugin_vector_index_service_))) { SERVER_LOG(WARN, "mods_plugin_vector_index_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && !rust_manages_catalog_lifecycle_ &&
-      OB_FAIL(server_module_new_default(mods_ddl_service_launcher_))) {
-    SERVER_LOG(WARN, "mods_ddl_service_launcher_ fail", KR(ret));
-  }
-  // The Rust service commits supported DDL synchronously with the physical catalog.
-  if (OB_SUCC(ret) && !rust_manages_catalog_lifecycle_ &&
-      OB_FAIL(server_module_new_default(mods_ddl_scheduler_))) {
-    SERVER_LOG(WARN, "mods_ddl_scheduler_ fail", KR(ret));
-  }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_ai_service_))) { SERVER_LOG(WARN, "mods_ai_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_change_stream_mgr_))) { SERVER_LOG(WARN, "mods_change_stream_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret)) {
@@ -1059,10 +1040,6 @@ int ObServer::obs_construct_modules()
     ::oceanbase::share::bind_server_service<share::ObIMemstoreRuntime>(this);
     ::oceanbase::share::bind_server_service<query::ObILocalCommandService>(
         &ob_service_);
-    if (!rust_manages_catalog_lifecycle_) {
-      ::oceanbase::share::bind_server_service<rootserver::ObLocalManagementService>(
-          &local_management_service_);
-    }
     ::oceanbase::share::bind_server_service<observer::ObService>(&ob_service_);
     ::oceanbase::share::bind_server_service<omt::ObServerRuntimeController>(
         &server_runtime_controller_);
@@ -1140,7 +1117,6 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(optimizer_storage_service, data_plane::ObIOptimizerStorageService);
     BIND_SERVICE(memory_pressure_service, data_plane::ObIMemoryPressureService);
     BIND_SERVICE(empty_read_bucket, storage::ObEmptyReadBucket);
-    BIND_SERVICE(ddl_scheduler, rootserver::ObDDLScheduler);
     BIND_SERVICE(ai_service, omt::ObAiService);
     BIND_SERVICE(unique_id_service, transaction::ObUniqueIDService);
     if (nullptr != mods_srs_service_) {
@@ -1150,7 +1126,6 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(rootserver_local_runtime, rootserver::ObIRootserverLocalRuntime);
     BIND_SERVICE(read_timestamp_service, data_plane::ObIReadTimestampService);
     BIND_SERVICE(lock_wait_service, data_plane::ObILockWaitService);
-    BIND_SERVICE(ddl_service_launcher, rootserver::ObDDLServiceLauncher);
 #undef BIND_SERVICE
   }
   return ret;
@@ -1242,14 +1217,6 @@ int ObServer::obs_init_modules()
       mods_plugin_vector_index_service_, mods_lob_manager_))) {
     SERVER_LOG(WARN, "mods_plugin_vector_index_service_ fail", KR(ret));
   }
-  if (OB_SUCC(ret) && mods_ddl_service_launcher_ != nullptr &&
-      OB_FAIL(rootserver::ObDDLServiceLauncher::server_module_init(mods_ddl_service_launcher_))) {
-    SERVER_LOG(WARN, "mods_ddl_service_launcher_ fail", KR(ret));
-  }
-  if (OB_SUCC(ret) && mods_ddl_scheduler_ != nullptr &&
-      OB_FAIL(rootserver::ObDDLScheduler::server_module_init(mods_ddl_scheduler_))) {
-    SERVER_LOG(WARN, "mods_ddl_scheduler_ fail", KR(ret));
-  }
   if (OB_SUCC(ret) && OB_FAIL(ObAiService::server_module_init(mods_ai_service_))) { SERVER_LOG(WARN, "mods_ai_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObChangeStreamMgr::server_module_init(
       mods_change_stream_mgr_,
@@ -1260,8 +1227,6 @@ int ObServer::obs_init_modules()
   }
   if (OB_SUCC(ret) && OB_FAIL(ls_runtime_adapter_.init(
       *mods_primary_major_freeze_service_,
-      mods_ddl_scheduler_,
-      mods_ddl_service_launcher_,
       *mods_plugin_vector_index_service_))) {
     SERVER_LOG(WARN, "ls_runtime_adapter_ init failed", KR(ret));
   }
@@ -1310,7 +1275,6 @@ void ObServer::obs_stop_modules()
   server_module_stop_default(mods_shared_macro_block_mgr_);
   server_module_stop_default(mods_change_stream_mgr_);
   server_module_stop_default(mods_ai_service_);
-  rootserver::ObDDLScheduler::server_module_stop(mods_ddl_scheduler_);
   server_module_stop_default(mods_plugin_vector_index_service_);
   server_module_stop_default(mods_rb_mem_mgr_);
   if (nullptr != mods_opt_stat_monitor_manager_) {
@@ -1347,7 +1311,6 @@ void ObServer::obs_wait_modules()
   server_module_wait_default(mods_shared_macro_block_mgr_);
   server_module_wait_default(mods_change_stream_mgr_);
   server_module_wait_default(mods_ai_service_);
-  rootserver::ObDDLScheduler::server_module_wait(mods_ddl_scheduler_);
   server_module_wait_default(mods_plugin_vector_index_service_);
   server_module_wait_default(mods_rb_mem_mgr_);
   if (nullptr != mods_opt_stat_monitor_manager_) {
@@ -1387,8 +1350,6 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_shared_macro_block_mgr_);
   server_module_destroy_default(mods_change_stream_mgr_);
   server_module_destroy_default(mods_ai_service_);
-  server_module_destroy_default(mods_ddl_scheduler_);
-  server_module_destroy_default(mods_ddl_service_launcher_);
   server_module_destroy_default(mods_plugin_vector_index_service_);
   server_module_destroy_default(mods_rb_mem_mgr_);
   ObGlobalIteratorPool::server_module_destroy(mods_global_iterator_pool_);
@@ -1451,7 +1412,6 @@ void ObServer::obs_destroy_modules()
 #define UNBIND_SERVICE(type) ::oceanbase::share::unbind_server_service<type>()
   UNBIND_SERVICE(share::ObIMemstoreRuntime);
   UNBIND_SERVICE(query::ObILocalCommandService);
-  UNBIND_SERVICE(rootserver::ObLocalManagementService);
   UNBIND_SERVICE(observer::ObService);
   UNBIND_SERVICE(sql::ObSQLSessionMgr);
   UNBIND_SERVICE(omt::ObServerRuntimeController);
@@ -1524,7 +1484,6 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(data_plane::ObIOptimizerStorageService);
   UNBIND_SERVICE(data_plane::ObIMemoryPressureService);
   UNBIND_SERVICE(storage::ObEmptyReadBucket);
-  UNBIND_SERVICE(rootserver::ObDDLScheduler);
   UNBIND_SERVICE(omt::ObAiService);
   UNBIND_SERVICE(transaction::ObUniqueIDService);
   UNBIND_SERVICE(omt::ObSrsService);
@@ -1532,7 +1491,6 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(data_plane::ObIReadTimestampService);
   UNBIND_SERVICE(data_plane::ObILockWaitService);
   UNBIND_SERVICE(logservice::ObILocalLogHandler);
-  UNBIND_SERVICE(rootserver::ObDDLServiceLauncher);
 #undef UNBIND_SERVICE
 }
 

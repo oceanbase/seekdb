@@ -39,7 +39,6 @@
 
 
 
-#include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_debug_sync_broadcaster_adapter.h"
 #include "rootserver/freeze/ob_major_freeze_coordinator_adapter.h"
 
@@ -119,11 +118,8 @@ class ObIWriteContextService;
 }
 namespace rootserver
 {
-class ObMaxIdCacheAdapter;
 class ObPrimaryMajorFreezeService;
 class ObRestoreMajorFreezeService;
-class ObDDLServiceLauncher;
-class ObDDLScheduler;
 class ObIRootserverLocalRuntime;
 }
 namespace share
@@ -308,9 +304,6 @@ private:
   int recover_storage();
   int prepare_storage_recovery();
   int start_storage_replay();
-  int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
-  int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
-      const std::function<int()> &report_bootstrap);
   int init_server_runtime();
   int init_io();
   int start_block_file(int64_t reserved_size);
@@ -321,7 +314,6 @@ private:
   int init_global_kvcache();
   int init_ob_service(bool need_bootstrap, const storage_io::SchemaRefreshRequests &schema_requests,
       const storage_io::StandbyLogPoll &standby_log_poll);
-  int init_local_management_service(const bool need_bootstrap);
   int init_sql();
   int init_storage_index_hooks();
   int init_global_context();
@@ -350,7 +342,6 @@ private:
   common::ObAddr self_addr_;
   bool stop_;
   bool need_bootstrap_;
-  bool rust_manages_catalog_lifecycle_ = false;
   volatile bool has_stopped_;
   bool has_destroy_;
 
@@ -370,7 +361,6 @@ private:
   share::schema::ObMultiVersionSchemaService &schema_service_;
   share::schema::CatalogPublicationSignal schema_publish_signal_;
   ObSchemaRefreshSchedulerAdapter *schema_refresh_scheduler_;
-  rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 
 
   // Shared process-local persistent store
@@ -389,8 +379,6 @@ private:
   // sql session_mgr
   sql::ObSQLSessionMgr session_mgr_;
 
-  // Process-local schema, DDL, job, freeze and recycle-bin management.
-  rootserver::ObLocalManagementService local_management_service_;
   StandbyHostAdapter *standby_host_;
   standby::StandbyModule *standby_module_;
   // All operations and processing logic relating to ob server is
@@ -569,8 +557,6 @@ public:
   common::ObRbMemMgr * rb_mem_mgr() { return mods_rb_mem_mgr_; }
   share::ObPluginVectorIndexService * plugin_vector_index_service() { return mods_plugin_vector_index_service_; }
   storage::ObIVectorIndexRuntime * vector_index_runtime();
-  rootserver::ObDDLServiceLauncher * ddl_service_launcher() { return mods_ddl_service_launcher_; }
-  rootserver::ObDDLScheduler * ddl_scheduler() { return mods_ddl_scheduler_; }
   rootserver::ObIRootserverLocalRuntime * rootserver_local_runtime()
   {
     return &ob_service_;
@@ -641,8 +627,6 @@ private:
   storage::ObGlobalIteratorPool * mods_global_iterator_pool_ = nullptr;
   common::ObRbMemMgr * mods_rb_mem_mgr_ = nullptr;
   share::ObPluginVectorIndexService * mods_plugin_vector_index_service_ = nullptr;
-  rootserver::ObDDLServiceLauncher * mods_ddl_service_launcher_ = nullptr;
-  rootserver::ObDDLScheduler * mods_ddl_scheduler_ = nullptr;
   omt::ObAiService * mods_ai_service_ = nullptr;
   share::ObChangeStreamMgr * mods_change_stream_mgr_ = nullptr;
   ObLSRuntimeAdapter ls_runtime_adapter_;

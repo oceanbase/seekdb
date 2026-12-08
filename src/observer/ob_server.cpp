@@ -91,7 +91,6 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "storage/meta_store/ob_local_storage_meta_service.h"
 #include "storage/tablet/ob_mds_schema_helper.h"
 #include "observer/schema/ob_schema_service_sql_impl.h"
-#include "rootserver/ob_max_id_cache_adapter.h"
 #include "storage/ob_file_system_router.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h" // for ObOptStatManager
 #include "sql/ob_query_retry_ctrl.h"
@@ -177,7 +176,7 @@ public:
 
   void reset_max_id_cache() override
   {
-    server_.local_management_service_.get_max_id_cache_mgr().reset();
+    // The native catalog reserves identifiers without a C++ max-ID cache.
   }
 
   int refresh_schema() override
@@ -571,7 +570,6 @@ ObServer::ObServer()
     schema_service_(share::schema::ObMultiVersionSchemaService::get_instance()),
     schema_publish_signal_(),
     schema_refresh_scheduler_(NULL),
-    max_id_cache_adapter_(NULL),
     tablet_operator_(),
     bandwidth_throttle_(),
     sys_bkgd_net_percentage_(0),
@@ -714,10 +712,6 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
     if (FAILEDx(init_ob_service(need_initialize, schema_requests, standby_log_poll))) {
       LOG_ERROR("init ob service failed", KR(ret));
     }
-    if (OB_SUCC(ret) && !rust_manages_catalog_lifecycle_ &&
-        OB_FAIL(init_local_management_service(need_initialize))) {
-      LOG_ERROR("init local management service failed", KR(ret));
-    }
     if (OB_SUCC(ret) && OB_FAIL(init_storage_index_hooks())) {
       LOG_ERROR("init storage index hooks failed", KR(ret));
     }
@@ -809,13 +803,6 @@ void ObServer::destroy(bool manage_logger)
                 schema_service_sql_impl_);
       schema_service_sql_impl_ = NULL;
     }
-    if (OB_NOT_NULL(max_id_cache_adapter_)) {
-      using MaxIdCacheAdapter = rootserver::ObMaxIdCacheAdapter;
-      OB_DELETE(MaxIdCacheAdapter,
-                ObModIds::OB_SCHEMA_SERVICE,
-                max_id_cache_adapter_);
-      max_id_cache_adapter_ = NULL;
-    }
     schema_publish_signal_.destroy();
     FLOG_INFO("schema service destroyed");
 
@@ -826,12 +813,6 @@ void ObServer::destroy(bool manage_logger)
     FLOG_INFO("begin to destroy server timer");
     server_gtimer_.destroy();
     FLOG_INFO("server timer destroyed");
-
-    if (!rust_manages_catalog_lifecycle_) {
-      FLOG_INFO("begin to destroy local management service");
-      local_management_service_.destroy();
-      FLOG_INFO("local management service destroyed");
-    }
 
     FLOG_INFO("begin to destroy ob service");
     if (OB_NOT_NULL(standby_module_)) {
@@ -985,37 +966,6 @@ int ObServer::start_storage_replay()
   return ret;
 }
 
-int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables)
-{
-  return complete_catalog_bootstrap([&] { return ob_service_.bootstrap(variables); },
-      [&] { return ob_service_.report_bootstrap_telemetry(); });
-}
-
-int ObServer::complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
-    const std::function<int()> &report_bootstrap)
-{
-  int ret = OB_SUCCESS;
-  if (FAILEDx(local_management_service_.start_service())) {
-    LOG_ERROR("fail to start local management services", KR(ret));
-  } else {
-    FLOG_INFO("success to start local management services");
-  }
-  const bool need_commit_bootstrap = need_bootstrap_;
-  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_, bootstrap_primary, report_bootstrap))) {
-    LOG_ERROR("fail to prepare server service start", KR(ret));
-  } else if (need_commit_bootstrap) {
-    if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
-      LOG_ERROR("failed to commit bootstrap storage metadata", KR(ret));
-    } else {
-      FLOG_INFO("bootstrap storage metadata committed");
-    }
-  }
-  if (OB_SUCC(ret)) {
-    need_bootstrap_ = false;
-  }
-  return ret;
-}
-
 int ObServer::initialize_server_runtime()
 {
   int ret = OB_SUCCESS;
@@ -1098,16 +1048,6 @@ int ObServer::stop(bool manage_logger)
     FLOG_INFO("begin to stop timer");
     server_gtimer_.stop();
     FLOG_INFO("timer stopped");
-
-    if (!rust_manages_catalog_lifecycle_) {
-      FLOG_INFO("begin to stop local management service");
-      if (OB_FAIL(local_management_service_.stop())) {
-        FLOG_WARN("fail to stop local management service", KR(ret));
-        fail_ret = OB_SUCCESS == fail_ret ? ret : fail_ret;
-      } else {
-        FLOG_INFO("local management service stopped");
-      }
-    }
 
     //FLOG_INFO("begin stop partition scheduler");
     //ObPartitionScheduler::get_instance().stop_merge();
@@ -1516,20 +1456,13 @@ int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> 
   SMART_VAR(share::schema::ObSysVariableSchema, startup_variables) {
     if (OB_NOT_NULL(schema_service_sql_impl_)
         || schema_publish_signal_.is_inited()
-        || OB_NOT_NULL(schema_refresh_scheduler_)
-        || OB_NOT_NULL(max_id_cache_adapter_)) {
+        || OB_NOT_NULL(schema_refresh_scheduler_)) {
       ret = OB_INIT_TWICE;
     } else if (OB_FAIL(schema_publish_signal_.init())) {
-    } else if (!rust_manages_catalog_lifecycle_ && OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
-        rootserver::ObMaxIdCacheAdapter,
-        ObModIds::OB_SCHEMA_SERVICE,
-        local_management_service_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_ERROR("failed to allocate max id cache adapter", KR(ret));
     } else if (OB_ISNULL(schema_service_sql_impl_ = OB_NEW(
         share::schema::ObSchemaServiceSQLImpl,
         ObModIds::OB_SCHEMA_SERVICE,
-        max_id_cache_adapter_,
+        nullptr,
         ddl_sql_proxy_,
         schema_service_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -1632,35 +1565,18 @@ int ObServer::init_ob_service(bool need_bootstrap,
     LOG_ERROR("allocate standby module failed", KR(ret));
   } else if (OB_FAIL(standby_module_->init(standby_config, *standby_host_))) {
     LOG_ERROR("init standby module failed", KR(ret));
-  } else if (rust_manages_catalog_lifecycle_) {
-    if (OB_FAIL(ObGlobalMergeTableOperator::init(local_store_))) {
-      LOG_ERROR("init global merge table operator failed", KR(ret));
-    } else if (OB_FAIL(ObColumnChecksumErrorOperator::init(local_store_))) {
-      LOG_ERROR("init column checksum error operator failed", KR(ret));
-    } else if (OB_FAIL(ObTabletLocalChecksumOperator::init(&local_store_))) {
-      LOG_ERROR("init local tablet checksum operator failed", KR(ret));
-    } else if (OB_FAIL(OB_TSC_TIMESTAMP.init())) {
-      LOG_ERROR("init storage TSC timestamp failed", KR(ret));
-    }
-  } else if (OB_FAIL(ob_service_.init(sql_proxy_, false))) {
+  } else if (OB_FAIL(ObGlobalMergeTableOperator::init(local_store_))) {
+    LOG_ERROR("init global merge table operator failed", KR(ret));
+  } else if (OB_FAIL(ObColumnChecksumErrorOperator::init(local_store_))) {
+    LOG_ERROR("init column checksum error operator failed", KR(ret));
+  } else if (OB_FAIL(ObTabletLocalChecksumOperator::init(&local_store_))) {
+    LOG_ERROR("init local tablet checksum operator failed", KR(ret));
+  } else if (OB_FAIL(OB_TSC_TIMESTAMP.init())) {
+    LOG_ERROR("init storage TSC timestamp failed", KR(ret));
   }
   if (OB_SUCC(ret)) {
     need_bootstrap_ = need_bootstrap;
   }
-  return ret;
-}
-
-int ObServer::init_local_management_service(const bool need_bootstrap)
-{
-  int ret = OB_SUCCESS;
-
-  local_management_service_.set_local_command_service(ob_service_);
-  if (OB_FAIL(local_management_service_.init(
-                 config_mgr_,
-                 self_addr_, sql_proxy_,
-                 &schema_service_, need_bootstrap))) {
-  }
-
   return ret;
 }
 
@@ -2062,7 +1978,6 @@ int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVari
   state_->phase = State::Phase::Opening;
   state_->empty_storage = initialize;
   auto &engine = state_->engine;
-  engine.rust_manages_catalog_lifecycle_ = true;
   ret = engine.initialize_storage_services(
       storage_role, state_->empty_storage,
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
