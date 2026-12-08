@@ -21,21 +21,61 @@ use crate::native_catalog::name_matches;
 use crate::native_transaction::Statement;
 use super::{output::wire_type, select::Plan, QueryError};
 
-pub(crate) fn literal_limit(query: sql_parser::query::Query<'_>) -> Result<u64, QueryError> {
-    Ok(match query.limit() {
-        None => u64::MAX,
-        Some(limit) if limit.offset.is_none() => limit.count.literal()
-            .filter(|value| matches!(value.kind, sql_parser::LiteralKind::Integer | sql_parser::LiteralKind::Unsigned))
-            .ok_or(QueryError::Unsupported)?.integer,
-        _ => return Err(QueryError::Unsupported),
-    })
+struct AuthorizedIndexes<'a, 'session, F> {
+    catalog: &'a mut crate::native_catalog::Catalog<'session>,
+    table: &'a crate::native_catalog::Table,
+    ann_indexes: Vec<sql_optimizer::AnnIndex>,
+    ordinary_columns: bool,
+    fulltext_columns: bool,
+    allowed: F,
+}
+
+impl<F: Fn(&[u8]) -> bool> sql_optimizer::TableIndexes for AuthorizedIndexes<'_, '_, F> {
+    type Storage = crate::native_transaction::IndexStorage;
+    type Error = QueryError;
+
+    fn ann(&mut self) -> Result<Vec<sql_optimizer::AnnIndex>, QueryError> {
+        Ok(std::mem::take(&mut self.ann_indexes))
+    }
+
+    fn fulltext(&mut self) -> Result<Vec<sql_optimizer::FulltextIndex>, QueryError> {
+        if !self.fulltext_columns {
+            return Err(QueryError::Unsupported);
+        }
+        Ok(self.catalog.fulltext_indexes(self.table)?)
+    }
+
+    fn ordinary(&mut self) -> Result<(), QueryError> {
+        if !self.ordinary_columns {
+            return Err(QueryError::Unsupported);
+        }
+        self.catalog.require_base_storage(self.table, true)?;
+        Ok(())
+    }
+
+    fn secondary(&mut self, filter: &[sql_logical_plan::Predicate], base_key: u64)
+        -> Result<Option<(Self::Storage, row_data::Value)>, QueryError>
+    {
+        for fact in self.catalog.indexes(self.table)? {
+            if (self.allowed)(&fact.name) {
+                if let Some(storage) = Statement::index_storage(self.catalog, fact, base_key)? {
+                    if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
+                        return Ok(Some((storage, value)));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 pub(crate) fn plan(
     catalog: &mut crate::native_catalog::Catalog<'_>, input: super::select::Input,
     index_hints: &[Node], bound: sql_logical_plan::LogicalQuery<'_>, parallel: bool,
 ) -> Result<Plan, QueryError> {
-    let super::select::Input { table, alias, slots: ids, key_id, ann_indexes, .. } = input;
+    let super::select::Input {
+        table, alias, slots: ids, key_id, ann_indexes, ordinary_columns, fulltext_columns, ..
+    } = input;
     use sql_parser::query::{index_hint_kind, index_hint_names};
     let hint = match index_hints {
         [] => None,
@@ -54,24 +94,11 @@ pub(crate) fn plan(
         _ if allowed(b"PRIMARY") => sql_optimizer::IndexPolicy::AllowPrimary,
         _ => sql_optimizer::IndexPolicy::ExcludePrimary,
     };
-    let optimized = if bound.ann.is_some() {
-        sql_optimizer::optimize_ann(bound, ann_indexes)?
-    } else if bound.fulltext.is_some() {
-        sql_optimizer::optimize_fulltext(bound, catalog.fulltext_indexes(&table)?)?
-    } else {
-        sql_optimizer::optimize_table(bound, key_id, policy, parallel, |filter, base_key| {
-            for fact in catalog.indexes(&table)? {
-                if allowed(&fact.name) {
-                    if let Some(storage) = Statement::index_storage(catalog, fact, base_key)? {
-                        if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
-                            return Ok::<_, QueryError>(Some((storage, value)));
-                        }
-                    }
-                }
-            }
-            Ok(None)
-        })?
-    };
+    let optimized = sql_optimizer::optimize_native_table(
+        bound, key_id, policy, parallel, &mut AuthorizedIndexes {
+            catalog, table: &table, ann_indexes, ordinary_columns, fulltext_columns, allowed,
+        },
+    )?;
     let sql_codegen::GeneratedQuery { root, projection } =
         sql_codegen::generate(optimized, [(table, &ids)])?;
     let ReadSource::Table { table, .. } = &root.input.input else { return Err(QueryError::Unsupported) };

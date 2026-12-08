@@ -73,7 +73,7 @@ pub(crate) fn binding_vector_column(column: &NativeColumnDefinition, dimension: 
     binding_typed_column(column, ScalarType::DenseVector(dimension))
 }
 
-fn binding_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, QueryError> {
+pub(crate) fn binding_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, QueryError> {
     let text = column.data_type == NativeColumnType::Utf8mb4GeneralCi;
     Ok(catalog::Column {
         id: u64::try_from(column.id).map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?,

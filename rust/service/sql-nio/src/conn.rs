@@ -49,6 +49,8 @@ pub(crate) struct ResponseWriter {
     pub(crate) next_mysql_seq: u8,
     pub(crate) batch: Vec<u8>,
     pub(crate) buffer_limit: Option<usize>,
+    pub(crate) write_deadline: Option<std::time::Instant>,
+    pub(crate) published: bool,
 }
 
 impl ResponseWriter {
@@ -58,6 +60,8 @@ impl ResponseWriter {
             next_mysql_seq: 0,
             batch: Vec::new(),
             buffer_limit: None,
+            write_deadline: None,
+            published: false,
         }
     }
 
@@ -68,6 +72,8 @@ impl ResponseWriter {
         self.active_generation = generation;
         self.next_mysql_seq = next_mysql_seq;
         self.buffer_limit = None;
+        self.write_deadline = None;
+        self.published = false;
         true
     }
 
@@ -88,6 +94,8 @@ impl ResponseWriter {
         self.active_generation = 0;
         self.next_mysql_seq = 0;
         self.buffer_limit = None;
+        self.write_deadline = None;
+        self.published = false;
         matched
     }
 
@@ -96,6 +104,8 @@ impl ResponseWriter {
         self.active_generation = generation;
         self.next_mysql_seq = 0;
         self.buffer_limit = None;
+        self.write_deadline = None;
+        self.published = false;
     }
 }
 

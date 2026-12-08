@@ -25,6 +25,7 @@ use physical_plan::{
 };
 use row_data::{OwnedRow, Row, RowLayout, Value, ValueRef};
 
+use crate::retrieval::{AnnScan, CandidateLookup, FulltextScan, FulltextSource};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
 /// Advancing invalidates values borrowed from the preceding row.
@@ -70,13 +71,11 @@ pub trait StatementReader {
         &'a self,
         table: &'a Self::Table,
         search: &'a AnnSearch,
-        layout: &'a RowLayout,
         count: u64,
-    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
+    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = Self::Error> + 'a), Self::Error>;
     fn fulltext<'a>(
         &'a self, table: &'a Self::Table, search: &'a FulltextSearch,
-        layout: &'a RowLayout, count: u64,
-    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
+    ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;
     fn snapshot<'a>(
         &'a self,
         table: &'a Self::Storage,
@@ -108,13 +107,19 @@ fn qualify<E: RowEncoder>(
     }
 }
 
-fn collect<S: BatchSource>(source: S, count: u64) -> Result<Vec<S::Row>, S::Error> {
-    let mut root = Limit::new(source, count);
-    let mut rows = Vec::new();
-    while let Some(batch) = root.next_batch(NonZeroUsize::new(64).unwrap())? {
-        rows.extend(batch);
+struct BatchOutput<'a, T, E> {
+    max_rows: NonZeroUsize,
+    emit: &'a mut dyn FnMut(Vec<T>) -> Result<(), E>,
+}
+
+impl<T, E> BatchOutput<'_, T, E> {
+    fn run(&mut self, source: impl BatchSource<Row = T, Error = E>, count: u64) -> Result<(), E> {
+        let mut root = Limit::new(source, count);
+        while let Some(batch) = root.next_batch(self.max_rows)? {
+            (self.emit)(batch)?;
+        }
+        Ok(())
     }
-    Ok(rows)
 }
 
 /// Preserve index and base cursor lifetimes while passing each borrowed base row to its consumer.
@@ -148,7 +153,9 @@ pub fn execute<R, E>(
     plan: PhysicalQuery<R::Table, R::Index>,
     reader: &mut R,
     encoder: &mut E,
-) -> Result<Vec<E::Output>, R::Error>
+    max_rows: NonZeroUsize,
+    mut emit: impl FnMut(Vec<E::Output>) -> Result<(), R::Error>,
+) -> Result<(), R::Error>
 where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
@@ -157,11 +164,12 @@ where
         count,
         input: ProjectPlan { input, project },
     } = plan;
+    let mut output = BatchOutput { max_rows, emit: &mut emit };
     match input {
         ReadSource::Table { table, access } => {
-            execute_table(&table, access, &project, count, reader, encoder)
+            execute_table(&table, access, &project, count, reader, encoder, &mut output)
         }
-        ReadSource::Join(join) => execute_join(join, &project, count, reader, encoder),
+        ReadSource::Join(join) => execute_join(join, &project, count, reader, encoder, &mut output),
     }
 }
 
@@ -176,15 +184,23 @@ where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
 {
-    let rows = execute_table(
+    let mut row = None;
+    execute_table(
         &point.table,
         TableAccess::Base(RowSelection::PrimaryKey(key)),
         &point.project,
         1,
         reader,
         encoder,
+        &mut BatchOutput {
+            max_rows: NonZeroUsize::MIN,
+            emit: &mut |mut batch| {
+                row = batch.pop();
+                Ok(())
+            },
+        },
     )?;
-    Ok(rows.into_iter().next())
+    Ok(row)
 }
 
 fn execute_table<R, E>(
@@ -194,7 +210,8 @@ fn execute_table<R, E>(
     count: u64,
     reader: &mut R,
     encoder: &mut E,
-) -> Result<Vec<E::Output>, R::Error>
+    output: &mut BatchOutput<'_, E::Output, R::Error>,
+) -> Result<(), R::Error>
 where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
@@ -205,32 +222,28 @@ where
         Some(reader.prepare(table)?)
     };
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
     match input {
         TableAccess::Fulltext(search) => {
-            let mut cursor = reader.fulltext(table, &search, &project.output, count)?;
-            collect(
-                Scan(|| {
-                    let Some(row) = cursor.advance()? else { return Ok(None) };
-                    qualify(project, &row, encoder)
-                }),
-                count,
-            )
+            let source = reader.fulltext(table, &search)?;
+            let mut scan = FulltextScan::new(source, &project.output)?;
+            output.run(FilterProject {
+                input: &mut scan,
+                evaluate: |row| qualify(project, &row, encoder),
+            }, count)
         }
         TableAccess::Ann(search) => {
-            let mut cursor = reader.ann(table, &search, &project.output, count)?;
-            collect(
-                Scan(|| {
-                    let Some(row) = cursor.advance()? else { return Ok(None) };
-                    qualify(project, &row, encoder)
-                }),
-                count,
-            )
+            let (candidates, source) = reader.ann(table, &search, count)?;
+            let mut scan = AnnScan::new(candidates, source, &project.output);
+            output.run(FilterProject {
+                input: &mut scan,
+                evaluate: |row| qualify(project, &row, encoder),
+            }, count)
         }
         TableAccess::Base(selection) => {
             let mut cursor = reader.scan(storage.as_ref().ok_or(R::INVALID_ROW)?, selection)?;
-            collect(
+            output.run(
                 Scan(|| loop {
                     let Some(row) = cursor.advance()? else {
                         return Ok(None);
@@ -249,7 +262,7 @@ where
             let source = index_rows(reader, storage.as_ref().ok_or(R::INVALID_ROW)?, &index, &value, |row| {
                 qualify(project, row, encoder)
             })?;
-            collect(source, count)
+            output.run(source, count)
         }
         TableAccess::ParallelScan => {
             let storage = storage.as_ref().ok_or(R::INVALID_ROW)?;
@@ -273,7 +286,7 @@ where
                 },
                 R::WORKER_UNAVAILABLE,
                 |input| {
-                    collect(
+                    output.run(
                         FilterProject {
                             input,
                             evaluate: |row| qualify(project, &row, encoder),
@@ -310,7 +323,8 @@ fn execute_join<R, E>(
     count: u64,
     reader: &mut R,
     encoder: &mut E,
-) -> Result<Vec<E::Output>, R::Error>
+    output: &mut BatchOutput<'_, E::Output, R::Error>,
+) -> Result<(), R::Error>
 where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
@@ -318,7 +332,7 @@ where
     let outer = reader.prepare(&input.outer)?;
     let inner = reader.prepare(&input.inner)?;
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let layout = RowLayout::new(
         [R::layout(&outer), R::layout(&inner)]
@@ -363,5 +377,5 @@ where
         })
         .map(Some)
     };
-    collect(IndexNestedLoop::new(outer_scan, probe), count)
+    output.run(IndexNestedLoop::new(outer_scan, probe), count)
 }

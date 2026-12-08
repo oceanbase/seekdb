@@ -453,6 +453,7 @@ fn publish_response_batch(
     );
     validate_response(conn, &g, generation)?;
     let mut batch = std::mem::take(&mut g.response.batch);
+    let has_data = !batch.is_empty();
     let append_result: Result<(), TryReserveError> = if batch.is_empty() {
         Ok(())
     } else if !g.req_compressed && g.output_is_empty() {
@@ -474,6 +475,7 @@ fn publish_response_batch(
         mark_connection_error(conn);
         return Err(ResponseError::AllocationFailed);
     }
+    g.response.published |= has_data;
     if is_final {
         g.final_response = FinalResponseState::Staged { generation };
     }
@@ -481,6 +483,11 @@ fn publish_response_batch(
 }
 
 fn drain_blocking_response(conn: &Arc<Conn>, generation: u64) -> Result<(), ResponseError> {
+    let deadline = conn.mu.lock().unwrap().response.write_deadline;
+    if deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()) {
+        mark_connection_error(conn);
+        return Err(ResponseError::ConnectionClosed);
+    }
     match flush_request(conn, generation) {
         Some(true) => {
             return if conn.err.load(Ordering::Acquire) {
@@ -507,20 +514,31 @@ fn drain_blocking_response(conn: &Arc<Conn>, generation: u64) -> Result<(), Resp
     if registered_waiter {
         g.write_waiters += 1;
     }
+    let mut expired = false;
     while registered_waiter
         && valid_request_generation(conn, generation)
         && !g.transport_is_idle()
         && !conn.err.load(Ordering::Acquire)
+        && !conn.close_notified.load(Ordering::Acquire)
     {
-        let (next, _timeout) = conn
-            .write_done
-            .wait_timeout(g, Duration::from_millis(1000))
-            .unwrap();
+        let wait = deadline.map_or(Duration::from_secs(1), |deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_secs(1))
+        });
+        if wait.is_zero() {
+            expired = true;
+            break;
+        }
+        let (next, _timeout) = conn.write_done.wait_timeout(g, wait).unwrap();
         g = next;
     }
     if registered_waiter {
         debug_assert!(g.write_waiters > 0);
         g.write_waiters -= 1;
+    }
+    if expired {
+        drop(g);
+        mark_connection_error(conn);
+        return Err(ResponseError::ConnectionClosed);
     }
     if conn.err.load(Ordering::Acquire) || conn.close_notified.load(Ordering::Acquire) {
         Err(ResponseError::ConnectionClosed)

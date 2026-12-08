@@ -33,25 +33,26 @@ impl Plan {
         self,
         statement: &mut crate::native_transaction::Statement<'_, '_>,
         budget: usize,
-        out: &mut crate::native_bridge::ffi::NativeTextResult,
         closed: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<(), crate::native_transaction::ExecutionError> {
+        mut emit: impl FnMut(&[crate::native_bridge::ffi::NativeTextColumn],
+            Vec<crate::native_bridge::ffi::NativeTextRow>) -> Result<(), crate::native_transaction::ExecutionError>,
+    ) -> Result<Vec<crate::native_bridge::ffi::NativeTextColumn>, crate::native_transaction::ExecutionError> {
+        use crate::native_bridge::ffi::{NativeTextCell, NativeTextRow};
         let mut reader = crate::native_transaction::ReadStatement::new(statement, closed);
-        out.rows = sql_executor::execute(
+        let row_upper_bound = self.fields.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
+            bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
+                .saturating_add((field.field.size as usize).max(22))
+        });
+        let max_rows = (budget / row_upper_bound).clamp(1, 64);
+        sql_executor::execute(
             self.root,
             &mut reader,
             &mut TextEncoder(budget),
+            std::num::NonZeroUsize::new(max_rows).unwrap(),
+            |rows| emit(&self.fields, rows),
         )?;
-        out.columns = self.fields;
-        Ok(())
+        Ok(self.fields)
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadKind {
-    Ordinary,
-    Ann,
-    Fulltext,
 }
 
 pub(crate) struct Input {
@@ -61,13 +62,14 @@ pub(crate) struct Input {
     pub key_id: Option<u64>,
     columns: Vec<Column>,
     pub ann_indexes: Vec<sql_optimizer::AnnIndex>,
+    pub(crate) ordinary_columns: bool,
+    pub(crate) fulltext_columns: bool,
 }
 
 impl Input {
     fn resolve(
         catalog: &mut Catalog<'_>,
         source: &sql_parser::query::NamedTable<'_>,
-        kind: ReadKind,
     ) -> Result<Self, QueryError> {
         if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
             return Err(QueryError::Unsupported);
@@ -77,43 +79,39 @@ impl Input {
             source.name.as_text(),
             Access::Select,
         )?;
-        let approximate = kind == ReadKind::Ann;
-        let ann_indexes = if approximate {
-            let indexes = catalog.ann_indexes(&table)?;
-            if indexes.is_empty() {
-                return Err(QueryError::Unsupported);
-            }
-            indexes
+        let mut physical = catalog.columns(&table)?;
+        let ann_indexes = if physical.iter().any(|column| {
+            column.visible && column.data_type == crate::native_bridge::ffi::NativeColumnType::Other
+        }) {
+            catalog.ann_indexes(&table)?
         } else {
-            if kind == ReadKind::Ordinary {
-                catalog.require_base_storage(&table, true)?;
-            }
             Vec::new()
         };
-        let mut physical = catalog.columns(&table)?;
         physical.sort_by_key(|c| (c.key_position == 0, c.key_position, c.id));
         let key_id = physical
             .first()
             .filter(|c| c.key_position == 1)
             .map(|c| c.id as u64);
-        let mut columns = physical
-            .iter()
-            .filter(|column| kind != ReadKind::Fulltext || column.visible)
-            .filter_map(|column| {
-                if approximate {
-                    let vector = ann_indexes.iter().find(|index| Some(index.column) == u64::try_from(column.id).ok());
-                    if let Some(index) = vector {
-                        Some(super::binding::binding_vector_column(column, index.dimension))
-                    } else if column.data_type.signed_width().is_some() {
-                        Some(binding_column(column))
-                    } else {
-                        None
+        let mut columns = Vec::with_capacity(physical.len());
+        let mut ordinary_columns = true;
+        let mut fulltext_columns = true;
+        for column in &physical {
+            let bound = match binding_column(column) {
+                Ok(bound) => bound,
+                Err(QueryError::Unsupported) => {
+                    ordinary_columns = false;
+                    fulltext_columns &= !column.visible;
+                    let vector = ann_indexes.iter()
+                        .find(|index| Some(index.column) == u64::try_from(column.id).ok());
+                    match vector {
+                        Some(index) => super::binding::binding_vector_column(column, index.dimension)?,
+                        None => super::binding::binding_typed_column(column, sql_types::column::ScalarType::Untyped)?,
                     }
-                } else {
-                    Some(binding_column(column))
                 }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                Err(error) => return Err(error),
+            };
+            columns.push(bound);
+        }
         let slots = columns.iter().map(|c| c.id).collect();
         columns.sort_by_key(|c| c.id);
         Ok(Self {
@@ -123,6 +121,8 @@ impl Input {
             key_id,
             columns,
             ann_indexes,
+            ordinary_columns,
+            fulltext_columns,
         })
     }
 }
@@ -163,35 +163,16 @@ impl ParameterFacts for Snapshot {
 }
 
 pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan, QueryError> {
-    let query = node
-        .as_query()
-        .filter(|q| q.has_only_projection_source_filter_limit() || q.has_only_approximate_read_clauses())
-        .ok_or(QueryError::Unsupported)?;
+    let query = node.as_query().ok_or(QueryError::Unsupported)?;
+    let parallel = sql_binding::native_read_parallel(query).ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else {
         return Err(QueryError::Unsupported);
     };
-    let parallel = match query.hints() {
-        [] => false,
-        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
-        _ => return Err(QueryError::Unsupported),
-    };
-    let limit = single_table::literal_limit(query)?;
-    let approximate = query.is_approximate();
-    let kind = if approximate {
-        ReadKind::Ann
-    } else if query.filter().is_some_and(|filter| filter.match_against().is_some()) {
-        ReadKind::Fulltext
-    } else {
-        ReadKind::Ordinary
-    };
-    if approximate && (parallel || query.limit().is_none() || limit > u32::MAX.into()) {
-        return Err(QueryError::Unsupported);
-    }
     let mut catalog = session.catalog()?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
     if let Some(join) = source.as_joined_table() {
-        if kind != ReadKind::Ordinary || parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
+        if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
             return Err(QueryError::Unsupported);
         }
         for node in [join.left, join.right] {
@@ -199,8 +180,8 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
                 .as_named_query_table()
                 .filter(|s| s.index_hints.is_empty())
                 .ok_or(QueryError::Unsupported)?;
-            let input = Input::resolve(&mut catalog, &source, ReadKind::Ordinary)?;
-            if input.key_id.is_none() {
+            let input = Input::resolve(&mut catalog, &source)?;
+            if input.key_id.is_none() || !input.ordinary_columns {
                 return Err(QueryError::Unsupported);
             }
             inputs.push(input);
@@ -210,26 +191,23 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
             .as_named_query_table()
             .ok_or(QueryError::Unsupported)?;
         index_hints = source.index_hints;
-        if kind != ReadKind::Ordinary && (parallel || !index_hints.is_empty()) {
-            return Err(QueryError::Unsupported);
-        }
-        inputs.push(Input::resolve(&mut catalog, &source, kind)?);
+        inputs.push(Input::resolve(&mut catalog, &source)?);
     }
     let snapshot = Snapshot(inputs);
     let context = QueryContext::for_session(session.database_name(), parallel);
     let bound = sql_binding::bind_logical_query(node, sql, context, &snapshot)
         .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
-    if kind == ReadKind::Fulltext && bound.fulltext.is_none() {
-        return Err(QueryError::Unsupported);
-    }
     match bound.sources.single_root() {
         Some(Source::Table(_)) => {
             let [input]: [Input; 1] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
             single_table::plan(&mut catalog, input, index_hints, bound, parallel)
         }
         Some(Source::Join { .. }) => {
-            let pair = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
+            let pair: [Input; 2] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;
+            for input in &pair {
+                catalog.require_base_storage(&input.table, true)?;
+            }
             join::plan(&mut catalog, pair, bound)
         }
         None => Err(QueryError::Unsupported),

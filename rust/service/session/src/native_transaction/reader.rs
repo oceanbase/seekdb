@@ -22,7 +22,7 @@ use table_scan::{IndexKey, IndexRange, Scan, ScanRequest};
 use crate::native_catalog::{Access, Table};
 use cxx::UniquePtr;
 use row_data::{Row, RowLayout, Value, ValueRef};
-use sql_executor::{Cursor, PartitionReader, StatementReader};
+use sql_executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
@@ -122,17 +122,15 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
         &'a self,
         table: &'a Table,
         search: &'a physical_plan::AnnSearch,
-        layout: &'a RowLayout,
         count: u64,
-    ) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
-        super::ann::open(self, table, search, layout, count)
+    ) -> Result<(Vec<u64>, impl CandidateLookup<Error = ExecutionError> + 'a), ExecutionError> {
+        super::ann::open(self, table, search, count)
     }
 
     fn fulltext<'a>(
         &'a self, table: &'a Table, search: &'a physical_plan::FulltextSearch,
-        layout: &'a RowLayout, count: u64,
-    ) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
-        super::fulltext::open(self, table, search, layout, count)
+    ) -> Result<impl FulltextSource<Error = ExecutionError> + 'a, ExecutionError> {
+        super::fulltext::open(self, table, search)
     }
 
     fn snapshot<'a>(

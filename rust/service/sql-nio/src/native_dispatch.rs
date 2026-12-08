@@ -18,7 +18,8 @@ use std::ptr;
 use sql_session::native_client::{
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
     NativeConnectionResult as Reply, NativeKeyKind, NativeKeyValue, NativePointColumn,
-    NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, StackBounds,
+    NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
+    StackBounds, TextResultSink,
 };
 
 use crate::bridge::ffi::{
@@ -34,7 +35,7 @@ use crate::platform_stack::NativeStackBounds;
 use crate::response_api::{
     nio_response_append_eof, nio_response_append_error, nio_response_append_field,
     nio_response_append_ok, nio_response_append_prepare_ok, nio_response_append_result_header,
-    nio_response_append_row,
+    nio_response_append_row, nio_response_flush,
 };
 use crate::stmt_execute::{self, ParseError};
 use crate::wire_diagnostics::wire_diagnostic;
@@ -171,16 +172,9 @@ pub(crate) fn dispatch_native_command(
     };
     match dispatch(connection, body, stack, &mut writer) {
         Ok(action) => action,
-        Err(CommandError::Sql(reply)) => writer.error(&reply),
+        Err(CommandError::Sql(reply)) => writer.terminal_error(&reply, initial_sequence),
         Err(CommandError::ResultTooLarge) => {
-            let mut guard = handle.conn.mu.lock().unwrap();
-            if !guard.response.is_active(generation) {
-                return NativeCommandAction::TransportError;
-            }
-            guard.response.clear_batch();
-            guard.response.next_mysql_seq = initial_sequence;
-            drop(guard);
-            writer.error(&reply_with_code(Code::ResultTooLarge))
+            writer.terminal_error(&reply_with_code(Code::ResultTooLarge), initial_sequence)
         }
         Err(CommandError::Transport) => NativeCommandAction::TransportError,
     }
@@ -215,16 +209,25 @@ fn dispatch(
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            let reply = check_reply(connection.native_query(
+            let mut stream = QueryStream { writer, columns: None, error: None };
+            let reply = connection.native_query(
                 argument,
                 60_000_000,
                 config::config::rpc_timeout(),
                 StackBounds { low: stack.low, high: stack.high },
                 MAX_BUFFERED_REPLY,
                 &mut rows,
-            ))?;
+                &mut stream,
+            );
+            if let Some(error) = stream.error {
+                return Err(error);
+            }
+            let streamed = stream.columns.is_some();
+            let reply = check_reply(reply)?;
             writer.status = status_flags(connection);
-            if rows.columns.is_empty() {
+            if streamed {
+                writer.eof()?;
+            } else if rows.columns.is_empty() {
                 let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 {
                     reply.matched_rows
                 } else {
@@ -317,32 +320,72 @@ fn execute_point(
     writer.eof()
 }
 
-fn reply_to_query(
-    writer: &mut PacketWriter<'_>,
-    rows: NativeTextResult,
-) -> Result<(), CommandError> {
-    if rows
-        .rows
-        .iter()
-        .any(|row| row.cells.len() != rows.columns.len())
+struct QueryStream<'a, 'conn> {
+    writer: &'a mut PacketWriter<'conn>,
+    columns: Option<usize>,
+    error: Option<CommandError>,
+}
+
+impl TextResultSink for QueryStream<'_, '_> {
+    fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
+        deadline: std::time::Instant) -> bool
     {
-        return Err(sql_error(Code::Internal));
+        let writer = &mut self.writer;
+        {
+            let mut guard = writer.handle.conn.mu.lock().unwrap();
+            if !guard.response.is_active(writer.generation) || !guard.response.batch.is_empty() {
+                self.error = Some(CommandError::Transport);
+                return false;
+            }
+            guard.response.buffer_limit = None;
+            guard.response.write_deadline = Some(deadline);
+        }
+        writer.status = u16::from(in_transaction) * SERVER_STATUS_IN_TRANS
+            | u16::from(autocommit) * SERVER_STATUS_AUTOCOMMIT;
+        self.error = write_text_header(writer, fields).err();
+        self.columns = Some(fields.len());
+        self.error.is_none()
     }
-    writer.header(rows.columns.len() as u64)?;
-    for column in &rows.columns {
+
+    fn rows(&mut self, rows: &[NativeTextRow]) -> bool {
+        let Some(columns) = self.columns else {
+            self.error = Some(CommandError::Transport);
+            return false;
+        };
+        self.error = write_text_rows(self.writer, columns, rows)
+            .and_then(|()| self.writer.flush_batch()).err();
+        self.error.is_none()
+    }
+}
+
+fn write_text_header(writer: &mut PacketWriter<'_>, columns: &[NativeTextColumn]) -> Result<(), CommandError> {
+    writer.header(columns.len() as u64)?;
+    for column in columns {
         writer.field(&text_field(column))?;
     }
-    writer.eof()?;
-    let mut scratch = Vec::with_capacity(rows.columns.len());
-    for row in rows.rows {
+    writer.eof()
+}
+
+fn write_text_rows(writer: &mut PacketWriter<'_>, columns: usize, rows: &[NativeTextRow])
+    -> Result<(), CommandError>
+{
+    let mut scratch = Vec::with_capacity(columns);
+    for row in rows {
+        if row.cells.len() != columns {
+            return Err(sql_error(Code::Internal));
+        }
         scratch.extend(
-            row.cells
-                .iter()
-                .map(|value| cell(value.is_null, &value.bytes)),
+            row.cells.iter().map(|value| cell(value.is_null, &value.bytes)),
         );
         writer.row(RowProtocol::Text, &scratch)?;
         scratch.clear();
     }
+    Ok(())
+}
+
+fn reply_to_query(writer: &mut PacketWriter<'_>, rows: NativeTextResult) -> Result<(), CommandError> {
+    write_text_header(writer, &rows.columns)?;
+    write_text_rows(writer, rows.columns.len(), &rows.rows)?;
     writer.eof()
 }
 
@@ -480,6 +523,27 @@ struct PacketWriter<'a> {
 }
 
 impl PacketWriter<'_> {
+    fn terminal_error(&mut self, result: &Reply, initial_sequence: u8) -> NativeCommandAction {
+        let mut guard = self.handle.conn.mu.lock().unwrap();
+        if !guard.response.is_active(self.generation) {
+            return NativeCommandAction::TransportError;
+        }
+        if !guard.response.published {
+            guard.response.clear_batch();
+            guard.response.next_mysql_seq = initial_sequence;
+        }
+        drop(guard);
+        self.error(result)
+    }
+
+    fn flush_batch(&mut self) -> Result<(), CommandError> {
+        let handle = ptr::from_ref(self.handle).cast_mut();
+        match unsafe { nio_response_flush(handle, self.generation, 0) } {
+            ResponseStatus::Ok => Ok(()),
+            _ => Err(CommandError::Transport),
+        }
+    }
+
     fn error(&mut self, result: &Reply) -> NativeCommandAction {
         let diagnostic = wire_diagnostic(result);
         match self.write(|handle, generation, len| unsafe {

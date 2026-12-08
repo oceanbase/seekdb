@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "observer/composition/retrieval/native_retrieval_scan.h"
+#include <new>
 #include "rust/catalog/table-access/include/engine.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -125,27 +126,8 @@ int read_ann_vectors(ObPluginVectorIndexAdaptor &adapter, const ObTableScanParam
   return ret;
 }
 
-int ann_lookup(const ObTableSchema &base, uint64_t projection, const ObTableScanParam &statement_scan,
-    const ObVectorQueryVidIterator &hits, ObIAllocator &arena, rust::Vec<NativeIntegerRow> &out)
-{
-  int ret = OB_SUCCESS;
-  retrieval::HeapLookup lookup(arena);
-  if (OB_FAIL(lookup.init(base, projection, statement_scan))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < hits.get_total(); ++i) {
-      NativeIntegerRow row{};
-      bool found = false;
-      if (OB_FAIL(lookup.get(static_cast<uint64_t>(hits.get_vids()[i]), row, found))) {
-      } else if (found) {
-        out.push_back(row);
-      }
-    }
-  }
-  return ret;
-}
-
 int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
-    const ObTableScanParam &statement_scan, rust::Vec<NativeIntegerRow> &out)
+    const ObTableScanParam &statement_scan, rust::Vec<uint64_t> &candidates)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObPluginVectorIndexService>();
@@ -198,7 +180,9 @@ int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
     } else if (hits == nullptr) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ret = ann_lookup(*index.base, request.projection, statement_scan, *hits, arena, out);
+      for (int64_t i = 0; i < hits->get_total(); ++i) {
+        candidates.push_back(static_cast<uint64_t>(hits->get_vids()[i]));
+      }
     }
   }
   if (hits != nullptr) {
@@ -241,34 +225,70 @@ int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_vers
   return ret;
 }
 
-int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAnnRequest &request,
-    rust::Vec<NativeIntegerRow> &out) noexcept
+struct NativeAnnScan::State
+{
+  ObArenaAllocator arena{"NativeAnnLookup"};
+  ObSchemaGetterGuard guard;
+  ObTableScanParam statement_scan;
+  retrieval::HeapLookup lookup{arena};
+};
+
+NativeAnnScan::NativeAnnScan(std::unique_ptr<State> state) noexcept : state_(std::move(state)) {}
+NativeAnnScan::~NativeAnnScan() = default;
+
+int32_t NativeAnnScan::lookup(uint64_t vid, NativeIntegerRow &row, bool &found) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
+  int64_t current = 0;
+  if (OB_FAIL(physical_schema_version(current))) {
+  } else if (current != state_->statement_scan.runtime_schema_version_) {
+    ret = OB_SCHEMA_EAGAIN;
+  } else {
+    ret = state_->lookup.get(vid, row, found);
+  }
+  return ret;
+}
+
+std::unique_ptr<NativeAnnScan> open_native_ann(table_access::EngineStatement &statement,
+    const NativeAnnRequest &request, rust::Vec<uint64_t> &candidates, int32_t &code) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto state = std::unique_ptr<NativeAnnScan::State>(new (std::nothrow) NativeAnnScan::State);
   const ObTableSchema *base = nullptr;
   AnnIndexSchema index;
-  ObTableScanParam statement_scan;
-  if (request.count == 0) {
-  } else if (OB_FAIL(retrieval::read_base_schema(request.table, request.table_version, request.catalog_version, guard, base))) {
-  } else if (OB_FAIL(resolve_ann_index(guard, *base, request.index, index))) {
+  std::unique_ptr<NativeAnnScan> result;
+  if (!state) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (request.count == 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(retrieval::read_base_schema(request.table, request.table_version,
+      request.catalog_version, state->guard, base))) {
+  } else if (OB_FAIL(resolve_ann_index(state->guard, *base, request.index, index))) {
   } else if (index.delta->get_schema_version() != request.index_version) {
     ret = OB_SCHEMA_EAGAIN;
   } else if (request.vector.size() != static_cast<size_t>(index.dimension)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(statement_scan.snapshot_.assign(statement.snapshot()))) {
+  } else if (OB_FAIL(state->statement_scan.snapshot_.assign(statement.snapshot()))) {
   } else {
+    auto &statement_scan = state->statement_scan;
     statement_scan.tx_id_ = tx_desc_id(&statement.descriptor());
     statement_scan.tx_seq_base_ = tx_desc_seq_base(&statement.descriptor());
     statement_scan.timeout_ = statement.deadline_micros();
     statement_scan.runtime_schema_version_ = request.catalog_version;
     int64_t current = 0;
-    if (OB_FAIL(read_ann_index(index, request, statement_scan, out))) {
+    if (OB_FAIL(state->lookup.init(*base, request.projection, statement_scan))) {
+    } else if (OB_FAIL(read_ann_index(index, request, statement_scan, candidates))) {
     } else if (OB_FAIL(physical_schema_version(current))) {
     } else if (current != request.catalog_version) {
       ret = OB_SCHEMA_EAGAIN;
+    } else {
+      result.reset(new (std::nothrow) NativeAnnScan(std::move(state)));
+      if (!result) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      }
     }
   }
-  return ret;
+  code = ret;
+  return result;
 }
 } // namespace oceanbase::sql::binding

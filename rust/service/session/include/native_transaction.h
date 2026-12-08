@@ -61,8 +61,22 @@ struct NativeAnnRequest;
 
 int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_version,
     rust::Vec<NativeAnnIndex> &out) noexcept;
-int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAnnRequest &request,
-    rust::Vec<NativeIntegerRow> &out) noexcept;
+class NativeAnnScan
+{
+public:
+  ~NativeAnnScan();
+  int32_t lookup(uint64_t vid, NativeIntegerRow &row, bool &found) noexcept;
+
+private:
+  struct State;
+  explicit NativeAnnScan(std::unique_ptr<State>) noexcept;
+  friend std::unique_ptr<NativeAnnScan> open_native_ann(table_access::EngineStatement &,
+      const NativeAnnRequest &, rust::Vec<uint64_t> &, int32_t &) noexcept;
+  std::unique_ptr<State> state_;
+};
+
+std::unique_ptr<NativeAnnScan> open_native_ann(table_access::EngineStatement &statement,
+    const NativeAnnRequest &request, rust::Vec<uint64_t> &candidates, int32_t &code) noexcept;
 
 struct NativeRowLayout;
 struct NativeScanRequest;

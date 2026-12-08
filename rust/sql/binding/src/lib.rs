@@ -353,6 +353,29 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
+/// Admit the SQL clauses implemented by the native read pipeline.
+pub fn native_read_parallel(query: sql_parser::query::Query<'_>) -> Option<bool> {
+    if !query.has_only_projection_source_filter_limit() && !query.has_only_approximate_read_clauses() {
+        return None;
+    }
+    let parallel = match query.hints() {
+        [] => false,
+        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
+        _ => return None,
+    };
+    let limit = match query.limit() {
+        None => None,
+        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
+            .filter(|value| matches!(value.kind, sql_parser::LiteralKind::Integer | sql_parser::LiteralKind::Unsigned))?
+            .integer),
+        _ => return None,
+    };
+    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+        return None;
+    }
+    Some(parallel)
+}
+
 /// Bind a native read while leaving executable predicate rewrites to the optimizer.
 pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql sql_parser::Node,
@@ -373,6 +396,15 @@ pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     };
     let mut filter = bound.filter;
     let fulltext = fulltext::consume_match(&mut filter);
+    if ann.is_some() || fulltext.is_some() {
+        let Some(query) = node.as_query() else { return Ok(None) };
+        let [source] = query.sources() else { return Ok(None) };
+        if !query.hints().is_empty() || !source.as_named_query_table()
+            .is_some_and(|table| table.index_hints.is_empty())
+        {
+            return Ok(None);
+        }
+    }
     Ok(Some(sql_logical_plan::LogicalQuery {
         sources: bound.sources,
         filter,

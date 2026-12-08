@@ -572,8 +572,11 @@ pub(crate) mod ffi {
             found: &mut bool) -> i32;
         fn native_ann_indexes(table: u64, version: i64, catalog_version: i64,
             out: &mut Vec<NativeAnnIndex>) -> i32;
-        fn native_ann_read(statement: Pin<&mut EngineStatement>, request: &NativeAnnRequest,
-            out: &mut Vec<NativeIntegerRow>) -> i32;
+        type NativeAnnScan;
+        fn open_native_ann(statement: Pin<&mut EngineStatement>, request: &NativeAnnRequest,
+            candidates: &mut Vec<u64>, code: &mut i32) -> UniquePtr<NativeAnnScan>;
+        fn lookup(self: Pin<&mut NativeAnnScan>, vid: u64, row: &mut NativeIntegerRow,
+            found: &mut bool) -> i32;
         fn scan_native_rows(
             statement: Pin<&mut EngineStatement>,
             request: &NativeScanRequest,

@@ -23,7 +23,7 @@ use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextResult,
+    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
@@ -58,6 +58,13 @@ pub struct NativeConnection {
 }
 
 pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
+
+/// Delivery callbacks run on the SQL worker within the live statement.
+pub trait TextResultSink {
+    fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
+        deadline: std::time::Instant) -> bool;
+    fn rows(&mut self, rows: &[NativeTextRow]) -> bool;
+}
 
 impl NativeConnection {
     pub(crate) fn new(
@@ -111,6 +118,7 @@ impl NativeConnection {
     pub fn native_query(
         &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
+        sink: &mut impl TextResultSink,
     ) -> Reply {
         let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
@@ -118,12 +126,13 @@ impl NativeConnection {
         if let Some(reply) = self.transaction_command(sql_parser::transaction_command(transaction), timeout) {
             return reply;
         }
-        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out)
+        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink)
     }
 
     fn execute_sql(
         &mut self, sql: &[u8], timeout: Duration, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
         out: &mut NativeTextResult,
+        sink: &mut impl TextResultSink,
     ) -> Reply {
         let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
@@ -143,13 +152,37 @@ impl NativeConnection {
                 Ok(plan) => plan,
                 Err(error) => return query_error(error),
             };
-            return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout,
+            let autocommit = self.variables.autocommit;
+            let in_transaction = self.transaction.is_some() || !autocommit;
+            let deadline = std::time::Instant::now() + timeout;
+            let mut started = false;
+            let result = with_transaction(&self.session, &mut self.transaction, autocommit, timeout,
                 self.closed.as_deref(), |transaction| {
-                let mut statement = transaction.statement(&self.session)?;
-                let closed = self.closed.as_deref();
-                let result = plan.execute(&mut statement, response_budget, out, closed);
-                result.and(statement.finish())
-            }));
+                    let mut statement = transaction.statement(&self.session)?;
+                    let result = plan.execute(&mut statement, response_budget, self.closed.as_deref(), |fields, rows| {
+                        if !started {
+                            started = sink.begin(fields, in_transaction, autocommit, deadline);
+                            if !started {
+                                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+                            }
+                        }
+                        if !sink.rows(&rows) {
+                            return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+                        }
+                        Ok(())
+                    });
+                    let finish = statement.finish();
+                    result.and_then(|fields| finish.map(|()| fields))
+                });
+            return match result {
+                Ok(fields) if !started
+                    && !sink.begin(&fields, self.transaction.is_some(), autocommit, deadline) =>
+                {
+                    execution_error(ExecutionError::Engine(QUERY_INTERRUPTED))
+                }
+                Ok(_) => reply(Code::Ok),
+                Err(error) => execution_error(error),
+            };
         }
         if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex) {
             let bound = if root.kind() == NodeKind::CreateTable { ddl::bind_create(&self.session, root, sql) }

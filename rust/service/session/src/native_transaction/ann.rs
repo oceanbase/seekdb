@@ -12,33 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use cxx::UniquePtr;
 use physical_plan::AnnSearch;
-use row_data::{OwnedRow, Row, RowLayout, Value};
-use sql_executor::Cursor;
+use row_data::Value;
+use sql_executor::CandidateLookup;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 
-use crate::native_bridge::ffi::{native_ann_read, NativeAnnRequest, NativeIntegerRow};
+use crate::native_bridge::ffi::{open_native_ann, NativeAnnRequest, NativeAnnScan, NativeIntegerRow};
 use crate::native_catalog::{Access, Table};
-use super::{check_code, ExecutionError, ReadStatement, INVALID_PHYSICAL_ROW};
+use super::{check_code, ExecutionError, ReadStatement};
 
-struct AnnCursor<'a> {
-    rows: std::vec::IntoIter<NativeIntegerRow>,
-    layout: &'a RowLayout,
+struct AnnLookup<'a> {
+    scan: UniquePtr<NativeAnnScan>,
     closed: Option<&'a AtomicBool>,
 }
 
-impl Cursor for AnnCursor<'_> {
+impl CandidateLookup for AnnLookup<'_> {
     type Error = ExecutionError;
 
-    fn advance(&mut self) -> Result<Option<impl Row + '_>, ExecutionError> {
+    fn lookup(&mut self, key: u64) -> Result<Option<Value>, ExecutionError> {
+        let mut row = NativeIntegerRow { value: 0, is_null: false };
+        let mut found = false;
+        check_code(self.scan.pin_mut().lookup(key, &mut row, &mut found))?;
+        Ok(found.then(|| if row.is_null { Value::Null } else { Value::Signed(row.value) }))
+    }
+
+    fn check_cancelled(&self) -> Result<(), ExecutionError> {
         if crate::native_connection::disconnected(self.closed) {
-            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
+            Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED))
+        } else {
+            Ok(())
         }
-        self.rows.next().map(|row| {
-            let value = if row.is_null { Value::Null } else { Value::Signed(row.value) };
-            OwnedRow::new(self.layout, vec![value]).map_err(|_| INVALID_PHYSICAL_ROW)
-        }).transpose()
     }
 }
 
@@ -46,9 +51,8 @@ pub(super) fn open<'a>(
     reader: &'a ReadStatement<'_, '_, '_>,
     table: &Table,
     search: &AnnSearch,
-    layout: &'a RowLayout,
     count: u64,
-) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
+) -> Result<(Vec<u64>, impl CandidateLookup<Error = ExecutionError> + 'a), ExecutionError> {
     let mut statement = reader.statement.borrow_mut();
     statement.validate(table, Access::Select)?;
     let request = NativeAnnRequest {
@@ -62,7 +66,12 @@ pub(super) fn open<'a>(
         ef_search: search.ef_search.unwrap_or_default(),
         count: u32::try_from(count).map_err(|_| ExecutionError::InvalidHandle)?,
     };
-    let mut rows = Vec::new();
-    check_code(native_ann_read(point_adapter::statement(&mut statement.inner), &request, &mut rows))?;
-    Ok(AnnCursor { rows: rows.into_iter(), layout, closed: reader.closed })
+    let mut candidates = Vec::new();
+    let mut code = 0;
+    let scan = open_native_ann(point_adapter::statement(&mut statement.inner), &request, &mut candidates, &mut code);
+    check_code(code)?;
+    if scan.is_null() {
+        return Err(ExecutionError::InvalidHandle);
+    }
+    Ok((candidates, AnnLookup { scan, closed: reader.closed }))
 }

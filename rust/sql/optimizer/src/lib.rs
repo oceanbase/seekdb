@@ -59,6 +59,34 @@ pub enum AccessStrategy<I> {
     Fulltext { index: FulltextIndex, matched: sql_logical_plan::FulltextMatch, output: u64 },
 }
 
+/// Catalog and storage facts for selecting one access path on an authorized table.
+pub trait TableIndexes {
+    type Storage;
+    type Error: From<Unsupported>;
+
+    fn ann(&mut self) -> Result<Vec<AnnIndex>, Self::Error>;
+    fn fulltext(&mut self) -> Result<Vec<FulltextIndex>, Self::Error>;
+    fn ordinary(&mut self) -> Result<(), Self::Error>;
+    fn secondary(&mut self, filter: &[Predicate], primary: u64)
+        -> Result<Option<(Self::Storage, Value)>, Self::Error>;
+}
+
+pub fn optimize_native_table<'sql, C: TableIndexes>(
+    query: LogicalQuery<'sql>, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
+    indexes: &mut C,
+) -> Result<OptimizedQuery<'sql, C::Storage>, C::Error> {
+    if query.ann.is_some() {
+        Ok(optimize_ann(query, indexes.ann()?)?)
+    } else if query.fulltext.is_some() {
+        Ok(optimize_fulltext(query, indexes.fulltext()?)?)
+    } else {
+        indexes.ordinary()?;
+        optimize_table(query, base_key, policy, parallel, |filter, primary| {
+            indexes.secondary(filter, primary)
+        })
+    }
+}
+
 /// Index hints after the session resolves their names against the table.
 pub enum IndexPolicy {
     Automatic,

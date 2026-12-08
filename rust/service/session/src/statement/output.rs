@@ -47,7 +47,7 @@ impl sql_executor::RowEncoder for TextEncoder {
         -> Result<NativeTextRow, ExecutionError>
     {
         let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * layout.len();
-        self.0 = self.0.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
+        let mut remaining = self.0.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
         let mut cells = Vec::with_capacity(layout.len());
         for value in values {
             let cell = match value? {
@@ -55,13 +55,13 @@ impl sql_executor::RowEncoder for TextEncoder {
                 Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
                 Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
                 Value::Text(value, _) | Value::Binary(value) => {
-                    self.0 = self.0.checked_sub(value.len()).ok_or(ExecutionError::ResultTooLarge)?;
+                    remaining = remaining.checked_sub(value.len()).ok_or(ExecutionError::ResultTooLarge)?;
                     cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
                     continue;
                 }
                 _ => return Err(ExecutionError::InvalidHandle),
             };
-            self.0 = self.0.checked_sub(cell.bytes.len()).ok_or(ExecutionError::ResultTooLarge)?;
+            remaining = remaining.checked_sub(cell.bytes.len()).ok_or(ExecutionError::ResultTooLarge)?;
             cells.push(cell);
         }
         Ok(NativeTextRow { cells })

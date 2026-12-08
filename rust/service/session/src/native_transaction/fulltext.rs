@@ -14,10 +14,10 @@
 
 use cxx::UniquePtr;
 use fulltext::bm25::{CorpusStats, DocumentCount};
-use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Posting, Query, Ranker, Source, Start};
+use fulltext::ranker::{self, DocId, Posting, Source, Start};
 use physical_plan::FulltextSearch;
-use row_data::{OwnedRow, Row, RowLayout, Value};
-use sql_executor::Cursor;
+use row_data::Value;
+use sql_executor::FulltextSource;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 
@@ -27,7 +27,10 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{Access, Table};
 use super::{check_code, ExecutionError, ReadStatement, INVALID_PHYSICAL_ROW};
 
-struct PostingSource(UniquePtr<NativeFulltextScan>);
+struct PostingSource<'a> {
+    scan: UniquePtr<NativeFulltextScan>,
+    closed: Option<&'a AtomicBool>,
+}
 
 fn doc_id(id: u64) -> DocId {
     u128::from(id).to_be_bytes()
@@ -37,7 +40,7 @@ fn heap_key(id: DocId) -> u64 {
     u128::from_be_bytes(id) as u64
 }
 
-impl Source for PostingSource {
+impl Source for PostingSource<'_> {
     fn corpus_stats(&mut self) -> Result<CorpusStats, ranker::Error> {
         Err(ranker::Error::Invalid)
     }
@@ -58,7 +61,7 @@ impl Source for PostingSource {
         let batch = out.len().min(docs.len());
         let mut count = 0;
         let mut end = false;
-        let code = self.0.pin_mut().postings(term, kind, after, &mut docs[..batch], &mut count, &mut end);
+        let code = self.scan.pin_mut().postings(term, kind, after, &mut docs[..batch], &mut count, &mut end);
         if code != 0 {
             return Err(ranker::Error::Source(code));
         }
@@ -72,49 +75,40 @@ impl Source for PostingSource {
     }
 }
 
-struct FulltextCursor<'a> {
-    source: PostingSource,
-    ranker: Option<Ranker>,
-    layout: &'a RowLayout,
-    closed: Option<&'a AtomicBool>,
-}
-
-fn rank_error(error: ranker::Error) -> ExecutionError {
-    match error {
-        ranker::Error::Source(code) => ExecutionError::Engine(code),
-        ranker::Error::NoMemory => ExecutionError::Engine(-4013),
-        _ => INVALID_PHYSICAL_ROW,
-    }
-}
-
-impl Cursor for FulltextCursor<'_> {
+impl FulltextSource for PostingSource<'_> {
     type Error = ExecutionError;
 
-    fn advance(&mut self) -> Result<Option<impl Row + '_>, ExecutionError> {
+    fn terms(&self) -> usize {
+        self.scan.terms()
+    }
+
+    fn lookup_document(&mut self, id: DocId) -> Result<Option<Value>, ExecutionError> {
+        let mut row = NativeIntegerRow { value: 0, is_null: false };
+        let mut found = false;
+        check_code(self.scan.pin_mut().lookup(heap_key(id), &mut row, &mut found))?;
+        Ok(found.then(|| if row.is_null { Value::Null } else { Value::Signed(row.value) }))
+    }
+
+    fn check_cancelled(&self) -> Result<(), ExecutionError> {
         if crate::native_connection::disconnected(self.closed) {
-            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
+            Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED))
+        } else {
+            Ok(())
         }
-        let Some(ranker) = &mut self.ranker else { return Ok(None) };
-        let mut hits = [Hit { id: [0; 16], score: 0.0 }];
-        loop {
-            if ranker.pull(&mut self.source, &mut hits).map_err(rank_error)? == 0 {
-                return Ok(None);
-            }
-            let mut row = NativeIntegerRow { value: 0, is_null: false };
-            let mut found = false;
-            check_code(self.source.0.pin_mut().lookup(heap_key(hits[0].id), &mut row, &mut found))?;
-            if found {
-                let value = if row.is_null { Value::Null } else { Value::Signed(row.value) };
-                return OwnedRow::new(self.layout, vec![value]).map(Some).map_err(|_| INVALID_PHYSICAL_ROW);
-            }
+    }
+
+    fn rank_error(&self, error: ranker::Error) -> ExecutionError {
+        match error {
+            ranker::Error::Source(code) => ExecutionError::Engine(code),
+            ranker::Error::NoMemory => ExecutionError::Engine(-4013),
+            _ => INVALID_PHYSICAL_ROW,
         }
     }
 }
 
 pub(super) fn open<'a>(
     reader: &'a ReadStatement<'_, '_, '_>, table: &Table, search: &FulltextSearch,
-    layout: &'a RowLayout, _count: u64,
-) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
+) -> Result<impl FulltextSource<Error = ExecutionError> + 'a, ExecutionError> {
     let mut statement = reader.statement.borrow_mut();
     statement.validate(table, Access::Select)?;
     let request = NativeFulltextRequest {
@@ -125,14 +119,8 @@ pub(super) fn open<'a>(
     let mut code = 0;
     let owner = open_native_fulltext(point_adapter::statement(&mut statement.inner), &request, &mut code);
     check_code(code)?;
-    let terms = owner.as_ref().ok_or(ExecutionError::InvalidHandle)?.terms();
-    let ranker = if terms == 0 {
-        None
-    } else {
-        Some(Ranker::new(Query {
-            boosts: vec![1.0; terms], field_boost: 1.0, rule: MatchRule::Minimum(1),
-            score: false, mode: Mode::Ordered, offset: 0, limit: None, lookup: None,
-        }).map_err(rank_error)?)
-    };
-    Ok(FulltextCursor { source: PostingSource(owner), ranker, layout, closed: reader.closed })
+    if owner.is_null() {
+        return Err(ExecutionError::InvalidHandle);
+    }
+    Ok(PostingSource { scan: owner, closed: reader.closed })
 }

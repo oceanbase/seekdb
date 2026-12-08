@@ -1957,6 +1957,7 @@ dependencies = [
 name = "sql-executor"
 version = "0.1.0"
 dependencies = [
+ "fulltext",
  "physical-plan",
  "row-data",
  "sql-scalar",
