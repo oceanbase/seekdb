@@ -1,6 +1,6 @@
 """CXX interfaces exposed to C++ callers; Rust targets live in each crate."""
 
-load("//rust/service/sql-nio:features.bzl", "FEATURES")
+load("//rust/service/mysql-service:features.bzl", "FEATURES")
 load("//rust/storage/storage-io:features.bzl", IO_FEATURES = "FEATURES")
 
 _CXX_TARGET_OS = {
@@ -78,7 +78,7 @@ MODULES = {
     "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
     "number-parser": {"package": "//rust/libraries/number-parser", "bridge": "src/bridge.rs"},
     "sql-nio": {
-        "package": "//rust/service/sql-nio",
+        "package": "//rust/service/mysql-service",
         "bridge": "src/bridge.rs",
         "features": FEATURES,
         "platform_cfgs": _CXX_TARGET_OS,

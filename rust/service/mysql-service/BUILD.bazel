@@ -28,7 +28,7 @@ genrule(
 )
 
 rust_library(
-    name = "sql_nio",
+    name = "mysql_service",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),

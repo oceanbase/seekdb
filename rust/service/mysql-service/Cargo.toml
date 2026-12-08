@@ -1,9 +1,9 @@
 [package]
-name = "sql-nio"
+name = "mysql-service"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Rust reimplementation of seekdb's ObSqlNioImpl network engine, exposed through CXX."
+description = "MySQL protocol, connection admission, and worker coordination"
 
 # Accepted deviations from clippy defaults, with reasons. Keep this list short;
 # anything not listed here must stay clean under `cargo clippy -- -D warnings`.
@@ -12,7 +12,7 @@ description = "Rust reimplementation of seekdb's ObSqlNioImpl network engine, ex
 too_many_arguments = "allow"
 
 [lib]
-name = "sql_nio"
+name = "mysql_service"
 # rlib for tests and Rust consumers. seekdb-rust assembles the production
 # static archive so logging and networking share one runtime and allocator.
 crate-type = ["rlib"]

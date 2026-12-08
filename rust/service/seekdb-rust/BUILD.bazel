@@ -15,7 +15,7 @@ _DEPS = all_crate_deps(normal = True) + [
     "//rust/runtime/local",
     "//rust/runtime/logger",
     "//rust/libraries/number-parser:number_parser",
-    "//rust/service/sql-nio:sql_nio",
+    "//rust/service/mysql-service:mysql_service",
     "//rust/service/sql-command:sql_command",
     "//rust/retrieval/fulltext",
     "//rust/retrieval/fulltext-analysis:fulltext_analysis",

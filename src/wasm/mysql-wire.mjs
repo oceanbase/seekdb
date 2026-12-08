@@ -1,6 +1,6 @@
 // Copyright (c) 2026 OceanBase. SPDX-License-Identifier: Apache-2.0
-// Browser-side codec for sql-nio's uncompressed MySQL 4.1 text protocol.
-// Wire definitions: rust/service/sql-nio/src/{packet,response,codec}.rs.
+// Browser-side codec for mysql-service's uncompressed MySQL 4.1 text protocol.
+// Wire definitions: rust/service/mysql-service/src/{packet,response,codec}.rs.
 export const MAX_FRAME_PAYLOAD = 0xffffff;
 const DEFAULT_PACKET_LIMIT = 64 * 1024 * 1024;
 
@@ -193,7 +193,7 @@ export function decodeGreeting(payload) {
   const capabilities = low + Number(reader.uint(2)) * 65536;
   const authLength = reader.byte();
   reader.take(10);
-  // sql-nio advertises mysql_native_password with a 20-byte binary challenge
+  // mysql-service advertises mysql_native_password with a 20-byte binary challenge
   // plus one terminator. Embedded zero bytes are part of the challenge.
   if (authLength !== 21) throw new ProtocolError('Unsupported greeting auth-data length');
   const scramble = new Uint8Array(20);
@@ -229,7 +229,7 @@ export function decodeColumn(payload) {
   column.flags = Number(reader.uint(2));
   column.decimals = reader.byte();
   reader.take(2);
-  // sql-nio can append seekdb complex-type/default metadata.
+  // mysql-service can append seekdb complex-type/default metadata.
   column.extension = reader.take(reader.remaining).slice();
   return column;
 }

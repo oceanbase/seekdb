@@ -28,12 +28,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use config::role_state::{Role, RoleState, StartupRecovery};
 use config::startup::{self, Action, Options, ServerRole};
 use sql_session::native_client::{ConnectionId, SessionOverrides};
-use sql_nio::platform_process::{
+use mysql_service::platform_process::{
     configure_standalone_signals, local_utc_offset_seconds, open_embedded_client_lease,
     prepare_process_directory, publish_server_ready, system_identity, try_lock_embedded_client_lease,
     wait_for_shutdown_signal, InstanceLease,
 };
-use sql_nio::{
+use mysql_service::{
     native_socket_path, reload_native_listener, start_native_listener, stop_native_listener,
     CHARSET_UTF8MB4_GENERAL_CI,
 };

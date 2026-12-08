@@ -33,7 +33,7 @@ pub use path_utils;
 pub use pl_runtime;
 pub use regex_engine;
 pub use spatial_covering;
-pub use sql_nio as network;
+pub use mysql_service as network;
 #[cfg(not(target_family = "wasm"))]
 pub use standby_rpc;
 pub use sql_command;

@@ -9,7 +9,7 @@ crate-type = ["staticlib"]
 
 [features]
 default = ["native-network"]
-native-network = ["sql-nio/native-network"]
+native-network = ["mysql-service/native-network"]
 native-http = ["dep:http-client"]
 
 [dependencies]
@@ -19,7 +19,7 @@ wal = { path = "../../replication/wal" }
 mvt = { path = "../../libraries/mvt" }
 file-io = { path = "../../storage/file-io", features = ["cxx"] }
 storage-io = { path = "../../storage/storage-io", features = ["cxx"] }
-sql-nio = { path = "../sql-nio", default-features = false }
+mysql-service = { path = "../mysql-service", default-features = false }
 logger = { path = "../../runtime/logger" }
 number-parser = { path = "../../libraries/number-parser" }
 config = { path = "../../runtime/config" }
