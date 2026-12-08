@@ -88,7 +88,7 @@ public:
   int64_t get_min_hops() const { return path_desc_.lower_bound_; }
   int64_t get_max_hops() const { return path_desc_.upper_bound_; }
   bool is_reverse() const
-  { return path_desc_.direction_ == GraphPathDirection::IN; }
+  { return path_desc_.direction_ == GraphPathDirection::INCOMING; }
   GraphPathMode get_path_mode() const { return path_desc_.path_mode_; }
   GraphFeedbackAccessMethod get_step_access_method() const
   {

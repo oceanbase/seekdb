@@ -359,7 +359,7 @@ int GraphExpand::open(const ObIArray<GraphExpandInput> &inputs,
     known_visited = nullptr;
   }
   const int64_t binding_id = inputs.empty() ? -1 : inputs.at(0).binding_id_;
-  if (direction != GraphPathDirection::OUT && direction != GraphPathDirection::IN) {
+  if (direction != GraphPathDirection::OUTGOING && direction != GraphPathDirection::INCOMING) {
     ret = OB_INVALID_ARGUMENT;
   } else if (known_visited != nullptr && inputs.empty()) {
     ret = OB_INVALID_ARGUMENT;

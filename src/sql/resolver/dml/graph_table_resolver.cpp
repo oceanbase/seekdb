@@ -407,7 +407,7 @@ int find_adjacency_index(const GraphBinding &edge,
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObAuxTableMetaInfo, 8> index_infos;
-  const bool reverse = direction == GraphPathDirection::IN;
+  const bool reverse = direction == GraphPathDirection::INCOMING;
   const uint64_t *columns = reverse ? edge.element_->destination_columns_
                                     : edge.element_->source_columns_;
   const int64_t column_count = reverse ? edge.element_->destination_key_count_
@@ -1668,7 +1668,7 @@ int build_recursive_step_rows(GraphRelationBuilder &builder,
         edge_condition);
   }
   relation = builder.join(relation, builder.relation(iter_edge), edge_condition, true);
-  const bool reverse = opposite_pattern == nullptr ? path_desc.direction_ == GraphPathDirection::IN
+  const bool reverse = opposite_pattern == nullptr ? path_desc.direction_ == GraphPathDirection::INCOMING
       : source_pattern.element_->id_ == edge_pattern.element_->destination_id_;
   GraphNode *step_reverse = nullptr;
   if (path_desc.direction_ == GraphPathDirection::BOTH && opposite_pattern == nullptr) {
@@ -2677,7 +2677,7 @@ int build_recursive_graph_match(GraphRelationBuilder &builder,
             builder.binary(peg::BinaryOperator::ShiftLeft, bit, builder.column(frontier_alias, DEPTH_NAME)))});
       }
     } else if (OB_SUCC(ret)) {
-      const bool reverse = path_desc.direction_ == GraphPathDirection::IN;
+      const bool reverse = path_desc.direction_ == GraphPathDirection::INCOMING;
       const uint64_t expected_current = reverse ? edge.element_->destination_id_
                                                 : edge.element_->source_id_;
       const uint64_t expected_next = reverse ? edge.element_->source_id_
@@ -2984,9 +2984,9 @@ int build_graph_path_branch(GraphRelationBuilder &builder,
   ObSEArray<GraphBinding, GRAPH_PATH_MAX_HOPS> edges;
   const GraphElement *traversal_target = target_pattern.element_;
   const ObTableSchema *traversal_target_table = target_pattern.table_;
-  const char *vertex_prefix = path_desc.direction_ == GraphPathDirection::OUT
+  const char *vertex_prefix = path_desc.direction_ == GraphPathDirection::OUTGOING
       ? "__g_walk_out_v_" : "__g_walk_in_v_";
-  const char *edge_prefix = path_desc.direction_ == GraphPathDirection::OUT
+  const char *edge_prefix = path_desc.direction_ == GraphPathDirection::OUTGOING
       ? "__g_walk_out_e_" : "__g_walk_in_e_";
   for (int64_t i = 0; OB_SUCC(ret) && i <= hop; ++i) {
     GraphBinding binding = {i == 0 ? source_pattern.element_ : traversal_target,
@@ -3012,7 +3012,7 @@ int build_graph_path_branch(GraphRelationBuilder &builder,
   if (OB_SUCC(ret)) {
     if (needs_separate_terminal) {
       separate_terminal.variable_ = builder.internal_identifier(
-          path_desc.direction_ == GraphPathDirection::OUT
+          path_desc.direction_ == GraphPathDirection::OUTGOING
               ? "__g_walk_out_terminal_" : "__g_walk_in_terminal_",
           hop, 0);
       terminal = &separate_terminal;
@@ -3078,7 +3078,7 @@ int build_graph_path_branch(GraphRelationBuilder &builder,
     const GraphBinding &current = vertices.at(i);
     const GraphBinding &edge = edges.at(i);
     const GraphBinding &next = vertices.at(i + 1);
-    const bool reverse = path_desc.direction_ == GraphPathDirection::IN;
+    const bool reverse = path_desc.direction_ == GraphPathDirection::INCOMING;
     const uint64_t expected_current = reverse ? edge.element_->destination_id_ : edge.element_->source_id_;
     const uint64_t expected_next = reverse ? edge.element_->source_id_ : edge.element_->destination_id_;
     if (current.element_->id_ != expected_current || next.element_->id_ != expected_next) {

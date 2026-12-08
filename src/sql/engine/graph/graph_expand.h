@@ -46,11 +46,11 @@ struct GraphExpandScanRequest
 {
   bool is_valid() const
   {
-    return (direction_ == GraphPathDirection::OUT
-            || direction_ == GraphPathDirection::IN)
+    return (direction_ == GraphPathDirection::OUTGOING
+            || direction_ == GraphPathDirection::INCOMING)
         && limit_ > 0;
   }
-  GraphPathDirection direction_{GraphPathDirection::OUT};
+  GraphPathDirection direction_{GraphPathDirection::OUTGOING};
   int64_t limit_{0};
   bool continue_scan_{false};
   bool need_edge_identity_{true};
@@ -185,7 +185,7 @@ private:
   int64_t page_size_;
   int64_t memory_limit_;
   int64_t fixed_memory_bytes_{0};
-  GraphPathDirection direction_{GraphPathDirection::OUT};
+  GraphPathDirection direction_{GraphPathDirection::OUTGOING};
   // A full-scan frontier remains whole for the edge scan, but source vertex
   // existence checks are bounded so DAS never fans an unbounded range set to
   // every selected tablet.

@@ -486,8 +486,8 @@ private:
     } else {
       GraphPathDesc reverse_path = spec.get_path_desc();
       std::swap(reverse_path.source_element_id_, reverse_path.target_element_id_);
-      reverse_path.direction_ = reverse_path.direction_ == GraphPathDirection::OUT
-          ? GraphPathDirection::IN : GraphPathDirection::OUT;
+      reverse_path.direction_ = reverse_path.direction_ == GraphPathDirection::OUTGOING
+          ? GraphPathDirection::INCOMING : GraphPathDirection::OUTGOING;
       if (OB_FAIL(reverse_access_.init(
                      reverse_path, spec.get_reverse_expand_access_desc(),
                      spec.get_target_scan_desc(), spec.get_reverse_edge_scan_desc(),
