@@ -50,7 +50,13 @@ pub struct RelationDefinition<'a> {
     pub columns: &'a [Column<'a>],
 }
 
+pub struct DatabaseDefinition<'a> {
+    pub name: &'a [u8],
+    pub source_sql: &'a [u8],
+}
+
 pub enum ObjectChange<'a> {
+    CreateDatabase(DatabaseDefinition<'a>),
     CreateRelation(RelationDefinition<'a>),
 }
 

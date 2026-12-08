@@ -15,7 +15,8 @@ state the DDL makes visible to other statements.
    [`ChangeSet`](../../../rust/catalog/metadata/src/change.rs) to pass the
    definitions and checks to the catalog writer.
 
-The current creation path supports tables and ordinary local indexes. For an
+The current creation path supports databases, tables, and ordinary local indexes.
+For an
 index created with its base table, put the base first and give the index a
 `BaseRelation::Created` reference to that entry. Use `BaseRelation::Existing`
 and a table version check for a standalone index.
@@ -28,7 +29,7 @@ assigns object and tablet IDs and resolves references to objects in the batch.
 
 Use the storage callback to create a tablet or backfill an index in the same
 transaction. The callback receives the staged relation and its resolved
-identities. The catalog writer writes the operation journal, end marker, and
+identities. A database reserves an object ID and skips the storage callback. The catalog writer writes the operation journal, end marker, and
 published version. A successful return contains the committed version.
 
 Keep C++ schema cache readiness in the DDL caller for storage paths that
@@ -60,3 +61,16 @@ Expect `SECONDARY INDEX LOOKUP` on `idx_tag` and the row `19`. Restart the
 server and repeat the last query. To verify rollback, fail the second tablet
 creation before commit. Check that the table is absent and that a retry under
 the same name succeeds.
+
+Test a catalog object without a tablet with the following SQL.
+
+```sql
+CREATE DATABASE catalog_database_example;
+CREATE TABLE catalog_database_example.records (id INT PRIMARY KEY);
+INSERT INTO catalog_database_example.records VALUES (22);
+SELECT id FROM catalog_database_example.records WHERE id = 22;
+```
+
+Expect the row `22`. Repeat the query after restart. A repeated
+`CREATE DATABASE catalog_database_example` returns error 1007.
+`CREATE DATABASE IF NOT EXISTS catalog_database_example` succeeds.

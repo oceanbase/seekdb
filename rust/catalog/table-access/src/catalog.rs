@@ -246,38 +246,42 @@ pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
 }
 
 /// Reserve the identifiers for one unpartitioned relation before creating its tablet.
+pub(crate) fn reserve_object_id(statement: &mut Statement<'_>) -> Result<u64> {
+    reserve_id(statement, OBJECT_ID_COUNTER.as_bytes())
+}
+
 pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
+    Ok((reserve_object_id(statement)?, reserve_id(statement, TABLET_ID_COUNTER.as_bytes())?))
+}
+
+fn reserve_id(statement: &mut Statement<'_>, name: &[u8]) -> Result<u64> {
     let table = CatalogTable::SystemStatistics;
     let version = crate::tables::live_table_version(&statement.reader(), table)?;
     let now = timestamp_micros()?;
-    let allocate = |statement: &mut Statement<'_>, name: &[u8]| -> Result<u64> {
-        let (value, data_type, info, created, modified) = statement.reader().get(
-            table, name, &["value", "data_type", "info", "gmt_create", "gmt_modified"],
-            |row| Ok((
-                row.bytes(0)?.ok_or(Error::NullValue)?.to_vec(),
-                row.integer(1)?.ok_or(Error::NullValue)?,
-                row.bytes(2)?.map(<[u8]>::to_vec),
-                row.timestamp_micros(3)?, row.timestamp_micros(4)?,
-            )),
-        )?.ok_or(Error::InvalidData)?;
-        let id = std::str::from_utf8(&value).ok().and_then(|text| text.parse::<u64>().ok())
-            .and_then(|previous| previous.checked_add(1)).filter(|id| *id <= i64::MAX as u64)
-            .ok_or(Error::InvalidData)?;
-        let updated = id.to_string();
-        let timestamp = |value: Option<i64>| value.map_or(FieldValue::Null, FieldValue::TimestampMicros);
-        statement.update_tuple(table, version, [
-            ("name", FieldValue::Bytes(name), FieldValue::Bytes(name)),
-            ("data_type", FieldValue::Integer(data_type), FieldValue::Integer(data_type)),
-            ("value", FieldValue::Bytes(&value), FieldValue::Bytes(updated.as_bytes())),
-            ("info", info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes),
-                     info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes)),
-            ("gmt_create", timestamp(created), timestamp(created)),
-            ("gmt_modified", timestamp(modified), FieldValue::TimestampMicros(now)),
-        ])?;
-        Ok(id)
-    };
-    Ok((allocate(statement, OBJECT_ID_COUNTER.as_bytes())?,
-        allocate(statement, TABLET_ID_COUNTER.as_bytes())?))
+    let (value, data_type, info, created, modified) = statement.reader().get(
+        table, name, &["value", "data_type", "info", "gmt_create", "gmt_modified"],
+        |row| Ok((
+            row.bytes(0)?.ok_or(Error::NullValue)?.to_vec(),
+            row.integer(1)?.ok_or(Error::NullValue)?,
+            row.bytes(2)?.map(<[u8]>::to_vec),
+            row.timestamp_micros(3)?, row.timestamp_micros(4)?,
+        )),
+    )?.ok_or(Error::InvalidData)?;
+    let id = std::str::from_utf8(&value).ok().and_then(|text| text.parse::<u64>().ok())
+        .and_then(|previous| previous.checked_add(1)).filter(|id| *id <= i64::MAX as u64)
+        .ok_or(Error::InvalidData)?;
+    let updated = id.to_string();
+    let timestamp = |value: Option<i64>| value.map_or(FieldValue::Null, FieldValue::TimestampMicros);
+    statement.update_tuple(table, version, [
+        ("name", FieldValue::Bytes(name), FieldValue::Bytes(name)),
+        ("data_type", FieldValue::Integer(data_type), FieldValue::Integer(data_type)),
+        ("value", FieldValue::Bytes(&value), FieldValue::Bytes(updated.as_bytes())),
+        ("info", info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes),
+                 info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes)),
+        ("gmt_create", timestamp(created), timestamp(created)),
+        ("gmt_modified", timestamp(modified), FieldValue::TimestampMicros(now)),
+    ])?;
+    Ok(id)
 }
 
 /// Seed the allocator rows in the transaction publishing the initial catalog.

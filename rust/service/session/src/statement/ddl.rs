@@ -17,8 +17,8 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sql_parser::Node;
-use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
+use sql_parser::{DatabaseDefinitionSyntax, Node, NodeKind};
+use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, DatabaseDefinition, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
 use table_access::publication::CatalogWriter;
 
 use crate::native_bridge::ffi::{
@@ -37,6 +37,40 @@ const RETRY_LATER: i32 = -4023; // OB_EAGAIN
 const RETRY_SCHEMA: i32 = -5627; // OB_SCHEMA_EAGAIN
 fn check_storage(code: i32) -> table_access::Result<()> {
     if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) }
+}
+
+pub(crate) enum Plan<'sql> {
+    Relation(CreatePlan),
+    Database { name: Vec<u8>, sql: &'sql [u8], if_not_exists: bool },
+}
+
+impl Plan<'_> {
+    pub(crate) fn execute(&self, session: &Session, timeout_us: i64, closed: Option<&AtomicBool>) -> i32 {
+        match self {
+            Self::Relation(plan) => publish_native_table(session, plan, timeout_us, closed),
+            Self::Database { name, sql, if_not_exists } => publish_database(session, name, sql, *if_not_exists, timeout_us, closed),
+        }
+    }
+}
+
+pub(crate) fn bind<'sql>(session: &Session, node: &Node, sql: &'sql [u8]) -> Result<Option<Plan<'sql>>, QueryError> {
+    match node.kind() {
+        NodeKind::CreateTable => bind_create(session, node, sql).map(|plan| plan.map(Plan::Relation)),
+        NodeKind::CreateIndex => bind_create_index(session, node, sql).map(|plan| plan.map(Plan::Relation)),
+        NodeKind::CreateDatabase => {
+            let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) = node.database_definition()
+                else { return Err(QueryError::Unsupported) };
+            if !options.is_empty() {
+                return Err(QueryError::Unsupported);
+            }
+            let (name, exists) = session.catalog()?.create_database_target(name)?;
+            if exists {
+                return if if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5158).into()) };
+            }
+            Ok(Some(Plan::Database { name, sql, if_not_exists }))
+        }
+        _ => Err(QueryError::Unsupported),
+    }
 }
 
 pub(crate) struct CreatePlan {
@@ -160,36 +194,91 @@ pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> R
     }, inline_indexes: Vec::new() }))
 }
 
-pub(crate) fn publish_native_table(
-    session: &Session, plan: &CreatePlan, timeout_us: i64, closed: Option<&AtomicBool>,
-) -> i32 {
-    let request = &plan.relation;
+fn publication_deadlines(timeout_us: i64) -> table_access::Result<(Instant, i64)> {
     let expires = Instant::now() + Duration::from_micros(timeout_us.max(0) as u64);
     let deadline = SystemTime::now().duration_since(UNIX_EPOCH).ok()
         .and_then(|now| i64::try_from(now.as_micros()).ok())
-        .and_then(|now| now.checked_add(timeout_us));
-    let Some(deadline) = deadline else { return table_access::Error::Unexpected.code(); };
-    let cancelled = || {
-        if disconnected(closed) {
-            Err(table_access::Error::Engine(QUERY_INTERRUPTED))
-        } else {
-            Ok(())
+        .and_then(|now| now.checked_add(timeout_us))
+        .ok_or(table_access::Error::Unexpected)?;
+    Ok((expires, deadline))
+}
+
+fn check_connected(closed: Option<&AtomicBool>) -> table_access::Result<()> {
+    if disconnected(closed) {
+        Err(table_access::Error::Engine(QUERY_INTERRUPTED))
+    } else {
+        Ok(())
+    }
+}
+
+fn publication_error(error: CatalogError) -> table_access::Error {
+    match error {
+        CatalogError::Engine(code) => table_access::Error::Engine(code),
+        _ => table_access::Error::Engine(RETRY_SCHEMA),
+    }
+}
+
+fn allocate_revision() -> table_access::Result<i64> {
+    let mut revision = 0;
+    check_storage(allocate_native_schema_revision(&mut revision))?;
+    Ok(revision)
+}
+
+fn refresh_committed(published: i64, deadline: i64) -> table_access::Result<()> {
+    loop {
+        match refresh_physical_catalog(published, deadline) {
+            RETRY_LATER | RETRY_SCHEMA => std::thread::sleep(Duration::from_millis(5)),
+            0 => return Ok(()),
+            code => return Err(table_access::Error::Engine(code)),
         }
-    };
+    }
+}
+
+fn publish_database(session: &Session, name: &[u8], sql: &[u8], if_not_exists: bool,
+    timeout_us: i64, closed: Option<&AtomicBool>,
+) -> i32 {
     let publish = || -> table_access::Result<()> {
+        let (expires, deadline) = publication_deadlines(timeout_us)?;
+        let cancelled = || check_connected(closed);
+        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let mut catalog = session.catalog().map_err(publication_error)?;
+        let (name, exists) = catalog.create_database_target(name).map_err(publication_error)?;
+        if exists {
+            return if if_not_exists { Ok(()) } else { Err(table_access::publication::DATABASE_EXISTS) };
+        }
+        let case_sensitive = catalog.ddl_identity().2 == 0;
+        let published = writer.publish(
+            deadline,
+            &ChangeSet {
+                case_sensitive,
+                preconditions: &[],
+                objects: &[ObjectChange::CreateDatabase(DatabaseDefinition { name: &name, source_sql: sql })],
+            },
+            allocate_revision,
+            |_, _| Ok(()),
+            cancelled,
+        )?;
+        refresh_committed(published, deadline)
+    };
+    publish().err().map_or(0, table_access::Error::code)
+}
+
+fn publish_native_table(
+    session: &Session, plan: &CreatePlan, timeout_us: i64, closed: Option<&AtomicBool>,
+) -> i32 {
+    let request = &plan.relation;
+    let publish = || -> table_access::Result<()> {
+        let (expires, deadline) = publication_deadlines(timeout_us)?;
+        let cancelled = || check_connected(closed);
         let mut writer = CatalogWriter::acquire(expires, cancelled)?;
         if request.tenant_id != LOCAL_TENANT_ID {
             return Err(table_access::Error::Engine(RETRY_SCHEMA));
         }
-        let authorize = |error| match error {
-            CatalogError::Engine(code) => table_access::Error::Engine(code),
-            _ => table_access::Error::Engine(RETRY_SCHEMA),
-        };
-        let mut catalog = session.catalog().map_err(authorize)?;
+        let mut catalog = session.catalog().map_err(publication_error)?;
         if request.index_base_id == 0 {
-            catalog.create_target(Some(&request.database), &request.table).map_err(authorize)?;
+            catalog.create_target(Some(&request.database), &request.table).map_err(publication_error)?;
         } else {
-            catalog.authorize_index_create(request.database_id, request.index_base_id).map_err(authorize)?;
+            catalog.authorize_index_create(request.database_id, request.index_base_id).map_err(publication_error)?;
         }
         let current = catalog.version();
         let mut cached_version = 0;
@@ -211,13 +300,7 @@ pub(crate) fn publish_native_table(
             None
         };
         let result = persist_native_table(&mut writer, plan, deadline, current, cancelled)
-            .and_then(|published| loop {
-                match refresh_physical_catalog(published, deadline) {
-                    RETRY_LATER | RETRY_SCHEMA => std::thread::sleep(Duration::from_millis(5)),
-                    0 => break Ok(()),
-                    code => break Err(table_access::Error::Engine(code)),
-                }
-            });
+            .and_then(|published| refresh_committed(published, deadline));
         if let Some(barrier) = barrier {
             let released = barrier.rollback();
             result?;
@@ -275,11 +358,7 @@ fn persist_native_table(
             preconditions: &preconditions,
             objects: &objects,
         },
-        || {
-            let mut revision = 0;
-            check_storage(allocate_native_schema_revision(&mut revision))?;
-            Ok(revision)
-        },
+        allocate_revision,
         |statement, relation| {
             let inline;
             let storage_request = if let Some(base_tablet) = relation.new_base_tablet_id {

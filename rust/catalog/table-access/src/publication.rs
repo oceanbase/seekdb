@@ -21,12 +21,13 @@ use catalog_metadata::change::{BaseRelation, ChangeSet, ObjectChange, Preconditi
 use catalog_metadata::name_matches;
 use transactions::{SavepointStatement, WriteTransaction};
 
-use crate::catalog::{committed_schema_version, finish_catalog_change, reserve_relation_ids, visit_databases};
+use crate::catalog::{committed_schema_version, finish_catalog_change, reserve_object_id, reserve_relation_ids, visit_databases};
 use crate::table_create::{self, StagedRelation};
 use crate::tables::{visit_definitions, visit_indexes};
 use crate::{Error, ReadStatement, Result, Statement};
 
 const STALE: Error = Error::Engine(-5627);
+pub const DATABASE_EXISTS: Error = Error::Engine(-5158);
 const TABLE_EXISTS: Error = Error::Engine(-5020);
 const INDEX_EXISTS: Error = Error::Engine(-5025);
 
@@ -68,8 +69,15 @@ impl CatalogWriter {
         // A queued tablet cleanup may outlive failure. Never recycle its reservation.
         let mut reservations = WriteTransaction::begin(deadline)?;
         let mut ids = Vec::with_capacity(changes.objects.len());
-        for _ in changes.objects {
-            ids.push(reserve_relation_ids(&mut Statement::from_handle(reservations.statement()?))?);
+        for change in changes.objects {
+            let mut reservation = Statement::from_handle(reservations.statement()?);
+            ids.push(match change {
+                ObjectChange::CreateDatabase(_) => (reserve_object_id(&mut reservation)?, None),
+                ObjectChange::CreateRelation(_) => {
+                    let (id, tablet) = reserve_relation_ids(&mut reservation)?;
+                    (id, Some(tablet))
+                }
+            });
         }
         reservations.commit()?;
 
@@ -85,12 +93,21 @@ impl CatalogWriter {
             };
             let mut relations = Vec::with_capacity(ids.len());
             for (change, &(table_id, tablet_id)) in changes.objects.iter().zip(&ids) {
-                let ObjectChange::CreateRelation(definition) = change;
                 let revision = next_revision(&mut allocate_revision, &mut version)?;
+                let definition = match change {
+                    ObjectChange::CreateDatabase(database) => {
+                        crate::database_create::stage(
+                            &mut Statement::from_handle(statement.handle()), database, table_id, revision,
+                        )?;
+                        continue;
+                    }
+                    ObjectChange::CreateRelation(relation) => relation,
+                };
+                let tablet_id = tablet_id.ok_or(Error::Unexpected)?;
                 let (index_base_id, new_base_tablet_id) = match definition.base {
                     None => (None, None),
                     Some(BaseRelation::Existing(id)) => (Some(id), None),
-                    Some(BaseRelation::Created(slot)) => (Some(ids[slot].0), Some(ids[slot].1)),
+                    Some(BaseRelation::Created(slot)) => (Some(ids[slot].0), Some(ids[slot].1.ok_or(Error::Unexpected)?)),
                 };
                 let relation = StagedRelation {
                     table_id, tablet_id, revision, definition, index_base_id, new_base_tablet_id,
@@ -156,7 +173,18 @@ fn validate(statement: &ReadStatement<'_>, version: i64, changes: &ChangeSet<'_>
     }
 
     for change in changes.objects {
-        let ObjectChange::CreateRelation(definition) = change;
+        let definition = match change {
+            ObjectChange::CreateDatabase(database) => {
+                visit_databases(statement, version, None, |current| {
+                    if !current.recycled && name_matches(changes.case_sensitive, current.name, database.name) {
+                        return Err(DATABASE_EXISTS);
+                    }
+                    Ok(())
+                })?;
+                continue;
+            }
+            ObjectChange::CreateRelation(relation) => relation,
+        };
         if let Some(BaseRelation::Existing(base)) = definition.base {
             visit_indexes(statement, base, version, |table| {
                 let name = table.index_name().ok_or(Error::InvalidData)?;
@@ -184,7 +212,18 @@ fn validate_batch(changes: &ChangeSet<'_>) -> Result<()> {
         return Err(Error::InvalidArgument);
     }
     for (index, change) in changes.objects.iter().enumerate() {
-        let ObjectChange::CreateRelation(definition) = change;
+        let definition = match change {
+            ObjectChange::CreateDatabase(database) => {
+                if changes.objects[..index].iter().any(|other| {
+                    matches!(other, ObjectChange::CreateDatabase(other)
+                        if name_matches(changes.case_sensitive, other.name, database.name))
+                }) {
+                    return Err(DATABASE_EXISTS);
+                }
+                continue;
+            }
+            ObjectChange::CreateRelation(relation) => relation,
+        };
         if !changes.preconditions.iter().any(|condition| {
             matches!(condition, Precondition::DatabaseVersion { id, .. } if *id == definition.database_id)
         }) {
@@ -209,7 +248,7 @@ fn validate_batch(changes: &ChangeSet<'_>) -> Result<()> {
             }
         }
         for previous in &changes.objects[..index] {
-            let ObjectChange::CreateRelation(previous) = previous;
+            let ObjectChange::CreateRelation(previous) = previous else { continue };
             if previous.database_id == definition.database_id && previous.base == definition.base
                 && name_matches(definition.base.is_none() && changes.case_sensitive, previous.name, definition.name)
             {

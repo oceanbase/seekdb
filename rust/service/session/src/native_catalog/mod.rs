@@ -252,6 +252,21 @@ impl Catalog<'_, EngineSnapshot> {
         Ok((database, name, occupied))
     }
 
+    pub(crate) fn create_database_target(&mut self, name: &[u8]) -> Result<(Vec<u8>, bool), CatalogError> {
+        if !valid_identifier(name) || name.len() > 64 {
+            return Err(CatalogError::InvalidIdentifier);
+        }
+        let name = if self.snapshot.case_mode == 1 { name.to_ascii_lowercase() } else { name.to_vec() };
+        if self.permissions(&name, None)? & Access::Create.mask() == 0 {
+            return Err(CatalogError::AccessDenied);
+        }
+        let exists = self.snapshot.databases()?.into_iter().any(|database| {
+            !database.recycled && name_matches(self.stamp.case_sensitive, &database.name, &name)
+        });
+        self.ensure_current()?;
+        Ok((name, exists))
+    }
+
     pub(crate) fn authorize_index_create(&mut self, database: u64, base: u64) -> Result<(), CatalogError> {
         let target = self.snapshot.tables(database)?.into_iter()
             .find(|table| table.id == base).ok_or(CatalogError::StaleCatalog)?;

@@ -32,6 +32,7 @@ mod read;
 pub mod relations;
 pub mod schema_versions;
 pub mod table_create;
+mod database_create;
 pub mod publication;
 pub mod snapshot;
 pub mod tables;

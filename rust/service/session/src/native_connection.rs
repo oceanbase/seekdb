@@ -184,10 +184,8 @@ impl NativeConnection {
                 Err(error) => execution_error(error),
             };
         }
-        if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex) {
-            let bound = if root.kind() == NodeKind::CreateTable { ddl::bind_create(&self.session, root, sql) }
-                else { ddl::bind_create_index(&self.session, root, sql) };
-            let request = match bound {
+        if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex | NodeKind::CreateDatabase) {
+            let request = match ddl::bind(&self.session, root, sql) {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
             };
@@ -197,7 +195,7 @@ impl NativeConnection {
                 }
             }
             let Some(request) = request else { return reply(Code::Ok); };
-            let code = ddl::publish_native_table(&self.session, &request, ddl_timeout_us, self.closed.as_deref());
+            let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };
         }
