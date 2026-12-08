@@ -14,30 +14,20 @@
 
 //! Remove live catalog tuples and publish versioned relation tombstones.
 
-use crate::catalog::{append_ddl_operations, DdlOperation};
-use crate::table_create::{insert_fields, layouts};
-use crate::CatalogTable::*;
+use catalog_metadata::change::RelationRemoval;
+
+use crate::catalog::{append_ddl_operations, append_tablet_tombstones, delete_tablet_mappings, DdlOperation};
+use crate::catalog_write::CatalogRows;
+use crate::CatalogTable::{AutoIncrement, ColumnDefinitions};
 use crate::FieldValue::Integer;
-use crate::{checked, CatalogTable, Error, Result, Statement};
-
-pub(crate) struct Relation {
-    pub id: u64,
-    pub database: u64,
-    pub owner: u64,
-    pub name: Vec<u8>,
-    pub tablet: u64,
-}
-
-fn erase(statement: &mut Statement<'_>, targets: &[CatalogTable], id: i64) -> Result<()> {
-    let targets = layouts(statement, targets)?;
-    checked(statement.engine.as_mut().erase_catalog_prefix(&targets, id))
-}
+use crate::{Error, Result, Statement};
+use super::{COLUMN_REVISIONS, LIVE_COLUMNS, LIVE_RELATIONS, ORIGINAL_VERSION, RELATION_HISTORY};
 
 pub(crate) fn stage(
-    statement: &mut Statement<'_>, relation: &Relation, revision: i64, sql: &[u8],
+    statement: &mut Statement<'_>, relation: &RelationRemoval, revision: i64, sql: &[u8],
 ) -> Result<()> {
-    let id = i64::try_from(relation.id).map_err(|_| Error::InvalidArgument)?;
-    let owner = i64::try_from(relation.owner).map_err(|_| Error::InvalidArgument)?;
+    let id = i64::try_from(relation.id.0).map_err(|_| Error::InvalidArgument)?;
+    let owner = i64::try_from(relation.base.map_or(0, |id| id.0)).map_err(|_| Error::InvalidArgument)?;
     let table = Integer(id);
     let version = Integer(revision);
     let deleted = Integer(1);
@@ -47,22 +37,22 @@ pub(crate) fn stage(
         columns.push(row.integer(0)?.ok_or(Error::InvalidData)?);
         Ok(())
     })?;
-    let history = layouts(statement, &[ColumnHistory])?;
+    let history = CatalogRows::resolve(statement, COLUMN_REVISIONS)?;
     for column in columns {
-        insert_fields(statement, &history, &[
+        history.insert(statement, &[
             ("table_id", table), ("column_id", Integer(column)),
             ("schema_version", version), ("is_deleted", deleted),
         ])?;
     }
-    let history = layouts(statement, &[TableHistory, TableHistoryByDataTable])?;
-    insert_fields(statement, &history, &[
+    let history = CatalogRows::resolve(statement, RELATION_HISTORY)?;
+    history.insert(statement, &[
         ("table_id", table), ("schema_version", version),
         ("data_table_id", Integer(owner)), ("is_deleted", deleted),
     ])?;
-    erase(statement, &[ColumnDefinitions, ColumnsByTableAndName, ColumnsByName], id)?;
-    erase(statement, &[TableDefinitions, TablesByDataTable, TablesByDatabaseAndName, TablesByName], id)?;
-    erase(statement, &[OriginalTableVersion], id)?;
-    erase(statement, &[AutoIncrement], id)?;
+    CatalogRows::resolve(statement, LIVE_COLUMNS)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, LIVE_RELATIONS)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, ORIGINAL_VERSION)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, &[AutoIncrement])?.erase_prefix(statement, id)?;
 
     let index = owner != 0;
     append_ddl_operations(statement, [DdlOperation {
@@ -73,5 +63,9 @@ pub(crate) fn stage(
         table_name: &relation.name,
         sql: if index { b"" } else { sql },
         ..Default::default()
-    }])
+    }])?;
+
+    let tablets = [relation.tablet];
+    delete_tablet_mappings(statement, &tablets)?;
+    append_tablet_tombstones(statement, revision, &tablets)
 }

@@ -12,19 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Directory tuples for the native single-table DDL path.
+//! Write table and column definitions and the corresponding creation history.
 
 use catalog_metadata::change::RelationDefinition;
 use catalog_metadata::column_history::ColumnKind;
 use sql_types::IntegerWidth;
 use std::borrow::Cow;
 
-use crate::bridge::ffi::CatalogLayout;
 use crate::catalog::{append_ddl_operations, timestamp_micros, DdlOperation};
-use crate::tables::live_table_version;
-use crate::CatalogTable::*;
 use crate::FieldValue::{Bytes, Integer, Null, TimestampMicros, Unsigned};
-use crate::{checked, CatalogTable, Error, FieldValue, Result, Statement};
+use crate::{Error, Result, Statement};
+use crate::catalog_write::CatalogRows;
+use super::{COLUMN_REVISIONS, LIVE_COLUMNS, LIVE_RELATIONS, ORIGINAL_VERSION, RELATION_HISTORY};
 
 fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
@@ -87,22 +86,11 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         .max()
         .ok_or(Error::InvalidArgument)?;
 
-    let tables = layouts(
-        statement,
-        &[
-            TableDefinitions,
-            TablesByDataTable,
-            TablesByDatabaseAndName,
-            TablesByName,
-        ],
-    )?;
-    let table_history = layouts(statement, &[TableHistory, TableHistoryByDataTable])?;
-    let columns = layouts(
-        statement,
-        &[ColumnDefinitions, ColumnsByTableAndName, ColumnsByName],
-    )?;
-    let column_history = layouts(statement, &[ColumnHistory])?;
-    let origins = layouts(statement, &[OriginalTableVersion])?;
+    let tables = CatalogRows::resolve(statement, LIVE_RELATIONS)?;
+    let table_history = CatalogRows::resolve(statement, RELATION_HISTORY)?;
+    let columns = CatalogRows::resolve(statement, LIVE_COLUMNS)?;
+    let column_history = CatalogRows::resolve(statement, COLUMN_REVISIONS)?;
+    let origins = CatalogRows::resolve(statement, ORIGINAL_VERSION)?;
     let empty = Bytes(b"");
     let zero = Integer(0);
     let one = Integer(1);
@@ -174,9 +162,9 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         ("parser_properties", empty),
         ("semistruct_encoding_type", zero),
     ];
-    insert_fields(statement, &tables, &table_fields)?;
+    tables.insert(statement, &table_fields)?;
     table_fields.push(("is_deleted", zero));
-    insert_fields(statement, &table_history, &table_fields)?;
+    table_history.insert(statement, &table_fields)?;
 
     let mut previous = zero;
     for (slot, column) in relation.definition.columns.iter().enumerate() {
@@ -228,9 +216,9 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
             ("gmt_create", now),
             ("gmt_modified", now),
         ];
-        insert_fields(statement, &columns, &fields)?;
+        columns.insert(statement, &fields)?;
         fields.push(("is_deleted", zero));
-        insert_fields(statement, &column_history, &fields)?;
+        column_history.insert(statement, &fields)?;
         previous = id;
     }
 
@@ -254,9 +242,8 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         }],
     )?;
     let now = TimestampMicros(timestamp_micros()?);
-    insert_fields(
+    origins.insert(
         statement,
-        &origins,
         &[
             ("table_id", Integer(table_id)),
             ("ori_schema_version", revision),
@@ -268,31 +255,4 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
 
 fn integer_id(id: u64) -> Result<i64> {
     i64::try_from(id).map_err(|_| Error::InvalidData)
-}
-
-pub(crate) fn layouts(statement: &Statement<'_>, tables: &[CatalogTable]) -> Result<Vec<CatalogLayout>> {
-    let reader = statement.reader();
-    tables
-        .iter()
-        .map(|&table| {
-            Ok(CatalogLayout {
-                table: table as u64,
-                version: live_table_version(&reader, table)?,
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn insert_fields(
-    statement: &mut Statement<'_>,
-    layouts: &[CatalogLayout],
-    fields: &[(&str, FieldValue<'_>)],
-) -> Result<()> {
-    let fields: Vec<_> = fields.iter().copied().map(Into::into).collect();
-    checked(
-        statement
-            .engine
-            .as_mut()
-            .insert_catalog_fields(layouts, &fields),
-    )
 }

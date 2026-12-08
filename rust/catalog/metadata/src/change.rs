@@ -30,6 +30,15 @@ pub struct RelationDefinition {
     pub columns: Vec<ColumnDefinition>,
 }
 
+/// Resolved identity and persisted locator of an existing relation.
+pub struct RelationRemoval {
+    pub id: ObjectId,
+    pub database: u64,
+    pub base: Option<ObjectId>,
+    pub name: Vec<u8>,
+    pub tablet: u64,
+}
+
 pub struct DatabaseDefinition<'a> {
     pub name: &'a [u8],
     pub source_sql: &'a [u8],

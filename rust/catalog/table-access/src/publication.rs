@@ -17,14 +17,15 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition};
+use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition, RelationRemoval};
 use catalog_metadata::name_matches;
 use transactions::{SavepointStatement, WriteTransaction};
 
 use crate::catalog::{
     committed_schema_version, finish_catalog_change, reserve_tablet_id, visit_databases,
 };
-use crate::table_create::{self, StagedRelation};
+use crate::catalog_write::{database, relation};
+pub use crate::catalog_write::relation::StagedRelation;
 use crate::tables::{visit_definitions, visit_indexes};
 use crate::{Error, Result, Statement};
 
@@ -171,7 +172,7 @@ impl<'tx> CatalogEdit<'_, 'tx> {
             Ok(())
         })?;
         let revision = self.next_revision()?;
-        crate::database_create::stage(
+        database::stage(
             &mut Statement::from_handle(self.statement.handle()),
             definition,
             id.0,
@@ -216,7 +217,7 @@ impl<'tx> CatalogEdit<'_, 'tx> {
             revision,
             definition,
         };
-        table_create::stage(
+        relation::create(
             &mut Statement::from_handle(self.statement.handle()),
             &relation,
         )?;
@@ -227,7 +228,6 @@ impl<'tx> CatalogEdit<'_, 'tx> {
     /// The caller must remove the resulting tablets in this same transaction.
     pub fn drop_table(&mut self, id: ObjectId, expected: i64, sql: &[u8]) -> Result<Vec<u64>> {
         use crate::relations::Relation;
-        use crate::table_drop;
         use crate::tables::{auxiliary_tables, AuxiliaryTableKind};
 
         self.require_table(id, expected)?;
@@ -253,10 +253,10 @@ impl<'tx> CatalogEdit<'_, 'tx> {
             if !supported || table.is_partitioned() || table.is_user_hidden() || table.tablet == 0 {
                 return Err(Error::Unsupported);
             }
-            objects.push(table_drop::Relation {
-                id: table.id,
+            objects.push(RelationRemoval {
+                id: ObjectId(table.id),
                 database: table.database,
-                owner: if table.id == id.0 { 0 } else { id.0 },
+                base: (table.id != id.0).then_some(id),
                 name: table.name.to_vec(),
                 tablet: table.tablet,
             });
@@ -265,18 +265,22 @@ impl<'tx> CatalogEdit<'_, 'tx> {
         if objects.len() != ids.len() {
             return Err(STALE);
         }
-        objects.sort_by_key(|object| object.id == id.0);
+        objects.sort_by_key(|object| object.id == id);
 
         let mut tablets = Vec::with_capacity(objects.len());
         for object in objects {
-            let revision = self.next_revision()?;
-            let mut statement = Statement::from_handle(self.statement.handle());
-            table_drop::stage(&mut statement, &object, revision, sql)?;
-            crate::catalog::delete_tablet_mappings(&mut statement, &[object.tablet])?;
-            crate::catalog::append_tablet_tombstones(&mut statement, revision, &[object.tablet])?;
+            self.remove_relation(&object, sql)?;
             tablets.push(object.tablet);
         }
         Ok(tablets)
+    }
+
+    /// Stage the catalog deletion of one relation resolved by the caller at
+    /// this publication's base version. The caller owns dependency checks and
+    /// must register tablet removal in the same transaction.
+    pub fn remove_relation(&mut self, target: &RelationRemoval, sql: &[u8]) -> Result<()> {
+        let revision = self.next_revision()?;
+        relation::remove(&mut Statement::from_handle(self.statement.handle()), target, revision, sql)
     }
 
     fn next_revision(&mut self) -> Result<i64> {

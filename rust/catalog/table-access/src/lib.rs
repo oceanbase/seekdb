@@ -23,6 +23,7 @@ pub mod catalog_insert;
 mod catalog_publication;
 mod catalog_refresh;
 mod catalog_replay;
+mod catalog_write;
 mod ddl_tasks;
 pub mod definitions;
 pub mod grants;
@@ -32,9 +33,6 @@ pub mod partitions;
 mod read;
 pub mod relations;
 pub mod schema_versions;
-pub mod table_create;
-mod table_drop;
-mod database_create;
 pub mod publication;
 pub mod snapshot;
 pub mod tables;
@@ -218,6 +216,19 @@ impl Statement<'_> {
                 .as_mut()
                 .insert_tuple(table as u64, version, &fields),
         )
+    }
+
+    /// Insert a row into an explicit base table and its declared projections.
+    fn insert_catalog_fields(
+        &mut self, layouts: &[ffi::CatalogLayout], fields: &[(&str, FieldValue<'_>)],
+    ) -> Result<()> {
+        let fields: Vec<_> = fields.iter().copied().map(Into::into).collect();
+        checked(self.engine.as_mut().insert_catalog_fields(layouts, &fields))
+    }
+
+    /// Delete rows by an integer key prefix from explicitly supplied projections.
+    fn erase_catalog_prefix(&mut self, layouts: &[ffi::CatalogLayout], prefix: i64) -> Result<()> {
+        checked(self.engine.as_mut().erase_catalog_prefix(layouts, prefix))
     }
 
     /// Delete one tuple using its complete physical before image.
