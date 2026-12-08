@@ -348,6 +348,33 @@ impl Decimal {
         self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))
     }
 
+    pub fn absolute(&self, ty: DecimalType) -> Result<Self, DecimalError> {
+        let coefficient = if self.is_negative() {
+            -&self.coefficient
+        } else {
+            self.coefficient.clone()
+        };
+        Self::quantize(coefficient, self.scale, ty)
+    }
+
+    /// Round at a signed decimal position and preserve the declared output scale.
+    pub fn round(&self, places: i64, ty: DecimalType) -> Result<Self, DecimalError> {
+        if places >= i64::from(ty.scale()) {
+            return self.cast(ty);
+        }
+        if places < -i64::from(MAX_PRECISION) {
+            return Self::from_coefficient(BigInt::from(0), ty);
+        }
+        if places >= 0 {
+            let intermediate = DecimalType::new(ty.precision(), places as u8)?;
+            return self.cast(intermediate)?.cast(ty);
+        }
+        let exponent = places.unsigned_abs() as u8;
+        let integral = round_quotient(self.coefficient.clone(), &power(self.scale + exponent))
+            * power(exponent);
+        Self::quantize(integral, 0, ty)
+    }
+
     pub fn cast(&self, ty: DecimalType) -> Result<Self, DecimalError> {
         Self::quantize(self.coefficient.clone(), self.scale, ty)
     }

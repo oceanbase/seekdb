@@ -21,7 +21,7 @@ use crate::vector::BindVector;
 use std::borrow::Cow;
 
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
+use sql_types::{DecimalType, IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
 use parser::expression::{
     JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
@@ -867,7 +867,10 @@ impl<'sql> OperandInput<'sql> {
                 match self {
                     Self::Numeric(function, name, _) => {
                         let ty = match function {
-                            NumericFunction::Abs => abs_type(&values[0]),
+                            NumericFunction::Abs => {
+                                crate::type_rules::bind_integer_parameter(&mut values[0]);
+                                abs_type(&values[0])
+                            }
                             NumericFunction::Sign => sign_type(&values[0]),
                             NumericFunction::Pi => Some(ColumnType {
                                 precision: 8, scale: 6, length: 8, ..double_result_type(true)
@@ -895,6 +898,9 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::Round(name, _) => {
+                        for value in &mut values {
+                            crate::type_rules::bind_integer_parameter(value);
+                        }
                         let Some(ty) = round_type(&values) else { return Ok(None) };
                         Expression::Round { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty) }
                     }
@@ -923,6 +929,13 @@ impl<'sql> OperandInput<'sql> {
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
                     }
                     Self::StringEdit(function, name, _) => {
+                        if *function == StringEditFunction::Substring {
+                            let [source, positions @ ..] = values.as_mut_slice() else { return Ok(None) };
+                            crate::type_rules::bind_string_parameter(source, context.connection_collation);
+                            for position in positions {
+                                crate::type_rules::bind_integer_parameter(position);
+                            }
+                        }
                         let Some(ty) = string_edit_type(*function, &values, context) else {
                             return Ok(None);
                         };
@@ -979,6 +992,11 @@ impl<'sql> OperandInput<'sql> {
                     }
                     Self::Concat(syntax, _) => {
                         let Some(ty) = concat_type(&values, *syntax, context.connection_collation) else { return Ok(None) };
+                        if matches!(syntax, crate::ConcatSyntax::Function(_)) {
+                            for value in &mut values {
+                                crate::type_rules::bind_string_parameter(value, ty.collation);
+                            }
+                        }
                         Expression::Concat {
                             syntax: syntax.own_names(),
                             operands: values.into_boxed_slice(), ty: Some(ty),
@@ -2044,10 +2062,14 @@ pub(crate) fn unhex_declared_width(width: i32) -> i32 {
 }
 
 fn string_integer_input(input: &Expression) -> Option<()> {
-    if crate::set::is_null_output(input) {
+    if crate::set::is_null_output(input)
+        || matches!(input, Expression::Parameter(BoundParameter::Prepare {
+            expected: Some(sql_types::SqlType::Integer(_)), ..
+        }))
+    {
         return Some(());
     }
-    let scalar = input.scalar_type()?.scalar;
+    let scalar = exact_numeric_input_type(input)?.scalar;
     (scalar.is_numeric() || matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString))
         .then_some(())
 }
@@ -2195,9 +2217,22 @@ fn case_conversion_type(input: &Expression, connection_collation: u16) -> Option
     Some(ty)
 }
 
+fn integer_string_width(ty: ColumnType, integer: IntegerType) -> i32 {
+    if ty.precision < 0 {
+        i32::from(crate::types::integer_display_precision(integer))
+    } else {
+        i32::from(ty.precision)
+    }
+}
+
 fn string_result_type(input: &Expression, connection_collation: u16) -> Option<ColumnType> {
     use ScalarType::*;
 
+    if matches!(input, Expression::Parameter(BoundParameter::Prepare {
+        expected: Some(sql_types::SqlType::Varchar(_) | sql_types::SqlType::Varbinary(_)), ..
+    })) {
+        return Some(crate::type_rules::string_parameter_type(connection_collation));
+    }
     let (scalar, length, collation, length_in_characters) = if crate::set::is_null_output(input) {
         (Varchar, 0, BINARY_COLLATION, false)
     } else {
@@ -2205,7 +2240,7 @@ fn string_result_type(input: &Expression, connection_collation: u16) -> Option<C
         match ty.scalar {
             Varchar | Character | HexString => (Varchar, ty.length, ty.collation, ty.length_in_characters),
             TinyText | Text | MediumText | LongText => (ty.scalar, ty.length, ty.collation, ty.length_in_characters),
-            Integer(_) => (Varchar, i32::from(ty.precision), connection_collation, true),
+            Integer(integer) => (Varchar, integer_string_width(ty, integer), connection_collation, true),
             Decimal | CompactDecimal | UnsignedDecimal if ty.precision >= 0 && ty.scale >= 0 => {
                 let length = i32::from(ty.precision) + i32::from(ty.scale > 0) + 1;
                 (Varchar, length, connection_collation, true)
@@ -2257,7 +2292,10 @@ fn string_collation_rank(operand: &Expression) -> Option<u8> {
     if matches!(operand, Expression::Collate { .. }) {
         return Some(EXPLICIT);
     }
-    if matches!(operand.scalar_type()?.scalar, ScalarType::Integer(_) | ScalarType::Decimal
+    if matches!(operand, Expression::Parameter(BoundParameter::Prepare { .. })) {
+        return Some(COERCIBLE);
+    }
+    if matches!(exact_numeric_input_type(operand)?.scalar, ScalarType::Integer(_) | ScalarType::Decimal
         | ScalarType::CompactDecimal | ScalarType::UnsignedDecimal)
     {
         return Some(NUMERIC);
@@ -2293,6 +2331,7 @@ fn concat_type(
     use ScalarType::*;
 
     let mut length = 0i32;
+    let mut byte_length = 0i32;
     let mut lob = false;
     let mut numeric = false;
     let mut text_collation = None;
@@ -2301,7 +2340,14 @@ fn concat_type(
         if crate::set::is_null_output(operand) {
             continue;
         }
-        let ty = operand.scalar_type()?.enum_set_labels();
+        let ty = match operand {
+            Expression::Parameter(BoundParameter::Prepare { .. })
+                if matches!(syntax, crate::ConcatSyntax::Function(_)) =>
+            {
+                crate::type_rules::string_parameter_type(connection_collation)
+            }
+            _ => exact_numeric_input_type(operand)?.enum_set_labels(),
+        };
         let width = match ty.scalar {
             Varchar | Character | TinyText | Text | MediumText | LongText | HexString => {
                 lob |= matches!(ty.scalar, Text | MediumText | LongText);
@@ -2312,9 +2358,9 @@ fn concat_type(
                 });
                 ty.length
             }
-            Integer(_) => {
+            Integer(integer) => {
                 numeric = true;
-                i32::from(ty.precision)
+                integer_string_width(ty, integer)
             }
             Decimal | CompactDecimal | UnsignedDecimal if ty.precision >= 0 && ty.scale >= 0 => {
                 numeric = true;
@@ -2328,10 +2374,18 @@ fn concat_type(
         // CONCAT_WS reserves the separator width for each argument after the separator.
         let copies = if with_separator && index == 0 { i32::try_from(operands.len() - 1).ok()? } else { 1 };
         length = length.checked_add(width.checked_mul(copies)?)?;
+        let byte_width = match operand {
+            Expression::Literal(literal) if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
+                i32::try_from(literal.bytes.len()).ok()?,
+            _ if ty.length_in_characters => width.checked_mul(4)?,
+            _ => width,
+        };
+        byte_length = byte_length.checked_add(byte_width.checked_mul(copies)?)?;
     }
     let collation = text_collation.map_or(
         if numeric { connection_collation } else { BINARY_COLLATION }, |(collation, _)| collation,
     );
+    let length = if collation == BINARY_COLLATION { byte_length } else { length };
     let (scalar, length) = if with_separator {
         (if lob { LongText } else { Varchar }, length)
     } else if lob {
@@ -2556,7 +2610,7 @@ fn abs_type(input: &Expression) -> Option<ColumnType> {
     if crate::set::is_null_output(input) {
         return Some(double_result_type(true));
     }
-    let source = input.scalar_type()?;
+    let source = exact_numeric_input_type(input)?;
     let mut ty = source;
     ty.scalar = match source.scalar {
         Integer(Signed(_)) => Integer(Signed(Bits64)),
@@ -2674,9 +2728,24 @@ fn truncate_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
     }))
 }
 
+fn exact_numeric_input_type(input: &Expression) -> Option<ColumnType> {
+    match input {
+        Expression::Parameter(BoundParameter::Prepare { .. }) => {
+            let integer = Signed(Bits64);
+            let precision = crate::types::integer_display_precision(integer);
+            Some(ColumnType {
+                scalar: ScalarType::Integer(integer), nullable: true, precision, scale: 0,
+                length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
+            })
+        }
+        Expression::Negate(value) => value.scalar_type(),
+        _ => input.scalar_type(),
+    }
+}
+
 fn round_type(operands: &[Expression]) -> Option<ColumnType> {
     let input = operands.first()?;
-    let input_type = input.scalar_type();
+    let input_type = exact_numeric_input_type(input);
     let scalar = match input_type.map(|ty| ty.scalar) {
         Some(ScalarType::Integer(Signed(_))) => ScalarType::Integer(Signed(Bits64)),
         Some(ScalarType::Integer(Unsigned(_)) | ScalarType::Year | ScalarType::Bit) => {
@@ -2703,7 +2772,7 @@ fn round_type(operands: &[Expression]) -> Option<ColumnType> {
         ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal => {
             let ty = input_type?;
             let scale = requested_scale.map_or(ty.scale, |scale| scale.min(ty.scale));
-            ((ty.precision - ty.scale + scale + 1).max(-1), scale)
+            ((ty.precision - ty.scale + scale + 1).clamp(-1, 65), scale)
         }
         _ => {
             let scale = requested_scale.or_else(|| input_type.map(|ty| ty.scale)).unwrap_or(-1);

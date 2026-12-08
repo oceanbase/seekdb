@@ -483,11 +483,12 @@ fn reply_to_prepare(
 
     for ty in parameters {
         let mut parameter = field(b"?", MYSQL_TYPE_VAR_STRING);
-        if let Some((kind, width, unsigned)) = ty.and_then(crate::result_encoder::wire_type) {
-            parameter.field_type = mysql_type(kind);
-            parameter.column_length = width;
-            parameter.charset = if kind.is_utf8mb4() { CHARSET_UTF8MB4_GENERAL_CI } else { CHARSET_BINARY };
-            if unsigned {
+        if let Some(wire) = ty.and_then(crate::result_encoder::wire_type) {
+            parameter.field_type = mysql_type(wire.kind);
+            parameter.column_length = wire.size;
+            parameter.charset = wire.collation;
+            parameter.decimals = wire.decimals;
+            if wire.is_unsigned {
                 parameter.flags |= UNSIGNED_FLAG;
             }
         } else {
@@ -562,10 +563,10 @@ fn mysql_type(kind: NativeColumnType) -> u32 {
 fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
     let mut field = point_field(&column.field);
     field.field_type = mysql_type(column.kind);
-    if column.kind == NativeColumnType::DecimalResult {
-        field.decimals = 0;
-    }
-    if column.kind.is_utf8mb4() {
+    field.decimals = column.decimals;
+    if column.collation != 0 {
+        field.charset = column.collation;
+    } else if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
     if column.kind != NativeColumnType::Varbinary {

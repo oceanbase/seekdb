@@ -222,7 +222,7 @@ impl SessionVariables {
                     nullable: false,
                 },
                 kind,
-                is_unsigned: false,
+                is_unsigned: false, collation: 0, decimals: 0,
             });
             row.cells.push(NativeTextCell {
                 bytes,

@@ -673,7 +673,7 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
     use scalar::Error;
     ExecutionError::Engine(match error.into() {
         Error::Overflow { .. } | Error::UnsignedOverflow { .. } | Error::SignedSubtractOverflow { .. }
-        | Error::MixedIntegerOverflow { .. } | Error::NegationOverflow => -4157,
+        | Error::MixedIntegerOverflow { .. } | Error::NegationOverflow | Error::NumericFunctionOverflow => -4157,
         Error::SignedOutOfRange { .. } | Error::UnsignedOutOfRange { .. } | Error::IntegerDomainOutOfRange => -4224,
         Error::StringTooLong | Error::ValueTooLong => -5167,
         Error::TypeMismatch | Error::ProgramLimit => -4007,

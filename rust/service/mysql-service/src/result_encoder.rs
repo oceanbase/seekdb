@@ -56,38 +56,71 @@ impl RowEncoder for ResultEncoder {
     }
 }
 
-pub(crate) fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
-    let general_ci = sql_types::SqlCollation::Native(sql_types::TextCollation::Utf8mb4GeneralCi);
-    Some(match ty {
-        SqlType::Decimal(ty) if ty.scale() == 0 => (NativeColumnType::DecimalResult, u32::from(ty.precision()) + 1, false),
-        SqlType::Null => (NativeColumnType::Other, 0, false),
+pub(crate) struct WireType {
+    pub(crate) kind: NativeColumnType,
+    pub(crate) size: u32,
+    pub(crate) is_unsigned: bool,
+    pub(crate) collation: u16,
+    pub(crate) decimals: u8,
+}
+
+pub(crate) fn wire_type(ty: SqlType) -> Option<WireType> {
+    use sql_types::SqlCollation;
+
+    let mut result = WireType {
+        kind: NativeColumnType::Other,
+        size: 0,
+        is_unsigned: false,
+        collation: sql_types::column::BINARY_COLLATION,
+        decimals: 0,
+    };
+    match ty {
+        SqlType::Null => {}
+        SqlType::Decimal(ty) => {
+            result.kind = NativeColumnType::DecimalResult;
+            result.size = u32::from((ty.precision() - ty.scale()).max(1))
+                + u32::from(ty.scale()) + 1 + u32::from(ty.scale() > 0);
+            result.decimals = ty.scale();
+        }
         SqlType::Integer(ty) => {
             let (width, unsigned) = match ty {
                 IntegerType::Signed(width) => (width, false),
                 IntegerType::Unsigned(width) => (width, true),
             };
-            let (kind, size) = NativeColumnType::signed_column(width);
-            (kind, size, unsigned)
+            (result.kind, result.size) = NativeColumnType::signed_column(width);
+            result.is_unsigned = unsigned;
         }
-        SqlType::Varchar(ty) if ty.text.collation == general_ci => {
-            (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false)
+        SqlType::Varchar(text) | SqlType::Char(text) => {
+            result.kind = if matches!(ty, SqlType::Char(_)) {
+                NativeColumnType::Utf8mb4CharGeneralCi
+            } else {
+                NativeColumnType::Utf8mb4GeneralCi
+            };
+            result.size = text.max_chars.saturating_mul(4);
+            result.collation = match text.text.collation {
+                SqlCollation::Native(collation) => collation.catalog_id(),
+                SqlCollation::Other(_) => return None,
+            };
         }
-        SqlType::Char(ty) if ty.text.collation == general_ci => {
-            (NativeColumnType::Utf8mb4CharGeneralCi, ty.max_chars.saturating_mul(4), false)
+        SqlType::Varbinary(ty) => {
+            result.kind = NativeColumnType::Varbinary;
+            result.size = ty.max_bytes;
         }
-        SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
         _ => return None,
-    })
+    }
+    Some(result)
 }
 
 pub(crate) fn wire_column(column: SelectColumn) -> Option<NativeTextColumn> {
-    let (kind, size, is_unsigned) = wire_type(column.descriptor.ty)?;
+    let wire = wire_type(column.descriptor.ty)?;
     Some(NativeTextColumn {
-        kind,
-        is_unsigned,
+        kind: wire.kind,
+        is_unsigned: wire.is_unsigned,
+        collation: wire.collation,
+        decimals: wire.decimals,
         field: NativePointColumn {
             database: column.database, table: column.table, original_table: column.original_table,
-            name: column.name, original_name: column.original_name, size, nullable: column.descriptor.nullable,
+            name: column.name, original_name: column.original_name, size: wire.size, nullable: column.descriptor.nullable,
         },
     })
 }

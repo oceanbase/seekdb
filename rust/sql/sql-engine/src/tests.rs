@@ -251,6 +251,59 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn native_abs_and_round_execute_exact_values() {
+    let parsed = parse_text(
+        b"SELECT ABS(-42), ABS(-12.30), ROUND(-15, -1), ROUND(-1.25, 1), ROUND(ROUND(1.499, 2), 0)",
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("expected numeric projections"));
+    let TextStatement::Sql(statement) = parsed else { panic!("expected SQL statement") };
+    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
+    let mut values = Vec::new();
+    plan.execute(&mut PointReader, NonZeroUsize::MIN, |_, batch| {
+        values.extend(batch);
+        Ok(())
+    }).unwrap();
+    let [result] = values.as_slice() else { panic!("expected one row") };
+    assert_eq!(result[0], Value::Signed(42));
+    assert_eq!(result[2], Value::Signed(-20));
+    for (slot, text) in [(1, "12.30"), (3, "-1.3"), (4, "2")] {
+        let Value::Decimal(value) = &result[slot] else { panic!("expected DECIMAL") };
+        assert_eq!(value.to_sql_text(), text);
+    }
+}
+
+#[test]
+fn native_string_functions_use_bound_character_or_binary_output() {
+    let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
+        CONCAT(X'61', '好'), SUBSTRING(X'E5A5BD', 2, 1), CONCAT('a', NULL), \
+        CONCAT('é' COLLATE utf8mb4_bin, '好')";
+    let parsed = parse_text(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+        .unwrap_or_else(|_| panic!("expected string projections"));
+    let TextStatement::Sql(statement) = parsed else { panic!("expected SQL statement") };
+    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected an executable string projection"));
+    let mut values = Vec::new();
+    plan.execute(&mut PointReader, NonZeroUsize::MIN, |_, batch| {
+        values.extend(batch);
+        Ok(())
+    }).unwrap();
+    let [result] = values.as_slice() else { panic!("expected one row") };
+    assert!(matches!(&result[0], Value::Text(bytes, _) if bytes.as_ref() == "🙂".as_bytes()));
+    assert!(matches!(&result[1], Value::Text(bytes, _) if bytes.as_ref() == "é123-0.20".as_bytes()));
+    assert!(matches!(&result[2], Value::Binary(bytes) if bytes.as_ref() == "a好".as_bytes()));
+    assert!(matches!(&result[3], Value::Binary(bytes) if bytes.as_ref() == [0xa5]));
+    assert_eq!(result[4], Value::Null);
+    assert!(matches!(&result[5], Value::Text(bytes, ty)
+        if bytes.as_ref() == "é好".as_bytes()
+        && ty.collation == sql_types::SqlCollation::Native(sql_types::TextCollation::Utf8mb4Bin)));
+}
+
+#[test]
 fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let sql = "SELECT LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
         CHARACTER_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH(-123), \

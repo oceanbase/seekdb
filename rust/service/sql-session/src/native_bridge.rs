@@ -334,6 +334,8 @@ pub(crate) mod ffi {
         field: NativePointColumn,
         kind: NativeColumnType,
         is_unsigned: bool,
+        collation: u16,
+        decimals: u8,
     }
 
     struct NativeTextRow {

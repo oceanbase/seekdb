@@ -745,6 +745,12 @@ impl Expression {
                     nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
                 },
             },
+            Self::Numeric { function: NumericFunction::Abs, operands, .. }
+            | Self::Round { operands, .. }
+                if matches!(operands.first(), Some(Self::Null)) =>
+            {
+                Resolved { ty: SqlType::Null, nullable: true }
+            }
             Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
                 if matches!(operands.as_ref(), [input]
                     if matches!(input.result_type(), Resolved { ty: SqlType::Null, .. })) =>

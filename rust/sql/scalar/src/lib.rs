@@ -164,6 +164,7 @@ pub enum Error {
     ValueTooLong,
     DataTruncated,
     NegationOverflow,
+    NumericFunctionOverflow,
     BitDivisionOutOfRange,
     FloatOutOfRange,
     IntegerDomainOutOfRange,
@@ -675,6 +676,48 @@ fn assign_floating(value: Value, target: FloatingType, overflow: OverflowPolicy)
     Ok(if single { Value::Float32(number as f32) } else { Value::Float64(number) })
 }
 
+fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Result<Value, Error> {
+    let rounded = |magnitude: u64| -> Result<u64, Error> {
+        let places = places.unwrap_or(0);
+        if places >= 0 {
+            return Ok(magnitude);
+        }
+        if places <= -20 {
+            return Ok(0);
+        }
+        let unit = 10_u64.pow(places.unsigned_abs() as u32);
+        let base = magnitude - magnitude % unit;
+        if magnitude % unit >= unit / 2 {
+            base.checked_add(unit).ok_or(Error::NumericFunctionOverflow)
+        } else {
+            Ok(base)
+        }
+    };
+    match (value, result) {
+        (Value::Null, _) => Ok(Value::Null),
+        (Value::Signed(value), SqlType::Integer(IntegerType::Signed(_))) => {
+            let magnitude = i128::from(rounded(value.unsigned_abs())?);
+            let value = if places.is_some() && value < 0 { -magnitude } else { magnitude };
+            Ok(Value::Signed(i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?))
+        }
+        (Value::Unsigned(value), SqlType::Integer(IntegerType::Unsigned(_))) => {
+            Ok(Value::Unsigned(rounded(value)?))
+        }
+        (Value::Decimal(value), SqlType::Decimal(ty)) => {
+            let result = match places {
+                Some(places) => value.round(places, ty),
+                None => value.absolute(ty),
+            };
+            let result = result.map_err(|error| match error {
+                DecimalError::OutOfRange => Error::NumericFunctionOverflow,
+                other => Error::Decimal(other),
+            })?;
+            Ok(Value::Decimal(Arc::new(result)))
+        }
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
 fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
     std::iter::from_fn(move || {
         if bytes.is_empty() {
@@ -814,6 +857,8 @@ pub enum Node {
         inputs: Vec<NodeId>,
         text_type: Option<TextType>,
     },
+    Absolute { input: NodeId, result: SqlType },
+    Round { input: NodeId, places: Option<NodeId>, result: SqlType },
     ByteLength(NodeId),
     CharacterLength(NodeId),
     ToDouble(NodeId),
@@ -989,6 +1034,7 @@ impl Program {
                 | Node::InvertBits(child)
                 | Node::IntegerToDecimal(child)
                 | Node::TryInteger(child)
+                | Node::Absolute { input: child, .. }
                 | Node::ByteLength(child)
                 | Node::CharacterLength(child)
                 | Node::ToDouble(child)
@@ -997,6 +1043,12 @@ impl Program {
                     visit(*child)?;
                 }
                 Node::IsTruth { input, .. } => visit(*input)?,
+                Node::Round { input, places, .. } => {
+                    visit(*input)?;
+                    if let Some(places) = places {
+                        visit(*places)?;
+                    }
+                }
                 Node::Substring { input, position, length, .. } => {
                     visit(*input)?;
                     visit(*position)?;
@@ -1231,6 +1283,21 @@ impl Program {
                 }
                 Ok(Value::Null)
             }
+            Node::Absolute { input, result } => {
+                let value = child(*input)?;
+                numeric_function(value, *result, None)
+            }
+            Node::Round { input, places, result } => {
+                let value = child(*input)?;
+                let places = match places.map(child).transpose()? {
+                    None => 0,
+                    Some(Value::Null) => return Ok(Value::Null),
+                    Some(Value::Signed(places)) => places,
+                    Some(Value::Unsigned(places)) => i64::try_from(places).unwrap_or(i64::MAX),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                numeric_function(value, *result, Some(places))
+            }
             Node::ByteLength(id) | Node::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
                 let length = match child(*id)? {
@@ -1373,6 +1440,7 @@ impl Program {
                 Value::Text(bytes, _) => Ok(Value::Binary(bytes)),
                 Value::Signed(value) => Ok(Value::Binary(Arc::from(value.to_string().into_bytes()))),
                 Value::Unsigned(value) => Ok(Value::Binary(Arc::from(value.to_string().into_bytes()))),
+                Value::Decimal(value) => Ok(Value::Binary(Arc::from(value.to_sql_text().into_bytes()))),
                 _ => Err(Error::TypeMismatch),
             },
             Node::ToUtf8Text { input, target } => {
@@ -1380,7 +1448,9 @@ impl Program {
                     Value::Null => return Ok(Value::Null),
                     Value::Signed(value) => Arc::from(value.to_string().into_bytes()),
                     Value::Unsigned(value) => Arc::from(value.to_string().into_bytes()),
+                    Value::Decimal(value) => Arc::from(value.to_sql_text().into_bytes()),
                     Value::Text(bytes, _) => bytes,
+                    Value::Binary(bytes) if std::str::from_utf8(&bytes).is_ok() => bytes,
                     _ => return Err(Error::TypeMismatch),
                 };
                 Ok(Value::Text(bytes, *target))

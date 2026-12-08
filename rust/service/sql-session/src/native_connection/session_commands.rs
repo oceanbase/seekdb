@@ -31,7 +31,7 @@ impl NativeConnection {
                 nullable: false,
             },
             kind,
-            is_unsigned: false,
+            is_unsigned: false, collation: 0, decimals: 0,
         };
         let cell = |bytes: Vec<u8>| NativeTextCell { bytes, is_null: false };
         match show {

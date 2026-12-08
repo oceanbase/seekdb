@@ -32,6 +32,14 @@ where
 {
     type Error = E;
 
+    fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
+        use sql_types::TextCollation;
+
+        // The native text collations currently described by the SQL type system all use utf8mb4.
+        TextCollation::from_catalog_id(source_collation)?;
+        TextCollation::from_sql_name(name).map(TextCollation::catalog_id)
+    }
+
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
         names.iter().map(|name| {
             let found = self.0.clone().find(|(database, table, _)| {

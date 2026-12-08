@@ -335,6 +335,20 @@ pub enum TextCollation {
 }
 
 impl TextCollation {
+    pub const fn catalog_id(self) -> u16 {
+        match self {
+            Self::Utf8mb4GeneralCi => column::UTF8MB4_GENERAL_CI,
+            Self::Utf8mb4Bin => 46,
+            Self::Utf8mb4UnicodeCi => 224,
+        }
+    }
+
+    pub fn from_catalog_id(id: u16) -> Option<Self> {
+        [Self::Utf8mb4GeneralCi, Self::Utf8mb4Bin, Self::Utf8mb4UnicodeCi]
+            .into_iter()
+            .find(|collation| collation.catalog_id() == id)
+    }
+
     pub fn from_sql_name(name: &[u8]) -> Option<Self> {
         if name.eq_ignore_ascii_case(b"utf8mb4_bin") {
             Some(Self::Utf8mb4Bin)

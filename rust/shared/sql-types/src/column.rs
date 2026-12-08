@@ -35,9 +35,6 @@ pub struct ColumnType {
     pub collation: u16,
 }
 
-const UTF8MB4_BIN: u16 = 46;
-const UTF8MB4_UNICODE_CI: u16 = 224;
-
 impl ColumnType {
     /// Translate a declaration when its value type is representable by `SqlType`.
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
@@ -60,12 +57,8 @@ impl ColumnType {
                     if !self.length_in_characters {
                         return None;
                     }
-                    let collation = match self.collation {
-                        UTF8MB4_GENERAL_CI => SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
-                        UTF8MB4_BIN => SqlCollation::Native(TextCollation::Utf8mb4Bin),
-                        UTF8MB4_UNICODE_CI => SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi),
-                        other => SqlCollation::Other(other),
-                    };
+                    let collation = TextCollation::from_catalog_id(self.collation)
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Native);
                     let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
                     if self.scalar == ScalarType::Character {
                         SqlType::Char(ty)

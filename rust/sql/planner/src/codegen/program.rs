@@ -19,14 +19,14 @@ use std::sync::Arc;
 use scalar::{
     BinaryOp, Comparison, Decimal, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value,
 };
-use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
+use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
 
 use bound_statement::{
-    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, Expression, LiteralForm, LogicalOperator,
+    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, Expression, ExpressionType, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
-use sql_types::expression::StringLengthKind;
+use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
 pub enum ProgramError {
@@ -138,6 +138,42 @@ impl<'a> Lowering<'a> {
                     Node::Binary(BinaryOp::SubSigned, zero, operand)
                 }
             },
+            Expression::Numeric { function: NumericFunction::Abs, operands, .. } => {
+                let [input] = operands.as_ref() else { return Err(ProgramError::Unsupported) };
+                Node::Absolute { input: self.expression(input)?, result: resolved_type(expression)? }
+            }
+            Expression::Round { operands, .. } => {
+                let (input, places) = match operands.as_ref() {
+                    [input] => (input, None),
+                    [input, places] => (input, Some(self.integer_operand(places)?)),
+                    _ => return Err(ProgramError::Unsupported),
+                };
+                Node::Round { input: self.expression(input)?, places, result: resolved_type(expression)? }
+            }
+            Expression::Collate { value, .. } => {
+                let (Some(target), _) = string_type(expression)? else { return Err(ProgramError::Unsupported) };
+                Node::ToUtf8Text { input: self.expression(value)?, target }
+            }
+            Expression::StringEdit { function: StringEditFunction::Substring, operands, .. } => {
+                let (input, position, length) = match operands.as_ref() {
+                    [input, position] => (input, position, None),
+                    [input, position, length] => (input, position, Some(self.integer_operand(length)?)),
+                    _ => return Err(ProgramError::Unsupported),
+                };
+                let (text_type, _) = string_type(expression)?;
+                Node::Substring {
+                    input: self.string_operand(input, text_type)?,
+                    position: self.integer_operand(position)?,
+                    length,
+                    text_type,
+                }
+            }
+            Expression::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
+                let (text_type, max_bytes) = string_type(expression)?;
+                let inputs = operands.iter().map(|input| self.string_operand(input, text_type))
+                    .collect::<Result<_, _>>()?;
+                Node::Concat { inputs, text_type, max_bytes }
+            }
             Expression::StringLength { kind, operands, .. } => {
                 let [operand] = operands.as_ref() else { return Err(ProgramError::Unsupported) };
                 match kind {
@@ -148,6 +184,21 @@ impl<'a> Lowering<'a> {
             }
             Expression::Predicate(predicate) => return self.predicate(predicate),
             _ => return Err(ProgramError::Unsupported),
+        };
+        Ok(self.push(node))
+    }
+
+    fn integer_operand(&mut self, operand: &Expression) -> Result<NodeId, ProgramError> {
+        self.assignment(operand, SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)))
+    }
+
+    fn string_operand(
+        &mut self, operand: &Expression, target: Option<TextType>,
+    ) -> Result<NodeId, ProgramError> {
+        let input = self.expression(operand)?;
+        let node = match target {
+            Some(target) => Node::ToUtf8Text { input, target },
+            None => Node::ToBinary(input),
         };
         Ok(self.push(node))
     }
@@ -236,6 +287,21 @@ impl<'a> Lowering<'a> {
         let assignment = Node::assignment(input, target, OverflowPolicy::Error)
             .ok_or(ProgramError::Unsupported)?;
         Ok(self.push(assignment))
+    }
+}
+
+fn resolved_type(expression: &Expression) -> Result<SqlType, ProgramError> {
+    match expression.result_type() {
+        ExpressionType::Resolved { ty, .. } => Ok(ty),
+        _ => Err(ProgramError::Unsupported),
+    }
+}
+
+fn string_type(expression: &Expression) -> Result<(Option<TextType>, usize), ProgramError> {
+    match resolved_type(expression)? {
+        SqlType::Char(ty) | SqlType::Varchar(ty) => Ok((Some(ty.text), ty.max_chars as usize * 4)),
+        SqlType::Varbinary(ty) | SqlType::Binary(ty) => Ok((None, ty.max_bytes as usize)),
+        _ => Err(ProgramError::Unsupported),
     }
 }
 

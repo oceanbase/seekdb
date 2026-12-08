@@ -114,8 +114,14 @@ pub(crate) fn bind_projection_parameter(expression: &mut Expression) {
     );
 }
 
-pub(crate) fn bind_string_parameter(expression: &mut Expression, collation: u16) {
-    let expected = ColumnType {
+pub(crate) fn bind_integer_parameter(expression: &mut Expression) {
+    constrain_parameter(expression, Some(SqlType::Integer(sql_types::IntegerType::Signed(
+        sql_types::IntegerWidth::Bits64,
+    ))));
+}
+
+pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
+    ColumnType {
         scalar: ScalarType::Varchar,
         nullable: true,
         precision: -1,
@@ -123,7 +129,11 @@ pub(crate) fn bind_string_parameter(expression: &mut Expression, collation: u16)
         length: i32::from(u16::MAX),
         length_in_characters: true,
         collation,
-    }.sql_type(CollationCoercibility::Coercible);
+    }
+}
+
+pub(crate) fn bind_string_parameter(expression: &mut Expression, collation: u16) {
+    let expected = string_parameter_type(collation).sql_type(CollationCoercibility::Coercible);
     constrain_parameter(expression, expected);
 }
 

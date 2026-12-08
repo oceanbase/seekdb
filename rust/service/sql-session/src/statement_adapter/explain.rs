@@ -24,7 +24,7 @@ pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), Quer
         let (_, table) = table.names();
         for name in [b"access".as_slice(), b"table", b"key"] {
             out.columns.push(NativeTextColumn {
-                kind: NativeColumnType::Utf8mb4GeneralCi, is_unsigned: false,
+                kind: NativeColumnType::Utf8mb4GeneralCi, is_unsigned: false, collation: 0, decimals: 0,
                 field: NativePointColumn {
                     database: Vec::new(), table: Vec::new(), original_table: Vec::new(),
                     name: name.to_vec(), original_name: Vec::new(), size: 256, nullable: name == b"key",
