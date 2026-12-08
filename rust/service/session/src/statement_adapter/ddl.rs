@@ -84,24 +84,20 @@ fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Res
     let mut catalog = session.catalog()?;
     let (database, table, occupied) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
-    let (index_elements, column_elements): (Vec<_>, Vec<_>) = ddl.elements.iter()
-        .partition(|element| matches!(element.table_index_source(), Some(parser::TableIndexSource::Explicit(_))));
-    let columns = binding::ddl::bind_column_elements(column_elements).map_err(|error| match error {
-        binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
-        binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
-    })?.into_iter().enumerate().map(|(slot, column)| NativeCreateColumn {
+    let elements = sql::bind_create_table_elements(ddl.elements)?;
+    let columns = elements.columns.into_iter().enumerate().map(|(slot, column)| NativeCreateColumn {
         id: FIRST_USER_COLUMN_ID + slot as u64,
         name: column.name,
         kind: match column.kind {
-            binding::ddl::ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
-            binding::ddl::ColumnKind::Varbinary => NativeColumnType::Varbinary,
-            binding::ddl::ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
+            sql::DdlColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
+            sql::DdlColumnKind::Varbinary => NativeColumnType::Varbinary,
+            sql::DdlColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
         },
         size: column.size,
         key: column.key,
         nullable: column.nullable,
     }).collect::<Vec<_>>();
-    let inline_indexes = bind_inline_indexes(&index_elements, &columns)?;
+    let inline_indexes = bind_inline_indexes(&elements.indexes, &columns)?;
     if occupied {
         return if ddl.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5020).into()) };
     }
@@ -145,7 +141,7 @@ fn bind_inline_indexes(elements: &[&Node], columns: &[NativeCreateColumn]) -> Re
 }
 
 fn bind_create_index(
-    session: &Session, index: binding::ddl::CreateIndex<'_>, sql: &[u8],
+    session: &Session, index: sql::CreateIndex<'_>, sql: &[u8],
 ) -> Result<Option<CreatePlan>, QueryError> {
     let key_name = &index.column;
     let mut catalog = session.catalog()?;

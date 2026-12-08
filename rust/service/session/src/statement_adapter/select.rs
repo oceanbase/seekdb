@@ -20,7 +20,7 @@ use sql::{ReadCatalog, ReadTable, SelectPlan};
 use crate::native_bridge::ffi::{NativeTextCell, NativeTextColumn, NativeTextRow};
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
 use crate::native_transaction::{ExecutionError, IndexStorage, ReadStatement, Statement};
-use super::{binding::binding_column, QueryError};
+use super::{columns::catalog_column, QueryError};
 
 pub(crate) type Plan = SelectPlan<Table, IndexStorage, NativeTextColumn>;
 
@@ -77,7 +77,7 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
         let mut ordinary_columns = true;
         let mut fulltext_columns = true;
         for column in &physical {
-            let bound = match binding_column(column) {
+            let bound = match catalog_column(column) {
                 Ok(bound) => bound,
                 Err(QueryError::Unsupported) => {
                     ordinary_columns = false;
@@ -85,8 +85,8 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
                     let vector = ann_indexes.iter()
                         .find(|index| Some(index.column) == u64::try_from(column.id).ok());
                     match vector {
-                        Some(index) => super::binding::binding_vector_column(column, index.dimension)?,
-                        None => super::binding::binding_typed_column(column, sql_types::column::ScalarType::Untyped)?,
+                        Some(index) => super::columns::catalog_vector_column(column, index.dimension)?,
+                        None => super::columns::catalog_typed_column(column, sql_types::column::ScalarType::Untyped)?,
                     }
                 }
                 Err(error) => return Err(error),

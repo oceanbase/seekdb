@@ -19,7 +19,7 @@ use sql::{WriteKind, WriteTable};
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
-use super::{binding::{binding_column, BindingSnapshot}, QueryError};
+use super::{columns::catalog_column, QueryError};
 use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
 
 pub(crate) type MutationPlan = sql::MutationPlan<Table>;
@@ -40,7 +40,7 @@ pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<
         ).map_err(QueryError::Catalog)?;
         let mut columns = catalog.columns(&table).map_err(QueryError::Catalog)?;
         columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
-        let mut bound_columns = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
+        let mut bound_columns = columns.iter().map(catalog_column).collect::<Result<Vec<_>, _>>()?;
         bound_columns.sort_by_key(|column| column.id);
         let columns = columns.iter().map(|column| {
             Some(sql::WriteColumn {
@@ -51,14 +51,11 @@ pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<
         }).collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
         let (database, name) = table.names();
         let database = database.to_vec();
-        let snapshot = BindingSnapshot {
-            database: database.clone(),
-            table: name.to_vec(),
-            id: table.id(),
-            version: table.version(),
-            columns: bound_columns,
+        let name = name.to_vec();
+        let metadata = catalog_metadata::Table {
+            id: table.id(), version: table.version(), has_triggers: false, columns: bound_columns,
         };
-        Ok(WriteTable { handle: table, catalog: snapshot, database, columns })
+        Ok(WriteTable { handle: table, catalog: metadata, database, name, columns })
     })
 }
 

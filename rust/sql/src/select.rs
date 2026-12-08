@@ -14,8 +14,8 @@
 
 use std::{marker::PhantomData, num::NonZeroUsize};
 
-use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext};
-use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
+use binding::QueryContext;
+use catalog_metadata::{name_matches, Table};
 use executor::StatementReader;
 use bound_statement::{Expression, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
@@ -24,7 +24,7 @@ use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKi
 use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
 use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
 
-use crate::QueryError;
+use crate::{catalog::Snapshot, QueryError};
 
 /// Access to tables and indexes authorized for this statement.
 pub trait ReadCatalog {
@@ -58,33 +58,6 @@ pub struct ReadTable<T> {
 struct Input<T> {
     table: ReadTable<T>,
     alias: Vec<u8>,
-}
-
-struct Snapshot<'a, T, E>(&'a [Input<T>], PhantomData<fn() -> E>);
-
-impl<T, E> CatalogSnapshot for Snapshot<'_, T, E> {
-    type Error = E;
-
-    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
-        names.iter().map(|name| {
-            let found = self.0.iter().find(|input| {
-                name_matches(false, &input.table.database, name.database)
-                    && name_matches(false, &input.table.name, name.name)
-            });
-            Ok(found.map_or(RelationLookup::Missing, |input| {
-                let table = &input.table.columns;
-                RelationLookup::Table(Table {
-                    id: table.id, version: table.version, has_triggers: table.has_triggers,
-                    columns: table.columns.clone(),
-                })
-            }))
-        }).collect()
-    }
-}
-
-impl<T, E> ParameterFacts for Snapshot<'_, T, E> {
-    fn parameter(&self, _: usize) -> ParameterLookup { ParameterLookup::Missing }
-    fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
 }
 
 pub struct SelectColumn {
@@ -225,7 +198,10 @@ pub fn prepare_select<C: ReadCatalog>(
     }
 
     let context = QueryContext::for_session(database, parallel);
-    let snapshot = Snapshot(&inputs, PhantomData::<fn() -> C::Error>);
+    let snapshot = Snapshot::<_, C::Error>::new(inputs.iter().map(|input| {
+        let table = &input.table;
+        (table.database.as_slice(), table.name.as_slice(), &table.columns)
+    }));
     let bound = binding::bind_native_read(node, sql, context, &snapshot)?
         .ok_or(QueryError::Unsupported)?;
     match bound.sources.single_root() {

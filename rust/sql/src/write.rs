@@ -12,19 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::{catalog::CatalogSnapshot, ParameterFacts, QueryContext, StatementContext};
+use binding::{QueryContext, StatementContext};
+use catalog_metadata::Table;
 use executor::StatementWriter;
 use parser::{query::NamedTable, Node};
 use physical_plan::write::PhysicalWrite;
 
-use crate::QueryError;
+use crate::{catalog::Snapshot, QueryError};
 
 pub use binding::WriteKind;
 pub use planner::WriteColumn;
 
-pub struct WriteTable<T, C> {
+pub struct WriteTable<T> {
     pub handle: T,
-    pub catalog: C,
+    pub catalog: Table,
+    pub name: Vec<u8>,
     pub database: Vec<u8>,
     pub columns: Vec<WriteColumn>,
 }
@@ -35,20 +37,20 @@ pub struct MutationPlan<T> {
     write: PhysicalWrite,
 }
 
-pub fn prepare_write<T, C>(
+pub fn prepare_write<T, E>(
     node: &Node, source: &[u8],
-    resolve: impl FnOnce(&NamedTable<'_>, &WriteKind) -> Result<WriteTable<T, C>, QueryError<C::Error>>,
-) -> Result<MutationPlan<T>, QueryError<C::Error>>
-where
-    C: CatalogSnapshot + ParameterFacts,
-{
+    resolve: impl FnOnce(&NamedTable<'_>, &WriteKind) -> Result<WriteTable<T>, QueryError<E>>,
+) -> Result<MutationPlan<T>, QueryError<E>> {
     let target = binding::write_target(node).ok_or(QueryError::Unsupported)?;
     let table = resolve(&target.source, &target.kind)?;
     let context = StatementContext {
         query: QueryContext::for_session(&table.database, false),
         safe_updates: false,
     };
-    let bound = target.bind(node, source, context, &table.catalog)?.ok_or(QueryError::Unsupported)?;
+    let snapshot = Snapshot::<_, E>::new(std::iter::once((
+        table.database.as_slice(), table.name.as_slice(), &table.catalog,
+    )));
+    let bound = target.bind(node, source, context, &snapshot)?.ok_or(QueryError::Unsupported)?;
     let write = planner::plan_write(bound, &table.columns)?;
     Ok(MutationPlan { table: table.handle, kind: target.kind, write })
 }

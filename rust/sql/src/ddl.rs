@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{CreateTableSyntax, DatabaseDefinitionSyntax, Node, NodeKind};
+use parser::{CreateTableSyntax, DatabaseDefinitionSyntax, Node, NodeKind, TableIndexSource};
+
+pub use binding::ddl::{Column as DdlColumn, ColumnKind as DdlColumnKind, CreateIndex};
 
 use crate::QueryError;
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTableSyntax<'sql>),
-    CreateIndex(binding::ddl::CreateIndex<'sql>),
+    CreateIndex(CreateIndex<'sql>),
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
 }
 
@@ -45,4 +47,22 @@ pub fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, QueryErro
         _ => return Ok(None),
     };
     Ok(Some(ddl))
+}
+
+pub struct CreateTableElements<'sql> {
+    pub columns: Vec<DdlColumn>,
+    pub indexes: Vec<&'sql Node>,
+}
+
+/// Bind column declarations after the caller has authorized the target.
+pub fn bind_create_table_elements<'sql, E>(
+    elements: &'sql [Node],
+) -> Result<CreateTableElements<'sql>, QueryError<E>> {
+    let (indexes, columns): (Vec<_>, Vec<_>) = elements.iter()
+        .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
+    let columns = binding::ddl::bind_column_elements(columns).map_err(|error| match error {
+        binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
+        binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
+    })?;
+    Ok(CreateTableElements { columns, indexes })
 }

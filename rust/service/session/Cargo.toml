@@ -12,7 +12,6 @@ catalog-metadata = { path = "../../catalog/metadata" }
 table-scan = { path = "../../storage/table-scan" }
 row-data = { path = "../../shared/row-data" }
 cxx = "=1.0.202"
-binding = { path = "../../sql/binding" }
 physical-plan = { path = "../../sql/physical-plan" }
 executor = { path = "../../sql/executor" }
 logger = { path = "../../runtime/logger" }
