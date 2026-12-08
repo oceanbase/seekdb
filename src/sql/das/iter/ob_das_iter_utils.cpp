@@ -1898,6 +1898,14 @@ int ObDASIterUtils::create_function_lookup_tree(ObTableScanParam &scan_param,
       rowkey_scan_iter = scan_iter;
       rowkey_scan_output_exprs = &static_cast<const ObDASScanCtDef *>(rowkey_scan_ctdef)->pd_expr_spec_.access_exprs_;
     }
+  } else if (ObDASOpType::DAS_OP_SORT == rowkey_scan_ctdef->op_type_
+             && scan_param.table_param_->is_multivalue_index()) {
+    if (OB_FAIL(create_mvi_lookup_tree(scan_param, alloc, rowkey_scan_ctdef,
+        rowkey_scan_rtdef, related_tablet_ids, trans_desc, snapshot, rowkey_scan_iter))) {
+    } else {
+      rowkey_scan_output_exprs =
+          &static_cast<const ObDASSortCtDef *>(rowkey_scan_ctdef)->result_output_;
+    }
   } else if (ObDASOpType::DAS_OP_SORT == rowkey_scan_ctdef->op_type_) {
     const ObDASBaseCtDef *child_ctdef = nullptr;
     ObDASBaseRtDef *child_rtdef = nullptr;
