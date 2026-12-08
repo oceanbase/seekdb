@@ -654,30 +654,6 @@ AlterIndexInterruption alter_index_interruption(const AlterIndexObserverAdapter 
 IndexBuildObservation observe_alter_index(const AlterIndexObserverAdapter &ctx) noexcept;
 void drop_unfinished_index(AlterIndexObserverAdapter &ctx) noexcept;
 
-struct DispatchAdapter;
-int32_t dispatch_create_table_or_view(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_alter_table(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_table_mutation(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_global_variables(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_create_index(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_table_copy(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_table_merge(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_database(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_create_user(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_role_activation(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_account_management(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_password_change(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_account_lock(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_role_membership(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_privilege_change(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_management(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_session_kill(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_table_lock(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_create_routine(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_routine_mutation(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_package(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_trigger(DispatchAdapter &ctx) noexcept;
-int32_t dispatch_analyze(DispatchAdapter &ctx) noexcept;
 
 struct BoundPrimaryMutation;
 struct AlterPrimaryKeyWriter;

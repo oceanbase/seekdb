@@ -4294,31 +4294,6 @@ mod ffi {
         fn observe_alter_index(ctx: &AlterIndexObserverAdapter) -> IndexBuildObservation;
         fn drop_unfinished_index(ctx: Pin<&mut AlterIndexObserverAdapter>);
 
-        type DispatchAdapter;
-        fn dispatch_create_table_or_view(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_alter_table(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_table_mutation(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_global_variables(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_create_index(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_table_copy(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_table_merge(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_database(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_create_user(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_role_activation(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_account_management(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_password_change(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_account_lock(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_role_membership(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_privilege_change(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_management(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_session_kill(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_table_lock(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_create_routine(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_routine_mutation(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_package(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_trigger(ctx: Pin<&mut DispatchAdapter>) -> i32;
-        fn dispatch_analyze(ctx: Pin<&mut DispatchAdapter>) -> i32;
-
         type ForeignKeyColumnReader;
         fn foreign_key_columns_share_name(reader: &ForeignKeyColumnReader, slot: usize) -> bool;
         fn read_foreign_key_column_pair(
@@ -5229,8 +5204,6 @@ mod ffi {
             mode: TaskWaitMode,
             retry_at_executor: bool,
         ) -> TaskWaitResult;
-
-        fn dispatch_command(route: DispatchRoute, ctx: Pin<&mut DispatchAdapter>) -> i32;
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn bind_alter_index_layout(declared: IndexForm, effective: IndexForm, global: bool,
@@ -8007,38 +7980,6 @@ impl From<StandaloneRoutineKind> for ffi::RoutineKind {
             StandaloneRoutineKind::Procedure => Self::Procedure,
             StandaloneRoutineKind::Function => Self::Function,
         }
-    }
-}
-
-fn dispatch_command(route: ffi::DispatchRoute, ctx: Pin<&mut ffi::DispatchAdapter>) -> i32 {
-    use ffi::DispatchRoute;
-
-    match route {
-        DispatchRoute::CreateTableOrView => ffi::dispatch_create_table_or_view(ctx),
-        DispatchRoute::AlterTable => ffi::dispatch_alter_table(ctx),
-        DispatchRoute::TableMutation => ffi::dispatch_table_mutation(ctx),
-        DispatchRoute::GlobalVariables => ffi::dispatch_global_variables(ctx),
-        DispatchRoute::CreateIndex => ffi::dispatch_create_index(ctx),
-        DispatchRoute::TableCopy => ffi::dispatch_table_copy(ctx),
-        DispatchRoute::TableMerge => ffi::dispatch_table_merge(ctx),
-        DispatchRoute::Database => ffi::dispatch_database(ctx),
-        DispatchRoute::CreateUser => ffi::dispatch_create_user(ctx),
-        DispatchRoute::RoleActivation => ffi::dispatch_role_activation(ctx),
-        DispatchRoute::AccountManagement => ffi::dispatch_account_management(ctx),
-        DispatchRoute::PasswordChange => ffi::dispatch_password_change(ctx),
-        DispatchRoute::AccountLock => ffi::dispatch_account_lock(ctx),
-        DispatchRoute::RoleMembership => ffi::dispatch_role_membership(ctx),
-        DispatchRoute::PrivilegeChange => ffi::dispatch_privilege_change(ctx),
-        DispatchRoute::Management => ffi::dispatch_management(ctx),
-        DispatchRoute::SessionKill => ffi::dispatch_session_kill(ctx),
-        DispatchRoute::TableLock => ffi::dispatch_table_lock(ctx),
-        DispatchRoute::Outline => ERR_NOT_SUPPORTED,
-        DispatchRoute::CreateRoutine => ffi::dispatch_create_routine(ctx),
-        DispatchRoute::RoutineMutation => ffi::dispatch_routine_mutation(ctx),
-        DispatchRoute::Package => ffi::dispatch_package(ctx),
-        DispatchRoute::Trigger => ffi::dispatch_trigger(ctx),
-        DispatchRoute::Analyze => ffi::dispatch_analyze(ctx),
-        _ => ERR_UNEXPECTED,
     }
 }
 
