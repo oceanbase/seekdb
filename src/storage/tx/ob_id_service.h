@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_TRANSACTION_OB_ID_SERVICE_
 #define OCEANBASE_TRANSACTION_OB_ID_SERVICE_
 
+#include <memory>
+
 #include "logservice/ob_append_callback.h"
 #include "share/log/ob_log_base_type.h"
 #include "share/scn.h"
@@ -159,9 +161,14 @@ protected:
 class CatalogObjectIdLog : public ObIDService
 {
 public:
+  CatalogObjectIdLog();
+  ~CatalogObjectIdLog() override;
   int init();
-  uint64_t recovered_floor() const;
+  int allocate(uint64_t count, int64_t deadline, uint64_t &last);
+private:
+  struct AllocatorState;
   int reserve_through(int64_t upper, int64_t deadline);
+  std::unique_ptr<AllocatorState> allocator_;
 };
 
 class ObIDMeta

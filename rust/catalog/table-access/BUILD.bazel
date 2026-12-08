@@ -15,7 +15,6 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/libraries/json",
         "//rust/catalog/metadata:catalog_metadata",
-        "//rust/runtime/id-allocator",
         "//rust/storage/table-scan:table_scan",
         "//rust/transaction/transactions",
         "//rust/shared/sql-decimal:sql_decimal",

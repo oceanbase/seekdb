@@ -20,6 +20,7 @@
 #include "rust/native_sql.h"
 #include "rust/sql_command.h"
 #include "rust/table_access.h"
+#include "storage/tx/ob_id_service.h"
 #include "ob_schema_service_sql_impl.h"
 #include <algorithm>
 #include <inttypes.h>
@@ -1418,7 +1419,9 @@ int ObSchemaServiceSQLImpl::fetch_new_object_ids(const int64_t object_cnt,
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
   } else {
-    ret = table_access::allocate_catalog_object_ids(object_cnt, timeout.get_abs_timeout(), max_object_id);
+    auto *allocator = share::server_service<transaction::CatalogObjectIdLog>();
+    ret = allocator == nullptr ? OB_NOT_INIT
+        : allocator->allocate(object_cnt, timeout.get_abs_timeout(), max_object_id);
   }
   return ret;
 }

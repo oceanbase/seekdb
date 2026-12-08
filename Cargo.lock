@@ -907,6 +907,9 @@ dependencies = [
 [[package]]
 name = "id-allocator"
 version = "0.1.0"
+dependencies = [
+ "cxx",
+]
 
 [[package]]
 name = "in-process"
@@ -1804,6 +1807,7 @@ dependencies = [
  "fulltext-analysis",
  "fulltext-query",
  "http-client",
+ "id-allocator",
  "in-process",
  "json",
  "local",
@@ -2239,7 +2243,6 @@ version = "0.1.0"
 dependencies = [
  "catalog-metadata",
  "cxx",
- "id-allocator",
  "json",
  "sql-decimal",
  "sql-types",

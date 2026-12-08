@@ -14,7 +14,8 @@
 
 //! Directory tuples for the native single-table DDL path.
 
-use catalog_metadata::change::{ColumnKind, RelationDefinition};
+use catalog_metadata::change::RelationDefinition;
+use catalog_metadata::column_history::ColumnKind;
 use sql_types::IntegerWidth;
 use std::borrow::Cow;
 
@@ -25,11 +26,11 @@ use crate::CatalogTable::*;
 use crate::FieldValue::{Bytes, Integer, Null, TimestampMicros, Unsigned};
 use crate::{checked, CatalogTable, Error, FieldValue, Result, Statement};
 
-fn catalog_type(kind: &ColumnKind) -> (i64, i64) {
+fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
     const UTF8MB4_GENERAL_CI: i64 = 45;
     const VARCHAR: i64 = 22;
-    match kind {
+    Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
                 IntegerWidth::Bits8 => 1,
@@ -42,44 +43,43 @@ fn catalog_type(kind: &ColumnKind) -> (i64, i64) {
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
         ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
-    }
+        ColumnKind::Other => return Err(Error::InvalidArgument),
+    })
 }
 
-pub struct StagedRelation<'a, 'sql> {
+pub struct StagedRelation<'a> {
     pub table_id: u64,
     pub tablet_id: u64,
     pub revision: i64,
-    pub index_base_id: Option<u64>,
-    pub new_base_tablet_id: Option<u64>,
-    pub definition: &'a RelationDefinition<'sql>,
+    pub definition: &'a RelationDefinition,
 }
-impl StagedRelation<'_, '_> {
+impl StagedRelation<'_> {
     pub fn catalog_name(&self) -> Cow<'_, [u8]> {
-        if let Some(base) = self.index_base_id {
-            let mut name = format!("__idx_{base}_").into_bytes();
-            name.extend_from_slice(self.definition.name);
+        if let Some(base) = self.definition.base {
+            let mut name = format!("__idx_{}_", base.0).into_bytes();
+            name.extend_from_slice(&self.definition.name);
             Cow::Owned(name)
         } else {
-            Cow::Borrowed(self.definition.name)
+            Cow::Borrowed(&self.definition.name)
         }
     }
 }
 
 /// Write the table and column definitions before the caller creates the tablet.
 /// The publication owns the transaction and final catalog marker.
-pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_, '_>) -> Result<()> {
+pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
     let name = relation.catalog_name();
     let table_id = integer_id(relation.table_id)?;
     let database_id = integer_id(relation.definition.database_id)?;
     let user_id = integer_id(relation.definition.user_id)?;
-    let data_table_id = integer_id(relation.index_base_id.unwrap_or(0))?;
+    let data_table_id = integer_id(relation.definition.base.map_or(0, |id| id.0))?;
     let tablet_id = integer_id(relation.tablet_id)?;
     let revision = Integer(relation.revision);
-    let is_index = relation.index_base_id.is_some();
+    let is_index = relation.definition.base.is_some();
     let max_column_id = relation.definition
         .columns
         .iter()
-        .map(|column| column.id)
+        .map(|column| column.storage.id)
         .max()
         .ok_or(Error::InvalidArgument)?;
 
@@ -176,36 +176,37 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_,
 
     let mut previous = zero;
     for (slot, column) in relation.definition.columns.iter().enumerate() {
-        let (data_type, collation) = catalog_type(&column.kind);
-        let length = match column.kind {
+        let (data_type, collation) = catalog_type(column.data_type)?;
+        let length = match column.data_type {
             ColumnKind::Signed(_) => 0,
-            ColumnKind::Varbinary | ColumnKind::Utf8mb4 => i64::from(column.length),
+            ColumnKind::Varbinary | ColumnKind::Utf8mb4 => i64::from(column.size),
+            ColumnKind::Other => return Err(Error::InvalidArgument),
         };
-        let id = Integer(integer_id(column.id)?);
-        let rowkey_position = if is_index {
-            slot as i64 + 1
-        } else {
-            i64::from(column.key)
-        };
+        let id = Integer(integer_id(column.storage.id)?);
+        let rowkey_position = column.key_position;
         let now = TimestampMicros(timestamp_micros()?);
         let mut fields = vec![
             ("table_id", Integer(table_id)),
             ("column_id", id),
-            ("column_name", Bytes(column.name)),
+            ("column_name", Bytes(&column.name)),
             ("rowkey_position", Integer(rowkey_position)),
             ("index_position", Integer(i64::from(is_index && slot == 0))),
             ("partition_key_position", zero),
             ("data_type", Integer(data_type)),
             ("data_length", Integer(length)),
-            ("data_precision", absent),
-            ("data_scale", absent),
+            ("data_precision", Integer(i64::from(column.storage.precision))),
+            ("data_scale", Integer(i64::from(column.storage.scale))),
             ("zero_fill", zero),
             ("nullable", Integer(i64::from(column.nullable))),
             ("autoincrement", zero),
             ("is_hidden", zero),
             ("on_update_current_timestamp", zero),
-            ("orig_default_value_v2", Null),
-            ("cur_default_value_v2", Null),
+            ("orig_default_value_v2", if column.storage.has_original_default {
+                Bytes(&column.storage.original_default)
+            } else { Null }),
+            ("cur_default_value_v2", if column.storage.has_current_default {
+                Bytes(&column.storage.current_default)
+            } else { Null }),
             ("cur_default_value", Null),
             ("order_in_rowkey", zero),
             ("collation_type", Integer(collation)),
@@ -240,7 +241,7 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_,
             database: database_id,
             table: table_id,
             table_name: &name,
-            sql: relation.definition.source_sql,
+            sql: &relation.definition.source_sql,
             ..Default::default()
         }],
     )?;

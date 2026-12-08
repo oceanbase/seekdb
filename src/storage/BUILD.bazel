@@ -420,6 +420,7 @@ grouped_unity_cc_library(
         "//rust:tmp_file_headers",
         "//rust:fulltext_headers",
         "//rust:fulltext_analysis_headers",
+        "//rust:id_allocator_headers",
         "//rust:table_access_headers",
         "//rust:transactions_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [

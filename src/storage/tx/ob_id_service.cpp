@@ -15,7 +15,7 @@
  */
 
 #include "ob_id_service.h"
-#include "rust/table_access.h"
+#include "rust/id_allocator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_timestamp_service.h"
 #include "ob_trans_id_service.h"
@@ -27,17 +27,41 @@ using namespace share;
 using namespace wal;
 namespace transaction
 {
+struct CatalogObjectIdLog::AllocatorState final : id_allocator::IReservationLog
+{
+  explicit AllocatorState(CatalogObjectIdLog &log)
+      : log_(log), catalog_oids_(id_allocator::new_allocator(OB_INITIAL_TEST_DATABASE_ID, 256, INT64_MAX))
+  {}
+
+  uint64_t recovered_floor() const noexcept override
+  {
+    return static_cast<uint64_t>(ATOMIC_LOAD(&log_.last_id_));
+  }
+
+  int32_t reserve(uint64_t upper, int64_t deadline) const noexcept override
+  {
+    return log_.reserve_through(static_cast<int64_t>(upper), deadline);
+  }
+
+  CatalogObjectIdLog &log_;
+  rust::Box<id_allocator::Allocator> catalog_oids_;
+};
+
+CatalogObjectIdLog::CatalogObjectIdLog() = default;
+CatalogObjectIdLog::~CatalogObjectIdLog() = default;
+
 int CatalogObjectIdLog::init()
 {
   service_type_ = CatalogObjectIdService;
   cb_.reset();
-  table_access::reset_catalog_object_ids();
-  return OB_SUCCESS;
+  allocator_.reset(new(std::nothrow) AllocatorState(*this));
+  return allocator_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 
-uint64_t CatalogObjectIdLog::recovered_floor() const
+int CatalogObjectIdLog::allocate(uint64_t count, int64_t deadline, uint64_t &last)
 {
-  return static_cast<uint64_t>(ATOMIC_LOAD(&last_id_));
+  return allocator_ == nullptr ? OB_NOT_INIT
+      : allocator_->catalog_oids_->allocate_ids(*allocator_, count, deadline, last);
 }
 
 int CatalogObjectIdLog::reserve_through(const int64_t upper, const int64_t deadline)
@@ -663,31 +687,5 @@ int ObAllIDMeta::get_id_meta(const int64_t service_type,
   return ret;
 }
 
-}
-}
-
-
-namespace oceanbase::table_access
-{
-int32_t catalog_object_id_floor(uint64_t &floor) noexcept
-{
-  const auto *service = share::server_service<transaction::CatalogObjectIdLog>();
-  if (service == nullptr) {
-    return common::OB_NOT_INIT;
-  }
-  floor = service->recovered_floor();
-  return common::OB_SUCCESS;
-}
-
-int32_t reserve_catalog_object_id_range(const uint64_t upper, const int64_t deadline) noexcept
-{
-  auto *service = share::server_service<transaction::CatalogObjectIdLog>();
-  if (service == nullptr) {
-    return common::OB_NOT_INIT;
-  }
-  if (upper > INT64_MAX) {
-    return common::OB_SIZE_OVERFLOW;
-  }
-  return service->reserve_through(static_cast<int64_t>(upper), deadline);
 }
 }

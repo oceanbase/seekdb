@@ -28,6 +28,7 @@
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_core_table_cells.h"
 #include "storage/tx/ob_trans_service.h"
+#include "storage/tx/ob_id_service.h"
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
@@ -733,6 +734,12 @@ int32_t stage_native_table(table_access::EngineStatement &statement, const Nativ
     uint64_t id, uint64_t tablet, int64_t &version) noexcept
 {
   return rootserver::stage_native_create_table(statement, request, id, tablet, version);
+}
+
+int32_t allocate_native_object_id(int64_t deadline, uint64_t &id) noexcept
+{
+  auto *allocator = share::server_service<transaction::CatalogObjectIdLog>();
+  return allocator == nullptr ? common::OB_NOT_INIT : allocator->allocate(1, deadline, id);
 }
 
 int32_t allocate_native_schema_revision(int64_t &version) noexcept

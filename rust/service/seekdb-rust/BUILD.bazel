@@ -13,6 +13,7 @@ _DEPS = all_crate_deps(normal = True) + [
     "//rust/runtime/config",
     "//rust/service/in-process:in_process",
     "//rust/runtime/local",
+    "//rust/runtime/id-allocator",
     "//rust/runtime/logger",
     "//rust/libraries/number-parser:number_parser",
     "//rust/service/sql-nio:sql_nio",

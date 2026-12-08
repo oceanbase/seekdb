@@ -19,16 +19,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parser::{CreateTableSyntax, Node};
 use sql::DdlStatement;
-use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, DatabaseDefinition, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
-use table_access::publication::CatalogWriter;
+use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition};
+use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use table_access::publication::{CatalogEdit, CatalogWriter, reserve_tablets};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
-    allocate_native_schema_revision, create_native_tablet, lock_native_index_base,
+    allocate_native_object_id, allocate_native_schema_revision, create_native_tablet, lock_native_index_base,
     physical_schema_version, refresh_physical_catalog,
 };
 use crate::native_catalog::{
-    Access, CatalogError, LOCAL_TENANT_ID, Session, name_matches, storage_column,
+    Access, CatalogError, LOCAL_TENANT_ID, Session, adapt_column, name_matches, storage_column,
 };
 use crate::native_connection::{QUERY_INTERRUPTED, disconnected};
 use super::QueryError;
@@ -71,8 +72,22 @@ pub(crate) fn bind<'sql>(
 }
 
 pub(crate) struct CreatePlan {
-    relation: NativeCreateTable,
+    tenant_id: u64,
+    case_mode: i32,
+    catalog_version: i64,
+    database_version: i64,
+    database: Vec<u8>,
+    definition: RelationDefinition,
+    index_base: Option<IndexBase>,
     inline_indexes: Vec<InlineIndex>,
+}
+
+struct IndexBase {
+    id: ObjectId,
+    version: i64,
+    tablet: u64,
+    key_slot: usize,
+    layout: NativeRowLayout,
 }
 
 struct InlineIndex {
@@ -89,32 +104,23 @@ fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Res
     let columns = binding::ddl::bind_column_elements(column_elements).map_err(|error| match error {
         binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
         binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
-    })?.into_iter().enumerate().map(|(slot, column)| NativeCreateColumn {
-        id: FIRST_USER_COLUMN_ID + slot as u64,
-        name: column.name,
-        kind: match column.kind {
-            binding::ddl::ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
-            binding::ddl::ColumnKind::Varbinary => NativeColumnType::Varbinary,
-            binding::ddl::ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
-        },
-        size: column.size,
-        key: column.key,
-        nullable: column.nullable,
-    }).collect::<Vec<_>>();
+    })?;
     let inline_indexes = bind_inline_indexes(&index_elements, &columns)?;
     if occupied {
         return if ddl.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5020).into()) };
     }
-    Ok(Some(CreatePlan { relation: NativeCreateTable {
-        tenant_id, user_id, case_mode, catalog_version: catalog.version(),
-        database_id: database.id, database_version: database.version, database: database.name,
-        table, sql: sql.to_vec(), columns,
-        index_base_id: 0, index_base_version: 0, index_base_tablet: 0, index_key_slot: 0,
-        index_base_layout: NativeRowLayout { columns: Vec::new(), key_columns: 0 },
-    }, inline_indexes }))
+    Ok(Some(CreatePlan {
+        tenant_id, case_mode, catalog_version: catalog.version(),
+        database_version: database.version, database: database.name,
+        definition: RelationDefinition {
+            database_id: database.id, user_id, name: table, source_sql: sql.to_vec(),
+            base: None, columns,
+        },
+        index_base: None, inline_indexes,
+    }))
 }
 
-fn bind_inline_indexes(elements: &[&Node], columns: &[NativeCreateColumn]) -> Result<Vec<InlineIndex>, QueryError> {
+fn bind_inline_indexes(elements: &[&Node], columns: &[ColumnDefinition]) -> Result<Vec<InlineIndex>, QueryError> {
     use parser::{IndexKind, IndexMethod, TableIndexSource};
     let mut indexes = Vec::<InlineIndex>::new();
     for element in elements {
@@ -136,7 +142,7 @@ fn bind_inline_indexes(elements: &[&Node], columns: &[NativeCreateColumn]) -> Re
         let column = key.plain_name.ok_or(QueryError::Unsupported)?;
         let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
             .ok_or(QueryError::UnknownColumn)?;
-        if columns[slot].key {
+        if columns[slot].key_position != 0 {
             return Err(QueryError::Unsupported);
         }
         indexes.push(InlineIndex { name: name.to_vec(), slot });
@@ -158,15 +164,15 @@ fn bind_create_index(
     if catalog.indexes(&base)?.iter().any(|index| name_matches(false, &index.name, name)) {
         return if index.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5025).into()) };
     }
-    let mut columns = catalog.columns(&base)?;
+    let mut columns = catalog.column_definitions(&base)?;
     columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
     let Some(primary) = columns.first().filter(|column| column.key_position == 1) else {
         return Err(QueryError::Unsupported);
     };
-    if primary.data_type.signed_width().is_none()
+    if !matches!(primary.data_type, ColumnKind::Signed(_))
         || columns[1..].iter().any(|column| column.key_position != 0)
         || columns.iter().any(|column| !column.visible || column.generated || column.storage.autoincrement
-            || column.data_type == NativeColumnType::Other || column.storage.descending)
+            || column.data_type == ColumnKind::Other || column.storage.descending)
     {
         return Err(QueryError::Unsupported);
     }
@@ -175,20 +181,24 @@ fn bind_create_index(
     if slot == 0 {
         return Err(QueryError::Unsupported);
     }
-    let index_columns = [&columns[slot], primary].into_iter().map(|column| NativeCreateColumn {
-        id: column.id as u64, name: column.name.clone(), kind: column.data_type,
-        size: column.size, nullable: column.nullable, key: true,
-    }).collect();
+    let index_columns = vec![index_column(&columns[slot], 1), index_column(primary, 2)];
+    let layout = NativeRowLayout {
+        columns: columns.into_iter().map(|column| storage_column(&adapt_column(column))).collect(),
+        key_columns: 1,
+    };
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
-    Ok(Some(CreatePlan { relation: NativeCreateTable {
-        tenant_id, user_id, case_mode, catalog_version: catalog.version(),
-        database_id: base.database_id(), database_version: base.database_version(), database: base.names().0.to_vec(),
-        table: name.to_vec(), sql: sql.to_vec(), columns: index_columns,
-        index_base_id: base.id(), index_base_version: base.version(), index_base_tablet: tablet,
-        index_key_slot: slot, index_base_layout: NativeRowLayout {
-            columns: columns.iter().map(storage_column).collect(), key_columns: 1,
+    Ok(Some(CreatePlan {
+        tenant_id, case_mode, catalog_version: catalog.version(),
+        database_version: base.database_version(), database: base.names().0.to_vec(),
+        definition: RelationDefinition {
+            database_id: base.database_id(), user_id, name: name.to_vec(), source_sql: sql.to_vec(),
+            base: Some(ObjectId(base.id())), columns: index_columns,
         },
-    }, inline_indexes: Vec::new() }))
+        index_base: Some(IndexBase {
+            id: ObjectId(base.id()), version: base.version(), tablet, key_slot: slot, layout,
+        }),
+        inline_indexes: Vec::new(),
+    }))
 }
 
 fn publication_deadlines(timeout_us: i64) -> table_access::Result<(Instant, i64)> {
@@ -213,6 +223,12 @@ fn publication_error(error: CatalogError) -> table_access::Error {
         CatalogError::Engine(code) => table_access::Error::Engine(code),
         _ => table_access::Error::Engine(RETRY_SCHEMA),
     }
+}
+
+fn next_object_id(deadline: i64) -> table_access::Result<ObjectId> {
+    let mut id = 0;
+    check_storage(allocate_native_object_id(deadline, &mut id))?;
+    Ok(ObjectId(id))
 }
 
 fn allocate_revision() -> table_access::Result<i64> {
@@ -244,17 +260,10 @@ fn publish_database(session: &Session, name: &[u8], sql: &[u8], if_not_exists: b
             return if if_not_exists { Ok(()) } else { Err(table_access::publication::DATABASE_EXISTS) };
         }
         let case_sensitive = catalog.ddl_identity().2 == 0;
-        let published = writer.publish(
-            deadline,
-            &ChangeSet {
-                case_sensitive,
-                preconditions: &[],
-                objects: &[ObjectChange::CreateDatabase(DatabaseDefinition { name: &name, source_sql: sql })],
-            },
-            allocate_revision,
-            |_, _| Ok(()),
-            cancelled,
-        )?;
+        let published = writer.publish(deadline, allocate_revision, |catalog| {
+            catalog.create_database(next_object_id(deadline)?,
+                &DatabaseDefinition { name: &name, source_sql: sql }, case_sensitive)
+        }, cancelled)?;
         refresh_committed(published, deadline)
     };
     publish().err().map_or(0, table_access::Error::code)
@@ -263,19 +272,18 @@ fn publish_database(session: &Session, name: &[u8], sql: &[u8], if_not_exists: b
 fn publish_native_table(
     session: &Session, plan: &CreatePlan, timeout_us: i64, closed: Option<&AtomicBool>,
 ) -> i32 {
-    let request = &plan.relation;
     let publish = || -> table_access::Result<()> {
         let (expires, deadline) = publication_deadlines(timeout_us)?;
         let cancelled = || check_connected(closed);
         let mut writer = CatalogWriter::acquire(expires, cancelled)?;
-        if request.tenant_id != LOCAL_TENANT_ID {
+        if plan.tenant_id != LOCAL_TENANT_ID {
             return Err(table_access::Error::Engine(RETRY_SCHEMA));
         }
         let mut catalog = session.catalog().map_err(publication_error)?;
-        if request.index_base_id == 0 {
-            catalog.create_target(Some(&request.database), &request.table).map_err(publication_error)?;
+        if let Some(base) = &plan.index_base {
+            catalog.authorize_index_create(plan.definition.database_id, base.id.0).map_err(publication_error)?;
         } else {
-            catalog.authorize_index_create(request.database_id, request.index_base_id).map_err(publication_error)?;
+            catalog.create_target(Some(&plan.database), &plan.definition.name).map_err(publication_error)?;
         }
         let current = catalog.version();
         let mut cached_version = 0;
@@ -283,11 +291,11 @@ fn publish_native_table(
         if current != cached_version {
             return Err(table_access::Error::Engine(RETRY_SCHEMA));
         }
-        let barrier = if request.index_base_id != 0 {
+        let barrier = if let Some(base) = &plan.index_base {
             let mut barrier = transactions::WriteTransaction::begin(deadline)?;
             let mut statement = barrier.savepoint_statement()?;
             let ret = check_storage(lock_native_index_base(
-                table_access::point_adapter::statement(&mut statement), request.index_base_id,
+                table_access::point_adapter::statement(&mut statement), base.id.0,
             ));
             let finished = statement.finish(ret.is_ok());
             ret?;
@@ -313,97 +321,80 @@ fn persist_native_table(
     writer: &mut CatalogWriter, plan: &CreatePlan, deadline: i64, current: i64,
     before_commit: impl FnOnce() -> table_access::Result<()>,
 ) -> table_access::Result<i64> {
-    let request = &plan.relation;
-    let columns = request.columns.iter().map(|column| {
-        let kind = match column.kind {
-            NativeColumnType::Varbinary => ColumnKind::Varbinary,
-            NativeColumnType::Utf8mb4GeneralCi => ColumnKind::Utf8mb4,
-            other => ColumnKind::Signed(other.signed_width().ok_or(table_access::Error::InvalidArgument)?),
-        };
-        Ok(Column {
-            id: column.id, name: &column.name, kind, length: column.size,
-            key: column.key, nullable: column.nullable,
-        })
-    }).collect::<table_access::Result<Vec<_>>>()?;
-    let mut preconditions = vec![Precondition::DatabaseVersion {
-        id: request.database_id, version: request.database_version,
-    }];
-    let index_base_id = (request.index_base_id != 0).then_some(request.index_base_id);
-    if let Some(id) = index_base_id {
-        preconditions.push(Precondition::TableVersion { id, version: request.index_base_version });
-    }
-    let inline_columns = plan.inline_indexes.iter().map(|index| {
-        let primary = columns.iter().find(|column| column.key).ok_or(table_access::Error::InvalidData)?;
-        Ok([index_column(&columns[index.slot]), index_column(primary)])
-    }).collect::<table_access::Result<Vec<_>>>()?;
-    let mut objects = vec![ObjectChange::CreateRelation(RelationDefinition {
-        database_id: request.database_id, user_id: request.user_id,
-        name: &request.table, source_sql: &request.sql,
-        base: index_base_id.map(BaseRelation::Existing), columns: &columns,
-    })];
-    objects.extend(plan.inline_indexes.iter().zip(&inline_columns).map(|(index, columns)| {
-        ObjectChange::CreateRelation(RelationDefinition {
-            database_id: request.database_id, user_id: request.user_id,
-            name: &index.name, source_sql: b"",
-            base: Some(BaseRelation::Created(0)), columns,
-        })
-    }));
-    writer.publish(
-        deadline,
-        &ChangeSet {
-            case_sensitive: request.case_mode == 0,
-            preconditions: &preconditions,
-            objects: &objects,
-        },
-        allocate_revision,
-        |statement, relation| {
-            let inline;
-            let storage_request = if let Some(base_tablet) = relation.new_base_tablet_id {
-                inline = inline_storage_request(request, relation, base_tablet)?;
-                &inline
-            } else {
-                request
+    let mut tablets = reserve_tablets(1 + plan.inline_indexes.len(), deadline)?.into_iter();
+    writer.publish(deadline, allocate_revision, |catalog| {
+        catalog.require_database(plan.definition.database_id, plan.database_version)?;
+        if let Some(base) = &plan.index_base {
+            catalog.require_table(base.id, base.version)?;
+        }
+        let tablet = tablets.next().ok_or(table_access::Error::Unexpected)?;
+        let table = create_relation(catalog, plan, &plan.definition, tablet, None, current, deadline)?;
+        for index in &plan.inline_indexes {
+            let primary = plan.definition.columns.iter().find(|column| column.key_position == 1)
+                .ok_or(table_access::Error::InvalidData)?;
+            let columns = vec![index_column(&plan.definition.columns[index.slot], 1), index_column(primary, 2)];
+            let definition = RelationDefinition {
+                database_id: plan.definition.database_id, user_id: plan.definition.user_id,
+                name: index.name.clone(), source_sql: Vec::new(), base: Some(table), columns,
             };
-            check_storage(create_native_tablet(table_access::point_adapter::statement(statement),
-                storage_request, &relation.catalog_name(), relation.table_id, relation.tablet_id, relation.revision))?;
-            if index_base_id.is_some() {
-                backfill_native_index(statement, request, current, relation.table_id, relation.tablet_id, relation.revision)?;
-            }
-            Ok(())
-        },
-        before_commit,
-    )
+            create_relation(catalog, plan, &definition, tablets.next().ok_or(table_access::Error::Unexpected)?,
+                Some(tablet), current, deadline)?;
+        }
+        Ok(())
+    }, before_commit)
 }
 
+fn index_column(column: &ColumnDefinition, position: i64) -> ColumnDefinition {
+    ColumnDefinition::for_create(column.id, column.name.clone(), column.data_type,
+        column.size, position, column.nullable)
+}
 
-fn index_column<'a>(column: &Column<'a>) -> Column<'a> {
-    Column {
-        id: column.id, name: column.name, kind: column.kind,
-        length: column.length, key: true, nullable: column.nullable,
+fn create_relation(
+    catalog: &mut CatalogEdit<'_, '_>,
+    plan: &CreatePlan,
+    definition: &RelationDefinition,
+    tablet: u64,
+    inline_base_tablet: Option<u64>,
+    current: i64,
+    deadline: i64,
+) -> table_access::Result<ObjectId> {
+    let id = next_object_id(deadline)?;
+    let relation = catalog.create_relation(id, tablet, definition, plan.case_mode == 0)?;
+    let request = storage_request(plan, definition, inline_base_tablet)?;
+    check_storage(create_native_tablet(table_access::point_adapter::statement(catalog.statement()),
+        &request, &relation.catalog_name(), id.0, tablet, relation.revision))?;
+    if plan.index_base.is_some() {
+        backfill_native_index(catalog.statement(), &request, current, id.0, tablet, relation.revision)?;
     }
+    Ok(id)
 }
 
-fn inline_storage_request(
-    base: &NativeCreateTable, relation: &table_access::table_create::StagedRelation<'_, '_>, base_tablet: u64,
+fn storage_request(
+    plan: &CreatePlan, definition: &RelationDefinition, inline_base_tablet: Option<u64>,
 ) -> table_access::Result<NativeCreateTable> {
-    let index_base_id = relation.index_base_id.ok_or(table_access::Error::InvalidData)?;
-    let columns = relation.definition.columns.iter().map(|column| {
-        let kind = match column.kind {
+    let columns = definition.columns.iter().map(|column| {
+        let kind = match column.data_type {
             ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
             ColumnKind::Varbinary => NativeColumnType::Varbinary,
             ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
+            ColumnKind::Other => return Err(table_access::Error::InvalidArgument),
         };
-        NativeCreateColumn {
-            id: column.id, name: column.name.to_vec(), kind,
-            size: column.length, key: true, nullable: column.nullable,
-        }
-    }).collect();
+        Ok(NativeCreateColumn {
+            id: column.storage.id, name: column.name.clone(), kind,
+            size: column.size, key: column.key_position != 0, nullable: column.nullable,
+        })
+    }).collect::<table_access::Result<Vec<_>>>()?;
+    let (base_version, base_tablet, key_slot, layout) = match &plan.index_base {
+        Some(base) => (base.version, base.tablet, base.key_slot, base.layout.clone()),
+        None => (0, inline_base_tablet.unwrap_or_default(), 0,
+            NativeRowLayout { columns: Vec::new(), key_columns: 0 }),
+    };
     Ok(NativeCreateTable {
-        tenant_id: base.tenant_id, user_id: base.user_id, case_mode: base.case_mode,
-        catalog_version: base.catalog_version, database_id: base.database_id,
-        database_version: base.database_version, database: base.database.clone(),
-        table: relation.definition.name.to_vec(), sql: Vec::new(), columns,
-        index_base_id, index_base_version: 0, index_base_tablet: base_tablet,
-        index_key_slot: 0, index_base_layout: NativeRowLayout { columns: Vec::new(), key_columns: 0 },
+        tenant_id: plan.tenant_id, user_id: plan.definition.user_id, case_mode: plan.case_mode,
+        catalog_version: plan.catalog_version, database_id: plan.definition.database_id,
+        database_version: plan.database_version, database: plan.database.clone(),
+        table: definition.name.to_vec(), sql: definition.source_sql.to_vec(), columns,
+        index_base_id: definition.base.map_or(0, |id| id.0), index_base_version: base_version,
+        index_base_tablet: base_tablet, index_key_slot: key_slot, index_base_layout: layout,
     })
 }

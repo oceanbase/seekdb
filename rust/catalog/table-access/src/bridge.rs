@@ -1024,8 +1024,6 @@ pub(crate) mod ffi {
             owner: Box<WriteTransaction>,
         ) -> i32;
         fn first_mapped_tablet_id() -> u64;
-        fn catalog_object_id_floor(floor: &mut u64) -> i32;
-        fn reserve_catalog_object_id_range(upper: u64, deadline: i64) -> i32;
         type EngineStatement;
         fn register_catalog_change(self: Pin<&mut EngineStatement>) -> i32;
         type CatalogRowBatch;
@@ -1365,8 +1363,6 @@ pub(crate) mod ffi {
         ) -> i32;
         fn seed_initial_administrator(engine: Pin<&mut EngineStatement>, revision: i64) -> i32;
         fn seed_initial_id_counters(engine: Pin<&mut EngineStatement>) -> i32;
-        fn reset_catalog_object_ids();
-        fn allocate_catalog_object_ids(count: u64, deadline: i64, last: &mut u64) -> i32;
         fn seed_optimizer_preferences(engine: Pin<&mut EngineStatement>) -> i32;
         fn seed_spatial_reference(engine: Pin<&mut EngineStatement>) -> i32;
         fn seed_catalog_variables(
@@ -2586,20 +2582,6 @@ fn seed_initial_administrator(engine: Pin<&mut ffi::EngineStatement>, revision: 
     crate::catalog_bootstrap::identity::seed_administrator(&mut crate::Statement { engine }, revision)
         .err()
         .map_or(0, Error::code)
-}
-
-fn reset_catalog_object_ids() {
-    crate::object_ids::reset();
-}
-
-fn allocate_catalog_object_ids(count: u64, deadline: i64, last: &mut u64) -> i32 {
-    match crate::object_ids::allocate(count, deadline) {
-        Ok(id) => {
-            *last = id;
-            0
-        }
-        Err(error) => error.code(),
-    }
 }
 
 fn seed_initial_id_counters(engine: Pin<&mut ffi::EngineStatement>) -> i32 {

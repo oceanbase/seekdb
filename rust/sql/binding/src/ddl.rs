@@ -15,21 +15,12 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
-use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
+use sql_types::{BinaryStringType, IntegerType};
+use catalog_metadata::change::FIRST_USER_COLUMN_ID;
+use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 
 #[derive(Debug)]
 pub enum ColumnError { Unsupported, UnknownColumn }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ColumnKind { Signed(IntegerWidth), Varbinary, Utf8mb4 }
-
-pub struct Column {
-    pub name: Vec<u8>,
-    pub kind: ColumnKind,
-    pub size: u32,
-    pub key: bool,
-    pub nullable: bool,
-}
 
 pub struct CreateIndex<'a> {
     pub database: Option<&'a [u8]>,
@@ -77,12 +68,12 @@ fn validate_table_options(ddl: &parser::CreateTableSyntax<'_>) -> Result<(), Col
     Ok(())
 }
 
-pub fn bind_columns(elements: &[Node]) -> Result<Vec<Column>, ColumnError> {
+pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_column_elements(elements)
 }
 
-pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<Column>, ColumnError> {
-    let mut columns: Vec<Column> = Vec::new();
+pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
+    let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
     for item in elements {
@@ -139,23 +130,24 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
             }
         }
         explicit_nullable.push(allow_null);
-        columns.push(Column {
-            name: name.to_vec(), kind, size, key, nullable,
-        });
+        columns.push(ColumnDefinition::for_create(
+            FIRST_USER_COLUMN_ID + columns.len() as i64,
+            name.to_vec(), kind, size, i64::from(key), nullable,
+        ));
     }
     if let Some(name) = table_primary {
-        if columns.iter().any(|column| column.key) {
+        if columns.iter().any(|column| column.key_position != 0) {
             return Err(ColumnError::Unsupported);
         }
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
-            .ok_or(ColumnError::UnknownColumn)?.key = true;
+            .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key).count() != 1 {
+    if columns.iter().filter(|column| column.key_position != 0).count() != 1 {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
-        if column.key {
-            if explicit_null || !matches!(column.kind, ColumnKind::Signed(_)) {
+        if column.key_position != 0 {
+            if explicit_null || !matches!(column.data_type, ColumnKind::Signed(_)) {
                 return Err(ColumnError::Unsupported);
             }
             column.nullable = false;
@@ -188,7 +180,7 @@ mod tests {
             let columns = bind_columns(ddl.elements)
                 .unwrap_or_else(|_| panic!("cannot bind {}", String::from_utf8_lossy(sql)));
             assert_eq!(columns.len(), 4);
-            assert!(columns[1].key && !columns[1].nullable);
+            assert!(columns[1].key_position == 1 && !columns[1].nullable);
         }
     }
 }

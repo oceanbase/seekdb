@@ -14,6 +14,7 @@ native-http = ["dep:http-client"]
 
 [dependencies]
 table-access = { path = "../../catalog/table-access" }
+id-allocator = { path = "../../runtime/id-allocator" }
 tmp-file = { path = "../../storage/tmp-file", features = ["cxx"] }
 wal = { path = "../../replication/wal" }
 mvt = { path = "../../libraries/mvt" }

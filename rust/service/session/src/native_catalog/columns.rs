@@ -21,14 +21,18 @@ use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType, Native
 use crate::native_catalog::CatalogError;
 
 pub(crate) fn columns(table: u64, version: i64) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
+    definitions(table, version).map(|columns| columns.into_iter().map(adapt).collect())
+}
+
+pub(super) fn definitions(table: u64, version: i64) -> Result<Vec<ColumnDefinition>, CatalogError> {
     table_access::columns::columns(table, version).map_err(|error| match error {
         ColumnHistoryError::Storage(error) => CatalogError::Engine(error.code()),
         ColumnHistoryError::InvalidRevision => CatalogError::InvalidSnapshot,
         ColumnHistoryError::Missing => CatalogError::StaleCatalog,
-    }).map(|columns| columns.into_iter().map(adapt).collect())
+    })
 }
 
-fn adapt(column: ColumnDefinition) -> NativeColumnDefinition {
+pub(crate) fn adapt(column: ColumnDefinition) -> NativeColumnDefinition {
     let data_type = match column.data_type {
         ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
         ColumnKind::Varbinary => NativeColumnType::Varbinary,

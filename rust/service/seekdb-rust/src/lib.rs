@@ -42,6 +42,7 @@ pub use parser;
 pub use scalar;
 pub use binding;
 pub use storage_io;
+pub use id_allocator;
 pub use table_access;
 pub use uuid_generator;
 pub use vector_engine;

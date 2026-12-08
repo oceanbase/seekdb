@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod bridge;
+
 use std::sync::Mutex;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -29,7 +31,6 @@ struct State {
 /// Issues IDs from a monotonically increasing range. The reservation callback
 /// must confirm durability before returning success.
 pub struct Allocator {
-    initial_floor: u64,
     reservation_size: u64,
     maximum: u64,
     state: Mutex<State>,
@@ -39,7 +40,6 @@ impl Allocator {
     pub const fn new(floor: u64, reservation_size: u64, maximum: u64) -> Self {
         assert!(floor <= maximum && reservation_size > 0);
         Self {
-            initial_floor: floor,
             reservation_size,
             maximum,
             state: Mutex::new(State {
@@ -77,14 +77,6 @@ impl Allocator {
         }
         state.issued = last;
         Ok(last)
-    }
-
-    /// Reset the cursor when replacing the engine instance.
-    pub fn reset(&self) {
-        *self.state.lock().unwrap() = State {
-            issued: self.initial_floor,
-            reserved: self.initial_floor,
-        };
     }
 }
 

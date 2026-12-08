@@ -410,6 +410,20 @@ impl Catalog<'_, EngineSnapshot> {
         Ok(indexes)
     }
 
+    pub(crate) fn column_definitions(&self, table: &Table)
+        -> Result<Vec<catalog_metadata::column_history::ColumnDefinition>, CatalogError> {
+        if table.identity != self.session.identity {
+            return Err(CatalogError::WrongSession);
+        }
+        if table.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
+        self.ensure_current()?;
+        let result = columns::definitions(table.id(), table.version())?;
+        self.ensure_current()?;
+        Ok(result)
+    }
+
     pub(crate) fn columns_at(
         &self, id: u64, version: i64,
     ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
@@ -777,3 +791,4 @@ pub(crate) fn current_catalog_version() -> Result<i64, CatalogError> {
 }
 
 mod columns;
+pub(crate) use columns::adapt as adapt_column;
