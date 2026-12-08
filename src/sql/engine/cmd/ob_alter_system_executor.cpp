@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include "share/ob_timezone_mgr.h"
 #include "sql/engine/cmd/ob_alter_system_executor.h"
 #include "query/command/ob_local_command_service.h"
 #include "query/command/ob_root_command_service.h"
@@ -188,6 +189,11 @@ int ObFlushIlogCacheExecutor::execute(ObExecContext &ctx, ObFlushIlogCacheStmt &
   return OB_NOT_SUPPORTED;
 }
 
+
+int ObReloadTimeZoneExecutor::execute(ObExecContext &, ObReloadTimeZoneStmt &)
+{
+  return OTTZ_MGR.schedule_reload();
+}
 
 int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsStmt &stmt)
 {

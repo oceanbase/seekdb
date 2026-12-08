@@ -46,6 +46,7 @@ DEF_SIMPLE_EXECUTOR(ObFlushKVCache);
 
 DEF_SIMPLE_EXECUTOR(ObFlushIlogCache);
 
+DEF_SIMPLE_EXECUTOR(ObReloadTimeZone);
 DEF_SIMPLE_EXECUTOR(ObFlushDagWarnings);
 
 

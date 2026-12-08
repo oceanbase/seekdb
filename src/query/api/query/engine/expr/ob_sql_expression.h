@@ -124,7 +124,7 @@ public:
   ObExprTypeCtx()
      : coll_type_(CS_TYPE_INVALID),
      local_tz_wrap_(),
-     tz_info_map_(NULL),
+     tz_info_map_(),
      dtc_params_(),
      sql_mode_(),
      div_precision_increment_(OB_INVALID_COUNT),
@@ -188,10 +188,10 @@ public:
     return local_tz_wrap_;
   }
   inline const ObTZInfoMap *get_tz_info_map() {
-    return tz_info_map_;
+    return tz_info_map_.get_tz_map();
   }
   inline void set_tz_info_map(const ObTZInfoMap * map) {
-    tz_info_map_ = map;
+    tz_info_map_.set_tz_map(map);
   }
   inline bool enable_mysql_compatible_dates() const { return enable_mysql_compatible_dates_; }
   inline void set_enable_mysql_compatible_dates(const bool enable_mysql_compatible_dates) {
@@ -209,7 +209,7 @@ private:
    ObCollationType coll_type_;
    //for local session var
    ObTimeZoneInfoWrap local_tz_wrap_;
-   const ObTZInfoMap *tz_info_map_;
+   ObTZMapWrap tz_info_map_;
    ObDataTypeCastParams dtc_params_;
    ObSQLMode sql_mode_;
    int64_t div_precision_increment_;

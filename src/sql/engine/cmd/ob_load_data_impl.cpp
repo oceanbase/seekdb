@@ -923,7 +923,7 @@ int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
     ret = OB_ERR_UNEXPECTED;
   }
 
-  if (OB_SUCC(ret)) {
+  if (OB_SUCC(ret) && task.timezone_.get_tz_info_offset().get_tz_info_map() == nullptr) {
     ObTZMapWrap tz_map_wrap;
     if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
     } else {

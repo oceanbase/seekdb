@@ -1312,7 +1312,7 @@ int ObServer::obs_init_modules()
     SERVER_LOG(WARN, "sql_engine_ init failed", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(internal_table_refresh_adapter_.init(
-      timezone_mgr_, *mods_srs_service_))) {
+      *mods_srs_service_))) {
     SERVER_LOG(WARN, "internal_table_refresh_adapter_ init failed", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(mods_resource_limit_calculator_->init(

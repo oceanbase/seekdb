@@ -72,6 +72,11 @@ int ClearMergeErrorResolver::resolve(const peg::Node &statement)
   return create_stmt<ObClearMergeErrorStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 
+int ReloadTimeZoneResolver::resolve(const peg::Node &)
+{
+  return create_stmt<ObReloadTimeZoneStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
+}
+
 int FlushDagWarningsResolver::resolve(const peg::Node &statement)
 {
   return create_stmt<ObFlushDagWarningsStmt>() == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;

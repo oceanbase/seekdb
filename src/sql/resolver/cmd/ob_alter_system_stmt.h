@@ -104,6 +104,12 @@ public:
   int32_t file_id_;
 };
 
+class ObReloadTimeZoneStmt : public ObSystemCmdStmt
+{
+public:
+  ObReloadTimeZoneStmt() : ObSystemCmdStmt(stmt::T_RELOAD_TIME_ZONE) {}
+};
+
 class ObFlushDagWarningsStmt : public ObSystemCmdStmt
 {
 public:

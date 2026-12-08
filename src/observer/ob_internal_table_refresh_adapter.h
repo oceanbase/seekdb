@@ -23,7 +23,6 @@ namespace oceanbase
 {
 namespace omt
 {
-class ObTimezoneMgr;
 class ObSrsService;
 }
 namespace observer
@@ -34,18 +33,16 @@ class ObInternalTableRefreshAdapter final
 {
 public:
   ObInternalTableRefreshAdapter()
-      : timezone_mgr_(nullptr), srs_service_(nullptr)
+      : srs_service_(nullptr)
   {}
 
-  int init(omt::ObTimezoneMgr &timezone_mgr,
-           omt::ObSrsService &srs_service);
+  int init(omt::ObSrsService &srs_service);
   void reset();
 
   void deactivate() override {}
   int activate() override;
 
 private:
-  omt::ObTimezoneMgr *timezone_mgr_;
   omt::ObSrsService *srs_service_;
 };
 

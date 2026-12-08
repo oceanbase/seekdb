@@ -600,9 +600,9 @@ int ObSolidifiedVarsContext::get_local_tz_info(const sql::ObBasicSessionInfo *se
     //init local tz_wrap
     if (OB_FAIL(local_session_var_->get_local_var(SYS_VAR_TIME_ZONE, local_var))) {
     } else if (NULL != local_var) {
+      ObTZMapWrap tz_map_wrap;
       const ObTZInfoMap *tz_info_map = NULL;
       if (OB_ISNULL(tz_info_map = session->get_timezone_info()->get_tz_info_map())) {
-        ObTZMapWrap tz_map_wrap;
         if (OB_SUCC(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
           tz_info_map = tz_map_wrap.get_tz_map();
         } else {

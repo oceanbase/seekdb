@@ -950,6 +950,7 @@ pub(crate) mod ffi {
         MergeTable,
         DiffTable,
         ShowTrace,
+        ReloadTimeZone,
         FlushDagWarnings,
         RefreshIoCalibration,
         SwitchoverToPrimary,

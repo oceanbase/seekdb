@@ -2284,6 +2284,7 @@ typedef enum ObItemType
   // Internal-only parse node emitted by the GRAPH_TABLE resolver. It keeps
   // bounded WALK feedback loops distinguishable from user recursive CTEs.
   T_GRAPH_FEEDBACK_LOOP = 4934,
+  T_RELOAD_TIME_ZONE,
   T_MAX //Attention: add a new type before T_MAX
 } ObItemType;
 

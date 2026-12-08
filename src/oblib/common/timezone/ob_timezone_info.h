@@ -225,15 +225,19 @@ class ObTZInfoMap;
 class ObTZMapWrap
 {
 public:
-  ObTZMapWrap() : tz_info_map_(nullptr)
-  { }
-  ~ObTZMapWrap()
-  { }
-  const ObTZInfoMap *get_tz_map() const { return tz_info_map_; }
-  void set_tz_map(const common::ObTZInfoMap *tz_info_map);
+  ObTZMapWrap() = default;
+  ObTZMapWrap(const ObTZMapWrap &other) { set_tz_map(other.tz_info_map_); }
+  ObTZMapWrap &operator=(const ObTZMapWrap &other)
+  {
+    set_tz_map(other.tz_info_map_);
+    return *this;
+  }
+  ~ObTZMapWrap() { set_tz_map(nullptr); }
+  ObTZInfoMap *get_tz_map() const { return tz_info_map_; }
+  void set_tz_map(const ObTZInfoMap *map);
   TO_STRING_KV(KP_(tz_info_map));
 private:
-  ObTZInfoMap *tz_info_map_;
+  ObTZInfoMap *tz_info_map_{nullptr};
 };
 
 class ObTimeZoneInfo
@@ -695,6 +699,8 @@ public:
   ObTZInfoOffsetMap offset_map_buf_; // <tz_id1, tz_id2> => offset
 
 private:
+  friend class ObTZMapWrap;
+  int64_t ref_count_{0};
   DISALLOW_COPY_AND_ASSIGN(ObTZInfoMap);
 };
 

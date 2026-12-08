@@ -929,6 +929,7 @@ int ObSQLUtils::get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits)
       case stmt::T_DROP_TRIGGER:
         traits.is_cause_implicit_commit_ = true;
         break;
+      case stmt::T_RELOAD_TIME_ZONE:
       case stmt::T_SWITCHOVER_TO_PRIMARY:
       case stmt::T_SWITCHOVER_TO_STANDBY:
       case stmt::T_ACTIVATE_STANDBY:
@@ -2205,10 +2206,7 @@ void ObSQLUtils::init_type_ctx(const ObSQLSessionInfo *session, ObExprTypeCtx &t
     type_ctx.set_sql_mode(session->get_sql_mode());
     ObDataTypeCastParams dtc_params = ObBasicSessionInfo::create_dtc_params(session);
     type_ctx.set_dtc_params(dtc_params);
-    ObTZMapWrap tz_map_wrap;
-    if (OB_SUCCESS == (OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-      type_ctx.set_tz_info_map(tz_map_wrap.get_tz_map());;
-    }
+    type_ctx.set_tz_info_map(session->get_tz_info_wrap().get_tz_info_offset().get_tz_info_map());
     bool enable_mysql_compatible_dates = false;
     if (OB_SUCCESS == check_enable_mysql_compatible_dates(session, false, /*is_ddl*/
                                                           enable_mysql_compatible_dates)) {
