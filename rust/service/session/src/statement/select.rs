@@ -47,6 +47,13 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadKind {
+    Ordinary,
+    Ann,
+    Fulltext,
+}
+
 pub(crate) struct Input {
     pub table: Table,
     pub alias: Vec<u8>,
@@ -60,7 +67,7 @@ impl Input {
     fn resolve(
         catalog: &mut Catalog<'_>,
         source: &sql_parser::query::NamedTable<'_>,
-        approximate: bool,
+        kind: ReadKind,
     ) -> Result<Self, QueryError> {
         if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
             return Err(QueryError::Unsupported);
@@ -70,6 +77,7 @@ impl Input {
             source.name.as_text(),
             Access::Select,
         )?;
+        let approximate = kind == ReadKind::Ann;
         let ann_indexes = if approximate {
             let indexes = catalog.ann_indexes(&table)?;
             if indexes.is_empty() {
@@ -77,7 +85,9 @@ impl Input {
             }
             indexes
         } else {
-            catalog.require_base_storage(&table, true)?;
+            if kind == ReadKind::Ordinary {
+                catalog.require_base_storage(&table, true)?;
+            }
             Vec::new()
         };
         let mut physical = catalog.columns(&table)?;
@@ -88,6 +98,7 @@ impl Input {
             .map(|c| c.id as u64);
         let mut columns = physical
             .iter()
+            .filter(|column| kind != ReadKind::Fulltext || column.visible)
             .filter_map(|column| {
                 if approximate {
                     let vector = ann_indexes.iter().find(|index| Some(index.column) == u64::try_from(column.id).ok());
@@ -166,6 +177,13 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
     };
     let limit = single_table::literal_limit(query)?;
     let approximate = query.is_approximate();
+    let kind = if approximate {
+        ReadKind::Ann
+    } else if query.filter().is_some_and(|filter| filter.match_against().is_some()) {
+        ReadKind::Fulltext
+    } else {
+        ReadKind::Ordinary
+    };
     if approximate && (parallel || query.limit().is_none() || limit > u32::MAX.into()) {
         return Err(QueryError::Unsupported);
     }
@@ -173,7 +191,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
     if let Some(join) = source.as_joined_table() {
-        if approximate || parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
+        if kind != ReadKind::Ordinary || parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
             return Err(QueryError::Unsupported);
         }
         for node in [join.left, join.right] {
@@ -181,7 +199,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
                 .as_named_query_table()
                 .filter(|s| s.index_hints.is_empty())
                 .ok_or(QueryError::Unsupported)?;
-            let input = Input::resolve(&mut catalog, &source, false)?;
+            let input = Input::resolve(&mut catalog, &source, ReadKind::Ordinary)?;
             if input.key_id.is_none() {
                 return Err(QueryError::Unsupported);
             }
@@ -192,16 +210,19 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
             .as_named_query_table()
             .ok_or(QueryError::Unsupported)?;
         index_hints = source.index_hints;
-        if approximate && !index_hints.is_empty() {
+        if kind != ReadKind::Ordinary && (parallel || !index_hints.is_empty()) {
             return Err(QueryError::Unsupported);
         }
-        inputs.push(Input::resolve(&mut catalog, &source, approximate)?);
+        inputs.push(Input::resolve(&mut catalog, &source, kind)?);
     }
     let snapshot = Snapshot(inputs);
     let context = QueryContext::for_session(session.database_name(), parallel);
     let bound = sql_binding::bind_logical_query(node, sql, context, &snapshot)
         .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
+    if kind == ReadKind::Fulltext && bound.fulltext.is_none() {
+        return Err(QueryError::Unsupported);
+    }
     match bound.sources.single_root() {
         Some(Source::Table(_)) => {
             let [input]: [Input; 1] = snapshot.0.try_into().map_err(|_| QueryError::Unsupported)?;

@@ -128,6 +128,13 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
         super::ann::open(self, table, search, layout, count)
     }
 
+    fn fulltext<'a>(
+        &'a self, table: &'a Table, search: &'a physical_plan::FulltextSearch,
+        layout: &'a RowLayout, count: u64,
+    ) -> Result<impl Cursor<Error = ExecutionError> + 'a, ExecutionError> {
+        super::fulltext::open(self, table, search, layout, count)
+    }
+
     fn snapshot<'a>(
         &'a self,
         table: &'a StorageTable,

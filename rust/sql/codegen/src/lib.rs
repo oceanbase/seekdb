@@ -18,7 +18,7 @@ mod program;
 pub use program::{Lowering, ProgramError};
 
 use physical_plan::{
-    AnnSearch, IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, FulltextSearch, IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -46,13 +46,13 @@ pub fn generate<'sql, T, I, const N: usize>(
             .and_then(Option::take)
             .ok_or(ProgramError::Unsupported)
     };
-    let ann_columns;
+    let lookup_columns;
     let (input, lowering, conditions) = match plan.strategy {
         ReadStrategy::Table { relation, access } => {
             let (table, ids) = take_input(relation)?;
-            let ids = if let AccessStrategy::Ann { output, .. } = &access {
-                ann_columns = [*output];
-                &ann_columns[..]
+            let ids = if let AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } = &access {
+                lookup_columns = [*output];
+                &lookup_columns[..]
             } else {
                 ids
             };
@@ -61,6 +61,13 @@ pub fn generate<'sql, T, I, const N: usize>(
                 AccessStrategy::PrimaryKey(key) => TableAccess::Base(RowSelection::PrimaryKey(key)),
                 AccessStrategy::Index { storage, value } => TableAccess::Index { storage, value },
                 AccessStrategy::ParallelScan => TableAccess::ParallelScan,
+                AccessStrategy::Fulltext { index, matched, output } => TableAccess::Fulltext(FulltextSearch {
+                    index_id: index.id,
+                    index_version: index.version,
+                    output_column: output,
+                    index_name: index.name,
+                    search: matched.search,
+                }),
                 AccessStrategy::Ann { index, order, output } => TableAccess::Ann(AnnSearch {
                     index_id: index.id,
                     index_version: index.version,

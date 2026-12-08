@@ -36,11 +36,20 @@ pub struct AnnSearch {
     pub ef_search: Option<u32>,
 }
 
+pub struct FulltextSearch {
+    pub index_id: u64,
+    pub index_version: i64,
+    pub index_name: Vec<u8>,
+    pub output_column: u64,
+    pub search: Box<[u8]>,
+}
+
 pub enum TableAccess<I> {
     Base(RowSelection),
     Index { storage: I, value: sql_scalar::Value },
     ParallelScan,
     Ann(AnnSearch),
+    Fulltext(FulltextSearch),
 }
 
 pub struct ProjectPlan<I> {

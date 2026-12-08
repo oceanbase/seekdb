@@ -56,6 +56,8 @@ pub(crate) fn plan(
     };
     let optimized = if bound.ann.is_some() {
         sql_optimizer::optimize_ann(bound, ann_indexes)?
+    } else if bound.fulltext.is_some() {
+        sql_optimizer::optimize_fulltext(bound, catalog.fulltext_indexes(&table)?)?
     } else {
         sql_optimizer::optimize_table(bound, key_id, policy, parallel, |filter, base_key| {
             for fact in catalog.indexes(&table)? {

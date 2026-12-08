@@ -146,12 +146,19 @@ pub struct AnnOrder {
 }
 
 /// Bound relational input for native read planning, independent of the binder.
+pub struct FulltextMatch {
+    pub column: ColumnRef,
+    pub search: Box<[u8]>,
+}
+
+/// Bound relational input for native read planning, independent of the binder.
 pub struct LogicalQuery<'sql> {
     pub sources: Sources<Predicate>,
     pub filter: Vec<Predicate>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub limit: Option<BoundLimit>,
     pub ann: Option<AnnOrder>,
+    pub fulltext: Option<FulltextMatch>,
 }
 
 mod predicate_rules;

@@ -18,12 +18,12 @@ use sql_executor::Cursor;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 
-use crate::native_bridge::ffi::{native_ann_read, NativeAnnRequest, NativeAnnRow};
+use crate::native_bridge::ffi::{native_ann_read, NativeAnnRequest, NativeIntegerRow};
 use crate::native_catalog::{Access, Table};
 use super::{check_code, ExecutionError, ReadStatement, INVALID_PHYSICAL_ROW};
 
 struct AnnCursor<'a> {
-    rows: std::vec::IntoIter<NativeAnnRow>,
+    rows: std::vec::IntoIter<NativeIntegerRow>,
     layout: &'a RowLayout,
     closed: Option<&'a AtomicBool>,
 }

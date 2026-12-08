@@ -17,6 +17,8 @@
 mod rewrite;
 
 mod ann;
+mod fulltext;
+pub use fulltext::{FulltextIndex, optimize_fulltext};
 pub use ann::{optimize_ann, AnnIndex};
 
 use row_data::Value;
@@ -54,6 +56,7 @@ pub enum AccessStrategy<I> {
     Index { storage: I, value: Value },
     ParallelScan,
     Ann { index: AnnIndex, order: sql_logical_plan::AnnOrder, output: u64 },
+    Fulltext { index: FulltextIndex, matched: sql_logical_plan::FulltextMatch, output: u64 },
 }
 
 /// Index hints after the session resolves their names against the table.
@@ -150,7 +153,7 @@ pub fn optimize_table<I, E: From<Unsupported>>(
     parallel: bool,
     find_index: impl FnOnce(&[Predicate], u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
-    if query.ann.is_some() {
+    if query.ann.is_some() || query.fulltext.is_some() {
         return Err(Unsupported.into());
     }
     let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
@@ -176,7 +179,7 @@ pub fn optimize_join<I, E: From<Unsupported>>(
     primary_key: u64,
     find_index: impl FnOnce(u64, u64) -> Result<Option<I>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
-    if query.ann.is_some() {
+    if query.ann.is_some() || query.fulltext.is_some() {
         return Err(Unsupported.into());
     }
     rewrite::query(&mut query);
@@ -259,6 +262,7 @@ mod tests {
         };
         let query = LogicalQuery {
             ann: None,
+            fulltext: None,
             sources: Sources {
                 nodes: vec![(root, Source::Table(relation))],
                 roots: vec![root],

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "rust/native_sql.h"
+#include "observer/composition/retrieval/native_retrieval_scan.h"
 #include "rust/catalog/table-access/include/engine.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -48,22 +48,6 @@ struct AnnIndexSchema
   int64_t ef_search = 0;
   ObString name;
 };
-
-int ann_base_schema(uint64_t id, int64_t version, int64_t catalog_version,
-    ObSchemaGetterGuard &guard, const ObTableSchema *&base)
-{
-  int ret = OB_SUCCESS;
-  int64_t current = 0;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(guard.get_schema_version(current))) {
-  } else if (current != catalog_version) {
-    ret = OB_SCHEMA_EAGAIN;
-  } else if (OB_FAIL(guard.get_table_schema(id, base))) {
-  } else if (base == nullptr || base->get_schema_version() != version) {
-    ret = OB_SCHEMA_EAGAIN;
-  }
-  return ret;
-}
 
 int resolve_ann_index(ObSchemaGetterGuard &guard, const ObTableSchema &base, uint64_t id, AnnIndexSchema &index)
 {
@@ -116,21 +100,6 @@ int resolve_ann_index(ObSchemaGetterGuard &guard, const ObTableSchema &base, uin
   return ret;
 }
 
-struct AnnScan
-{
-  explicit AnnScan(ObIAllocator &arena) : table(arena) {}
-  ~AnnScan()
-  {
-    if (rows != nullptr) {
-      service->revert_scan_iter(rows);
-    }
-  }
-  ObITabletScan *service = share::server_service<ObITabletScan>();
-  ObTableParam table;
-  storage::ObTableScanParam scan;
-  ObNewRowIterator *rows = nullptr;
-};
-
 int bind_ann_table(ObPluginVectorIndexAdaptor &adapter, ObVectorIndexRecordType role,
     const ObTableSchema &schema)
 {
@@ -142,7 +111,7 @@ int read_ann_vectors(ObPluginVectorIndexAdaptor &adapter, const ObTableScanParam
     ObIAllocator &arena, ObVectorQueryAdaptorResultContext &context)
 {
   int ret = OB_SUCCESS;
-  AnnScan bitmap(arena);
+  retrieval::PhysicalScan bitmap(arena);
   const SCN scn = statement_scan.snapshot_.core_.version_;
   if (bitmap.service == nullptr) {
     ret = OB_NOT_INIT;
@@ -157,58 +126,18 @@ int read_ann_vectors(ObPluginVectorIndexAdaptor &adapter, const ObTableScanParam
 }
 
 int ann_lookup(const ObTableSchema &base, uint64_t projection, const ObTableScanParam &statement_scan,
-    const ObVectorQueryVidIterator &hits, ObIAllocator &arena, rust::Vec<NativeAnnRow> &out)
+    const ObVectorQueryVidIterator &hits, ObIAllocator &arena, rust::Vec<NativeIntegerRow> &out)
 {
   int ret = OB_SUCCESS;
-  ObSEArray<storage::DatumLookupKey, 1> keys;
-  blocksstable::ObStorageDatum key;
-  AnnScan lookup(arena);
-  auto &scan = lookup.scan;
-  const auto *column = base.get_column_schema(projection);
-  if (lookup.service == nullptr) {
-    ret = OB_NOT_INIT;
-  } else if (column == nullptr || !column->is_user_visible_column() || column->is_generated_column()
-      || !ob_is_int_tc(column->get_meta_type().get_type())) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(scan.column_ids_.push_back(projection))) {
-  } else if (OB_FAIL(lookup.table.convert(base, scan.column_ids_))) {
-  } else if (OB_FAIL(keys.push_back({&key, 1, 0}))) {
-  } else if (OB_FAIL(scan.snapshot_.assign(statement_scan.snapshot_))) {
+  retrieval::HeapLookup lookup(arena);
+  if (OB_FAIL(lookup.init(base, projection, statement_scan))) {
   } else {
-    scan.tablet_id_ = base.get_tablet_id();
-    scan.index_id_ = base.get_table_id();
-    scan.schema_version_ = base.get_schema_version();
-    scan.runtime_schema_version_ = statement_scan.runtime_schema_version_;
-    scan.table_param_ = &lookup.table;
-    scan.timeout_ = statement_scan.timeout_;
-    scan.tx_id_ = statement_scan.tx_id_;
-    scan.tx_seq_base_ = statement_scan.tx_seq_base_;
-    scan.allocator_ = &arena;
-    scan.scan_allocator_ = &arena;
-    scan.reserved_cell_count_ = 1;
-    scan.is_get_ = true;
-    scan.datum_lookup_keys_ = &keys;
     for (int64_t i = 0; OB_SUCC(ret) && i < hits.get_total(); ++i) {
-      blocksstable::ObDatumRow *row = nullptr;
-      key.set_uint(static_cast<uint64_t>(hits.get_vids()[i]));
-      if (lookup.rows == nullptr) {
-        ret = lookup.service->table_scan(scan, lookup.rows);
-      } else {
-        if (OB_FAIL(lookup.service->reuse_scan_iter(false, lookup.rows))) {
-        } else {
-          ret = lookup.service->table_rescan(scan, lookup.rows);
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(table_scan_next_datum_row(lookup.rows, row))) {
-        if (ret == OB_ITER_END) {
-          ret = OB_SUCCESS;
-        }
-      } else if (row == nullptr || row->get_column_count() != 1) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const auto &value = row->storage_datums_[0];
-        out.push_back(NativeAnnRow{value.is_null() ? 0 : value.get_int(), value.is_null()});
+      NativeIntegerRow row{};
+      bool found = false;
+      if (OB_FAIL(lookup.get(static_cast<uint64_t>(hits.get_vids()[i]), row, found))) {
+      } else if (found) {
+        out.push_back(row);
       }
     }
   }
@@ -216,7 +145,7 @@ int ann_lookup(const ObTableSchema &base, uint64_t projection, const ObTableScan
 }
 
 int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
-    const ObTableScanParam &statement_scan, rust::Vec<NativeAnnRow> &out)
+    const ObTableScanParam &statement_scan, rust::Vec<NativeIntegerRow> &out)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObPluginVectorIndexService>();
@@ -231,7 +160,7 @@ int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
   ObPluginVectorIndexAdaptor adapter(&arena, manager.get_memory_context());
   adapter.set_create_type(CreateTypeFullPartial);
   adapter.set_is_need_vid(false);
-  AnnScan snapshot(arena);
+  retrieval::PhysicalScan snapshot(arena);
   ObVectorQueryAdaptorResultContext context(0, &arena, &arena);
   context.statement_scan_ = &statement_scan;
   const SCN scn = statement_scan.snapshot_.core_.version_;
@@ -286,7 +215,7 @@ int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_vers
   ObSchemaGetterGuard guard;
   ObSEArray<uint64_t, 8> ids;
   const ObTableSchema *base = nullptr;
-  if (OB_FAIL(ann_base_schema(table, version, catalog_version, guard, base))) {
+  if (OB_FAIL(retrieval::read_base_schema(table, version, catalog_version, guard, base))) {
   } else if (OB_FAIL(guard.get_can_read_index_array(table, ids, false, true, false, true))) {
   } else {
     for (const auto id : ids) {
@@ -313,7 +242,7 @@ int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_vers
 }
 
 int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAnnRequest &request,
-    rust::Vec<NativeAnnRow> &out) noexcept
+    rust::Vec<NativeIntegerRow> &out) noexcept
 {
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard guard;
@@ -321,7 +250,7 @@ int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAn
   AnnIndexSchema index;
   ObTableScanParam statement_scan;
   if (request.count == 0) {
-  } else if (OB_FAIL(ann_base_schema(request.table, request.table_version, request.catalog_version, guard, base))) {
+  } else if (OB_FAIL(retrieval::read_base_schema(request.table, request.table_version, request.catalog_version, guard, base))) {
   } else if (OB_FAIL(resolve_ann_index(guard, *base, request.index, index))) {
   } else if (index.delta->get_schema_version() != request.index_version) {
     ret = OB_SCHEMA_EAGAIN;

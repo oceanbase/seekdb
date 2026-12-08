@@ -29,14 +29,40 @@ class EngineStatement;
 
 namespace oceanbase::sql::binding
 {
+struct NativeFulltextIndex;
+struct NativeFulltextRequest;
+struct NativeIntegerRow;
+enum class NativePostingStart : uint8_t;
+
+class NativeFulltextScan
+{
+public:
+  ~NativeFulltextScan();
+  size_t terms() const noexcept;
+  int32_t postings(size_t term, NativePostingStart start, uint64_t after,
+      rust::Slice<uint64_t> out, size_t &count, bool &end) noexcept;
+  int32_t lookup(uint64_t doc, NativeIntegerRow &row, bool &found) noexcept;
+
+private:
+  struct State;
+  explicit NativeFulltextScan(std::unique_ptr<State> state) noexcept;
+  friend std::unique_ptr<NativeFulltextScan> open_native_fulltext(
+      table_access::EngineStatement &, const NativeFulltextRequest &, int32_t &) noexcept;
+  std::unique_ptr<State> state_;
+};
+
+int32_t native_fulltext_indexes(uint64_t table, int64_t version, int64_t catalog_version,
+    rust::Vec<NativeFulltextIndex> &out) noexcept;
+std::unique_ptr<NativeFulltextScan> open_native_fulltext(
+    table_access::EngineStatement &statement, const NativeFulltextRequest &request, int32_t &code) noexcept;
+
 struct NativeAnnIndex;
 struct NativeAnnRequest;
-struct NativeAnnRow;
 
 int32_t native_ann_indexes(uint64_t table, int64_t version, int64_t catalog_version,
     rust::Vec<NativeAnnIndex> &out) noexcept;
 int32_t native_ann_read(table_access::EngineStatement &statement, const NativeAnnRequest &request,
-    rust::Vec<NativeAnnRow> &out) noexcept;
+    rust::Vec<NativeIntegerRow> &out) noexcept;
 
 struct NativeRowLayout;
 struct NativeScanRequest;

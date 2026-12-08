@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 
 use physical_plan::{
-    AnnSearch, IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
+    AnnSearch, FulltextSearch, IndexJoin, LimitPlan, PhysicalQuery, PreparedPoint, ProjectPlan, Projection, ReadSource, RowSelection,
     TableAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Value, ValueRef};
@@ -72,6 +72,10 @@ pub trait StatementReader {
         search: &'a AnnSearch,
         layout: &'a RowLayout,
         count: u64,
+    ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
+    fn fulltext<'a>(
+        &'a self, table: &'a Self::Table, search: &'a FulltextSearch,
+        layout: &'a RowLayout, count: u64,
     ) -> Result<impl Cursor<Error = Self::Error> + 'a, Self::Error>;
     fn snapshot<'a>(
         &'a self,
@@ -195,7 +199,7 @@ where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
 {
-    let storage = if matches!(&input, TableAccess::Ann(_)) {
+    let storage = if matches!(&input, TableAccess::Ann(_) | TableAccess::Fulltext(_)) {
         None
     } else {
         Some(reader.prepare(table)?)
@@ -204,6 +208,16 @@ where
         return Ok(Vec::new());
     }
     match input {
+        TableAccess::Fulltext(search) => {
+            let mut cursor = reader.fulltext(table, &search, &project.output, count)?;
+            collect(
+                Scan(|| {
+                    let Some(row) = cursor.advance()? else { return Ok(None) };
+                    qualify(project, &row, encoder)
+                }),
+                count,
+            )
+        }
         TableAccess::Ann(search) => {
             let mut cursor = reader.ann(table, &search, &project.output, count)?;
             collect(

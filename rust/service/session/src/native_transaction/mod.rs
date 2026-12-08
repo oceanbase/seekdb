@@ -32,6 +32,7 @@ use crate::native_catalog::{Access, CatalogError, NativeIndexFact, Session, Tabl
 
 pub mod storage;
 mod ann;
+mod fulltext;
 mod reader;
 pub(crate) mod writer;
 use storage::RowRef;

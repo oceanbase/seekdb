@@ -2022,6 +2022,7 @@ version = "0.1.0"
 dependencies = [
  "catalog-metadata",
  "cxx",
+ "fulltext",
  "logger",
  "physical-plan",
  "ring",

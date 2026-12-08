@@ -31,6 +31,7 @@ mod load;
 mod load_source;
 mod map;
 mod lock;
+mod fulltext;
 mod namespace;
 mod options;
 mod output;
@@ -370,12 +371,15 @@ pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     } else {
         None
     };
+    let mut filter = bound.filter;
+    let fulltext = fulltext::consume_match(&mut filter);
     Ok(Some(sql_logical_plan::LogicalQuery {
         sources: bound.sources,
-        filter: bound.filter,
+        filter,
         projection: bound.projection,
         limit: bound.limit,
         ann,
+        fulltext,
     }))
 }
 
