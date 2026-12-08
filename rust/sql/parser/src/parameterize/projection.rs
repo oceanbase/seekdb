@@ -15,7 +15,6 @@
 use super::ParameterEffects;
 use crate::ast::{
     LiteralKind, ParameterError, ParameterOrigin, ParameterProjection, ParameterToken,
-    ProjectionNames,
 };
 use crate::expression::{expression_literal, is_literal, parenthesized_expression};
 use crate::node::{Kind, Node};
@@ -38,37 +37,6 @@ fn string_name<'a>(projection: Projection<'a>) -> Option<&'a [u8]> {
         }
     }
     None
-}
-
-pub fn projection_names<'a>(
-    projection: Projection<'a>,
-    expression_source: &'a [u8],
-    effects: Option<&ParameterEffects>,
-    null_template: bool,
-) -> ProjectionNames<'a> {
-    let expression = if null_template {
-        b"NULL"
-    } else {
-        string_name(projection).unwrap_or(expression_source)
-    };
-    let display = display(projection);
-    let alias = if display.kind == Kind::Null
-        && effects
-            .and_then(|effects| effects.binding(display))
-            .is_none()
-    {
-        b"NULL"
-    } else {
-        expression
-    };
-    ProjectionNames {
-        expression,
-        alias,
-        explicit_alias: projection
-            .alias()
-            .map_or(&[], |alias| alias.text.as_bytes()),
-        has_alias: projection.alias().is_some(),
-    }
 }
 
 pub(super) fn parameter_template<'a>(

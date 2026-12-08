@@ -157,13 +157,6 @@ pub struct ParameterLowering {
     pub value: NumericValue,
 }
 
-pub struct ProjectionNames<'a> {
-    pub expression: &'a [u8],
-    pub alias: &'a [u8],
-    pub explicit_alias: &'a [u8],
-    pub has_alias: bool,
-}
-
 pub struct ParameterProjection<'a> {
     pub node: &'a Node,
     pub name: Vec<u8>,

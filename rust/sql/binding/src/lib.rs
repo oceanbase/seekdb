@@ -38,6 +38,7 @@ mod output;
 mod parameters;
 mod partition;
 mod predicate;
+mod projection;
 mod prepared;
 pub use prepared::prepared_point;
 mod scalar;
@@ -687,7 +688,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         let span = item.expression().span();
                         let source = original_sql.get(span.start..span.end)?;
                         source.is_ascii().then(|| {
-                            parser::projection_names(item, source, context.parameterization, false).alias
+                            projection::names(item, source, context.parameterization, false).alias
                         })
                     });
                     let matches_alias = |name: &[u8]| {
@@ -791,7 +792,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             .as_ref()
             .is_some_and(|template| template.null_literal);
         let names =
-            parser::projection_names(item, source, context.parameterization, null_template);
+            projection::names(item, source, context.parameterization, null_template);
         projection.push(OutputColumn {
             expression,
             source_name: Cow::Borrowed(names.expression),

@@ -16,7 +16,6 @@ mod numeric;
 mod projection;
 
 pub use numeric::{resolve_unary, UnaryOperand, UnaryResolution};
-pub use projection::projection_names;
 use projection::parameter_template;
 
 use std::collections::{HashMap, HashSet};
