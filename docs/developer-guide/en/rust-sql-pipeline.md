@@ -119,6 +119,25 @@ can last until transaction timeout and stop the run. Remove queue-based
 retries once the Rust transaction subsystem can wake lock waiters directly
 and detect deadlocks.
 
+## Batch expression evaluation TODO
+
+Add a batch entry point for `scalar::Program` that takes the input batch and
+parameters and returns a scalar or a column. Borrow input values during
+evaluation and share buffers for projections and slices. Keep the output
+valid after the input cursor advances. If evaluation needs reusable scratch
+memory across batches, let the runtime operator own it.
+
+## Character sets and collations TODO
+
+Pass the session character set settings to SQL input decoding, binding, and
+result encoding. Centralize collation resolution and charset conversion rules
+in binding. Carry resolved rules in the compiled expression and use consistent
+comparison and hashing rules for sort, grouping, distinct, and join keys.
+
+Continue migrating expressions whose SQL semantics fit the current scalar
+and type contracts. Before enabling an expression that needs a missing text
+rule or conversion, implement and verify that behavior.
+
 ## Build and replay record
 
 * `eb770c5a9` moved the original crate sources and build inputs together. `1bcff7728` separated the shared row representation from scalar evaluation. `574491e9b` connected the bound read graph to the shared physical executor and moved catalog and transaction ownership.
