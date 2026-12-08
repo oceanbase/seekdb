@@ -10166,6 +10166,20 @@ static const _error _error_OB_DAG_TASK_IS_SUSPENDED = {
       .str_error             = "dag task is pending, need to wait for resources",
       .str_user_error        = "dag task is pending, need to wait for resources"
 };
+static const _error _error_OB_SNAPSHOT_NOT_YET_READABLE = {
+      .error_name            = "OB_SNAPSHOT_NOT_YET_READABLE",
+      .mysql_errno           = -1,
+      .sqlstate              = "HY000",
+      .str_error             = "Requested snapshot is not yet readable",
+      .str_user_error        = "Requested snapshot SCN %" PRId64 " is beyond the maximum readable SCN %" PRIu64
+};
+static const _error _error_OB_SNAPSHOT_EXPIRED = {
+      .error_name            = "OB_SNAPSHOT_EXPIRED",
+      .mysql_errno           = -1,
+      .sqlstate              = "HY000",
+      .str_error             = "Requested snapshot has expired",
+      .str_user_error        = "Requested snapshot has expired"
+};
 static const _error _error_OB_FUNCTION_NOT_DEFINED = {
       .error_name            = "OB_FUNCTION_NOT_DEFINED",
       .mysql_errno           = ER_FUNCTION_NOT_DEFINED,
@@ -12280,6 +12294,8 @@ struct ObStrErrorInit
     _errors[-OB_ERR_DUPLICATE_INDEX] = &_error_OB_ERR_DUPLICATE_INDEX;
     _errors[-OB_RESOURCE_RELEASED] = &_error_OB_RESOURCE_RELEASED;
     _errors[-OB_DAG_TASK_IS_SUSPENDED] = &_error_OB_DAG_TASK_IS_SUSPENDED;
+    _errors[-OB_SNAPSHOT_NOT_YET_READABLE] = &_error_OB_SNAPSHOT_NOT_YET_READABLE;
+    _errors[-OB_SNAPSHOT_EXPIRED] = &_error_OB_SNAPSHOT_EXPIRED;
     _errors[-OB_FUNCTION_NOT_DEFINED] = &_error_OB_FUNCTION_NOT_DEFINED;
     _errors[-OB_ERR_EXPRESSION_WRONG_TYPE] = &_error_OB_ERR_EXPRESSION_WRONG_TYPE;
     _errors[-OB_ERR_IDENTIFIER_TOO_LONG] = &_error_OB_ERR_IDENTIFIER_TOO_LONG;

@@ -61,7 +61,8 @@ struct ObLockWaitSessionFacts
       transaction_id_(),
       autocommit_(false),
       has_explicit_transaction_(false),
-      server_session_id_(common::INVALID_SESSID)
+      server_session_id_(common::INVALID_SESSID),
+      session_create_ts_(0)
   {}
 
   bool is_terminated_;
@@ -71,6 +72,7 @@ struct ObLockWaitSessionFacts
   bool autocommit_;
   bool has_explicit_transaction_;
   uint32_t server_session_id_;
+  uint64_t session_create_ts_;
 };
 
 // Query-owned capability consumed by storage deadlock handling. Implementations
@@ -121,7 +123,8 @@ private:
 // results rather than lookup failures.
 int is_session_alive(ObIDeadlockSessionService &service,
                      uint32_t server_session_id,
-                     bool &is_alive);
+                     bool &is_alive,
+                     uint64_t &session_create_ts);
 
 } // namespace query
 } // namespace oceanbase

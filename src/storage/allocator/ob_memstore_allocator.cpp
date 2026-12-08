@@ -30,15 +30,6 @@ namespace share
 {
 
 
-int ObMemstoreAllocator::AllocHandle::init()
-{
-  int ret = OB_SUCCESS;
-
-  ObMemstoreAllocator &host = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>()->memstore_allocator();
-  (void)host.init_handle(*this);
-  return ret;
-}
-
 int ObMemstoreAllocator::init()
 {
   throttle_tool_ = &(::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>()->share_resource_throttle_tool());
@@ -49,40 +40,6 @@ int ObMemstoreAllocator::init()
   return ret;
 }
 
-void ObMemstoreAllocator::init_handle(AllocHandle& handle)
-{
-  handle.do_reset();
-  handle.set_host(this);
-  {
-    LockGuard guard(lock_);
-    hlist_.init_handle(handle);
-  }
-}
-
-void ObMemstoreAllocator::destroy_handle(AllocHandle& handle)
-{
-  ObTimeGuard time_guard("ObMemstoreAllocator::destroy_handle", 100 * 1000);
-  arena_.free(handle.arena_handle_);
-  time_guard.click();
-  {
-    LockGuard guard(lock_);
-    time_guard.click();
-    hlist_.destroy_handle(handle);
-    time_guard.click();
-    if (hlist_.is_empty()) {
-      arena_.reset();
-    }
-    time_guard.click();
-  }
-  handle.do_reset();
-}
-
-
-void ObMemstoreAllocator::set_frozen(AllocHandle& handle)
-{
-  LockGuard guard(lock_);
-  hlist_.set_frozen(handle);
-}
 
 void ObMemstoreAllocator::set_nway_per_group(const int64_t nway)
 {

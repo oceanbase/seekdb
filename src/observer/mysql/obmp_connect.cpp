@@ -22,7 +22,7 @@
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"
 #include "observer/omt/ob_server_runtime.h"
-#include "storage/tx/ob_weak_read_util.h"      //ObWeakReadUtil
+#include "storage/concurrency_control/ob_weak_read_util.h"      //ObWeakReadUtil
 #include "sql/privilege_check/ob_privilege_check.h"
 #include "rpc/obmysql/packet/ompk_auth_switch.h"
 #include "sql/engine/dml/ob_trigger_handler.h"

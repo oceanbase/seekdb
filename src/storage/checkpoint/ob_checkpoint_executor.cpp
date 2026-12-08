@@ -33,6 +33,152 @@ namespace storage
 namespace checkpoint
 {
 
+inline
+void get_min_rec_scn_common_checkpoint_type_by_index_(int index,
+                                                      char *common_checkpoint_type)
+{
+  int ret = OB_SUCCESS;
+  if (index == 0) {
+    strncpy(common_checkpoint_type, "ALL_EMPTY", common::MAX_CHECKPOINT_TYPE_BUF_LENGTH);
+  } else if (OB_FAIL(common_checkpoint_type_to_string(ObCommonCheckpointType(index),
+                                              common_checkpoint_type,
+                                              common::MAX_CHECKPOINT_TYPE_BUF_LENGTH))) {
+    STORAGE_LOG(WARN, "common_checkpoint_type_to_string failed", K(index), K(ret));
+    strncpy(common_checkpoint_type,
+            "UNKNOWN_COMMON_CHECKPOINT_TYPE",
+            common::MAX_CHECKPOINT_TYPE_BUF_LENGTH);
+  }
+}
+
+SCN ObCommonCheckpointSet::get_rec_scn()
+{
+  SCN min_rec_scn = SCN::max_scn();
+  int min_rec_scn_common_checkpoint_type_index = 0;
+  char common_checkpoint_type[common::MAX_CHECKPOINT_TYPE_BUF_LENGTH];
+  RLockGuard guard(rwlock_);
+  for (int i = 1; i < ObCommonCheckpointType::MAX_BASE_TYPE; i++) {
+    if (OB_NOT_NULL(common_checkpoints_[i])) {
+      SCN rec_scn = common_checkpoints_[i]->get_rec_scn();
+      if (rec_scn.is_valid() && rec_scn < min_rec_scn) {
+        min_rec_scn = rec_scn;
+        min_rec_scn_common_checkpoint_type_index = i;
+      }
+    }
+  }
+  get_min_rec_scn_common_checkpoint_type_by_index_(min_rec_scn_common_checkpoint_type_index,
+                                                   common_checkpoint_type);
+
+  STORAGE_LOG(INFO, "[CHECKPOINT] ObCommonCheckpointSet::get_rec_scn",
+            K(common_checkpoint_type),
+            KPC(common_checkpoints_[min_rec_scn_common_checkpoint_type_index]),
+            K(min_rec_scn));
+
+  return min_rec_scn;
+}
+
+int ObCommonCheckpointSet::flush(SCN &recycle_scn)
+{
+  int ret = OB_SUCCESS;
+  int tmp_ret = OB_SUCCESS;
+  RLockGuard guard(rwlock_);
+  for (int i = 1; i < ObCommonCheckpointType::MAX_BASE_TYPE; i++) {
+    // only flush the common_checkpoint that whose clog need recycle
+    if (OB_NOT_NULL(common_checkpoints_[i])
+        && !common_checkpoints_[i]->is_flushing()
+        && recycle_scn >= common_checkpoints_[i]->get_rec_scn()) {
+      STORAGE_LOG(INFO,
+                "common_checkpoints flush",
+                K(i),
+                K(common_checkpoints_[i]));
+      if (OB_SUCCESS != (tmp_ret = common_checkpoints_[i]->flush(recycle_scn))) {
+      }
+    }
+  }
+  return ret;
+}
+
+int ObCommonCheckpointSet::flush_ls_inner_tablet(const ObTabletID &tablet_id)
+{
+  int ret = OB_SUCCESS;
+  if (!tablet_id.is_ls_inner_tablet()) {
+    STORAGE_LOG(INFO, "not a ls inner tablet", KR(ret), K(tablet_id));
+  } else {
+    for (int i = 1; i < ObCommonCheckpointType::MAX_BASE_TYPE; i++) {
+      if (OB_NOT_NULL(common_checkpoints_[i]) && common_checkpoints_[i]->get_tablet_id() == tablet_id &&
+          OB_FAIL(common_checkpoints_[i]->flush(SCN::max_scn(), true))) {
+        STORAGE_LOG(WARN, "obCommonCheckpoint flush failed", KR(ret), KP(common_checkpoints_[i]));
+        break;
+      }
+    }
+  }
+  return ret;
+}
+
+int ObCommonCheckpointSet::get_common_checkpoint_info(
+    ObIArray<ObCommonCheckpointVTInfo> &common_checkpoint_array)
+{
+  int ret = OB_SUCCESS;
+  common_checkpoint_array.reset();
+  RLockGuard guard(rwlock_);
+  for (int i = 1; i < ObCommonCheckpointType::MAX_BASE_TYPE; i++) {
+    ObCommonCheckpoint *common_checkpoint = common_checkpoints_[i];
+    if (OB_ISNULL(common_checkpoint)) {
+      // ignore ret
+      STORAGE_LOG(WARN, "the common_checkpoint should not be null", K(i));
+    } else {
+      ObCommonCheckpointVTInfo info;
+      info.rec_scn = common_checkpoint->get_rec_scn(info.tablet_id);
+      info.checkpoint_type = i;
+      info.is_flushing = common_checkpoint->is_flushing();
+      common_checkpoint_array.push_back(info);
+    }
+  }
+
+  return ret;
+}
+
+int ObCommonCheckpointSet::register_common_checkpoint(const ObCommonCheckpointType &type,
+                                              ObCommonCheckpoint* common_checkpoint)
+{
+  int ret = OB_SUCCESS;
+
+  if (!is_valid_log_base_type(type) || NULL == common_checkpoint) {
+    ret = OB_INVALID_ARGUMENT;
+    STORAGE_LOG(WARN, "invalid arguments", K(ret), K(type), K(common_checkpoint));
+  } else {
+    WLockGuard guard(rwlock_);
+    if (OB_NOT_NULL(common_checkpoints_[type])) {
+      STORAGE_LOG(WARN, "repeat register common_checkpoint", K(ret), K(type), K(common_checkpoint));
+    } else {
+      common_checkpoints_[type] = common_checkpoint;
+    }
+  }
+
+  return ret;
+}
+
+int ObCommonCheckpointSet::traversal_flush()
+{
+  int ret = OB_SUCCESS;
+  int tmp_ret = OB_SUCCESS;
+  RLockGuard guard(rwlock_);
+  for (int i = 1; i < ObCommonCheckpointType::MAX_BASE_TYPE; i++) {
+    if (OB_NOT_NULL(common_checkpoints_[i]) &&
+        OB_SUCCESS != (tmp_ret = common_checkpoints_[i]->flush(SCN::max_scn(), false))) {
+      STORAGE_LOG(WARN, "obCommonCheckpoint flush failed", K(tmp_ret), KP(common_checkpoints_[i]));
+    }
+  }
+  return ret;
+}
+
+void ObCommonCheckpointSet::reset()
+{
+  common::SpinWLockGuard guard(rwlock_);
+  for (auto &checkpoint : common_checkpoints_) {
+    checkpoint = nullptr;
+  }
+}
+
 ObCheckpointExecutor::ObCheckpointExecutor()
     : rwlock_(common::ObLatchIds::CLOG_CKPT_RWLOCK),
       update_checkpoint_enabled_(false),
@@ -122,10 +268,21 @@ void ObCheckpointExecutor::offline()
 
 void ObCheckpointExecutor::get_min_rec_scn(int &log_type, SCN &min_rec_scn) const
 {
+  const bool has_ls = ls_ != nullptr;
+  if (has_ls) {
+    const SCN transaction_scn = ls_->rust_transaction_checkpoint_scn();
+    if (transaction_scn < min_rec_scn) {
+      min_rec_scn = transaction_scn;
+      log_type = RUST_TRANS_SERVICE_LOG_BASE_TYPE;
+    }
+  }
   for (int i = 1; i < ObLogBaseType::MAX_LOG_BASE_TYPE; i++) {
     if (OB_NOT_NULL(handlers_[i])) {
       SCN rec_scn = handlers_[i]->get_rec_scn();
-      if (rec_scn > SCN::min_scn() && rec_scn < min_rec_scn) {
+      if (has_ls && !rec_scn.is_valid()) {
+        rec_scn.set_min();
+      }
+      if ((has_ls || rec_scn > SCN::min_scn()) && rec_scn < min_rec_scn) {
         min_rec_scn = rec_scn;
         log_type = i;
       }
@@ -485,13 +642,10 @@ int ObCheckpointExecutor::get_checkpoint_info(ObIArray<ObCheckpointVTInfo> &chec
 int ObCheckpointExecutor::traversal_flush() const
 {
   int ret = OB_SUCCESS;
-  ObLSTxService *ls_tx_ser = nullptr;
   if (!update_checkpoint_enabled_) {
     STORAGE_LOG(WARN, "update_checkpoint is not enabled");
-  } else if (OB_ISNULL(ls_tx_ser = ls_->get_tx_svr())) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "ls_tx_ser should not be null", K(ret));
-  } else if (OB_FAIL(ls_tx_ser->traversal_flush())) {
+  } else {
+    ret = ls_->get_checkpoint_units().traversal_flush();
   }
   return ret;
 }

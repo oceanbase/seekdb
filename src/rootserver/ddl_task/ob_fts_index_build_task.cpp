@@ -16,8 +16,11 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "rust/config.h"
 #include <inttypes.h>
+#include "data_plane/transaction/ob_tx_control.h"
+#include "query/session/ob_inner_sql_connection_access.h"
 #include "rootserver/ddl_task/ob_fts_index_build_task.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -35,6 +38,12 @@ namespace oceanbase
 namespace rootserver
 {
 /***************         ObFtsIndexBuildTask        *************/
+
+static bool uses_local_document_snapshot(const obcall::ObCreateIndexArg &arg, const int64_t parent_task_id)
+{
+  return (arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(arg.index_type_))
+      && (!arg.is_offline_rebuild_ || (!arg.is_rebuild_index_ && parent_task_id > 0));
+}
 
 ObFtsIndexBuildTask::ObFtsIndexBuildTask()
   : ObDDLTask(ObDDLType::DDL_CREATE_FTS_INDEX),
@@ -109,7 +118,8 @@ int ObFtsIndexBuildTask::init(
   }
 
   if (OB_FAIL(ret)) {
-  } else if (use_doc_id_ && index_schema->is_rowkey_doc_id() && (snapshot_version <= 0)) {
+  } else if (use_doc_id_ && index_schema->is_rowkey_doc_id() && snapshot_version <= 0
+             && !uses_local_document_snapshot(create_index_arg, parent_task_id)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(deep_copy_ddl_arg(allocator_,
                                          create_index_arg,
@@ -1398,6 +1408,7 @@ int ObFtsIndexBuildTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
   ObString unused_str;
+  const bool native_snapshot = uses_local_document_snapshot(create_index_arg_, parent_task_id_);
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(report_error_code(unused_str))) {
@@ -1408,7 +1419,7 @@ int ObFtsIndexBuildTask::cleanup_impl()
     const uint64_t index_table_id = domain_index_aux_table_id_;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_schema = nullptr;
-    ObTableLockOwnerID owner_id;
+    transaction::tablelock::ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     bool is_skip_unlock = false;
     if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
@@ -1422,8 +1433,8 @@ int ObFtsIndexBuildTask::cleanup_impl()
       ret = OB_TABLE_NOT_EXIST;
     }
     if (FAILEDx(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, task_id_))) {
-    } else if (!is_skip_unlock &&
+    } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE, task_id_))) {
+    } else if (!is_skip_unlock && !native_snapshot &&
                OB_FAIL(ObDDLLock::unlock_for_add_drop_index(*data_schema,
                                                             index_table_id,
                                                             false /* is_global_index = false */,
@@ -1431,6 +1442,9 @@ int ObFtsIndexBuildTask::cleanup_impl()
                                                             trans))) {
     }
     if (OB_FAIL(ret)) {
+    } else if (native_snapshot && OB_FAIL(query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+        trans.get_connection(), task_id_, false))) {
+    } else if (native_snapshot && OB_FAIL(ObDDLTaskRecordOperator::delete_record(trans, task_id_))) {
     } else if (snapshot_version_ > 0 && OB_FAIL(try_release_snapshot(trans))) {
     }
     if (trans.is_started()) {
@@ -1444,9 +1458,8 @@ int ObFtsIndexBuildTask::cleanup_impl()
 
   DEBUG_SYNC(CREATE_INDEX_SUCCESS);
 
-  if(OB_FAIL(ret)) {
-  } else {
-    ret = finish_index_cleanup();
+  if (OB_SUCC(ret)) {
+    ret = finish_index_cleanup(native_snapshot);
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;
@@ -1513,6 +1526,8 @@ int ObFtsIndexBuildTask::check_schema_and_trans_end(
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(!index_schema->can_read_index())) {
     ret = OB_SCHEMA_EAGAIN;
+  } else if (uses_local_document_snapshot(create_index_arg_, parent_task_id_)) {
+    is_trans_end = true;
   } else if (OB_FAIL(wait_trans_end.init(ddl_task_id, task_status_, index_tid,
           ObDDLWaitTransEndCtx::WaitTransType::WAIT_SCHEMA_TRANS, index_schema->get_schema_version()))) {
   } else if (OB_FAIL(wait_trans_end.try_wait(is_trans_end, snapshot_version))) {

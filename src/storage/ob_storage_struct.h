@@ -26,6 +26,7 @@
 #include "storage/ob_i_table.h"
 #include "storage/ob_storage_schema.h"
 #include "storage/tablet/ob_tablet_table_store_flag.h"
+#include "storage/tablet/transaction_row_coverage.h"
 #include "storage/compaction/ob_compaction_util.h"
 #include "storage/compaction/ob_medium_compaction_mgr.h"
 #include "storage/ddl/ob_ddl_struct.h"
@@ -43,6 +44,7 @@ struct ObDiagnoseLocation;
 namespace storage
 {
 class ObStorageSchema;
+class ObTablet;
 
 typedef common::ObSEArray<common::ObStoreRowkey, common::OB_DEFAULT_MULTI_GET_ROWKEY_NUM> GetRowkeyArray;
 typedef common::ObSEArray<common::ObStoreRange, common::OB_DEFAULT_MULTI_GET_ROWKEY_NUM> ScanRangeArray;
@@ -282,7 +284,8 @@ struct ObUpdateTableStoreParam
   #undef PARAM_DEFINE_FUNC
   TO_STRING_KV(KP_(sstable), K_(snapshot_version), K_(multi_version_start),
                KPC_(storage_schema), K_(compaction_info),
-               K_(ddl_info), K_(allow_duplicate_sstable), K_(upper_trans_param));
+               K_(ddl_info), K_(allow_duplicate_sstable), K_(upper_trans_param),
+               K_(transaction_row_coverage), KP_(expected_tablet));
   ObCompactionTableStoreParam compaction_info_;
   ObDDLTableStoreParam ddl_info_;
 
@@ -292,6 +295,9 @@ struct ObUpdateTableStoreParam
   const blocksstable::ObSSTable *sstable_;
   bool allow_duplicate_sstable_;
   UpdateUpperTransParam upper_trans_param_; // set upper_trans_param_ only when update upper_trans_version
+  TransactionRowCoverage transaction_row_coverage_;
+  // The publisher keeps this Tablet pinned until the root compare and swap completes.
+  const ObTablet *expected_tablet_ = nullptr;
 };
 
 struct ObForkTableStoreParam final

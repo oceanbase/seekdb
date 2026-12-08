@@ -47,17 +47,16 @@ int ObMdsInfoCompactionFilter::filter(
 {
   int ret = OB_SUCCESS;
   bool filtered = false;
+  filter_ret = FILTER_RET_NOT_CHANGE;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(truncate_filter_.filter(row, filtered))) {
+    // Leave the merge unpublished if a row could not be checked against the truncate.
+    STORAGE_LOG(WARN, "failed to apply truncate information during compaction", KR(ret));
   } else if (filtered) {
     filter_ret = FILTER_RET_REMOVE;
-     // for debug, remove later
-  } else {
-    filter_ret = FILTER_RET_NOT_CHANGE;
-     // for debug, remove later
   }
-  return OB_SUCCESS;
+  return ret;
 }
 
 

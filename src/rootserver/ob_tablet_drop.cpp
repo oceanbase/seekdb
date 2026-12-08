@@ -22,7 +22,7 @@
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
 #include "query/session/ob_inner_sql_connection_access.h"
-#include "storage/tx/ob_multi_data_source.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 
 namespace oceanbase
 {

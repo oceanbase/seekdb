@@ -79,6 +79,7 @@ struct ObLobTextIterCtx
   ObLobLocatorV2 locator_;
   ObILobReadCursor *read_cursor_;
   ObILobAccessContext *access_context_;
+  bool reuse_reader_ = true;
 };
 
 } // namespace common

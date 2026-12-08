@@ -33,7 +33,6 @@ namespace storage
 class ObAllMicroBlockRangeIterator;
 struct ObTabletCreateSSTableParam;
 class ObStoreRowIterator;
-class ObSSTableRowLockMultiChecker;
 }
 namespace blocksstable
 {
@@ -79,12 +78,20 @@ public:
     NORMAL = 2
   };
   static const int SSTABLE_META_CACHE_VERSION = 1;
+  static const int PHYSICAL_WRITE_UPPER_VERSION = 2;
+  static const int TRANSACTION_COVERAGE_VERSION = 3;
   ObSSTableMetaCache();
   ~ObSSTableMetaCache() = default;
   void reset();
   int init(const blocksstable::ObSSTableMeta *meta, const bool has_multi_version_row = false);
   void set_upper_trans_version(const int64_t upper_trans_version);
-  bool is_valid() const { return version_ == SSTABLE_META_CACHE_VERSION; }
+  bool is_valid() const
+  {
+    return version_ == SSTABLE_META_CACHE_VERSION
+        || (version_ == PHYSICAL_WRITE_UPPER_VERSION && physical_write_upper_ >= 0)
+        || (version_ == TRANSACTION_COVERAGE_VERSION && physical_write_upper_ >= 0
+            && transaction_coverage_through_ > 0);
+  }
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(const char *buf, const int64_t data_len, int64_t &pos);
   int64_t get_serialize_size() const;
@@ -118,6 +125,8 @@ public:
   int64_t upper_trans_version_;
   share::SCN filled_tx_scn_;
   bool contain_uncommitted_row_;
+  int64_t physical_write_upper_;
+  uint64_t transaction_coverage_through_;
 };
 
 
@@ -185,18 +194,6 @@ public:
       ObIAllocator &allocator,
       ObSSTableIndexScanner *&idx_scanner);
   int fill_column_ckm_array(ObIArray<int64_t> &column_checksums) const;
-  // For transaction
-  int check_row_locked(
-      const ObTableIterParam &param,
-      const blocksstable::ObDatumRowkey &rowkey,
-      ObTableAccessContext &context,
-      ObStoreRowLockState &lock_state,
-      bool check_exist);
-  int check_rows_locked(
-      const bool check_exist,
-      storage::ObTableAccessContext &context,
-      share::SCN &max_trans_version,
-      ObRowsInfo &rows_info);
   int set_upper_trans_version(
       common::ObArenaAllocator &allocator,
       const int64_t upper_trans_version);
@@ -208,6 +205,8 @@ public:
   {
     return meta_cache_.max_merged_trans_version_;
   }
+  int64_t get_physical_write_upper() const;
+  uint64_t get_transaction_coverage_through() const { return meta_cache_.transaction_coverage_through_; }
   OB_INLINE bool contain_uncommitted_row() const
   {
     return meta_cache_.contain_uncommitted_row_;
@@ -271,6 +270,7 @@ public:
   virtual int get_frozen_schema_version(int64_t &schema_version) const override;
   OB_INLINE bool is_valid() const { return valid_for_reading_; }
   OB_INLINE bool is_loaded() const { return nullptr != meta_; }
+  bool is_after_last_rowkey(const ObDatumRowkey &key, const ObStorageDatumUtils &utils);
   int persist_linked_block_if_need(
       ObArenaAllocator &allocator,
       ObObjectsWriteCtx &linked_block_write_ctx);
@@ -320,13 +320,6 @@ public:
   virtual int serialize_full_table(char *buf, const int64_t buf_len, int64_t &pos) const;
   virtual int64_t get_full_serialize_size() const; // return -1 when it fails to get meta
   int assign_meta(ObSSTableMeta *dest);
-  int build_multi_row_lock_checker(
-      ObRowsInfo &rows_info,
-      ObSSTableRowLockMultiChecker *&iter);
-  static void destroy_multi_row_lock_checker(
-      ObRowsInfo &rows_info,
-      ObSSTableRowLockMultiChecker *iter);
-
   INHERIT_TO_STRING_KV("ObITable", ObITable, KP(this), K_(addr), K_(meta_cache),
                        KPC_(meta), K_(valid_for_reading), K_(is_tmp_sstable));
 

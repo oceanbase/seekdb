@@ -699,7 +699,6 @@ public:
   union {
     const ObDatumRowkey *rowkey_;
     const ObDatumRange *range_;
-    const ObRowsInfo *rows_info_;
     const ObRowKeysInfo *rowkeys_info_;
     const void *query_range_;
   };

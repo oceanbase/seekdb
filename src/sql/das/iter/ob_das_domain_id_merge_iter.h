@@ -22,7 +22,6 @@
 #include "common/ob_tablet_id.h"
 #include "data_plane/access/ob_table_scan_param.h"
 #include "sql/das/ob_domain_id.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/vector/ob_vector_index_util.h"
 
 namespace oceanbase
@@ -50,7 +49,6 @@ public:
                      K(rowkey_domain_table_iters_),
                      K(rowkey_domain_ctdefs_),
                      K(rowkey_domain_rtdefs_),
-                     "trans_desc", data_plane::ObTxDescLogView(trans_desc_),
                      KPC(snapshot_));
 public:
   common::ObArray<common::ObTabletID> rowkey_domain_tablet_ids_;
@@ -62,7 +60,6 @@ public:
   common::ObArray<ObDASScanIter*> rowkey_domain_table_iters_;
   common::ObArray<ObDASScanCtDef*> rowkey_domain_ctdefs_;
   common::ObArray<ObDASScanRtDef*> rowkey_domain_rtdefs_;
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 };
 
@@ -112,7 +109,6 @@ protected:
       const common::ObTabletID &tablet_id,
       const ObDASScanCtDef *ctdef,
       ObDASScanRtDef *rtdef,
-      transaction::ObTxDesc *trans_desc,
       transaction::ObTxReadSnapshot *snapshot,
       storage::ObTableScanParam &scan_param);
   int build_rowkey_domain_range();

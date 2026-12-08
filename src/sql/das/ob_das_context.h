@@ -24,6 +24,11 @@
 #include "sql/engine/dml/ob_dml_ctx_define.h"
 namespace oceanbase
 {
+namespace data_plane
+{
+class ILocalStatementWriter;
+class ILocalWritableTransaction;
+}
 namespace sql
 {
 class ObDASTabletMapper;
@@ -60,6 +65,18 @@ public:
   ObSqlArrayObj *gr_param_; //group rescan param
 };
 typedef common::ObArrayWrap<GroupRescanParam> GroupParamArray;
+// How SQL admitted a statement and which resources it owns until close.
+struct LocalStatement
+{
+  enum class Role { NONE, OPTIMIZER_READ, READ, HELD_DDL_READ, TRANSACTION, NESTED_TRANSACTION };
+  enum class SessionScope { BORROWED, OWNED };
+
+  Role role = Role::NONE;
+  SessionScope session_scope = SessionScope::BORROWED;
+  data_plane::ILocalWritableTransaction *transaction = nullptr;
+  bool abort_implicit_on_statement_failure = false;
+};
+
 class ObDASCtx
 {
   friend class DASGroupScanMarkGuard;
@@ -131,7 +148,14 @@ public:
                             const DASTableIDArrayWrap *related_table_ids = nullptr);
   int64_t get_related_tablet_cnt() const;
   int set_snapshot(const transaction::ObTxReadSnapshot &snapshot) { return snapshot_.assign(snapshot); }
+  void admit_local_statement(LocalStatement statement, data_plane::ILocalStatementWriter *writer);
+  bool has_local_statement() const { return local_statement_.role != LocalStatement::Role::NONE; }
+  LocalStatement take_local_statement();
+  void set_local_writer(data_plane::ILocalStatementWriter *writer) { local_write_ = writer; }
+  data_plane::ILocalWritableTransaction *get_local_transaction() const { return local_statement_.transaction; }
+  data_plane::ILocalStatementWriter *get_local_write() const { return local_write_; }
   transaction::ObTxReadSnapshot &get_snapshot() { return snapshot_; }
+  const transaction::ObTxReadSnapshot &get_snapshot() const { return snapshot_; }
   transaction::ObTxSEQ get_savepoint() const { return savepoint_; }
   void set_savepoint(const transaction::ObTxSEQ savepoint) { savepoint_ = savepoint; }
   void set_write_branch_id(const int16_t branch_id) { write_branch_id_ = branch_id; }
@@ -191,6 +215,8 @@ private:
   ObDASTaskFactory das_factory_;
   DASRelatedTabletMap related_tablet_map_;
   common::ObIAllocator &allocator_;
+  LocalStatement local_statement_;
+  data_plane::ILocalStatementWriter *local_write_ = nullptr;
   transaction::ObTxReadSnapshot snapshot_;           // Mvcc snapshot
   transaction::ObTxSEQ savepoint_;                   // DML savepoint
   // for DML like `insert update` and `replace`, which use savepoint to

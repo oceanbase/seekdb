@@ -30,12 +30,12 @@ MULTI_VERSION_EXTRA_ROWKEY_DEF(MAX_EXTRA_ROWKEY, 0, NULL, NULL)
 #include "data_plane/access/ob_lock_flag.h"
 #include "data_plane/access/ob_tablet_scan.h"
 #include "storage/access/ob_table_param.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/ob_i_table.h"
 #include "storage/access/ob_table_read_info.h"
 #include "storage/blocksstable/ob_datum_rowkey.h"
 #include "storage/ob_table_store_stat_mgr.h"
-#include "storage/memtable/mvcc/ob_mvcc_acc_ctx.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "storage/ob_tablet_stat_mgr.h"
 #include "lib/hash/ob_hashmap.h"
 
@@ -43,12 +43,10 @@ namespace oceanbase
 {
 namespace memtable
 {
-class ObMvccRow;
 }
 
 namespace transaction
 {
-class ObTxCtx;
 }
 
 
@@ -219,73 +217,6 @@ enum class ObExistFlag : uint8_t
   NOT_EXIST    = 2,
 };
 
-struct ObStoreRowLockState
-{
-public:
-  ObStoreRowLockState()
-    : is_locked_(false),
-    trans_version_(share::SCN::min_scn()),
-    lock_trans_id_(),
-    lock_data_sequence_(),
-    lock_dml_flag_(blocksstable::ObDmlFlag::DF_NOT_EXIST),
-    is_delayed_cleanout_(false),
-    mvcc_row_(NULL),
-    trans_scn_(share::SCN::max_scn()) {}
-  inline bool row_exist_not_decided() const
-  {
-    return lock_dml_flag_ == blocksstable::ObDmlFlag::DF_NOT_EXIST;
-  }
-  inline bool row_exist_decided() const
-  {
-    return lock_dml_flag_ == blocksstable::ObDmlFlag::DF_LOCK ||
-      lock_dml_flag_ == blocksstable::ObDmlFlag::DF_UPDATE ||
-      lock_dml_flag_ == blocksstable::ObDmlFlag::DF_INSERT ||
-      lock_dml_flag_ == blocksstable::ObDmlFlag::DF_DELETE;
-  }
-  inline bool row_exist() const
-  {
-    return lock_dml_flag_ == blocksstable::ObDmlFlag::DF_LOCK ||
-      lock_dml_flag_ == blocksstable::ObDmlFlag::DF_UPDATE ||
-      lock_dml_flag_ == blocksstable::ObDmlFlag::DF_INSERT;
-  }
-  inline bool row_deleted() const
-  {
-    return lock_dml_flag_ == blocksstable::ObDmlFlag::DF_DELETE;
-  }
-  inline bool is_row_decided() const
-  {
-    return is_locked_ ||
-      (!trans_version_.is_min() &&
-       lock_dml_flag_ != blocksstable::ObDmlFlag::DF_NOT_EXIST);
-  }
-  inline bool is_lock_decided() const
-  {
-    return is_locked_ || !trans_version_.is_min();
-  }
-  inline bool is_locked_not_by(const transaction::ObTransID trans_id) const
-  {
-    return is_locked_ && lock_trans_id_ != trans_id;
-  }
-  void reset();
-  TO_STRING_KV(K_(is_locked),
-               K_(trans_version),
-               K_(lock_trans_id),
-               K_(lock_data_sequence),
-               K_(lock_dml_flag),
-               K_(is_delayed_cleanout),
-               KP_(mvcc_row),
-               K_(trans_scn));
-
-  bool is_locked_;
-  share::SCN trans_version_;
-  transaction::ObTransID lock_trans_id_;
-  transaction::ObTxSEQ lock_data_sequence_;
-  blocksstable::ObDmlFlag lock_dml_flag_;
-  bool is_delayed_cleanout_;
-  memtable::ObMvccRow *mvcc_row_;
-  share::SCN trans_scn_; // sstable takes end_scn, memtable takes scn_ of ObMvccTransNode
-};
-
 struct ObSSTableRowState {
   enum ObSSTableRowStateEnum {
     UNKNOWN_STATE = 0,
@@ -293,6 +224,24 @@ struct ObSSTableRowState {
     IN_ROW_CACHE,
     IN_BLOCK
   };
+};
+
+struct ObRowKeysInfo
+{
+  OB_INLINE bool is_rowkey_not_exist(const int64_t idx) const
+  {
+    return row_states_->at(idx) == ObSSTableRowState::NOT_EXIST;
+  }
+  OB_INLINE void set_rowkey_not_exist(const int64_t idx)
+  {
+    row_states_->at(idx) = ObSSTableRowState::NOT_EXIST;
+  }
+  OB_INLINE const blocksstable::ObDatumRowkey &get_rowkey(const int64_t idx) const
+  {
+    return rowkeys_->at(idx);
+  }
+  const common::ObIArray<blocksstable::ObDatumRowkey> *rowkeys_;
+  common::ObIArray<int8_t> *row_states_;
 };
 
 struct ObStoreRow
@@ -464,11 +413,11 @@ struct ObStoreCtx
   void reset();
   bool is_valid() const
   {
-    return OB_NOT_NULL(ls_) && mvcc_acc_ctx_.is_valid();
+    return OB_NOT_NULL(ls_) && committed_snapshot_.is_valid();
   }
-  bool is_read() const { return mvcc_acc_ctx_.is_read(); }
-  bool is_write() const { return mvcc_acc_ctx_.is_write(); }
-  bool is_replay() const { return mvcc_acc_ctx_.is_replay(); }
+  const transaction::ObTxSnapshot &get_snapshot() const { return committed_snapshot_; }
+  share::SCN get_snapshot_version() const { return get_snapshot().version(); }
+  int init_committed_sstable_read(const share::SCN &version, int64_t timeout);
   bool is_read_store_ctx() const { return is_read_store_ctx_; }
   int init_for_read(const common::ObTabletID tablet_id,
                     const int64_t timeout,
@@ -478,12 +427,6 @@ struct ObStoreCtx
                     const int64_t timeout,
                     const int64_t lock_timeout_us,
                     const share::SCN &snapshot_version);
-  bool is_uncommitted_data_rollbacked() const;
-  void force_print_trace_log();
-  int init_mds_filter(memtable::ObMvccMdsFilter &mds_filter)
-  { return mvcc_acc_ctx_.init_mds_filter(mds_filter); }
-  memtable::ObMvccMdsFilter &get_mds_filter() { return mvcc_acc_ctx_.mds_filter_; }
-  void clear_mds_filter() { mvcc_acc_ctx_.mds_filter_.reset(); }
   int enter_fork_snapshot(const share::SCN &fork_snapshot_scn,
                           share::SCN &saved_snapshot_version);
   void exit_fork_snapshot(const share::SCN &saved_snapshot_version);
@@ -496,7 +439,7 @@ struct ObStoreCtx
                K_(tablet_id),
                KP_(table_iter),
                K_(table_version),
-               K_(mvcc_acc_ctx),
+               K_(committed_snapshot),
                K_(tablet_stat),
                K_(is_read_store_ctx),
                K_(update_full_column),
@@ -507,7 +450,6 @@ struct ObStoreCtx
   mutable ObTableStoreIterator *table_iter_;
   int64_t table_version_;                          // used to update memtable's max_schema_version
   int64_t timeout_;
-  memtable::ObMvccAccessCtx mvcc_acc_ctx_;         // all txn relative context
   storage::ObTabletStat tablet_stat_;              // used for collecting query statistics
   bool is_read_store_ctx_;
   bool update_full_column_;
@@ -516,6 +458,9 @@ struct ObStoreCtx
   hash::ObHashMap<common::ObTabletID, share::SCN> fork_snapshot_map_;
   bool fork_snapshot_map_inited_;
   int64_t check_seq_;
+
+private:
+  transaction::ObTxSnapshot committed_snapshot_;
 };
 
 

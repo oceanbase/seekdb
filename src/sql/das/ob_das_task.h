@@ -17,8 +17,6 @@
 #ifndef OBDEV_SRC_SQL_DAS_OB_DAS_TASK_H_
 #define OBDEV_SRC_SQL_DAS_OB_DAS_TASK_H_
 #include "data_plane/access/ob_tablet_scan.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
-#include "data_plane/transaction/ob_tx_exec_result.h"
 #include "data_plane/transaction/ob_tx_options.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "share/ob_define.h"
@@ -32,9 +30,9 @@ class ObNewRowIterator;
 class ObISrsProvider;
 struct ObLobReadOptions;
 }  // namespace common
-namespace transaction
+namespace data_plane
 {
-class ObTxDesc;
+class ILocalStatementWriter;
 }
 namespace sql
 {
@@ -103,7 +101,6 @@ class ObIDASTaskOp
 public:
   ObIDASTaskOp(common::ObIAllocator &op_alloc)
     : errcode_(OB_SUCCESS),
-      trans_desc_(nullptr),
       snapshot_(nullptr),
       task_id_(common::OB_INVALID_ID),
       op_type_(DAS_OP_INVALID),
@@ -131,6 +128,7 @@ public:
   }
   virtual ~ObIDASTaskOp() { }
 
+  int wait_for_native_index_writes(int64_t schema_version, int64_t abs_timeout_us) const;
   virtual int open_op() = 0; // Execute specific DAS Task Op logic, customized by the instantiated TaskOp
   virtual int release_op() = 0; //close DAS Task Op, release the corresponding resources
   virtual int record_task_result_to_rtdef() = 0;
@@ -176,7 +174,6 @@ public:
                        K_(task_started),
                        K_(in_part_retry),
                        K_(in_stmt_retry),
-                       "trans_desc", data_plane::ObTxDescLogView(trans_desc_),
                        KPC_(snapshot),
                        K_(tablet_id),
                        KPC_(tablet_access),
@@ -191,8 +188,7 @@ public:
   
   void set_type(ObDASOpType op_type) { op_type_ = op_type; }
   ObDASOpType get_type() const { return op_type_; }
-  void set_trans_desc(transaction::ObTxDesc *trans_desc) { trans_desc_ = trans_desc; }
-  transaction::ObTxDesc *get_trans_desc() { return trans_desc_; }
+  void set_local_write(data_plane::ILocalStatementWriter *tx) { local_write_ = tx; }
   void set_snapshot(transaction::ObTxReadSnapshot *snapshot) { snapshot_ = snapshot; }
   transaction::ObTxReadSnapshot *get_snapshot() { return snapshot_; }
   int16_t get_write_branch_id() const { return write_branch_id_; }
@@ -228,7 +224,7 @@ protected:
 
 public:
   int errcode_;
-  transaction::ObTxDesc *trans_desc_; // transaction state is owned by the SQL session
+  data_plane::ILocalStatementWriter *local_write_ = nullptr;
   transaction::ObTxReadSnapshot *snapshot_; // Mvcc snapshot
 
 protected:

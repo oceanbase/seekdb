@@ -69,6 +69,7 @@ void ObBatchCreateTabletArg::reset()
   clog_checkpoint_scn_.reset();
   mds_checkpoint_scn_.reset();
   create_type_ = ObTabletMdsUserDataType::CREATE_TABLET;
+  rebuild_rows_ = false;
 }
 
 int ObBatchCreateTabletArg::assign(const ObBatchCreateTabletArg &arg)
@@ -109,6 +110,7 @@ int ObBatchCreateTabletArg::assign(const ObBatchCreateTabletArg &arg)
     clog_checkpoint_scn_ = arg.clog_checkpoint_scn_;
     mds_checkpoint_scn_ = arg.mds_checkpoint_scn_;
     create_type_ = arg.create_type_;
+    rebuild_rows_ = arg.rebuild_rows_;
   }
   return ret;
 }
@@ -239,7 +241,7 @@ OB_DEF_SERIALIZE(ObBatchCreateTabletArg)
   } else {
     OB_UNIS_ENCODE_ARRAY(tablet_extra_infos_, tablet_extra_infos_.count());
   }
-  LST_DO_CODE(OB_UNIS_ENCODE, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_);
+  LST_DO_CODE(OB_UNIS_ENCODE, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_, rebuild_rows_);
   return ret;
 }
 
@@ -249,7 +251,7 @@ OB_DEF_SERIALIZE_SIZE(ObBatchCreateTabletArg)
   LST_DO_CODE(OB_UNIS_ADD_LEN, major_frozen_scn_, tablets_, table_schemas_, need_check_tablet_cnt_);
   len += get_serialize_size_for_create_tablet_schemas();
   OB_UNIS_ADD_LEN_ARRAY(tablet_extra_infos_, tablet_extra_infos_.count());
-  LST_DO_CODE(OB_UNIS_ADD_LEN, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_, rebuild_rows_);
   return len;
 }
 
@@ -269,7 +271,7 @@ OB_DEF_DESERIALIZE(ObBatchCreateTabletArg)
       OB_UNIS_DECODE_ARRAY(tablet_extra_infos_, tablet_extra_infos_count);
     }
   }
-  LST_DO_CODE(OB_UNIS_DECODE, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_);
+  LST_DO_CODE(OB_UNIS_DECODE, clog_checkpoint_scn_, create_type_, mds_checkpoint_scn_, rebuild_rows_);
   return ret;
 }
 

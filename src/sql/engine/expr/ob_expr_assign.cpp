@@ -18,6 +18,7 @@
 
 #include "sql/engine/expr/ob_expr_assign.h"
 #include "sql/engine/ob_exec_context.h"
+#include "share/ob_lob_access_utils.h"
 
 namespace oceanbase
 {
@@ -114,6 +115,15 @@ int calc_assign_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
         obj_meta.set_has_lob_header();
       }
       if (OB_FAIL(val_res->to_obj(obj, obj_meta))) {
+      }
+    }
+    common::ObArenaAllocator lob_alloc("LobUserVar");
+    if (OB_SUCC(ret) && obj.is_lob_storage() && obj.has_lob_header()) {
+      // Session variables outlive the statement that owns a locator's read view.
+      const common::ObLobReadOptions *options = nullptr;
+      if (OB_FAIL(ctx.exec_ctx_.get_lob_read_options(options))) {
+      } else if (OB_FAIL(ObTextStringIter::convert_outrow_lob_to_inrow_templob(
+          obj, obj, options, &lob_alloc, true /* allow_persist_inrow */))) {
       }
     }
     if (OB_SUCC(ret)) {

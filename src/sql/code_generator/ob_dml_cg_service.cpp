@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_CG
 #include "ob_dml_cg_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/syntax.h"
@@ -1330,8 +1331,13 @@ int ObDmlCgService::check_upd_need_all_columns(ObLogDelUpd &op,
   if (OB_ISNULL(session) || OB_ISNULL(schema_guard) || OB_ISNULL(table_schema)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(session->get_binlog_row_image(binlog_row_image))) {
-  } else if (binlog_row_image == ObBinlogRowImage::FULL) {
-    // full mode
+  } else if (binlog_row_image == ObBinlogRowImage::FULL
+             || is_primary_index || table_schema->is_normal_index()
+             || table_schema->get_index_type() == INDEX_TYPE_UNIQUE_LOCAL
+             || table_schema->get_index_type() == INDEX_TYPE_UNIQUE_GLOBAL
+             || table_schema->get_index_type() == INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE
+             || table_schema->get_index_type() == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY) {
+    // Local UPDATE uses the full image for change capture and standalone redo replay.
     need_all_columns = true;
   } else if (!is_primary_index) {
     // index_table if update PK, also need record all_columns
@@ -1494,7 +1500,8 @@ int ObDmlCgService::generate_minimal_delete_old_row_cid(ObLogDelUpd &op,
   } else if (OB_ISNULL(table_schema)) {
     ret = OB_TABLE_NOT_EXIST;
   } else if (OB_FAIL(check_del_need_all_columns(op, schema_guard, table_schema, need_all_columns))) {
-  } else if (need_all_columns) {
+  } else if (need_all_columns
+      || (is_primary_index && das_del_ctdef.table_param_.get_data_table().has_async_index())) {
     if (OB_FAIL(minimal_column_ids.assign(das_del_ctdef.column_ids_))) {
     }
   } else if (OB_FAIL(append_all_pk_column_id(schema_guard, table_schema, minimal_column_ids))) {
@@ -1765,6 +1772,7 @@ int ObDmlCgService::generate_das_dml_ctdef(ObLogDelUpd &op,
   } else {
     das_dml_ctdef.tz_info_ = *session->get_tz_info_wrap().get_time_zone_info();
     das_dml_ctdef.is_total_quantity_log_ = (ObBinlogRowImage::FULL == binlog_row_image);
+    das_dml_ctdef.is_minimal_row_image_ = (ObBinlogRowImage::MINIMAL == binlog_row_image);
     das_dml_ctdef.is_update_partition_key_ = index_dml_info.is_update_part_key_;
     das_dml_ctdef.is_update_pk_with_dop_ = is_update_uk_parallel;
     das_dml_ctdef.is_update_pk_ = index_dml_info.is_update_primary_key_;
@@ -2602,10 +2610,14 @@ int ObDmlCgService::generate_multi_del_ctdef(const IndexDMLInfo &index_dml_info,
                                              ObMultiDelCtDef &multi_del_ctdef)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(generate_table_access_meta(index_dml_info, multi_del_ctdef.access_meta_))) {
+  if (OB_ISNULL(index_dml_info.old_part_id_expr_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(generate_table_access_meta(index_dml_info, multi_del_ctdef.access_meta_))) {
   } else if (OB_FAIL(cg_.generate_calc_part_id_expr(*index_dml_info.old_part_id_expr_,
                                                     &multi_del_ctdef.access_meta_,
-                                                    multi_del_ctdef.calc_part_id_expr_))) {
+                                                    multi_del_ctdef.old_row_route_.expression_))) {
+  } else {
+    multi_del_ctdef.old_row_route_.from_scan_ = index_dml_info.old_part_id_expr_->get_expr_type() == T_PDML_PARTITION_ID;
   }
   return ret;
 }
@@ -2621,11 +2633,12 @@ int ObDmlCgService::generate_multi_upd_ctdef(const ObLogDelUpd &op,
   } else if (OB_FAIL(generate_table_access_meta(index_dml_info, multi_upd_ctdef.access_meta_))) {
   } else if (OB_FAIL(cg_.generate_calc_part_id_expr(*index_dml_info.old_part_id_expr_,
                                                     &multi_upd_ctdef.access_meta_,
-                                                    multi_upd_ctdef.calc_part_id_old_))) {
+                                                    multi_upd_ctdef.old_row_route_.expression_))) {
   } else if (OB_FAIL(cg_.generate_calc_part_id_expr(*index_dml_info.new_part_id_expr_,
                                                     &multi_upd_ctdef.access_meta_,
                                                     multi_upd_ctdef.calc_part_id_new_))) {
   } else {
+    multi_upd_ctdef.old_row_route_.from_scan_ = index_dml_info.old_part_id_expr_->get_expr_type() == T_PDML_PARTITION_ID;
     multi_upd_ctdef.is_enable_row_movement_ = true;
   }
   if (OB_SUCC(ret)) {

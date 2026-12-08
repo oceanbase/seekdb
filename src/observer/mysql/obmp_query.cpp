@@ -693,7 +693,7 @@ int ObMPQuery::process_trans_ctrl_cmd(ObSQLSessionInfo &session,
     TransState trans_state;
     ObEndTransCbPacketParam pkt_param;
 
-    if (session.get_has_temp_table_flag() || session.has_tx_level_temp_table()) {
+    if (session.get_has_temp_table_flag()) {
       // temporary table will be committed synchronously, and then drop_temp_tables will be called to delete the data.
       need_end_trans_callback = false;
     } else {

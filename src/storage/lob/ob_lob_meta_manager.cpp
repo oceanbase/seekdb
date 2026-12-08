@@ -23,30 +23,6 @@ namespace oceanbase
 namespace storage
 {
 
-int ObLobMetaManager::write(ObLobAccessParam& param, ObLobMetaInfo& in_row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(persistent_lob_adapter_.write_lob_meta(param, in_row))) {
-  }
-  return ret;
-}
-
-int ObLobMetaManager::batch_insert(ObLobAccessParam& param, blocksstable::ObDatumRowIterator &iter)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(persistent_lob_adapter_.write_lob_meta(param, iter))) {
-  }
-  return ret;
-}
-
-int ObLobMetaManager::batch_delete(ObLobAccessParam& param, blocksstable::ObDatumRowIterator &iter)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(persistent_lob_adapter_.erase_lob_meta(param, iter))) {
-  }
-  return ret;
-}
-
 // append
 int ObLobMetaManager::append(ObLobAccessParam& param, ObLobMetaWriteIter& iter)
 {
@@ -71,24 +47,6 @@ int ObLobMetaManager::open(ObLobAccessParam &param, ObLobMetaSingleGetter* gette
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(getter->open(param, &persistent_lob_adapter_))) {
-  }
-  return ret;
-}
-
-// erase specified range
-int ObLobMetaManager::erase(ObLobAccessParam& param, ObLobMetaInfo& in_row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(persistent_lob_adapter_.erase_lob_meta(param, in_row))) {
-  }
-  return ret;
-}
-
-// update specified range
-int ObLobMetaManager::update(ObLobAccessParam& param, ObLobMetaInfo& old_row, ObLobMetaInfo& new_row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(persistent_lob_adapter_.update_lob_meta(param, old_row, new_row))) {
   }
   return ret;
 }

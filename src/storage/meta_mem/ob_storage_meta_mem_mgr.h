@@ -29,7 +29,7 @@
 #include "storage/blocksstable/ob_macro_block_id.h"
 #include "storage/blocksstable/ob_sstable.h"
 #include "storage/ddl/ob_tablet_ddl_kv_mgr.h"
-#include "storage/memtable/ob_memtable.h"
+#include "storage/ob_i_tablet_memtable.h"
 #include "storage/memtable/ob_memtable_util.h"
 #include "storage/meta_mem/ob_external_tablet_cnt_map.h"
 #include "storage/meta_mem/ob_flying_tablet_pointer_map.h"
@@ -59,15 +59,12 @@ namespace transaction
 {
 namespace tablelock
 {
-class ObLockMemtable;
 }
 }
 
 namespace storage
 {
 class ObStorageMetaMemMgr;
-class ObTxDataMemtable;
-class ObTxCtxMemtable;
 class ObLSMemberMemtable;
 class ObTabletCreateDeleteMdsUserData;
 
@@ -135,15 +132,10 @@ public:
 
   static const int64_t MAX_TABLET_CNT_IN_OBJ_POOL = 50000;
   static const int64_t MAX_MEMTABLE_CNT_IN_OBJ_POOL = 2 * MAX_TABLET_CNT_IN_OBJ_POOL;
-  static const int64_t LOCAL_LS_COUNT = 1;
-  static const int64_t MAX_TX_DATA_MEMTABLE_CNT_IN_OBJ_POOL = MAX_MEMSTORE_CNT * LOCAL_LS_COUNT;
-  static const int64_t MAX_TX_CTX_MEMTABLE_CNT_IN_OBJ_POOL = LOCAL_LS_COUNT;
-  static const int64_t MAX_LOCK_MEMTABLE_CNT_IN_OBJ_POOL = LOCAL_LS_COUNT;
   static const int64_t MAX_DDL_KV_IN_OBJ_POOL = 5000;
   static const int64_t TABLET_TRANSFORM_INTERVAL_US = 2 * 1000 * 1000L; // 2s
 
   static const int64_t LITE_MODE_MAX_TABLET_CNT_IN_OBJ_POOL = MIN_MODE_MAX_TABLET_CNT_IN_OBJ_POOL / 4;
-  static const int64_t LITE_MODE_MAX_MEMTABLE_CNT_IN_OBJ_POOL = 256;
 
   static int64_t get_default_tablet_pool_count()
   {
@@ -157,11 +149,6 @@ public:
   {
     return get_default_tablet_pool_count() - get_default_normal_tablet_pool_count();
   }
-  static int64_t get_default_memtable_pool_count()
-  {
-    return LITE_MODE_MAX_MEMTABLE_CNT_IN_OBJ_POOL;
-  }
-
   static int get_tablet_pool_type(const int64_t tablet_size, ObTabletPoolType &type)
   {
     int ret = OB_SUCCESS;
@@ -213,10 +200,6 @@ public:
 
   // ddl kv interface
   int acquire_ddl_kv(ObDDLKVHandle &handle);
-  int acquire_data_memtable(ObTableHandleV2 &handle);
-  int acquire_tx_data_memtable(ObTableHandleV2 &handle);
-  int acquire_tx_ctx_memtable(ObTableHandleV2 &handle);
-  int acquire_lock_memtable(ObTableHandleV2 &handle);
   void release_ddl_kv(ObDDLKV *ddl_kv);
 
   // tablet create and acquire interfaces
@@ -445,11 +428,7 @@ private:
   void init_pool_arr();
   void *release_tablet(ObTablet *tablet, const bool return_buf_ptr_after_release);
   void release_tablet_from_pool(ObTablet *tablet, const bool give_back_tablet_into_pool);
-  void release_memtable(memtable::ObMemtable *memtable);
   void release_tablet_ddl_kv_mgr(ObTabletDDLKvMgr *ddl_kv_mgr);
-  void release_tx_data_memtable_(ObTxDataMemtable *memtable);
-  void release_tx_ctx_memtable_(ObTxCtxMemtable *memtable);
-  void release_lock_memtable_(transaction::tablelock::ObLockMemtable *memtable);
   void mark_mds_table_deleted_(const ObTabletMapKey &key);
 
   template <typename T>
@@ -462,12 +441,6 @@ private:
       const char *name,
       common::ObIArray<ObStorageMetaMemStatus> &info) const;
   int get_wash_tablet_candidate(const std::type_info &type_info, CandidateTabletInfo &info);
-  int push_memtable_into_gc_set_(memtable::ObMemtable *memtable);
-  int prepare_gc_memtable_set_(memtable::ObMemtableSet *&memtable_set);
-  void destroy_gc_memtable_set_(memtable::ObMemtableSet *&memtable_set);
-  void batch_gc_memtable_();
-  void batch_gc_memtable_set_(memtable::ObMemtableSet *memtable_set, const bool remove_tx_callbacks);
-  void batch_destroy_memtable_(memtable::ObMemtableSet *memtable_set);
   int push_tablet_pointer_to_fly_map_if_need_(const ObTabletMapKey &key);
 
 private:
@@ -485,16 +458,10 @@ private:
   TabletGCQueue tablet_gc_queue_;
   common::ObLinkQueue free_tables_queue_;
   common::ObSpinLock gc_queue_lock_;
-  memtable::ObMemtableSet *gc_memtable_set_;
-  memtable::ObMemtableSet *gc_uninit_memtable_set_;
-  ObStorageMetaObjPool<memtable::ObMemtable> memtable_pool_;
   ObStorageMetaObjPool<ObNormalTabletBuffer> tablet_buffer_pool_;
   ObStorageMetaObjPool<ObLargeTabletBuffer> large_tablet_buffer_pool_;
   ObStorageMetaObjPool<ObDDLKV> ddl_kv_pool_;
   ObStorageMetaObjPool<ObTabletDDLKvMgr> tablet_ddl_kv_mgr_pool_;
-  ObStorageMetaObjPool<ObTxDataMemtable> tx_data_memtable_pool_;
-  ObStorageMetaObjPool<ObTxCtxMemtable> tx_ctx_memtable_pool_;
-  ObStorageMetaObjPool<transaction::tablelock::ObLockMemtable> lock_memtable_pool_;
   ObIStorageMetaObjPool *pool_arr_[ObITable::TableType::MAX_TABLE_TYPE];
 
   // for washing

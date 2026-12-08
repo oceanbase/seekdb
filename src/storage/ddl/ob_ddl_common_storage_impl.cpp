@@ -21,6 +21,7 @@
 #include "storage/ob_tablet_autoinc_seq_service.h"
 #include "share/ob_ddl_common.h"
 #include "storage/ddl/ob_ddl_storage_util.h"
+#include "storage/blocksstable/ob_datum_rowkey.h"
 #include "storage/ddl/ob_ddl_independent_dag.h"  // ObDDLIndependentDag complete type
 #include "share/ob_rpc_struct.h"
 #include "share/ob_ddl_checksum.h"
@@ -420,6 +421,35 @@ int oceanbase::storage::ObDDLStorageUtil::convert_to_storage_row(
     }
   }
 
+  // Index LOB columns already carry the stored locator bytes. The extra
+  // descriptor flag on a SQL datum is not persisted by the microblock codec.
+  const auto &index_schema = param.ddl_table_schema_;
+  if (OB_SUCC(ret) && index_schema.table_item_.is_index_table_) {
+    for (int64_t idx : index_schema.lob_column_idxs_) {
+      if (idx < 0 || idx >= current_row.get_column_count()) {
+        ret = OB_ERR_UNEXPECTED;
+        break;
+      }
+      ObStorageDatum &datum = current_row.storage_datums_[idx];
+      if (idx < index_schema.table_item_.rowkey_column_num_
+          && ob_is_text_tc(index_schema.column_items_.at(idx).col_type_.get_type())
+          && !datum.is_null() && datum.len_ > 0) {
+        const auto locator = ObDatumRowkey::inrow_lob_locator(datum);
+        if (locator.empty() || (!index_schema.column_items_.at(idx).is_data_table_rowkey_
+            && !ObDatumRowkey::fits_inline_lob(locator, index_schema.table_item_.lob_inrow_threshold_))) {
+          ret = OB_ERR_TOO_LONG_KEY_LENGTH;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
+          break;
+        }
+        datum.ptr_ = locator.ptr();
+        datum.len_ = locator.length();
+      }
+      if (datum.has_lob_header()) {
+        datum.set_flag_none();
+      }
+    }
+  }
+
   // check row
   if (OB_SUCC(ret)) {
     const ObDDLTableSchema &ddl_table_schema = param.ddl_table_schema_;
@@ -514,7 +544,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_task_ranges(
 int oceanbase::storage::ObDDLStorageUtil::get_tablet_physical_row_cnt(
   const ObTabletID &tablet_id,
   const bool calc_sstable,
-  const bool calc_memtable,
   int64_t &physical_row_count /*OUT*/)
 {
   int ret = OB_SUCCESS;
@@ -549,7 +578,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_tablet_physical_row_cnt(
     while (OB_SUCC(ret)) {
       ObITable *table = nullptr;
       ObSSTable *sstable = nullptr;
-      memtable::ObMemtable* memtable = nullptr;
       ObSSTableMetaHandle sstable_meta_hdl;
       if (OB_FAIL(table_store_iter.get_next(table))) {
         if (OB_UNLIKELY(OB_ITER_END == ret)) {
@@ -567,14 +595,6 @@ int oceanbase::storage::ObDDLStorageUtil::get_tablet_physical_row_cnt(
         } else if (OB_FAIL(sstable->get_meta(sstable_meta_hdl))) {
         } else {
           physical_row_count += sstable_meta_hdl.get_sstable_meta().get_row_count();
-        }
-      } else if (calc_memtable && table->is_memtable()) {
-        if (OB_FALSE_IT(memtable = static_cast<memtable::ObMemtable*>(table))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(memtable)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          physical_row_count += memtable->get_physical_row_cnt();
         }
       }
     } // end while
@@ -857,9 +877,7 @@ int ObDDLStorageUtil::check_null_and_length(
     if (!is_index_table && has_null) {
       ret = OB_ER_INVALID_USE_OF_NULL;
     }
-    if (OB_SUCC(ret) && has_lob_rowkey && rowkey_length > OB_MAX_VARCHAR_LENGTH_KEY) {
-      ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
+    if (OB_SUCC(ret) && has_lob_rowkey && OB_FAIL(ObDatumRowkey::check_lob_key_size(rowkey_length))) {
       STORAGE_LOG(WARN, "rowkey is too long", K(ret), K(rowkey_length), K(rowkey_column_num), K(row_val));
     }
   }
@@ -987,10 +1005,7 @@ int ObDDLStorageUtil::check_null_and_length(
         }
       }
       for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < row_count; row_idx++) {
-        if (rowkey_len[row_idx] > OB_MAX_VARCHAR_LENGTH_KEY) {
-          ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
-        }
+        ret = ObDatumRowkey::check_lob_key_size(rowkey_len[row_idx]);
       }
     }
     if (OB_NOT_NULL(rowkey_len)) {

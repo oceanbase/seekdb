@@ -1716,6 +1716,63 @@ int ObTscCgService::generate_vec_spiv_aux_idx_tbl_ctdef(const ObLogTableScan &op
   return ret;
 }
 
+static int collect_candidate_filter_calcs(ObExpr &expr,
+                                          const ObIArray<ObExpr *> &lookup_outputs,
+                                          ObIArray<ObExpr *> &calcs,
+                                          bool &bound)
+{
+  int ret = OB_SUCCESS;
+  if (expr.is_const_expr() || has_exist_in_array(lookup_outputs, &expr) ||
+      has_exist_in_array(calcs, &expr)) {
+  } else if (expr.arg_cnt_ == 0 || expr.eval_func_ == nullptr) {
+    bound = false;
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && bound && i < expr.arg_cnt_; ++i) {
+      if (OB_FAIL(SMART_CALL(collect_candidate_filter_calcs(*expr.args_[i], lookup_outputs, calcs, bound)))) {
+      }
+    }
+    if (OB_SUCC(ret) && bound) {
+      ret = calcs.push_back(&expr);
+    }
+  }
+  return ret;
+}
+
+int ObTscCgService::generate_vec_candidate_filters(const ObLogTableScan &op,
+                                                   const ObDASFuncLookupCtDef &lookup,
+                                                   ObDASVecAuxScanCtDef &scan)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObExpr *, 4> filters;
+  ObSEArray<ObExpr *, 8> calcs;
+  const auto &raw_filters = op.get_filter_exprs();
+  for (int64_t i = 0; OB_SUCC(ret) && i < raw_filters.count(); ++i) {
+    ObRawExpr *raw = raw_filters.at(i);
+    if (OB_ISNULL(raw)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!raw->has_flag(CNT_MATCH_EXPR) || raw->has_flag(CNT_SUB_QUERY) ||
+               raw->has_flag(CNT_PL_UDF) || raw->has_flag(CNT_OBJ_ACCESS_EXPR) ||
+               raw->has_flag(CNT_DYNAMIC_USER_VARIABLE) || raw->has_flag(CNT_ASSIGN_EXPR) ||
+               raw->has_flag(CNT_STATE_FUNC) || raw->has_flag(CNT_RAND_FUNC) ||
+               raw->has_flag(CNT_VOLATILE_CONST)) {
+    } else {
+      ObExpr *filter = nullptr;
+      bool bound = true;
+      ObSEArray<ObExpr *, 8> filter_calcs;
+      if (OB_FAIL(cg_.generate_rt_expr(*raw, filter))) {
+      } else if (OB_FAIL(collect_candidate_filter_calcs(*filter, lookup.result_output_, filter_calcs, bound))) {
+      } else if (bound && OB_FAIL(filters.push_back(filter))) {
+      } else if (bound && OB_FAIL(append_array_no_dup(calcs, filter_calcs))) {
+      }
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(scan.candidate_filters_.assign(filters))) {
+  } else if (OB_FAIL(scan.candidate_filter_calcs_.assign(calcs))) {
+  }
+  return ret;
+}
+
 int ObTscCgService::generate_vec_idx_ctdef(const ObLogTableScan &op,
                                            ObTableScanCtDef &tsc_ctdef,
                                            ObDASBaseCtDef *&root_ctdef)
@@ -1737,7 +1794,6 @@ int ObTscCgService::generate_vec_idx_ctdef(const ObLogTableScan &op,
   const ObDMLStmt *stmt = nullptr;
   const ObVectorIndexQueryParam& query_param = vc_info.get_query_param();
 
-  bool has_tr_info = op.is_text_retrieval_scan() || op.has_func_lookup() || op.get_merge_tr_infos().count() > 0;
   if (OB_ISNULL(schema_guard)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(op.get_vector_index_info().check_vec_aux_table_is_all_inited(is_aux_table_all_inited, op.need_skip_rowkey_vid(), op.need_skip_rowkey_doc()))) {
@@ -1777,8 +1833,10 @@ int ObTscCgService::generate_vec_idx_ctdef(const ObLogTableScan &op,
     if (OB_FAIL(generate_vec_aux_idx_tbl_ctdef(op, first_aux_ctdef, second_aux_ctdef, third_aux_ctdef, fourth_aux_ctdef, fifth_aux_ctdef, pushdown_flag))) {
     } else if (OB_FAIL(need_com_aux_ctdef
     && generate_vec_aux_table_ctdef(op, ObTSCIRScanType::OB_VEC_COM_AUX_SCAN, vc_info.main_table_tid_, com_aux_ctdef, pushdown_flag, need_com_aux_ctdef))) {
-    } else if (vc_info.is_hnsw_vec_scan() && has_tr_info && (op.is_vec_idx_scan_post_filter() || op.is_vec_adaptive_scan())) {
+    } else if (!op.get_vec_iter_tr_infos().empty()) {
       if (OB_FAIL(generate_functional_lookup_ctdef(op, tsc_ctdef, nullptr, nullptr, func_lookup_ctdef, false, true))) {
+      } else if (OB_FAIL(generate_vec_candidate_filters(op,
+                           *static_cast<ObDASFuncLookupCtDef *>(func_lookup_ctdef), *vec_scan_ctdef))) {
       }
     }
     if (OB_SUCC(ret)) {
@@ -1816,17 +1874,11 @@ int ObTscCgService::generate_vec_idx_ctdef(const ObLogTableScan &op,
       const int64_t SPIV_NORMAL = 5;
       const int64_t IVF_FLAT = 5;
       const int64_t IVF_OTHERS = 6;
-      int64_t hnsw_vid_opt =  has_tr_info ? 6 : 5;
-      int64_t hnsw_normal =  has_tr_info ? 7 : 6;
-      if (is_hybrid) {
-        hnsw_vid_opt++;
-        hnsw_normal++;
-      }
       int64_t vec_child_task_cnt = 0;
       if (vc_info.is_spiv_scan()) {
         vec_child_task_cnt = op.need_skip_rowkey_doc() ? SPIV_DOCID_OPT : SPIV_NORMAL;
       } else if (vc_info.is_hnsw_vec_scan()) {
-        vec_child_task_cnt = op.need_skip_rowkey_vid() ? hnsw_vid_opt : hnsw_normal;
+        vec_child_task_cnt = 5 + !op.need_skip_rowkey_vid() + is_hybrid + (func_lookup_ctdef != nullptr);
       } else if (vc_info.is_ivf_flat_scan()) {
         vec_child_task_cnt = IVF_FLAT;
       } else {
@@ -2088,16 +2140,6 @@ int ObTscCgService::generate_text_ir_ctdef(const ObLogTableScan &op,
                    index_schema->get_parser_property_str()))) {
     } else if (OB_FAIL(generate_text_ir_spec_exprs(tr_info, *ir_scan_ctdef))) {
     } else {
-      const ObCostTableScanInfo *est_cost_info = op.get_est_cost_info();
-      int partition_row_cnt = 0;
-      if (nullptr == est_cost_info
-          || nullptr == est_cost_info->table_meta_info_
-          || 0 == est_cost_info->table_meta_info_->part_count_) {
-        // No estimated info, do total document count on execution.
-      } else {
-        partition_row_cnt = est_cost_info->table_meta_info_->table_row_count_ / est_cost_info->table_meta_info_->part_count_;
-      }
-      ir_scan_ctdef->estimated_total_doc_cnt_ = partition_row_cnt;
       if (tr_info.match_expr_->get_columns_boosts().count() > 0) {
         if (tr_info.column_boost_idx_ < 0 || tr_info.column_boost_idx_ >= tr_info.match_expr_->get_columns_boosts().count()) {
           ret = OB_ERR_UNEXPECTED;

@@ -17,38 +17,34 @@
 #ifndef DEV_SRC_SQL_DAS_OB_DAS_INSERT_OP_H_
 #define DEV_SRC_SQL_DAS_OB_DAS_INSERT_OP_H_
 #include "sql/das/ob_das_task.h"
-#include "data_plane/ob_i_dml_service.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 #include "sql/das/ob_das_dml_ctx_define.h"
 namespace oceanbase
 {
 namespace sql
 {
-typedef common::ObList<blocksstable::ObDatumRowIterator *, common::ObIAllocator> ObDuplicatedIterList;
 class ObDASConflictIterator : public blocksstable::ObDatumRowIterator
 {
 public:
   ObDASConflictIterator(const ObjMetaFixedArray &output_types,
                         common::ObIAllocator &alloc)
     : output_types_(output_types),
-      duplicated_iter_list_(alloc),
-      curr_iter_(duplicated_iter_list_.begin())
+      allocator_(alloc)
   {
   }
 
   ~ObDASConflictIterator() {};
 
   void reset();
+  int add_local_row(const blocksstable::ObDatumRow &row,
+                    const common::ObIArray<int32_t> *projector = nullptr);
   virtual int get_next_row(blocksstable::ObDatumRow *&row) override;
 
-  void init_curr_iter()
-  { curr_iter_ = duplicated_iter_list_.begin(); }
-  ObDuplicatedIterList &get_duplicated_iter_array()
-  { return duplicated_iter_list_; }
 private:
   const ObjMetaFixedArray &output_types_;
-  ObDuplicatedIterList duplicated_iter_list_;
-  ObDuplicatedIterList::iterator curr_iter_;
+  common::ObIAllocator &allocator_;
+  common::ObSEArray<blocksstable::ObDatumRow *, 8> local_rows_;
+  int64_t local_index_ = 0;
 };
 
 class ObDASInsertOp : public ObIDASTaskOp
@@ -87,20 +83,9 @@ public:
                        K_(insert_buffer));
 
 private:
-  int insert_rows();
-  int insert_row_with_fetch();
-
-  int insert_index_with_fetch(data_plane::ObDmlExecution &execution,
-                              data_plane::ObIDmlService *dml_service,
-                              blocksstable::ObDatumRowIterator &dml_iter,
-                              ObDASConflictIterator *result_iter,
-                              const ObDASInsCtDef *ins_ctdef,
-                              ObDASInsRtDef *ins_rtdef,
-                              data_plane::ObWriteContext &write_context,
-                              const UIntFixedArray *duplicated_column_ids,
-                              common::ObTabletID tablet_id,
-                              transaction::ObTxReadSnapshot *snapshot);
-
+  int insert_local_rows();
+  int insert_local_rows_ignoring_duplicates();
+  int insert_local_rows_with_fetch();
 private:
   const ObDASInsCtDef *ins_ctdef_;
   ObDASInsRtDef *ins_rtdef_;

@@ -105,7 +105,7 @@ impl Schema {
         Ok(())
     }
 
-    fn prefix(&self, order: Option<usize>) -> Result<Vec<u8>> {
+    pub(crate) fn prefix(&self, order: Option<usize>) -> Result<Vec<u8>> {
         match order {
             None => Ok(vec![b'r', self.namespace_id]),
             Some(column) if column == self.primary[0] => Ok(vec![b'r', self.namespace_id]),
@@ -116,11 +116,11 @@ impl Schema {
         }
     }
 
-    fn row_key(&self, row: &[Cell]) -> Result<Vec<u8>> {
+    pub(crate) fn row_key(&self, row: &[Cell]) -> Result<Vec<u8>> {
         let mut key = self.prefix(None)?;
         for &column in &self.primary {
-            if let Cell::Integer(n) = row[column] {
-                key.extend(ordered(n));
+            if let Some(Cell::Integer(n)) = row.get(column) {
+                key.extend(ordered(*n));
             } else {
                 return Err(Error::Invalid);
             }
@@ -155,7 +155,7 @@ fn ordered(n: i64) -> [u8; 8] {
     ((n as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-fn encode(row: &[Cell]) -> Result<Vec<u8>> {
+pub(crate) fn encode(row: &[Cell]) -> Result<Vec<u8>> {
     let mut result = vec![1, row.len() as u8];
     for value in row {
         result.push(value.kind().repr);
@@ -177,7 +177,7 @@ fn encode(row: &[Cell]) -> Result<Vec<u8>> {
 fn corrupt() -> Error {
     Error::Storage(kv::Error::Corrupt("invalid metadata record"))
 }
-fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
+pub(crate) fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
     if bytes.len() < 2 || bytes[0] != 1 || bytes[1] as usize != table.kinds.len() {
         return Err(corrupt());
     }

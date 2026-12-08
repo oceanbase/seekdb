@@ -1,0 +1,26 @@
+CREATE TABLE tx_lob_limits(id INT PRIMARY KEY, v STRING, KEY ix(v)) LOB_INROW_THRESHOLD=1024;
+INSERT INTO tx_lob_limits VALUES (1,REPEAT('a',1024)), (2,'old');
+SELECT id,LENGTH(v) FROM tx_lob_limits ORDER BY id;
+id	LENGTH(v)
+1	1024
+2	3
+SELECT id FROM tx_lob_limits FORCE INDEX(ix) WHERE v=REPEAT('a',1024);
+id
+1
+SELECT id,LENGTH(v) FROM tx_lob_limits ORDER BY id;
+id	LENGTH(v)
+1	1024
+2	3
+SELECT id FROM tx_lob_limits FORCE INDEX(ix) WHERE v=REPEAT('a',1024);
+id
+1
+DROP TABLE tx_lob_limits;
+CREATE TABLE tx_inherited_lob(id INT, v STRING, PRIMARY KEY(id,v)) LOB_INROW_THRESHOLD=1024;
+INSERT INTO tx_inherited_lob VALUES (1,REPEAT('d',1025));
+CREATE INDEX ix_inherited ON tx_inherited_lob(v);
+INSERT INTO tx_inherited_lob VALUES (2,REPEAT('e',1026));
+SELECT id,LENGTH(v) FROM tx_inherited_lob FORCE INDEX(ix_inherited) ORDER BY id;
+id	LENGTH(v)
+1	1025
+2	1026
+DROP TABLE tx_inherited_lob;

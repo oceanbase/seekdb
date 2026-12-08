@@ -25,7 +25,7 @@
 #include "storage/blocksstable/ob_datum_rowkey_vector.h"
 #include "storage/ob_row_id_range.h"
 #include "ob_index_block_row_struct.h"
-#include "storage/memtable/mvcc/ob_keybtree.h"
+#include "storage/ob_keybtree.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 #include "storage/access/ob_simple_rows_merger.h"
 #include "storage/access/ob_advance_scan_helper.h"
@@ -38,8 +38,7 @@ struct ObTableIterParam;
 struct ObTableAccessContext;
 class ObBlockMetaTree;
 class ObBlockMetaTreeValue;
-class ObRowsInfo;
-class ObRowKeysInfo;
+struct ObRowKeysInfo;
 }
 namespace blocksstable
 {
@@ -164,8 +163,6 @@ public:
                                   int64_t &index_row_count,
                                   int64_t &data_row_count) = 0;
   //todo @hanling :refactor these OB_NOT_SUPPORTED interface
-  virtual int skip_to_next_valid_position(const ObDatumRowkey &rowkey) { return OB_NOT_SUPPORTED; }
-  virtual int find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info) { return OB_NOT_SUPPORTED; }
   virtual int find_rowkeys_belong_to_curr_idx_row(ObMicroIndexInfo &idx_block_row, const int64_t rowkey_end_idx, const ObRowKeysInfo *rowkeys_info) { return OB_NOT_SUPPORTED; }
   virtual int advance_to_border(const ObDatumRowkey &rowkey,
                                 const bool is_left_border,
@@ -224,8 +221,6 @@ public:
                            const bool is_left_border,
                            const bool is_right_border) override;
   virtual int locate_range() override;
-  virtual int skip_to_next_valid_position(const ObDatumRowkey &rowkey) override;
-  virtual int find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info) override;
   virtual void set_iter_end() override { current_ = ObIMicroBlockReader::INVALID_ROW_INDEX; }
   virtual int check_blockscan(const ObDatumRowkey &rowkey, bool &can_blockscan) override;
   virtual bool end_of_block() const override;
@@ -280,8 +275,6 @@ public:
   virtual int check_blockscan(const ObDatumRowkey &rowkey, bool &can_blockscan) override;
   virtual void reset() override;
   virtual void reuse() override;
-  virtual int skip_to_next_valid_position(const ObDatumRowkey &rowkey) override;
-  virtual int find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info) override;
   virtual int find_rowkeys_belong_to_curr_idx_row(ObMicroIndexInfo &idx_block_row, const int64_t rowkey_end_idx, const ObRowKeysInfo *rowkeys_info) override;
   virtual int advance_to_border(const ObDatumRowkey &rowkey,
                                 const bool is_left_border,
@@ -346,12 +339,6 @@ public:
   int open(
       const MacroBlockId &macro_id,
       const ObMicroBlockData &idx_block_data,
-      const ObRowsInfo *rows_info,
-      const int64_t rowkey_begin_idx,
-      const int64_t rowkey_end_idx);
-   int open(
-      const MacroBlockId &macro_id,
-      const ObMicroBlockData &idx_block_data,
       const ObRowKeysInfo *row_keys_info,
       const int64_t rowkey_begin_idx,
       const int64_t rowkey_end_idx);
@@ -361,7 +348,6 @@ public:
       const ObMicroBlockData &idx_block_data);
   int get_next(
       ObMicroIndexInfo &idx_block_row,
-      const bool is_multi_check = false,
       const bool is_sorted_multi_get = false,
       storage::ObAdvanceScanHelper *advance_scan_helper = nullptr);
   void set_iter_param(const ObSSTable *sstable,
@@ -397,12 +383,10 @@ private:
       const int64_t limit_idx,
       ObMicroBlockRowIdRange &row_id_range);
   int get_next_idx_row(ObMicroIndexInfo &idx_block_row);
-  int skip_to_next_valid_position(ObMicroIndexInfo &idx_block_row);
 private:
   union {
     const ObDatumRowkey *rowkey_;
     const ObDatumRange *range_;
-    const ObRowsInfo *rows_info_;
     const ObRowKeysInfo *rowkeys_info_;
     const void *query_range_;
   };

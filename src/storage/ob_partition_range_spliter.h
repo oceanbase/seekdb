@@ -685,13 +685,6 @@ private:
                                     const int64_t max_time,
                                     const int64_t range_precision);
 
-  int split_ranges_for_memtable(const ObIArray<ObPairStoreAndDatumRange> &ranges,
-                                const int64_t expected_task_count,
-                                memtable::ObMemtable &memtable,
-                                ObIAllocator &allocator,
-                                ObIArray<ObSplitRangeHeapElementIter> &heap_element_iters,
-                                int64_t &estimate_rows_sum,
-                                const int64_t range_precision);
 
   int split_ranges_for_sstable(const ObIArray<ObPairStoreAndDatumRange> &sorted_ranges,
                                const ObITableReadInfo &read_info,

@@ -48,7 +48,8 @@ public:
   // @return OB_SUCCESS if success
   static int batch_update(
       common::ObISQLClient &sql_proxy,
-      const ObIArray<ObTabletTablePair> &infos);
+      const ObIArray<ObTabletTablePair> &infos,
+      bool replace_existing);
   // Removes tablet_id from the legacy tablet mapping table.
   //
   // @param [in] sql_proxy, ObMySQLProxy or ObMySQLTransaction
@@ -88,7 +89,8 @@ private:
       common::ObISQLClient &sql_proxy,
       const ObIArray<ObTabletTablePair> &infos,
       const int64_t start_idx,
-      const int64_t end_idx);
+      const int64_t end_idx,
+      bool replace_existing);
   static int inner_batch_remove_by_sql_(
       common::ObISQLClient &sql_proxy,
       const ObIArray<common::ObTabletID> &tablet_ids,

@@ -190,6 +190,7 @@ void ObBlockStatIterator::reset()
   curr_merged_endkey_.reset();
   rowkey_read_info_ = nullptr;
   reset_iters();
+  transaction_read_.reset();
   scan_tables_.reset();
   // sstable_idx_scan_param_.reset();
   main_table_ctx_.reset();
@@ -254,6 +255,9 @@ int ObBlockStatIterator::get_next(const ObDatumRow *&agg_row, const ObDatumRowke
   } else if (iter_end_) {
     ret = OB_ITER_END;
   } else if (OB_FAIL(refresh_scan_table_on_demand())) {
+  } else if (scan_param_->is_scan_single_major_only() && sstable_iters_.empty()) {
+    iter_end_ = true;
+    ret = OB_ITER_END;
   } else if (OB_FAIL(next_range(beyond_range))) {
   } else if (beyond_range && is_all_iter_end()) {
     iter_end_ = true;
@@ -315,7 +319,7 @@ int ObBlockStatIterator::init_memtable_access_param(
     ObVersionRange trans_version_range;
     trans_version_range.multi_version_start_ = 0;
     trans_version_range.base_version_ = 0;
-    trans_version_range.snapshot_version_ = ctx_guard_.get_store_ctx().mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+    trans_version_range.snapshot_version_ = ctx_guard_.get_store_ctx().get_snapshot_version().get_val_for_tx();
     if (OB_FAIL(main_table_ctx_.init(
         scan_param, ctx_guard_.get_store_ctx(), trans_version_range, nullptr /*cached_iter_node*/))) {
     } else {
@@ -358,7 +362,7 @@ int ObBlockStatIterator::refresh_tablet_iter()
     main_table_param_.iter_param_.rowkey_read_info_ = nullptr;
     const int64_t remain_timeout = THIS_WORKER.get_timeout_remain();
     const common::ObTabletID &tablet_id = get_table_param_.tablet_iter_.get_tablet()->get_tablet_meta().tablet_id_;
-    const int64_t snapshot_version = main_table_ctx_.store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+    const int64_t snapshot_version = main_table_ctx_.store_ctx_->get_snapshot_version().get_val_for_tx();
     if (OB_UNLIKELY(remain_timeout <= 0)) {
       ret = OB_TIMEOUT;
     } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(tenant_ls))) {
@@ -388,7 +392,7 @@ int ObBlockStatIterator::prepare_scan_tables()
     const bool query_with_frozen_version = get_table_param_.frozen_version_ != -1;
     const int64_t query_version = query_with_frozen_version
         ? get_table_param_.frozen_version_
-        : main_table_ctx_.store_ctx_->mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+        : main_table_ctx_.store_ctx_->get_snapshot_version().get_val_for_tx();
     const bool major_sstable_only = query_with_frozen_version;
     if (OB_FAIL(get_table_param_.tablet_iter_.refresh_read_tables_from_tablet(
         query_version,
@@ -406,9 +410,13 @@ int ObBlockStatIterator::prepare_scan_tables()
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(table_ptr->is_major_sstable() && table_ptr->get_snapshot_version() <= 0)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(0 == scan_tables_.count() && !table_ptr->is_major_sstable())){
-      ret = OB_NOT_SUPPORTED;
-      LOG_INFO("block stat iterator not supported for tablet without major sstable", K(ret), KPC(table_ptr));
+    } else if (OB_UNLIKELY(scan_tables_.empty() && !table_ptr->is_major_sstable())) {
+      if (scan_param_->is_scan_single_major_only()) {
+        ret = OB_ITER_END;
+      } else {
+        ret = OB_NOT_SUPPORTED;
+        LOG_INFO("block stat iterator not supported for tablet without major sstable", K(ret), KPC(table_ptr));
+      }
     } else if (OB_FAIL(scan_tables_.push_back(table_ptr))) {
     } else if (scan_param_->is_scan_single_major_only() ) {
       ret = OB_ITER_END;
@@ -422,10 +430,19 @@ int ObBlockStatIterator::prepare_scan_tables()
   if (OB_SUCC(ret)) {
     if (OB_UNLIKELY(scan_tables_.count() > common::MAX_TABLE_CNT_IN_STORAGE)) {
       ret = OB_ERR_UNEXPECTED;
+    } else if (!scan_param_->is_scan_single_major_only()) {
+      const auto &snapshot = scan_param_->get_scan_param()->snapshot_;
+      if (const auto *view = snapshot.local_read_view(); view != nullptr) {
+        const auto &tablet_iter = get_table_param_.tablet_iter_;
+        const auto proof = get_table_param_.frozen_version_ == -1
+            ? tablet_iter.certify_transaction_rows(scan_tables_) : TransactionRowCoverage{};
+        if (OB_FAIL(transaction_read_.open(*view, main_table_param_.iter_param_.tablet_id_,
+                                          tablet_iter, proof))) {
+        } else if (OB_FAIL(transaction_read_.get()->check_physical_scan())) {
+        }
+      }
     }
   }
-
-
   return ret;
 }
 

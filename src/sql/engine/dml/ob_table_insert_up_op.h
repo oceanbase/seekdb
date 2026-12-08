@@ -128,7 +128,6 @@ protected:
 
   int do_insert_up();
 
-  int rollback_savepoint(const transaction::ObTxSEQ &savepoint_no);
   // Check for duplicated key error occurrence
   bool check_is_duplicated();
   // Traverse all rows in replace_row_store_ and update the conflict map,

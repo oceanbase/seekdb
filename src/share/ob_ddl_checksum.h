@@ -52,6 +52,9 @@ struct ObDDLChecksumItem
       K_(ddl_task_id), K_(column_id), K_(task_id), K_(checksum));
   static const int64_t PX_SQC_ID_OFFSET = 48;
   static const int64_t PX_TASK_ID_OFFSET = 32;
+  // A validation row in the same report as the checksums. Schema column IDs
+  // are positive and -1 is the invalid ID.
+  static constexpr int64_t ROW_COUNT_COLUMN_ID = -2;
   int64_t execution_id_;
   uint64_t table_id_;
   uint64_t tablet_id_;
@@ -110,7 +113,8 @@ public:
       const bool is_unique_index_checking,
       const ObIArray<int64_t> &ignore_col_ids,
       bool &is_equal,
-      common::ObMySQLProxy &sql_proxy);
+      common::ObMySQLProxy &sql_proxy,
+      const bool require_row_count = false);
   static int check_column_checksum_without_execution_id(
       schema::ObMultiVersionSchemaService &schema_service,
       const uint64_t data_table_id,

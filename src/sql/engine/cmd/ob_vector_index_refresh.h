@@ -17,6 +17,7 @@
 #pragma once
 
 #include "data_plane/vector/ob_vector_refresh_transaction.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "share/scn.h"
 
 namespace oceanbase {
@@ -41,6 +42,7 @@ public:
   }
   void reuse() {
     trans_ = nullptr;
+    snapshot_.reset();
     allocator_.reuse();
   }
   TO_STRING_KV(K_(base_tb_id), K_(domain_tb_id),
@@ -59,6 +61,7 @@ public:
   ObString idx_parameters_;
   int64_t idx_parallel_creation_;
   share::SCN scn_;
+  transaction::ObTxReadSnapshot snapshot_;
 
   double delta_rate_threshold_;
   int64_t refresh_threshold_;
@@ -76,7 +79,7 @@ public:
   TO_STRING_KV(KP_(ctx), KP_(refresh_ctx));
 
 private:
-  static int get_current_scn(share::SCN &current_scn);
+  int get_current_scn();
   int get_table_row_count(const ObString &db_name, const ObString &table_name,
                           const share::SCN &scn, int64_t &row_cnt);
   int get_vector_index_col_names(

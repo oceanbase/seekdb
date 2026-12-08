@@ -51,6 +51,7 @@
 #include <climits>
 #include <string>
 #include <functional>
+#include <vector>
 
 namespace oceanbase
 {
@@ -130,11 +131,16 @@ struct ObStandbyLSViewMeta final
 public:
   ObStandbyLSViewMeta();
   ~ObStandbyLSViewMeta() {}
-  bool is_valid() const { return ls_meta_.is_valid() && physical_checkpoint_scn_.is_valid(); }
+  bool is_valid() const
+  {
+    return ls_meta_.is_valid() && physical_checkpoint_scn_.is_valid()
+        && transaction_checkpoint_bytes_ != 0;
+  }
 
-  TO_STRING_KV(K_(ls_meta), K_(physical_checkpoint_scn));
+  TO_STRING_KV(K_(ls_meta), K_(physical_checkpoint_scn), K_(transaction_checkpoint_bytes));
   storage::ObLSMeta ls_meta_;
   share::SCN physical_checkpoint_scn_;
+  uint64_t transaction_checkpoint_bytes_ = 0;
 };
 
 struct StandbyPromotionBoundary final
@@ -197,7 +203,13 @@ enum class LSViewEntryType : int32_t {
   LS_META = 0,
   TABLET_INFO = 1,
   VIEW_END = 2,
+  TRANSACTION_CHECKPOINT = 3,
+  RUST_TABLET_INFO = 4,
+  RUST_TABLET_IMAGE = 5,
+  RUST_TABLET_END = 6,
 };
+
+inline constexpr size_t TABLET_IMAGE_FRAME_BYTES = 1024 * 1024;
 
 class StandbyRpcClient;
 
@@ -212,6 +224,7 @@ public:
   int check_restore_precondition(obcall::ObCheckRestorePreconditionResult& result);
   int fetch_standby_wal_base_info(const standby::ObFetchStandbyWalBaseInfoArg &arg,
                                    standby::ObFetchStandbyWalBaseInfoResult &result);
+  int retain_source_wal(std::unique_ptr<rpc::Reader> &lease);
   int fetch_log(
       const wal::LSN &start_lsn,
       const int64_t max_bytes,
@@ -247,6 +260,7 @@ public:
       const share::ObTaskId &copy_view_id,
       ObLSMeta &ls_meta,
       share::SCN &physical_checkpoint_scn,
+      std::vector<uint8_t> &transaction_checkpoint,
       restore::ObRestoreHelperLSViewCtx &ls_view_ctx);
   static int init_tablet_sstable_info_stream(
       const common::ObAddr &src_addr,

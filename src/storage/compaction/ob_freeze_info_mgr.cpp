@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rust/config.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "ob_freeze_info_mgr.h"
@@ -337,6 +338,11 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
   ObFreezeInfo freeze_info;
   int64_t duration = 0;
   snapshot_info.reset();
+  // Take the engine lease before acquiring the freeze-info lock.
+  int64_t rust_snapshot = 0;
+  auto *ls_service = ::oceanbase::share::server_service<ObLSService>();
+  const bool rust_transactions = ls_service != nullptr
+      && ls_service->get_rust_read_retention_floor(rust_snapshot);
   const int64_t abs_timeout_us = common::ObTimeUtility::current_time() + RLOCK_TIMEOUT_US;
   RLockGuardWithTimeout lock_guard(lock_, abs_timeout_us, ret);
   ObIArray<ObSnapshotInfo> &snapshots = snapshots_[cur_idx_];
@@ -358,7 +364,7 @@ int ObFreezeInfoMgr::get_min_reserved_snapshot(
 
     const int64_t snapshot_gc_ts = freeze_info_mgr_.get_snapshot_gc_scn().get_val_for_tx();
     const int64_t snapshot_for_undo_retention = MAX(0, snapshot_gc_ts - duration * 1000L * 1000L * 1000L);
-    const int64_t snapshot_for_tx = get_min_reserved_snapshot_for_tx();
+    const int64_t snapshot_for_tx = rust_transactions ? rust_snapshot : get_min_reserved_snapshot_for_tx();
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_UNDO_RETENTION, snapshot_for_undo_retention);
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_TX, snapshot_for_tx);
     snapshot_info.update_by_smaller_snapshot(ObStorageSnapshotInfo::SNAPSHOT_FOR_MAJOR_FREEZE_TS, freeze_info.frozen_scn_.get_val_for_tx());
@@ -541,6 +547,7 @@ int ObFreezeInfoMgr::try_update_reserved_snapshot()
   int ret = OB_SUCCESS;
   int64_t duration = 0;
   int64_t reserved_snapshot = 0;
+  int64_t pending_major_scn = 0;
   int64_t cost_ts = ObTimeUtility::fast_current_time();
   {
     RLockGuard lock_guard(lock_);
@@ -552,7 +559,21 @@ int ObFreezeInfoMgr::try_update_reserved_snapshot()
     } else {
       int64_t snapshot_gc_ts = freeze_info_mgr_.get_snapshot_gc_scn().get_val_for_tx();
       reserved_snapshot = std::max(static_cast<int64_t>(0), snapshot_gc_ts - duration * 1000L * 1000L * 1000L);
-      LOG_INFO("success to update min reserved snapshot", K(reserved_snapshot), K(duration), K(snapshot_gc_ts));
+      if (STORAGE_META_SERVICE.may_have_native_tablets()) {
+        const auto *scheduler = MERGE_SCHEDULER_PTR;
+        SCN merged;
+        ObFreezeInfo pending;
+        if (OB_ISNULL(scheduler)) {
+          ret = OB_NOT_INIT;
+        } else if (OB_FAIL(merged.convert_for_tx(std::max(scheduler->get_inner_table_merged_scn(),
+                  compaction::ObBasicMergeScheduler::INIT_COMPACTION_SCN)))) {
+        } else if (OB_FAIL(freeze_info_mgr_.get_min_freeze_info_greater_than(merged, pending))) {
+        } else if (pending.is_valid()) {
+          pending_major_scn = pending.frozen_scn_.get_val_for_tx();
+        }
+      }
+      LOG_INFO("success to update min reserved snapshot", K(reserved_snapshot), K(pending_major_scn),
+          K(duration), K(snapshot_gc_ts));
     }
   } // end of lock
 
@@ -566,6 +587,17 @@ int ObFreezeInfoMgr::try_update_reserved_snapshot()
   } else {
     int tmp_ret = OB_SUCCESS;
     if (OB_TMP_FAIL(ls->try_sync_reserved_snapshot(reserved_snapshot, true/*update_flag*/))) {
+    } else {
+      int64_t rust_floor = ls->get_min_reserved_snapshot();
+      if (pending_major_scn > 0) {
+        // The tablet records its major baseline before the global round completes.
+        rust_floor = std::min(rust_floor, pending_major_scn);
+      }
+      if (OB_TMP_FAIL(data_plane::advance_local_history_floor(
+          rust_floor, ObTimeUtility::current_time() + 100000))
+          && tmp_ret != OB_EAGAIN && tmp_ret != OB_NOT_MASTER) {
+        LOG_WARN("failed to advance the Rust history floor", KR(tmp_ret), K(rust_floor));
+      }
     }
   }
   cost_ts = ObTimeUtility::fast_current_time() - cost_ts;

@@ -17,8 +17,6 @@
 #define USING_LOG_PREFIX PL
 
 #include "ob_pl.h"
-#include "data_plane/transaction/ob_deadlock.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "pl/ob_pl_resolver.h"
 #include "pl/ob_pl_build.h"
 #include "sql/ob_spi.h"
@@ -207,6 +205,7 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
 
   // to mark what session status we need to do to rollback if init failed
   bool need_remove_top_stack = false;
+  bool savepoint_scope_started_transaction = false;
   int64_t pl_block_timeout = 0;
   int64_t query_start_time = session_info.get_query_start_time();
   CK (OB_NOT_NULL(routine));
@@ -244,8 +243,7 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
     // PL/SQL in MySQL mode may need to retry on LOCK_ON_CONFLICT error.
     // for retry PL/SQL, we create a savepoint here,
     // if failed, rollback to this savepoint, and PL/SQL caller will retry.
-    if (OB_NOT_NULL(session_info.get_tx_desc()) &&
-        data_plane::tx_desc_in_tx_or_has_extra_state(session_info.get_tx_desc())
+    if (session_info.has_local_transaction()
         && !in_nested_sql_ctrl()) {
       OZ (ObSqlTransControl::create_savepoint(ctx, PL_IMPLICIT_SAVEPOINT));
       OX (has_implicit_savepoint_ = true);
@@ -272,8 +270,7 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
     // 2. DML statements without transaction, no transaction needed, no need to create an implicit rollback point, no internal rollback required, just follow the rollback of the outer DML statements
     // 3. internal expression in pl calls udf, no transaction, no need to create implicit rollback point, if inner udf opens a transaction, rollback or commit as a whole in the destroy phase
     // If it is a udf calling udf scenario, the outer udf has already reset ac, and the inner udf follows the outer udf's rollback or commit in the destroy phase
-    if (OB_NOT_NULL(session_info.get_tx_desc()) &&
-        data_plane::tx_desc_in_tx_or_has_extra_state(session_info.get_tx_desc())
+    if (session_info.has_local_transaction()
         && !in_nested_sql_ctrl()) {
       OZ (ObSqlTransControl::create_savepoint(ctx, PL_IMPLICIT_SAVEPOINT));
       OX (has_implicit_savepoint_ = true);
@@ -286,11 +283,8 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
 
   if (OB_SUCC(ret) && is_function_or_trigger &&
       routine->get_has_parallel_affect_factor()) {
-    // In parallel scenarios, stash savepoint cannot be created; stash savepoint is only meaningful when there are TCL statements inside udf/trigger
-    // The flag is true when there are tcl statements inside the udf
-    const ObString stash_savepoint_name("PL stash savepoint");
-    OZ (ObSqlTransControl::create_stash_savepoint(ctx, stash_savepoint_name));
-    OX (has_stash_savepoint_ = true);
+    savepoint_scope_started_transaction = !session_info.has_local_transaction();
+    OZ (ObSqlTransControl::begin_savepoint_scope(ctx, savepoint_scope_owner_));
   }
   if (OB_SUCC(ret) && is_function_or_trigger) {
     last_insert_id_ = session_info.get_local_last_insert_id();
@@ -302,6 +296,13 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
     // this marks init succeed
     session_info_ = &session_info;
   } else {  // failed to init, do some clean up work
+    if (savepoint_scope_owner_ != 0) {
+      (void)ObSqlTransControl::end_savepoint_scope(ctx, savepoint_scope_owner_);
+      if (savepoint_scope_started_transaction) {
+        (void)ObSqlTransControl::rollback_trans(&session_info, ctx.get_need_disconnect_for_update());
+      }
+      savepoint_scope_owner_ = 0;
+    }
     // restore autocommit
     if (reset_autocommit_) {
       session_info.set_autocommit(true);
@@ -353,9 +354,8 @@ void ObPLContext::destory(
       }
       ret = OB_SUCCESS == ret ? update_ret : ret;
     }
-    if (has_stash_savepoint_) {
-      const ObString stash_savepoint_name("PL stash savepoint");
-      int pop_ret = ObSqlTransControl::release_stash_savepoint(ctx, stash_savepoint_name);
+    if (savepoint_scope_owner_ != 0) {
+      int pop_ret = ObSqlTransControl::end_savepoint_scope(ctx, savepoint_scope_owner_);
       if (OB_SUCCESS != pop_ret) {
         LOG_WARN("fail to release stash savepoint", K(pop_ret));
         ret = OB_SUCCESS == ret ? pop_ret : ret;
@@ -374,10 +374,14 @@ void ObPLContext::destory(
       if (!in_nested_sql_ctrl() &&
           is_function_or_trigger_ &&
           OB_SUCCESS == ret &&
-          reset_autocommit_ &&
-          session_info.is_in_transaction()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "use cmd stmt execute udf which has dml stmt");
+          reset_autocommit_) {
+        bool has_changes = false;
+        const ObString since = has_implicit_savepoint_ ? PL_IMPLICIT_SAVEPOINT : ObString();
+        ret = ObSqlTransControl::has_pending_changes(session_info, since, has_changes);
+        if (OB_SUCC(ret) && has_changes) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "use cmd stmt execute udf which has dml stmt");
+        }
       }
       if (OB_SUCCESS != ret && session_info.is_in_transaction()) { // PL execution failed, need to rollback
         int tmp_ret = OB_SUCCESS;

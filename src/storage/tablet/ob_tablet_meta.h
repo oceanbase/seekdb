@@ -34,7 +34,7 @@
 #include "storage/ddl/ob_tablet_barrier_log.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "storage/tablet/ob_tablet_multi_source_data.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/ob_tablet_local_status.h"
 #include "storage/tablet/ob_tablet_table_store_flag.h"
 #include "share/scn.h"
@@ -44,6 +44,25 @@ namespace oceanbase
 {
 namespace storage
 {
+struct LobTabletBinding
+{
+  common::ObTabletID meta_{};
+  common::ObTabletID piece_{};
+
+  bool is_empty() const { return !meta_.is_valid() && !piece_.is_valid(); }
+  bool is_valid_for(const common::ObTabletID &owner) const
+  {
+    return meta_.is_valid() && piece_.is_valid() && meta_ != piece_
+        && meta_ != owner && piece_ != owner
+        && !meta_.is_ls_inner_tablet() && !piece_.is_ls_inner_tablet();
+  }
+  bool operator==(const LobTabletBinding &other) const
+  {
+    return meta_ == other.meta_ && piece_ == other.piece_;
+  }
+  TO_STRING_KV(K_(meta), K_(piece));
+};
+
 class ObTabletMeta final
 {
   friend class ObTablet;
@@ -112,6 +131,13 @@ public:
       const int64_t report_version,
       ObTabletReportStatus &report_status);
 public:
+  bool has_readable_transaction_row_coverage(const bool applies_truncate_filter = false) const
+  {
+    return transaction_row_coverage_.is_valid() && local_status_.is_none()
+        && (!has_truncate_info_ || applies_truncate_filter)
+        && (!fork_info_.is_valid() || fork_info_.is_complete());
+  }
+
   TO_STRING_KV(K_(version),
                K_(tablet_id),
                K_(data_tablet_id),
@@ -141,7 +167,9 @@ public:
                K_(space_usage),
                K_(micro_index_clustered),
                K_(fork_info),
-               K_(has_truncate_info));
+               K_(has_truncate_info),
+               K_(transaction_row_coverage),
+               K_(initial_lob_binding));
 
 public:
   int32_t version_; // alignment: 4B, size: 4B
@@ -180,6 +208,8 @@ public:
   bool micro_index_clustered_; // alignment: 1B, size: 2B
   share::ObForkTabletInfo fork_info_; // alignment: 8B, size: 24B
   bool has_truncate_info_; // be True after first major with truncate info
+  TransactionRowCoverage transaction_row_coverage_;
+  LobTabletBinding initial_lob_binding_;
 private:
   void update_extra_medium_info(
       const compaction::ObMergeType merge_type,
@@ -187,6 +217,7 @@ private:
   inline void set_space_usage_ (const ObTabletSpaceUsage &space_usage) { space_usage_ = space_usage; }
 private:
   static const int32_t TABLET_META_VERSION = 2;
+  static const int32_t TABLET_META_WITH_LOB_BINDING = 3;
 private:
   bool is_inited_;
 };

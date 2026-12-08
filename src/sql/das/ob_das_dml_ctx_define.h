@@ -95,7 +95,8 @@ public:
       uint64_t is_vec_hnsw_index_vid_opt_       : 1;  // hnsw index vid opt for tables without pk
       uint64_t skip_check_schema_version_       : 1;  // skip storage schema_version validation for special internal writes
       uint64_t is_embedded_vec_from_old_row_     : 1;  // new row contains a fetched embedding, not text
-      uint64_t reserved_                        : 50; //add new flag before reserved_
+      uint64_t is_minimal_row_image_            : 1;
+      uint64_t reserved_                        : 48;
     };
   };
 protected:
@@ -274,8 +275,6 @@ public:
 
   class DmlShadowRow : public ObChunkDatumStore::ShadowStoredRow
   {
-    template <int N, typename DMLIterator>
-    friend class ObDASIndexDMLAdaptor;
   public:
     DmlShadowRow()
       : DatumShadowStoredRow(),
@@ -471,7 +470,8 @@ public:
                    common::ObIAllocator &alloc,
                    common::ObISrsProvider *srs_provider,
                    const common::ObLobReadOptions *lob_read_options,
-                   bool force_text_embedding = false)
+                   bool force_text_embedding = false,
+                   int64_t max_batch_size = DEFAULT_BATCH_SIZE)
     : write_buffer_(write_buffer),
       das_ctdef_(das_ctdef),
       row_projector_(nullptr),
@@ -487,7 +487,7 @@ public:
       force_text_embedding_(force_text_embedding)
   {
     set_ctdef(das_ctdef);
-    batch_size_ = MIN(write_buffer_.get_row_cnt(), DEFAULT_BATCH_SIZE);
+    batch_size_ = MIN(write_buffer_.get_row_cnt(), max_batch_size);
   }
   virtual ~ObDASDMLIterator();
   virtual int get_next_row(blocksstable::ObDatumRow *&datum_row) override;

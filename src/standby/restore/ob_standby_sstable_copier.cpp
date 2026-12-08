@@ -135,7 +135,7 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else if (OB_FAIL(ls_view_helper_.init_for_ls_view())) {
     LOG_WARN("failed to initialize source ls view", K(ret), K_(src));
   } else if (OB_FAIL(ls_view_helper_.fetch_ls_meta(
-                 source_ls_meta_, physical_checkpoint_scn_))) {
+                 source_ls_meta_, physical_checkpoint_scn_, transaction_checkpoint_))) {
     LOG_WARN("failed to fetch source ls meta", K(ret), K_(src));
   } else if (FALSE_IT(restore_checkpoint_scn = physical_checkpoint_scn_)) {
   } else if (!restore_checkpoint_scn.is_valid()) {
@@ -149,6 +149,12 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else if (!result.is_valid()) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("source returned invalid wal replay base", K(ret), K_(src), K(arg), K(result));
+  } else if (source_ls_meta_.get_clog_base_lsn() < result.wal_base_info_.curr_lsn_
+             && restore_checkpoint_scn <= result.wal_base_info_.prev_log_info_.scn_) {
+    // The source recycled WAL past the checkpoint captured with this LS view.
+    ret = OB_ERR_OUT_OF_LOWER_BOUND;
+    LOG_WARN("source WAL no longer covers the captured standby LS view",
+        K(ret), K_(src), K(restore_checkpoint_scn), K(source_ls_meta_), K(result));
   } else {
     wal_base_info = result.wal_base_info_;
     source_end_scn = result.source_end_scn_;
@@ -176,14 +182,11 @@ int ObStandbySSTableCopier::copy(share::SCN &restore_checkpoint_scn)
     LOG_WARN("failed to get sys ls", K(ret));
   } else if (OB_FAIL(fetch_ls_view_and_create_tablets_(ls, tablet_id_array, restore_checkpoint_scn))) {
     LOG_ERROR("failed to fetch ls view and create tablets", K(ret), K_(src));
-  } else if (tablet_id_array.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("standby source has no tablet in ls view", K(ret), K_(src));
-  } else if (OB_FAIL(build_table_info_(ls, tablet_id_array, table_info_mgr))) {
+  } else if (!tablet_id_array.empty() && OB_FAIL(build_table_info_(ls, tablet_id_array, table_info_mgr))) {
     LOG_WARN("failed to build tablet sstable info", K(ret), K_(src), K(tablet_id_array));
-  } else if (OB_FAIL(copy_all_tablets_(ls, tablet_id_array, table_info_mgr))) {
+  } else if (!tablet_id_array.empty() && OB_FAIL(copy_all_tablets_(ls, tablet_id_array, table_info_mgr))) {
     LOG_WARN("failed to copy tablets", K(ret), K_(src), K(tablet_id_array));
-  } else if (OB_FAIL(finish_all_tablets_restore_(ls, tablet_id_array))) {
+  } else if (!tablet_id_array.empty() && OB_FAIL(finish_all_tablets_restore_(ls, tablet_id_array))) {
     LOG_WARN("failed to finish standby tablet restore", K(ret), K_(src), K(tablet_id_array));
   } else if (OB_FAIL(finish_ls_restore_(ls, restore_checkpoint_scn))) {
     LOG_WARN("failed to finish standby ls restore", K(ret), K_(src), K(restore_checkpoint_scn));
@@ -250,16 +253,18 @@ int ObStandbySSTableCopier::fetch_ls_view_and_create_tablets_(
   } else {
     while (OB_SUCC(ret)) {
       obcall::ObCopyTabletInfo tablet_info;
-      if (OB_FAIL(ls_view_helper_.fetch_next_tablet_info(tablet_info))) {
+      bool native_storage = false;
+      if (OB_FAIL(ls_view_helper_.fetch_next_tablet_info(tablet_info, native_storage))) {
         if (OB_ITER_END == ret) {
           ret = OB_SUCCESS;
           break;
         } else {
           LOG_ERROR("failed to fetch next tablet info", K(ret), K_(src), K(tablet_count));
         }
-      } else if (OB_FAIL(create_or_update_tablet_(ls, tablet_info))) {
+      } else if (OB_FAIL(create_or_update_tablet_(ls, tablet_info, native_storage))) {
         LOG_ERROR("failed to create or update tablet", K(ret), K(tablet_count), K(tablet_info));
-      } else if (OB_FAIL(tablet_id_array.push_back(tablet_info.tablet_id_))) {
+      } else if (!native_storage && tablet_info.status_ == ObCopyTabletStatus::TABLET_EXIST
+          && !tablet_info.param_.is_empty_shell() && OB_FAIL(tablet_id_array.push_back(tablet_info.tablet_id_))) {
         LOG_ERROR("failed to push tablet id", K(ret), K(tablet_count), K(tablet_info));
       } else {
         ++tablet_count;
@@ -268,7 +273,10 @@ int ObStandbySSTableCopier::fetch_ls_view_and_create_tablets_(
         }
       }
     }
-    if (OB_SUCC(ret)) {
+    if (OB_SUCC(ret) && tablet_count == 0) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_ERROR("standby source has no tablet in ls view", K(ret), K_(src));
+    } else if (OB_SUCC(ret)) {
       FLOG_INFO("standby baseline ls view finished", K(tablet_count));
     }
   }
@@ -277,7 +285,8 @@ int ObStandbySSTableCopier::fetch_ls_view_and_create_tablets_(
 
 int ObStandbySSTableCopier::create_or_update_tablet_(
     ObLS *ls,
-    obcall::ObCopyTabletInfo &tablet_info)
+    obcall::ObCopyTabletInfo &tablet_info,
+    bool native_storage)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(ls) || !tablet_info.is_valid()) {
@@ -295,7 +304,7 @@ int ObStandbySSTableCopier::create_or_update_tablet_(
                  || !tablet_info.param_.tablet_meta_.local_status_.is_data_status_complete())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("source tablet is not fully restored", K(ret), K(tablet_info));
-  } else if (!tablet_info.param_.is_empty_shell()
+  } else if (!native_storage && !tablet_info.param_.is_empty_shell()
              && OB_FAIL(tablet_info.param_.tablet_meta_.local_status_.set_restore_status(
                  ObTabletRestoreStatus::EMPTY))) {
     LOG_ERROR("failed to mark local tablet restore empty", K(ret), K(tablet_info));
@@ -303,7 +312,7 @@ int ObStandbySSTableCopier::create_or_update_tablet_(
                  1LL, ObTabletCreateThrottlingLevel::SOFT))) {
     LOG_ERROR("failed to check create tablet throttling", K(ret), K(tablet_info));
   } else if (OB_FAIL(ls->get_tablet_svr()->replace_tablet_for_physical_restore(
-                 tablet_info.param_.tablet_meta_, tablet_info.param_.storage_schema_))) {
+                 tablet_info.param_.tablet_meta_, tablet_info.param_.storage_schema_, native_storage))) {
     LOG_ERROR("failed to create tablet for physical restore", K(ret), K(tablet_info));
   } else {
     LOG_INFO("created standby baseline tablet", K(tablet_info.tablet_id_));
@@ -466,7 +475,9 @@ int ObStandbySSTableCopier::finish_ls_restore_(
     LOG_WARN("invalid finish ls restore argument", K(ret), KP(ls), K(restore_checkpoint_scn));
   } else {
     ObLSLockGuard lock_ls(ls);
-    if (OB_FAIL(ls->set_restore_status(
+    if (OB_FAIL(ls->prepare_restored_transaction_runtime())) {
+      LOG_ERROR("failed to validate transaction checkpoint after standby tablet restore", KR(ret));
+    } else if (OB_FAIL(ls->set_restore_status(
                    ObRestoreStatus(ObRestoreStatus::Status::NONE)))) {
       LOG_WARN("failed to finish standby ls restore status", K(ret), K(restore_checkpoint_scn));
     } else if (OB_FAIL(ls->online_in_replay_mode_without_lock())) {

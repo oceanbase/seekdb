@@ -31,6 +31,8 @@
 #include "standby/restore/ob_standby_restore_reader.h"
 #include "standby/standby_host.h"
 #include "storage/tablet/ob_tablet_iterator.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "rust/tablet_storage.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "common/ob_version_def.h"
 #include "share/rc/ob_server_runtime.h"
@@ -286,7 +288,92 @@ ObStandbyLSViewMeta::ObStandbyLSViewMeta()
 {
 }
 
-OB_SERIALIZE_MEMBER(ObStandbyLSViewMeta, ls_meta_, physical_checkpoint_scn_);
+OB_SERIALIZE_MEMBER(ObStandbyLSViewMeta, ls_meta_, physical_checkpoint_scn_,
+                    transaction_checkpoint_bytes_);
+
+namespace {
+constexpr size_t TRANSACTION_CHECKPOINT_FRAME_BYTES = 1024 * 1024;
+
+class TabletImageSender final : public tablet_storage_rs::ITabletImageWriter
+{
+public:
+  explicit TabletImageSender(const rpc::Writer &writer) : writer_(writer) {}
+
+  bool write_image_bytes(rust::Slice<const uint8_t> bytes) override
+  {
+    for (size_t offset = 0; offset < bytes.size();) {
+      const size_t length = std::min(TABLET_IMAGE_FRAME_BYTES, bytes.size() - offset);
+      if (!send(LSViewEntryType::RUST_TABLET_IMAGE,
+                reinterpret_cast<const char *>(bytes.data() + offset), length)) {
+        return false;
+      }
+      offset += length;
+    }
+    return true;
+  }
+
+  bool finish()
+  {
+    return send(LSViewEntryType::RUST_TABLET_END, nullptr, 0);
+  }
+
+private:
+  bool send(LSViewEntryType type, const char *data, size_t length)
+  {
+    if (writer_.cancelled()) {
+      return false;
+    }
+    rpc::Message message;
+    message.set_entry_type(static_cast<int32_t>(type));
+    if (length != 0) {
+      message.set_buf(data, length);
+    }
+    return writer_.write(message.take_frame());
+  }
+
+  const rpc::Writer &writer_;
+};
+
+int send_transaction_checkpoint(const rpc::Writer &writer, const std::vector<uint8_t> &image)
+{
+  for (size_t offset = 0; offset < image.size();) {
+    if (writer.cancelled()) {
+      return OB_CANCELED;
+    }
+    const size_t bytes = std::min(TRANSACTION_CHECKPOINT_FRAME_BYTES, image.size() - offset);
+    rpc::Message response;
+    response.set_entry_type(static_cast<int32_t>(LSViewEntryType::TRANSACTION_CHECKPOINT));
+    response.set_buf(reinterpret_cast<const char *>(image.data() + offset), bytes);
+    if (!writer.write(response.take_frame())) {
+      return OB_ERR_UNEXPECTED;
+    }
+    offset += bytes;
+  }
+  return OB_SUCCESS;
+}
+
+int receive_transaction_checkpoint(rpc::Reader &reader, uint64_t bytes, std::vector<uint8_t> &image)
+{
+  if (bytes > image.max_size()) {
+    return OB_SIZE_OVERFLOW;
+  }
+  while (image.size() < bytes) {
+    rpc::Message response;
+    if (!reader.read(response)) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto payload = response.buf();
+    if (response.entry_type() != static_cast<int32_t>(LSViewEntryType::TRANSACTION_CHECKPOINT)
+        || payload.empty()
+        || payload.size() > TRANSACTION_CHECKPOINT_FRAME_BYTES
+        || payload.size() > bytes - image.size()) {
+      return OB_INVALID_DATA;
+    }
+    image.insert(image.end(), payload.begin(), payload.end());
+  }
+  return OB_SUCCESS;
+}
+} // namespace
 
 StandbyPromotionBoundary::StandbyPromotionBoundary()
   : origin_(), cutover_scn_(), source_chain_()
@@ -431,14 +518,15 @@ int StandbyRpcService::fetch_ls_view(
     };
 
     auto fill_tablet_meta_f = [&writer, &total_tablet_count]
-        (const obcall::ObCopyTabletInfo &tablet_info)->int {
+        (const obcall::ObCopyTabletInfo &tablet_info, bool native_storage)->int {
       int ret = OB_SUCCESS;
       if (writer->cancelled()) {
         ret = OB_CANCELED;
         LOG_WARN("client cancelled fetch_ls_view request", K(ret));
       } else {
         rpc::Message response;
-        response.set_entry_type(static_cast<int32_t>(LSViewEntryType::TABLET_INFO));
+        response.set_entry_type(static_cast<int32_t>(
+            native_storage ? LSViewEntryType::RUST_TABLET_INFO : LSViewEntryType::TABLET_INFO));
         if (OB_FAIL(serialize_message(tablet_info, &response))) {
           LOG_ERROR("failed to serialize ObCopyTabletInfo", K(ret), K(tablet_info));
         } else if (!writer->write(response.take_frame())) {
@@ -462,22 +550,35 @@ int StandbyRpcService::fetch_ls_view(
       LOG_WARN("log stream should not be NULL", K(ret), KP(ls), K(ls_id));
     } else {
       ObStandbyLSViewMeta ls_view_meta;
+      std::vector<uint8_t> transaction_checkpoint;
+      std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> retention;
       ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
-      if (OB_FAIL(ls->get_physical_restore_base(
-              ls_view_meta.ls_meta_, ls_view_meta.physical_checkpoint_scn_))) {
+      if (OB_FAIL(ls->get_log_handler()->retain_wal_base(retention))) {
+        LOG_WARN("failed to retain source WAL while streaming LS view", K(ret), K(ls_id));
+      } else if (OB_FAIL(ls->get_physical_restore_base(
+              ls_view_meta.ls_meta_, ls_view_meta.physical_checkpoint_scn_, transaction_checkpoint))) {
         LOG_WARN("failed to get physical restore base", K(ret), K(ls_id));
+      } else if (FALSE_IT(ls_view_meta.transaction_checkpoint_bytes_ = transaction_checkpoint.size())) {
       } else if (!ls_view_meta.is_valid()) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("invalid standby ls view meta", K(ret), K(ls_view_meta));
       } else if (OB_FAIL(fill_ls_meta_f(ls_view_meta))) {
         LOG_WARN("failed to stream ls meta", K(ret), K(ls_id));
+      } else if (OB_FAIL(send_transaction_checkpoint(*writer, transaction_checkpoint))) {
+        LOG_WARN("failed to stream transaction checkpoint", K(ret), K(ls_id));
       } else if (OB_FAIL(ls->build_tablet_iter(tablet_iter))) {
         LOG_WARN("failed to build tablet iterator", K(ret), K(ls_id));
+      }
+      const auto position = transaction::transaction_rs::inspect_transaction_checkpoint(
+          {transaction_checkpoint.data(), transaction_checkpoint.size()});
+      if (OB_SUCC(ret) && position.code != transaction::transaction_rs::Code::Ok) {
+        ret = OB_CHECKSUM_ERROR;
       }
 
       while (OB_SUCC(ret)) {
         ObTabletHandle tablet_handle;
         ObTablet *tablet = nullptr;
+        const tablet_storage_rs::StoreHandle *native_store = nullptr;
         obcall::ObCopyTabletInfo tablet_info;
         if (OB_FAIL(tablet_iter.get_next_tablet(tablet_handle))) {
           if (OB_ITER_END == ret) {
@@ -490,6 +591,9 @@ int StandbyRpcService::fetch_ls_view(
           ret = OB_ERR_UNEXPECTED;
           LOG_WARN("source tablet is null", K(ret), K(tablet_handle));
         } else if (FALSE_IT(tablet_info.tablet_id_ = tablet->get_tablet_meta().tablet_id_)) {
+        } else if (!tablet->is_empty_shell() && !tablet_info.tablet_id_.is_ls_inner_tablet()
+            && STORAGE_META_SERVICE.may_have_native_tablets()
+            && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_info.tablet_id_, native_store))) {
         } else if (FALSE_IT(tablet_info.status_ = ObCopyTabletStatus::TABLET_EXIST)) {
         } else if (FALSE_IT(tablet_info.version_ = DATA_CURRENT_VERSION)) {
         } else if (OB_FAIL(tablet_info.param_.build_from_tablet(*tablet))) {
@@ -497,8 +601,18 @@ int StandbyRpcService::fetch_ls_view(
         } else if (!view->tablets_.emplace(tablet_info.tablet_id_.id(), tablet_handle).second) {
           ret = OB_ERR_UNEXPECTED;
           LOG_WARN("duplicate tablet in physical copy view", K(ret), K(tablet_info.tablet_id_));
-        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info))) {
+        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info, native_store != nullptr))) {
           LOG_WARN("failed to stream source tablet meta", K(ret), K(tablet_info));
+        } else if (native_store != nullptr) {
+          TabletImageSender sender(*writer);
+          const auto status = native_store->export_tablet_image(
+              tablet_info.tablet_id_.id(), position.replay_scn, position.replay_lsn, sender);
+          if (status.storage != tablet_storage_rs::StorageCode::Ok) {
+            ret = status.storage == tablet_storage_rs::StorageCode::Invalid ? OB_EAGAIN : OB_IO_ERROR;
+            LOG_WARN("failed to export Rust tablet image", KR(ret), K(tablet_info.tablet_id_));
+          } else if (!sender.finish()) {
+            ret = OB_CANCELED;
+          }
         }
       }
     }
@@ -937,6 +1051,39 @@ int StandbyRpcService::fetch_log(
     return ret;
   }
 
+  if (request->retain_base()) {
+    if (request->start_lsn() != 0 || request->max_bytes() != 0) {
+      return OB_INVALID_ARGUMENT;
+    }
+    std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> lease;
+    SERVER_MODULE_SCOPE {
+      ObLS *ls = nullptr;
+      auto *service = share::server_service<ObLSService>();
+      if (OB_ISNULL(service)) {
+        ret = OB_NOT_INIT;
+      } else if (OB_FAIL(service->get_ls(ls))) {
+      } else if (OB_ISNULL(ls)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ls->get_log_handler()->retain_wal_base(lease))) {
+        LOG_WARN("failed to retain WAL for standby bootstrap", K(ret));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      rpc::Message response;
+      response.set_base_retained();
+      if (!writer->write(response.take_frame())) {
+        ret = OB_CANCELED;
+      } else {
+        LOG_INFO("standby bootstrap WAL lease acquired");
+        const bool expired = writer->wal_lease_expired();
+        lease.reset();
+        ret = expired ? OB_TIMEOUT : OB_SUCCESS;
+        LOG_INFO("standby bootstrap WAL lease released", K(expired));
+      }
+    }
+    return ret;
+  }
+
   const wal::LSN start_lsn(request->start_lsn());
   int64_t sent_bytes = 0;
   if (request->max_bytes() > MAX_FETCH_BYTES) {
@@ -950,8 +1097,8 @@ int StandbyRpcService::fetch_log(
       ObLSService *ls_service = share::server_service<ObLSService>();
       ObLS *ls = nullptr;
       logservice::ObLogHandler *log_handler = nullptr;
-      wal::LSN begin_lsn;
-      wal::LSN end_lsn;
+      std::optional<::rust::Box<wal::wal_rs::Stream>> stream;
+      std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> retention;
       wal::GroupIterator iterator;
       if (OB_ISNULL(ls_service)) {
         ret = OB_ERR_UNEXPECTED;
@@ -961,25 +1108,18 @@ int StandbyRpcService::fetch_log(
       } else if (OB_ISNULL(ls) || OB_ISNULL(log_handler = ls->get_log_handler())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("log stream or handler is null", K(ret), KP(ls), KP(log_handler));
-      } else if (request->max_bytes() > 0
-                 && OB_FAIL(log_handler->get_base_lsn(begin_lsn))) {
-        LOG_WARN("failed to get source log begin lsn", K(ret), K(start_lsn));
-      } else if (request->max_bytes() > 0
-                 && OB_FAIL(log_handler->get_end_lsn(end_lsn))) {
-        LOG_WARN("failed to get source log end lsn", K(ret), K(start_lsn));
-      } else if (request->max_bytes() > 0 && start_lsn < begin_lsn) {
-        ret = OB_ERR_OUT_OF_LOWER_BOUND;
-        LOG_ERROR("standby requested logs older than the retained source history",
-            K(ret), K(start_lsn), K(begin_lsn));
-      } else if (request->max_bytes() > 0 && start_lsn > end_lsn) {
-        ret = OB_ERR_OUT_OF_UPPER_BOUND;
-        LOG_ERROR("standby requested logs beyond the source end",
-            K(ret), K(start_lsn), K(end_lsn));
-      }
-      if (OB_SUCC(ret) && request->max_bytes() > 0 && start_lsn < end_lsn
-          && OB_FAIL(log_handler->seek(start_lsn, iterator))) {
-        LOG_ERROR("source log range contains an unreadable gap",
-            K(ret), K(start_lsn), K(begin_lsn), K(end_lsn));
+      } else if (request->max_bytes() > 0) {
+        if (OB_FAIL(log_handler->clone_wal_stream(stream))) {
+          LOG_WARN("failed to open source WAL for standby fetch", K(ret), K(start_lsn));
+        } else {
+          retention.emplace(wal::wal_rs::retain_for_read_ffi(**stream, start_lsn.val_));
+          ret = wal::from_rust_code(wal::wal_rs::read_retention_status_ffi(**retention));
+          if (OB_FAIL(ret)) {
+            LOG_WARN("failed to retain source WAL for standby fetch", K(ret), K(start_lsn));
+          } else if (OB_FAIL(iterator.init(wal::wal_rs::cursor_ffi(**stream, start_lsn.val_, true)))) {
+            LOG_WARN("failed to open retained source WAL cursor", K(ret), K(start_lsn));
+          }
+        }
       }
       while (OB_SUCC(ret) && iterator.is_inited()
              && sent_bytes < static_cast<int64_t>(request->max_bytes())) {
@@ -1359,6 +1499,29 @@ int StandbyRpcClient::fetch_standby_wal_base_info(
   return ret;
 }
 
+int StandbyRpcClient::retain_source_wal(std::unique_ptr<rpc::Reader> &lease)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  rpc::Message request;
+  request.set_retain_base();
+  auto reader = rpc_client_.stream(rpc::Method::fetch_log, request);
+  if (reader == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  rpc::Message response;
+  if (!reader->read(response)) {
+    const int status = reader->finish();
+    return status == OB_SUCCESS ? OB_ERR_UNEXPECTED : status;
+  }
+  if (!response.base_retained()) {
+    return OB_INVALID_DATA;
+  }
+  lease = std::move(reader);
+  return OB_SUCCESS;
+}
+
 int StandbyRpcClient::fetch_log(
     const wal::LSN &start_lsn,
     const int64_t max_bytes,
@@ -1639,9 +1802,11 @@ int StandbyRpcClient::init_ls_view_stream(
     const share::ObTaskId &copy_view_id,
     ObLSMeta &ls_meta,
     share::SCN &physical_checkpoint_scn,
+    std::vector<uint8_t> &transaction_checkpoint,
     restore::ObRestoreHelperLSViewCtx &ls_view_ctx)
 {
   int ret = OB_SUCCESS;
+  transaction_checkpoint.clear();
   {
     StandbyRpcClient rpc_client;
     if (OB_FAIL(rpc_client.init(src_addr, timeout, rpc_tls_enabled))) {
@@ -1666,6 +1831,9 @@ int StandbyRpcClient::init_ls_view_stream(
       } else if (!ls_view_meta.is_valid()) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("invalid standby ls view meta", K(ret), K(ls_view_meta));
+      } else if (OB_FAIL(receive_transaction_checkpoint(*ls_view_ctx.ls_view_reader_,
+                       ls_view_meta.transaction_checkpoint_bytes_, transaction_checkpoint))) {
+        LOG_WARN("failed to receive transaction checkpoint", K(ret), K(ls_view_meta));
       } else {
         ls_meta = ls_view_meta.ls_meta_;
         physical_checkpoint_scn = ls_view_meta.physical_checkpoint_scn_;

@@ -1,0 +1,29 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rust_crates//:crates.bzl", "all_crate_deps", "crate_edition")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+exports_files(
+    ["src/bridge.rs", "include/index_range_reader.h", "include/tablet_image_stream.h"],
+    visibility = ["//rust:__pkg__"],
+)
+
+rust_library(
+    name = "tablet_storage",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = crate_edition(),
+    crate_features = ["cxx-bridge"],
+    deps = all_crate_deps(normal = True) + [
+        "//rust/file-io:file_io",
+        "//rust/kv",
+        "//rust/transaction",
+    ],
+    tags = ["no-remote"],
+)
+
+rust_test(
+    name = "tablet_storage_test",
+    crate = ":tablet_storage",
+    deps = ["//rust/wal"],
+)

@@ -19,11 +19,9 @@
 
 #include "data_plane/access/ob_tablet_scan.h"
 #include "share/ob_est_row_count_record.h"
-#include "data_plane/ob_i_dml_service.h"
 #include "data_plane/ob_i_optimizer_storage_service.h"
 #include "data_plane/ob_i_range_service.h"
 #include "data_plane/ob_i_storage_estimator.h"
-#include "data_plane/ob_i_write_context_service.h"
 #include "storage/ls/ob_ls_tablet_service.h"
 #include "storage/access/ob_table_scan_range.h"
 
@@ -37,7 +35,7 @@ class ObNewRowIterator;
 }
 namespace transaction
 {
-class ObTxDesc;
+class ObTxReadSnapshot;
 }
 namespace storage
 {
@@ -69,11 +67,9 @@ private:
 };
 
 class ObAccessService : public common::ObITabletScan,
-                        public data_plane::ObIDmlService,
                         public data_plane::ObIOptimizerStorageService,
                         public data_plane::ObIRangeService,
-                        public data_plane::ObIStorageEstimator,
-                        public data_plane::ObIWriteContextService
+                        public data_plane::ObIStorageEstimator
 {
 public:
   ObAccessService();
@@ -81,34 +77,22 @@ public:
   int init(ObLSService *ls_service, storage_io::BlockOwner &blocks);
 
   void destroy();
+
+  int probe_insert_base(const common::ObTabletID &tablet_id,
+                        const transaction::ObTxReadSnapshot &snapshot,
+                        int64_t deadline_us,
+                        const common::ObIArray<blocksstable::ObDatumRowkey> &keys,
+                        const common::ObIArray<share::schema::ObColDesc> &columns,
+                        bool unique_keys_reserved,
+                        ObTabletTableIterator &pinned,
+                        TabletPhysicalRead &read,
+                        uint64_t &upper_version,
+                        uint64_t &physical_after, uint64_t &physical_through,
+                        common::ObIArray<uint8_t> &present,
+                        bool &needs_unique_key_reservation, bool base_row_inserted = false);
 public:
-  // pre_check_lock
-  // @param [in] tx_desc, the trans context.
-  // @param [in] param, contain all the check parameters.
-  int pre_check_lock(
-      transaction::ObTxDesc &tx_desc,
-      const transaction::tablelock::ObLockParam &param);
-  // lock obj
-  // @param [in] tx_desc, the trans context.
-  // @param [in] param, contain all the lock parameters.
-  int lock_obj(
-      transaction::ObTxDesc &tx_desc,
-      const transaction::tablelock::ObLockParam &param);
-  // unlock obj
-  // @param [in] tx_desc, the trans context.
-  // @param [in] param, contain all the unlock parameters.
-  int unlock_obj(
-      transaction::ObTxDesc &tx_desc,
-      const transaction::tablelock::ObLockParam &param);
-  // replace lock of obj
-  // @param [in] tx_desc, the trans context.
-  // @param [in] lock_param, contain all the parameters of previous lock, and lock_owner / lock_mode of new lock
-  int replace_obj_lock(
-      transaction::ObTxDesc &tx_desc,
-      const transaction::tablelock::ObReplaceLockParam &lock_param);
-  int add_lock_into_queue(transaction::ObTxDesc &tx_desc,
-                          const transaction::tablelock::ObLockParam &param);
   // ObITabletScan interface
+  int count_tablet_rows(const ObTableScanParam &param, int64_t &rows) override;
   virtual int table_scan(
       ObVTableScanParam &vparam,
       ObNewRowIterator *&result) override;
@@ -130,136 +114,14 @@ public:
       const int64_t expected_task_count,
       common::ObIAllocator &allocator,
       common::ObArrayArray<ObStoreRange> &multi_range_split_array) override;
-  int get_write_store_ctx_guard(
-      const int64_t timeout,
-      transaction::ObTxDesc &tx_desc,
-      const transaction::ObTxReadSnapshot &snapshot,
-      const int16_t branch_id,
-      concurrent_control::ObWriteFlag &write_flag,
-      ObStoreCtxGuard &ctx_guard,
-      const transaction::ObTxSEQ &spec_seq_no = transaction::ObTxSEQ::INVL());
-  int acquire_write_context(
-      const int64_t timeout,
-      transaction::ObTxDesc &tx_desc,
-      const transaction::ObTxReadSnapshot &snapshot,
-      const int16_t branch_id,
-      concurrent_control::ObWriteFlag &write_flag,
-      data_plane::ObWriteContext &write_context) override;
-
-  // DML interface
-  int prepare_execution(
-      const data_plane::ObDmlWriteSpec &write_spec,
-      const data_plane::ObDmlTablePlan &table_plan,
-      const transaction::ObTxReadSnapshot &snapshot,
-      common::ObIAllocator &allocator,
-      const data_plane::ObWriteContext &write_context,
-      const concurrent_control::ObWriteFlag &write_flag,
-      data_plane::ObDmlExecution &execution) override;
-  int delete_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows) override;
-  int put_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows) override;
-  int insert_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows) override;
-  int insert_rows_fetch_duplicates(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const common::ObIArray<uint64_t> &column_ids,
-      const common::ObIArray<uint64_t> &duplicated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      const data_plane::ObDuplicateReturnMode return_mode,
-      int64_t &affected_rows,
-      blocksstable::ObDatumRowIterator *&duplicated_rows) override;
-  void free_duplicate_rows_iterator(
-      blocksstable::ObDatumRowIterator *iterator) override;
-  int update_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const common::ObIArray<uint64_t> &column_ids,
-      const common::ObIArray<uint64_t> &updated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows) override;
-  int lock_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const data_plane::ObDmlExecution &execution,
-      const int64_t abs_lock_timeout,
-      const data_plane::ObRowLockMode lock_mode,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows) override;
-
-  // Concrete overloads remain available to Storage-owned jobs.
-  int delete_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int put_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int insert_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int insert_rows_with_fetch_dup(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      const common::ObIArray<uint64_t> &duplicated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      const ObInsertFlag flag,
-      int64_t &affected_rows,
-      blocksstable::ObDatumRowIterator *&duplicated_rows);
-  int update_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const common::ObIArray<uint64_t> &column_ids,
-      const common::ObIArray< uint64_t> &updated_column_ids,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
-  int lock_rows(
-      const common::ObTabletID &tablet_id,
-      transaction::ObTxDesc &tx_desc,
-      const ObDMLBaseParam &dml_param,
-      const int64_t abs_lock_timeout, /* -1: undefined, 0: nowait */
-      const ObLockFlag lock_flag,
-      blocksstable::ObDatumRowIterator *row_iter,
-      int64_t &affected_rows);
   int estimate_row_count(
       const ObTableScanParam &param,
       const ObTableScanRange &scan_range,
       const int64_t timeout_us,
       ObIArray<ObEstRowCountRecord> &est_records,
       int64_t &logical_row_count,
-      int64_t &physical_row_count) const;
+      int64_t &physical_row_count,
+      bool *lower_bound = nullptr) const;
   int estimate_row_count_for_batch(
       ObTableScanParam &param,
       const common::ObSimpleBatch &batch,
@@ -267,7 +129,8 @@ public:
       const int64_t timeout_us,
       common::ObIArray<common::ObEstRowCountRecord> &est_records,
       int64_t &logical_row_count,
-      int64_t &physical_row_count) const override;
+      int64_t &physical_row_count,
+      bool &lower_bound) const override;
   int estimate_block_count_and_row_count(
       const common::ObTabletID &tablet_id,
       const int64_t timeout_us,
@@ -287,28 +150,9 @@ public:
   int scan_block_stat(ObBlockStatScanParam &scan_param, ObBlockStatIterator &iter);
 
 protected:
-  int check_memstore_limit_(bool &is_out_of_mem);
-  int get_write_store_ctx_guard_(
-      const int64_t timeout,
-      transaction::ObTxDesc &tx_desc,
-      const transaction::ObTxReadSnapshot &snapshot,
-      const int16_t branch_id,
-      const concurrent_control::ObWriteFlag write_flag,
-      ObStoreCtxGuard &ctx_guard,
-      const transaction::ObTxSEQ &spec_seq_no = transaction::ObTxSEQ::INVL());
   int check_read_allowed_(
       const common::ObTabletID &tablet_id,
-      const ObStoreAccessType access_type,
       const ObTableScanParam &scan_param,
-      ObTabletHandle &tablet_handle,
-      ObStoreCtxGuard &ctx_guard,
-      share::SCN user_specified_snapshot);
-  int check_write_allowed_(
-      const common::ObTabletID &tablet_id,
-      const ObStoreAccessType access_type,
-      const ObDMLBaseParam &dml_param,
-      const int64_t lock_wait_timeout_ts,
-      transaction::ObTxDesc &tx_desc,
       ObTabletHandle &tablet_handle,
       ObStoreCtxGuard &ctx_guard);
   int construct_store_ctx_other_variables_(
@@ -318,10 +162,6 @@ protected:
       const share::SCN &snapshot,
       ObTabletHandle &tablet_handle,
       ObStoreCtxGuard &ctx_guard);
-  static OB_INLINE int64_t get_lock_wait_timeout_(const int64_t abs_lock_timeout, const int64_t stmt_timeout)
-  {
-    return (abs_lock_timeout < 0 ? stmt_timeout : (abs_lock_timeout > stmt_timeout ? stmt_timeout : abs_lock_timeout));
-  }
 
 private:
   int do_table_scan_(

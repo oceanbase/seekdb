@@ -17,10 +17,13 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_micro_block_row_scanner.h"
 #include "data_plane/access/ob_micro_block_filter.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "storage/ls/ob_ls.h"
 #include "storage/access/ob_aggregate_base.h"
 #include "storage/access/ob_block_batched_row_store.h"
-#include "storage/memtable/ob_row_conflict_handler.h"
-#include "storage/compaction/ob_compaction_trans_cache.h"
+#include "storage/ob_i_store.h"
+#include "storage/ls/ob_ls.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "storage/truncate_info/ob_truncate_partition_filter.h"
 #include "storage/truncate_info/ob_truncate_filter_evaluator.h"
 
@@ -1050,7 +1053,6 @@ void ObMultiVersionMicroBlockRowScanner::reuse()
   finish_scanning_cur_rowkey_ = true;
   is_last_multi_version_row_ = true;
   read_row_direct_flag_ = false;
-  skip_running_tx_ = false;
 }
 
 
@@ -1066,12 +1068,7 @@ int ObMultiVersionMicroBlockRowScanner::switch_context(
   } else if (OB_FAIL(nop_pos_.init(allocator_, read_info_->get_request_count()))) {
   } else {
     cell_cnt_ = read_info_->get_request_count();
-    trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
-        read_info_->get_schema_rowkey_count(), true);
-    sql_sequence_col_idx_ = ObMultiVersionRowkeyHelpper::get_sql_sequence_col_store_index(
-        read_info_->get_schema_rowkey_count(), true);
     version_range_ = context.trans_version_range_;
-    skip_running_tx_ = context.query_flag_.is_skip_running_tx();
   }
   return ret;
 }
@@ -1091,14 +1088,7 @@ int ObMultiVersionMicroBlockRowScanner::init(
     } else if (OB_FAIL(nop_pos_.init(allocator_, max_cell_cnt))) {
     } else if (OB_FAIL(tmp_row_.init(allocator_, max_cell_cnt))) {
     } else {
-      trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
-          read_info_->get_schema_rowkey_count(), true);
-      sql_sequence_col_idx_ = ObMultiVersionRowkeyHelpper::get_sql_sequence_col_store_index(
-          read_info_->get_schema_rowkey_count(), true);
-    }
-    if (OB_SUCC(ret)) {
       version_range_ = context.trans_version_range_;
-      skip_running_tx_ = context.query_flag_.is_skip_running_tx();
       is_inited_ = true;
     }
   }
@@ -1150,6 +1140,8 @@ int ObMultiVersionMicroBlockRowScanner::open(
 int ObMultiVersionMicroBlockRowScanner::inner_get_next_row(const ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
+  row_.have_uncommited_row_ = false;
+  row_.snapshot_version_ = 0;
   if (can_ignore_multi_version_) { // TODO(yuanzhe) refactor blockscan opt of multi version sstable
     if (OB_FAIL(ObIMicroBlockRowScanner::inner_get_next_row(row))) {
       if (OB_UNLIKELY(OB_ITER_END != ret)) {
@@ -1190,7 +1182,6 @@ int ObMultiVersionMicroBlockRowScanner::inner_get_next_row_impl(const ObDatumRow
   bool final_result = false;
   // TRUE:For reverse scanning, if this micro_block has the last row of the previous rowkey
   bool found_first_row = false;
-  bool have_uncommited_row = false;
   const ObDatumRow *multi_version_row = NULL;
   ret_row = NULL;
 
@@ -1210,7 +1201,7 @@ int ObMultiVersionMicroBlockRowScanner::inner_get_next_row_impl(const ObDatumRow
           if (OB_UNLIKELY(OB_ITER_END != ret)) {
           }
         }
-      } else if (OB_FAIL(inner_inner_get_next_row(multi_version_row, version_fit, final_result, have_uncommited_row))) {
+      } else if (OB_FAIL(inner_inner_get_next_row(multi_version_row, version_fit, final_result))) {
         if (OB_UNLIKELY(OB_ITER_END != ret)) {
         }
       }
@@ -1222,9 +1213,6 @@ int ObMultiVersionMicroBlockRowScanner::inner_get_next_row_impl(const ObDatumRow
         } else {
           if (OB_NOT_NULL(context_)) {
             ++context_->table_store_stat_.physical_read_cnt_;
-          }
-          if (have_uncommited_row) {
-            row_.set_have_uncommited_row();
           }
         }
       }
@@ -1401,10 +1389,9 @@ int ObMultiVersionMicroBlockRowScanner::inner_get_next_row_directly(
 }
 
 int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
-    const ObDatumRow *&ret_row, bool &version_fit, bool &final_result, bool &have_uncommitted_row)
+    const ObDatumRow *&ret_row, bool &version_fit, bool &final_result)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   ret_row = nullptr;
   version_fit = false;
   final_result = false;
@@ -1414,9 +1401,7 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
   } else {
     MicroBlockRowMeta row_meta;
     int64_t trans_version = 0;
-    int64_t sql_sequence = 0;
-    if (OB_FAIL(check_trans_version(final_result, version_fit, have_uncommitted_row, trans_version, sql_sequence, current_, row_meta))) {
-    } else if (OB_FAIL(check_foreign_key(trans_version, sql_sequence, row_meta))) {
+    if (OB_FAIL(check_trans_version(final_result, version_fit, trans_version, current_, row_meta))) {
     } else {
       is_last_multi_version_row_ = row_meta.get_row_multi_version_flag().is_last_multi_version_row();
     }
@@ -1431,17 +1416,12 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
           row = &tmp_row_;
         }
         if (OB_FAIL(reader_->get_row(current_, *row))) {
-        } else if (row->row_flag_.is_lock()) {
-          if (OB_FAIL(ObLockRowChecker::check_lock_row_valid(*row, *read_info_))) {
-          } else if (row->is_uncommitted_row()) {
-            version_fit = false;
-            row->row_flag_.set_flag(ObDmlFlag::DF_NOT_EXIST);
-          }
+        } else if (row->row_flag_.is_lock() &&
+                   OB_FAIL(ObLockRowChecker::check_lock_row_valid(*row, *read_info_))) {
         }
         if (OB_SUCC(ret) && version_fit) {
           if (OB_INVALID_INDEX != read_info_->get_trans_col_index()
               && transaction::is_effective_trans_version(trans_version)) {
-            // only uncommitted row need to be set, committed row set in row reader
             int64_t trans_idx = read_info_->get_trans_col_index();
             if (OB_UNLIKELY(trans_idx >= row->count_ || 0 >= trans_version)) {
               ret = OB_ERR_UNEXPECTED;
@@ -1458,13 +1438,9 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
             }
           }
           if (OB_SUCC(ret)) {
-            if (!row->mvcc_row_flag_.is_uncommitted_row()
-                || transaction::is_effective_trans_version(trans_version)) {
-              row->snapshot_version_ = 0;
-              row->trans_id_.reset();
-            } else { // uncommitted row
-              row->snapshot_version_ = INT64_MAX;
-            }
+            row->snapshot_version_ = trans_version == INT64_MAX ? INT64_MAX : 0;
+            row->have_uncommited_row_ = row->is_uncommitted_row();
+            row->trans_id_.reset();
             ret_row = row;
           }
         }
@@ -1481,144 +1457,65 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
 int ObMultiVersionMicroBlockRowScanner::check_trans_version(
     bool &final_result,
     bool &version_fit,
-    bool &have_uncommited_row,
     int64_t &trans_version,
-    int64_t &sql_sequence,
     const int64_t index,
     MicroBlockRowMeta &row_meta)
 {
   int ret = OB_SUCCESS;
+  int64_t sql_sequence = 0;
   ObMultiVersionRowFlag flag;
   bool is_ghost_row_flag = false;
   const int64_t snapshot_version = context_->trans_version_range_.snapshot_version_;
-  memtable::ObMvccAccessCtx &acc_ctx = context_->store_ctx_->mvcc_acc_ctx_;
 
   if (OB_FAIL(reader_->get_multi_version_info(
-              index,
-              read_info_->get_schema_rowkey_count(),
-              row_meta,
-              trans_version,
-              sql_sequence))) {
+              index, read_info_->get_schema_rowkey_count(), row_meta, trans_version, sql_sequence))) {
   } else if (FALSE_IT(flag = row_meta.get_row_multi_version_flag())) {
+  } else if (OB_UNLIKELY(flag.is_uncommitted_row())) {
+    const int64_t id = row_meta.get_trans_id();
+    final_result = flag.is_last_multi_version_row();
+    trans_version = 0;
+    if (id <= 0 || sql_sequence <= 0) {
+      ret = OB_INVALID_DATA;
+    } else if (context_->pending_row_read_ != nullptr) {
+      ret = context_->pending_row_read_->resolve_pending_row(id, sql_sequence, trans_version);
+    } else if (context_->store_ctx_ == nullptr || context_->store_ctx_->ls_ == nullptr) {
+      ret = OB_NOT_INIT;
+    } else {
+      // Forks and storage-internal reads have a committed snapshot only.
+      bool active = false;
+      ret = context_->store_ctx_->ls_->resolve_pending_row(id, sql_sequence, active, trans_version);
+    }
+    if (OB_SUCC(ret)) {
+      version_fit = trans_version == INT64_MAX || (trans_version > version_range_.base_version_
+          && trans_version <= snapshot_version);
+      if (trans_version != INT64_MAX && trans_version > snapshot_version
+          && (context_->query_flag_.is_snapshot_opt() || context_->query_flag_.is_for_foreign_key_check())) {
+        ret = OB_TRANSACTION_SET_VIOLATION;
+      }
+    }
   } else if (OB_FAIL(ObGhostRowUtil::is_ghost_row(flag, is_ghost_row_flag))) {
   } else {
     final_result = flag.is_last_multi_version_row();
-
-    if (OB_UNLIKELY(is_ghost_row_flag)) {
-      // Case1: Data is ghost row, and it means no valid value for the row, so
-      //        we can skip it
+    if (is_ghost_row_flag) {
       version_fit = false;
-    } else if (flag.is_uncommitted_row()) {
-      have_uncommited_row = true;  // TODO @lvling check transaction status instead
-      transaction::ObTxSEQ tx_sequence = transaction::ObTxSEQ::cast_from_int(sql_sequence);
-      // Case2: Data is uncommitted, so we use the txn state cache or txn
-      //        table to decide whether uncommitted txns are readable
-      compaction::ObMergeCachedTransState trans_state;
+    } else if (context_->query_flag_.iter_uncommitted_row()) {
+      version_fit = true;
+    } else if (trans_version <= version_range_.base_version_) {
+      version_fit = false;
+      final_result = true;
+    } else if (trans_version > snapshot_version) {
+      version_fit = false;
       if (OB_NOT_NULL(context_->get_mds_collector())) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("meet uncommitted row in mds query", KR(ret), K(flag), KPC(context_->get_mds_collector()));
-      } else if (OB_NOT_NULL(context_->trans_state_mgr_) &&
-                 OB_SUCCESS == context_->trans_state_mgr_->get_trans_state(
-                     transaction::ObTransID(row_meta.get_trans_id()), tx_sequence, trans_state)) {
-        version_fit = trans_state.can_read_;
-        trans_version = trans_state.trans_version_;
-
-        if (transaction::is_effective_trans_version(trans_version)
-            && trans_version <= version_range_.base_version_) {
-          version_fit = false;
-          final_result = true;
-        } else if (skip_running_tx_ && ObTxData::RUNNING == trans_state.trans_state_) {
-          version_fit = false;
-        }
-      } else {
-        transaction::ObLockForReadArg lock_for_read_arg(
-          acc_ctx,
-          transaction::ObTransID(row_meta.get_trans_id()),
-          tx_sequence,
-          context_->query_flag_.read_latest_,
-          context_->query_flag_.iter_uncommitted_row(),
-          sstable_->get_end_scn());
-
-        if (OB_FAIL(lock_for_read(lock_for_read_arg,
-                                  version_fit,
-                                  trans_version))) {
-        } else if (transaction::is_effective_trans_version(trans_version)
-                    && trans_version <= version_range_.base_version_) {
-          version_fit = false;
-          final_result = true;
-        } else if (skip_running_tx_) {
-          int64_t tx_state = ObTxData::MAX_STATE_CNT;
-          share::SCN scn_commit_trans_version = SCN::max_scn();
-          storage::ObTxTableGuards &tx_table_guards = acc_ctx.get_tx_table_guards();
-          if (OB_FAIL(tx_table_guards.get_tx_state_with_scn(
-              transaction::ObTransID(row_meta.get_trans_id()),
-              context_->merge_scn_,
-              tx_state,
-              scn_commit_trans_version))) {
-          } else if (ObTxData::RUNNING == tx_state) {
-            version_fit = false;
-          }
-        }
+        context_->get_mds_collector()->exist_new_committed_node_ = true;
       }
     } else {
-      // Case3: Data is committed, so we use the version on the data to decide
-      //        whether uncommitted txns are readable
-      if (context_->query_flag_.iter_uncommitted_row()) {
-        version_fit = true;
-      } else if (trans_version <= version_range_.base_version_) {
-        // filter multi version row whose trans version is smaller than base_version
-        version_fit = false;
-        final_result = true;
-      } else if (trans_version > snapshot_version) {
-        // filter multi version row whose trans version is larger than snapshot_version
-        version_fit = false;
-        if (OB_NOT_NULL(context_->get_mds_collector())) {
-          context_->get_mds_collector()->exist_new_committed_node_ = true;
-          LOG_TRACE("exist new committed node", KR(ret), K(trans_version), K(snapshot_version), KPC(context_->get_mds_collector()));
-        }
-      } else {
-        version_fit = true;
-      }
+      version_fit = true;
     }
-  }
-  return ret;
-}
-
-int ObMultiVersionMicroBlockRowScanner::check_foreign_key(
-  const int64_t trans_version,
-  const int64_t sql_sequence,
-  const MicroBlockRowMeta &row_meta)
-{
-  int ret = OB_SUCCESS;
-  ObStoreRowLockState lock_state;
-  const int64_t snapshot_version = context_->trans_version_range_.snapshot_version_;
-  memtable::ObMvccAccessCtx &acc_ctx = context_->store_ctx_->mvcc_acc_ctx_;
-  bool is_snapshot_opt = context_->query_flag_.is_snapshot_opt();
-  bool is_for_fk_check = context_->query_flag_.is_for_foreign_key_check();
-  if ((is_snapshot_opt || is_for_fk_check) &&
-      OB_FAIL(ObRowConflictHandler::check_foreign_key_constraint_for_sstable(
-              acc_ctx.get_tx_table_guards(),
-              acc_ctx.get_tx_id(),
-              transaction::ObTransID(row_meta.get_trans_id()),
-              transaction::ObTxSEQ::cast_from_int(sql_sequence),
-              trans_version,
-              snapshot_version,
-              sstable_->get_end_scn(),
-              lock_state))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT == ret) {
-      int tmp_ret = OB_SUCCESS;
-      ObStoreRowkey store_rowkey;
-      ObDatumRowkeyHelper rowkey_helper;
-      if (OB_TMP_FAIL(get_store_rowkey(store_rowkey, rowkey_helper))) {
-      } else {
-        ObRowConflictHandler::post_row_read_conflict(
-                  acc_ctx,
-                  store_rowkey,
-                  lock_state,
-                  context_->tablet_id_,
-                  0, 0 /* these two params get from mvcc_row, and for statistics, so we ignore them */,
-                  sstable_->get_end_scn());
-      }
+    if ((context_->query_flag_.is_snapshot_opt() || context_->query_flag_.is_for_foreign_key_check())
+        && trans_version > snapshot_version) {
+      ret = OB_TRANSACTION_SET_VIOLATION;
+      LOG_WARN("committed SSTable row is newer than the transaction snapshot",
+               KR(ret), K(trans_version), K(snapshot_version));
     }
   }
   return ret;
@@ -1638,6 +1535,7 @@ int ObMultiVersionMicroBlockRowScanner::cache_cur_micro_row(const bool found_fir
         prev_micro_row_.row_flag_ = row_.row_flag_;
         prev_micro_row_.count_ = row_.count_;
         prev_micro_row_.have_uncommited_row_ = row_.have_uncommited_row_;
+        prev_micro_row_.snapshot_version_ = row_.snapshot_version_;
       }
       // The positive scan scans from new to old (trans_version is negative), so cur_row is older than prev_row
       // So just add the nop column (column for which the value has not been decided)
@@ -1667,6 +1565,7 @@ int ObMultiVersionMicroBlockRowScanner::cache_cur_micro_row(const bool found_fir
         prev_micro_row_.row_flag_ = row_.row_flag_;
         prev_micro_row_.count_ = row_.count_;
         prev_micro_row_.have_uncommited_row_ = row_.have_uncommited_row_;
+        prev_micro_row_.snapshot_version_ = row_.snapshot_version_;
         int64_t end_cell_pos = row_.count_;
         if (row_.row_flag_.is_delete()) {
           end_cell_pos = OB_INVALID_INDEX != read_info_->get_trans_col_index() ? read_info_->get_schema_rowkey_count() + 1 :
@@ -1683,6 +1582,7 @@ int ObMultiVersionMicroBlockRowScanner::cache_cur_micro_row(const bool found_fir
       prev_micro_row_.row_flag_ = row_.row_flag_;
       prev_micro_row_.count_ = row_.count_;
       prev_micro_row_.have_uncommited_row_ = row_.have_uncommited_row_;
+      prev_micro_row_.snapshot_version_ = row_.snapshot_version_;
       if (row_.row_flag_.is_delete()) {
         for (int64_t i = read_info_->get_schema_rowkey_count(); i < prev_micro_row_.count_; ++i) {
           prev_micro_row_.storage_datums_[i].set_nop();
@@ -1759,59 +1659,6 @@ int ObMultiVersionMicroBlockRowScanner::do_compact(
   return ret;
 }
 
-int ObMultiVersionMicroBlockRowScanner::lock_for_read(
-    const transaction::ObLockForReadArg &lock_for_read_arg,
-    bool &can_read,
-    int64_t &trans_version)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  SCN scn_trans_version = SCN::invalid_scn();
-  auto &tx_table_guards = context_->store_ctx_->mvcc_acc_ctx_.get_tx_table_guards();
-  int64_t cost_time = common::ObClockGenerator::getClock();
-
-  if (OB_FAIL(tx_table_guards.lock_for_read(lock_for_read_arg,
-                                            can_read,
-                                            scn_trans_version))) {
-  } else {
-    trans_version = scn_trans_version.get_val_for_tx();
-    if (OB_NOT_NULL(context_->trans_state_mgr_) &&
-      OB_TMP_FAIL(context_->trans_state_mgr_->add_trans_state(
-        lock_for_read_arg.data_trans_id_, lock_for_read_arg.data_sql_sequence_,
-        trans_version, ObTxData::MAX_STATE_CNT, can_read))) {
-      LOG_WARN("failed to add trans state to cache", K(tmp_ret),
-        "trans_id", lock_for_read_arg.data_trans_id_,
-        "sql_seq", lock_for_read_arg.data_sql_sequence_);
-    }
-  }
-  if (REACH_THREAD_TIME_INTERVAL(30 * 1000 * 1000 /*30s*/)) {
-    cost_time = common::ObClockGenerator::getClock() - cost_time;
-    if (cost_time > 10 * 1000 /*10ms*/) {
-      LOG_INFO("multi-ver row scanner lock for read", K(ret), K(cost_time));
-    }
-  }
-  return ret;
-}
-
-int ObMultiVersionMicroBlockRowScanner::get_store_rowkey(ObStoreRowkey &store_rowkey,
-                                                         ObDatumRowkeyHelper &rowkey_helper)
-{
-  int ret = OB_SUCCESS;
-  ObDatumRowkey datum_rowkey;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(row_.reserve(read_info_->get_request_count()))) {
-  } else if (OB_FAIL(end_of_block())) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    }
-  } else if (OB_FAIL(reader_->get_row(current_, row_))) {
-  } else if (OB_FAIL(datum_rowkey.assign(row_.storage_datums_, read_info_->get_schema_rowkey_count()))) {
-  } else if (OB_FAIL(rowkey_helper.convert_store_rowkey(datum_rowkey, read_info_->get_columns_desc(), store_rowkey))) {
-  }
-
-  return ret;
-}
-
 ////////////////////////////// ObMultiVersionMicroBlockMinorMergeRowScanner //////////////////////////////
 void ObMultiVersionMicroBlockMinorMergeRowScanner::reuse()
 {
@@ -1827,11 +1674,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::init(
   int ret = OB_SUCCESS;
   if (OB_FAIL(init_scan(param, context, sstable))) {
   } else {
-    trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
-        read_info_->get_schema_rowkey_count(), true);
-    sql_sequence_col_idx_ = ObMultiVersionRowkeyHelpper::get_sql_sequence_col_store_index(
-        read_info_->get_schema_rowkey_count(), true);
-    skip_running_tx_ = context.query_flag_.is_skip_running_tx();
     is_inited_ = true;
   }
   return ret;
@@ -1860,162 +1702,75 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::open(
   return ret;
 }
 
-ERRSIM_POINT_DEF(CHECK_UNCOMMIT_TX_CORRECT, "used to check uncommit tx correct");
 int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
-  row = NULL;
-
+  row = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   }
-
-  while (OB_SUCC(ret)) {
-    bool skip_curr_row = false;
+  while (OB_SUCC(ret) && row == nullptr) {
     if (OB_FAIL(end_of_block())) {
-      if (OB_UNLIKELY(OB_ITER_END != ret)) {
-      }
     } else if (OB_FAIL(reader_->get_row(current_, row_))) {
-    } else if (OB_FAIL(check_row_trans_state(skip_curr_row, skip_running_tx_))) {
-    } else if (FALSE_IT(++current_)) {
-    } else if (skip_curr_row) {
-      if (row_.is_last_multi_version_row()) {
-        if (OB_FAIL(ObGhostRowUtil::make_ghost_row(sql_sequence_col_idx_, row_))) {
-        } else {
-          break;
-        }
-      }
+    } else if (OB_UNLIKELY(!row_.is_valid())) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_ERROR("row is invalid", K(ret), K(row_));
     } else {
-      break;
+      bool discard = false;
+      if (row_.is_uncommitted_row() && OB_FAIL(resolve_pending_row(discard))) {
+      } else if (discard && !row_.is_last_multi_version_row()) {
+        ++current_;
+      } else if (discard && OB_FAIL(ObGhostRowUtil::make_ghost_row(
+                     read_info_->get_schema_rowkey_count() + 1, row_))) {
+      } else {
+        ++current_;
+        row = &row_;
+        if (row_.row_flag_.is_delete() && !row_.is_uncommitted_row()) {
+          row_.set_compacted_multi_version_row();
+        }
+      }
     }
-  } // end of while
-
-  if (OB_FAIL(ret)) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    }
-  } else if (OB_UNLIKELY(!row_.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("row is invalid", KPC(row));
-  } else if (FALSE_IT(row = &row_)) {
-  } else if (row_.row_flag_.is_delete() && !row_.mvcc_row_flag_.is_uncommitted_row()) {
-    // set delete committed row compacted
-    row_.set_compacted_multi_version_row();
-  } else {
   }
   return ret;
 }
 
-int ObMultiVersionMicroBlockMinorMergeRowScanner::check_row_trans_state(bool &skip_curr_row, const bool skip_running_tx)
+int ObMultiVersionMicroBlockMinorMergeRowScanner::resolve_pending_row(bool &discard)
 {
   int ret = OB_SUCCESS;
-  skip_curr_row = false;
-  if (row_.mvcc_row_flag_.is_uncommitted_row()) {
-    bool can_read = false;
-    int64_t state = ObTxData::MAX_STATE_CNT;
-    const transaction::ObTransID &read_trans_id = row_.trans_id_;
-    if (OB_FAIL(get_trans_state(read_trans_id, state, can_read))) {
-    } else if (!can_read) {
-      skip_curr_row = true;
+  const int64_t version_idx = read_info_->get_schema_rowkey_count();
+  const int64_t sequence_idx = version_idx + 1;
+  const ObStoreCtx *store = context_->store_ctx_;
+  const bool snapshot_copy = context_->query_flag_.is_skip_running_tx();
+  const int64_t cutoff = snapshot_copy ? context_->trans_version_range_.snapshot_version_
+                                     : context_->merge_scn_.get_val_for_tx();
+  bool pending = false;
+  int64_t commit_version = 0;
+
+  if (OB_ISNULL(store) || OB_ISNULL(store->ls_) || cutoff <= 0
+      || (!snapshot_copy && !context_->merge_scn_.is_valid())) {
+    ret = OB_NOT_INIT;
+  } else if (sequence_idx >= row_.get_column_count() || !row_.trans_id_.is_valid()
+             || row_.storage_datums_[version_idx].is_null() || row_.storage_datums_[version_idx].is_nop()
+             || row_.storage_datums_[sequence_idx].is_null() || row_.storage_datums_[sequence_idx].is_nop()
+             || row_.storage_datums_[version_idx].get_int() != -INT64_MAX) {
+    ret = OB_INVALID_DATA;
+  } else {
+    const int64_t sequence = row_.storage_datums_[sequence_idx].get_int();
+    if (sequence >= 0 || sequence == INT64_MIN) {
+      ret = OB_INVALID_DATA;
+    } else if (OB_FAIL(store->ls_->resolve_pending_row(row_.trans_id_.get_id(),
+                      static_cast<uint64_t>(-sequence), pending, commit_version))) {
+    } else if (pending || commit_version > cutoff) {
+      discard = snapshot_copy;
+    } else if (commit_version == 0 || row_.row_flag_.is_lock()) {
+      discard = true;
     } else {
-      switch (state) {
-      case ObTxData::COMMIT: {
-        if (row_.row_flag_.is_lock()) {
-          skip_curr_row = true;
-        } else {
-          row_.mvcc_row_flag_.set_uncommitted_row(false);
-          row_.trans_id_.reset();
-          row_.storage_datums_[sql_sequence_col_idx_].reuse();
-          row_.storage_datums_[sql_sequence_col_idx_].set_int(0);
-          row_.storage_datums_[trans_version_col_idx_].reuse();
-          row_.storage_datums_[trans_version_col_idx_].set_int(-committed_trans_version_);
-        }
-        break;
-      }
-      case ObTxData::RUNNING: {
-        // Skip RUNNING transactions if skip_running_tx is true (e.g., for fork operations)
-        skip_curr_row = skip_running_tx;
-        break;
-      }
-      case ObTxData::ABORT: {
-        skip_curr_row = true;
-        break;
-      }
-      default:
-        ret = OB_NOT_SUPPORTED;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObMultiVersionMicroBlockMinorMergeRowScanner::get_trans_state(
-  const transaction::ObTransID &read_trans_id,
-  int64_t &state,
-  bool &can_read)
-{
-  int ret = OB_SUCCESS;
-  can_read = false;
-  const int64_t sql_sequence = -row_.storage_datums_[sql_sequence_col_idx_].get_int();
-  const transaction::ObTxSEQ tx_sequence = transaction::ObTxSEQ::cast_from_int(sql_sequence);
-  state = get_trans_state_from_cache(read_trans_id, tx_sequence, can_read);
-  if (ObTxCommitData::MAX_STATE_CNT == state
-      && OB_FAIL(get_trans_state_from_tx_table(read_trans_id, tx_sequence, state, can_read))) {
-  }
-  return ret;
-}
-
-int64_t ObMultiVersionMicroBlockMinorMergeRowScanner::get_trans_state_from_cache(
-  const transaction::ObTransID &read_trans_id,
-  const transaction::ObTxSEQ &tx_sequence,
-  bool &can_read)
-{
-  int64_t state = ObTxCommitData::MAX_STATE_CNT;
-  compaction::ObMergeCachedTransState trans_state;
-  if (OB_NOT_NULL(context_->trans_state_mgr_) &&
-      OB_SUCCESS == context_->trans_state_mgr_->get_trans_state(
-                        read_trans_id, tx_sequence, trans_state)) {
-    state = trans_state.trans_state_;
-    last_trans_state_ = trans_state.trans_state_;
-    committed_trans_version_ = trans_state.trans_version_;
-    can_read = (ObTxData::ABORT == state ? false :trans_state.can_read_);
-  }
-  return state;
-}
-
-int ObMultiVersionMicroBlockMinorMergeRowScanner::get_trans_state_from_tx_table(
-   const transaction::ObTransID &read_trans_id,
-  const transaction::ObTxSEQ &sql_seq,
-  int64_t &state,
-  bool &can_read)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  can_read = false;
-  SCN scn_commit_trans_version = SCN::max_scn();
-  storage::ObTxTableGuards &tx_table_guards = context_->store_ctx_->mvcc_acc_ctx_.get_tx_table_guards();
-  if (OB_FAIL(tx_table_guards.get_tx_state_with_scn(
-      read_trans_id, context_->merge_scn_, state, scn_commit_trans_version))) {
-  } else {
-    committed_trans_version_ = scn_commit_trans_version.get_val_for_tx();
-    last_trans_state_ = state;
-    if (ObTxData::ABORT != state) { // check sql seq can read for RUNNING/COMMIT trans
-      int64_t cost_time = common::ObClockGenerator::getClock();
-      if (OB_FAIL(tx_table_guards.check_sql_sequence_can_read(
-              read_trans_id,
-              sql_seq,
-              sstable_->get_end_scn(),
-              can_read))) {
-      } else if (OB_NOT_NULL(context_->trans_state_mgr_) &&
-        OB_TMP_FAIL(context_->trans_state_mgr_->add_trans_state(read_trans_id, sql_seq,
-          committed_trans_version_, last_trans_state_, can_read))) {
-        LOG_WARN("failed to add minor trans state", K(tmp_ret), K(read_trans_id), K(sql_seq), K(can_read));
-      }
-      if (REACH_THREAD_TIME_INTERVAL(30 * 1000 * 1000 /*30s*/)) {
-        cost_time = common::ObClockGenerator::getClock() - cost_time;
-        if (cost_time > 10 * 1000 /*10ms*/) {
-          LOG_INFO("multi-ver minor row scanner check seq", K(ret), K(cost_time));
-        }
-      }
+      row_.mvcc_row_flag_.set_uncommitted_row(false);
+      row_.mvcc_row_flag_.set_compacted_multi_version_row(false);
+      row_.trans_id_.reset();
+      row_.storage_datums_[version_idx].set_int(-commit_version);
+      // The minor merge iterator compacts statements in descending sequence
+      // before writing the commit as one version with sequence zero.
     }
   }
   return ret;
@@ -2039,7 +1794,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::get_first_row_mvcc_info(
   }
   return ret;
 }
-
 
 } // namespace blocksstable
 

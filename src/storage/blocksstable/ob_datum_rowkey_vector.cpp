@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_datum_rowkey_vector.h"
+#include "index_block/index_range.h"
 #include "ob_imicro_block_reader.h"
 
 namespace oceanbase
@@ -485,31 +486,42 @@ int ObRowkeyVector::locate_range(
     int64_t &begin_idx,
     int64_t &end_idx) const
 {
-  int ret = OB_SUCCESS;
-  if (!is_left_border || range.get_start_key().is_min_rowkey()) {
-    begin_idx = 0;
-  } else if (OB_FAIL(locate_key(0, row_cnt_, range.get_start_key(), datum_utils, begin_idx))) {
-  } else if (row_cnt_ == begin_idx) {
-    ret = OB_BEYOND_THE_RANGE;
-  } else if (!range.get_border_flag().inclusive_start()) {
-    int cmp_ret = 0;
-    if (OB_FAIL(compare_rowkey(range.get_start_key(), begin_idx, datum_utils, cmp_ret, false))) {
-    } else if (0 == cmp_ret) {
-      ++begin_idx;
-      if (begin_idx == row_cnt_) {
-        ret = OB_BEYOND_THE_RANGE;
+  namespace native = storage::tablet_storage_rs;
+  class RangeReader final : public native::IIndexRangeReader
+  {
+  public:
+    RangeReader(const ObRowkeyVector &keys, const ObDatumRange &range,
+                const ObStorageDatumUtils &utils)
+      : keys_(keys), range_(range), utils_(utils) {}
+
+    int32_t seek_start(native::IndexStartProbe &result) override
+    {
+      int ret = OB_SUCCESS;
+      if (OB_FAIL(keys_.locate_key(0, keys_.row_cnt_, range_.get_start_key(), utils_, result.index))) {
+      } else if (!range_.get_border_flag().inclusive_start() && result.index < keys_.row_cnt_) {
+        int cmp = 0;
+        if (OB_FAIL(keys_.compare_rowkey(range_.get_start_key(), result.index, utils_, cmp, false))) {
+        } else {
+          result.equal = 0 == cmp;
+        }
       }
+      return ret;
     }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (!is_right_border || range.get_end_key().is_max_rowkey()) {
-    end_idx = row_cnt_ - 1;
-  } else if (OB_FAIL(locate_key(begin_idx, row_cnt_, range.get_end_key(), datum_utils,
-                                end_idx, !range.get_border_flag().inclusive_end()))) {
-  } else if (row_cnt_ == end_idx) {
-    end_idx--;
-  }
-  return ret;
+
+    int32_t seek_end(int64_t begin, bool lower_bound, native::IndexEndProbe &result) override
+    {
+      return keys_.locate_key(begin, keys_.row_cnt_, range_.get_end_key(), utils_, result.index, lower_bound);
+    }
+
+  private:
+    const ObRowkeyVector &keys_;
+    const ObDatumRange &range_;
+    const ObStorageDatumUtils &utils_;
+  };
+
+  RangeReader reader(*this, range, datum_utils);
+  return locate_block_range(reader, range, row_cnt_, is_left_border, is_right_border,
+                            native::IndexRangeEnd::CachedIndex, false, begin_idx, end_idx);
 }
 
 template<typename T>

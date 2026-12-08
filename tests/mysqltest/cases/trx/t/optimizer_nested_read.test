@@ -1,0 +1,16 @@
+CREATE TABLE ds_target(c1 INT PRIMARY KEY,c2 INT);
+CREATE TABLE ds_input(c1 INT,c2 INT);
+CREATE TABLE ds_output(c1 INT);
+INSERT INTO ds_target VALUES (1,2);
+INSERT INTO ds_input VALUES (1,3);
+CREATE TRIGGER ds_before_update BEFORE UPDATE ON ds_target FOR EACH ROW
+  INSERT INTO ds_output SELECT ds_input.c2 FROM ds_input JOIN ds_target ON ds_target.c1=ds_input.c1;
+--disable_query_log
+ALTER SYSTEM SET_TP tp_name=EN_THROW_DS_ERROR, error_code=4016, frequency=1;
+--error 1442
+UPDATE ds_target SET c2=10;
+ALTER SYSTEM SET_TP tp_name=EN_THROW_DS_ERROR, error_code=4016, frequency=0;
+--enable_query_log
+SELECT * FROM ds_target;
+SELECT COUNT(*) AS written FROM ds_output;
+DROP TABLE ds_target,ds_input,ds_output;

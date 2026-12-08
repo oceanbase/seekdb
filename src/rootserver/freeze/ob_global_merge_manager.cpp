@@ -26,6 +26,7 @@
 #include "share/ob_global_merge_table_operator.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_tablet_meta_table_compaction_operator.h"
+#include "storage/meta_store/storage_meta_service.h"
 
 namespace oceanbase
 {
@@ -354,6 +355,9 @@ int ObGlobalMergeManagerBase::adjust_global_merge_info()
   SCN min_compaction_scn;
   SCN max_frozen_scn;
   if (OB_FAIL(check_inner_stat())) {
+  } else if (storage::StorageMetaService::get_instance().may_have_native_tablets()) {
+    // The SSTable progress table cannot prove that Rust roots and their statistics are ready.
+    return OB_SUCCESS;
   } else if (OB_FAIL(ObTabletMetaTableCompactionOperator::get_min_compaction_scn(
       GCTX.local_store_, min_compaction_scn))) {
   } else if (OB_UNLIKELY(min_compaction_scn < SCN::base_scn())) {

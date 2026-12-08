@@ -1,0 +1,35 @@
+--disable_query_log
+SET SESSION recyclebin = ON;
+--enable_query_log
+CREATE TABLE tx_freeze_wide_key (id VARCHAR(100) PRIMARY KEY, v INT NOT NULL);
+INSERT INTO tx_freeze_wide_key VALUES ('First',1),('second',2);
+ALTER TABLE tx_freeze_wide_key MODIFY id VARCHAR(101) NOT NULL;
+
+--disable_query_log
+--disable_result_log
+let $table_id = query_get_value(SELECT table_id FROM oceanbase.__all_table WHERE table_name='tx_freeze_wide_key', table_id, 1);
+--enable_result_log
+--enable_query_log
+DROP TABLE tx_freeze_wide_key;
+
+--disable_query_log
+--disable_result_log
+let $old_schedule = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name='ob_compaction_schedule_interval', value, 1);
+ALTER SYSTEM SET ob_compaction_schedule_interval='10s';
+let $before = query_get_value(SELECT MAX(frozen_scn) AS scn FROM oceanbase.__all_freeze_info, scn, 1);
+ALTER SYSTEM MAJOR FREEZE;
+let $wait_timeout = 45;
+let $wait_condition = SELECT COUNT(*) > 0 FROM oceanbase.DBA_OB_MAJOR_COMPACTION WHERE LAST_SCN > $before AND IS_ERROR='NO';
+--source include/wait_condition.inc
+eval ALTER SYSTEM SET ob_compaction_schedule_interval='$old_schedule';
+let $recycled_name = query_get_value(SELECT object_name FROM oceanbase.__all_recyclebin WHERE table_id=$table_id, object_name, 1);
+eval FLASHBACK TABLE $recycled_name TO BEFORE DROP;
+--enable_result_log
+--enable_query_log
+
+INSERT INTO tx_freeze_wide_key VALUES (REPEAT('x',101),3);
+SELECT LEFT(id,6) AS prefix, CHAR_LENGTH(id) AS key_length, v FROM tx_freeze_wide_key ORDER BY id;
+--disable_query_log
+SET SESSION recyclebin = OFF;
+--enable_query_log
+DROP TABLE tx_freeze_wide_key;

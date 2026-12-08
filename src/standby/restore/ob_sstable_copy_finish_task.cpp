@@ -157,9 +157,17 @@ int ObCopiedSSTableCreatorImpl::do_create_sstable_(
     ObTableHandleV2 &table_handle) const
 {
   int ret = OB_SUCCESS;
+  const int64_t source_upper = src_sstable_param_->basic_meta_.upper_trans_version_;
+  blocksstable::ObSSTable *sstable = nullptr;
   if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(
       finish_task_->block_file(), param, *allocator_, table_handle))) {
     LOG_WARN("failed to create sstable", K(ret), K(param));
+  } else if (source_upper < INT64_MAX && param.table_key_.is_minor_sstable()) {
+    if (OB_FAIL(table_handle.get_sstable(sstable))) {
+    } else if (sstable->get_upper_trans_version() == INT64_MAX
+               && OB_FAIL(sstable->set_upper_trans_version(*allocator_, source_upper))) {
+      LOG_WARN("failed to preserve source SSTable transaction upper version", K(ret), K(source_upper), K(param));
+    }
   }
 
   LOG_INFO("create sstable", K(ret), KPC_(src_sstable_param), K(param));

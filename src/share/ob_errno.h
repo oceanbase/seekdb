@@ -1122,6 +1122,8 @@ constexpr int OB_FILE_OR_DIRECTORY_PERMISSION_DENIED = -9102;
 constexpr int OB_TOO_MANY_OPEN_FILES = -9103;
 constexpr int OB_FILE_DELETE_FAILED = -9128;
 constexpr int OB_RESOURCE_RELEASED = -9141;
+constexpr int OB_SNAPSHOT_NOT_YET_READABLE = -9144;
+constexpr int OB_SNAPSHOT_EXPIRED = -9145;
 constexpr int OB_FUNCTION_NOT_DEFINED = -9203;
 constexpr int OB_ERR_EXPRESSION_WRONG_TYPE = -9519;
 constexpr int OB_ERR_IDENTIFIER_TOO_LONG = -9526;
@@ -2667,6 +2669,8 @@ constexpr int OB_ERR_INVALID_DATE_MSG_FMT_V2 = -4219;
 #define OB_ERR_DUPLICATE_INDEX__USER_ERROR_MSG "Duplicate index \'%s\' defined on the table \'%s.%s\'"
 #define OB_RESOURCE_RELEASED__USER_ERROR_MSG "the resource has been released"
 #define OB_DAG_TASK_IS_SUSPENDED__USER_ERROR_MSG "dag task is pending, need to wait for resources"
+#define OB_SNAPSHOT_NOT_YET_READABLE__USER_ERROR_MSG "Requested snapshot SCN %" PRId64 " is beyond the maximum readable SCN %" PRIu64
+#define OB_SNAPSHOT_EXPIRED__USER_ERROR_MSG "Requested snapshot has expired"
 #define OB_FUNCTION_NOT_DEFINED__USER_ERROR_MSG "Function %.*s is not defined"
 #define OB_ERR_EXPRESSION_WRONG_TYPE__USER_ERROR_MSG "expression is of wrong type"
 #define OB_ERR_IDENTIFIER_TOO_LONG__USER_ERROR_MSG "Identifier name \'%.*s\' is too long"

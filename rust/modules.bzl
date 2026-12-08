@@ -14,6 +14,16 @@ MODULES = {
     "tmp-file": {"bridge": "src/bridge.rs"},
     "fulltext-analysis": {"bridge": "src/bridge.rs", "headers": ["include/charset.h"]},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
+    "transaction": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/commit_notification.h"],
+        "deps": [":wal_headers"],
+    },
+    "tablet-storage": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/index_range_reader.h", "include/tablet_image_stream.h"],
+        "deps": [":transaction_headers"],
+    },
     "mvt": {"bridge": "src/bridge.rs"},
     "fulltext": {"bridge": "src/bridge.rs"},
     "fulltext-ranking": {

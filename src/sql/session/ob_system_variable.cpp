@@ -19,7 +19,6 @@
 #include "data_plane/transaction/ob_transaction_isolation.h"
 #include "ob_system_variable.h"
 #include "share/config/ob_config_helper.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/aggregate/ob_adaptive_bypass_ctrl.h"
 #include "sql/engine/ob_exec_context.h"

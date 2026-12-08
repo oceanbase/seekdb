@@ -37,7 +37,6 @@ ObDASFuncDataIterParam::ObDASFuncDataIterParam()
     main_lookup_rtdef_(nullptr),
     main_lookup_iter_(nullptr),
     doc_id_expr_(nullptr),
-    trans_desc_(nullptr),
     snapshot_(nullptr)
 {}
 
@@ -167,7 +166,6 @@ int ObDASFuncDataIter::inner_init(ObDASIterParam &param)
       if (main_lookup_iter_ && OB_FAIL(init_main_lookup_scan_param(main_lookup_param_,
                                                                    main_lookup_ctdef_,
                                                                    main_lookup_rtdef_,
-                                                                   merge_param.trans_desc_,
                                                                    merge_param.snapshot_))) {
       }
     }
@@ -357,7 +355,6 @@ int ObDASFuncDataIter::init_main_lookup_scan_param(
     ObTableScanParam &param,
     const ObDASScanCtDef *ctdef,
     ObDASScanRtDef *rtdef,
-    transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
@@ -390,20 +387,13 @@ int ObDASFuncDataIter::init_main_lookup_scan_param(
     param.need_scn_ = rtdef->need_scn_;
     param.pd_storage_flag_ = ctdef->pd_expr_spec_.pd_storage_flag_.pd_flag_;
     param.fb_snapshot_ = rtdef->fb_snapshot_;
-    if (rtdef->is_for_foreign_check_) {
-      param.trans_desc_ = trans_desc;
-    }
     if (OB_NOT_NULL(snapshot)) {
       if (OB_FAIL(param.snapshot_.assign(*snapshot))) {
       }
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
-    if (OB_NOT_NULL(trans_desc)) {
-      param.tx_id_ = data_plane::tx_desc_id(trans_desc);
-    } else {
-      param.tx_id_.reset();
-    }
+    param.tx_id_.reset();
     if (!ctdef->pd_expr_spec_.pushdown_filters_.empty()) {
       param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }

@@ -16,8 +16,12 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include <map>
+#include <memory>
+#include <optional>
 #include "data_plane/ddl/ob_direct_insert.h"
 #include "data_plane/ddl/ob_direct_load_type.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "query/engine/basic/ob_spill_batch_spool.h"
 #include "share/ob_batch_selector.h"
 #include "share/ob_ddl_common.h"
@@ -27,6 +31,15 @@
 #include "storage/ddl/ob_ddl_storage_util.h"
 #include "storage/ddl/ob_ddl_direct_load_utils.h"
 #include "storage/ddl/ob_tablet_slice_writer.h"
+#include "storage/ddl/ob_vector_index_ddl_pipeline.h"
+#include "storage/lob/ob_lob_persistent_adaptor.h"
+#include "storage/ls/transaction_lob_batch.h"
+#include "storage/ls/transaction_row_batch.h"
+#include "storage/ls/rust_transaction_runtime.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "storage/tx_storage/ob_ls_service.h"
+#include "share/schema/ob_schema_runtime_service.h"
+#include "rust/tablet_storage.h"
 #include "data_plane/scheduler/ob_dag_scheduler.h"
 
 namespace oceanbase
@@ -35,6 +48,166 @@ namespace data_plane
 {
 namespace
 {
+using namespace common;
+namespace tablet_rs = storage::tablet_storage_rs;
+namespace tx_rs = transaction::transaction_rs;
+
+int backfill_status(const tablet_rs::Status &status)
+{
+  using tablet_rs::StorageCode;
+  switch (status.storage) {
+    case StorageCode::Ok: return OB_SUCCESS;
+    case StorageCode::Busy:
+    case StorageCode::StaleRoot: return OB_EAGAIN;
+    case StorageCode::Limit: return OB_SIZE_OVERFLOW;
+    case StorageCode::TimedOut: return OB_TIMEOUT;
+    case StorageCode::Transaction:
+      switch (status.transaction) {
+        case tx_rs::Code::DuplicateKey: return OB_ERR_DUPLICATED_UNIQUE_KEY;
+        case tx_rs::Code::TimedOut: return OB_TIMEOUT;
+        case tx_rs::Code::SnapshotExpired: return OB_SNAPSHOT_DISCARDED;
+        case tx_rs::Code::AdmissionClosed:
+        case tx_rs::Code::LocalAppendDisabled: return OB_NOT_MASTER;
+        case tx_rs::Code::CommitUnknown: return OB_TRANS_UNKNOWN;
+        default: return OB_ERR_UNEXPECTED;
+      }
+    default: return OB_IO_ERROR;
+  }
+}
+
+class NativeIndexBackfillAdapter final : public ObIDirectInsertWriter
+{
+public:
+  NativeIndexBackfillAdapter(ObIAllocator &allocator, const tablet_rs::BackfillBuildHandle &build,
+      const ObIArray<share::schema::ObColDesc> &columns, int64_t keys,
+      const ObTabletID &tablet, int64_t slice, bool has_lob_key, int64_t lob_inrow_threshold,
+      const storage::TransactionRowBatch::InheritedKeys &inherited_keys,
+      const ObTabletID &lob_meta, int64_t deadline)
+    : allocator_(allocator), build_(build), row_(), count_(0), tablet_(tablet), slice_(slice),
+      columns_(columns), keys_(keys),
+      batch_(columns, keys, tx_rs::WriteKind::Insert, has_lob_key, lob_inrow_threshold,
+             inherited_keys, lob_meta.is_valid())
+  {
+    if (lob_meta.is_valid()) {
+      lobs_ = std::make_unique<storage::TransactionLobBatch>(tablet, lob_meta, lob_inrow_threshold, deadline);
+    }
+  }
+
+  int init(int64_t count, const ObDirectInsertWriterRequest &request)
+  {
+    int ret = row_.init(count);
+    if (OB_SUCC(ret)) {
+      row_.count_ = count;
+      if (request.layout_ == DIRECT_INSERT_HEAP_WRITER) {
+        if (request.autoinc_column_index_ >= count) {
+          ret = OB_INVALID_ARGUMENT;
+        } else {
+          autoinc_.set_parallel_count(request.parallel_count_);
+          autoinc_.set_autoinc_column_idx(request.autoinc_column_index_);
+          autoinc_.set_use_idempotent_autoinc(request.idempotent_tablet_autoinc_);
+          ret = autoinc_.init_autoinc_interval(tablet_, slice_);
+        }
+      }
+    }
+    return ret;
+  }
+
+  int append_row(const ObDirectInsertRowView &row) override
+  {
+    int ret = OB_SUCCESS;
+    if (!row.is_valid() || row.datum_count_ != row_.count_) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      for (int64_t i = 0; OB_SUCC(ret) && i < row.datum_count_; ++i) {
+        if (autoinc_.is_valid() && i == autoinc_.get_autoinc_column_idx()) {
+          uint64_t value = 0;
+          if (OB_FAIL(next_autoinc(value))) {
+          } else {
+            row_.storage_datums_[i].reuse();
+            row_.storage_datums_[i].set_uint(value);
+          }
+        } else if (row.datums_[i] == nullptr) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          row_.storage_datums_[i].shallow_copy_from_datum(*row.datums_[i]);
+          if (row.lob_headers_ != nullptr && row.lob_headers_[i] && !row.datums_[i]->is_null()) {
+            row_.storage_datums_[i].set_has_lob_header();
+          }
+        }
+      }
+    }
+    const blocksstable::ObDatumRow *prepared = &row_;
+    blocksstable::ObDatumRow replacement;
+    batch_.reuse();
+    if (OB_FAIL(ret)) {
+    } else if (lobs_ && OB_FAIL(lobs_->prepare_backfill(columns_, keys_, prepared, replacement,
+        [&](const storage::TransactionRowBatch &piece) {
+          return backfill_status(piece.append_backfill(build_, lobs_->target().tablet));
+        }))) {
+    } else if (OB_FAIL(batch_.append(*prepared, nullptr, THIS_WORKER.get_timeout_ts()))) {
+    } else if (OB_FAIL(backfill_status(batch_.append_backfill(build_, tablet_.id())))) {
+      if (ret == OB_ERR_DUPLICATED_UNIQUE_KEY) {
+        LOG_USER_ERROR(OB_ERR_PRIMARY_KEY_DUPLICATE, "", static_cast<int>(sizeof("UNIQUE IDX") - 1), "UNIQUE IDX");
+      }
+    } else {
+      ++count_;
+    }
+    return ret;
+  }
+
+  int append_batch(const ObDirectInsertBatchView &) override { return OB_NOT_SUPPORTED; }
+  int close() override
+  {
+    int ret = backfill_status(build_.flush_backfill_rows(tablet_.id()));
+    if (OB_SUCC(ret) && autoinc_.is_valid()) {
+      ret = sync_autoinc();
+    }
+    return ret;
+  }
+  int64_t get_row_count() const override { return count_; }
+  const ObTabletID &get_tablet_id() const override { return tablet_; }
+  int64_t get_slice_index() const override { return slice_; }
+
+private:
+  int sync_autoinc()
+  {
+    uint64_t last = 0;
+    const int ret = autoinc_.get_last_autoinc_val(last);
+    return ret == OB_SUCCESS ? storage::ObDDLStorageUtil::set_tablet_autoinc_seq(tablet_, last) : ret;
+  }
+
+  int next_autoinc(uint64_t &value)
+  {
+    int ret = OB_SUCCESS;
+    if (autoinc_.remain_count() == 0) {
+      if (OB_FAIL(sync_autoinc())) {
+      } else {
+        slice_ += autoinc_.get_parallel_count();
+        ret = autoinc_.init_autoinc_interval(tablet_, slice_);
+      }
+    }
+    return OB_SUCC(ret) ? autoinc_.get_next(value) : ret;
+  }
+
+  void destroy_self() override
+  {
+    ObIAllocator &allocator = allocator_;
+    this->~NativeIndexBackfillAdapter();
+    allocator.free(this);
+  }
+
+  ObIAllocator &allocator_;
+  const tablet_rs::BackfillBuildHandle &build_;
+  blocksstable::ObDatumRow row_;
+  int64_t count_;
+  ObTabletID tablet_;
+  int64_t slice_;
+  storage::ObHeapSliceInfo autoinc_;
+  const ObIArray<share::schema::ObColDesc> &columns_;
+  int64_t keys_;
+  std::unique_ptr<storage::TransactionLobBatch> lobs_;
+  storage::TransactionRowBatch batch_;
+};
 
 enum DirectInsertWriterImplType
 {
@@ -227,9 +400,19 @@ public:
       uint64_t tenant_data_version = 0;
       share::ObDDLTaskDataInfo task_data_info;
       storage::ObDDLInsertDagInitParam dag_param;
+      bool native = false;
+      bool published = false;
+      bool train_vectors = false;
 
       if (OB_FAIL(share::ObDDLUtil::get_data_information(
               *GCTX.sql_proxy_, param.ddl_task_id_, task_data_info))) {
+      } else if (OB_FAIL(STORAGE_META_SERVICE.index_backfill_state(
+              param.participants_, native, published))) {
+      } else if (native && OB_FAIL(start_native(param, task_data_info.snapshot_version_, train_vectors))) {
+      } else if (native && !train_vectors) {
+        native_offline_rebuild_ = task_data_info.is_offline_index_rebuild_;
+        state_ = RUNNING;
+        return OB_SUCCESS;
       } else if (FALSE_IT(tenant_data_version = task_data_info.data_format_version_)) {
       } else if (tenant_data_version < storage::DDL_IDEM_DATA_FORMAT_VERSION) {
         ret = common::OB_NOT_SUPPORTED;
@@ -246,6 +429,7 @@ public:
         dag_param.ddl_task_param_.schema_version_ = task_data_info.schema_version_;
         dag_param.ddl_task_param_.is_offline_index_rebuild_ =
             task_data_info.is_offline_index_rebuild_;
+        dag_param.native_backfill_ = native ? &**native_build_ : nullptr;
       }
 
       if (OB_FAIL(ret)) {
@@ -293,6 +477,7 @@ public:
         dag_ = nullptr;
       }
       state_ = FINISHED;
+      native_build_.reset();
       FLOG_INFO("finished direct insert session", K(ret));
     }
     return ret;
@@ -300,19 +485,22 @@ public:
 
   bool is_final() const override
   {
-    return RUNNING != state_ || nullptr == dag_ || dag_->is_final_status();
+    return RUNNING != state_ || (nullptr != dag_ && dag_->is_final_status());
   }
 
   int prepare_ordered_input() override
   {
     int ret = check_running();
-    if (OB_SUCC(ret) && OB_FAIL(dag_->update_tablet_range_count())) {
+    if (OB_SUCC(ret) && nullptr != dag_ && OB_FAIL(dag_->update_tablet_range_count())) {
     }
     return ret;
   }
 
   int complete_px_worker() override
   {
+    if (native_build_.has_value() && nullptr == dag_) {
+      return backfill_status((*native_build_)->backfill_worker_finished());
+    }
     int ret = check_running();
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(dag_->set_px_finished())) {
@@ -321,6 +509,9 @@ public:
 
     if (OB_SUCC(ret)) {
       ret = dag_->get_dag_ret();
+      if (OB_SUCC(ret) && native_build_.has_value()) {
+        ret = backfill_status((*native_build_)->backfill_worker_finished());
+      }
     } else if (nullptr != dag_ && dag_->is_dag_failed()) {
       const int worker_ret = ret;
       ret = dag_->get_dag_ret();
@@ -332,7 +523,11 @@ public:
                            ObDirectInsertWritePolicy &policy) const override
   {
     int ret = check_running();
-    if (OB_SUCC(ret)) {
+    if (OB_SUCC(ret) && native_build_.has_value()) {
+      policy = ObDirectInsertWritePolicy{};
+      policy.vector_generated_id_ = facts.vector_rowkey_vid_;
+      policy.idempotent_tablet_autoinc_ = facts.vector_rowkey_vid_ && native_offline_rebuild_;
+    } else if (OB_SUCC(ret)) {
       const bool offline_rebuild =
           dag_->get_ddl_task_param().is_offline_index_rebuild_;
       ObDirectInsertWritePolicy staged;
@@ -357,6 +552,8 @@ public:
     storage::ObDDLTabletContext *tablet_context = nullptr;
     ObDirectInsertAutoincParam staged;
     if (OB_FAIL(ret)) {
+    } else if (native_build_.has_value()) {
+      ret = OB_NOT_SUPPORTED;
     } else if (OB_UNLIKELY(!tablet_id.is_valid() || slice_index < 0
                || (DIRECT_INSERT_TABLE_AUTOINC != scope
                    && DIRECT_INSERT_TABLET_AUTOINC != scope))) {
@@ -389,6 +586,8 @@ public:
     int ret = check_running();
     storage::ObDDLTabletContext *tablet_context = nullptr;
     if (OB_FAIL(ret)) {
+    } else if (native_build_.has_value()) {
+      ret = OB_NOT_SUPPORTED;
     } else if (OB_UNLIKELY(!tablet_id.is_valid() || !target_tablet_id.is_valid()
                || slice_index < 0 || row_count < 0)) {
       ret = common::OB_INVALID_ARGUMENT;
@@ -419,6 +618,9 @@ public:
              ObIDirectInsertWriter *&writer) override
   {
     int ret = check_running();
+    if (OB_SUCC(ret) && native_build_.has_value() && nullptr == dag_) {
+      return create_native_writer(allocator, request, writer);
+    }
     storage::ObISliceWriter *impl = nullptr;
     DirectInsertWriterImplType impl_type = INVALID_WRITER_IMPL;
     storage::ObWriteMacroParam write_param;
@@ -493,10 +695,125 @@ public:
   }
 
 private:
+  int start_native(const ObDirectInsertStartParam &param, int64_t snapshot, bool &train_vectors)
+  {
+    int ret = OB_SUCCESS;
+    storage::TransactionEngineLease lease;
+    const auto now = ObTimeUtility::current_time();
+    share::schema::ObSchemaGetterGuard guard;
+    const share::schema::ObTableSchema *schema = nullptr;
+    if (param.snapshot_hold_id_ == 0) {
+      ret = OB_NOT_SUPPORTED;
+    } else if (param.deadline_ <= now) {
+      ret = OB_TIMEOUT;
+    } else if (OB_FAIL(share::server_service<storage::ObLSService>()->lease_transaction_engine(
+        lease, param.deadline_))) {
+    } else if (OB_FAIL(share::schema::ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
+    } else if (OB_FAIL(guard.get_table_schema(param.table_id_, schema))) {
+    } else if (OB_ISNULL(schema)) {
+      ret = OB_TABLE_NOT_EXIST;
+    } else if (OB_FAIL(schema->get_store_column_ids(native_columns_))) {
+    } else {
+      const auto type = schema->get_index_type();
+      native_rowkey_vid_ = share::schema::is_vec_rowkey_vid_type(type);
+      train_vectors = share::ObDDLUtil::is_vector_index_complement(type);
+      native_keys_ = schema->get_rowkey_column_num();
+      native_lob_inrow_threshold_ = schema->get_lob_inrow_threshold();
+      for (int64_t i = 0; !native_has_lob_key_ && i < native_keys_; ++i) {
+        native_has_lob_key_ = ob_is_text_tc(native_columns_.at(i).col_type_.get_type());
+      }
+      if (native_has_lob_key_) {
+        const share::schema::ObTableSchema *base_schema = schema;
+        if (native_keys_ > static_cast<int64_t>(native_inherited_keys_.size())) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (schema->is_index_table() && OB_FAIL(guard.get_table_schema(schema->get_data_table_id(), base_schema))) {
+        } else if (OB_ISNULL(base_schema)) {
+          ret = OB_TABLE_NOT_EXIST;
+        } else {
+          for (int64_t i = 0; i < native_keys_; ++i) {
+            const auto &key = native_columns_.at(i);
+            const auto *base_column = base_schema->get_column_schema(key.col_id_);
+            if (ob_is_text_tc(key.col_type_.get_type()) && base_column != nullptr && base_column->is_rowkey_column()) {
+              native_inherited_keys_.set(i);
+            }
+          }
+        }
+      }
+      const tablet_rs::StoreHandle *store = nullptr;
+      ObSEArray<uint64_t, 8> tablets;
+      const bool rebuild_lobs = schema->is_user_hidden_table() && !schema->is_index_table()
+          && is_valid_id(schema->get_aux_lob_meta_tid());
+      transaction::ObTxReadSnapshot held;
+      if (OB_SUCC(ret) && rebuild_lobs && OB_FAIL(open_held_local_snapshot(param.snapshot_hold_id_, param.deadline_, held))) {
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < param.participants_.count(); ++i) {
+        const auto &tablet = param.participants_.at(i);
+        if (OB_FAIL(tablets.push_back(tablet.id()))) {
+        } else if (rebuild_lobs) {
+          storage::ObPersistentLobApator adaptor;
+          storage::ObLobAccessParam lob;
+          lob.tablet_id_ = tablet;
+          lob.timeout_ = param.deadline_;
+          if (OB_FAIL(lob.snapshot_.assign(held))) {
+          } else if (OB_FAIL(adaptor.prepare_lob_tablet_id(lob))) {
+          } else if (OB_FAIL(tablets.push_back(lob.lob_meta_tablet_id_.id()))) {
+          } else {
+            native_lob_tablets_.emplace(tablet.id(), lob.lob_meta_tablet_id_);
+          }
+        }
+      }
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(param.participants_.at(0), store))) {
+      } else if (OB_ISNULL(store)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        const tablet_rs::BackfillSource source{
+            param.snapshot_hold_id_, static_cast<uint64_t>(snapshot),
+            static_cast<uint64_t>(param.execution_id_) + 1};
+        auto build = store->start_backfill(*lease.get(),
+            {&tablets.at(0), static_cast<size_t>(tablets.count())},
+            source, param.worker_count_, param.deadline_ - now);
+        if (OB_FAIL(backfill_status(build->backfill_status()))) {
+        } else {
+          native_build_.emplace(std::move(build));
+        }
+      }
+    }
+    return ret;
+  }
+
+  int create_native_writer(ObIAllocator &allocator, const ObDirectInsertWriterRequest &request,
+      ObIDirectInsertWriter *&writer)
+  {
+    int ret = OB_SUCCESS;
+    writer = nullptr;
+    if (!request.is_valid() || !(*native_build_)->contains_tablet(request.tablet_id_.id())
+        || (request.layout_ != DIRECT_INSERT_ORDERED_WRITER
+            && !(native_rowkey_vid_ && request.layout_ == DIRECT_INSERT_HEAP_WRITER))
+        || request.input_format_ != DIRECT_INSERT_ROW_INPUT) {
+      ret = OB_NOT_SUPPORTED;
+    } else {
+      const auto meta = native_lob_tablets_.find(request.tablet_id_.id());
+      auto *adapter = OB_NEWx(NativeIndexBackfillAdapter, &allocator, allocator, **native_build_,
+          native_columns_, native_keys_, request.tablet_id_, request.slice_index_,
+          native_has_lob_key_, native_lob_inrow_threshold_, native_inherited_keys_,
+          meta == native_lob_tablets_.end() ? ObTabletID{} : meta->second, THIS_WORKER.get_timeout_ts());
+      if (OB_ISNULL(adapter)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        writer = adapter;
+        if (OB_FAIL(adapter->init(native_columns_.count(), request))) {
+          ObIDirectInsertWriterFactory::destroy(writer);
+        }
+      }
+    }
+    return ret;
+  }
+
   int check_running() const
   {
     int ret = common::OB_SUCCESS;
-    if (OB_UNLIKELY(RUNNING != state_ || nullptr == dag_)) {
+    if (OB_UNLIKELY(RUNNING != state_ || (nullptr == dag_ && !native_build_))) {
       ret = common::OB_NOT_INIT;
     }
     return ret;
@@ -509,6 +826,15 @@ private:
   bool dag_initialized_;
   bool pool_started_;
   State state_;
+  ObSEArray<share::schema::ObColDesc, 8> native_columns_;
+  int64_t native_keys_ = 0;
+  int64_t native_lob_inrow_threshold_ = 0;
+  storage::TransactionRowBatch::InheritedKeys native_inherited_keys_;
+  bool native_has_lob_key_ = false;
+  bool native_rowkey_vid_ = false;
+  bool native_offline_rebuild_ = false;
+  std::map<uint64_t, ObTabletID> native_lob_tablets_;
+  std::optional<::rust::Box<tablet_rs::BackfillBuildHandle>> native_build_;
 };
 
 } // namespace
@@ -566,4 +892,66 @@ int ObDirectInsertOrchestrator::finish(ObIDirectInsertSession *&session)
 }
 
 } // namespace data_plane
+
+int storage::ObDDLIndependentDag::stage_trained_rows(
+    const ObTabletID &tablet, ObVectorIndexRowIterator &rows, const int64_t deadline)
+{
+  return stage_trained_rows(tablet, [&](const TrainedRowSink &append) {
+    int ret = OB_SUCCESS;
+    blocksstable::ObDatumRow *trained = nullptr;
+    while (OB_SUCC(ret)) {
+      if (OB_FAIL(rows.get_next_row(trained))) {
+        break;
+      }
+      ret = append(*trained);
+    }
+    return ret == OB_ITER_END ? OB_SUCCESS : ret;
+  }, deadline);
+}
+
+int storage::ObDDLIndependentDag::stage_trained_rows(
+    const ObTabletID &tablet, const std::function<int(const TrainedRowSink &)> &produce,
+    const int64_t deadline)
+{
+  using namespace common;
+  const auto &schema = get_ddl_table_schema();
+  const int64_t key_count = schema.table_item_.rowkey_column_num_;
+  ObSEArray<share::schema::ObColDesc, 8> columns;
+  ObSEArray<int64_t, 8> positions;
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < schema.column_items_.count(); ++i) {
+    if (schema.column_items_.at(i).is_valid_) {
+      if (OB_FAIL(columns.push_back(schema.column_descs_.at(i)))) {
+      } else if (OB_FAIL(positions.push_back(i))) {
+      }
+    }
+  }
+  blocksstable::ObDatumRow row;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(row.init(columns.count()))) {
+  } else {
+    row.count_ = columns.count();
+    row.row_flag_.set_flag(blocksstable::DF_INSERT);
+    TransactionRowBatch batch(columns, key_count, TransactionRowBatch::WriteKind::Insert, false, 0, {});
+    const TrainedRowSink append = [&](const blocksstable::ObDatumRow &trained) {
+      int ret = OB_SUCCESS;
+      for (int64_t i = 0; i < positions.count(); ++i) {
+        auto &datum = row.storage_datums_[i];
+        datum.shallow_copy_from_datum(trained.storage_datums_[positions.at(i)]);
+        if (columns.at(i).col_type_.is_lob_storage() && !datum.is_null()) {
+          datum.set_has_lob_header();
+        }
+      }
+      batch.reuse();
+      if (OB_FAIL(batch.append(row, nullptr, deadline))) {
+      } else {
+        ret = data_plane::backfill_status(batch.append_backfill(*native_backfill_, tablet.id()));
+      }
+      return ret;
+    };
+    ret = produce(append);
+  }
+  return ret;
+}
+
 } // namespace oceanbase

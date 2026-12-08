@@ -69,6 +69,7 @@ public:
   { hash_value_ = inner_hash(); }
   ~ObTableLockOwnerID() { reset(); }
 public:
+  int get_ddl_owner_id(int64_t &id) const;
   int64_t id() const { return id_; }
   unsigned char type() const { return type_; }
   bool is_session_id_owner() const

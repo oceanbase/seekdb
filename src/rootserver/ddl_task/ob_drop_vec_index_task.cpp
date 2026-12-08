@@ -39,13 +39,7 @@ ObDropVecIndexTask::ObDropVecIndexTask()
     vec_index_snapshot_data_(),
     hybrid_embedded_vec_(),
     drop_index_arg_(),
-    local_builder_(),
-    check_dag_exit_tablets_map_(),
-    wait_trans_ctx_(),
-    delte_lob_meta_request_time_(0),
-    delte_lob_meta_job_ret_code_(INT64_MAX),
-    check_dag_exit_retry_cnt_(0),
-    del_lob_meta_row_task_submitted_(false)
+    wait_trans_ctx_()
 {
 }
 
@@ -159,99 +153,6 @@ int ObDropVecIndexTask::init(const ObDDLTaskRecord &task_record)
   return ret;
 }
 
-// to hold snapshot, containing data in old table with new schema version.
-int ObDropVecIndexTask::obtain_snapshot(const share::ObDDLTaskStatus next_task_status)
-{
-  int ret = OB_SUCCESS;
-  bool state_finished = false;
-  bool is_snapshot_table_exist = true;
-  ObDDLTaskStatus old_status = task_status_;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!vec_index_snapshot_data_.is_valid()) {
-    // do not need snapshot and delete lob meta row(when snapshot table is not built)
-    state_finished = true;
-    if (OB_FAIL(switch_status(ObDDLTaskStatus::DROP_AUX_INDEX_TABLE, true, ret))) {
-    }
-  } else if (snapshot_version_ > 0) {
-    // already hold snapshot, switch to next status
-    state_finished = true;
-    if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-    }
-  } else if (OB_FAIL(check_snapshot_table_exist(is_snapshot_table_exist))) {
-  }
-  
-  // skip and success，switch to DROP_AUX_INDEX_TABLE
-  if (OB_SUCC(ret) && !state_finished) {
-    if (!is_snapshot_table_exist) { // snapshot table not exist, skip obtain snapshot
-      if (OB_FAIL(switch_status(ObDDLTaskStatus::DROP_AUX_INDEX_TABLE, true, ret))) {
-      } else {
-        state_finished = true;
-      }
-    } else if (OB_FAIL(ObDDLTaskUtil::obtain_snapshot(next_task_status,
-                                                  vec_index_snapshot_data_.table_id_,
-                                                  vec_index_snapshot_data_.table_id_,
-                                                  snapshot_version_,
-                                                  this))) {
-    } else if (snapshot_version_ <= 0) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(update_task_message())) {
-    } else {
-      state_finished = true;
-    }
-  }
-  
-
-  if (state_finished && OB_SUCC(ret)) {
-    LOG_INFO("success to obtain_snapshot", K(ret));
-  } else if (next_task_status == task_status_) {  // resume old task status and retry
-    if (OB_FAIL(switch_status(old_status, true, ret))) {
-    } else {
-      LOG_INFO("resume obtain_snapshot success", K(ret), K(old_status), K(task_status_), K(task_id_));
-    }
-  }
-  return ret;
-}
-
-int ObDropVecIndexTask::drop_lob_meta_row(const ObDDLTaskStatus next_task_status)
-{
-  int ret = OB_SUCCESS;
-  bool is_local_build_end = false;
-  bool is_exist = true;
-  DEBUG_SYNC(DROP_VECTOR_INDEX_BEFORE_DELETE_LOB_META);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::DROP_LOB_META_ROW != task_status_) {
-    ret = OB_TASK_EXPIRED;
-  } else if (OB_UNLIKELY(snapshot_version_ <= 0)) {
-    is_local_build_end = true;
-    LOG_INFO("finish drop lob meta and release snapshot", K(ret));
-  } else if (vec_index_snapshot_data_.is_valid() && !del_lob_meta_row_task_submitted_ && OB_FAIL(check_snapshot_table_exist(is_exist))) {
-  } else if (!is_exist) {
-    is_local_build_end = true;
-    LOG_INFO("snapshot table not exist, skip drop lob meta row", K(ret));
-  } else if (vec_index_snapshot_data_.is_valid() && !del_lob_meta_row_task_submitted_ && OB_FAIL(send_local_build_request())) {
-  } else if (vec_index_snapshot_data_.is_valid() && del_lob_meta_row_task_submitted_ && OB_FAIL(check_local_build(is_local_build_end))) {
-  } else if (!vec_index_snapshot_data_.is_valid()) {
-    is_local_build_end = true;
-  }
-  if (is_local_build_end) {
-    DEBUG_SYNC(DROP_VECTOR_INDEX_AFTER_DELETE_LOB_META);
-    // Only consume async job return code when the delete-lob-meta job was actually submitted.
-    // For skip paths (e.g. snapshot table not exist), keep current ret to allow state transition.
-    if (OB_SUCC(ret) && del_lob_meta_row_task_submitted_) {
-      ret = delte_lob_meta_job_ret_code_;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(finish())) {
-    } else if (OB_FAIL(switch_status(next_task_status, true/*enable_flt*/, ret))) {
-    } else {
-      LOG_INFO("drop_lob_meta_row success", K(ret));
-    }
-  }
-  return ret;
-}
-
 int ObDropVecIndexTask::wait_trans_end(ObDDLTaskStatus next_task_status)
 {
   int ret = OB_SUCCESS;
@@ -292,15 +193,7 @@ int ObDropVecIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::WAIT_TRANS_END:
-        if (OB_FAIL(wait_trans_end(ObDDLTaskStatus::OBTAIN_SNAPSHOT))) {
-        }
-        break;
-      case ObDDLTaskStatus::OBTAIN_SNAPSHOT:
-        if (OB_FAIL(obtain_snapshot(ObDDLTaskStatus::DROP_LOB_META_ROW))) {
-        }
-        break;
-      case ObDDLTaskStatus::DROP_LOB_META_ROW:
-        if (OB_FAIL(drop_lob_meta_row(ObDDLTaskStatus::DROP_AUX_INDEX_TABLE))) {
+        if (OB_FAIL(wait_trans_end(ObDDLTaskStatus::DROP_AUX_INDEX_TABLE))) {
         }
         break;
       case ObDDLTaskStatus::DROP_AUX_INDEX_TABLE:
@@ -316,7 +209,7 @@ int ObDropVecIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::FAIL:
-        if (OB_FAIL(exit_all_dags_and_clean())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       default:
@@ -338,10 +231,6 @@ int ObDropVecIndexTask::serialize_params_to_message(char *buf, const int64_t buf
   } else if (OB_FAIL(vec_index_id_.serialize(buf, buf_size, pos))) {
   } else if (OB_FAIL(vec_index_snapshot_data_.serialize(buf, buf_size, pos))) {
   } else if (OB_FAIL(drop_index_arg_.serialize(buf, buf_size, pos))) {
-  } else if (OB_FAIL(serialization::encode_i64(buf,
-                                               buf_size,
-                                               pos,
-                                               delte_lob_meta_job_ret_code_))) {
   } else if (OB_FAIL(hybrid_embedded_vec_.serialize(buf, buf_size, pos))) {
   }
   return ret;
@@ -370,10 +259,6 @@ int ObDropVecIndexTask::deserialize_params_from_message(
   } else if (OB_FAIL(vec_index_snapshot_data_.deep_copy_from_other(tmp_info, allocator_))) {
   } else if (OB_FAIL(tmp_drop_index_arg.deserialize(buf, buf_size, pos))) {
   } else if (OB_FAIL(deep_copy_ddl_arg(allocator_, tmp_drop_index_arg, drop_index_arg_))) {
-  } else if (OB_FAIL(serialization::decode_i64(buf,
-                                               buf_size,
-                                               pos,
-                                               &delte_lob_meta_job_ret_code_))) {
   } else if (OB_FAIL(tmp_info.deserialize(buf, buf_size, pos))) {
   } else if (OB_FAIL(hybrid_embedded_vec_.deep_copy_from_other(tmp_info, allocator_))) {
   }
@@ -389,7 +274,6 @@ int64_t ObDropVecIndexTask::get_serialize_param_size() const
        + vec_index_id_.get_serialize_size()
        + vec_index_snapshot_data_.get_serialize_size()
        + drop_index_arg_.get_serialize_size()
-       + serialization::encoded_length_i64(delte_lob_meta_job_ret_code_)
        + hybrid_embedded_vec_.get_serialize_size();
 }
 
@@ -561,58 +445,6 @@ int ObDropVecIndexTask::create_drop_share_index_task()
 }
 
 
-int ObDropVecIndexTask::check_and_cancel_del_dag(bool &all_dag_exit)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!vec_index_snapshot_data_.is_valid() || !del_lob_meta_row_task_submitted_) {
-    all_dag_exit = true;
-  } else if (OB_FAIL(ObDDLTaskUtil::check_and_cancel_single_replica_dag(this, vec_index_snapshot_data_.table_id_,
-            vec_index_snapshot_data_.table_id_, check_dag_exit_tablets_map_, data_format_version_, check_dag_exit_retry_cnt_, false/*is_complement_data_dag*/, all_dag_exit))) {
-  }
-  return ret;
-}
-
-int ObDropVecIndexTask::release_snapshot(const int64_t snapshot_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!vec_index_snapshot_data_.is_valid()) {
-    // do nothing
-  } else if (OB_FAIL(ObDDLTaskUtil::release_snapshot(this, vec_index_snapshot_data_.table_id_, vec_index_snapshot_data_.table_id_, snapshot_version))) {
-  }
-  return ret;
-}
-
-int ObDropVecIndexTask::finish()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
-  } 
-  return ret;
-}
-
-int ObDropVecIndexTask::exit_all_dags_and_clean()
-{
-  int ret = OB_SUCCESS;
-  bool all_delete_lob_meta_row_dag_exit = true;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(check_and_cancel_del_dag(all_delete_lob_meta_row_dag_exit))) {
-  } else if (!all_delete_lob_meta_row_dag_exit) {
-    if (REACH_COUNT_INTERVAL(1000L)) {
-      LOG_INFO("wait all delete lob meta row data dag exit", K(task_id_));
-    }
-  } else if (OB_FAIL(finish())) {
-  } else if (OB_FAIL(cleanup())) {
-  }
-  return ret;
-}
-
 int ObDropVecIndexTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
@@ -621,119 +453,11 @@ int ObDropVecIndexTask::cleanup_impl()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(finish())) {
   } else if (OB_FAIL(report_error_code(unused_str))) {
   } else {
     ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
-  return ret;
-}
-
-int ObDropVecIndexTask::send_local_build_request()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObDDLLocalBuildExecutorParam param;
-    
-    
-    param.ddl_type_ = task_type_;
-    param.snapshot_version_ = snapshot_version_; // should > 0, but = 0
-    param.task_id_ = task_id_;
-    param.parallelism_ = std::max(parallelism_, static_cast<int64_t>(1));
-    param.execution_id_ = execution_id_; // should >= 0
-    param.data_format_version_ = data_format_version_; // should > 0
-
-    if (OB_FAIL(ObDDLUtil::get_tablets(
-            *GCTX.schema_service_, vec_index_snapshot_data_.table_id_,
-            param.source_tablet_ids_))) {
-    } else if (OB_FAIL(ObDDLUtil::get_tablets(
-                   *GCTX.schema_service_, vec_index_snapshot_data_.table_id_,
-                   param.dest_tablet_ids_))) {
-    }
-
-    const int64_t src_tablet_cnt = param.source_tablet_ids_.count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < src_tablet_cnt; ++i) {
-      if (OB_FAIL(param.source_table_ids_.push_back(vec_index_snapshot_data_.table_id_))) {
-      } else if (OB_FAIL(param.source_schema_versions_.push_back(schema_version_))) {
-      }
-    }
-    const int64_t dest_tablet_cnt = param.dest_tablet_ids_.count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < dest_tablet_cnt; ++i) {
-      if (OB_FAIL(param.dest_table_ids_.push_back(target_object_id_))) {
-      } else if (OB_FAIL(param.dest_schema_versions_.push_back(dst_schema_version_))) {
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(local_builder_.build(param))) {
-    } else {
-      del_lob_meta_row_task_submitted_ = true;
-      delte_lob_meta_request_time_ = ObTimeUtility::current_time();
-    }
-  }
-  return ret;
-}
-
-// check whether all leaders have completed the task
-int ObDropVecIndexTask::check_local_build(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  is_end = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(local_builder_.check_build_end(false/*do not need check sum*/,is_end, delte_lob_meta_job_ret_code_))) {
-  } else if (!is_end) {
-    if (delte_lob_meta_request_time_ + ObDDLUtil::calc_inner_sql_execute_timeout() < ObTimeUtility::current_time()) {   // timeout, retry
-      del_lob_meta_row_task_submitted_ = false;
-      delte_lob_meta_request_time_ = 0;
-    }
-  }
-  return ret;
-}
-
-// Check whether the local snapshot-table check has completed.
-int ObDropVecIndexTask::check_snapshot_table_exist(bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *snapshot_table_schema = nullptr;
-  const int64_t table_id = vec_index_snapshot_data_.table_id_;
-  ObSchemaGetterGuard schema_guard;
-  if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, snapshot_table_schema))) {
-  } else if (OB_ISNULL(snapshot_table_schema)) {
-    is_exist = false;
-    LOG_WARN("snapshot table is not exist", K(table_id));
-  }
-  return ret;
-}
-
-// Update the local SSTable complement status.
-int ObDropVecIndexTask::update_drop_lob_meta_row_job_status(const common::ObTabletID &tablet_id,
-                                                            const int64_t snapshot_version,
-                                                            const int64_t execution_id,
-                                                            const int ret_code,
-                                                            const ObDDLTaskInfo &addition_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLTaskStatus::DROP_LOB_META_ROW != task_status_) {
-    // by pass, may be network delay
-  } else if (snapshot_version != snapshot_version_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (execution_id < execution_id_) {
-    LOG_INFO("receive a mismatch execution result, ignore", K(ret_code), K(execution_id), K(execution_id_));
-  } else if (OB_FAIL(local_builder_.update_build_progress(tablet_id,
-                                                            ret_code,
-                                                            addition_info.row_scanned_,
-                                                            addition_info.row_inserted_,
-                                                            addition_info.physical_row_count_))) {
-  }
   return ret;
 }
 

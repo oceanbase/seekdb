@@ -71,7 +71,7 @@ private:
                           const common::ObString &rowid_str,
                           const ObTableAccessContext &access_ctx,
                           ObCollationType cs_type,
-                          bool is_simple,
+                          uint64_t read_scope,
                           bool is_systable);
   bool can_skip_build_mem_lob_locator(const common::ObString &payload);
 private:
@@ -80,6 +80,7 @@ private:
   int64_t tx_id_;
   int64_t snapshot_version_;
   transaction::ObTxReadSnapshot tx_read_snapshot_;
+  uint64_t read_scope_ = 0;
   share::SCN fb_snapshot_;
   common::ObSEArray<common::ObObj, DEFAULT_LOCATOR_OBJ_ARRAY_SIZE> rowid_objs_;
   common::ObArenaAllocator locator_allocator_;

@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_table_access_param.h"
-#include "storage/ob_relative_table.h"
 #include "storage/tablet/ob_tablet.h"
 #include "storage/ob_table_dml_param.h"
 
@@ -346,43 +345,6 @@ int ObTableAccessParam::init_merge_param(
     iter_param_.rowkey_read_info_ = &read_info;
     // merge_query will not goto ddl_merge_query, no need to pass tablet
     is_inited_ = true;
-  }
-  return ret;
-}
-
-int ObTableAccessParam::init_dml_access_param(
-    const ObRelativeTable &table,
-    const ObITableReadInfo &rowkey_read_info,
-    const share::schema::ObTableSchemaParam &schema_param,
-    const ObIArray<int32_t> *out_cols_project)
-{
-  int ret = OB_SUCCESS;
-  const ObTablet *tablet = nullptr;
-  if(IS_INIT) {
-    ret = OB_INIT_TWICE;
-    STORAGE_LOG(WARN, "ObTableAccessParam init twice", K(ret), K(*this));
-  } else {
-    iter_param_.table_id_ = table.get_table_id();
-    iter_param_.tablet_id_ = table.get_tablet_id();
-    if (nullptr != table.tablet_iter_.get_tablet()) {
-    }
-    iter_param_.read_info_ = &schema_param.get_read_info();
-    iter_param_.rowkey_read_info_ = &rowkey_read_info;
-    iter_param_.set_tablet_handle(table.tablet_iter_.get_tablet_handle_ptr());
-    iter_param_.is_same_schema_column_ =
-        iter_param_.read_info_->get_schema_column_count() == iter_param_.rowkey_read_info_->get_schema_column_count();
-    iter_param_.out_cols_project_ = out_cols_project;
-    iter_param_.need_scn_ = OB_INVALID_INDEX != schema_param.get_read_info().get_trans_col_index();
-    for (int64_t i = 0; i < schema_param.get_columns().count(); i++) {
-      if (schema_param.get_columns().at(i)->is_virtual_gen_col()) {
-        iter_param_.has_virtual_columns_ = true;
-        break;
-      }
-    }
-    if (OB_FAIL(iter_param_.refresh_lob_column_out_status())) {
-    } else {
-      is_inited_ = true;
-    }
   }
   return ret;
 }

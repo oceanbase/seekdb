@@ -20,6 +20,7 @@
 #include "query/engine/expr/ob_expr_util.h"
 #include "query/das/ob_das_iter_access.h"
 #include "share/rc/ob_server_runtime.h"
+#include "storage/meta_store/storage_meta_service.h"
 #include "ob_block_stat_iter.h"
 #include "ob_inv_idx_param_estimator.h"
 
@@ -32,13 +33,36 @@ int ObTextAvgDocLenEstimator::estimate_avg_doc_len(double &result)
 {
   int ret = OB_SUCCESS;
   result = 0.0;
+  const auto &scan = *doc_length_est_param_.get_scan_param();
+  const tablet_storage_rs::StoreHandle *native = nullptr;
+  if (STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(scan.tablet_id_, native))) {
+    return ret;
+  }
+  if (native != nullptr) {
+    const auto &projectors = *doc_length_est_param_.get_stat_projectors();
+    if (projectors.count() != 1 || projectors.at(0) >= scan.column_ids_.count()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto version = scan.snapshot_.version().get_val_for_tx();
+    const auto cutoff = scan.frozen_version_ >= 0 ? MIN(version, scan.frozen_version_) : version;
+    uint64_t stat_version = 0;
+    double sum = 0;
+    if (OB_FAIL(STORAGE_META_SERVICE.get_native_major_sum(
+        *native, scan.tablet_id_, cutoff, scan.column_ids_.at(projectors.at(0)), stat_version, sum))) {
+      return ret;
+    }
+    result = MAX(fulltext::bm25_default_average_length(),
+                 total_doc_cnt_ == 0 ? 0.0 : sum / total_doc_cnt_);
+    return OB_SUCCESS;
+  }
   ObBlockStatIterator stat_iter;
   ObStorageDatum tmp_result;
   number::ObNumber zero_num;
   zero_num.set_zero();
   tmp_result.set_number(zero_num);
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()->scan_block_stat(doc_length_est_param_, stat_iter))) {
-  }
+  ret = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>()
+      ->scan_block_stat(doc_length_est_param_, stat_iter);
   sql::ObNumStackAllocator<2> tmp_alloc;
 
   while (OB_SUCC(ret)) {
@@ -200,6 +224,9 @@ int ObBM25ParamEstimator::do_estimation(sql::ObEvalCtx &eval_ctx)
   } else if (!estimated_) {
     int64_t documents = est_ctx_.estimated_total_doc_cnt_;
     if (documents <= 0) {
+      ret = query::das_scan_count_tablet_rows(est_ctx_.total_doc_cnt_iter_, documents);
+    }
+    if (OB_NOT_SUPPORTED == ret) {
       if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
       } else {
         const auto &count = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0);

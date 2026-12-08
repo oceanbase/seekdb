@@ -60,6 +60,7 @@ public:
   virtual int set_core_schema_version(const int64_t core_schema_version);
   virtual int set_sys_schema_version(const int64_t sys_schema_version);
   virtual int set_normal_schema_version(const int64_t normal_schema_version);
+  static int advance_normal_schema_version(common::ObISQLClient &sql_client, int64_t version);
   virtual int get_core_schema_version(int64_t &core_schema_version);
   virtual int get_sys_schema_version(int64_t &sys_schema_version);
   virtual int get_normal_schema_version(int64_t &normal_schema_version);
@@ -82,8 +83,8 @@ public:
   //interface of standby
   int set_snapshot_gc_scn(const int64_t snapshot_gc_scn);
 
-  int set_ddl_epoch(const int64_t ddl_epoch, bool is_incremental = true);
-
+  int insert_ddl_epoch(int64_t ddl_epoch);
+  static int advance_ddl_epoch(common::ObISQLClient &sql_client, int64_t previous_epoch);
   static int select_ddl_epoch_for_update(common::ObISQLClient &sql_client,
                                                int64_t &ddl_epoch);
   // for change stream async index
@@ -94,9 +95,8 @@ public:
                                            const bool for_update,
                                            SCN &applied_scn);
   // Change Stream: min LSN that change stream still depends on, for log recycling and restart.
-  static int advance_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
-                                               const int64_t min_dep_lsn,
-                                               int64_t &affected_rows);
+  int set_change_stream_replay_position(int64_t lsn, int64_t scanned_lsn, int64_t schema_version);
+  int get_change_stream_replay_position(int64_t &lsn, int64_t &scanned_lsn, int64_t &schema_version);
   static int get_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
                                            const bool for_update,
                                            int64_t &min_dep_lsn);

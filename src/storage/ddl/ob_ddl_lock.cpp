@@ -18,6 +18,8 @@
 
 #include <inttypes.h>
 
+#include "data_plane/transaction/ob_tx_control.h"
+#include "query/session/ob_inner_sql_connection_access.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
@@ -604,10 +606,19 @@ int ObDDLLock::lock_for_offline_ddl(
   int ret = OB_SUCCESS;
   
   const uint64_t table_id = table_schema.get_table_id();
-  const int64_t timeout_us = DEFAULT_TIMEOUT;
   if (!need_lock(table_schema)) {
     LOG_INFO("skip ddl lock for non-user table", K(table_id));
-  } else if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, true/*is_lock*/, trans))) {
+  } else {
+    ObSEArray<ObTabletID, 1> tablets;
+    int64_t owner = 0;
+    if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
+    } else if (OB_FAIL(table_schema.get_tablet_ids(tablets))) {
+    } else if (!tablets.empty()) {
+      ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
+      if (OB_TRY_LOCK_ROW_CONFLICT == ret) {
+        ret = OB_EAGAIN;
+      }
+    }
   }
   UNUSED(hidden_table_schema_to_check_bind);
   return ret;
@@ -619,12 +630,15 @@ int ObDDLLock::unlock_for_offline_ddl(const uint64_t table_id,
     ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
-  const int64_t timeout_us = DEFAULT_TIMEOUT;
-  if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
-  } else if (nullptr != hidden_tablet_ids_alone) {
-    if (OB_FAIL(do_table_lock(OB_INVALID_ID/*table_id*/, *hidden_tablet_ids_alone, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
-    }
+  ObSEArray<ObTabletID, 1> tablets;
+  int64_t owner = 0;
+  if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
+  } else if (hidden_tablet_ids_alone != nullptr && !hidden_tablet_ids_alone->empty()) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
   }
+
   return ret;
 }
 
@@ -754,31 +768,6 @@ int ObDDLLock::do_table_lock(const uint64_t table_id,
   }
   return ret;
 }
-
-
-int ObDDLLock::get_unlock_alone_tablet_request_arg(const transaction::tablelock::ObTableLockMode lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID lock_owner,
-    const int64_t timeout_us,
-    const ObIArray<ObTabletID> &tablet_ids,
-    transaction::tablelock::ObUnLockAloneTabletRequest &unlock_arg)
-{
-  int ret = OB_SUCCESS;
-  unlock_arg.reset();
-  const ObTableLockOpType op_type = ObTableLockOpType::OUT_TRANS_UNLOCK;
-  if (OB_UNLIKELY(tablet_ids.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    unlock_arg.owner_id_ = lock_owner;
-    unlock_arg.lock_mode_ = lock_mode;
-    unlock_arg.op_type_ = op_type;
-    unlock_arg.timeout_us_ = timeout_us;
-    if (OB_FAIL(append(unlock_arg.tablet_ids_, tablet_ids))) {
-    }
-  }
-  return ret;
-}
-
-
 
 
 int ObOnlineDDLLock::lock_table_in_trans(

@@ -1192,6 +1192,10 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
     } else if (OB_FAIL(new_adapter->merge_parital_index_adapter(sn_adapter_guard.get_adatper()))) {
     } else if (ctx.embedded_tablet_id_.is_valid() && OB_FAIL(new_adapter->merge_parital_index_adapter(emdedded_adapter_guard.get_adatper()))) {
       // still call init to avoid not all 3 part of partial adapter called before merge
+    } else if (new_adapter->get_vbitmap_table_id() == OB_INVALID_ID && ctx.vbitmap_table_id_ != OB_INVALID_ID
+               && OB_FAIL(new_adapter->set_table_id(VIRT_BITMAP, ctx.vbitmap_table_id_))) {
+    } else if (new_adapter->get_data_table_id() == OB_INVALID_ID
+               && OB_FAIL(new_adapter->set_table_id(VIRT_DATA, ctx.data_table_id_))) {
     } else if ((OB_NOT_NULL(vec_index_param) && !vec_index_param->empty())
                 && OB_FAIL(new_adapter->init(*vec_index_param, dim, memory_context_, all_vsag_use_mem_))) {
     } else {

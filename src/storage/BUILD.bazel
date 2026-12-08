@@ -25,7 +25,7 @@ package(default_visibility = ["//visibility:private"])
 cc_library(
     name = "_textual_ob_keybtree",
     includes = [".."],
-    textual_hdrs = ["memtable/mvcc/ob_keybtree.cpp"],
+    textual_hdrs = ["ob_keybtree.cpp"],
     visibility = ["//src:__subpackages__"],
 )
 
@@ -165,10 +165,8 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/data_plane:table_param_interface",
     "//src/data_plane:transaction_isolation_interface",
     "//src/data_plane:transaction_version_interface",
-    "//src/data_plane:tx_desc_access_interface",
     "//src/data_plane:tx_read_snapshot_interface",
     "//src/data_plane:tablet_report",
-    "//src/data_plane:virtual_tx_data",
     "//src/data_plane:write_flag_interface",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
@@ -420,6 +418,8 @@ grouped_unity_cc_library(
         "//rust:tmp_file_headers",
         "//rust:fulltext_headers",
         "//rust:fulltext_analysis_headers",
+        "//rust:transaction_headers",
+        "//rust:tablet_storage_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",

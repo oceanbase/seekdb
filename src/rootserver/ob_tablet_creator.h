@@ -120,13 +120,15 @@ const static int64_t BATCH_ARG_SIZE = 1024 * 1024;  // 1M
 
   ObTabletCreator(
       const share::SCN &major_frozen_scn,
-      ObMySQLTransaction &trans)
+      ObMySQLTransaction &trans,
+      const bool rebuild_rows = false)
                 : major_frozen_scn_(major_frozen_scn),
                   allocator_("TbtCret"),
                   single_batch_arg_(NULL),
                   trans_(trans),
                   need_check_tablet_cnt_(false),
-                  inited_(false) {}
+                  inited_(false),
+                  rebuild_rows_(rebuild_rows) {}
   
   virtual ~ObTabletCreator();
   int init(const bool need_check_tablet_cnt);
@@ -140,6 +142,7 @@ private:
   ObMySQLTransaction &trans_;
   bool need_check_tablet_cnt_;
   bool inited_;
+  const bool rebuild_rows_;
 };
 }
 }

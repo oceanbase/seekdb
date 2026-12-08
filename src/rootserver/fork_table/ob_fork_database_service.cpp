@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "rust/config.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "lib/time/ob_time_utility.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h"
 #include "rootserver/fork_table/ob_fork_table_helper.h"
@@ -272,13 +273,15 @@ int ObDDLService::fork_database(
 
     // Obtain snapshot for all user tables at once to ensure consistency.
     ObArray<ObDDLTaskRecord> task_records;
+    // Keep the Rust read pin through durable installation of the source Tablets.
+    transaction::ObTxReadSnapshot native_snapshot;
     int64_t fork_snapshot_version = 0;
     int64_t fork_snapshot_schema_version = 0;
     if (OB_SUCC(ret)) {
       if (user_table_schemas.count() == 0) {
         LOG_INFO("no user tables to fork", "src_database_name", fork_database_arg.src_database_name_);
       } else if (OB_FAIL(ObForkTableUtil::obtain_snapshot(trans, schema_guard, user_table_schemas,
-                                                   fork_snapshot_version, fork_snapshot_schema_version))) {
+                                                   native_snapshot, fork_snapshot_version, fork_snapshot_schema_version))) {
       } else if (fork_snapshot_version <= 0) {
         ret = OB_ERR_UNEXPECTED;
       } else {

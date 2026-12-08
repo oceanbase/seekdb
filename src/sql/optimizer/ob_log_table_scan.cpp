@@ -2493,25 +2493,6 @@ int ObLogTableScan::get_vec_idx_calc_exprs(ObIArray<ObRawExpr *> &all_exprs) // 
           } // for each col expr
         }// end for
       }
-      // for adaptive sca/iter scan, need an extra functioanal lookup, record all_tr_info
-      if (OB_SUCC(ret) && (vec_info.is_vec_adaptive_scan() || vec_info.vec_index_post_filter())) {
-        if (is_text_retrieval_scan() && OB_FAIL(get_vec_iter_tr_infos().push_back(get_text_retrieval_info()))) {
-        }
-
-        if (OB_SUCC(ret) && has_func_lookup()) {
-          for (int64_t i = 0; OB_SUCC(ret) && i < get_lookup_tr_infos().count(); ++i) {
-            if (OB_FAIL(get_vec_iter_tr_infos().push_back(get_lookup_tr_infos().at(i)))) {
-            }
-          }
-        }
-
-        if (OB_SUCC(ret) && get_merge_tr_infos().count() > 0) {
-          for (int64_t i = 0; OB_SUCC(ret) && i < get_merge_tr_infos().count(); ++i) {
-            if (OB_FAIL(get_vec_iter_tr_infos().push_back(get_merge_tr_infos().at(i)))) {
-            }
-          }
-        }
-      }
     } else if (vec_info.is_spiv_scan()) {
       if (OB_FAIL(all_exprs.push_back(vec_info.target_vec_column_))) {
       } else {
@@ -2533,6 +2514,15 @@ int ObLogTableScan::get_vec_idx_calc_exprs(ObIArray<ObRawExpr *> &all_exprs) // 
           }
         } // end for
       }
+    }
+  }
+  // Adaptive and post-filter scans use the same per-candidate FTS lookup.
+  vec_iter_tr_infos_.reuse();
+  if (OB_SUCC(ret) && vec_info.is_hnsw_vec_scan() &&
+      (is_vec_adaptive_scan() || is_vec_idx_scan_post_filter())) {
+    if (is_text_retrieval_scan() && OB_FAIL(vec_iter_tr_infos_.push_back(text_retrieval_info_))) {
+    } else if (OB_FAIL(append(vec_iter_tr_infos_, lookup_tr_infos_))) {
+    } else if (OB_FAIL(append(vec_iter_tr_infos_, merge_tr_infos_))) {
     }
   }
   return ret;

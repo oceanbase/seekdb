@@ -40,6 +40,20 @@ namespace sql
 {
 #define GET_RANGE_NODE_DOMAIN_TYPE(n) (static_cast<ObDomainOpType>((n)->domain_extra_.domain_releation_type_))
 
+static bool is_typed_fixed_double_bound(const ObObj &value, const ObRangeColumnMeta &meta)
+{
+  const ObScale scale = meta.column_type_.get_accuracy().get_scale();
+  return meta.column_type_.get_obj_meta().get_type_class() == ObDoubleTC
+      && value.get_meta().get_type_class() == ObDoubleTC
+      && scale > SCALE_UNKNOWN_YET && scale < OB_NOT_FIXED_SCALE && value.get_scale() == scale;
+}
+
+static bool can_use_uncast_range_value(const ObObj &value, const ObRangeColumnMeta &meta)
+{
+  return ObSQLUtils::is_same_type_for_compare(value.get_meta(), meta.column_type_.get_obj_meta())
+      && !value.is_decimal_int() && !is_typed_fixed_double_bound(value, meta);
+}
+
 int ObTmpRange::copy(ObTmpRange &other)
 {
   int ret = OB_SUCCESS;
@@ -422,11 +436,10 @@ OB_INLINE int ObRangeGenerator::generate_precise_get_range(const ObRangeNode &no
       } else if (OB_FAIL(get_result_value(start_idx, starts[i], is_valid, exec_ctx_))) {
       } else if (!is_valid) {
         always_false = true;
-      } else if (OB_LIKELY(ObSQLUtils::is_same_type_for_compare(starts[i].get_meta(),
-                                                                meta->column_type_.get_obj_meta()) &&
-                           !starts[i].is_decimal_int())) {
+      } else if (OB_LIKELY(can_use_uncast_range_value(starts[i], *meta))) {
         starts[i].set_collation_type(meta->column_type_.get_collation_type());
-      } else if (OB_LIKELY(!starts[i].is_overflow_integer(meta->column_type_.get_type()))) {
+      } else if (OB_LIKELY(!is_typed_fixed_double_bound(starts[i], *meta)
+                           && !starts[i].is_overflow_integer(meta->column_type_.get_type()))) {
         //fast cast with integer value
         starts[i].set_meta_type(meta->column_type_);
       } else if (OB_FAIL(try_cast_value(*meta, starts[i], cmp, CO_EQ))) {
@@ -1174,11 +1187,23 @@ int ObRangeGenerator::try_cast_value(ObIAllocator &allocator,
                                      common::ObCmpOp cmp_op)
 {
   int ret = OB_SUCCESS;
-  if (!value.is_min_value() && !value.is_max_value() && !value.is_unknown() &&
-      (!ObSQLUtils::is_same_type_for_compare(value.get_meta(), meta.column_type_.get_obj_meta()) ||
-       value.is_decimal_int() ||
-       (meta.column_type_.get_obj_meta().get_type_class() == ObDoubleTC &&
-        meta.column_type_.get_accuracy().get_scale() != value.get_meta().get_scale()))) {
+  const auto &column_meta = meta.column_type_.get_obj_meta();
+  const auto &accuracy = meta.column_type_.get_accuracy();
+  const bool is_bound = !value.is_min_value() && !value.is_max_value() && !value.is_unknown();
+  const bool same_type = is_bound && ObSQLUtils::is_same_type_for_compare(value.get_meta(), column_meta);
+  if (same_type && is_typed_fixed_double_bound(value, meta)) {
+    // An expression already cast to the column type can still carry a
+    // different binary representation of its decimal value. Use the same
+    // normalization as the other fixed-DOUBLE range conversion.
+    double number = value.get_double();
+    if (OB_FAIL(refine_real_range(accuracy, number))) {
+    } else {
+      value.set_double(column_meta.get_type(), number);
+      value.set_scale(accuracy.get_scale());
+    }
+  } else if (is_bound &&
+             (!same_type || value.is_decimal_int() ||
+              (column_meta.get_type_class() == ObDoubleTC && accuracy.get_scale() != value.get_meta().get_scale()))) {
     const ObObj *dest_val = NULL;
     ObCollationType collation_type = meta.column_type_.get_collation_type();
     ObCastCtx cast_ctx(&allocator, &dtc_params, cur_datetime, CM_WARN_ON_FAIL, collation_type);
@@ -1467,9 +1492,7 @@ int ObRangeGenerator::generate_tmp_not_in_param(const ObRangeNode &node,
       } else if (!is_valid) {
         always_false = true;
         need_add = false;
-      } else if (OB_LIKELY(ObSQLUtils::is_same_type_for_compare(objs_ptr[i].get_meta(),
-                                                                meta->column_type_.get_obj_meta()) &&
-                           !objs_ptr[i].is_decimal_int())) {
+      } else if (OB_LIKELY(can_use_uncast_range_value(objs_ptr[i], *meta))) {
         objs_ptr[i].set_collation_type(meta->column_type_.get_collation_type());
       } else if (OB_FAIL(try_cast_value(*meta, objs_ptr[i], cmp, CO_EQ))) {
       } else if (cmp != 0) {
@@ -1946,9 +1969,7 @@ int ObRangeGenerator::check_can_final_fast_nlj_range(const ObPreRangeGraph &pre_
     if (OB_FAIL(ret)) {
     } else if (src_obj == nullptr) {
       // do nothing
-    } else if (OB_LIKELY(ObSQLUtils::is_same_type_for_compare(src_obj->get_meta(),
-                                                              meta->column_type_.get_obj_meta()) &&
-                         !src_obj->is_decimal_int())) {
+    } else if (OB_LIKELY(can_use_uncast_range_value(*src_obj, *meta))) {
       // do nothing
     } else {
       is_valid = false;

@@ -18,7 +18,7 @@
 #define OCEANBASE_STORAGE_OB_TABLET_TABLE_STORE_H_
 
 #include "storage/blocksstable/ob_sstable.h"
-#include "storage/memtable/ob_memtable.h"
+#include "storage/ob_i_tablet_memtable.h"
 #include "storage/tablet/ob_table_store_util.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 namespace oceanbase
@@ -152,6 +152,7 @@ public:
 
   // called by SSTable Garbage Collector Thread
   int need_remove_old_table(
+      const ObTablet &tablet,
       const int64_t multi_version_start,
       bool &need_remove) const;
 
@@ -179,7 +180,7 @@ public:
   int get_mds_sstables(ObTableStoreIterator &iter) const;
   int get_mini_minor_sstables(
       ObTableStoreIterator &iter) const;
-  int get_recycle_version(const int64_t multi_version_start, int64_t &recycle_version) const;
+  int get_recycle_version(const ObTablet &tablet, const int64_t multi_version_start, int64_t &recycle_version) const;
   int check_ready_for_read(const ObTablet &tablet);
   int64_t to_string(char *buf, const int64_t buf_len) const;
   int build_fork_new_table_store(
@@ -213,13 +214,12 @@ private:
   int build_major_tables(
       common::ObArenaAllocator &allocator,
       const ObUpdateTableStoreParam &param,
-      const ObTabletTableStore &old_store,
-      int64_t &inc_base_snapshot_version);
+      const ObTabletTableStore &old_store);
   int build_minor_tables(
       common::ObArenaAllocator &allocator,
       const ObUpdateTableStoreParam &param,
       const ObSSTableArray &old_minor_tables,
-      const int64_t inc_base_snapshot_version,
+      const ObTablet &tablet,
       const ObTabletLocalStatus &local_status);
   int build_mds_minor_tables(
       common::ObArenaAllocator &allocator,
@@ -240,8 +240,7 @@ private:
       const ObTabletTableStore &old_store,
       const ObIArray<ObITable *> &tables_array,
       const int64_t multi_version_start,
-      const bool allow_duplicate_sstable,
-      int64_t &inc_base_snapshot_version);
+      const bool allow_duplicate_sstable);
   int check_and_build_new_major_tables(
       const ObIArray<ObITable *> &tables_array,
       const bool allow_duplicate_sstable,

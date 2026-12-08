@@ -79,7 +79,8 @@ static int init_lob_text_iter(ObTextStringIter &iter,
   if (OB_ISNULL(params.lob_read_service_)) {
     ret = iter.init(0, nullptr, params.allocator_v2_);
   } else {
-    const ObLobReadOptions options(*params.lob_read_service_);
+    ObLobReadOptions options(*params.lob_read_service_, 0, params.lob_access_context_);
+    options.reuse_reader_ = false;
     ret = iter.init(0, &options, params.allocator_v2_);
   }
   return ret;
@@ -94,7 +95,8 @@ static int read_real_lob_data(ObObjCastParams &params,
     ret = lob_helper::read_real_string_data(
         params.allocator_v2_, obj, data, nullptr);
   } else {
-    const ObLobReadOptions options(*params.lob_read_service_);
+    ObLobReadOptions options(*params.lob_read_service_, 0, params.lob_access_context_);
+    options.reuse_reader_ = false;
     ret = lob_helper::read_real_string_data(
         params.allocator_v2_, obj, data, &options);
   }

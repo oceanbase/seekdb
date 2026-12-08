@@ -48,6 +48,19 @@ bool Reader::read(Message &message) {
   if (received.present) message = Message(std::move(received.frame));
   return received.present;
 }
+
+int Reader::closed_status()
+{
+  if (is_open()) {
+    return common::OB_EAGAIN;
+  }
+  Message unused;
+  if (read(unused)) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  return error_;
+}
+
 int Client::init(const common::ObAddr &address, int64_t timeout, bool tls) {
   char text[common::MAX_IP_PORT_LENGTH]{};
   const int error = address.ip_port_to_string(text, sizeof(text));

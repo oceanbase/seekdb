@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_index_executor.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 
@@ -312,7 +313,8 @@ int ObDropIndexExecutor::execute(ObExecContext &ctx, ObDropIndexStmt &stmt)
     //impossible
   } else if (OB_FAIL(share::local_ddl_serial_call(
       [&]{ return ctx.root_command_service().drop_index(drop_index_arg, res); }))) {
-  } else if (OB_FAIL(wait_drop_index_finish(res.task_id_, *my_session))) {
+  } else if ((res.task_id_ != 0 || res.index_table_id_ == OB_INVALID_ID)
+             && OB_FAIL(wait_drop_index_finish(res.task_id_, *my_session))) {
   }
   SERVER_EVENT_ADD("ddl", "drop index execute finish",
     "ret", ret,

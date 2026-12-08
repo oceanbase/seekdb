@@ -33,6 +33,10 @@ namespace common
 {
 class ObMySQLTransaction;
 }
+namespace transaction
+{
+class ObTxReadSnapshot;
+}
 namespace rootserver
 {
 class ObDDLTask;
@@ -92,6 +96,7 @@ public:
       common::ObMySQLTransaction &trans,
       share::schema::ObSchemaGetterGuard &schema_guard,
       const common::ObIArray<const share::schema::ObTableSchema*> &data_table_schemas,
+      transaction::ObTxReadSnapshot &native_snapshot,
       int64_t &new_fetched_snapshot,
       int64_t &source_schema_version);
 

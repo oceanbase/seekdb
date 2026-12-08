@@ -155,6 +155,7 @@ public:
       ObVectorIndexTabletContext &context);
   virtual int get_next_row(
       blocksstable::ObDatumRow *&datum_row) override;
+  int make_next_row(const ObString &payload, int key_width, blocksstable::ObDatumRow *&datum_row);
 private:
   bool is_vec_idx_col_invalid(const int64_t column_cnt) const;
 private:
@@ -318,8 +319,8 @@ public:
   TO_STRING_KV(K_(tablet_id));
 private:
   int serialize_vector_index(
-    ObIAllocator *allocator,
-    transaction::ObTxDesc *tx_desc,
+    ObDDLIndependentDag &dag,
+    const ObWriteMacroParam &write_param,
     int64_t lob_inrow_threshold,
     ObVectorIndexAlgorithmType &type,
     ObVectorIndexTabletContext &ctx);

@@ -71,6 +71,31 @@ int Handle::append(const void *buffer,
   return ret;
 }
 
+int Handle::clone_stream(std::optional<::rust::Box<wal_rs::Stream>> &stream) const
+{
+  CHECK_VALID;
+  return wal_handle_impl_->clone_stream(stream);
+}
+
+
+int Handle::set_local_append_enabled(const bool enabled)
+{
+  CHECK_VALID;
+  return wal_handle_impl_->set_local_append_enabled(enabled);
+}
+
+int Handle::wait_fenced_local_append(const uint64_t timeout_us) const
+{
+  CHECK_VALID;
+  return wal_handle_impl_->wait_fenced_local_append(timeout_us);
+}
+
+int Handle::get_apply_progress(SCN &end_scn, bool &has_pending) const
+{
+  CHECK_VALID;
+  return wal_handle_impl_->get_apply_progress(end_scn, has_pending);
+}
+
 int Handle::append_imported_groups(const ImportedGroups &groups)
 {
   int ret = OB_SUCCESS;

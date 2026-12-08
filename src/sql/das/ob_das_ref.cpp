@@ -247,7 +247,10 @@ int ObDASRef::execute_all_task(DasAggregatedTaskList &agg_task_list)
       }
     }
 
-    if (OB_FAIL(ret) && check_rcode_can_retry(ret)) {
+    // A local transaction task can have staged earlier Tablet batches.
+    // Return the error so SQL can roll back the statement before retrying.
+    if (OB_FAIL(ret) && DAS_CTX(get_exec_ctx()).get_local_write() == nullptr
+        && check_rcode_can_retry(ret)) {
       ret = OB_SUCCESS;
     }
 
@@ -309,12 +312,8 @@ int ObDASRef::close_all_task()
     if (OB_ISNULL(session = exec_ctx_.get_my_session())) {
       ret = COVER_SUCC(OB_NOT_INIT);
     }
-    bool merge_trans_result_fail = (ret != OB_SUCCESS);
-    // any fail during merge trans_result,
-    // need set trans_result incomplete, in order to
-    // indicate transaction write state info unknown
-    if (merge_trans_result_fail && OB_NOT_NULL(session)) {
-      session->get_trans_result().set_incomplete();
+    if (OB_FAIL(ret) && OB_NOT_NULL(session)) {
+      session->set_task_cleanup_incomplete(true);
     }
     batched_tasks_.destroy();
     del_aggregated_tasks_.destroy();
@@ -335,10 +334,15 @@ int ObDASRef::create_das_task(const DASRuntimeTabletAccess *tablet_access,
   ObDASTaskFactory &das_factory = get_das_factory();
   ObSQLSessionInfo *session = get_exec_ctx().get_my_session();
   int64_t task_id = 0;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObDataAccessService>()->get_das_task_id(task_id))) {
+  auto *local = get_exec_ctx().get_das_ctx().get_local_write();
+  if (local != nullptr && op_type != DAS_OP_TABLE_SCAN && op_type != DAS_OP_TABLE_INSERT
+      && op_type != DAS_OP_TABLE_UPDATE && op_type != DAS_OP_TABLE_DELETE
+      && op_type != DAS_OP_TABLE_LOCK) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObDataAccessService>()->get_das_task_id(task_id))) {
   } else if (OB_FAIL(das_factory.create_das_task_op(op_type, task_op))) {
   } else {
-    task_op->set_trans_desc(session->get_tx_desc());
+    task_op->set_local_write(local);
     task_op->set_snapshot(&get_exec_ctx().get_das_ctx().get_snapshot());
     task_op->set_write_branch_id(get_exec_ctx().get_das_ctx().get_write_branch_id());
     

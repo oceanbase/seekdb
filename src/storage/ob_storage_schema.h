@@ -275,6 +275,7 @@ public:
 
   inline bool can_read_index() const 
   { return share::schema::INDEX_STATUS_AVAILABLE == index_status_; }
+  bool can_backfill_index() const { return index_status_ == share::schema::INDEX_STATUS_UNAVAILABLE; }
   uint64_t get_table_id () const
   { return table_id_; }
   int64_t get_truncate_version() const

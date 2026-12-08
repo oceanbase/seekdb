@@ -52,7 +52,7 @@ struct ObDirectInsertStartParam final
   typedef common::ObTabletID Participant;
 
   ObDirectInsertStartParam()
-    : ddl_task_id_(0), execution_id_(0), table_id_(0), worker_count_(0),
+    : ddl_task_id_(0), execution_id_(0), table_id_(0), worker_count_(0), snapshot_hold_id_(0), deadline_(0),
       participants_()
   {}
 
@@ -66,6 +66,8 @@ struct ObDirectInsertStartParam final
   int64_t execution_id_;
   int64_t table_id_;
   int64_t worker_count_;
+  uint64_t snapshot_hold_id_;
+  int64_t deadline_;
   common::ObArray<Participant> participants_;
 };
 
@@ -134,15 +136,17 @@ struct ObDirectInsertAutoincParam final
 
 struct ObDirectInsertRowView final
 {
-  ObDirectInsertRowView() : datums_(nullptr), datum_count_(0) {}
+  ObDirectInsertRowView() : datums_(nullptr), datum_count_(0), lob_headers_(nullptr) {}
   ObDirectInsertRowView(common::ObDatum *const *datums,
-                        const int64_t datum_count)
-    : datums_(datums), datum_count_(datum_count)
+                        const int64_t datum_count,
+                        const uint8_t *lob_headers = nullptr)
+    : datums_(datums), datum_count_(datum_count), lob_headers_(lob_headers)
   {}
 
   bool is_valid() const { return nullptr != datums_ && datum_count_ > 0; }
   common::ObDatum *const *datums_;
   int64_t datum_count_;
+  const uint8_t *lob_headers_;
 };
 
 // A batch is borrowed for one append_batch() call.  Selection is either a

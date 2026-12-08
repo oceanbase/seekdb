@@ -1,0 +1,67 @@
+CREATE TABLE tx_pending_rows (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY uv(v));
+INSERT INTO tx_pending_rows VALUES (1,10),(2,20);
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION READ ONLY;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	10
+2	20
+START TRANSACTION;
+UPDATE tx_pending_rows SET v=11 WHERE id=1;
+DELETE FROM tx_pending_rows WHERE id=2;
+INSERT INTO tx_pending_rows VALUES (3,30);
+SAVEPOINT first_batch;
+INSERT INTO tx_pending_rows VALUES (99,99);
+ROLLBACK TO SAVEPOINT first_batch;
+pending_sstable
+1
+SELECT id,v FROM tx_pending_rows WHERE id=1;
+id	v
+1	11
+SELECT id,v FROM tx_pending_rows WHERE id IN (1,2,3,99) ORDER BY id;
+id	v
+1	11
+3	30
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	10
+2	20
+UPDATE tx_pending_rows SET v=12 WHERE id=1;
+SAVEPOINT second_batch;
+INSERT INTO tx_pending_rows VALUES (98,98);
+ROLLBACK TO SAVEPOINT second_batch;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	12
+3	30
+ROLLBACK TO SAVEPOINT first_batch;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	11
+3	30
+COMMIT;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	10
+2	20
+COMMIT;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	11
+3	30
+INSERT INTO tx_pending_rows VALUES (4,11);
+ERROR 23000: Duplicate entry '11' for key 'uv'
+START TRANSACTION;
+UPDATE tx_pending_rows SET v=31 WHERE id=3;
+SAVEPOINT last_batch;
+INSERT INTO tx_pending_rows VALUES (97,97);
+ROLLBACK TO SAVEPOINT last_batch;
+SELECT id,v FROM tx_pending_rows WHERE id=3;
+id	v
+3	31
+ROLLBACK;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+id	v
+1	11
+3	30
+DROP TABLE tx_pending_rows;

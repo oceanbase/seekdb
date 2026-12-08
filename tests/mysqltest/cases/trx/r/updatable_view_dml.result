@@ -1,0 +1,114 @@
+CREATE TABLE tx_view_base (c1 INT, c2 INT, c3 INT) PARTITION BY HASH(c1);
+CREATE VIEW tx_view AS SELECT a.c1, a.c2, a.c3 FROM tx_view_base a;
+CREATE INDEX tx_view_idx ON tx_view_base(c1) GLOBAL;
+INSERT /*+ NO_REWRITE */ INTO tx_view VALUES (2, 1, 2);
+EXPLAIN DELETE /*+ NO_REWRITE */ FROM tx_view;
+Query Plan
+======================================================
+|ID|OPERATOR           |NAME   |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------
+|0 |DISTRIBUTED DELETE |       |1       |21          |
+|1 |└─SUBPLAN SCAN     |tx_view|1       |3           |
+|2 |  └─TABLE FULL SCAN|a      |1       |3           |
+======================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      table_columns([{tx_view: ({tx_view_base: (tx_view.a.__pk_increment, tx_view.c1, tx_view.c2, tx_view.c3)}, {tx_view_idx: (tx_view.c1, tx_view.a.__pk_increment)}),
+       hash_distinct}])
+  1 - output([tx_view.c1], [tx_view.c2], [tx_view.c3], [tx_view.a.__pk_increment]), filter(nil), rowset=16
+      access([tx_view.c1], [tx_view.c2], [tx_view.c3], [tx_view.a.__pk_increment])
+  2 - output([a.c1], [a.c2], [a.c3], [a.__pk_increment]), filter(nil), rowset=16
+      access([a.__pk_increment], [a.c1], [a.c2], [a.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([a.__pk_increment]), range(MIN ; MAX)always true
+DELETE /*+ NO_REWRITE */ FROM tx_view;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+INSERT /*+ NO_REWRITE */ INTO tx_view VALUES (2, 1, 2);
+DELETE /*+ NO_REWRITE */ FROM tx_view;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+INSERT /*+ NO_REWRITE */ INTO tx_view VALUES (2, 1, 2);
+EXPLAIN UPDATE /*+ NO_REWRITE */ tx_view SET c2=9 WHERE c1=2;
+Query Plan
+======================================================
+|ID|OPERATOR           |NAME   |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------
+|0 |UPDATE             |       |1       |34          |
+|1 |└─SUBPLAN SCAN     |tx_view|1       |3           |
+|2 |  └─TABLE FULL SCAN|a      |1       |3           |
+======================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      table_columns([{tx_view: ({tx_view_base: (tx_view.a.__pk_increment, tx_view.c1, tx_view.c2, tx_view.c3)})}]),
+      update([tx_view.c2=column_conv(INT,PS:(11,0),NULL,9)])
+  1 - output([tx_view.c2], [tx_view.c1], [tx_view.c3], [tx_view.a.__pk_increment]), filter([tx_view.c1 = 2]), rowset=16
+      access([tx_view.c2], [tx_view.c1], [tx_view.c3], [tx_view.a.__pk_increment])
+  2 - output([a.c1], [a.c2], [a.c3], [a.__pk_increment]), filter(nil), rowset=16
+      access([a.__pk_increment], [a.c1], [a.c2], [a.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([a.__pk_increment]), range(MIN ; MAX)always true
+UPDATE /*+ NO_REWRITE */ tx_view SET c2=9 WHERE c1=2;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+2	9	2
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+2
+START TRANSACTION;
+EXPLAIN UPDATE /*+ NO_REWRITE */ tx_view SET c1=8 WHERE c1=2;
+Query Plan
+======================================================
+|ID|OPERATOR           |NAME   |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------
+|0 |DISTRIBUTED UPDATE |       |1       |58          |
+|1 |└─SUBPLAN SCAN     |tx_view|1       |3           |
+|2 |  └─TABLE FULL SCAN|a      |1       |3           |
+======================================================
+Outputs & filters:
+-------------------------------------
+  0 - output(nil), filter(nil)
+      table_columns([{tx_view: ({tx_view_base: (tx_view.a.__pk_increment, tx_view.c1, tx_view.c2, tx_view.c3)}, {tx_view_idx: (tx_view.c1, tx_view.a.__pk_increment)})}]),
+
+      update([tx_view.c1=column_conv(INT,PS:(11,0),NULL,8)], [tx_view.a.__pk_increment=T_HIDDEN_PK])
+  1 - output([tx_view.c1], [tx_view.c2], [tx_view.c3], [tx_view.a.__pk_increment]), filter([tx_view.c1 = 2]), rowset=16
+      access([tx_view.c1], [tx_view.c2], [tx_view.c3], [tx_view.a.__pk_increment])
+  2 - output([a.c1], [a.c2], [a.c3], [a.__pk_increment]), filter(nil), rowset=16
+      access([a.__pk_increment], [a.c1], [a.c2], [a.c3]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([a.__pk_increment]), range(MIN ; MAX)always true
+UPDATE /*+ NO_REWRITE */ tx_view SET c1=8 WHERE c1=2;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+8	9	2
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=8;
+c1
+8
+ROLLBACK;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+2	9	2
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+2
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=8;
+c1
+UPDATE /*+ NO_REWRITE */ tx_view SET c1=8 WHERE c1=2;
+SELECT * FROM tx_view_base;
+c1	c2	c3
+8	9	2
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=2;
+c1
+SELECT c1 FROM tx_view_base FORCE INDEX(tx_view_idx) WHERE c1=8;
+c1
+8
+DROP VIEW tx_view;
+DROP TABLE tx_view_base;

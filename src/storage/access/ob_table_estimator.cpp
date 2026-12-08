@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_table_estimator.h"
 #include "ob_index_sstable_estimator.h"
-#include "storage/memtable/mvcc/ob_mvcc_iterator.h"
 
 namespace oceanbase
 {
@@ -111,40 +110,6 @@ int ObTableEstimator::estimate_multi_scan_row_count(
       ObSSTable *sstable = static_cast<ObSSTable *>(current_table);
       if (OB_FAIL(estimate_sstable_scan_row_count(base_input, sstable, range, tmp_cost))) {
       }
-    } else if (current_table->is_data_memtable()) {
-      if (OB_FAIL(estimate_memtable_scan_row_count(base_input,
-          static_cast<const memtable::ObMemtable*>(current_table), range, tmp_cost))) {
-      } else if (tmp_cost.is_invalid_memtable_result()) {
-        ObPartitionEst sub_range_cost;
-        const static int64_t sub_range_cnt = 3;
-        ObSEArray<ObStoreRange, sub_range_cnt> store_ranges;
-        ObStoreRange input_range;
-        input_range.set_start_key(range.get_start_key().get_store_rowkey());
-        input_range.set_end_key(range.get_end_key().get_store_rowkey());
-        range.is_left_closed() ? input_range.set_left_closed() : input_range.set_left_open();
-        range.is_right_closed() ? input_range.set_right_closed() : input_range.set_right_open();
-        if (OB_FAIL((static_cast<memtable::ObMemtable *>(current_table))
-                        ->get_split_ranges(input_range, sub_range_cnt, store_ranges))) {
-        } else if (store_ranges.count() > 1) {
-          common::ObArenaAllocator allocator("OB_STORAGE_EST", OB_MALLOC_NORMAL_BLOCK_SIZE);
-          for (int64_t i = 0; OB_SUCC(ret) && i < store_ranges.count(); ++i) {
-            ObPartitionEst sub_cost;
-            ObDatumRange datum_range;
-            if (OB_FAIL(datum_range.from_range(store_ranges.at(i), allocator))) {
-            } else if (OB_FAIL(estimate_memtable_scan_row_count(base_input,
-                static_cast<const memtable::ObMemtable*>(current_table), datum_range, sub_cost))) {
-            } else {
-              sub_range_cost.add(sub_cost);
-            }
-          }
-        }
-        if (OB_FAIL(ret)) {
-          ret = OB_SUCCESS;
-        } else {
-          tmp_cost.reset();
-          tmp_cost.add(sub_range_cost);
-        }
-      }
     } else {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -174,35 +139,6 @@ int ObTableEstimator::estimate_sstable_scan_row_count(
     } else {
     }
   }
-  return ret;
-}
-
-int ObTableEstimator::estimate_memtable_scan_row_count(
-    const ObTableEstimateBaseInput &base_input,
-    const memtable::ObMemtable *memtable,
-    const ObDatumRange &key_range,
-    storage::ObPartitionEst &part_est)
-{
-  int ret = OB_SUCCESS;
-
-  part_est.reset();
-  if (!memtable->is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!key_range.is_memtable_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    memtable::ObMvccScanRange mvcc_scan_range;
-    ObDatumRange real_range;
-    memtable->m_get_real_range(real_range, key_range, base_input.query_flag_.is_reverse_scan());
-    memtable::ObMemtableKey start_key(&(real_range.get_start_key().get_store_rowkey()));
-    memtable::ObMemtableKey end_key(&(real_range.get_end_key().get_store_rowkey()));
-    mvcc_scan_range.border_flag_ = real_range.get_border_flag();
-    mvcc_scan_range.start_key_ = &start_key;
-    mvcc_scan_range.end_key_ = &end_key;
-    if (OB_FAIL(memtable->get_mvcc_engine().estimate_scan_row_count(base_input.tx_id_, mvcc_scan_range, part_est))){
-    }
-  }
-
   return ret;
 }
 

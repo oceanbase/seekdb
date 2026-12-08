@@ -20,6 +20,7 @@
 #include "storage/scheduler/ob_independent_dag.h"
 #include "storage/ddl/ob_ddl_struct.h"
 #include "storage/ddl/ob_pipeline.h"
+#include <functional>
 
 namespace oceanbase
 {
@@ -31,6 +32,8 @@ struct ObDDLTabletContext;
 class ObDDLSlice;
 class ObTabletDDLKvMgr;
 class ObIDDLMergeHelper;
+class ObVectorIndexRowIterator;
+namespace tablet_storage_rs { struct BackfillBuildHandle; }
 
 struct ObDDLIndependentDagInitParam : public share::ObIDagInitParam
 {
@@ -40,7 +43,8 @@ public:
       : direct_load_type_(other.direct_load_type_),
         ddl_thread_count_(other.ddl_thread_count_),
         ddl_task_param_(other.ddl_task_param_),
-        tablet_ids_(other.tablet_ids_) {}
+        tablet_ids_(other.tablet_ids_),
+        native_backfill_(other.native_backfill_) {}
   virtual bool is_valid() const override
   {
     return is_valid_direct_load(direct_load_type_) &&
@@ -55,6 +59,7 @@ public:
   int64_t ddl_thread_count_;
   ObDDLTaskParam ddl_task_param_;
   ObArray<ObTabletID> tablet_ids_;
+  const tablet_storage_rs::BackfillBuildHandle *native_backfill_ = nullptr;
 };
 
 class ObDDLIndependentDag : public share::ObIndependentDag
@@ -69,6 +74,12 @@ public:
   int64_t get_ddl_thread_count() const { return ddl_thread_count_; }
   const ObDDLTaskParam &get_ddl_task_param() const { return ddl_task_param_; }
   const ObDDLTableSchema &get_ddl_table_schema() const { return ddl_table_schema_; }
+  bool has_native_backfill() const { return native_backfill_ != nullptr; }
+  using TrainedRowSink = std::function<int(const blocksstable::ObDatumRow &)>;
+  int stage_trained_rows(const ObTabletID &tablet,
+      const std::function<int(const TrainedRowSink &)> &produce, int64_t deadline);
+  int stage_trained_rows(const ObTabletID &tablet, ObVectorIndexRowIterator &rows,
+      int64_t deadline);
   const ObIArray<ObTabletID> &get_tablet_ids() { return tablet_ids_; }
   int64_t get_pipeline_count() const { return ATOMIC_LOAD(&pipeline_count_); }
   void inc_pipeline_count() { ATOMIC_INC(&pipeline_count_); }
@@ -86,6 +97,8 @@ protected:
       const ObIArray<ObTabletID> &tablet_ids,
       ObIArray<share::ObITask *> &vector_index_task_array);
 private:
+  // The direct insert session keeps the build alive until all DAG workers exit.
+  const tablet_storage_rs::BackfillBuildHandle *native_backfill_ = nullptr;
   int init_ddl_table_schema();
   int init_tablet_context_map();
   int push_chunk(ObDDLSlice *ddl_slice, ObChunk *&chunk_data);

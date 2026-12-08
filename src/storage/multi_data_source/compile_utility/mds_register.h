@@ -25,7 +25,6 @@
   #include "src/storage/multi_data_source/mds_ctx.h"
   #include "src/storage/tablet/ob_tablet_create_delete_mds_user_data.h"
   #include "src/storage/tablet/ob_tablet_create_mds_helper.h"
-  #include "src/storage/tablet/ob_tablet_delete_mds_helper.h"
   #include "src/storage/tablet/ob_tablet_binding_helper.h"
   #include "src/storage/tablet/ob_tablet_binding_mds_user_data.h"
   #include "src/storage/tablet/ob_tablet_fork_mds_helper.h"
@@ -64,10 +63,6 @@ _GENERATE_MDS_FRAME_CODE_FOR_TRANSACTION_(HELPER_CLASS, BUFFER_CTX_TYPE, ID, ENU
                                           ::oceanbase::storage::mds::ObTabletCreateMdsCtx,\
                                           3,\
                                           CREATE_TABLET_NEW_MDS)
-  GENERATE_MDS_FRAME_CODE_FOR_TRANSACTION(::oceanbase::storage::ObTabletDeleteMdsHelper,\
-                                          ::oceanbase::storage::mds::MdsCtx,\
-                                          4,\
-                                          DELETE_TABLET_NEW_MDS)
   GENERATE_MDS_FRAME_CODE_FOR_TRANSACTION(::oceanbase::storage::ObTabletUnbindMdsHelper,\
                                           ::oceanbase::storage::mds::MdsCtx,\
                                           7,\

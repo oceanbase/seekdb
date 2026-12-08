@@ -1149,7 +1149,17 @@ int ObSelectResolver::set_for_update_mysql(ObSelectStmt &stmt, const int64_t wai
   for (int64_t idx = 0; OB_SUCC(ret) && idx < stmt.get_table_size(); ++idx) {
     if (OB_ISNULL(table_item = stmt.get_table_item(idx))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (table_item->is_basic_table()) {
+    } else if (table_item->is_index_table_) {
+      const ObTableSchema *index = nullptr;
+      if (OB_FAIL(schema_checker_->get_table_schema(table_item->ref_id_, index))) {
+      } else if (index == nullptr || (!index->is_global_normal_index_table()
+                                     && !index->is_global_unique_index_table())) {
+        ret = OB_NOT_SUPPORTED;
+      }
+      // A directly named global index has its own tablets and row keys.
+      // The lock planner uses that same ref_id_ for routing and locking.
+    }
+    if (OB_SUCC(ret) && table_item->is_basic_table()) {
       table_item->for_update_ = true;
       table_item->for_update_wait_us_ = wait_us;
       table_item->skip_locked_ = skip_locked;

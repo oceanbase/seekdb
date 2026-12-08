@@ -52,9 +52,6 @@ class ObIInnerConnectionLockRuntime
 {
 public:
   virtual ~ObIInnerConnectionLockRuntime() = default;
-  virtual int process_lock_rpc(
-      const obcall::ObInnerSQLTransmitArg &arg,
-      common::sqlclient::ObISQLConnection *conn) = 0;
   virtual int lock_table(
       uint64_t table_id,
       ObTableLockMode lock_mode,
@@ -98,12 +95,6 @@ public:
   virtual int unlock_obj(
       const ObUnLockObjsRequest &arg,
       common::sqlclient::ObISQLConnection *conn) = 0;
-  virtual int replace_lock(
-      const ObReplaceLockRequest &req,
-      common::sqlclient::ObISQLConnection *conn) = 0;
-  virtual int replace_lock(
-      const ObReplaceAllLocksRequest &req,
-      common::sqlclient::ObISQLConnection *conn) = 0;
   virtual int execute_write_sql(
       common::sqlclient::ObISQLConnection *conn,
       const ObSqlString &sql,
@@ -117,9 +108,6 @@ public:
 class ObInnerConnectionLockUtil
 {
 public:
-  static int process_lock_rpc(
-      const obcall::ObInnerSQLTransmitArg &arg,
-      common::sqlclient::ObISQLConnection *conn);
   static int lock_table(
       uint64_t table_id,
       ObTableLockMode lock_mode,
@@ -151,6 +139,9 @@ public:
   static int unlock_tablet(
       const ObUnLockAloneTabletRequest &arg,
       common::sqlclient::ObISQLConnection *conn);
+  static constexpr uint64_t SCHEMA_LOCK_OBJECT_ID = 1;
+  static int lock_schema(
+      common::sqlclient::ObISQLConnection *conn, ObTableLockMode mode, int64_t timeout_us);
   static int lock_obj(
       const ObLockObjRequest &arg,
       common::sqlclient::ObISQLConnection *conn);
@@ -162,12 +153,6 @@ public:
       common::sqlclient::ObISQLConnection *conn);
   static int unlock_obj(
       const ObUnLockObjsRequest &arg,
-      common::sqlclient::ObISQLConnection *conn);
-  static int replace_lock(
-      const ObReplaceLockRequest &req,
-      common::sqlclient::ObISQLConnection *conn);
-  static int replace_lock(
-      const ObReplaceAllLocksRequest &req,
       common::sqlclient::ObISQLConnection *conn);
   static int execute_write_sql(
       common::sqlclient::ObISQLConnection *conn,

@@ -1,0 +1,34 @@
+CREATE TABLE tx_insert_ignore (id INT PRIMARY KEY, u INT, v INT, KEY v_key(v), UNIQUE KEY u_key(u));
+INSERT INTO tx_insert_ignore VALUES (1,101,10);
+INSERT IGNORE INTO tx_insert_ignore VALUES
+(1,102,11),(2,101,12),(3,103,13),(4,103,14),(4,104,15),(2,102,16);
+SELECT ROW_COUNT() AS affected;
+affected
+3
+SHOW WARNINGS;
+Level	Code	Message
+SELECT id,u,v FROM tx_insert_ignore ORDER BY id;
+id	u	v
+1	101	10
+2	102	16
+3	103	13
+4	104	15
+SELECT id,v FROM tx_insert_ignore FORCE INDEX(v_key) WHERE v IN (11,12,14,15,16) ORDER BY v;
+id	v
+4	15
+2	16
+START TRANSACTION;
+SAVEPOINT before_insert;
+INSERT IGNORE INTO tx_insert_ignore VALUES (5,105,'bad'),(6,106,16);
+SELECT ROW_COUNT() AS affected;
+affected
+2
+SELECT id,v FROM tx_insert_ignore WHERE id IN (5,6) ORDER BY id;
+id	v
+5	0
+6	16
+ROLLBACK TO SAVEPOINT before_insert;
+COMMIT;
+SELECT id FROM tx_insert_ignore FORCE INDEX(u_key) WHERE u IN (105,106) ORDER BY id;
+id
+DROP TABLE tx_insert_ignore;

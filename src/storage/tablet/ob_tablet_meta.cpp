@@ -18,6 +18,8 @@
 
 #include "storage/tablet/ob_tablet_meta.h"
 
+#include <bit>
+
 namespace oceanbase
 {
 using namespace share;
@@ -26,6 +28,47 @@ using namespace wal;
 using namespace transaction;
 namespace storage
 {
+namespace
+{
+constexpr int64_t TRANSACTION_ROW_COVERAGE_SIZE = 3 * sizeof(int64_t);
+constexpr int64_t LOB_BINDING_SIZE = 2 * sizeof(int64_t);
+
+int encode_transaction_row_coverage(const TransactionRowCoverage &coverage,
+    char *buf, const int64_t len, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(serialization::encode_i64(buf, len, pos, std::bit_cast<int64_t>(coverage.from_version_)))) {
+  } else if (OB_FAIL(serialization::encode_i64(buf, len, pos, std::bit_cast<int64_t>(coverage.through_version_)))) {
+  } else if (OB_FAIL(serialization::encode_i64(buf, len, pos, std::bit_cast<int64_t>(coverage.replay_lsn_)))) {
+  }
+  return ret;
+}
+
+int decode_transaction_row_coverage(TransactionRowCoverage &coverage,
+    const char *buf, const int64_t end, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  int64_t from = 0;
+  int64_t through = 0;
+  int64_t lsn = 0;
+  if (end - pos != TRANSACTION_ROW_COVERAGE_SIZE) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else if (OB_FAIL(serialization::decode_i64(buf, end, pos, &from))) {
+  } else if (OB_FAIL(serialization::decode_i64(buf, end, pos, &through))) {
+  } else if (OB_FAIL(serialization::decode_i64(buf, end, pos, &lsn))) {
+  } else {
+    const TransactionRowCoverage decoded{std::bit_cast<uint64_t>(from),
+        std::bit_cast<uint64_t>(through), std::bit_cast<uint64_t>(lsn)};
+    if (!decoded.is_valid()) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else {
+      coverage = decoded;
+    }
+  }
+  return ret;
+}
+}
+
 const SCN ObTabletMeta::INIT_CLOG_CHECKPOINT_SCN = SCN::base_scn();
 const SCN ObTabletMeta::INVALID_CREATE_SCN = SCN::min_scn();
 // multi source transaction leader has no log scn when first time register
@@ -94,6 +137,7 @@ int ObTabletMeta::init(
     version_ = TABLET_META_VERSION;
     tablet_id_ = old_tablet_meta.tablet_id_;
     data_tablet_id_ = old_tablet_meta.data_tablet_id_;
+    initial_lob_binding_ = old_tablet_meta.initial_lob_binding_;
     ref_tablet_id_ = old_tablet_meta.ref_tablet_id_;
     create_scn_ = old_tablet_meta.create_scn_;
     create_schema_version_ = old_tablet_meta.create_schema_version_;
@@ -119,6 +163,7 @@ int ObTabletMeta::init(
     space_usage_ = old_tablet_meta.space_usage_;
     has_truncate_info_ = has_truncate_info || old_tablet_meta.has_truncate_info_;
     fork_info_ = old_tablet_meta.fork_info_;
+    transaction_row_coverage_ = old_tablet_meta.transaction_row_coverage_;
     if (OB_FAIL(last_persisted_committed_tablet_status_.assign(
         old_tablet_meta.last_persisted_committed_tablet_status_))) {
     }
@@ -246,6 +291,7 @@ int ObTabletMeta::init(
     version_ = TABLET_META_VERSION;
     tablet_id_ = old_tablet_meta.tablet_id_;
     data_tablet_id_ = old_tablet_meta.data_tablet_id_;
+    initial_lob_binding_ = old_tablet_meta.initial_lob_binding_;
     ref_tablet_id_ = old_tablet_meta.ref_tablet_id_;
     create_scn_ = old_tablet_meta.create_scn_;
     create_schema_version_ = old_tablet_meta.create_schema_version_;
@@ -301,6 +347,7 @@ int ObTabletMeta::init(
     version_ = TABLET_META_VERSION;
     tablet_id_ = old_tablet_meta.tablet_id_;
     data_tablet_id_ = old_tablet_meta.data_tablet_id_;
+    initial_lob_binding_ = old_tablet_meta.initial_lob_binding_;
     ref_tablet_id_ = old_tablet_meta.ref_tablet_id_;
     create_scn_ = old_tablet_meta.create_scn_;
     create_schema_version_ = old_tablet_meta.create_schema_version_;
@@ -326,6 +373,7 @@ int ObTabletMeta::init(
     space_usage_ = old_tablet_meta.space_usage_;
     has_truncate_info_ = old_tablet_meta.has_truncate_info_;
     fork_info_ = old_tablet_meta.fork_info_;
+    transaction_row_coverage_ = old_tablet_meta.transaction_row_coverage_;
     if (OB_FAIL(last_persisted_committed_tablet_status_.assign(old_tablet_meta.last_persisted_committed_tablet_status_))) {
     }
   }
@@ -354,6 +402,7 @@ int ObTabletMeta::assign(const ObTabletMeta &other)
     length_ = other.length_;
     tablet_id_ = other.tablet_id_;
     data_tablet_id_ = other.data_tablet_id_;
+    initial_lob_binding_ = other.initial_lob_binding_;
     ref_tablet_id_ = other.ref_tablet_id_;
     create_scn_ = other.create_scn_;
     start_scn_ = other.start_scn_;
@@ -381,6 +430,7 @@ int ObTabletMeta::assign(const ObTabletMeta &other)
     micro_index_clustered_ = other.micro_index_clustered_;
     has_truncate_info_ = other.has_truncate_info_;
     fork_info_ = other.fork_info_;
+    transaction_row_coverage_ = other.transaction_row_coverage_;
     if (OB_FAIL(last_persisted_committed_tablet_status_.assign(other.last_persisted_committed_tablet_status_))) {
     }
   }
@@ -428,6 +478,8 @@ void ObTabletMeta::reset()
   space_usage_.reset();
   has_truncate_info_ = false;
   fork_info_.reset();
+  transaction_row_coverage_ = {};
+  initial_lob_binding_ = {};
   is_inited_ = false;
 }
 
@@ -445,6 +497,11 @@ bool ObTabletMeta::is_valid() const
       && max_serialized_medium_scn_ >= 0
       && local_status_.is_valid()
       && last_persisted_committed_tablet_status_.is_valid()
+      && (initial_lob_binding_.is_empty()
+          || (tablet_id_ == data_tablet_id_ && initial_lob_binding_.is_valid_for(tablet_id_)))
+      && (transaction_row_coverage_.is_empty()
+          || (transaction_row_coverage_.is_valid() && !is_empty_shell_
+              && transaction_row_coverage_.through_version_ <= clog_checkpoint_scn_.get_val_for_logservice()))
       && (local_status_.is_restore_status_pending()
           || (!local_status_.is_restore_status_pending()
               && clog_checkpoint_scn_ >= INIT_CLOG_CHECKPOINT_SCN
@@ -459,6 +516,8 @@ int ObTabletMeta::serialize(char *buf, const int64_t len, int64_t &pos) const
   int ret = OB_SUCCESS;
   int64_t new_pos = pos;
   const int64_t length = get_serialize_size();
+  const int32_t format = initial_lob_binding_.is_empty()
+      ? TABLET_META_VERSION : TABLET_META_WITH_LOB_BINDING;
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -469,12 +528,9 @@ int ObTabletMeta::serialize(char *buf, const int64_t len, int64_t &pos) const
   } else if (OB_UNLIKELY(!is_valid())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("tablet meta is invalid", K(ret), K(*this));
-  } else if (TABLET_META_VERSION != version_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid version", K(ret), K_(version));
   } else if (OB_UNLIKELY(length > len - pos)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(serialization::encode_i32(buf, len, new_pos, version_))) {
+  } else if (OB_FAIL(serialization::encode_i32(buf, len, new_pos, format))) {
   } else if (new_pos - pos < length && OB_FAIL(serialization::encode_i32(buf, len, new_pos, length))) {
   } else if (new_pos - pos < length && OB_FAIL(tablet_id_.serialize(buf, len, new_pos))) {
   } else if (new_pos - pos < length && OB_FAIL(data_tablet_id_.serialize(buf, len, new_pos))) {
@@ -514,6 +570,13 @@ int ObTabletMeta::serialize(char *buf, const int64_t len, int64_t &pos) const
     LOG_ERROR("failed to serialize create schema version", K(ret), K(len), K(new_pos), K_(micro_index_clustered));
   } else if (new_pos - pos < length && OB_FAIL(serialization::encode_bool(buf, len, new_pos, has_truncate_info_))) {
   } else if (new_pos - pos < length && OB_FAIL(fork_info_.serialize(buf, len, new_pos))) {
+  } else if (transaction_row_coverage_.is_valid()
+      && OB_FAIL(encode_transaction_row_coverage(transaction_row_coverage_, buf, pos + length, new_pos))) {
+  } else if (!initial_lob_binding_.is_empty()
+      && (OB_FAIL(serialization::encode_i64(buf, len, new_pos,
+                  std::bit_cast<int64_t>(initial_lob_binding_.meta_.id())))
+          || OB_FAIL(serialization::encode_i64(buf, len, new_pos,
+                  std::bit_cast<int64_t>(initial_lob_binding_.piece_.id()))))) {
   } else if (OB_UNLIKELY(length != new_pos - pos)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
@@ -530,6 +593,9 @@ int ObTabletMeta::deserialize(
 {
   int ret = OB_SUCCESS;
   int64_t new_pos = pos;
+  TransactionRowCoverage coverage;
+  int64_t lob_meta = 0;
+  int64_t lob_piece = 0;
   int8_t compat_mode = static_cast<int8_t>(lib::Worker::CompatMode::INVALID);
 
   if (OB_UNLIKELY(is_inited_)) {
@@ -541,10 +607,14 @@ int ObTabletMeta::deserialize(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(serialization::decode_i32(buf, len, new_pos, &version_))) {
   } else if (OB_FAIL(serialization::decode_i32(buf, len, new_pos, &length_))) {
-  } else if (TABLET_META_VERSION == version_) {
+  } else if (length_ < new_pos - pos || length_ > len - pos) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else if (TABLET_META_VERSION == version_ || TABLET_META_WITH_LOB_BINDING == version_) {
+    const bool has_lob_binding = TABLET_META_WITH_LOB_BINDING == version_;
+    const int64_t base_end = pos + length_ - (has_lob_binding ? LOB_BINDING_SIZE : 0);
     ddl_execution_id_ = 0;
-    if (OB_UNLIKELY(length_ > len - pos)) {
-      ret = OB_ERR_UNEXPECTED;
+    if (OB_UNLIKELY(base_end < new_pos)) {
+      ret = OB_DESERIALIZE_ERROR;
     } else if (new_pos - pos < length_ && OB_FAIL(tablet_id_.deserialize(buf, len, new_pos))) {
     } else if (new_pos - pos < length_ && OB_FAIL(data_tablet_id_.deserialize(buf, len, new_pos))) {
     } else if (new_pos - pos < length_ && OB_FAIL(ref_tablet_id_.deserialize(buf, len, new_pos))) {
@@ -582,13 +652,33 @@ int ObTabletMeta::deserialize(
     } else if (new_pos - pos < length_ && OB_FAIL(serialization::decode_bool(buf, len, new_pos, &is_empty_shell_))) {
     } else if (new_pos - pos < length_ && OB_FAIL(serialization::decode_bool(buf, len, new_pos, &micro_index_clustered_))) {
     } else if (new_pos - pos < length_ && OB_FAIL(serialization::decode_bool(buf, len, new_pos, &has_truncate_info_))) {
-    } else if (new_pos - pos < length_ && OB_FAIL(fork_info_.deserialize(buf, len, new_pos))) {
+    } else if (new_pos - pos < length_ && OB_FAIL(fork_info_.deserialize(buf, pos + length_, new_pos))) {
+    } else if (new_pos < base_end && OB_FAIL(decode_transaction_row_coverage(
+        coverage, buf, base_end, new_pos))) {
+    } else if (has_lob_binding && (new_pos != base_end
+        || OB_FAIL(serialization::decode_i64(buf, pos + length_, new_pos, &lob_meta))
+        || OB_FAIL(serialization::decode_i64(buf, pos + length_, new_pos, &lob_piece)))) {
+      ret = OB_DESERIALIZE_ERROR;
+    } else if (coverage.is_valid()
+        && (is_empty_shell_
+            || coverage.through_version_ > clog_checkpoint_scn_.get_val_for_logservice())) {
+      ret = OB_DESERIALIZE_ERROR;
     } else if (OB_UNLIKELY(length_ != new_pos - pos)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       compat_mode_ = static_cast<lib::Worker::CompatMode>(compat_mode);
-      pos = new_pos;
-      is_inited_ = true;
+      transaction_row_coverage_ = coverage;
+      if (has_lob_binding) {
+        initial_lob_binding_ = {ObTabletID(std::bit_cast<uint64_t>(lob_meta)),
+                                ObTabletID(std::bit_cast<uint64_t>(lob_piece))};
+        if (tablet_id_ != data_tablet_id_ || !initial_lob_binding_.is_valid_for(tablet_id_)) {
+          ret = OB_DESERIALIZE_ERROR;
+        }
+      }
+      if (OB_SUCC(ret)) {
+        pos = new_pos;
+        is_inited_ = true;
+      }
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
@@ -632,6 +722,12 @@ int64_t ObTabletMeta::get_serialize_size() const
   size += serialization::encoded_length_bool(micro_index_clustered_);
   size += serialization::encoded_length_bool(has_truncate_info_);
   size += fork_info_.get_serialize_size();
+  if (transaction_row_coverage_.is_valid()) {
+    size += TRANSACTION_ROW_COVERAGE_SIZE;
+  }
+  if (!initial_lob_binding_.is_empty()) {
+    size += LOB_BINDING_SIZE;
+  }
   return size;
 }
 

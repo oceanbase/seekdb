@@ -1,0 +1,29 @@
+CREATE TABLE tx_first_error (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_first_error VALUES (1, 10), (2, 20);
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET autocommit=0;
+START TRANSACTION;
+UPDATE tx_first_error SET v=11 WHERE id=1;
+COMMIT;
+SELECT v FROM tx_first_error WHERE id=1;
+v
+11
+ROLLBACK;
+START TRANSACTION;
+SELECT v FROM tx_first_error WHERE id=1;
+v
+11
+UPDATE tx_first_error SET v=12 WHERE id=1;
+SELECT v FROM tx_first_error WHERE id=1;
+v
+11
+ROLLBACK;
+SELECT v FROM tx_first_error WHERE id=1;
+v
+12
+UPDATE tx_first_error SET v=13 WHERE id=1;
+SELECT v FROM tx_first_error WHERE id=1;
+v
+12
+ROLLBACK;
+DROP TABLE tx_first_error;

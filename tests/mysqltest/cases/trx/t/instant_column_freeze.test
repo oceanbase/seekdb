@@ -1,0 +1,24 @@
+CREATE TABLE tx_instant_column (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_instant_column VALUES (1, 10), (2, 20);
+
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection writer;
+START TRANSACTION;
+UPDATE tx_instant_column SET v=11 WHERE id=1;
+
+connection default;
+ALTER TABLE tx_instant_column ADD COLUMN added INT DEFAULT 9, ALGORITHM=INSTANT;
+INSERT INTO tx_instant_column VALUES (3, 30, 33);
+SELECT id,v,added FROM tx_instant_column ORDER BY id;
+
+connection writer;
+COMMIT;
+disconnect writer;
+
+connection default;
+--disable_query_log
+let $tablet = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='tx_instant_column', tablet_id, 1);
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$tablet;
+--enable_query_log
+SELECT id,v,added FROM tx_instant_column ORDER BY id;
+DROP TABLE tx_instant_column;

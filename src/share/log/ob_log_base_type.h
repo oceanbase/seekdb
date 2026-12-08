@@ -128,6 +128,7 @@ enum ObLogBaseType
   SYSTEM_PACKAGE_LOAD_SERVICE_LOG_BASE_TYPE = 61,
   // for internal table change notifier (timezone, SRS, etc.)
   INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE = 62,
+  RUST_TRANS_SERVICE_LOG_BASE_TYPE = 63,
   // pay attention!!!
   // add log type in log_base_type_to_string
   // max value
@@ -218,6 +219,8 @@ int log_base_type_to_string(const ObLogBaseType log_type,
     strncpy(str, "VEC_INDEX_SERVICE", str_len);
   } else if (log_type == INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE) {
     strncpy(str, "INTERNAL_TABLE_NOTIFIER", str_len);
+  } else if (log_type == RUST_TRANS_SERVICE_LOG_BASE_TYPE) {
+    strncpy(str, "RUST_TRANS_SERVICE", str_len);
   } else {
     ret = OB_INVALID_ARGUMENT;
   }

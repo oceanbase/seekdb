@@ -59,6 +59,10 @@ public:
   void destroy();
   int submit_log(const char *buf, const int64_t buf_len,
       const share::SCN &ref_scn, LSN &lsn, share::SCN &scn);
+  int clone_stream(std::optional<::rust::Box<wal_rs::Stream>> &stream) const;
+  int set_local_append_enabled(bool enabled);
+  int wait_fenced_local_append(uint64_t timeout_us) const;
+  int get_apply_progress(share::SCN &end_scn, bool &has_pending) const;
   int submit_imported_groups(const ImportedGroups &groups);
   int set_base_lsn(const LSN &lsn);
   int locate_by_scn_coarsely(const share::SCN &scn, LSN &result_lsn);

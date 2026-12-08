@@ -15,7 +15,7 @@
  */
  
 #include "mds_writer.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 namespace oceanbase
 {

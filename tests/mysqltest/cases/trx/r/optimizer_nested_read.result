@@ -1,0 +1,15 @@
+CREATE TABLE ds_target(c1 INT PRIMARY KEY,c2 INT);
+CREATE TABLE ds_input(c1 INT,c2 INT);
+CREATE TABLE ds_output(c1 INT);
+INSERT INTO ds_target VALUES (1,2);
+INSERT INTO ds_input VALUES (1,3);
+CREATE TRIGGER ds_before_update BEFORE UPDATE ON ds_target FOR EACH ROW
+INSERT INTO ds_output SELECT ds_input.c2 FROM ds_input JOIN ds_target ON ds_target.c1=ds_input.c1;
+ERROR HY000: Can't update table 'ds_target' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.
+SELECT * FROM ds_target;
+c1	c2
+1	2
+SELECT COUNT(*) AS written FROM ds_output;
+written
+0
+DROP TABLE ds_target,ds_input,ds_output;

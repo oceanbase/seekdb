@@ -17,12 +17,14 @@
 #ifndef OCEABASE_STORAGE_OB_LS_
 #define OCEABASE_STORAGE_OB_LS_
 
+#include <vector>
+#include <memory>
+#include <mutex>
 #include "lib/utility/ob_print_utils.h"
 #include "share/ob_delegate.h"
 #include "lib/worker.h"
 #include "storage/ls/ob_ls_lock.h"
 #include "storage/ls/ob_ls_tablet_service.h"
-#include "storage/ls/ob_ls_tx_service.h"
 #include "storage/ls/ob_ls_fo_handler.h"
 #include "storage/ls/ob_ls_meta.h"
 #include "storage/ls/ob_freezer.h"
@@ -34,13 +36,11 @@
 #include "storage/checkpoint/ob_checkpoint_executor.h"
 #include "share/ls/ob_restore_status.h"
 #include "storage/checkpoint/ob_data_checkpoint.h"
-#include "storage/tx_table/ob_tx_table.h"
-#include "storage/tx/ob_keep_alive_ls_handler.h"
+#include "storage/ls/ob_keep_alive_ls_handler.h"
 #include "logservice/applyservice/ob_log_apply_service.h"
 #include "logservice/replayservice/ob_replay_handler.h"
 #include "logservice/localservice/ob_local_log_handler_set.h"
 #include "logservice/ob_log_handler.h"
-#include "storage/tablelock/ob_lock_table.h"
 #include "storage/tx_storage/ob_tablet_gc_service.h"
 #include "storage/tx_storage/ob_empty_shell_task.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
@@ -53,6 +53,7 @@ namespace oceanbase
 namespace share
 {
 class SCN;
+namespace schema { class ObTableSchema; }
 }
 namespace compaction
 {
@@ -60,6 +61,7 @@ class ObCompactionScheduleIterator;
 }
 namespace storage
 {
+namespace tablet_storage_rs { struct StoreHandle; }
 
 struct ObLSVTInfo
 {
@@ -78,6 +80,9 @@ struct ObLSVTInfo
                K_(tx_blocked));
 };
 class ObIComponentFactory;
+class RustTransactionRuntime;
+class TransactionEngineLease;
+class TransactionEffectSource;
 
 class ObLS
 {
@@ -88,22 +93,8 @@ public:
   friend class checkpoint::ObDataCheckpoint;
   friend class ObLSSwitchChecker;
 public:
-  static constexpr int64_t TOTAL_INNER_TABLET_NUM = 3;
-  static const uint64_t INNER_TABLET_ID_LIST[TOTAL_INNER_TABLET_NUM];
   static const share::SCN LS_INNER_TABLET_FROZEN_SCN;
 public:
-  class ObLSInnerTabletIDIter
-  {
-  public:
-    ObLSInnerTabletIDIter() : pos_(0) {}
-    ~ObLSInnerTabletIDIter() { reset_(); }
-    int get_next(common::ObTabletID &tablet_id);
-    DISALLOW_COPY_AND_ASSIGN(ObLSInnerTabletIDIter);
-  private:
-    void reset_() { pos_ = 0; }
-  private:
-    int64_t pos_;
-  };
   class RDLockGuard
   {
     static const int64_t LOCK_CONFLICT_WARN_TIME = 100 * 1000; // 100 ms
@@ -147,18 +138,20 @@ public:
   int online();
   int online_without_lock();
   int online_in_replay_mode_without_lock();
+  // Caller holds the LS lock, and physical tablet installation has finished.
+  int prepare_restored_transaction_runtime();
+  int resolve_pending_row(uint64_t id, uint64_t sequence, bool &pending, int64_t &commit_version);
+  int pending_row_resolution_scn(uint64_t &scn);
   bool is_offline() const
   { return running_state_.is_offline(); }
   bool is_stopped() const
   { return running_state_.is_stopped(); }
   int64_t get_switch_epoch() const { return ATOMIC_LOAD(&switch_epoch_); }
-  ObLSTxService *get_tx_svr() { return &ls_tx_svr_; }
-  ObLockTable *get_lock_table() { return &lock_table_; }
-  ObTxTable *get_tx_table() { return &tx_table_; }
   ObLSWRSHandler *get_ls_wrs_handler() { return &ls_wrs_handler_; }
   storage_io::BlockOwner &block_file() const { return block_file_; }
   ObLSTabletService *get_tablet_svr() { return &ls_tablet_svr_; }
   ObFreezer *get_freezer() { return &ls_freezer_; }
+  checkpoint::ObCommonCheckpointSet &get_checkpoint_units() { return checkpoint_units_; }
   checkpoint::ObCheckpointExecutor *get_checkpoint_executor() { return &checkpoint_executor_; }
   checkpoint::ObDataCheckpoint *get_data_checkpoint() { return &data_checkpoint_; }
   transaction::ObKeepAliveLSHandler *get_keep_alive_ls_handler() { return &keep_alive_ls_handler_; }
@@ -189,8 +182,6 @@ public:
   // remove the durable info of myself from disk.
   int remove_ls();
   // create all the inner tablet.
-  int create_ls_inner_tablet(const share::SCN &create_scn);
-  int remove_ls_inner_tablet();
 
   // get only the meta of ls.
   const ObLSMeta &get_ls_meta() const { return ls_meta_; }
@@ -199,7 +190,8 @@ public:
   int get_ls_meta(ObLSMeta &ls_meta) const;
   int get_physical_restore_base(
       ObLSMeta &ls_meta,
-      share::SCN &checkpoint_scn) const;
+      share::SCN &checkpoint_scn,
+      std::vector<uint8_t> &transaction_checkpoint);
   // update the ls meta of ls.
   // @param[in] ls_meta, which is used to update the ls's meta.
   int set_ls_meta(const ObLSMeta &ls_meta);
@@ -220,14 +212,20 @@ public:
       ObTabletHandle &tablet_handle) const;
 
   int flush_to_recycle_clog();
+  int flush_native_tablet_through(const tablet_storage_rs::StoreHandle &store,
+                                  const ObTablet &tablet, uint64_t cutoff);
+  int finish_native_major_merge(const tablet_storage_rs::StoreHandle &store,
+                                const ObTablet &tablet, uint64_t cutoff);
   int try_sync_reserved_snapshot(const int64_t new_reserved_snapshot, const bool update_flag);
   int check_can_replay_clog(bool &can_replay);
   int check_ls_need_online(bool &need_online);
+  int update_tablet_to_empty_shell(const common::ObTabletID &tablet_id);
 
   TO_STRING_KV(K_(running_state), K_(ls_meta), K_(switch_epoch), K_(log_handler) ,K_(is_inited),
     K_(tablet_gc_handler));
 private:
   friend class ObLSService;
+  friend class ObLSTabletService;
   enum class LocalLogMode
   {
     APPEND,
@@ -237,19 +235,31 @@ private:
   int stop_();
   void wait_();
   int prepare_for_safe_destroy_();
-  int offline_(const int64_t start_ts);
+  int offline_();
   int offline_compaction_();
   int online_compaction_();
-  int offline_tx_(const int64_t start_ts);
-  int online_tx_();
+  int prepare_online_();
   int online_without_lock_(const LocalLogMode log_mode);
+  int read_rust_transaction_restore_checkpoint_(std::vector<uint8_t> &image);
+  int flush_rust_transaction_checkpoint_();
+  bool checkpoint_allows_tablet_release_(const common::ObTabletID &tablet_id);
+  int publish_rust_transaction_checkpoint_();
+  int materialize_rust_tablets_(uint64_t minimum, int64_t deadline_us, bool installed_only = false);
+  int resume_installed_rust_eviction_(const ObTabletID &tablet_id, int64_t deadline_us,
+                                     TransactionEngineLease &lease, bool no_pending_sstables = false);
+  int materialize_rust_tablet_(const ObTabletID &tablet_id, uint64_t minimum, int64_t deadline_us,
+                              const TransactionEffectSource *effect_source = nullptr,
+                              const share::schema::ObTableSchema *effect_schema = nullptr,
+                              int64_t effect_storage_schema_version = 0,
+                              bool allow_truncate_info = false, bool include_pending = true);
   int online_local_log_(const LocalLogMode log_mode);
+  int finish_local_replay_(int64_t deadline_us);
   int start_local_log_(const int64_t deadline_us = INT64_MAX,
                        const bool activate_handlers = true);
   int stop_local_log_(const int64_t deadline_us = INT64_MAX);
   int prepare_local_append_(const int64_t deadline_us);
   int activate_local_append_();
-  int fence_local_append_();
+  int fence_local_append_(int64_t deadline_us);
   int update_tablet_table_store_without_lock_(
       const ObTabletID &tablet_id,
       const ObUpdateTableStoreParam &param,
@@ -280,6 +290,10 @@ public:
     return ls_meta_.set_clog_checkpoint(clog_checkpoint_lsn, clog_checkpoint_scn, persist_change);
   }
   CONST_DELEGATE_WITH_RET(ls_meta_, get_clog_checkpoint_scn, share::SCN);
+  share::SCN rust_transaction_checkpoint_scn() const
+  {
+    return rust_transaction_checkpoint_scn_.atomic_load();
+  }
   DELEGATE_WITH_RET(ls_meta_, get_clog_base_lsn, wal::LSN);
   CONST_DELEGATE_WITH_RET(ls_meta_, get_tablet_change_checkpoint_scn, share::SCN);
   DELEGATE_WITH_RET(ls_meta_, set_tablet_change_checkpoint_scn, int);
@@ -317,22 +331,6 @@ public:
   // update medium compaction info for tablet
   DELEGATE_WITH_RET(ls_tablet_svr_, update_medium_compaction_info, int);
   DELEGATE_WITH_RET(ls_tablet_svr_, remove_tablet, int);
-  // create_ls_inner_tablet
-  // @param [in] tablet_id
-  // @param [in] frozen_timestamp
-  // @param [in] create_tablet_schema
-  // @param [in] create_scn
-  // int create_ls_inner_tablet(
-  //     const common::ObTabletID &tablet_id,
-  //     const share::SCN &frozen_timestamp,
-  //     const ObCreateTabletSchema &create_tablet_schema,
-  //     const share::SCN &create_scn);
-  DELEGATE_WITH_RET(ls_tablet_svr_, create_ls_inner_tablet, int);
-  // remove_ls_inner_tablet
-  // @param [in] tablet_id
-  // int remove_ls_inner_tablet(
-  //     const common::ObTabletID &tablet_id);
-  DELEGATE_WITH_RET(ls_tablet_svr_, remove_ls_inner_tablet, int);
   DELEGATE_WITH_RET(ls_tablet_svr_, get_tablet_without_memtables, int);
   DELEGATE_WITH_RET(ls_tablet_svr_, update_tablet_restore_status, int);
   DELEGATE_WITH_RET(ls_tablet_svr_, flush_mds_table, int);
@@ -340,70 +338,6 @@ public:
   DELEGATE_WITH_RET(ls_tablet_svr_, get_mds_table_mgr, int);
   // check that tablets have no active memtable
   DELEGATE_WITH_RET(ls_tablet_svr_, check_tablet_no_active_memtable, int);
-
-  // ObLockTable interface:
-  // check whether the lock op is conflict with exist lock.
-  // @param[in] mem_ctx, the memtable ctx of current transaction.
-  // @param[in] lock_op, which lock op will try to execute.
-  // @param[out] conflict_tx_set, contain the conflict transaction it.
-  // int check_lock_conflict(const ObMemtableCtx *mem_ctx,
-  //                         const ObTableLockOp &lock_op,
-  //                         ObTxIDSet &conflict_tx_set);
-  DELEGATE_WITH_RET(lock_table_, check_lock_conflict, int);
-  // lock an object
-  // @param[in] ctx, store ctx for trans.
-  // @param[in] param, contain the lock id, lock type and so on.
-  // int lock(ObStoreCtx &ctx,
-  //          const transaction::tablelock::ObLockParam &param);
-  DELEGATE_WITH_RET(lock_table_, lock, int);
-  // unlock an object
-  // @param[in] ctx, store ctx for trans.
-  // @param[in] param, contain the lock id, lock type and so on.
-  // int unlock(ObStoreCtx &ctx,
-  //            const transaction::tablelock::ObLockParam &param);
-  DELEGATE_WITH_RET(lock_table_, unlock, int);
-  // replace the lock of an object
-  // @param[in] ctx, store ctx for trans.
-  // @param[in] param, contain the lock id, lock type and so on of the previous lock, and new owner_id,
-  // lock_mode of new lock
-  // int replace(ObStoreCtx &ctx,
-  //             const transaction::tablelock::ObReplaceLockParam &param);
-  DELEGATE_WITH_RET(lock_table_, replace_lock, int);
-  // admin remove a lock op
-  // @param[in] op_info, contain the lock id, lock type and so on.
-  // void admin_remove_lock_op(const ObTableLockOp &op_info);
-  DELEGATE_WITH_RET(lock_table_, admin_remove_lock_op, int);
-  // used by admin tool. update lock op status.
-  // @param[in] op_info, the lock/unlock op will be update by admin.
-  // @param[in] commit_version, set the commit version.
-  // @param[in] commit_scn, set the commit logts.
-  // @param[in] status, the lock op status will be set.
-  // int admin_update_lock_op(const ObTableLockOp &op_info,
-  //                          const share::SCN &commit_version,
-  //                          const share::SCN &commit_scn,
-  //                          const ObTableLockOpStatus status);
-  DELEGATE_WITH_RET(lock_table_, admin_update_lock_op, int);
-  // get the lock memtable, used by ObMemtableCtx create process.
-  // @param[in] handle, will store the memtable of lock table.
-  // int get_lock_memtable(ObTableHandleV2 &handle)
-  DELEGATE_WITH_RET(lock_table_, get_lock_memtable, int);
-  // get all the lock id in the lock map
-  // @param[out] iter, the iterator returned.
-  // int get_lock_id_iter(ObLockIDIterator &iter);
-  DELEGATE_WITH_RET(lock_table_, get_lock_id_iter, int);
-  // get the lock op iterator of a obj lock
-  // @param[in] lock_id, which obj lock's lock op will be iterated.
-  // @param[out] iter, the iterator returned.
-  // int get_lock_op_iter(const ObLockID &lock_id,
-  //                      ObLockOpIterator &iter);
-  DELEGATE_WITH_RET(lock_table_, get_lock_op_iter, int);
-  // check and clear lock ops and obj locks in this ls (or lock_table)
-  // @param[in] force_compact, if it's set to true, the gc thread will
-  // force compact unlock op which is committed, even though there's
-  // no paired lock op.
-  // int check_and_clear_obj_lock(const bool force_compact)
-  DELEGATE_WITH_RET(lock_table_, check_and_clear_obj_lock, int);
-  DELEGATE_WITH_RET(lock_table_, add_lock_into_queue, int);
 
   // disable clog sync.
   // with ls read lock and log write lock.
@@ -429,55 +363,7 @@ public:
   DELEGATE_WITH_RET(log_handler_, get_end_scn, int);
   DELEGATE_WITH_RET(log_handler_, get_end_lsn, int);
 
-  // Create a TxCtx whose tx_id is specified
-  // @param [in] tx_id: transaction ID
-  // @param [in] for_replay: Identifies whether the TxCtx is created for replay processing;
-  // @param [out] existed: if it's true, means that an existing TxCtx with the same tx_id has
-  //        been found, and the found TxCtx will be returned through the outgoing parameter tx_ctx;
-  // @param [out] tx_ctx: newly allocated or already exsited transaction context
-  // Return Values That Need Attention:
-  // @return OB_SUCCESS, if the tx_ctx newly allocated or already existed
-  DELEGATE_WITH_RET(ls_tx_svr_, create_tx_ctx, int);
-
-  // Find specified TxCtx from the ObLSTxCtxMgr;
-  // @param [in] tx_id: transaction ID
-  // @param [in] for_replay: Identifies whether the TxCtx is used by replay processing;
-  // @param [out] tx_ctx: context found through ObLSTxCtxMgr's hash table
-  // Return Values That Need Attention:
-  // @return OB_TRANS_CTX_NOT_EXIST, if the specified TxCtx is not found;
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, get_tx_ctx, int);
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, get_tx_ctx_with_timeout, int);
-
-  // Decrease the specified tx_ctx's reference count
-  // @param [in] tx_ctx: the TxCtx will be revert
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, revert_tx_ctx, int);
-
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, get_read_store_ctx, int);
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, get_write_store_ctx, int);
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, revert_store_ctx, int);
-
-  DELEGATE_WITH_RET(ls_tx_svr_, get_common_checkpoint_info, int);
-  // check whether all the tx of this ls is cleaned up.
-  // @return OB_SUCCESS, all the tx of this ls cleaned up
-  // @return other, there is something wrong or there is some tx not cleaned up.
-  // int check_all_tx_clean_up() const;
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, check_all_tx_clean_up, int);
-  // check whether all readonly tx of this ls is cleaned up.
-  // @return OB_SUCCESS, all the readonly tx of this ls cleaned up
-  // @return other, there is something wrong or there is some readonly tx not cleaned up.
-  // int check_all_readonly_tx_clean_up() const;
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, check_all_readonly_tx_clean_up, int);
-  // block new tx in for ls.
-  // @return OB_SUCCESS, ls is blocked
-  // @return other, there is something wrong.
-  // int block_tx();
-  DELEGATE_WITH_RET(ls_tx_svr_, block_tx, int);
-  // kill all the tx of this ls.
-  // @param [in] graceful: kill all tx by write abort log or not
-  // @return OB_SUCCESS, ls is blocked
-  // @return other, there is something wrong.
-  // int kill_all_tx(const bool graceful);
-  DELEGATE_WITH_RET(ls_tx_svr_, kill_all_tx, int);
+  DELEGATE_WITH_RET(checkpoint_units_, get_common_checkpoint_info, int);
   // Check whether all the transactions that modify the specified tablet before
   // a schema version are finished.
   // @param [in] schema_version: the schema_version to check
@@ -488,7 +374,8 @@ public:
   // int check_modify_schema_elapsed(const common::ObTabletID &tablet_id,
   //                                 const int64_t schema_version,
   //                                 ObTransID &block_tx_id);
-  DELEGATE_WITH_RET(ls_tx_svr_, check_modify_schema_elapsed, int);
+  int check_modify_schema_elapsed(const common::ObTabletID &tablet_id,
+                                int64_t schema_version, transaction::ObTransID &block_tx_id);
   // Check whether all the transactions that modify the specified tablet before
   // a timestamp are finished.
   // @param [in] timestamp: the timestamp to check
@@ -499,20 +386,11 @@ public:
   // int check_modify_time_elapsed(const common::ObTabletID &tablet_id,
   //                               const int64_t timestamp,
   //                               ObTransID &block_tx_id);
-  DELEGATE_WITH_RET(ls_tx_svr_, check_modify_time_elapsed, int);
+  int check_modify_time_elapsed(const common::ObTabletID &tablet_id,
+                                int64_t timestamp, transaction::ObTransID &block_tx_id);
   // get tx start session_id in ls tx service
   // @param [in] tx_id: wish to get this tx_id start session_id
   // @param [out] session_id: session_id of this tx_id
-  // int get_tx_start_session_id(const transaction::ObTransID &tx_id, uint32_t &session_id) const;
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, get_tx_start_session_id, int);
-  // iterate the obj lock op at tx service.
-  // int iterate_tx_obj_lock_op(ObLockOpIterator &iter) const;
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, iterate_tx_obj_lock_op, int);
-  CONST_DELEGATE_WITH_RET(ls_tx_svr_, iterate_tx_ctx, int);
-
-  DELEGATE_WITH_RET(ls_tx_svr_, get_tx_ctx_count, int);
-  DELEGATE_WITH_RET(ls_tx_svr_, get_active_tx_count, int);
-  DELEGATE_WITH_RET(ls_tx_svr_, print_all_tx_ctx, int);
   // ObReplayHandler interface:
   DELEGATE_WITH_RET(replay_handler_, replay, int);
 
@@ -528,7 +406,9 @@ public:
   int logstream_freeze(const bool is_sync,
                        const int64_t abs_timeout_ts = 0,
                        const ObFreezeSourceFlag source = ObFreezeSourceFlag::INVALID_SOURCE);
-  int logstream_freeze_task(const int64_t abs_timeout_ts);
+  int logstream_freeze_task(const int64_t abs_timeout_ts, bool materialize_transaction_rows);
+  int64_t prepare_transaction_writeback(const int64_t limit, common::ObIArray<ObTabletID> &writeback);
+  int writeback_transaction_tablet(const ObTabletID &id);
 
   int tablet_freeze(const ObTabletID &tablet_id,
                     const bool is_sync,
@@ -556,17 +436,9 @@ public:
                          const bool need_rewrite_meta,
                          const bool is_sync,
                          const int64_t abs_timeout_ts,
-                         const int64_t freeze_epoch);
+                         const int64_t freeze_epoch,
+                         bool *rust_materialization_pending = nullptr);
 
-  // ObTxTable interface
-  DELEGATE_WITH_RET(tx_table_, get_tx_table_guard, int);
-  DELEGATE_WITH_RET(tx_table_, get_upper_trans_version_before_given_scn, int);
-  DELEGATE_WITH_RET(tx_table_, generate_virtual_tx_data_row, int);
-  DELEGATE_WITH_RET(tx_table_, get_uncommitted_tx_min_start_scn, int);
-  DELEGATE_WITH_RET(tx_table_, update_min_start_scn_info, void);
-  DELEGATE_WITH_RET(tx_table_, dump_single_tx_data_2_text, int);
-  DELEGATE_WITH_RET(tx_table_, tx_table_need_re_freeze, bool);
-  DELEGATE_WITH_RET(tx_table_, get_tx_data_sstable_recycle_scn, int);
 
   // ObCheckpointExecutor interface:
   DELEGATE_WITH_RET(checkpoint_executor_, get_checkpoint_info, int);
@@ -576,6 +448,12 @@ public:
                                   const int64_t abs_timeout_ts = INT64_MAX,
                                   const bool is_global_freeze = false,
                                   const ObFreezeSourceFlag source = ObFreezeSourceFlag::INVALID_SOURCE);
+  int materialize_effect_source(const ObTabletID &source_tablet, uint64_t through,
+                                const TransactionEffectSource &effect_source,
+                                const share::schema::ObTableSchema &effect_schema,
+                                int64_t effect_storage_schema_version,
+                                bool allow_truncate_info = false);
+  int prepare_data_for_major_freeze(const share::SCN &cutoff, int64_t deadline_us);
 
   // ObDataCheckpoint interface:
   DELEGATE_WITH_RET(data_checkpoint_, get_freezecheckpoint_info, int);
@@ -609,6 +487,7 @@ public:
   DELEGATE_WITH_RET(reserved_snapshot_mgr_, del_dependent_medium_tablet, int);
 
 private:
+  int prepare_rust_transaction_runtime_(LocalLogMode log_mode);
   void record_async_freeze_tablets_(const ObIArray<ObTabletID> &tablet_ids, const int64_t epoch);
   int inner_build_tablet_with_batch_tables_(
       const ObTabletID &tablet_id,
@@ -621,23 +500,23 @@ private:
   // log_service manager: create, remove and get
   logservice::ObLogHandler log_handler_;
   logservice::ObLocalLogHandlerSet local_log_handler_set_;
-  // trans service for ls
-  ObLSTxService ls_tx_svr_;
-
   // for log replay
   logservice::ObReplayHandler replay_handler_;
+  std::unique_ptr<RustTransactionRuntime> rust_transaction_runtime_;
 
   // for obIcheckpoint manager
   checkpoint::ObCheckpointExecutor checkpoint_executor_;
+  checkpoint::ObCommonCheckpointSet checkpoint_units_;
+  std::mutex rust_transaction_checkpoint_mutex_;
+  // Protected by rust_transaction_checkpoint_mutex_. Scan once after startup.
+  bool rust_transaction_pending_sstables_ = true;
+  share::SCN rust_transaction_checkpoint_scn_ = share::SCN::min_scn();
   // for ls freeze
   ObFreezer ls_freezer_;
   // for FO
   // ObLSFailoverHandler ls_failover_handler_;
   // for restore
-  ObTxTable tx_table_;
   checkpoint::ObDataCheckpoint data_checkpoint_;
-  // for lock table
-  ObLockTable lock_table_;
   // handler for TABLET_SEQ_SYNC_LOG
   ObLSSyncTabletSeqHandler ls_sync_tablet_seq_handler_;
   // log handler for DDL

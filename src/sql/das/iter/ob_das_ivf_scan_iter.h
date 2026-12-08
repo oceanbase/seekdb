@@ -69,7 +69,6 @@ struct ObDASIvfScanIterParam : public ObDASIterParam {
 public:
   explicit ObDASIvfScanIterParam(const ObVectorIndexAlgorithmType index_type)
       : ObDASIterParam(ObDASIterType::DAS_ITER_IVF_SCAN),
-        tx_desc_(nullptr),
         snapshot_(nullptr),
         inv_idx_scan_iter_(nullptr),
         centroid_iter_(nullptr),
@@ -87,8 +86,8 @@ public:
 
   virtual bool is_valid() const override
   {
-    bool bret = nullptr != tx_desc_ && nullptr != snapshot_ && nullptr != inv_idx_scan_iter_ &&
-                nullptr != vec_aux_ctdef_ && nullptr != vec_aux_rtdef_;
+    bool bret = snapshot_ != nullptr && snapshot_->local_read_view() != nullptr
+                && inv_idx_scan_iter_ != nullptr && vec_aux_ctdef_ != nullptr && vec_aux_rtdef_ != nullptr;
     if (bret != true) {
     } else if (index_type == ObVectorIndexAlgorithmType::VIAT_IVF_FLAT) {
       bret = nullptr != centroid_iter_ && nullptr != cid_vec_iter_ && nullptr != rowkey_cid_iter_;
@@ -105,7 +104,6 @@ public:
     return bret;
   }
 
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASIter *inv_idx_scan_iter_;
@@ -168,7 +166,6 @@ public:
         mem_context_(nullptr),
         vec_op_alloc_("IvfIdxLookupOp", OB_MALLOC_NORMAL_BLOCK_SIZE),
         persist_alloc_(ObMemAttr("IvfScan")),
-        tx_desc_(nullptr),
         snapshot_(nullptr),
         centroid_iter_(nullptr),
         cid_vec_iter_(nullptr),
@@ -327,7 +324,6 @@ protected:
   // unlike vec_op_alloc_ do reset() in inner_resuse()
   // persist_alloc_ do reset() in inner_release()
   ObArenaAllocator persist_alloc_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASScanIter *centroid_iter_;

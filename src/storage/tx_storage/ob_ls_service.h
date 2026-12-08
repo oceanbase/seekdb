@@ -17,17 +17,37 @@
 #ifndef OCEABASE_STORAGE_LS_SERVICE_
 #define OCEABASE_STORAGE_LS_SERVICE_
 
+#include <deque>
+#include <functional>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <vector>
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
 #include "lib/allocator/ob_concurrent_fifo_allocator.h"          // ObConcurrentFIFOAllocator
 #include "storage/ls/ob_ls.h"
-#include "storage/tx/ob_tx_result_struct.h"
 
 namespace oceanbase
 {
+namespace common::occam
+{
+class ObOccamThreadPool;
+}
+namespace data_plane
+{
+class ILocalTransaction;
+struct LocalRollbackResult;
+}
+namespace transaction::transaction_rs
+{
+struct SnapshotHandle;
+struct TransactionResult;
+}
 namespace storage
 {
 class ObLS;
 struct ObLSMeta;
+class TransactionEngineLease;
 
 // Maintain the single local log stream and its persistent metadata/checkpoint.
 class ObLSService
@@ -46,10 +66,11 @@ public:
   void destroy();
 public:
   // create a LS
-  int create_ls(const share::ObServerRole &server_role = share::PRIMARY_SERVER_ROLE);
+  int create_ls();
   int create_ls_for_restore(
       const wal::BaseInfo &wal_base_info,
-      const share::SCN &restore_checkpoint_scn);
+      const share::SCN &restore_checkpoint_scn,
+      const std::vector<uint8_t> &transaction_checkpoint);
   int update_ls_meta_for_physical_restore(const ObLSMeta &source_meta);
 
   // create a LS for replay or update LS's meta
@@ -60,6 +81,24 @@ public:
   // @param [in] ls_meta, all the parameters that is needed to create a LS for replay
   // get the only log stream in seekdb.
   int get_ls(ObLS *&ls);
+  // Returns whether the LS uses Rust transactions, with zero while its engine is unavailable.
+  bool get_rust_read_retention_floor(int64_t &version);
+  int lease_transaction_engine(TransactionEngineLease &lease, int64_t deadline_us);
+  data_plane::LocalRollbackResult rollback_transaction(
+      std::unique_ptr<data_plane::ILocalTransaction> &tx, int64_t deadline_us);
+  int dispatch_commit_response(const std::function<void()> &complete);
+  int admit_transaction_read(
+      std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> &snapshot,
+      int64_t deadline_us, bool include_applied_wal = false);
+
+  int refresh_bounded_transaction_read(int64_t deadline_us);
+  int admit_bounded_transaction_read(
+      std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> &snapshot,
+      int64_t max_stale_us, int64_t deadline_us);
+  int lookup_transaction_outcome(uint64_t transaction_id,
+      transaction::transaction_rs::TransactionResult &outcome, int64_t deadline_us);
+  int get_transaction_snapshot_version(share::SCN &version);
+  int get_weak_read_snapshot_version(int64_t max_stale_us, share::SCN &version);
 
   int fence_local_transactions(const int64_t deadline_us);
   int fence_local_append(const int64_t deadline_us);
@@ -71,23 +110,6 @@ public:
   // online the log stream
   int online_ls();
 
-  // tablet operation in transactions
-  // Create tablets for a ls
-  // @param [in] tx_desc, trans descriptor
-  // @param [in] arg, all the create parameters needed.
-  // @param [out] result, the return code and trans result of the op.
-  int create_tablets_in_trans(transaction::ObTxDesc &tx_desc,
-                              const obcall::ObBatchCreateTabletArg &batch_arg,
-                              obcall::ObCreateTabletBatchInTransRes &result);
-
-  // remove tablets from a ls
-  // @param [in] tx_desc, trans descriptor
-  // @param [in] arg, all the remove parameters needed.
-  // @param [out] result, the return code of the remove op.
-  int remove_tablets_in_trans(transaction::ObTxDesc &tx_desc,
-                              const obcall::ObBatchRemoveTabletArg &batch_arg,
-                              obcall::ObRemoveTabletsInTransRes &result);
-
   TO_STRING_KV(K_(is_inited));
 private:
   enum class ObLSCreateState {
@@ -95,8 +117,7 @@ private:
       CREATE_STATE_LS_ALLOCATED = 1,
       CREATE_STATE_PUBLISHED = 2,
       CREATE_STATE_WAL_ENABLED = 3,
-      CREATE_STATE_INNER_TABLET_CREATED = 4,
-      CREATE_STATE_FINISH = 5
+      CREATE_STATE_FINISH = 4
   };
 
   struct ObCreateLSCommonArg
@@ -105,8 +126,10 @@ private:
     ObRestoreStatus restore_status_;
     share::SCN create_scn_;
     wal::BaseInfo wal_base_info_;
-    bool need_create_inner_tablet_;
   };
+
+  template <typename Visit>
+  int with_transaction_runtime_(int64_t deadline_us, Visit visit);
 
   int create_ls_(const ObCreateLSCommonArg &arg);
   int inner_create_ls_(const ObRestoreStatus &restore_status,
@@ -132,6 +155,12 @@ private:
   common::ObConcurrentFIFOAllocator ls_allocator_;
   // protect the create and remove process
   lib::ObMutex change_lock_;
+  std::mutex rollback_pool_lock_;
+  std::condition_variable rollback_drained_;
+  int64_t pending_rollbacks_ = 0;
+  int64_t response_workers_ = 0;
+  std::deque<std::function<void()>> responses_;
+  std::unique_ptr<common::occam::ObOccamThreadPool> rollback_pool_;
 
   DISALLOW_COPY_AND_ASSIGN(ObLSService);
 };

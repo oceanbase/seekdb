@@ -31,6 +31,7 @@ namespace oceanbase
 namespace common
 {
 class ObILobReadService;
+class ObILobAccessContext;
 
 class ObISrsProvider;
 
@@ -292,6 +293,7 @@ struct ObObjCastParams
   int32_t dest_max_length_;
   ObISrsProvider *srs_provider_;
   ObILobReadService *lob_read_service_;
+  ObILobAccessContext *lob_access_context_ = nullptr;
   int32_t json_max_depth_;
 };
 

@@ -26,6 +26,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "standby/restore/ob_standby_sstable_copier.h"
 #include "standby/standby_host.h"
+#include "standby/standby_rpc.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase
@@ -51,17 +52,25 @@ bool ObStandbyBootstrapParam::is_valid() const
 int ObStandbyBootstrapService::bootstrap(
     const ObStandbyBootstrapParam &param,
     const IStandbyHost &host,
-    share::SCN &source_end_scn)
+        share::SCN &source_end_scn,
+    std::unique_ptr<rpc::Reader> &source_wal_lease)
 {
   int ret = OB_SUCCESS;
   common::ObAddr primary_addr;
   share::SCN restore_checkpoint_scn;
   wal::BaseInfo wal_base_info;
   storage::ObStandbySSTableCopier copier;
+  StandbyRpcClient source;
+  std::unique_ptr<rpc::Reader> lease;
   source_end_scn.reset();
 
   if (OB_FAIL(check_bootstrap_source(param, primary_addr))) {
     LOG_ERROR("invalid standby bootstrap source", KR(ret), K(primary_addr));
+  } else if (OB_FAIL(source.init(primary_addr, 60L * 1000 * 1000,
+                                param.restore_config_->rpc_tls_enabled_))) {
+    LOG_WARN("failed to initialize source WAL lease client", KR(ret), K(primary_addr));
+  } else if (OB_FAIL(source.retain_source_wal(lease))) {
+    LOG_WARN("failed to retain source WAL for standby bootstrap", KR(ret), K(primary_addr));
   }
 
   if (OB_FAIL(ret)) {
@@ -73,7 +82,8 @@ int ObStandbyBootstrapService::bootstrap(
       } else if (OB_FAIL(copier.prepare_replay_base(
                      host, restore_checkpoint_scn, wal_base_info, source_end_scn))) {
         LOG_WARN("failed to prepare standby replay base", KR(ret), K(primary_addr));
-      } else if (OB_FAIL(create_sys_ls_(param, wal_base_info, restore_checkpoint_scn))) {
+      } else if (OB_FAIL(create_sys_ls_(param, wal_base_info, restore_checkpoint_scn,
+                                        copier.transaction_checkpoint()))) {
         LOG_WARN("failed to create standby restore sys ls", KR(ret));
       } else if (OB_FAIL(copier.copy(restore_checkpoint_scn))) {
         LOG_WARN("failed to copy standby sstable baseline", KR(ret));
@@ -81,7 +91,13 @@ int ObStandbyBootstrapService::bootstrap(
     }
   }
 
+  if (OB_SUCC(ret) && !lease->is_open()) {
+    const int status = lease->closed_status();
+    ret = status == OB_SUCCESS ? OB_CANCELED : status;
+    LOG_WARN("source WAL lease closed during standby copy", KR(ret), K(primary_addr));
+  }
   if (OB_SUCC(ret)) {
+    source_wal_lease = std::move(lease);
     LOG_INFO("standby restore sys ls initialized and sstable baseline copied",
         K(primary_addr), K(restore_checkpoint_scn));
   } else {
@@ -120,7 +136,8 @@ int ObStandbyBootstrapService::check_bootstrap_source(
 int ObStandbyBootstrapService::create_sys_ls_(
     const ObStandbyBootstrapParam &param,
     const wal::BaseInfo &wal_base_info,
-    const share::SCN &restore_checkpoint_scn)
+    const share::SCN &restore_checkpoint_scn,
+    const std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
   storage::ObLSService *ls_service = nullptr;
@@ -141,7 +158,7 @@ int ObStandbyBootstrapService::create_sys_ls_(
     LOG_WARN("invalid replay base for standby bootstrap",
         KR(ret), K(wal_base_info), K(restore_checkpoint_scn));
   } else if (OB_FAIL(ls_service->create_ls_for_restore(
-                 wal_base_info, restore_checkpoint_scn))) {
+                 wal_base_info, restore_checkpoint_scn, transaction_checkpoint))) {
     LOG_WARN("create ls failed", KR(ret));
   }
   return ret;

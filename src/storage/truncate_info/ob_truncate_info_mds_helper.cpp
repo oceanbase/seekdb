@@ -21,6 +21,9 @@
 #include "storage/tablet/ob_tablet_replay_executor.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/ls/rust_transaction_runtime.h"
+#include "storage/ls/transaction_sstable_writer.h"
+#include "share/schema/ob_schema_getter_guard.h"
 namespace oceanbase
 {
 namespace storage
@@ -46,6 +49,111 @@ private:
   ObTruncateTabletArg &truncate_arg_;
   share::SCN scn_;
 };
+
+namespace
+{
+int decode_truncate_argument(const char *buf, int64_t len, common::ObIAllocator &allocator,
+                              ObTruncateTabletArg &arg)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  if (buf == nullptr || len <= 0) {
+    ret = common::OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(arg.deserialize(allocator, buf, len, pos))) {
+  } else if (pos != len || !arg.is_valid() || arg.index_tablet_id_.is_ls_inner_tablet()) {
+    ret = common::OB_INVALID_ARGUMENT;
+  }
+  return ret;
+}
+}
+
+int ObTruncateInfoMdsHelper::prepare_truncate_effect(const char *buf, const int64_t len,
+                                                      std::vector<uint8_t> &payload)
+{
+  int ret = OB_SUCCESS;
+  common::ObArenaAllocator allocator("TruncateEffect");
+  ObTruncateTabletArg arg;
+  ObLS *ls = nullptr;
+  ObTabletHandle tablet;
+  share::schema::ObSchemaGetterGuard guard;
+  const share::schema::ObTableSchema *table = nullptr;
+  int64_t physical_version = 0;
+  if (OB_FAIL(decode_truncate_argument(buf, len, allocator, arg))) {
+  } else if (OB_FAIL(share::server_service<ObLSService>()->get_ls(ls))) {
+  } else if (OB_FAIL(ls->get_tablet(arg.index_tablet_id_, tablet))) {
+  } else if (OB_FAIL(prepare_transaction_effect_schema(*tablet.get_obj(), guard, table, physical_version))) {
+  } else if (!table->is_global_index_table()) {
+    ret = common::OB_INVALID_DATA;
+  } else {
+    int64_t pos = 0;
+    payload.resize(2 * sizeof(int64_t) + len + table->get_serialize_size());
+    auto *bytes = reinterpret_cast<char *>(payload.data());
+    if (OB_FAIL(common::serialization::encode_i64(bytes, payload.size(), pos, physical_version))) {
+    } else if (OB_FAIL(common::serialization::encode_i64(bytes, payload.size(), pos, len))) {
+    } else {
+      MEMCPY(bytes + pos, buf, len);
+      pos += len;
+      if (OB_FAIL(table->serialize(bytes, payload.size(), pos))) {
+      } else {
+        payload.resize(pos);
+      }
+    }
+  }
+  return ret;
+}
+
+int ObTruncateInfoMdsHelper::install_committed_truncate(ObLS &ls, const ObTruncateTabletArg &arg,
+                                                        const share::SCN &scn)
+{
+  int ret = OB_SUCCESS;
+  ObTabletHandle tablet;
+  if (OB_FAIL(ls.get_tablet(arg.index_tablet_id_, tablet, 0, ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
+    if (ret == common::OB_TABLET_NOT_EXIST && ls.get_tablet_change_checkpoint_scn() >= scn) {
+      ret = OB_SUCCESS;
+    }
+  } else if (!tablet.get_obj()->is_empty_shell() && tablet.get_obj()->get_tablet_meta().mds_checkpoint_scn_ <= scn) {
+    MdsCtx ctx{MdsWriter(WriterType::DDL_COMPLETE)};
+    if (OB_FAIL(tablet.get_obj()->replay_set_truncate_info(
+        scn, arg.truncate_info_.key_, arg.truncate_info_, ctx))) {
+    } else {
+      ctx.single_log_commit(scn, scn);
+    }
+  }
+  return ret;
+}
+
+int ObTruncateInfoMdsHelper::install_truncate_effect(const char *buf, const int64_t len,
+                                                    const share::SCN &scn, const TransactionEffectSource &source)
+{
+  int ret = OB_SUCCESS;
+  common::ObArenaAllocator allocator("TruncateEffect");
+  ObTruncateTabletArg arg;
+  share::schema::ObTableSchema table;
+  ObLS *ls = nullptr;
+  int64_t pos = 0;
+  int64_t physical_version = 0;
+  int64_t argument_size = 0;
+  uint64_t cutoff = 0;
+  if (OB_FAIL(common::serialization::decode_i64(buf, len, pos, &physical_version))) {
+  } else if (OB_FAIL(common::serialization::decode_i64(buf, len, pos, &argument_size))) {
+  } else if (physical_version <= 0 || argument_size <= 0 || argument_size >= len - pos) {
+    ret = common::OB_INVALID_DATA;
+  } else if (OB_FAIL(decode_truncate_argument(buf + pos, argument_size, allocator, arg))) {
+  } else {
+    pos += argument_size;
+    if (OB_FAIL(table.deserialize(buf, len, pos))) {
+    } else if (pos != len || !table.is_valid() || !table.is_global_index_table()) {
+      ret = common::OB_INVALID_DATA;
+    } else if (OB_FAIL(share::server_service<ObLSService>()->get_ls(ls))) {
+    } else if (OB_FAIL(source.source_version(cutoff))) {
+    } else if (cutoff != 0 && OB_FAIL(ls->materialize_effect_source(
+        arg.index_tablet_id_, cutoff, source, table, physical_version, true))) {
+    } else {
+      ret = install_committed_truncate(*ls, arg, scn);
+    }
+  }
+  return ret;
+}
 
 int ObTruncateInfoMdsHelper::on_register(
   const char* buf,

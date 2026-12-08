@@ -28,7 +28,7 @@
 #include "standby/control/standby_state_store.h"
 #include "standby/standby_host.h"
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_id_service.h"
+#include "storage/ls/ob_id_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase

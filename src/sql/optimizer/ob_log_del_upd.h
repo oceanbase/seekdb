@@ -280,6 +280,8 @@ public:
   bool has_dynamic_tablets() const { return has_dynamic_tablets_; }
   void set_pdml_update_split(bool is_pdml_update_split) { is_pdml_update_split_ = is_pdml_update_split; }
   bool is_pdml_update_split() const { return is_pdml_update_split_; }
+  bool has_tablet_hash_input() const { return has_tablet_hash_input_; }
+  void set_tablet_hash_input(bool value) { has_tablet_hash_input_ = value; }
   // Returns the id corresponding to the base table
   uint64_t get_target_table_ref_id() const;
   // Returns the index id, the real id of the data table or index table
@@ -393,6 +395,7 @@ protected:
   virtual int generate_part_id_expr_for_foreign_key(ObIArray<ObRawExpr*> &all_exprs) = 0;
   virtual int generate_multi_part_partition_id_expr() = 0;
   int generate_old_calc_partid_expr(IndexDMLInfo &index_info);
+  int use_scanned_tablet_for_old_row(IndexDMLInfo &index_info);
   int generate_lookup_part_id_expr(IndexDMLInfo &index_info);
   int generate_fk_lookup_part_id_expr(IndexDMLInfo &index_info);
   int convert_insert_new_fk_lookup_part_id_expr(ObIArray<ObRawExpr*> &all_exprs,IndexDMLInfo &index_dml_info);
@@ -470,6 +473,7 @@ protected:
   // Prepare all possible target tablets for PDML row movement or upsert.
   bool has_dynamic_tablets_;
   bool is_pdml_update_split_; // Mark whether delete, insert op are split from update
+  bool has_tablet_hash_input_ = false;
   int64_t das_dop_; // zero marks not use parallel_das_dml
 private:
   // If it is PDML, then the corresponding DML operator (insert, update, delete) needs a partition id expr

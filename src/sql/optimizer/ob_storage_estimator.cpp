@@ -100,7 +100,8 @@ int ObStorageEstimator::storage_estimate_rowcount(ObTableScanParam &param,
                        param,
                        res.est_records_,
                        rc_logical,
-                       rc_physical))) {
+                       rc_physical,
+                       res.lower_bound_))) {
     res.reset();
     ret = OB_SUCCESS;
   } else {
@@ -115,7 +116,8 @@ int ObStorageEstimator::storage_estimate_partition_batch_rowcount(const ObSimple
     storage::ObTableScanParam &table_scan_param,
     ObIArray<ObEstRowCountRecord> &est_records,
     double &logical_row_count,
-    double &physical_row_count)
+    double &physical_row_count,
+    bool &lower_bound)
 {
   int ret = OB_SUCCESS;
   SERVER_MODULE_SCOPE {
@@ -135,7 +137,8 @@ int ObStorageEstimator::storage_estimate_partition_batch_rowcount(const ObSimple
                    timeout_us,
                    est_records,
                    rc_logical,
-                   rc_physical))) {
+                   rc_physical,
+                   lower_bound))) {
     } else {
         logical_row_count = rc_logical < 0 ? 1.0 : static_cast<double>(rc_logical);
         physical_row_count = rc_physical < 0 ? 1.0 : static_cast<double>(rc_physical);

@@ -1,0 +1,38 @@
+CREATE TABLE double_order(id INT PRIMARY KEY, v DOUBLE(30,4), KEY ix(v));
+INSERT INTO double_order VALUES (1,1.0625),(2,1.0626),(3,-1.0625);
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v = 1.06255 ORDER BY id;
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06255 ORDER BY id;
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+CREATE TABLE double_primary(v DOUBLE(30,4) PRIMARY KEY, payload INT);
+INSERT INTO double_primary VALUES (-1.0625,1),(-0.0,2),(1.0625,3),(1.0626,4);
+CREATE TABLE double_primary_rounding(v DOUBLE(63,5) PRIMARY KEY, payload INT);
+INSERT INTO double_primary_rounding VALUES (2.65940,1),(2.65941,2);
+SELECT payload FROM double_primary_rounding WHERE v = 2.65940;
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO double_primary VALUES (1.06251,5);
+--error 1062
+INSERT INTO double_primary VALUES (+0.0,5);
+let $base = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='double_order', tablet_id, 1);
+let $index = query_get_value(SELECT i.tablet_id FROM oceanbase.__all_table i JOIN oceanbase.__all_table t ON i.data_table_id=t.table_id WHERE t.table_name='double_order' AND i.table_type=5, tablet_id, 1);
+let $primary = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='double_primary', tablet_id, 1);
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$base;
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$index;
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$primary;
+let $rounding = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='double_primary_rounding', tablet_id, 1);
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$rounding;
+--enable_result_log
+--enable_query_log
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+SELECT payload FROM double_primary WHERE v BETWEEN -1.0625 AND 1.06255 ORDER BY v;
+SELECT payload FROM double_primary WHERE v = 1.0625;
+SELECT payload FROM double_primary_rounding WHERE v = 2.65940;
+SELECT payload FROM double_primary_rounding WHERE v >= 2.65940 ORDER BY v;
+SELECT payload FROM double_primary_rounding WHERE v < 2.65940;
+SELECT payload FROM double_primary_rounding WHERE v > 2.6594001 ORDER BY v;
+DROP TABLE double_primary,double_order,double_primary_rounding;

@@ -34,13 +34,15 @@ public:
       const int64_t dest_table_id,
       const int64_t schema_version,
       const int64_t snapshot_version,
+      const uint64_t snapshot_hold_id,
       const int64_t execution_id,
       const common::ObCurTraceId::TraceId &trace_id,
       const int64_t parallelism,
       const bool is_partitioned_local_index_task,
       const bool is_retryable_ddl)
       : task_id_(task_id), data_table_id_(data_table_id), dest_table_id_(dest_table_id),
-        schema_version_(schema_version), snapshot_version_(snapshot_version), execution_id_(execution_id),
+        schema_version_(schema_version), snapshot_version_(snapshot_version),
+        snapshot_hold_id_(snapshot_hold_id), execution_id_(execution_id),
         trace_id_(trace_id), parallelism_(parallelism), is_partitioned_local_index_task_(is_partitioned_local_index_task),
         allocator_("IdxSSTBuildTask"), is_retryable_ddl_(is_retryable_ddl)
   {
@@ -64,6 +66,7 @@ private:
   int64_t dest_table_id_;
   int64_t schema_version_;
   int64_t snapshot_version_;
+  uint64_t snapshot_hold_id_;
   int64_t execution_id_;
   common::ObCurTraceId::TraceId trace_id_;
   int64_t parallelism_;
@@ -122,6 +125,12 @@ public:
 private:
   int prepare();
   int wait_trans_end();
+  bool uses_native_index_snapshot() const { return use_held_snapshot_; }
+  bool choose_held_snapshot() const;
+  int reserve_native_index_snapshot();
+  int fetch_native_index_snapshot(int64_t &snapshot);
+  int fetch_native_validation_snapshot();
+  int clear_native_index_task();
   int wait_data_complement();
   int wait_local_index_data_complement();
   int create_schedule_queue();
@@ -166,6 +175,7 @@ private:
   ObDDLTabletScheduler tablet_scheduler_;
   obcall::ObCreateIndexArg create_index_arg_; // this is not a valid arg, only has nls formats for now
   bool is_retryable_ddl_;
+  bool use_held_snapshot_ = false;
 };
 
 }  // end namespace rootserver

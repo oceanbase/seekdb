@@ -404,6 +404,7 @@ private:
    * Therefore, exec_ctx_ is made a member of ObResultSet without exposing it outside of SQL
    */
   int errcode_;
+  bool owns_implicit_end_ = false;
   ObSQLSessionInfo &my_session_; // The session who owns this result set
   query::ObIPlanCacheAccessService &plan_cache_access_service_;
   int64_t begin_timestamp_;

@@ -23,8 +23,8 @@
 #include "storage/ddl/ob_ddl_tablet_context.h"
 #include "storage/ddl/ob_tablet_slice_writer.h"
 #include "storage/ddl/ob_direct_load_struct.h"
+#include "storage/lob/ob_lob_manager.h"
 #include "storage/lob/ob_lob_util.h"
-#include "storage/tx/ob_trans_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "query/engine/expr/ob_expr_lob_utils.h"
 #include "query/engine/expr/ob_array_expr_utils.h"
@@ -440,6 +440,17 @@ bool ObHNSWIndexRowIterator::is_vec_idx_col_invalid(const int64_t column_cnt) co
 int ObHNSWIndexRowIterator::get_next_row(
     blocksstable::ObDatumRow *&datum_row)
 {
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  } else if (cur_row_pos_ >= ctx_->vals_.count()) {
+    return OB_ITER_END;
+  }
+  return make_next_row(ctx_->vals_.at(cur_row_pos_), 5, datum_row);
+}
+
+int ObHNSWIndexRowIterator::make_next_row(
+    const ObString &payload, const int key_width, blocksstable::ObDatumRow *&datum_row)
+{
   int ret = OB_SUCCESS;
   const int64_t request_cnt = column_cnt_;
   if (OB_UNLIKELY(!is_inited_)) {
@@ -448,36 +459,33 @@ int ObHNSWIndexRowIterator::get_next_row(
     && OB_FAIL(current_row_.init(iter_allocator_, request_cnt))) {
   } else if (OB_UNLIKELY(current_row_.get_column_count() != request_cnt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (cur_row_pos_ >= ctx_->vals_.count()) {
-    ret = OB_ITER_END;
   } else if (index_type_ >= VIAT_MAX) {
     ret = OB_ERR_UNEXPECTED;
   } else if (is_vec_idx_col_invalid(current_row_.get_column_count())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    // set vec key
-    int64_t key_pos = 0;
+    const char *algorithm = nullptr;
+    switch (index_type_) {
+      case VIAT_HNSW: algorithm = "hnsw"; break;
+      case VIAT_HGRAPH: algorithm = "hgraph"; break;
+      case VIAT_HNSW_SQ: algorithm = "hnsw_sq"; break;
+      case VIAT_HNSW_BQ: algorithm = "hnsw_bq"; break;
+      case VIAT_IPIVF: algorithm = "ipivf"; break;
+      default: break;
+    }
     row_allocator_.reuse();
-    char *key_str = static_cast<char*>(row_allocator_.alloc(OB_VEC_IDX_SNAPSHOT_KEY_LENGTH));
-    if (OB_ISNULL(key_str)) {
+    char *key = static_cast<char *>(row_allocator_.alloc(OB_VEC_IDX_SNAPSHOT_KEY_LENGTH));
+    int64_t key_length = 0;
+    if (OB_ISNULL(algorithm)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_ISNULL(key)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (index_type_ == VIAT_HNSW && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRId64 "_hnsw_data_part%05" PRId64 "", tablet_id_.id(), snapshot_version_, cur_row_pos_))) {
-    } else if (index_type_ == VIAT_HGRAPH &&
-      OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRId64 "_hgraph_data_part%05" PRId64 "", tablet_id_.id(), snapshot_version_, cur_row_pos_))) {
-    } else if (index_type_ == VIAT_HNSW_SQ && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRId64 "_hnsw_sq_data_part%05" PRId64 "", tablet_id_.id(), snapshot_version_, cur_row_pos_))) {
-    } else if (index_type_ == VIAT_HNSW_BQ && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRId64 "_hnsw_bq_data_part%05" PRId64 "", tablet_id_.id(), snapshot_version_, cur_row_pos_))) {
-    } else if (index_type_ == VIAT_IPIVF && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRId64 "_ipivf_data_part%05" PRId64 "", tablet_id_.id(), snapshot_version_, cur_row_pos_))) {
-    }  else {
-      current_row_.storage_datums_[vector_key_col_idx_].set_string(key_str, key_pos);
-    }
-    // set vec data
-    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(databuff_printf(key, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_length,
+                                      "%" PRIu64 "_%" PRId64 "_%s_data_part%0*" PRId64,
+                                      tablet_id_.id(), snapshot_version_, algorithm, key_width, cur_row_pos_))) {
     } else {
-      // TODO @lhd maybe we should do deep copy
-      current_row_.storage_datums_[vector_data_col_idx_].set_string(ctx_->vals_.at(cur_row_pos_));
-    }
-    // set vid and vec to null
-    if (OB_SUCC(ret)) {
+      current_row_.storage_datums_[vector_key_col_idx_].set_string(key, key_length);
+      current_row_.storage_datums_[vector_data_col_idx_].set_string(payload);
       current_row_.storage_datums_[vector_vid_col_idx_].set_null();
       current_row_.storage_datums_[vector_col_idx_].set_null();
       // set extra_info to null
@@ -957,8 +965,8 @@ int ObHNSWIndexBuildOperator::init(const ObTabletID &tablet_id)
 }
 
 int ObHNSWIndexBuildOperator::serialize_vector_index(
-    ObIAllocator *allocator,
-    transaction::ObTxDesc *tx_desc,
+    ObDDLIndependentDag &dag,
+    const ObWriteMacroParam &write_param,
     int64_t lob_inrow_threshold,
     ObVectorIndexAlgorithmType &type,
     ObVectorIndexTabletContext &ctx)
@@ -976,45 +984,67 @@ int ObHNSWIndexBuildOperator::serialize_vector_index(
                                                               &ctx.vec_idx_param_,
                                                               ctx.vec_dim_))) {
   } else {
-    ObHNSWSerializeCallback callback;
-    ObOStreamBuf::Callback cb = callback;
-
-    ObHNSWSerializeCallback::CbParam param;
-    param.vctx_ = &ctx.ctx_;
-    param.allocator_ = allocator;
-    param.tmp_allocator_ = &row_allocator_;
-    param.lob_inrow_threshold_ = lob_inrow_threshold;
-    // build tx
-    oceanbase::transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-    oceanbase::transaction::ObTxReadSnapshot snapshot;
-    int64_t timeout = ObTimeUtility::fast_current_time() + storage::ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-    if (OB_ISNULL(tx_desc)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(txs->get_read_snapshot(*tx_desc, transaction::ObTxIsolationLevel::RC, timeout, snapshot))) {
-    } else {
-      param.timeout_ = timeout;
-      param.snapshot_ = &snapshot;
-      param.tx_desc_ = tx_desc;
-      ObPluginVectorIndexAdaptor *adp = adaptor_guard.get_adatper();
-      if (OB_FAIL(adp->check_snap_hnswsq_index())) {
-        LOG_WARN("failed to check snap hnswsq index", K(ret));
-      } else if (OB_FAIL(adp->set_snapshot_key_prefix(tablet_id_.id(), ctx.snapshot_version_, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH))) {
-        LOG_WARN("failed to set snapshot key prefix", K(ret), K(tablet_id_.id()), K(ctx.snapshot_version_));
-      } else if (OB_FAIL(adp->serialize(&row_allocator_, param, cb))) {
-        if (OB_NOT_INIT == ret) {
-          // ignore // no data in slice store
-          ret = OB_SUCCESS;
+    ObTabletSliceWriter slice_writer;
+    ObHNSWIndexRowIterator row_iter;
+    ObArenaAllocator payload_allocator(ObMemAttr("VIndexInline"));
+    ObOStreamBuf::CbParam callback_param;
+    bool attempted_write = false;
+    bool graph_serialized = false;
+    int64_t parts = 0;
+    const int64_t capacity = MIN(MAX(lob_inrow_threshold, OB_DEFAULT_LOB_INROW_THRESHOLD),
+                                 OB_MAX_LOB_INROW_THRESHOLD_FOR_VEC_ASYNC_INDEX) - sizeof(ObLobCommon);
+    ObPluginVectorIndexAdaptor *adp = adaptor_guard.get_adatper();
+    const auto serialize = [&](const ObDDLIndependentDag::TrainedRowSink &append) {
+      ObOStreamBuf::Callback cb = [&](const char *data, const int64_t length, ObOStreamBuf::CbParam &) {
+        int ret = OB_SUCCESS;
+        ObString bytes(length, data);
+        ObString payload;
+        blocksstable::ObDatumRow *row = nullptr;
+        attempted_write = true;
+        payload_allocator.reuse();
+        if (parts == 0 && OB_FAIL(row_iter.init(ctx))) {
+        } else if (OB_FAIL(ObLobManager::fill_lob_header(payload_allocator, bytes, payload))) {
+        } else if (OB_FAIL(row_iter.make_next_row(payload, 20, row))) {
+        } else if (OB_FAIL(append(*row))) {
         } else {
+          ++parts;
         }
+        return ret;
+      };
+      const int ret = adp->serialize(&row_allocator_, callback_param, cb, capacity);
+      graph_serialized = ret == OB_SUCCESS;
+      return ret == OB_NOT_INIT && !attempted_write ? OB_SUCCESS : ret;
+    };
+    if (OB_FAIL(adp->check_snap_hnswsq_index())) {
+      LOG_WARN("failed to check snap hnswsq index", K(ret));
+    } else if (OB_FAIL(adp->set_snapshot_key_prefix(tablet_id_.id(), ctx.snapshot_version_, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH))) {
+      LOG_WARN("failed to set snapshot key prefix", K(ret), K(tablet_id_.id()), K(ctx.snapshot_version_));
+    } else {
+      ctx.index_type_ = adp->get_snap_index_type();
+      if (dag.has_native_backfill()) {
+        ret = dag.stage_trained_rows(tablet_id_, serialize, THIS_WORKER.get_timeout_ts());
       } else {
-        type = adp->get_snap_index_type();
-        ctx.index_type_ = type;
-        LOG_INFO("HgraphIndex finish vsag serialize for tablet", K(tablet_id_), K(ctx.ctx_.get_vals().count()), K(type));
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(adp->renew_single_snap_index((type == VIAT_HNSW_BQ || type == VIAT_IPIVF)
-            || (config::vector_index_memory_saving_mode() && (type == VIAT_HNSW || type == VIAT_HNSW_SQ || type == VIAT_HGRAPH))))) {
+        ret = serialize([&](const blocksstable::ObDatumRow &row) {
+          int ret = OB_SUCCESS;
+          if (parts == 0 && OB_FAIL(slice_writer.init(write_param))) {
+          } else {
+            ret = slice_writer.append_row(row);
+          }
+          return ret;
+        });
+        if (OB_SUCC(ret) && parts > 0) {
+          ret = slice_writer.close();
         }
+      }
+      if (OB_SUCC(ret) && graph_serialized) {
+        type = ctx.index_type_;
+        LOG_INFO("HgraphIndex finish vsag serialize for tablet", K(tablet_id_),
+                 K(parts), K(type));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (OB_FAIL(adp->renew_single_snap_index((type == VIAT_HNSW_BQ || type == VIAT_IPIVF)
+          || (config::vector_index_memory_saving_mode() && (type == VIAT_HNSW || type == VIAT_HNSW_SQ || type == VIAT_HGRAPH))))) {
       }
     }
   }
@@ -1028,7 +1058,6 @@ int ObHNSWIndexBuildOperator::execute(
     ObChunk &output_chunk)
 {
   int ret = OB_SUCCESS;
-  int end_trans_ret = OB_SUCCESS;
   ObDDLTabletContext *tablet_context = nullptr;
   output_chunk.reset();
   result_state = ObPipelineOperator::NEED_MORE_INPUT;
@@ -1039,15 +1068,15 @@ int ObHNSWIndexBuildOperator::execute(
   } else if (OB_FAIL(input_chunk.get_dag_tablet_context(tablet_context))) {
   } else {
     ObVectorIndexAlgorithmType index_type = VIAT_MAX;
-    const uint64_t timeout_us = ObTimeUtility::current_time() + storage::ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-    transaction::ObTxDesc *tx_desc = nullptr;
-    if (OB_FAIL(ObInsertLobColumnHelper::start_trans(false/*is_for_read*/, timeout_us, tx_desc))) {
-    } else if (OB_FAIL(serialize_vector_index(&op_allocator_, tx_desc, tablet_context->vector_index_ctx_->lob_inrow_threshold_, index_type, *tablet_context->vector_index_ctx_))) {
-    }
-    if (OB_NOT_NULL(tx_desc)) {
-      if (OB_SUCCESS != (end_trans_ret = storage::ObInsertLobColumnHelper::end_trans(tx_desc, OB_SUCCESS != ret, INT64_MAX))) {
-        ret = end_trans_ret;
-      }
+    auto &vector_context = *tablet_context->vector_index_ctx_;
+    ObWriteMacroParam write_param;
+    auto *dag = static_cast<ObDDLIndependentDag *>(get_dag());
+    if (OB_ISNULL(dag)) {
+      ret = OB_ERR_SYS;
+    } else if (!dag->has_native_backfill() && OB_FAIL(ObDDLStorageUtil::fill_writer_param(
+        tablet_id_, 0, dag, 0, write_param))) {
+    } else if (OB_FAIL(serialize_vector_index(*dag, write_param, vector_context.lob_inrow_threshold_,
+                                             index_type, vector_context))) {
     }
     if (OB_SUCC(ret)) {
       output_chunk.type_ = ObChunk::DAG_TABLET_CONTEXT;
@@ -1093,10 +1122,12 @@ int ObVectorIndexWriteMacroBaseOperator::write(const ObChunk &input_chunk, ObVec
       blocksstable::ObDatumRow *datum_row = nullptr;
       ObWriteMacroParam write_param;
       ObDDLIndependentDag *ddl_dag = nullptr;
-      if (OB_ISNULL(slice_writer = OB_NEWx(ObTabletSliceWriter, &op_allocator_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_ISNULL(ddl_dag = static_cast<ObDDLIndependentDag *>(get_dag()))) {
+      if (OB_ISNULL(ddl_dag = static_cast<ObDDLIndependentDag *>(get_dag()))) {
         ret = OB_ERR_SYS;
+      } else if (ddl_dag->has_native_backfill()) {
+        ret = ddl_dag->stage_trained_rows(tablet_id_, iter, THIS_WORKER.get_timeout_ts());
+      } else if (OB_ISNULL(slice_writer = OB_NEWx(ObTabletSliceWriter, &op_allocator_))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(ObDDLStorageUtil::fill_writer_param(tablet_id_, slice_idx_, ddl_dag, 0/*max_batch_size*/, write_param))) {
       } else if (OB_FAIL(slice_writer->init(write_param))) {
       } else {
@@ -1799,6 +1830,8 @@ int ObHNSWEmbeddingWriteMacroOperator::init(const ObTabletID &tablet_id, const i
     ObWriteMacroParam write_param;
     if (OB_ISNULL(ddl_dag = static_cast<ObDDLIndependentDag *>(get_dag()))) {
       ret = OB_ERR_SYS;
+    } else if (ddl_dag->has_native_backfill()) {
+      is_inited_ = true;
     } else if (OB_FAIL(ObDDLStorageUtil::fill_writer_param(tablet_id_, slice_idx_, ddl_dag, 0/*max_batch_size*/, write_param))) {
     } else if (OB_ISNULL(slice_writer_ = OB_NEWx(ObTabletSliceWriter, &op_allocator_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -1826,6 +1859,7 @@ int ObHNSWEmbeddingWriteMacroOperator::execute(const ObChunk &input_chunk,
   result_state = ObPipelineOperator::NEED_MORE_INPUT;
 
   ObDDLTabletContext *tablet_context = nullptr;
+  auto *dag = static_cast<ObDDLIndependentDag *>(get_dag());
 
   if (input_chunk.is_end_chunk()) {
     if (OB_NOT_NULL(slice_writer_)) {
@@ -1843,11 +1877,13 @@ int ObHNSWEmbeddingWriteMacroOperator::execute(const ObChunk &input_chunk,
     ret = OB_ERR_UNEXPECTED;
   } else if (input_chunk.batch_info_->get_count() == 0) {
     // do nothing
-  } else if (OB_ISNULL(slice_writer_)) {
+  } else if (OB_ISNULL(dag) || (!dag->has_native_backfill() && OB_ISNULL(slice_writer_))) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     iter_.reuse();
     if (OB_FAIL(iter_.init(*tablet_context->vector_index_ctx_, input_chunk.batch_info_))) {
+    } else if (dag->has_native_backfill()) {
+      ret = dag->stage_trained_rows(tablet_id_, iter_, THIS_WORKER.get_timeout_ts());
     } else {
       blocksstable::ObDatumRow *datum_row = nullptr;
       while (OB_SUCC(ret)) {

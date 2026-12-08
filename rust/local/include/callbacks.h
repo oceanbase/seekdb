@@ -37,4 +37,33 @@ public:
 private:
   std::function<int32_t(rust::Slice<const Value>)> callback_;
 };
+class CheckpointReader {
+public:
+  explicit CheckpointReader(std::function<void(rust::Slice<const uint8_t>)> chunk)
+    : chunk_(std::move(chunk)) {}
+  void append_checkpoint_chunk(rust::Slice<const uint8_t> bytes) const { chunk_(bytes); }
+private:
+  std::function<void(rust::Slice<const uint8_t>)> chunk_;
+};
+class CheckpointObserver {
+public:
+  explicit CheckpointObserver(std::function<void()> callback)
+    : callback_(std::move(callback)) {}
+  void checkpoint_batch_persisted() const { callback_(); }
+private:
+  std::function<void()> callback_;
+};
+enum class TabletRootKind : uint8_t;
+enum class TabletStorageOwner : uint8_t;
+class TabletRootVisitor {
+public:
+  explicit TabletRootVisitor(std::function<int32_t(uint64_t, TabletRootKind, TabletStorageOwner,
+                                                  rust::Slice<const uint8_t>)> visit)
+    : visit_(std::move(visit)) {}
+  int32_t visit_tablet_root(uint64_t tablet, TabletRootKind kind, TabletStorageOwner owner,
+                            rust::Slice<const uint8_t> bytes) const
+  { return visit_(tablet, kind, owner, bytes); }
+private:
+  std::function<int32_t(uint64_t, TabletRootKind, TabletStorageOwner, rust::Slice<const uint8_t>)> visit_;
+};
 } } // namespace oceanbase::local

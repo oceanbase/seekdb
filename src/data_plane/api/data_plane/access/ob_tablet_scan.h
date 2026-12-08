@@ -452,6 +452,13 @@ private:
 class ObITabletScan
 {
 public:
+  // Exact count at the supplied snapshot. OB_NOT_SUPPORTED requests a full scan.
+  virtual int count_tablet_rows(const storage::ObTableScanParam &param, int64_t &rows)
+  {
+    UNUSEDx(param, rows);
+    return OB_NOT_SUPPORTED;
+  }
+
   // OLD interface, remove below ones after SQL fully adopt
   virtual int table_rescan(ObVTableScanParam &param, ObNewIterIterator *&result)
   {

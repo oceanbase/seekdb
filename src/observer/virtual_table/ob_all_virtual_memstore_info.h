@@ -33,7 +33,6 @@ class ObLS;
 }
 namespace memtable
 {
-class ObMemtable;
 }
 namespace observer
 {

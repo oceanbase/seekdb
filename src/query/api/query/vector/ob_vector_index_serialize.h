@@ -158,48 +158,17 @@ private:
   void *adp_;
 };
 
-class ObHNSWSerializeCallback {
-public:
-  struct CbParam : public ObOStreamBuf::CbParam {
-    CbParam()
-      : vctx_(nullptr), allocator_(nullptr), tmp_allocator_(nullptr), tx_desc_(nullptr), snapshot_(nullptr),
-        timeout_(0), lob_inrow_threshold_(0)
-    {}
-    virtual ~CbParam() {}
-    bool is_valid() const
-    {
-      return nullptr != vctx_
-             && nullptr != allocator_
-             && nullptr != tx_desc_
-             && nullptr != snapshot_;
-    }
-    void *vctx_; // ObVecIdxSnapshotDataWriteCtx
-    ObIAllocator *allocator_;
-    ObIAllocator *tmp_allocator_;
-    void *tx_desc_; // transaction::ObTxDesc
-    void *snapshot_; // transaction::ObTxReadSnapshot
-    int64_t timeout_;
-    int64_t lob_inrow_threshold_;
-  };
-public:
-  ObHNSWSerializeCallback()
-  {}
-  int operator()(const char *data, const int64_t data_size, share::ObOStreamBuf::CbParam &cb_param);
-private:
-};
-
 class ObVectorIndexSerializer 
 {
 public:
+  static const int64_t DEFAULT_OUTBUF_CAPACITY = 2LL * 1024LL * 1024LL;
+
   explicit ObVectorIndexSerializer(ObIAllocator &allocator)
     : allocator_(allocator)
   {}
   
   int serialize(void *index, ObOStreamBuf::CbParam &cb_param, ObOStreamBuf::Callback &cb, const int64_t capacity = DEFAULT_OUTBUF_CAPACITY);
   int deserialize(void *&index, ObIStreamBuf::CbParam &cb_param, ObIStreamBuf::Callback &cb);
-private:
-  static const int64_t DEFAULT_OUTBUF_CAPACITY = 2LL * 1024LL * 1024LL; // 2MB
-
 private:
   bool is_inited_;
   ObIAllocator &allocator_;

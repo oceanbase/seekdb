@@ -17,11 +17,13 @@
 #ifndef OCEANBASE_ROOTSERVER_OB_DDL_REDEFINITION_TASK_H
 #define OCEANBASE_ROOTSERVER_OB_DDL_REDEFINITION_TASK_H
 
+#include <memory>
 #include "rootserver/ddl_task/ob_ddl_local_build_executor.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
 
 namespace oceanbase
 {
+namespace storage { struct NativeIndexVerification; }
 namespace rootserver
 {
 class ObLocalManagementService;
@@ -149,6 +151,8 @@ protected:
       const share::schema::ObTableSchema &dest_table_schema,
       common::hash::ObHashMap<uint64_t, uint64_t> &validate_checksum_column_ids);
   int check_data_dest_tables_columns_checksum(const int64_t execution_id);
+  int verify_native_redefinition(const ObTableSchema &data, const ObTableSchema &target);
+  std::shared_ptr<storage::NativeIndexVerification> native_verification_;
   virtual int check_and_cancel_complement_data_dag(bool &all_complement_dag_exit); // wait dag exit before unlock table.
   virtual int fail();
   virtual int success();

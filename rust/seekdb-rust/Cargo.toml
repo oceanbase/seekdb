@@ -15,8 +15,10 @@ native-http = ["dep:http-client"]
 [dependencies]
 tmp-file = { path = "../tmp-file", features = ["cxx"] }
 fulltext-analysis = { path = "../fulltext-analysis", features = ["cxx"] }
-wal = { path = "../wal" }
 fulltext = { path = "../fulltext", features = ["cxx"] }
+wal = { path = "../wal", features = ["cxx-bridge"] }
+transaction = { path = "../transaction", features = ["cxx-bridge"] }
+tablet-storage = { path = "../tablet-storage", features = ["cxx-bridge"] }
 mvt = { path = "../mvt" }
 file-io = { path = "../file-io", features = ["cxx"] }
 storage-io = { path = "../storage-io", features = ["cxx"] }

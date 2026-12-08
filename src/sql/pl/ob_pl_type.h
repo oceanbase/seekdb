@@ -783,7 +783,6 @@ public:
     cursor_flag_(CURSOR_FLAG_UNDEF),
     is_scrollable_(false),
     snapshot_(),
-    is_need_check_snapshot_(false),
     last_execute_time_(0),
     last_stream_cursor_(false),
     sql_text_()
@@ -815,7 +814,6 @@ public:
     current_row_.reset();
     first_row_.reset();
     last_row_.reset();
-    is_need_check_snapshot_ = false;
     sql_trace_id_.reset();
     is_packed_ = false;
     sql_text_.reset();
@@ -884,9 +882,6 @@ public:
   int set_snapshot(const transaction::ObTxReadSnapshot &snapshot) {  return snapshot_.assign(snapshot); }
   transaction::ObTxReadSnapshot &get_snapshot() { return snapshot_; }
 
-  void set_need_check_snapshot(bool is_need_check_snapshot) { is_need_check_snapshot_ = is_need_check_snapshot; }
-  bool is_need_check_snapshot() { return is_need_check_snapshot_; }
-  int set_and_register_snapshot(const transaction::ObTxReadSnapshot &snapshot);
 
   int set_current_position(int64_t position);
   int set_rowcount(int64_t rowcount);
@@ -942,7 +937,6 @@ public:
                K_(cursor_flag),
                K_(is_scrollable),
                K_(snapshot),
-               K_(is_need_check_snapshot),
                K_(last_execute_time),
                K_(sql_trace_id),
                K_(is_packed));
@@ -971,7 +965,6 @@ protected:
   // If cursor has valid snapshot
   // and the snapshot were acquired in an active transaction
   // it is required to check snapshot state is valid before doing fetch
-  bool is_need_check_snapshot_;
   int64_t last_execute_time_; // Record the timestamp of the last cursor operation
   bool last_stream_cursor_; // cursor reuse scenario, record whether the last one was a stream cursor
   ObCurTraceId::TraceId sql_trace_id_; // trace id of cursor sql statement

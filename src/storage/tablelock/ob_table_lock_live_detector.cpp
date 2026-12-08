@@ -31,18 +31,20 @@ namespace transaction
 {
 namespace tablelock
 {
-int ObTableLockDetectFuncList::detect_session_alive(const uint32_t session_id, bool &is_alive)
+int ObTableLockDetectFuncList::detect_session_alive(const ObTableLockOwnerID &owner, bool &is_alive)
 {
   int ret = OB_SUCCESS;
-  ObTableLockService *lock_service =
-      ::oceanbase::share::server_service<::oceanbase::transaction::tablelock::ObTableLockService>();
-  if (OB_ISNULL(lock_service)) {
+  uint32_t session_id = common::INVALID_SESSID;
+  uint64_t created_at = 0;
+  ObTableLockOwnerID current;
+  auto *service = share::server_service<ObTableLockService>();
+  if (service == nullptr) {
     ret = OB_NOT_INIT;
-  } else {
-    ret = query::is_session_alive(
-        lock_service->get_deadlock_session_service(),
-        session_id,
-        is_alive);
+  } else if (OB_FAIL(owner.convert_to_sessid(session_id))) {
+  } else if (OB_FAIL(query::is_session_alive(
+      service->get_deadlock_session_service(), session_id, is_alive, created_at))) {
+  } else if (is_alive && OB_SUCC(ret = current.convert_from_session_id(session_id, created_at))) {
+    is_alive = owner == current;
   }
   return ret;
 }
@@ -64,7 +66,7 @@ int ObTableLockDetectFuncList::do_session_alive_detect(common::ObISQLClient &sql
       if (!owner_id.is_valid()) {
         ret = OB_INVALID_ARGUMENT;
       } else if (OB_FAIL(owner_id.convert_to_sessid(session_id))) {
-      } else if (OB_FAIL(detect_session_alive(session_id, session_alive))) {
+      } else if (OB_FAIL(detect_session_alive(owner_id, session_alive))) {
       } else if (!session_alive) {
         LOG_INFO(
           "find session is not alive, we will clean all recodrs of it later", K(ret), K(session_id), K(owner_id));

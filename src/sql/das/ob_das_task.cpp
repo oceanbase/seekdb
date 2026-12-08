@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "ob_das_task.h"
+#include "query/change_stream/ob_change_stream_service.h"
+#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
 {
@@ -23,6 +25,13 @@ using namespace common;
 using namespace transaction;
 namespace sql
 {
+int ObIDASTaskOp::wait_for_native_index_writes(const int64_t schema_version, const int64_t abs_timeout_us) const
+{
+  auto *stream = share::server_service<query::ObIChangeStreamService>();
+  return OB_ISNULL(stream) ? OB_NOT_INIT
+      : stream->wait_for_native_index_writes(tablet_id_, schema_version, abs_timeout_us);
+}
+
 int ObIDASTaskOp::start_das_task()
 {
   int &ret = errcode_;

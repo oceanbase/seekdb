@@ -460,6 +460,16 @@ int ObPxMultiPartSSTableInsertOp::write_ordered_slice_by_row()
     ret = OB_ERR_UNEXPECTED;
   }
   ObArray<ObDatum *> datums;
+  ObArray<uint8_t> lob_headers;
+  const auto &exprs = get_spec().ins_ctdef_.new_row_;
+  for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); ++i) {
+    const ObExpr *expr = exprs.at(i);
+    if (OB_ISNULL(expr)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ret = lob_headers.push_back(expr->obj_meta_.has_lob_header());
+    }
+  }
   ObTabletID tablet_id;
   ObTabletSliceParam slice_param;
   data_plane::ObIDirectInsertWriter *slice_writer = nullptr;
@@ -488,7 +498,7 @@ int ObPxMultiPartSSTableInsertOp::write_ordered_slice_by_row()
     } else if (OB_FAIL(eval_current_row(datums))) {
     } else if (OB_FAIL(slice_writer->append_row(
                    data_plane::ObDirectInsertRowView(
-                       datums.get_data(), datums.count())))) {
+                       datums.get_data(), datums.count(), lob_headers.get_data())))) {
     }
   }
   if (OB_SUCC(ret) && is_all_partition_finished_ && nullptr != slice_writer) {

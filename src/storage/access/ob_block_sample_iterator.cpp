@@ -70,17 +70,14 @@ int ObBlockSampleSSTableEndkeyIterator::open(
     const ObDatumRange &range,
     const ObITableReadInfo &rowkey_read_info,
     ObIAllocator &allocator,
-    const bool is_reverse_scan,
-    const SampleInfo::SampleMethod sample_method)
+    const bool is_reverse_scan)
 {
   int ret = OB_SUCCESS;
 
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "Inited twice", K(ret));
-  } else if (OB_UNLIKELY(!sstable.is_valid() ||
-                         !range.is_valid() || 
-                         !is_valid_sample_method(sample_method))) {
+  } else if (OB_UNLIKELY(!sstable.is_valid() || !range.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid sstable", K(ret), K(sstable), K(range));
   } else if (sstable.is_empty()) {
@@ -91,22 +88,12 @@ int ObBlockSampleSSTableEndkeyIterator::open(
     sample_level_ = ObIndexBlockTreeCursor::LEAF;
     is_reverse_scan_ = is_reverse_scan;
 
-    if (SampleInfo::SampleMethod::BLOCK_SAMPLE == sample_method &&
-        OB_FAIL(tree_cursor_.estimate_range_macro_count(range, macro_count_, micro_count_))) {
+    if (OB_FAIL(tree_cursor_.estimate_range_macro_count(range, macro_count_, micro_count_))) {
       if (OB_LIKELY(OB_BEYOND_THE_RANGE == ret)) {
         is_iter_end_ = true;
         ret = OB_SUCCESS;
       } else {
         STORAGE_LOG(WARN, "Fail to estimate macro block count in range", K(ret), K(range), K(tree_cursor_));
-      }
-    } else if (SampleInfo::SampleMethod::DDL_BLOCK_SAMPLE == sample_method &&
-               OB_FAIL(tree_cursor_.calc_range_macro_and_micro_count(range, macro_count_, micro_count_))) {
-      if (OB_LIKELY(OB_BEYOND_THE_RANGE == ret)) {
-        is_iter_end_ = true;
-        ret = OB_SUCCESS;
-      } else {
-        STORAGE_LOG(WARN, "fail to estimate accurately macro and micro block count in range",
-            K(ret), K(range), K(tree_cursor_));
       }
     } else if (OB_FAIL(locate_bound(range))) {
     }
@@ -298,8 +285,7 @@ int ObBlockSampleRangeIterator::open(
     const blocksstable::ObDatumRange &range,
     ObIAllocator &allocator,
     const double percent,
-    const bool is_reverse_scan,
-    const SampleInfo::SampleMethod sample_method)
+    const bool is_reverse_scan)
 {
   int ret = OB_SUCCESS;
 
@@ -317,10 +303,10 @@ int ObBlockSampleRangeIterator::open(
     schema_rowkey_column_count_ = get_table_param.tablet_iter_.get_tablet()->get_rowkey_read_info().get_schema_rowkey_count();
     endkey_comparor_.init(*datum_utils_, is_reverse_scan_);
 
-    if (OB_FAIL(init_and_push_endkey_iterator(get_table_param, sample_method))) {
+    if (OB_FAIL(init_and_push_endkey_iterator(get_table_param))) {
     } else if (endkey_iters_.empty()) {
       is_range_iter_end_ = true;
-    } else if (OB_FAIL(calculate_level_and_batch_size(percent, sample_method))) {
+    } else if (OB_FAIL(calculate_level_and_batch_size(percent))) {
     } else if (is_reverse_scan_) {
       curr_key_.key_ = range.get_end_key();
       if (sample_range_->get_border_flag().inclusive_end()) {
@@ -379,8 +365,7 @@ int ObBlockSampleRangeIterator::get_next_range(const ObDatumRange *&range)
   return ret;
 }
 
-int ObBlockSampleRangeIterator::init_and_push_endkey_iterator(ObGetTableParam &get_table_param,
-                                                              const SampleInfo::SampleMethod sample_method)
+int ObBlockSampleRangeIterator::init_and_push_endkey_iterator(ObGetTableParam &get_table_param)
 {
   int ret = OB_SUCCESS;
 
@@ -415,7 +400,7 @@ int ObBlockSampleRangeIterator::init_and_push_endkey_iterator(ObGetTableParam &g
 
         if (OB_FAIL(iter->open(*sstable, *sample_range_,
             get_table_param.tablet_iter_.get_tablet()->get_rowkey_read_info(),
-            *allocator_, is_reverse_scan_, sample_method))) {
+            *allocator_, is_reverse_scan_))) {
         } else if (OB_FAIL(endkey_iters_.push_back(iter))) {
         }
         if (OB_FAIL(ret)) {
@@ -435,9 +420,7 @@ int ObBlockSampleRangeIterator::init_and_push_endkey_iterator(ObGetTableParam &g
   return ret;
 }
 
-int ObBlockSampleRangeIterator::calculate_level_and_batch_size(
-    const double percent,
-    const SampleInfo::SampleMethod sample_method)
+int ObBlockSampleRangeIterator::calculate_level_and_batch_size(const double percent)
 {
   int ret = OB_SUCCESS;
 
@@ -463,9 +446,6 @@ int ObBlockSampleRangeIterator::calculate_level_and_batch_size(
   } else {
     // micro level
     batch_size_ = micro_count * percent / 100 / EXPECTED_OPEN_RANGE_NUM;
-  }
-  if (SampleInfo::SampleMethod::DDL_BLOCK_SAMPLE == sample_method) {
-    ++batch_size_;
   }
   return ret;
 }
@@ -610,7 +590,13 @@ ObBlockSampleIterator::ObBlockSampleIterator(const SampleInfo &sample_info)
     range_allocator_(),
     range_iterator_(),
     micro_range_(),
-    has_opened_range_(false)
+    has_opened_range_(false),
+    local_view_(nullptr),
+    query_ranges_(nullptr),
+    get_table_param_(nullptr),
+    query_range_index_(0),
+    reverse_(false),
+    sample_in_memory_(false)
 {
 }
 
@@ -626,6 +612,12 @@ void ObBlockSampleIterator::reuse()
   range_iterator_.reset();
   micro_range_.reset();
   has_opened_range_ = false;
+  local_view_ = nullptr;
+  query_ranges_ = nullptr;
+  get_table_param_ = nullptr;
+  query_range_index_ = 0;
+  reverse_ = false;
+  sample_in_memory_ = false;
 }
 
 void ObBlockSampleIterator::reset()
@@ -639,73 +631,103 @@ void ObBlockSampleIterator::reset()
   range_iterator_.reset();
   micro_range_.reset();
   has_opened_range_ = false;
+  local_view_ = nullptr;
+  query_ranges_ = nullptr;
+  get_table_param_ = nullptr;
+  query_range_index_ = 0;
+  reverse_ = false;
+  sample_in_memory_ = false;
 }
 
 int ObBlockSampleIterator::open(ObMultipleScanMerge &scan_merge,
                                 ObTableAccessContext &access_ctx,
-                                const blocksstable::ObDatumRange &range,
+                                const ObIArray<ObDatumRange> &ranges,
                                 ObGetTableParam &get_table_param,
-                                const bool is_reverse_scan)
+                                const bool is_reverse_scan,
+                                const data_plane::ILocalReadView *local_view)
 {
   int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!access_ctx.is_valid() || !get_table_param.is_valid())) {
+  if (OB_UNLIKELY(!access_ctx.is_valid() || !get_table_param.is_valid() || ranges.empty())) {
     ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "Invalid argument", K(ret), K(access_ctx), K(get_table_param));
-  } else if (OB_FAIL(range_iterator_.open(get_table_param,
-                                           range,
-                                           *access_ctx.stmt_allocator_,
-                                           sample_info_->percent_,
-                                           is_reverse_scan,
-                                           SampleInfo::SampleMethod::BLOCK_SAMPLE))) {
   } else {
     scan_merge_ = &scan_merge;
-    has_opened_range_ = false;
     access_ctx_ = &access_ctx;
     read_info_ = &get_table_param.tablet_iter_.get_tablet()->get_rowkey_read_info();
+    get_table_param_ = &get_table_param;
+    local_view_ = local_view;
+    query_ranges_ = &ranges;
+    query_range_index_ = 0;
+    reverse_ = is_reverse_scan;
+    has_opened_range_ = false;
+    if (OB_FAIL(init_query_range())) {
+    } else {
+      sample_in_memory_ = local_view != nullptr && !range_iterator_.has_sstable_boundaries();
+      if (access_ctx.sample_filter_ != nullptr) {
+        ObRowSampleFilterFactory::destroy_sample_filter(access_ctx.sample_filter_);
+        access_ctx.sample_filter_ = nullptr;
+      }
+    }
+  }
+  return ret;
+}
+
+int ObBlockSampleIterator::init_query_range()
+{
+  range_iterator_.reset();
+  return range_iterator_.open(*get_table_param_, query_ranges_->at(query_range_index_),
+                              *access_ctx_->stmt_allocator_, sample_info_->percent_,
+                              reverse_);
+}
+
+int ObBlockSampleIterator::open_next_sampled_range()
+{
+  if (query_range_index_ == query_ranges_->count()) {
+    return OB_ITER_END;
+  }
+  if (sample_in_memory_) {
+    micro_range_ = query_ranges_->at(query_range_index_++);
+    // Without SSTable boundaries, read the entire unfrozen range. The overlay
+    // cursor's page size only controls how rows are fetched.
+    return open_range(micro_range_);
   }
 
+  int ret = OB_SUCCESS;
+  while (OB_SUCC(ret)) {
+    const ObDatumRange *range = nullptr;
+    if (OB_FAIL(range_iterator_.get_next_range(range))) {
+      if (ret == OB_ITER_END && ++query_range_index_ < query_ranges_->count()) {
+        scan_merge_->reuse();
+        ret = init_query_range();
+      }
+    } else if (OB_ISNULL(range)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (return_this_sample(block_num_++)) {
+      ++sample_block_cnt_;
+      micro_range_ = *range;
+      micro_range_.set_group_idx(query_ranges_->at(query_range_index_).get_group_idx());
+      return open_range(micro_range_);
+    }
+  }
   return ret;
 }
 
 int ObBlockSampleIterator::get_next_row(blocksstable::ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
-
-  const blocksstable::ObDatumRange *range = nullptr;
   row = nullptr;
   if (OB_ISNULL(scan_merge_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "block sample iterator is not opened", K(ret));
-  } else {
-    while (OB_SUCC(ret) && (!has_opened_range_ || OB_FAIL(scan_merge_->get_next_row(row)))) {
-      if (OB_ITER_END == ret || OB_SUCCESS == ret) {
-        ret = OB_SUCCESS;
-        has_opened_range_ = false;
-      }
-
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(range_iterator_.get_next_range(range))) {
-          if (OB_ITER_END != ret) {
-            STORAGE_LOG(WARN, "failed to get next range", K(ret), K(block_num_));
-          }
-        } else if (OB_ISNULL(range)) {
-          ret = OB_ERR_UNEXPECTED;
-          STORAGE_LOG(WARN, "range is null", K(ret), K(block_num_));
-        } else if (return_this_sample(block_num_++)) {
-          ++sample_block_cnt_;
-          micro_range_.reset();
-          micro_range_ = *range;
-          if (OB_FAIL(open_range(micro_range_))) {
-          }
-        }
-      }
-    }
-    if (OB_FAIL(ret) && OB_ITER_END != ret)  {
-      STORAGE_LOG(WARN, "failed to get next row from ObBlockSampleIterator", K(ret), K(block_num_));
-    }
+    return OB_NOT_INIT;
   }
-
+  while (OB_SUCC(ret)) {
+    if (has_opened_range_) {
+      ret = scan_merge_->get_next_row(row);
+      if (ret != OB_ITER_END) {
+        return ret;
+      }
+      has_opened_range_ = false;
+    }
+    ret = open_next_sampled_range();
+  }
   return ret;
 }
 
@@ -731,7 +753,7 @@ int ObBlockSampleIterator::inner_open_range(blocksstable::ObDatumRange &range)
     STORAGE_LOG(WARN, "the are invalid argument", K(ret), K(range));
   } else if (OB_FAIL(range.start_key_.to_store_rowkey(read_info_->get_columns_desc(), range_allocator_, range.start_key_.store_rowkey_))) {
   } else if (OB_FAIL(range.end_key_.to_store_rowkey(read_info_->get_columns_desc(), range_allocator_, range.end_key_.store_rowkey_))) {
-  } else if (OB_FAIL(scan_merge_->open(range))) {
+  } else if (OB_FAIL(scan_merge_->open(range, local_view_, true /* check_physical_coverage */))) {
   } else {
     has_opened_range_ = true;
   }
@@ -754,38 +776,20 @@ int ObBlockSampleIterator::inner_get_next_rows(int64_t &count, int64_t capacity)
 int ObBlockSampleIterator::get_next_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  const blocksstable::ObDatumRange *range = nullptr;
+  count = 0;
   if (OB_ISNULL(scan_merge_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "block sample iterator is not opened", K(ret));
-  } else {
-    while (OB_SUCC(ret) && (!has_opened_range_ || OB_FAIL(inner_get_next_rows(count, capacity)))) {
-      if (OB_ITER_END == ret || OB_SUCCESS == ret) {
-        ret = OB_SUCCESS;
-        has_opened_range_ = false;
-      }
-
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(range_iterator_.get_next_range(range))) {
-          if (OB_ITER_END != ret) {
-            STORAGE_LOG(WARN, "failed to get next range", K(ret), K(block_num_));
-          }
-        } else if (OB_ISNULL(range)) {
-          ret = OB_ERR_UNEXPECTED;
-          STORAGE_LOG(WARN, "range is null", K(ret), K(block_num_));
-        } else if (return_this_sample(block_num_++)) {
-          micro_range_.reset();
-          micro_range_ = *range;
-          if (OB_FAIL(open_range(micro_range_))) {
-          }
-        }
-      }
-    }
-    if (OB_FAIL(ret) && OB_ITER_END != ret)  {
-      STORAGE_LOG(WARN, "failed to get next row from ObBlockSampleIterator", K(ret), K(block_num_));
-    }
+    return OB_NOT_INIT;
   }
-
+  while (OB_SUCC(ret)) {
+    if (has_opened_range_) {
+      ret = inner_get_next_rows(count, capacity);
+      if (ret != OB_ITER_END) {
+        return ret;
+      }
+      has_opened_range_ = false;
+    }
+    ret = open_next_sampled_range();
+  }
   return ret;
 }
 

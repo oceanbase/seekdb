@@ -67,6 +67,7 @@ int ObStandbyWalBaseInfoBuilder::build(
       wal::BaseInfo scan_base_info;
       wal::LSN scan_lsn;
       wal::LSN curr_base_lsn;
+      std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> retention;
       bool need_scan = true;
 
       if (OB_ISNULL(ls_service = share::server_service<storage::ObLSService>())) {
@@ -80,6 +81,8 @@ int ObStandbyWalBaseInfoBuilder::build(
       } else if (OB_ISNULL(log_handler = ls->get_log_handler())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("log handler should not be null", K(ret), KP(log_handler), K(ls_id));
+      } else if (OB_FAIL(log_handler->retain_wal_base(retention))) {
+        LOG_WARN("failed to retain source WAL while locating replay base", K(ret), K(ls_id));
       } else if (OB_FAIL(log_handler->get_end_lsn(result.source_end_lsn_))) {
         LOG_WARN("failed to get source end lsn", K(ret), K(ls_id), K(arg));
       } else if (OB_FAIL(log_handler->get_end_scn(result.source_end_scn_))) {

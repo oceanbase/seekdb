@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_ddl_index_block_row_iterator.h"
-#include "storage/access/ob_rows_info.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 
 namespace oceanbase
@@ -188,68 +187,6 @@ int ObDDLIndexBlockRowIterator::locate_range()
   } else {
     is_iter_start_ = true;
     is_iter_finish_ = false;
-  }
-  return ret;
-}
-
-int ObDDLIndexBlockRowIterator::skip_to_next_valid_position(const ObDatumRowkey &rowkey)
-{
-  int ret = OB_SUCCESS;
-  storage::ObBlockMetaTreeValue *tmp_tree_value = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(block_meta_tree_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(block_meta_tree_->skip_to_next_valid_position(rowkey,
-                                                                   *datum_utils_,
-                                                                   btree_iter_,
-                                                                   tmp_tree_value))) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    } else {
-      is_iter_finish_ = true;
-    }
-  } else {
-    cur_tree_value_ = tmp_tree_value;
-  }
-  return ret;
-}
-
-int ObDDLIndexBlockRowIterator::find_rowkeys_belong_to_same_idx_row(ObMicroIndexInfo &idx_block_row, int64_t &rowkey_begin_idx, int64_t &rowkey_end_idx, const ObRowsInfo *&rows_info)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(rows_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObDatumRowkey *cur_rowkey = cur_tree_value_->rowkey_;
-    bool is_decided = false;
-    for (; OB_SUCC(ret) && rowkey_begin_idx < rowkey_end_idx; ++rowkey_begin_idx) {
-      if (rows_info->is_row_skipped(rowkey_begin_idx)) {
-        continue;
-      }
-      const ObDatumRowkey &rowkey = rows_info->get_rowkey(rowkey_begin_idx);
-      int32_t cmp_ret = 0;
-      if (OB_ISNULL(cur_rowkey)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(rowkey.compare(*cur_rowkey, *datum_utils_, cmp_ret, false))) {
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (cmp_ret > 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-        is_decided = true;
-        break;
-      } else if (cmp_ret == 0) {
-        idx_block_row.rowkey_end_idx_ = rowkey_begin_idx + 1;
-        is_decided = true;
-        break;
-      }
-    }
-
-    if (OB_SUCC(ret) && !is_decided) {
-      idx_block_row.rowkey_end_idx_ = rowkey_begin_idx;
-    }
   }
   return ret;
 }

@@ -21,6 +21,7 @@
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "share/ob_ddl_checksum.h"
+#include "storage/meta_store/storage_meta_service.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "lib/utility/serialization.h"
 
@@ -30,6 +31,34 @@ using namespace oceanbase::common::sqlclient;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::sql;
+
+namespace {
+
+int read_index_tablet_completion(const ObIArray<ObTabletID> &tablets,
+    uint64_t data_table_id, uint64_t index_table_id, int64_t task_id,
+    oceanbase::common::hash::ObHashMap<uint64_t, bool> &completed)
+{
+  int ret = OB_SUCCESS;
+  bool native = false;
+  for (int64_t i = 0; OB_SUCC(ret) && i < tablets.count(); ++i) {
+    bool tablet_native = false;
+    bool published = false;
+    if (OB_FAIL(STORAGE_META_SERVICE.index_backfill_state(tablets.at(i), tablet_native, published))) {
+    } else if (i > 0 && tablet_native != native) {
+      ret = OB_NOT_SUPPORTED;
+    } else if (tablet_native && OB_FAIL(completed.set_refactored(tablets.at(i).id(), published))) {
+    } else {
+      native = tablet_native;
+    }
+  }
+  if (OB_SUCC(ret) && !native) {
+    ret = ObDDLChecksumOperator::get_local_index_tablet_finish_status(
+        data_table_id, index_table_id, task_id, tablets, *GCTX.sql_proxy_, completed);
+  }
+  return ret;
+}
+
+}
 
 ObDDLTabletScheduler::ObDDLTabletScheduler()
   : is_inited_(false), table_id_(OB_INVALID_ID), ref_data_table_id_(OB_INVALID_ID),
@@ -83,12 +112,8 @@ int ObDDLTabletScheduler::init(const uint64_t table_id,
   } else if (OB_FAIL(tablet_id_to_data_row_cnt_.create(ref_data_table_tablets.count(), ObModIds::OB_SSTABLE_CREATE_INDEX))) {
   } else if (!tablet_id_to_execution_id_map_.created() && OB_FAIL(tablet_id_to_execution_id_map_.create(tablets.count(), ObModIds::OB_SSTABLE_CREATE_INDEX))) {
     LOG_ERROR("fail to create tablet id to execution id map", K(ret), K(tablets.count()));
-  } else if (OB_FAIL(ObDDLChecksumOperator::get_local_index_tablet_finish_status(ref_data_table_id,
-    table_id,
-    task_id,
-    tablets,
-    *GCTX.sql_proxy_,
-    tablet_finished_map))) {
+  } else if (OB_FAIL(read_index_tablet_completion(
+      tablets, ref_data_table_id, table_id, task_id, tablet_finished_map))) {
   } else if (OB_FAIL(ObDDLTaskRecordOperator::get_running_tasks_inner_sql(
       *GCTX.sql_proxy_, trace_id, task_id, snapshot_version, arena, running_sql_info))) {
   } else {
@@ -544,12 +569,8 @@ int ObDDLTabletScheduler::check_running_task_completion_status()
       }
       if (OB_SUCC(ret) && !is_running_status) {
         if (OB_FAIL(tablet_finished_map.create(running_tablet_queue.count(), ObModIds::OB_SSTABLE_CREATE_INDEX))) {
-        } else if (OB_FAIL(ObDDLChecksumOperator::get_local_index_tablet_finish_status(ref_data_table_id_,
-          table_id_,
-          task_id_,
-          running_tablet_queue,
-          *GCTX.sql_proxy_,
-          tablet_finished_map))) {
+        } else if (OB_FAIL(read_index_tablet_completion(
+            running_tablet_queue, ref_data_table_id_, table_id_, task_id_, tablet_finished_map))) {
         } else {
           bool is_finished_status = true;
           for (int64_t i = 0; i < running_tablet_queue.count() && OB_SUCC(ret); i++) {
@@ -561,6 +582,8 @@ int ObDDLTabletScheduler::check_running_task_completion_status()
                 break;
               } else {
               }
+            } else if (!is_finished_status) {
+              break;
             }
           }
           if (OB_SUCC(ret)) {

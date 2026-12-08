@@ -27,7 +27,6 @@
 #include "storage/multi_data_source/ob_mds_event_buffer.h"
 #include "storage/multi_data_source/runtime_utility/common_define.h"
 #include "storage/multi_data_source/runtime_utility/list_helper.h"
-#include "storage/multi_data_source/runtime_utility/mds_tlocal_info.h"
 namespace oceanbase
 {
 namespace share
@@ -39,7 +38,6 @@ namespace storage
 class ObTabletPointer;
 namespace mds
 {
-extern TLOCAL(MdsTLocalInfo, TLOCAL_MDS_INFO);
 template <typename K, typename V>
 class MdsRow;
 template <typename K, typename V>

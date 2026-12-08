@@ -360,7 +360,6 @@ ObFreezer::ObFreezer()
     low_priority_freeze_cnt_(0),
     pend_replay_cnt_(0),
     byte_lock_(),
-    need_resubmit_log_(false),
     enable_(false),
     is_inited_(false),
     is_async_tablet_freeze_task_existing_(false),
@@ -380,7 +379,6 @@ ObFreezer::ObFreezer(ObLS *ls)
     low_priority_freeze_cnt_(0),
     pend_replay_cnt_(0),
     byte_lock_(),
-    need_resubmit_log_(false),
     enable_(false),
     is_inited_(false),
     is_async_tablet_freeze_task_existing_(false),
@@ -405,7 +403,6 @@ void ObFreezer::reset()
   high_priority_freeze_cnt_ = 0;
   low_priority_freeze_cnt_ = 0;
   pend_replay_cnt_ = 0;
-  need_resubmit_log_ = false;
   enable_ = false;
   async_freeze_tablets_.reuse();
   is_inited_ = false;
@@ -433,7 +430,6 @@ int ObFreezer::init(ObLS *ls)
     high_priority_freeze_cnt_ = 0;
     low_priority_freeze_cnt_ = 0;
     pend_replay_cnt_ = 0;
-    need_resubmit_log_ = false;
     is_async_tablet_freeze_task_existing_ = false;
     is_async_ls_freeze_task_existing_ = false;
     throttle_is_skipping_ = false;
@@ -448,11 +444,6 @@ int ObFreezer::init(ObLS *ls)
 checkpoint::ObDataCheckpoint* ObFreezer::get_ls_data_checkpoint()
 {
   return OB_ISNULL(ls_) ? nullptr : ls_->get_data_checkpoint();
-}
-
-ObLSTxService* ObFreezer::get_ls_tx_svr()
-{
-  return OB_ISNULL(ls_) ? nullptr : ls_->get_tx_svr();
 }
 
 ObLSTabletService* ObFreezer::get_ls_tablet_svr()
@@ -499,7 +490,6 @@ int ObFreezer::logstream_freeze()
     max_decided_scn_ = max_decided_scn;
     freeze_snapshot_version_ = freeze_snapshot_version;
 
-    set_need_resubmit_log(false);
     stat_.reset();
     (void)stat_.begin_set_freeze_stat(get_freeze_clock(),
                                       start_time,
@@ -508,20 +498,10 @@ int ObFreezer::logstream_freeze()
                                       ObTabletID(ObTabletID::INVALID_TABLET_ID),
                                       false /*need_rewrite_meta*/);
     (void)submit_checkpoint_task();
-    (void)try_submit_log_for_freeze_(false);
+    stat_.set_state(ObFreezeState::WAIT_READY_FOR_FLUSH);
   }
 
   return ret;
-}
-
-void ObFreezer::try_submit_log_for_freeze_(const bool is_tablet_freeze)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(submit_log_for_freeze(is_tablet_freeze, true/*try*/))) {
-    TRANS_LOG(WARN, "fail to try submit log for freeze", K(ret));
-    set_need_resubmit_log(true);
-  }
 }
 
 void ObFreezer::submit_checkpoint_task()
@@ -551,7 +531,7 @@ int ObFreezer::wait_ls_freeze_finish()
     if (TC_REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL /* 1 second */)) {
       ++time_counter;
       if (time_counter >= 5 && time_counter % 5 == 0) {
-        (void)resubmit_log_if_needed_(start_time, false /* is_tablet_freeze */, false /* is_try */);
+        (void)diagnose_slow_freeze_(start_time, false /* is_tablet_freeze */);
       }
     }
     ob_throttle_usleep(100, ret);
@@ -563,33 +543,19 @@ int ObFreezer::wait_ls_freeze_finish()
   const int64_t wait_freeze_finish_spend_time = ObClockGenerator::getClock() - start_time;
   FLOG_INFO("[Freezer] logstream_freeze success", K(freeze_clock), K(wait_freeze_finish_spend_time));
 
-  (void)try_freeze_tx_data_();
   return ret;
 }
 
-void ObFreezer::resubmit_log_if_needed_(const int64_t start_time,
-                                        const bool is_tablet_freeze,
-                                        const bool is_try,
-                                        const ObITabletMemtable *memtable)
+void ObFreezer::diagnose_slow_freeze_(const int64_t start_time,
+                                     const bool is_tablet_freeze,
+                                     const ObITabletMemtable *memtable)
 {
-  int64_t last_submit_log_time = start_time;
-  if (need_resubmit_log() ||
-      // In order to prevent the txn has already passed the try_submit test
-      // while failing to submit some logs due to an unexpected bug, we need
-      // retry to submit the log to go around the above case
-      (ObClockGenerator::getClock() - last_submit_log_time >= 1_min)) {
-    last_submit_log_time = ObClockGenerator::getClock();
-
-    (void)submit_log_for_freeze(is_tablet_freeze, is_try);
-  }
-
   const int64_t cost_time = ObClockGenerator::getClock() - start_time;
 
   TRANS_LOG_RET(WARN,
                 OB_ERR_TOO_MUCH_TIME,
                 "[Freezer] wait freeze finish costs too much time",
                 K(is_tablet_freeze),
-                K(is_try),
                 K(cost_time),
                 K(throttle_is_skipping_),
                 K(replay_is_pending_),
@@ -698,7 +664,8 @@ void ObFreezer::async_ls_freeze_consumer()
   // otherwise a successful asynchronous MINOR FREEZE silently loses the work.
   // Do not retry permanent errors or keep a request worker busy indefinitely.
   do {
-    ret = ls_->logstream_freeze_task(deadline);
+    // The checkpoint request handles transaction rows before queuing its data freeze.
+    ret = ls_->logstream_freeze_task(deadline, false /* materialize_transaction_rows */);
     if ((OB_EAGAIN != ret && OB_MINOR_FREEZE_NOT_ALLOW != ret)
         || ObClockGenerator::getClock() >= deadline) {
       break;
@@ -750,26 +717,6 @@ void ObFreezer::async_tablet_freeze_consumer()
   }
 }
 
-void ObFreezer::try_freeze_tx_data_()
-{
-  int ret = OB_SUCCESS;
-  const int64_t MAX_RETRY_DURATION = 5LL * 1000LL * 1000LL;  // 5 seconds
-  int64_t retry_times = 0;
-  int64_t start_freeze_ts = ObClockGenerator::getClock();
-  do {
-    if (OB_FAIL(ls_->get_tx_table()->self_freeze_task())) {
-      if (OB_EAGAIN == ret) {
-        // sleep 100ms and retry
-        retry_times++;
-        ob_throttle_usleep(100LL * 1000LL, ret);
-      } else {
-        STORAGE_LOG(WARN, "freeze tx data table failed", KR(ret));
-      }
-    }
-  } while (OB_EAGAIN == ret && ObClockGenerator::getClock() - start_freeze_ts < MAX_RETRY_DURATION);
-  STORAGE_LOG(INFO, "freeze tx data after logstream freeze", KR(ret), K(retry_times), KTIME(start_freeze_ts));
-}
-
 // must be used under the protection of ls_lock
 int ObFreezer::check_ls_state()
 {
@@ -789,10 +736,9 @@ int ObFreezer::check_ls_state()
 int ObFreezer::ls_inner_tablet_freeze(const ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(get_ls_tx_svr())) {
+  if (OB_ISNULL(ls_)) {
     ret = OB_ERR_UNEXPECTED;
-    TRANS_LOG(WARN, "[Freezer] ls_tx_svr is unexpected nullptr", KR(ret), K(tablet_id));
-  } else if (OB_FAIL(get_ls_tx_svr()->flush_ls_inner_tablet(tablet_id))) {
+  } else if (OB_FAIL(ls_->get_checkpoint_units().flush_ls_inner_tablet(tablet_id))) {
   }
   return ret;
 }
@@ -831,7 +777,6 @@ int ObFreezer::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
   } else {
     // freeze flag has been set
     freeze_snapshot_version_ = freeze_snapshot_version;
-    (void)set_need_resubmit_log(false);
     (void)stat_.reset();
     (void)stat_.begin_set_freeze_stat(get_freeze_clock(),
                                       start_time,
@@ -925,7 +870,7 @@ int ObFreezer::tablet_freeze_(const ObIArray<ObTabletID> &tablet_ids,
     STORAGE_LOG(INFO, "[Freezer] empty freezed tablet array", K(ret), K(tablet_ids), K(freeze_failed_tablets));
     stat_.add_diagnose_info("no need to freeze tablet");
   } else {
-    (void)submit_log_if_needed_(frozen_memtable_handles);
+    (void)mark_waiting_for_data_flush_(frozen_memtable_handles);
   }
 
   STORAGE_LOG(INFO,
@@ -1051,7 +996,7 @@ int ObFreezer::handle_no_active_memtable_(const ObTabletID &tablet_id,
   return ret;
 }
 
-void ObFreezer::submit_log_if_needed_(ObIArray<ObTableHandleV2> &frozen_memtable_handles)
+void ObFreezer::mark_waiting_for_data_flush_(ObIArray<ObTableHandleV2> &frozen_memtable_handles)
 {
   int ret = OB_SUCCESS;
 
@@ -1062,8 +1007,7 @@ void ObFreezer::submit_log_if_needed_(ObIArray<ObTableHandleV2> &frozen_memtable
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(WARN, "tablet memtable is unexpected null", KR(ret), K(i));
     } else if (tablet_memtable->is_data_memtable()) {
-      // find one data memtable, submit log and break
-      (void)try_submit_log_for_freeze_(true /* is_tablet_freeze */);
+      stat_.set_state(ObFreezeState::WAIT_READY_FOR_FLUSH);
       break;
     }
   }
@@ -1131,19 +1075,18 @@ int ObFreezer::inner_wait_memtable_freeze_finish_(ObTableHandleV2 &memtable_hand
 int ObFreezer::wait_data_memtable_freeze_finish_(ObITabletMemtable *tablet_memtable)
 {
   int ret = OB_SUCCESS;
-  ObMemtable *memtable = static_cast<ObMemtable*>(tablet_memtable);
-  if (OB_FAIL(wait_memtable_ready_for_flush_(memtable))) {
+  if (OB_FAIL(wait_memtable_ready_for_flush_(tablet_memtable))) {
   } else {
     int64_t read_lock = LSLOCKALL;
     int64_t write_lock = 0;
     ObLSLockGuard lock_ls(ls_, ls_->lock_, read_lock, write_lock);
     if (OB_FAIL(check_ls_state())) {
-    } else if (OB_FAIL(memtable->finish_freeze())) {
-      TRANS_LOG(ERROR, "[Freezer] memtable cannot be flushed", K(ret), KPC(memtable));
-      stat_.add_diagnose_info("memtable cannot be flushed");
+    } else if (OB_FAIL(tablet_memtable->finish_freeze())) {
+      TRANS_LOG(ERROR, "[Freezer] tablet_memtable cannot be flushed", K(ret), KPC(tablet_memtable));
+      stat_.add_diagnose_info("tablet_memtable cannot be flushed");
     } else {
       stat_.add_diagnose_info("tablet_freeze success");
-      FLOG_INFO("[Freezer] tablet_freeze_task success(DataMemtable)", K(ret), KPC(memtable));
+      FLOG_INFO("[Freezer] tablet_freeze_task success(DataMemtable)", K(ret), KPC(tablet_memtable));
     }
   }
   return ret;
@@ -1170,93 +1113,13 @@ int ObFreezer::wait_memtable_ready_for_flush_(ObITabletMemtable *tablet_memtable
       if (TC_REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL /* 1 second */)) {
         ++time_counter;
         if (time_counter >= 5 && time_counter % 5 == 0) {
-          (void)resubmit_log_if_needed_(start_time, true /* is_tablet_freeze */, false /* is_try */, tablet_memtable);
+          (void)diagnose_slow_freeze_(start_time, true /* is_tablet_freeze */, tablet_memtable);
         }
       }
       ob_throttle_usleep(100, 0);
     }
   } while (OB_SUCC(ret) && !ready_for_flush && !is_force_released);
 
-  return ret;
-}
-
-namespace {
-  struct FreezeDiagnoseInfo {
-    const char *fmt_;
-    const int ret_;
-    FreezeDiagnoseInfo(const char *fmt, const int ret): fmt_(fmt), ret_(ret) {}
-    DECLARE_TO_STRING
-    {
-      int64_t pos = 0;
-      char trace_id_buf[OB_MAX_TRACE_ID_BUFFER_SIZE] = {'\0'};
-      BUF_PRINTF(fmt_, ObCurTraceId::get_trace_id_str(trace_id_buf, sizeof(trace_id_buf)), ret_);
-      return pos;
-    }
-  };
-}
-
-int ObFreezer::submit_log_for_freeze(const bool is_tablet_freeze, const bool is_try)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  const int64_t start = ObClockGenerator::getClock();
-  ObTabletID tablet_id(INT64_MAX); // used for diagnose
-  bool trace_id_need_reset = false;
-  if (!ObCurTraceId::get_trace_id()->is_valid()) {
-    ObCurTraceId::init(GCTX.self_addr());
-    bool trace_id_need_reset = true;
-  }
-  do {
-    ret = OB_SUCCESS;
-    transaction::ObTransID fail_tx_id;
-
-    {
-      int64_t read_lock = LSLOCKALL;
-      int64_t write_lock = 0;
-      ObLSLockGuard lock_ls(ls_, ls_->lock_, read_lock, write_lock);
-      if (OB_FAIL(check_ls_state())) {
-        // ls has died, we need break the loop for submitting log
-        TRANS_LOG(WARN, "ls state has die");
-        break;
-      }
-    }
-
-    // because tablet freeze will not inc freeze clock, fake the freeze clock
-    const uint32_t freeze_clock = is_tablet_freeze ? get_freeze_clock() + 1 : get_freeze_clock();
-    if (OB_FAIL(get_ls_tx_svr()->traverse_trans_to_submit_redo_log(fail_tx_id, freeze_clock))) {
-      const int64_t cost_time = ObClockGenerator::getClock() - start;
-      if (cost_time > 1000 * 1000) {
-        if (TC_REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-          TRANS_LOG(WARN, "[Freezer] traverse_trans_to_submit_redo_log failed", K(ret),
-                    K(cost_time), K(fail_tx_id));
-          FreezeDiagnoseInfo diagnose("traverse_trans_to_submit_redo_log failed, traceId:%s, errorCode:%d", ret);
-          ObCStringHelper helper;
-          stat_.add_diagnose_info(helper.convert(diagnose));
-          if (OB_TMP_FAIL(ADD_SUSPECT_INFO(MINI_MERGE, ObDiagnoseTabletType::TYPE_MINI_MERGE,
-                          tablet_id, ObSuspectInfoType::SUSPECT_SUBMIT_LOG_FOR_FREEZE,
-                          static_cast<int64_t>(ret), fail_tx_id.get_id()))) {
-          }
-        }
-      }
-    }
-    if (OB_LOG_OUTOF_DISK_SPACE == ret) {
-      ob_throttle_usleep(100 * 1000, ret);
-    }
-  } while (!(is_try && (ObClockGenerator::getClock() - start > 10 * 1_s))
-           // we break the loop if we retry with a long time with the try semantic
-           && OB_FAIL(ret));
-
-  if (OB_SUCC(ret)) {
-    DEL_SUSPECT_INFO(MINI_MERGE, tablet_id, ObDiagnoseTabletType::TYPE_MINI_MERGE);
-
-    if (OB_FAIL(get_ls_tx_svr()->traverse_trans_to_submit_next_log())) {
-    }
-
-    stat_.set_state(ObFreezeState::WAIT_READY_FOR_FLUSH);
-  }
-  if (trace_id_need_reset) {
-    ObCurTraceId::reset();
-  }
   return ret;
 }
 
@@ -1335,10 +1198,7 @@ void ObFreezer::unset_freeze_()
   // Step2: unset max_decided_scn to invalid value
   max_decided_scn_.reset();
 
-  // Step3: unset need_resubmit_log_
-  set_need_resubmit_log(false);
-
-  // Step4: unset freeze_flag to flag the end of freeze
+  // Step3: unset freeze_flag to flag the end of freeze
   // set the first bit 0
   do {
     old_v = ATOMIC_LOAD(&freeze_flag_);

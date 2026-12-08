@@ -22,12 +22,19 @@
 #ifndef OB_CS_PLUGIN_ASYNC_INDEX_H_
 #define OB_CS_PLUGIN_ASYNC_INDEX_H_
 
+#include <optional>
 #include "lib/ob_define.h"
+#include "lib/string/ob_sql_string.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "common/mysqlclient/ob_mysql_transaction.h"
+#include "rust/transaction.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/container/ob_iarray.h"
 #include "common/ob_tablet_id.h"
 #include "share/scn.h"
 #include "share/schema/ob_schema_struct.h"
+#include "share/schema/ob_col_desc.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "observer/change_stream/ob_change_stream_dispatcher.h"
 #include "observer/change_stream/ob_change_stream_plugin.h"
@@ -36,14 +43,9 @@
 
 namespace oceanbase
 {
-namespace memtable
-{
-struct ObRowData;
-}  // namespace memtable
-
 namespace transaction
 {
-class ObTxDesc;
+class ObTxReadSnapshot;
 }  // namespace transaction
 
 namespace sql
@@ -123,6 +125,7 @@ struct ObCSVecIndexInfo
   int64_t  dim_;
   common::ObSEArray<uint64_t, 4> part_key_col_ids_;
   common::ObSEArray<int64_t, 4>  part_key_col_idxs_;
+  common::ObSEArray<schema::ObColDesc, 8> image_projection_;
 
   ObCSVecIndexInfo()
     : data_table_id_(common::OB_INVALID_ID),
@@ -133,7 +136,8 @@ struct ObCSVecIndexInfo
       index_type_(schema::INDEX_TYPE_IS_NOT),
       dim_(0),
       part_key_col_ids_(),
-      part_key_col_idxs_()
+      part_key_col_idxs_(),
+      image_projection_()
   {}
 
   void reset()
@@ -147,6 +151,7 @@ struct ObCSVecIndexInfo
     dim_ = 0;
     part_key_col_ids_.reset();
     part_key_col_idxs_.reset();
+    image_projection_.reset();
   }
 
   bool is_valid() const
@@ -211,13 +216,22 @@ struct GroupKey
 // ObCSAsyncIndexProcessor: per-thread processor; holds all implementation.
 // Created on stack for each process() call; no shared mutable state.
 // ---------------------------------------------------------------------------
+struct AsyncIndexDestination
+{
+  common::ObMySQLTransaction transaction_;
+  data_plane::ILocalWritableTransaction *local_ = nullptr;
+  data_plane::ILocalStatementWriter *writer_ = nullptr;
+  transaction::ObTxReadSnapshot snapshot_;
+  int64_t deadline_us_ = 0;
+};
+
 class ObCSAsyncIndexProcessor
 {
 public:
   explicit ObCSAsyncIndexProcessor(ObCSExecCtx &ctx);
   ~ObCSAsyncIndexProcessor();
 
-  int process(common::ObIArray<ObCSRow> &rows);
+  int process(common::ObIArray<ObCSRow> &rows, const AsyncIndexDestination &destination);
 
 private:
   int resolve_table_id_from_tablet_id_(const common::ObTabletID &tablet_id, uint64_t &table_id);
@@ -229,34 +243,13 @@ private:
       schema::ObSchemaGetterGuard &schema_guard,
       const common::ObIArray<ObCSVecIndexInfo> *&out_vec_infos_ptr);
   int build_event_from_row_(const ObCSRow &row, const ObCSVecIndexInfo &vec_info,
-      ObASyncIndexEvent &event, bool &skip);
-  int extract_vector_data_(const memtable::ObRowData &new_row,
-      const ObCSVecIndexInfo &vec_info, char *&vec_data, int64_t &vec_len);
-  int insert_vector_index_log_batch_(const common::ObIArray<ObASyncIndexEvent> &events,
-      const ObCSVecIndexInfo &vec_info);
-  int get_tx_desc_from_ctx_(transaction::ObTxDesc *&tx_desc);
-  int build_das_ins_ctdef_(common::ObArenaAllocator &allocator,
-      const ObCSVecIndexInfo &vec_info,
-      sql::ObDASInsertOp *insert_op,
-      sql::ObDASInsCtDef *&ins_ctdef);
-  int build_das_ins_rtdef_(common::ObArenaAllocator &allocator,
-      sql::ObDASInsertOp *insert_op,
-      sql::ObDASInsRtDef *&ins_rtdef);
-  int build_insert_buffer_from_events_(common::ObArenaAllocator &allocator,
-      const common::ObIArray<ObASyncIndexEvent> &events,
-      const ObCSVecIndexInfo &vec_info,
-      sql::ObDASInsertOp *insert_op,
-      sql::ObDASInsCtDef *ins_ctdef);
-  int set_das_insert_context_(const common::ObIArray<ObASyncIndexEvent> &events,
-      const ObCSVecIndexInfo &vec_info,
-      transaction::ObTxDesc *tx_desc,
-      sql::ObDASInsertOp *insert_op,
-      common::ObArenaAllocator &allocator);
-  void handle_insert_or_write_error_(int &ret, const TabletEventGroup &g,
-      bool is_insert);
-  int write_to_vsag_(const common::ObIArray<ObASyncIndexEvent> &events,
-      const ObCSVecIndexInfo &vec_info);
-
+      bool is_insert, common::ObIAllocator &allocator, ObASyncIndexEvent &event, bool &skip);
+  int decode_column_id_image_(const common::ObString &image,
+      const ObCSVecIndexInfo &vec_info, common::ObIAllocator &allocator,
+      blocksstable::ObStorageDatum &vector, ObASyncIndexEvent &event, bool sparse_update);
+  int stage_native_index_rows_(const TabletEventGroup &group, const AsyncIndexDestination &destination);
+  int resolve_index_tablet_(const common::ObTabletID &source, const ObCSVecIndexInfo &info,
+      common::ObTabletID &target);
   int init_schema_guard_();
 
   ObCSExecCtx &ctx_;

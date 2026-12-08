@@ -29,6 +29,71 @@ thread_local! {
     static PAUSE: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = const { RefCell::new(None) };
 }
 
+#[test]
+fn range_estimate_splits_inside_the_requested_bounds() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let keys: Vec<_> = (0..900_u32).map(u32::to_be_bytes).collect();
+    let value = vec![8_u8; PAGE_SIZE];
+    let mut transaction = store.begin().unwrap();
+    transaction.put_batch(keys.iter().map(|key| (key.as_slice(), value.as_slice()))).unwrap();
+    transaction.commit().unwrap();
+    let snapshot = store.snapshot().unwrap();
+    let start = keys[83].to_vec();
+    let end = keys[820].to_vec();
+    let range = Range { start: Bound::Excluded(start.clone()), end: Bound::Excluded(end.clone()) };
+    let plan = snapshot.estimate_range(&range, 4).unwrap();
+    assert!(plan.bytes > value.len() as u64);
+    assert_eq!(plan.split_keys.len(), 3);
+    assert!(plan.split_keys.windows(2).all(|pair| pair[0] < pair[1]));
+    for key in plan.split_keys {
+        assert!(start < key && key < end);
+        assert_eq!(snapshot.get(&key).unwrap(), Some(value.clone()));
+    }
+    let empty = Range { start: Bound::Excluded(start.clone()), end: Bound::Included(start) };
+    assert_eq!(snapshot.estimate_range(&empty, 4).unwrap().bytes, 0);
+}
+
+#[test]
+fn batch_puts_publish_final_tree_pages_and_preserve_the_previous_root() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"keep", b"old");
+    let before = store.snapshot().unwrap();
+    let long_key = vec![7u8; 1000];
+    let overflow_value = vec![8u8; PAGE_SIZE * 3];
+    let rows: Vec<_> = (0..600u32).rev().map(|id| (id.to_be_bytes(), id.to_le_bytes())).collect();
+    let mut transaction = store.begin().unwrap();
+    transaction.put_batch(
+        rows.iter()
+            .map(|(key, value)| (key.as_slice(), value.as_slice()))
+            .chain([
+                (long_key.as_slice(), overflow_value.as_slice()),
+                (b"keep", b"new"),
+                (b"keep", b"last"),
+            ]),
+    ).unwrap();
+    assert_eq!(transaction.get(b"keep").unwrap(), Some(b"last".to_vec()));
+    assert!(transaction.commit().unwrap().pages_written < rows.len() as u64);
+    assert_eq!(before.get(b"keep").unwrap(), Some(b"old".to_vec()));
+    assert_eq!(before.get(&long_key).unwrap(), None);
+    drop(before);
+    let mut failed = store.begin().unwrap();
+    let too_long = vec![0; MAX_KEY_SIZE + 1];
+    assert!(matches!(
+        failed.put_batch([(b"keep".as_slice(), b"discard".as_slice()), (&too_long, b"bad")]),
+        Err(Error::KeyTooLarge)
+    ));
+    assert!(matches!(failed.commit(), Err(Error::TransactionAborted)));
+    drop(store);
+    let store = directory.open();
+    assert_eq!(store.get(b"keep").unwrap(), Some(b"last".to_vec()));
+    assert_eq!(store.get(&long_key).unwrap(), Some(overflow_value));
+    for (key, value) in rows {
+        assert_eq!(store.get(&key).unwrap(), Some(value.to_vec()));
+    }
+}
+
 pub(super) fn is_crash_stage(stage: &str) -> bool {
     !SKIP_CRASH.get()
         && std::env::var("KV_TEST_CRASH_STAGE").is_ok_and(|selected| selected == stage)
@@ -401,6 +466,11 @@ fn binary_keys_empty_values_and_scan_bounds() {
             .collect::<Vec<_>>(),
         keys
     );
+    let mut reverse = snapshot.scan_reverse(Range::prefix(b"a")).unwrap();
+    assert_eq!(reverse.next_key().unwrap().unwrap(), b"aa");
+    assert_eq!(reverse.next().unwrap().unwrap(), (b"a\0".to_vec(), Vec::new()));
+    assert_eq!(reverse.next_key().unwrap().unwrap(), b"a");
+    assert!(reverse.next().is_none());
     assert_eq!(rows(&snapshot, Range::prefix(b"a")).len(), 3);
     assert_eq!(rows(&snapshot, Range::prefix(b"\xff\xff")).len(), 2);
     assert_eq!(rows(&snapshot, Range::prefix(b"")).len(), keys.len());
@@ -441,6 +511,10 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
         assert_eq!(store.get(b"large").unwrap().unwrap(), value);
         let previous = store.snapshot().unwrap();
         write(&store, b"large", b"small");
+        let mut cursor = previous.scan(Range::prefix(b"large")).unwrap();
+        assert_eq!(cursor.next_value_byte().unwrap().unwrap(), value.first().copied());
+        assert!(cursor.next_value_byte().is_none());
+        drop(cursor);
         assert_eq!(previous.get(b"large").unwrap().unwrap(), value);
         drop(previous);
     }
@@ -449,6 +523,65 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
     transaction.commit().unwrap();
     drop(store);
     assert_eq!(directory.open().get(b"large").unwrap(), None);
+}
+
+#[test]
+fn overflow_keys_preserve_ranges_and_separator_lifetimes() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let prefix = vec![0x90; 100];
+    let keys: Vec<_> = (0..96_u8)
+        .map(|index| {
+            let mut key = prefix.clone();
+            key.push(index);
+            key.resize(9000, 0xff);
+            key
+        })
+        .collect();
+    let mut records = vec![(prefix.clone(), b"prefix".to_vec())];
+    records.extend(keys.iter().map(|key| (key.clone(), vec![2; 600])));
+    let mut transaction = store.begin().unwrap();
+    for (key, value) in records.iter().rev() {
+        transaction.put(key, value).unwrap();
+    }
+    transaction.commit().unwrap();
+    let before = store.snapshot().unwrap();
+    assert_eq!(rows(&before, Range::all()), records);
+    let range = Range {
+        start: Bound::Excluded(keys[33].clone()),
+        end: Bound::Included(keys[68].clone()),
+    };
+    let expected = records[35..70].to_vec();
+    assert_eq!(rows(&before, range.clone()), expected);
+    assert_eq!(
+        before.scan_reverse(range).unwrap().collect::<Result<Vec<_>>>().unwrap(),
+        expected.into_iter().rev().collect::<Vec<_>>()
+    );
+
+    // Delete the first keys of multiple leaves and replace a long value while
+    // the original tree remains pinned. A second reopen also walks the fallback root.
+    let mut transaction = store.begin().unwrap();
+    transaction.delete(&prefix).unwrap();
+    for key in &keys[..51] {
+        assert!(transaction.delete(key).unwrap());
+    }
+    transaction.put(&keys[51], b"changed").unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(before.get(&keys[51]).unwrap(), Some(vec![2; 600]));
+    assert_eq!(before.get(&keys[0]).unwrap(), Some(vec![2; 600]));
+    drop(before);
+    drop(store);
+    let store = directory.open();
+    assert_eq!(store.get(&keys[51]).unwrap(), Some(b"changed".to_vec()));
+    assert_eq!(store.get(&keys[0]).unwrap(), None);
+    let expected_keys = keys[51..].to_vec();
+    let snapshot = store.snapshot().unwrap();
+    let mut scan = snapshot.scan(Range::all()).unwrap();
+    let mut found = Vec::new();
+    while let Some(key) = scan.next_key() {
+        found.push(key.unwrap());
+    }
+    assert_eq!(found, expected_keys);
 }
 
 #[test]
@@ -464,7 +597,7 @@ fn splits_deletions_and_snapshots_match_ordered_reference() {
         for index in 0..80 {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let number = (random >> 32) % 600;
-            let mut key = vec![b'k'; MAX_KEY_SIZE];
+            let mut key = vec![b'k'; INLINE_KEY_SIZE];
             key[..8].copy_from_slice(&number.to_be_bytes());
             if random & 3 == 0 {
                 assert_eq!(

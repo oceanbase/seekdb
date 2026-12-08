@@ -66,6 +66,7 @@ public:
   storage::ObTableScanParam &get_scan_param() { return *scan_param_; }
 
   virtual int do_table_scan() override;
+  int count_tablet_rows(int64_t &rows);
   virtual int rescan() override;
   int reuse_result_for_rescan();
   virtual int advance_scan() override;

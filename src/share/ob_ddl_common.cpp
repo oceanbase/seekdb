@@ -1434,7 +1434,8 @@ int ObCheckTabletDataComplementOp::check_and_wait_old_complement_task(
     const common::ObCurTraceId::TraceId &trace_id,
     const int64_t schema_version,
     const int64_t scn,
-    bool &need_exec_new_inner_sql)
+    bool &need_exec_new_inner_sql,
+    const bool check_sstable_checksum)
 {
   int ret = OB_SUCCESS;
   need_exec_new_inner_sql = true; // default need execute new inner sql
@@ -1466,7 +1467,7 @@ int ObCheckTabletDataComplementOp::check_and_wait_old_complement_task(
     //   the validation may returns error due to lack of src checksum records
 
     ObArray<ObTabletID> dest_tablet_ids;
-    if (OB_FAIL(ret)) {
+    if (OB_FAIL(ret) || !check_sstable_checksum) {
     } else if (OB_FAIL(ObDDLUtil::get_tablets(schema_service, table_id, dest_tablet_ids))) {
     } else if (OB_FAIL(check_tablet_checksum_update_status(
         sql_proxy, table_id, ddl_task_id, execution_id, dest_tablet_ids, is_dst_checksums_all_report))) {

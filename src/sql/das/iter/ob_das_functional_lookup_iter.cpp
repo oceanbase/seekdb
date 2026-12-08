@@ -47,7 +47,6 @@ int ObDASFuncLookupIter::inner_init(ObDASIterParam &param)
     lookup_ctdef_ = lookup_param.lookup_ctdef_;
     lookup_rtdef_ = lookup_param.lookup_rtdef_;
     start_table_scan_ = false;
-    trans_desc_ = lookup_param.trans_desc_;
     snapshot_ = lookup_param.snapshot_;
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_SQL_TABLE_LOOKUP, ObCtxIds::DEFAULT_CTX_ID)

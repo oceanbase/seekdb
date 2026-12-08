@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_px_task_process.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_server_struct.h"
 #include "sql/executor/ob_worker_session_guard.h"
@@ -136,8 +137,7 @@ int ObPxTaskProcess::process()
       // Monitoring item statistics start
       exec_start_timestamp_ = enqueue_timestamp_;
 
-      if (OB_FAIL(do_process())) {
-      }
+      ret = do_process();
       // Monitoring item statistics end
       exec_end_timestamp_ = ObTimeUtility::current_time();
     }
@@ -324,10 +324,16 @@ int ObPxTaskProcess::do_process()
     arg_.sqc_task_ptr_->set_task_state(SQC_TASK_START);
   }
 
+  std::unique_ptr<data_plane::ILocalParallelWriter> writer;
   if (OB_INVALID_ID == task_id) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(check_inner_stat())) {
+  } else if (auto *launch = arg_.sqc_handler_->get_local_launch();
+             launch != nullptr && OB_FAIL(launch->open_task_writer(writer))) {
   } else {
+    if (writer) {
+      DAS_CTX(*arg_.exec_ctx_).set_local_writer(writer.get());
+    }
     // 1. Build execution environment
     //   - reference sql/executor/ob_worker_session_guard.cpp
     //   - exec, stat etc.
@@ -407,10 +413,13 @@ int ObPxTaskProcess::do_process()
     }
   }
 
+  if (writer) {
+    DAS_CTX(*arg_.exec_ctx_).set_local_writer(nullptr);
+    writer->finish(ret == OB_SUCCESS);
+  }
   // for forward warning msg and user error msg
   (void)record_user_error_msg(ret);
   // for transaction
-  (void)record_tx_desc();
   // for exec feedback info
   (void)record_exec_feedback_info();
 
@@ -505,27 +514,6 @@ int ObPxTaskProcess::record_exec_feedback_info()
   return ret;
 }
 
-int ObPxTaskProcess::record_tx_desc()
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *cur_session = NULL;
-  ObExecContext *cur_exec_ctx = NULL;
-  CK (OB_NOT_NULL(arg_.sqc_task_ptr_));
-  CK (OB_NOT_NULL(cur_exec_ctx = arg_.exec_ctx_));
-  CK (OB_NOT_NULL(cur_session = cur_exec_ctx->get_my_session()));
-  if (OB_SUCC(ret) && !arg_.sqc_task_ptr_->is_use_local_thread()) {
-    // move session's tx_desc to task, accumulate when sqc report
-    ObSQLSessionInfo::LockGuard guard(cur_session->get_thread_data_lock());
-    transaction::ObTxDesc *&cur_tx_desc = cur_session->get_tx_desc();
-    if (OB_NOT_NULL(cur_tx_desc)) {
-      transaction::ObTxDesc *&task_tx_desc = arg_.sqc_task_ptr_->get_tx_desc();
-      task_tx_desc = cur_tx_desc;
-      cur_tx_desc = NULL;
-      OZ (arg_.sqc_task_ptr_->get_tx_result().assign(cur_session->get_trans_result()));
-    }
-  }
-  return ret;
-}
 /**
  *  Attention, we must call the function at the end of process()
  */

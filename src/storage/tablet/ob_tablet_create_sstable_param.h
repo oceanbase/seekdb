@@ -76,6 +76,13 @@ public:
   int init_for_merge(const compaction::ObBasicTabletMergeCtx &ctx,
                      const blocksstable::ObSSTableMergeRes &res);
 
+  int init_for_frozen_rows(const ObTabletID &tablet_id,
+                           const share::SCN &start_scn,
+                           const share::SCN &end_scn,
+                           const ObStorageSchema &schema,
+                           int64_t snapshot_version,
+                           const blocksstable::ObSSTableMergeRes &res);
+
   // Without checking the validity of the input parameters, necessary to ensure the correctness of the method call.
   int init_for_ddl(blocksstable::ObSSTableIndexBuilder *sstable_index_builder,
                    const ObTabletDDLParam &ddl_param,
@@ -166,6 +173,7 @@ public:
       K_(micro_block_cnt),
       K_(use_old_macro_block_count),
       K_(row_count),
+      K_(logical_row_delta),
       K_(rowkey_column_cnt),
       K_(column_cnt),
       K_(column_checksums),
@@ -228,6 +236,9 @@ public:
   int64_t occupy_size_;
   int64_t original_size_;
   int64_t max_merged_trans_version_;
+  int64_t physical_write_upper_;
+  uint64_t transaction_coverage_through_;
+  int64_t logical_row_delta_;
   share::SCN ddl_scn_; // saved into sstable meta
   share::SCN filled_tx_scn_;
   share::SCN tx_data_recycle_scn_;

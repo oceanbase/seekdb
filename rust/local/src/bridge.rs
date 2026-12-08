@@ -16,6 +16,7 @@ use crate::records;
 use std::{
     cell::{Cell as Flag, RefCell},
     path::Path,
+    sync::Mutex,
 };
 
 #[cxx::bridge(namespace = "oceanbase::local")]
@@ -113,6 +114,22 @@ pub mod ffi {
         affected: u64,
     }
 
+    enum TabletRootKind {
+        Block,
+        EmptyShell,
+        Descriptor,
+    }
+    enum TabletStorageOwner {
+        Legacy,
+        Rust,
+    }
+
+    struct CheckpointPublication {
+        code: i32,
+        cleanup_code: i32,
+        superseded: bool,
+    }
+
     unsafe extern "C++" {
         include!("rust/local/include/callbacks.h");
         include!("rust/file_io.h");
@@ -120,6 +137,13 @@ pub mod ffi {
         type DirectorySyncResult = file_io::bridge::ffi::DirectorySyncResult;
         #[namespace = "oceanbase::file_io"]
         type DirectorySyncSummary = file_io::bridge::ffi::DirectorySyncSummary;
+        type TabletRootVisitor;
+        fn visit_tablet_root(self: &TabletRootVisitor, id: u64, kind: TabletRootKind,
+            owner: TabletStorageOwner, bytes: &[u8]) -> i32;
+        type CheckpointReader;
+        type CheckpointObserver;
+        fn append_checkpoint_chunk(self: &CheckpointReader, bytes: &[u8]);
+        fn checkpoint_batch_persisted(self: &CheckpointObserver);
         type WriteCallback;
         type RowCallback;
         fn run<'a>(self: &WriteCallback, transaction: &Transaction<'a>) -> i32;
@@ -132,6 +156,19 @@ pub mod ffi {
         fn directory_summary(self: &Store) -> DirectorySyncSummary;
         fn open_sync_error(self: &Store) -> DirectorySyncResult;
         fn open_error(self: &Store) -> String;
+        fn publish_tablet_root(self: &Store, schema: &Schema, id: u64, kind: TabletRootKind, bytes: &[u8]) -> i32;
+        fn create_tablet_root(self: &Store, schema: &Schema, id: u64, kind: TabletRootKind,
+            owner: TabletStorageOwner, bytes: &[u8]) -> i32;
+        fn remove_tablet_root(self: &Store, schema: &Schema, id: u64) -> i32;
+        fn read_tablet_root(self: &Store, schema: &Schema, id: u64, visitor: &TabletRootVisitor) -> i32;
+        fn visit_tablet_roots(self: &Store, schema: &Schema, visitor: &TabletRootVisitor) -> i32;
+        fn visit_transaction_checkpoint(
+            self: &Store, schema: &Schema, reader: &CheckpointReader,
+        ) -> i32;
+        fn publish_transaction_checkpoint(
+            self: &Store, schema: &Schema, replay_lsn: u64, image: &[u8],
+            refresh_at_same_lsn: bool, observer: &CheckpointObserver,
+        ) -> CheckpointPublication;
         fn write(self: &Store, callback: &WriteCallback) -> i32;
         type Transaction<'a>;
         fn execute(self: &Transaction<'_>, mutation: &Mutation) -> WriteResult;
@@ -165,6 +202,19 @@ fn storage_code(error: &kv::Error) -> i32 {
         _ => ffi::Code::Limit,
     })
     .repr as i32
+}
+
+fn visit_root(visitor: &ffi::TabletRootVisitor, root: crate::tablet_root::Root) -> i32 {
+    let kind = match root.kind {
+        crate::tablet_root::Kind::Block => ffi::TabletRootKind::Block,
+        crate::tablet_root::Kind::EmptyShell => ffi::TabletRootKind::EmptyShell,
+        crate::tablet_root::Kind::Descriptor => ffi::TabletRootKind::Descriptor,
+    };
+    let owner = match root.owner {
+        crate::tablet_root::Owner::Legacy => ffi::TabletStorageOwner::Legacy,
+        crate::tablet_root::Owner::Rust => ffi::TabletStorageOwner::Rust,
+    };
+    visitor.visit_tablet_root(root.id, kind, owner, &root.bytes)
 }
 
 fn cell(value: &ffi::Value) -> records::Result<records::Cell> {
@@ -227,6 +277,7 @@ thread_local! { static WRITING: Flag<bool> = const { Flag::new(false) }; }
 pub struct Store {
     inner: kv::Result<kv::Store>,
     directory_summary: file_io::DirectorySyncSummary,
+    checkpoint_writer: Mutex<()>,
 }
 
 // Other bridges borrow this same opaque Rust type through its CXX declaration.
@@ -248,6 +299,7 @@ pub fn open_storage(path: &str) -> Box<Store> {
     Box::new(Store {
         inner,
         directory_summary,
+        checkpoint_writer: Mutex::new(()),
     })
 }
 
@@ -270,6 +322,107 @@ impl Store {
     }
     pub fn kv(&self) -> Result<&kv::Store, &kv::Error> {
         self.inner.as_ref()
+    }
+
+    fn with_tablet_schema(
+        &self, schema: &ffi::Schema,
+        operation: impl FnOnce(&kv::Store, &records::Schema) -> records::Result<i32>,
+    ) -> i32 {
+        let store = match self.kv() {
+            Ok(store) => store,
+            Err(error) => return storage_code(error),
+        };
+        records::Schema::from_descriptor(schema)
+            .and_then(|schema| operation(store, &schema)).unwrap_or_else(code)
+    }
+
+    fn publish_tablet_root(&self, schema: &ffi::Schema, id: u64, kind: ffi::TabletRootKind, bytes: &[u8]) -> i32 {
+        self.write_tablet_root(schema, id, kind, None, bytes)
+    }
+
+    fn create_tablet_root(&self, schema: &ffi::Schema, id: u64, kind: ffi::TabletRootKind,
+        owner: ffi::TabletStorageOwner, bytes: &[u8],
+    ) -> i32 {
+        let owner = match owner {
+            ffi::TabletStorageOwner::Legacy => crate::tablet_root::Owner::Legacy,
+            ffi::TabletStorageOwner::Rust => crate::tablet_root::Owner::Rust,
+            _ => return ffi::Code::Invalid.repr as i32,
+        };
+        self.write_tablet_root(schema, id, kind, Some(owner), bytes)
+    }
+
+    fn write_tablet_root(&self, schema: &ffi::Schema, id: u64, kind: ffi::TabletRootKind,
+        create_owner: Option<crate::tablet_root::Owner>, bytes: &[u8],
+    ) -> i32 {
+        self.with_tablet_schema(schema, |store, schema| {
+            let kind = match kind {
+                ffi::TabletRootKind::Block => crate::tablet_root::Kind::Block,
+                ffi::TabletRootKind::EmptyShell => crate::tablet_root::Kind::EmptyShell,
+                ffi::TabletRootKind::Descriptor => crate::tablet_root::Kind::Descriptor,
+                _ => return Err(records::Error::Invalid),
+            };
+            crate::tablet_root::publish(store, schema, id, kind, create_owner, bytes)?;
+            Ok(0)
+        })
+    }
+
+    fn remove_tablet_root(&self, schema: &ffi::Schema, id: u64) -> i32 {
+        self.with_tablet_schema(schema, |store, schema| {
+            crate::tablet_root::remove(store, schema, id)?;
+            Ok(0)
+        })
+    }
+
+    fn read_tablet_root(&self, schema: &ffi::Schema, id: u64, visitor: &ffi::TabletRootVisitor) -> i32 {
+        self.with_tablet_schema(schema, |store, schema| {
+            Ok(crate::tablet_root::get(store, schema, id)?.map_or(ffi::Code::NotFound.repr as i32,
+                |root| visit_root(visitor, root)))
+        })
+    }
+
+    fn visit_tablet_roots(&self, schema: &ffi::Schema, visitor: &ffi::TabletRootVisitor) -> i32 {
+        self.with_tablet_schema(schema, |store, schema| {
+            let mut status = 0;
+            crate::tablet_root::visit(store, schema, |root| {
+                status = visit_root(visitor, root);
+                status == 0
+            })?;
+            Ok(status)
+        })
+    }
+
+    fn visit_transaction_checkpoint(&self, schema: &ffi::Schema, reader: &ffi::CheckpointReader) -> i32 {
+        let store = match self.kv() {
+            Ok(store) => store,
+            Err(error) => return storage_code(error),
+        };
+        let result = records::Schema::from_descriptor(schema).and_then(|schema| {
+            crate::checkpoint::read(store, &schema, |bytes| reader.append_checkpoint_chunk(bytes))
+        });
+        result.map_or_else(code, |_| 0)
+    }
+
+    fn publish_transaction_checkpoint(
+        &self, schema: &ffi::Schema, lsn: u64, image: &[u8],
+        refresh: bool, observer: &ffi::CheckpointObserver,
+    ) -> ffi::CheckpointPublication {
+        use crate::checkpoint::Publication;
+        let publish = || {
+            let store = self.kv().map_err(storage_code)?;
+            let schema = records::Schema::from_descriptor(schema).map_err(code)?;
+            let _writer = self.checkpoint_writer.lock().map_err(|_| storage_code(&kv::Error::Poisoned))?;
+            crate::checkpoint::publish(store, &schema, lsn, image, refresh,
+                || observer.checkpoint_batch_persisted()).map_err(code)
+        };
+        match publish() {
+            Ok(Publication::Published { cleanup }) =>
+                ffi::CheckpointPublication { code: 0, cleanup_code: cleanup.map_or_else(code, |_| 0), superseded: false },
+            Ok(Publication::Superseded) =>
+                ffi::CheckpointPublication { code: 0, cleanup_code: 0, superseded: true },
+            Ok(Publication::Current) =>
+                ffi::CheckpointPublication { code: 0, cleanup_code: 0, superseded: false },
+            Err(code) => ffi::CheckpointPublication { code, cleanup_code: 0, superseded: false },
+        }
     }
 
     pub fn status(&self) -> i32 {

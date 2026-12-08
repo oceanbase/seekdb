@@ -20,6 +20,8 @@
 #include "common/ob_timeout_ctx.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "ob_ddl_redefinition_task.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "query/session/ob_inner_sql_connection_access.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
@@ -33,6 +35,10 @@
 #include "pl/sys_package/ob_dbms_stats.h"
 #include "share/ob_ex_rpc.h"
 #include "share/system_variable/ob_system_variable_alias.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "storage/ls/ob_ls.h"
+#include "storage/tablet/transaction_row_coverage.h"
+#include "storage/tx_storage/ob_ls_service.h"
 
 using namespace oceanbase::lib;
 using namespace oceanbase::common;
@@ -101,6 +107,21 @@ private:
 } // namespace oceanbase
 
 using namespace oceanbase::rootserver::ddl_redefinition;
+
+static int redefinition_backfill_state(const uint64_t table_id, bool &native, bool &published)
+{
+  int ret = OB_SUCCESS;
+  native = false;
+  published = false;
+  if (STORAGE_META_SERVICE.may_have_native_tablets()) {
+    ObSEArray<ObTabletID, 8> tablets;
+    if (OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, table_id, tablets))) {
+    } else {
+      ret = STORAGE_META_SERVICE.index_backfill_state(tablets, native, published);
+    }
+  }
+  return ret;
+}
 
 ObDDLRedefinitionSSTableBuildTask::ObDDLRedefinitionSSTableBuildTask(
     const int64_t task_id,
@@ -197,11 +218,20 @@ int ObDDLRedefinitionSSTableBuildTask::process()
       add_event_info(ret, "ddl redefinition sstable build task generate innersql");
       LOG_INFO("execute sql" , K(sql_string), K(data_table_id_),
               "is_strict_mode", is_strict_mode(sql_mode_), K(sql_mode_), K(parallelism_), K(DDL_INNER_SQL_EXECUTE_TIMEOUT), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-      if (OB_FAIL(timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
+      bool native = false;
+      bool published = false;
+      if (OB_FAIL(redefinition_backfill_state(dest_table_id_, native, published))) {
+      } else if (published) {
+      } else if (OB_FAIL(timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
       } else if (OB_FAIL(timeout_ctx.set_timeout(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
       } else {
         if (OB_FAIL(user_sql_proxy->write(sql_string.ptr(), affected_rows,
                                                  &session_param))) {
+        } else if (native) {
+          if (OB_FAIL(redefinition_backfill_state(dest_table_id_, native, published))) {
+          } else if (!published) {
+            ret = OB_EAGAIN;
+          }
         } else if (OB_FAIL(ObCheckTabletDataComplementOp::check_finish_report_checksum(
             *GCTX.schema_service_, *GCTX.sql_proxy_,
             dest_table_id_, execution_id_, task_id_))) {
@@ -363,6 +393,62 @@ int ObDDLRedefinitionTask::check_table_empty(const ObDDLTaskStatus next_task_sta
   return ret;
 }
 
+static int reserve_redefinition_snapshot(const int64_t task_id)
+{
+  int ret = OB_SUCCESS;
+  ObMySQLTransaction trans;
+  int64_t status = 0;
+  int64_t execution_id = 0;
+  int64_t ret_code = OB_SUCCESS;
+  int64_t persisted_snapshot = 0;
+  if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(
+      trans, task_id, status, execution_id, ret_code, persisted_snapshot))) {
+  } else if (status != ObDDLTaskStatus::OBTAIN_SNAPSHOT || persisted_snapshot > 0) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(oceanbase::query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), task_id, true))) {
+  }
+  if (trans.is_started()) {
+    const int end_ret = trans.end(OB_SUCC(ret));
+    ret = OB_SUCC(ret) ? end_ret : ret;
+  }
+  return ret;
+}
+
+static int obtain_redefinition_snapshot(const int64_t task_id, int64_t &snapshot_version)
+{
+  int ret = OB_SUCCESS;
+  const int64_t deadline = ObTimeUtility::current_time() + ObDDLUtil::calc_inner_sql_execute_timeout();
+  oceanbase::transaction::ObTxReadSnapshot view;
+  ret = oceanbase::data_plane::open_held_local_snapshot(task_id, deadline, view);
+  if (OB_SNAPSHOT_DISCARDED == ret) {
+    if (OB_FAIL(reserve_redefinition_snapshot(task_id))) {
+    } else {
+      ret = oceanbase::data_plane::open_held_local_snapshot(task_id, deadline, view);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    const int64_t version = view.version().get_val_for_tx();
+    int64_t persisted_snapshot = 0;
+    ObMySQLTransaction trans;
+    if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+    } else if (OB_FAIL(ObDDLTaskRecordOperator::update_snapshot_version_if_not_exist(
+        trans, task_id, version, persisted_snapshot))) {
+    } else if (persisted_snapshot > 0 && persisted_snapshot != version) {
+      ret = OB_STATE_NOT_MATCH;
+    }
+    if (trans.is_started()) {
+      const int end_ret = trans.end(OB_SUCC(ret));
+      ret = OB_SUCC(ret) ? end_ret : ret;
+    }
+    if (OB_SUCC(ret)) {
+      snapshot_version = version;
+    }
+  }
+  return ret;
+}
+
 // to hold snapshot, containing data in old table with new schema version.
 int ObDDLRedefinitionTask::obtain_snapshot(const ObDDLTaskStatus next_task_status)
 {
@@ -373,8 +459,13 @@ int ObDDLRedefinitionTask::obtain_snapshot(const ObDDLTaskStatus next_task_statu
     // already obtained, to switch to the next status.
     if (OB_FAIL(switch_status(next_task_status, true, ret))) {
     }
-  } else if (OB_FAIL(ObDDLTaskUtil::obtain_snapshot(next_task_status, object_id_, target_object_id_,
-                                                snapshot_version_, this))) {
+  } else {
+    if (OB_FAIL(obtain_redefinition_snapshot(task_id_, snapshot_version_))) {
+      const int status_ret = switch_status(ObDDLTaskStatus::OBTAIN_SNAPSHOT, true, ret);
+      ret = OB_SUCCESS == status_ret ? ret : status_ret;
+    } else {
+      ret = switch_status(next_task_status, true, OB_SUCCESS);
+    }
   }
   return ret;
 }
@@ -579,6 +670,42 @@ int ObDDLRedefinitionTask::check_local_build(bool &is_end)
   return ret;
 }
 
+int ObDDLRedefinitionTask::verify_native_redefinition(const ObTableSchema &data, const ObTableSchema &target)
+{
+  int ret = OB_SUCCESS;
+  const uint64_t version = snapshot_version_;
+  if (!native_verification_) {
+    ObSEArray<ObTabletID, 8> tablets;
+    storage::ObLS *ls = nullptr;
+    if (OB_FAIL(data.get_tablet_ids(tablets))) {
+    } else if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < tablets.count(); ++i) {
+      const auto &tablet = tablets.at(i);
+      const storage::tablet_storage_rs::StoreHandle *store = nullptr;
+      storage::TransactionRowCoverage coverage;
+      storage::ObTabletHandle handle;
+      if (OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet, store))) {
+      } else if (OB_ISNULL(store)) {
+        ret = OB_STATE_NOT_MATCH;
+      } else if (OB_FAIL(STORAGE_META_SERVICE.get_native_row_coverage(*store, tablet, coverage))) {
+      } else if (coverage.through_version_ >= version) {
+      } else if (OB_FAIL(ls->get_tablet(tablet, handle))) {
+      } else {
+        ret = ls->flush_native_tablet_through(*store, *handle.get_obj(), version);
+      }
+    }
+  }
+  bool applicable = false;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.verify_native_index(
+      data, target, version, native_verification_, applicable, true))) {
+  } else if (!applicable) {
+    ret = OB_STATE_NOT_MATCH;
+  }
+  return ret;
+}
+
 int ObDDLRedefinitionTask::check_data_dest_tables_columns_checksum(const int64_t execution_id)
 {
   int ret = OB_SUCCESS;
@@ -586,6 +713,8 @@ int ObDDLRedefinitionTask::check_data_dest_tables_columns_checksum(const int64_t
   const ObTableSchema *data_table_schema = nullptr;
   const ObTableSchema *dest_table_schema = nullptr;
   hash::ObHashMap<uint64_t, uint64_t> validate_checksum_columns_id;
+  bool native = false;
+  bool published = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(
@@ -595,6 +724,9 @@ int ObDDLRedefinitionTask::check_data_dest_tables_columns_checksum(const int64_t
   } else if (OB_ISNULL(data_table_schema) || OB_ISNULL(dest_table_schema)) {
     ret = OB_TABLE_NOT_EXIST;
     LOG_INFO("table is not exist", K(ret), K(object_id_), K(target_object_id_), KP(data_table_schema), KP(dest_table_schema));
+  } else if (OB_FAIL(redefinition_backfill_state(target_object_id_, native, published))) {
+  } else if (native) {
+    ret = published ? verify_native_redefinition(*data_table_schema, *dest_table_schema) : OB_EAGAIN;
   } else if (OB_FAIL(validate_checksum_columns_id.create(OB_MAX_COLUMN_NUMBER / 2, lib::ObLabel("DDLRedefTmp")))) {
   } else if (OB_FAIL(get_validate_checksum_columns_id(*data_table_schema, *dest_table_schema, validate_checksum_columns_id))) {
   } else {
@@ -1032,6 +1164,22 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
   return ret;
 }
 
+static int remove_redefinition_task(const int64_t task_id)
+{
+  int ret = OB_SUCCESS;
+  ObMySQLTransaction trans;
+  if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(trans, task_id))) {
+  } else if (OB_FAIL(oceanbase::query::ObInnerSQLConnectionAccess::stage_snapshot_hold(
+      trans.get_connection(), task_id, false))) {
+  }
+  if (trans.is_started()) {
+    const int end_ret = trans.end(OB_SUCC(ret));
+    ret = OB_SUCC(ret) ? end_ret : ret;
+  }
+  return ret;
+}
+
 int ObDDLRedefinitionTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
@@ -1039,7 +1187,7 @@ int ObDDLRedefinitionTask::cleanup_impl()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(report_error_code(unused_str))) {
-  } else if (OB_FAIL(remove_task_record())) {
+  } else if (OB_FAIL(remove_redefinition_task(task_id_))) {
   } else {
     need_retry_ = false;      // clean succ, stop the task
   }
@@ -1062,8 +1210,6 @@ int ObDDLRedefinitionTask::finish()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (snapshot_version_ > 0 && OB_FAIL(ObDDLTaskUtil::release_snapshot(
-                 this, object_id_, target_object_id_, snapshot_version_))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, data_table_schema))) {
   } else if (nullptr != data_table_schema) {
@@ -1973,15 +2119,21 @@ int ObDDLRedefinitionTask::reap_old_local_build_task(bool &need_exec_new_inner_s
     const ObTabletID unused_tablet_id;
     const ObDDLTaskInfo unused_addition_info;
     const int old_ret_code = OB_SUCCESS;
+    bool native = false;
+    bool published = false;
     if (old_execution_id < 0) {
       need_exec_new_inner_sql = true;
+    } else if (OB_FAIL(redefinition_backfill_state(dest_table_id, native, published))) {
+    } else if (published) {
+      need_exec_new_inner_sql = false;
     } else if (OB_FAIL(ObCheckTabletDataComplementOp::check_and_wait_old_complement_task(
         *GCTX.schema_service_, *GCTX.sql_proxy_, dest_table_id,
         task_id_, old_execution_id, trace_id_,
-        table_schema->get_schema_version(), snapshot_version_, need_exec_new_inner_sql))) {
+        table_schema->get_schema_version(), snapshot_version_, need_exec_new_inner_sql, !native))) {
       if (OB_EAGAIN != ret) {
       }
-    } else if (!need_exec_new_inner_sql) {
+    }
+    if (OB_SUCC(ret) && !need_exec_new_inner_sql) {
       if (OB_FAIL(update_complete_sstable_job_status(unused_tablet_id, snapshot_version_, old_execution_id, old_ret_code, unused_addition_info))) {
       }
     }
@@ -2002,7 +2154,7 @@ int ObDDLRedefinitionTask::check_and_cancel_complement_data_dag(bool &all_comple
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(ObDDLTaskUtil::check_and_cancel_single_replica_dag(this, object_id_, target_object_id_,
-            check_dag_exit_tablets_map_, data_format_version_, check_dag_exit_retry_cnt_, true /*is_complement_data_dag*/, all_complement_dag_exit))) {
+            check_dag_exit_tablets_map_, data_format_version_, check_dag_exit_retry_cnt_, all_complement_dag_exit))) {
   }
   return ret;
 }

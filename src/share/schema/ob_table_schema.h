@@ -1373,6 +1373,9 @@ public:
                                   const ObColumnSchemaV2 &dst_schema,
                                   ObSchemaGetterGuard &schema_guard,
                                   bool &is_offline) const;
+  // Supported widening with unchanged stored datum and encoded key.
+  static bool preserves_column_storage_encoding(const ObColumnSchemaV2 &stored,
+                                                const ObColumnSchemaV2 &current);
   static int check_is_exactly_same_type(const ObColumnSchemaV2 &src_column,
                                         const ObColumnSchemaV2 &dst_column,
                                         bool &is_same);

@@ -19,9 +19,12 @@
 #include "ob_tablet_autoinc_seq_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/ls/rust_transaction_runtime.h"
+#include "storage/meta_store/storage_meta_service.h"
 #include "storage/multi_data_source/mds_ctx.h"
-#include "storage/tx/ob_trans_service.h"
+#include "storage/ob_tablet_autoincrement_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
+#include "rust/tablet_storage.h"
 
 using namespace oceanbase::share;
 
@@ -159,6 +162,68 @@ static int get_local_ls(ObLS *&ls)
   return ret;
 }
 
+static int native_sequence_store(const ObTabletID &id, const tablet_storage_rs::StoreHandle *&store)
+{
+  store = nullptr;
+  return STORAGE_META_SERVICE.may_have_native_tablets() && !id.is_ls_inner_tablet()
+      ? STORAGE_META_SERVICE.get_native_row_store(id, store) : OB_SUCCESS;
+}
+
+static int lease_native_sequence_engine(TransactionEngineLease &lease, int64_t &remaining)
+{
+  const int64_t now = ObTimeUtility::current_time();
+  const int64_t deadline = THIS_WORKER.is_timeout_ts_valid()
+      ? THIS_WORKER.get_timeout_ts() : now + OB_DEFAULT_RPC_TIMEOUT;
+  if (deadline <= now) {
+    return OB_TIMEOUT;
+  }
+  const int ret = share::server_service<ObLSService>()->lease_transaction_engine(lease, deadline);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  remaining = deadline - ObTimeUtility::current_time();
+  return remaining > 0 ? OB_SUCCESS : OB_TIMEOUT;
+}
+
+static int native_sequence_status(const tablet_storage_rs::Status status)
+{
+  using tablet_storage_rs::StorageCode;
+  using TxCode = transaction::transaction_rs::Code;
+  switch (status.storage) {
+    case StorageCode::Ok: return OB_SUCCESS;
+    case StorageCode::TimedOut: return OB_TIMEOUT;
+    case StorageCode::Busy: return OB_EAGAIN;
+    case StorageCode::Invalid: return OB_INVALID_ARGUMENT;
+    case StorageCode::Transaction:
+      switch (status.transaction) {
+        case TxCode::CommitUnknown: return OB_TRANS_UNKNOWN;
+        case TxCode::TimedOut: return OB_TIMEOUT;
+        case TxCode::AdmissionClosed:
+        case TxCode::LocalAppendDisabled: return OB_NOT_MASTER;
+        default: return OB_ERR_UNEXPECTED;
+      }
+    case StorageCode::NotRegistered: return OB_TABLET_NOT_EXIST;
+    default: return OB_IO_ERROR;
+  }
+}
+
+static int reserve_native_sequence(const tablet_storage_rs::StoreHandle &store,
+    const ObTabletID &tablet_id, uint64_t count, ObTabletAutoincInterval &interval)
+{
+  TransactionEngineLease lease;
+  int64_t remaining = 0;
+  int ret = lease_native_sequence_engine(lease, remaining);
+  if (OB_SUCC(ret)) {
+    const auto reservation = store.reserve_tablet_sequence(*lease.get(), tablet_id.id(), count, remaining);
+    if (OB_SUCC(ret = native_sequence_status(reservation.status))) {
+      interval.start_ = reservation.start;
+      interval.end_ = reservation.end_exclusive - 1;
+      interval.tablet_id_ = tablet_id;
+    }
+  }
+  return ret;
+}
+
 int ObTabletAutoincSeqService::fetch_tablet_autoinc_seq_cache(
     const ObTabletID &tablet_id,
     const uint64_t cache_size,
@@ -171,6 +236,7 @@ int ObTabletAutoincSeqService::fetch_tablet_autoinc_seq_cache(
   mds::MdsWriter writer;
   mds::TwoPhaseCommitState trans_stat;
   SCN trans_version;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!tablet_id.is_valid() || 0 == cache_size)) {
@@ -190,6 +256,9 @@ int ObTabletAutoincSeqService::fetch_tablet_autoinc_seq_cache(
       ret = OB_EAGAIN;
       LOG_WARN("tablet status is not committed",
           K(ret), K(user_data), K(trans_stat), K(writer), K(tablet_id));
+    } else if (OB_FAIL(native_sequence_store(tablet_id, native_store))) {
+    } else if (native_store != nullptr) {
+      ret = reserve_native_sequence(*native_store, tablet_id, cache_size, interval);
     } else if (OB_FAIL(tablet_handle.get_obj()->fetch_tablet_autoinc_seq_cache(
         cache_size, interval))) {
     }
@@ -213,13 +282,18 @@ int ObTabletAutoincSeqService::batch_get_tablet_autoinc_seq(
       ObTabletAutoincSeqCopyParam &param = params.at(i);
       const ObTabletID &src_tablet_id = param.src_tablet_id_;
       ObTabletHandle tablet_handle;
-      ObArenaAllocator allocator("BatchGetSeq");
+      const tablet_storage_rs::StoreHandle *native_store = nullptr;
       ObBucketHashRLockGuard lock_guard(bucket_lock_, src_tablet_id.hash());
       if (OB_UNLIKELY(!src_tablet_id.is_valid() || !param.dest_tablet_id_.is_valid())) {
         tmp_ret = OB_INVALID_ARGUMENT;
         LOG_WARN("invalid tablet autoinc parameter", K(tmp_ret), K(param));
       } else if (OB_TMP_FAIL(ls->get_tablet(src_tablet_id, tablet_handle))) {
+      } else if (OB_TMP_FAIL(native_sequence_store(src_tablet_id, native_store))) {
+      } else if (native_store != nullptr) {
+        tmp_ret = native_sequence_status(native_store->tablet_sequence_upper_bound(
+            src_tablet_id.id(), param.autoinc_seq_));
       } else {
+        ObArenaAllocator allocator("BatchGetSeq");
         ObTabletAutoincSeq autoinc_seq;
         if (OB_TMP_FAIL(tablet_handle.get_obj()->get_autoinc_seq(autoinc_seq, allocator))) {
         } else if (OB_TMP_FAIL(autoinc_seq.get_autoinc_seq_value(param.autoinc_seq_))) {
@@ -247,17 +321,34 @@ int ObTabletAutoincSeqService::batch_set_tablet_autoinc_seq(
       int tmp_ret = OB_SUCCESS;
       ObTabletAutoincSeqCopyParam &param = params.at(i);
       ObTabletHandle tablet_handle;
-      ObBucketHashWLockGuard lock_guard(bucket_lock_, param.dest_tablet_id_.hash());
-      if (OB_UNLIKELY(!param.dest_tablet_id_.is_valid())) {
-        tmp_ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid tablet autoinc parameter", K(tmp_ret), K(param));
-      } else if (OB_TMP_FAIL(ls->get_tablet(
-          param.dest_tablet_id_,
-          tablet_handle,
-          ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
-          ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
-      } else if (OB_TMP_FAIL(tablet_handle.get_obj()->update_tablet_autoinc_seq(
-          param.autoinc_seq_, is_tablet_creating))) {
+      const tablet_storage_rs::StoreHandle *native_store = nullptr;
+      {
+        ObBucketHashWLockGuard lock_guard(bucket_lock_, param.dest_tablet_id_.hash());
+        if (OB_UNLIKELY(!param.dest_tablet_id_.is_valid())) {
+          tmp_ret = OB_INVALID_ARGUMENT;
+          LOG_WARN("invalid tablet autoinc parameter", K(tmp_ret), K(param));
+        } else if (OB_TMP_FAIL(ls->get_tablet(
+            param.dest_tablet_id_,
+            tablet_handle,
+            ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
+            ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
+        } else if (OB_TMP_FAIL(native_sequence_store(param.dest_tablet_id_, native_store))) {
+        } else if (native_store != nullptr) {
+          TransactionEngineLease lease;
+          int64_t remaining = 0;
+          if (OB_SUCCESS == (tmp_ret = lease_native_sequence_engine(lease, remaining))) {
+            tmp_ret = native_sequence_status(native_store->advance_tablet_sequence(
+                *lease.get(), param.dest_tablet_id_.id(), param.autoinc_seq_, remaining));
+          }
+        } else if (OB_TMP_FAIL(tablet_handle.get_obj()->update_tablet_autoinc_seq(
+            param.autoinc_seq_, is_tablet_creating))) {
+        }
+      }
+      if (tmp_ret == OB_SUCCESS && native_store != nullptr) {
+        ObSEArray<ObTabletID, 1> tablets;
+        if (OB_SUCCESS == (tmp_ret = tablets.push_back(param.dest_tablet_id_))) {
+          tmp_ret = ObTabletAutoincrementService::get_instance().invalidate_caches(tablets);
+        }
       }
       param.ret_code_ = tmp_ret;
     }

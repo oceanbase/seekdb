@@ -80,6 +80,7 @@ public:
   ObTabletMeta tablet_meta_;
   ObMetaDiskAddr table_store_addr_;
   ObMetaDiskAddr storage_schema_addr_;
+  std::shared_ptr<const std::string> inline_storage_schema_;
   ObMetaDiskAddr tablet_macro_info_addr_;
   ObDDLKV **ddl_kvs_;
   int64_t ddl_kv_count_;
@@ -220,7 +221,7 @@ public:
   static int persist_and_transform_tablet(
       const ObTabletPersisterParam &param,
       const ObTablet &old_tablet,
-      ObTabletHandle &new_handle);
+      ObTabletHandle &new_handle, bool native_metadata = false);
   static int persist_and_transform_only_tablet_meta(
       const ObTabletPersisterParam &param,
       const ObTablet &old_tablet,
@@ -255,6 +256,8 @@ public:
       ObBlockInfoSet &block_info_set);
   static int transform_empty_shell(const ObTabletPersisterParam &param, const ObTablet &old_tablet, ObTabletHandle &new_handle);
 private:
+  int transform_native_descriptor(const ObTablet &old_tablet, ObTabletHandle &new_handle);
+  static int prepare_local_descriptor(ObTablet &tablet);
   static int inner_persist_and_transform_tablet(
     const ObTabletPersisterParam &param,
     const ObTablet &old_tablet,

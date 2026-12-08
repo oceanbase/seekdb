@@ -18,6 +18,13 @@ use crate::stream::{self, Cursor, Next, Stream};
 use crate::replay::{self, Claim, FailureKind, Outcome, Policy, Replay, Task, WaitError};
 use std::time::{Duration, Instant};
 
+// SAFETY: This is the same opaque Rust Stream exposed by the bridge below.
+// Other CXX bridges borrow it under its generated C++ name.
+unsafe impl cxx::ExternType for Stream {
+    type Id = cxx::type_id!("oceanbase::wal::wal_rs::Stream");
+    type Kind = cxx::kind::Opaque;
+}
+
 #[cxx::bridge(namespace = "oceanbase::wal::wal_rs")]
 mod ffi {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +44,9 @@ mod ffi {
         NoSpace,
         NoMemory,
         Closed,
+        LocalAppendDisabled,
+        Timeout,
+        ApplyPending,
     }
 
     struct BaseInfo {
@@ -77,6 +87,12 @@ mod ffi {
         used_disk: u64,
         unrecyclable_disk: u64,
         integrity: bool,
+    }
+
+    struct ApplyProgress {
+        code: Code,
+        end_scn: u64,
+        has_pending: bool,
     }
 
     struct BaseInfoResult {
@@ -175,6 +191,9 @@ mod ffi {
 
         type Stream;
         fn status_ffi(stream: &Stream) -> Code;
+        fn clone_stream_ffi(stream: &Stream) -> Box<Stream>;
+        fn set_local_append_enabled_ffi(stream: &Stream, enabled: bool) -> Code;
+        fn wait_fenced_local_append_ffi(stream: &Stream, timeout_us: u64) -> Code;
         unsafe fn set_flush_callback_ffi(
             stream: &Stream,
             callbacks: *mut u8,
@@ -189,10 +208,15 @@ mod ffi {
         ) -> ImportedGroupResult;
         fn append_imported_ffi(stream: &Stream, groups: &[ImportedGroup]) -> AppendResult;
         fn progress_ffi(stream: &Stream) -> Progress;
+        fn apply_progress_ffi(stream: &Stream) -> ApplyProgress;
         fn base_info_ffi(stream: &Stream, lsn: u64) -> BaseInfoResult;
         fn set_base_lsn_ffi(stream: &Stream, lsn: u64) -> Progress;
         fn locate_by_scn_ffi(stream: &Stream, scn: u64) -> PositionResult;
         fn locate_by_lsn_ffi(stream: &Stream, lsn: u64) -> PositionResult;
+        type ReadRetentionHandle;
+        fn retain_for_read_ffi(stream: &Stream, lsn: u64) -> Box<ReadRetentionHandle>;
+        fn retain_from_base_ffi(stream: &Stream) -> Box<ReadRetentionHandle>;
+        fn read_retention_status_ffi(retention: &ReadRetentionHandle) -> Code;
         fn close_ffi(stream: &Stream) -> Code;
         fn cursor_ffi(stream: &Stream, lsn: u64, group_mode: bool) -> Box<Cursor>;
 
@@ -263,6 +287,9 @@ impl From<Error> for Code {
             Error::NoSpace => Self::NoSpace,
             Error::NoMemory => Self::NoMemory,
             Error::Closed => Self::Closed,
+            Error::LocalAppendDisabled => Self::LocalAppendDisabled,
+            Error::Timeout => Self::Timeout,
+            Error::ApplyPending => Self::ApplyPending,
         }
     }
 }
@@ -344,11 +371,23 @@ fn disk_soft_target_env_ffi(env: &Env) -> u64 {
     env.disk_soft_target()
 }
 
+fn clone_stream_ffi(stream: &Stream) -> Box<Stream> {
+    Box::new(stream.clone())
+}
+
 fn status_ffi(stream: &Stream) -> Code {
     match stream.status() {
         Ok(_) => Code::Ok,
         Err(error) => error.into(),
     }
+}
+
+fn set_local_append_enabled_ffi(stream: &Stream, enabled: bool) -> Code {
+    code(stream.set_local_append_enabled(enabled))
+}
+
+fn wait_fenced_local_append_ffi(stream: &Stream, timeout_us: u64) -> Code {
+    code(stream.wait_fenced_local_append(std::time::Duration::from_micros(timeout_us)))
 }
 
 unsafe fn set_flush_callback_ffi(
@@ -457,6 +496,21 @@ fn append_imported_ffi(stream: &Stream, groups: &[ImportedGroup]) -> AppendResul
     }
 }
 
+fn apply_progress_ffi(stream: &Stream) -> ffi::ApplyProgress {
+    match stream.apply_progress() {
+        Ok(progress) => ffi::ApplyProgress {
+            code: Code::Ok,
+            end_scn: progress.end_scn,
+            has_pending: progress.has_pending,
+        },
+        Err(error) => ffi::ApplyProgress {
+            code: error.into(),
+            end_scn: 0,
+            has_pending: false,
+        },
+    }
+}
+
 fn progress_ffi(stream: &Stream) -> Progress {
     match stream.progress() {
         Ok(progress) => Progress {
@@ -500,6 +554,23 @@ fn base_info_ffi(stream: &Stream, lsn: u64) -> BaseInfoResult {
                 prev_accumulated_checksum: 0,
             },
         },
+    }
+}
+
+struct ReadRetentionHandle(Result<stream::ReadRetention>);
+
+fn retain_for_read_ffi(stream: &Stream, lsn: u64) -> Box<ReadRetentionHandle> {
+    Box::new(ReadRetentionHandle(stream.retain_for_read(lsn)))
+}
+
+fn retain_from_base_ffi(stream: &Stream) -> Box<ReadRetentionHandle> {
+    Box::new(ReadRetentionHandle(stream.retain_from_base()))
+}
+
+fn read_retention_status_ffi(retention: &ReadRetentionHandle) -> Code {
+    match &retention.0 {
+        Ok(_) => Code::Ok,
+        Err(error) => (*error).into(),
     }
 }
 

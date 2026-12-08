@@ -303,6 +303,7 @@ public:
   static bool is_mysql_ps_not_support_stmt(const ParsedSql &syntax);
   static int get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits);
 
+  static bool is_allowed_on_standby(const ObSqlTraits &traits, ObSQLSessionInfo *session);
   static int make_field_name(const char *src, int64_t len, const common::ObCollationType cs_type,
                              common::ObIAllocator *allocator, common::ObString &name);
   static int get_default_cast_mode(const stmt::StmtType &stmt_type,

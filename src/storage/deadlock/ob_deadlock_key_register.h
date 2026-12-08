@@ -16,8 +16,7 @@
 
 #ifdef NEED_DEFINE
 #include "storage/deadlock/test/test_key.h"// module unittest
-#include "storage/tx/ob_trans_define.h"
-#include "storage/tablelock/ob_table_lock_deadlock.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #endif
 
 // user's key forward declaration
@@ -33,11 +32,6 @@ namespace unittest
 namespace transaction
 {
   class ObTransID;
-namespace tablelock
-{
-  class ObTransLockPartID;
-  class ObTransLockPartBlockCallBack;
-} // namespace tablelock
 
 }// namespace transaction
 }
@@ -50,6 +44,5 @@ namespace tablelock
 REGISTER(oceanbase::transaction::ObTransID, 1)
 REGISTER(oceanbase::unittest::ObDeadLockTestIntKey, 65535)
 REGISTER(oceanbase::unittest::ObDeadLockTestDoubleKey, 65536)
-REGISTER(oceanbase::transaction::tablelock::ObTransLockPartID, 65537)
 #undef REGISTER
 #endif

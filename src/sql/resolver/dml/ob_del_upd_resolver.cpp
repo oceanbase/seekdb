@@ -23,6 +23,7 @@
 #include "sql/pl/ob_pl_resolver.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "sql/das/ob_domain_id.h"
+#include "sql/engine/expr/ob_expr_json_func_helper.h"
 
 namespace oceanbase
 {
@@ -2851,10 +2852,20 @@ int ObDelUpdResolver::resolve_json_partial_update_flag(ObIArray<ObTableAssignmen
         }
       }
       if (OB_SUCC(ret) && ! has_rowkey_update) {
+        uint32_t lob_threshold = 0;
+        const TableItem *table = get_stmt()->get_table_item_by_id(table_assign.table_id_);
+        if (table != nullptr && table->is_basic_table()) {
+          const ObTableSchema *schema = nullptr;
+          if (OB_FAIL(schema_checker_->get_table_schema(table->ref_id_, schema))) {
+          } else if (schema != nullptr && schema->get_lob_inrow_threshold() > 0) {
+            lob_threshold = schema->get_lob_inrow_threshold();
+          }
+        }
         for (int64_t j = 0; OB_SUCC(ret) && j < table_assign.assignments_.count(); ++j) {
           ObAssignment &assign = table_assign.assignments_.at(j);
           bool allow_json_partial_update = false;
-          if (OB_FAIL(mark_json_partial_update_flag(assign.column_expr_, assign.expr_, 0, allow_json_partial_update))) {
+          if (OB_FAIL(mark_json_partial_update_flag(
+              assign.column_expr_, assign.expr_, 0, lob_threshold, allow_json_partial_update))) {
           }
         }
       }
@@ -2862,7 +2873,9 @@ int ObDelUpdResolver::resolve_json_partial_update_flag(ObIArray<ObTableAssignmen
   }
   return ret;
 }
-int ObDelUpdResolver::mark_json_partial_update_flag(const ObColumnRefRawExpr *ref_expr, ObRawExpr *expr, int depth, bool &allow_json_partial_update)
+int ObDelUpdResolver::mark_json_partial_update_flag(
+    const ObColumnRefRawExpr *ref_expr, ObRawExpr *expr, int depth,
+    uint32_t lob_threshold, bool &allow_json_partial_update)
 {
   INIT_SUCC(ret);
   ObItemType expr_type = expr->get_expr_type();
@@ -2874,7 +2887,8 @@ int ObDelUpdResolver::mark_json_partial_update_flag(const ObColumnRefRawExpr *re
   } else if (T_FUN_COLUMN_CONV == expr_type) {
     if (0 == depth && ob_is_json(expr->get_data_type()) && ob_is_json(expr->get_param_expr(4)->get_data_type())) {
       ObRawExpr *json_expr = expr->get_param_expr(4);
-      if (OB_FAIL(mark_json_partial_update_flag(ref_expr, json_expr, depth + 1, allow_json_partial_update))) {
+      if (OB_FAIL(mark_json_partial_update_flag(
+          ref_expr, json_expr, depth + 1, lob_threshold, allow_json_partial_update))) {
       } else if (allow_json_partial_update) {
         json_expr->set_json_partial_update_flag(
                 OB_JSON_PARTIAL_UPDATE_LAST_EXPR | json_expr->get_json_partial_update_flag());
@@ -2883,10 +2897,12 @@ int ObDelUpdResolver::mark_json_partial_update_flag(const ObColumnRefRawExpr *re
   } else if (expr_type != T_FUN_SYS_JSON_REPLACE
       && expr_type != T_FUN_SYS_JSON_SET
       && expr_type != T_FUN_SYS_JSON_REMOVE) {
-  } else if (OB_FAIL(mark_json_partial_update_flag(ref_expr, expr->get_param_expr(0), depth + 1, allow_json_partial_update))) {
+  } else if (OB_FAIL(mark_json_partial_update_flag(
+      ref_expr, expr->get_param_expr(0), depth + 1, lob_threshold, allow_json_partial_update))) {
   } else if (allow_json_partial_update) {
     expr->set_json_partial_update_flag(
-            OB_JSON_PARTIAL_UPDATE_ALLOW | expr->get_json_partial_update_flag());
+        OB_JSON_PARTIAL_UPDATE_ALLOW | expr->get_json_partial_update_flag());
+    expr->set_json_materialized_lob_threshold(lob_threshold);
     if (depth == 0) {
       expr->set_json_partial_update_flag(
               OB_JSON_PARTIAL_UPDATE_LAST_EXPR | expr->get_json_partial_update_flag());

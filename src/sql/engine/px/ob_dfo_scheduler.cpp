@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/dtl/ob_dtl_channel_group.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_dfo_scheduler.h"
 #include "sql/engine/px/ob_px_local_sqc_launcher.h"
@@ -318,6 +319,54 @@ int ObSerialDfoScheduler::try_schedule_next_dfo(ObExecContext &ctx)
   return ret;
 }
 
+static std::shared_ptr<const oceanbase::transaction::ObTxReadSnapshot> retain_local_px_snapshot(ObExecContext &ctx)
+{
+  const auto &snapshot = DAS_CTX(ctx).get_snapshot();
+  if (snapshot.local_read_view() == nullptr) {
+    return nullptr;
+  }
+  auto retained = std::make_shared<oceanbase::transaction::ObTxReadSnapshot>();
+  (void)retained->assign(snapshot);
+  return retained;
+}
+
+static oceanbase::data_plane::LocalLaunchKind local_launch_kind(const ObOpSpec &op)
+{
+  using oceanbase::data_plane::LocalLaunchKind;
+  if (op.is_dml_operator()) {
+    return op.type_ == PHY_INSERT_ON_DUP || op.type_ == PHY_REPLACE
+        ? LocalLaunchKind::PARTITION_WRITE : LocalLaunchKind::WRITE;
+  }
+  if (!IS_PX_RECEIVE(op.type_)) {
+    for (uint32_t i = 0; i < op.get_child_cnt(); ++i) {
+      const auto *child = op.get_child(i);
+      if (child != nullptr) {
+        const auto kind = local_launch_kind(*child);
+        if (kind != LocalLaunchKind::READ) {
+          return kind;
+        }
+      }
+    }
+  }
+  return LocalLaunchKind::READ;
+}
+
+static bool uses_parallel_transaction(ObExecContext &ctx)
+{
+  const auto *transaction = DAS_CTX(ctx).get_local_transaction();
+  return transaction != nullptr && transaction->has_parallel_statement();
+}
+
+static int register_local_launch(ObExecContext &ctx, const ObDfo &dfo,
+                                 std::shared_ptr<oceanbase::data_plane::ILocalParallelLaunch> &launch)
+{
+  if (!uses_parallel_transaction(ctx)) {
+    return OB_SUCCESS;
+  }
+  return DAS_CTX(ctx).get_local_transaction()->register_parallel_launch(
+      local_launch_kind(*dfo.get_root_op_spec()), launch);
+}
+
 int ObSerialDfoScheduler::dispatch_sqcs(ObExecContext &exec_ctx,
                                         ObDfo &dfo,
                                         ObIArray<ObPxSqcMeta> &sqcs) const
@@ -339,6 +388,7 @@ int ObSerialDfoScheduler::dispatch_sqcs(ObExecContext &exec_ctx,
     }
   }
   const bool ignore_vtable_error = coord_info_.should_ignore_vtable_error();
+  const auto snapshot = retain_local_px_snapshot(exec_ctx);
   ARRAY_FOREACH_X(sqcs, idx, cnt, OB_SUCC(ret)) {
     ObPxSqcMeta &sqc = sqcs.at(idx);
     if (OB_FAIL(ret)) {
@@ -376,21 +426,23 @@ int ObSerialDfoScheduler::dispatch_sqcs(ObExecContext &exec_ctx,
             ret = OB_SUCCESS;
           }
         } else {
-          // Deep-clone the SQC arguments before dispatching them to a runtime worker.
-          // worker. Asynchronous launch lets the coordinator drain the local
-          // DTL channel while the SQC task is producing rows.
+          // Keep the cloned arguments alive while the runtime worker launches the SQC.
+          std::shared_ptr<data_plane::ILocalParallelLaunch> launch;
           int64_t ser_len = args.get_serialize_size();
           std::shared_ptr<char[]> ser_buf(new (std::nothrow) char[ser_len]);
           int64_t ser_pos = 0;
           if (OB_ISNULL(ser_buf.get())) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else if (OB_FAIL(args.serialize(ser_buf.get(), ser_len, ser_pos))) {
+          } else if (OB_FAIL(register_local_launch(exec_ctx, dfo, launch))) {
           } else {
-            const ObExecContext::RuntimeServices runtime_services =
-                exec_ctx.get_runtime_services();
-            (void)ex_rpc::async_call([ser_buf, ser_pos, runtime_services]() {
-              return launch_sqc_fast_local(
-                  ser_buf.get(), ser_pos, runtime_services); });
+            const auto runtime_services = exec_ctx.get_runtime_services();
+            ret = ex_rpc::async_call_internal([ser_buf, ser_pos, runtime_services, snapshot, launch]() {
+              (void)launch_sqc_fast_local(ser_buf.get(), ser_pos, runtime_services, snapshot.get(), launch);
+            });
+          }
+          if (OB_FAIL(ret)) {
+            sqc.set_need_report(false);
           }
         }
       }
@@ -441,17 +493,9 @@ int ObSerialDfoScheduler::do_schedule_dfo(ObExecContext &ctx, ObDfo &dfo) const
     }
   }
 
-  // 2. allocate branch_id for DML: replace, insert update, select for update
-  if (OB_SUCC(ret) && dfo.has_need_branch_id_op()) {
-    ARRAY_FOREACH_X(sqcs, idx, cnt, OB_SUCC(ret)) {
-      int16_t branch_id = 0;
-      const int64_t max_task_count = sqcs.at(idx).get_max_task_count();
-      if (OB_FAIL(ObSqlTransControl::alloc_branch_id(ctx, max_task_count, branch_id))) {
-      } else {
-        sqcs.at(idx).set_branch_id_base(branch_id);
-        LOG_TRACE("alloc branch id", K(max_task_count), K(branch_id), K(sqcs.at(idx)));
-      }
-    }
+  if (OB_SUCC(ret) && dfo.has_need_branch_id_op() && !uses_parallel_transaction(ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("parallel write requires a transaction branch", KR(ret));
   }
 
   if (OB_SUCC(ret)) {
@@ -585,17 +629,9 @@ int ObParallelDfoScheduler::do_schedule_dfo(ObExecContext &exec_ctx, ObDfo &dfo)
     }
   }
 
-  // 2. allocate branch_id for DML: replace, insert update, select for update
-  if (OB_SUCC(ret) && dfo.has_need_branch_id_op()) {
-    ARRAY_FOREACH_X(sqcs, idx, cnt, OB_SUCC(ret)) {
-      int16_t branch_id = 0;
-      const int64_t max_task_count = sqcs.at(idx).get_max_task_count();
-      if (OB_FAIL(ObSqlTransControl::alloc_branch_id(exec_ctx, max_task_count, branch_id))) {
-      } else {
-        sqcs.at(idx).set_branch_id_base(branch_id);
-        LOG_TRACE("alloc branch id", K(max_task_count), K(branch_id), K(sqcs.at(idx)));
-      }
-    }
+  if (OB_SUCC(ret) && dfo.has_need_branch_id_op() && !uses_parallel_transaction(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("parallel write requires a transaction branch", KR(ret));
   }
 
   if (OB_SUCC(ret)) {
@@ -935,8 +971,11 @@ int ObParallelDfoScheduler::dispatch_sqc(ObExecContext &exec_ctx,
   ObSEArray<ObPxInitSqcResponse, 8> responses;
   ObSEArray<int, 8> resp_rets;
   ObSEArray<ex_rpc::HandleRef<ObPxInitSqcResponse>, 8> handles;
+  if (OB_SUCC(ret) && OB_FAIL(handles.reserve(sqcs.count()))) {
+  }
   if (OB_SUCC(ret) && sqcs.count() > 0) {
     SMART_VAR(ObPxInitSqcArgs, args) {
+      const auto snapshot = retain_local_px_snapshot(exec_ctx);
       if (sqcs.count() > 1) {
         args.enable_serialize_cache();
       }
@@ -949,19 +988,21 @@ int ObParallelDfoScheduler::dispatch_sqc(ObExecContext &exec_ctx,
         } else if (OB_FAIL(args.sqc_.assign(sqc))) {
         } else {
           int64_t ser_len = args.get_serialize_size();
-          char *ser_buf = static_cast<char *>(exec_ctx.get_allocator().alloc(ser_len));
+          std::shared_ptr<char[]> ser_buf(new (std::nothrow) char[ser_len]);
+          std::shared_ptr<data_plane::ILocalParallelLaunch> launch;
           int64_t ser_pos = 0;
-          if (OB_ISNULL(ser_buf)) {
+          if (OB_ISNULL(ser_buf.get())) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_FAIL(args.serialize(ser_buf, ser_len, ser_pos))) {
+          } else if (OB_FAIL(args.serialize(ser_buf.get(), ser_len, ser_pos))) {
+          } else if (OB_FAIL(register_local_launch(exec_ctx, dfo, launch))) {
           } else {
             const ObExecContext::RuntimeServices runtime_services =
                 exec_ctx.get_runtime_services();
             ex_rpc::HandleRef<ObPxInitSqcResponse> handle =
                 ex_rpc::async_call<ObPxInitSqcResponse>(
-                    [ser_buf, ser_pos, runtime_services](ObPxInitSqcResponse &resp) -> int {
+                    [ser_buf, ser_pos, runtime_services, snapshot, launch](ObPxInitSqcResponse &resp) -> int {
                       return launch_sqc_async_local(
-                          ser_buf, ser_pos, runtime_services, resp); });
+                          ser_buf.get(), ser_pos, runtime_services, snapshot.get(), launch, resp); });
             if (!handle) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
             } else if (OB_FAIL(handles.push_back(handle))) {

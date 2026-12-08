@@ -22,7 +22,7 @@
 #include "data_plane/fts/ob_doc_id.h"
 #include "storage/access/ob_table_param.h"
 #include "storage/access/ob_dml_param.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 namespace oceanbase
 {
