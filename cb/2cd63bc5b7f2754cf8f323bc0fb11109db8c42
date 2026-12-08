@@ -1,0 +1,44 @@
+src/sql/engine/graph/graph_expand.h
+  s_874fdf0acfd588::t_4187bf1e5e87d6 49-50,53,188
+src/sql/engine/graph/graph_expand_access_desc.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 133
+src/sql/engine/graph/graph_feedback_frontier.h
+  s_874fdf0acfd588::t_4187bf1e5e87d6 126
+src/sql/optimizer/graph_feedback_loop_log_op.h
+  s_874fdf0acfd588::t_4187bf1e5e87d6 91
+src/sql/resolver/dml/graph_table_resolver.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 410,1671,2680,2987,2989,3015,3081
+src/sql/engine/graph/graph_expand.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 362
+src/sql/optimizer/graph_feedback_loop_log_op.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 810-811,1307
+src/sql/engine/graph/graph_feedback_loop_op.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 489-490
+src/sql/engine/graph/graph_bidirectional_shortest.h
+  s_874fdf0acfd588::t_4187bf1e5e87d6 101
+src/sql/engine/graph/graph_bidirectional_shortest.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 118,453-454,465-466
+src/sql/engine/graph/graph_feedback_frontier.cpp
+  s_874fdf0acfd588::t_4187bf1e5e87d6 349-350,465
+src/sql/engine/graph/graph_path_spec.h
+  s_874fdf0acfd588::t_4187bf1e5e87d6 45-46,82,98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cb2cd63bc5b7f2754cf8f323bc0fb11109db8c42",
+  "prompts": {},
+  "sessions": {
+    "s_874fdf0acfd588": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23c16-f7b3-7151-883b-af2c39598d2c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  },
+  "trace_turns": {
+    "t_4187bf1e5e87d6": 62
+  }
+}
