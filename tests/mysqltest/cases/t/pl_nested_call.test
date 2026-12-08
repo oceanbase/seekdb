@@ -1,0 +1,22 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE direct_inner(IN increment_by BIGINT, INOUT value_in_out BIGINT, OUT twice BIGINT)
+BEGIN
+  SET value_in_out = value_in_out + increment_by;
+  SET twice = value_in_out + value_in_out;
+END//
+CREATE PROCEDURE direct_outer(IN increment_by BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE n BIGINT DEFAULT 7;
+  DECLARE doubled BIGINT DEFAULT 1;
+  CALL direct_inner(increment_by, n, doubled);
+  SET total = n + doubled;
+END//
+DELIMITER ;//
+CALL direct_outer(4, @answer);
+--enable_query_log
+SELECT @answer;
+--disable_query_log
+DROP PROCEDURE direct_outer;
+DROP PROCEDURE direct_inner;
+--enable_query_log

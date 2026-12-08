@@ -1,0 +1,34 @@
+CREATE TABLE value_range (a INT, b INT, PRIMARY KEY(a,b)) PARTITION BY RANGE COLUMNS(a,b) (PARTITION before_limit VALUES LESS THAN ((10), MAXVALUE), PARTITION remaining VALUES LESS THAN (MAXVALUE, MAXVALUE));
+INSERT INTO value_range VALUES (9,1),(10,7),(11,1);
+SELECT * FROM value_range PARTITION(before_limit) ORDER BY a,b;
+SELECT * FROM value_range PARTITION(remaining) ORDER BY a,b;
+--error 1653
+CREATE TABLE value_range_width (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (NULL) ENGINE=MyISAM);
+--error 1566
+CREATE TABLE value_range_rule (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (1,NULL));
+--error 1149
+CREATE TABLE value_range_nested (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN ((1,2),3));
+--error 1054
+CREATE TABLE value_range_first_error (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (absent,NULL));
+CREATE TABLE value_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION flat VALUES IN (1,2), PARTITION grouped VALUES IN ((3,4),(5,6)), PARTITION other_values VALUES IN (DEFAULT));
+INSERT INTO value_list VALUES (1,2),(3,4),(5,6),(7,8);
+SELECT * FROM value_list PARTITION(flat);
+SELECT * FROM value_list PARTITION(grouped) ORDER BY a,b;
+SELECT * FROM value_list PARTITION(other_values);
+--error 1653
+CREATE TABLE value_list_bad_width (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((1,2),(3,4,5)));
+--error 1653
+CREATE TABLE value_list_bad_shape (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((1,2),3));
+--error 1054
+CREATE TABLE value_list_first_error (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((absent,2),3));
+CREATE TABLE value_list_null (a INT) PARTITION BY LIST(a) (PARTITION part_null VALUES IN (NULL), PARTITION part_one VALUES IN ((1)));
+ALTER TABLE value_list_null ADD PARTITION (PARTITION part_more VALUES IN ((2),(3)));
+INSERT INTO value_list_null VALUES (NULL),(1),(2),(3);
+SELECT a FROM value_list_null PARTITION(part_null);
+SELECT a FROM value_list_null PARTITION(part_more) ORDER BY a;
+CREATE TABLE value_subpartition (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION first_part VALUES LESS THAN (10) (SUBPARTITION first_value VALUES IN (1)));
+ALTER TABLE value_subpartition MODIFY PARTITION first_part ADD SUBPARTITION (SUBPARTITION other_value VALUES IN (2));
+INSERT INTO value_subpartition VALUES (1,1),(1,2);
+SELECT a,b FROM value_subpartition PARTITION(first_part) ORDER BY a,b;
+SHOW CREATE TABLE value_subpartition;
+DROP TABLE IF EXISTS value_range,value_list,value_list_null,value_subpartition;

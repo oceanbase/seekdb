@@ -38,6 +38,12 @@ struct ObCreateIndexArg;
 namespace sql
 {
 class ObRawExpr;
+namespace command
+{
+struct OrdinaryIndexKeyWriter;
+struct IndexKeyStorageWriter;
+struct IndexTableColumnWriter;
+}
 }  // namespace sql
 
 namespace share
@@ -83,6 +89,9 @@ public:
       const uint64_t src_column_id,
       schema::ObColumnSchemaV2 &shadow_column_schema);
 private:
+  friend struct sql::command::OrdinaryIndexKeyWriter;
+  friend struct sql::command::IndexKeyStorageWriter;
+  friend struct sql::command::IndexTableColumnWriter;
   static const int SPATIAL_MBR_COLUMN_MAX_LENGTH = 32;
   static int generate_prefix_column(
       const obcall::ObColumnSortItem &sort_item,

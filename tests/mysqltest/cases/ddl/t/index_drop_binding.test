@@ -1,0 +1,47 @@
+CREATE TABLE drop_index_items (id INT PRIMARY KEY, k INT, INDEX drop_index_wait_k(k));
+INSERT INTO drop_index_items VALUES (1, 10);
+CREATE USER drop_index_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.drop_index_items TO drop_index_reader;
+connect (limited, localhost, drop_index_reader, test_password, test, $MASTER_MYPORT);
+--error 1142
+DROP INDEX drop_index_wait_k ON drop_index_items;
+disconnect limited;
+connection default;
+DROP USER drop_index_reader;
+
+CREATE TABLE drop_index_parent (id INT PRIMARY KEY);
+CREATE TABLE drop_index_child (id INT PRIMARY KEY, ref INT,
+  INDEX keep_for_fk(ref), FOREIGN KEY (ref) REFERENCES drop_index_parent(id));
+--error 5320
+DROP INDEX keep_for_fk ON drop_index_child;
+CREATE INDEX replace_fk_lookup ON drop_index_child(ref);
+DROP INDEX keep_for_fk ON drop_index_child;
+SELECT INDEX_NAME FROM information_schema.statistics
+WHERE table_schema = 'test' AND table_name = 'drop_index_child' ORDER BY INDEX_NAME;
+DROP TABLE drop_index_child;
+DROP TABLE drop_index_parent;
+
+ALTER SYSTEM SET debug_sync_timeout = '30s';
+connect (dropper,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+let $dropper = query_get_value(SELECT CONNECTION_ID() AS id, id, 1);
+connection default;
+SET ob_global_debug_sync = 'BEFORE_DROP_INDEX SIGNAL drop_index_waiting WAIT_FOR drop_index_release EXECUTE 1';
+connection dropper;
+--send DROP INDEX drop_index_wait_k ON drop_index_items
+connection default;
+SET ob_global_debug_sync = 'now WAIT_FOR drop_index_waiting';
+--disable_query_log
+eval KILL QUERY $dropper;
+--enable_query_log
+connection dropper;
+--error 1317
+--reap
+connection default;
+SET ob_global_debug_sync = 'now SIGNAL drop_index_release';
+SET ob_global_debug_sync = 'RESET';
+let $wait_condition = SELECT COUNT(*) = 0 FROM oceanbase.__all_table WHERE table_name LIKE '%drop_index_wait_k';
+--source include/wait_condition.inc
+SELECT id, k FROM drop_index_items;
+disconnect dropper;
+DROP TABLE drop_index_items;
+ALTER SYSTEM SET debug_sync_timeout = 0;

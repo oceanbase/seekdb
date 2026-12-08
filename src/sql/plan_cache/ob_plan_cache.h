@@ -23,7 +23,7 @@
 #include "lib/task/ob_timer.h"
 #include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/plan_cache/ob_id_manager_allocator.h"
-#include "sql/plan_cache/ob_sql_parameterization.h"
+#include "sql/plan_cache/ob_plan_cache_struct.h"
 #include "sql/plan_cache/ob_prepare_stmt_struct.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/plan_cache/ob_lib_cache_key_creator.h"
@@ -242,21 +242,8 @@ public:
     return *access_service_;
   }
 
-  static int check_can_do_insert_opt(common::ObIAllocator &allocator,
-                                     ObPlanCacheCtx &pc_ctx,
-                                     ObFastParserResult &fp_result,
-                                     bool &can_do_batch,
-                                     int64_t &batch_count,
-                                     ObString &first_truncated_sql,
-                                     bool &is_insert_values);
-  static int rebuild_raw_params(common::ObIAllocator &allocator,
-                                ObPlanCacheCtx &pc_ctx,
-                                ObFastParserResult &fp_result,
-                                int64_t row_count);
 
-  static int restore_param_to_truncated_sql(ObPlanCacheCtx &pc_ctx);
 
-  static bool can_do_insert_batch_opt(ObPlanCacheCtx &pc_ctx);
 
   /**
    * Add new plan to PlanCache
@@ -272,7 +259,6 @@ public:
 
   // cache object access functions
   /* Query the execution plan that meets the requirements from the plan cache based on ObPlanCacheKey and parameters */
-  int get_plan(common::ObIAllocator &allocator, ObPlanCacheCtx &pc_ctx, ObCacheObjGuard& guard);
   /* Query the execution plan that meets the requirements from the plan cache based on ObPlanCacheKey and parameters */
   int get_ps_plan(ObCacheObjGuard& guard, const ObPsStmtId stmt_id, ObPlanCacheCtx &pc_ctx);
   int ref_cache_obj(const ObCacheObjID obj_id, ObCacheObjGuard& guard);
@@ -384,12 +370,6 @@ public:
   int alloc_cache_obj(ObCacheObjGuard& guard, ObLibCacheNameSpace ns);
   void free_cache_obj(ObILibCacheObject *&cache_obj);
   int destroy_cache_obj(const bool is_leaked, const uint64_t object_id);
-  static int construct_fast_parser_result(common::ObIAllocator &allocator,
-                                          ObPlanCacheCtx &pc_ctx,
-                                          const common::ObString &raw_sql,
-                                          ObFastParserResult &fp_result);
-  static int construct_multi_stmt_fast_parser_result(common::ObIAllocator &allocator,
-                                                     ObPlanCacheCtx &pc_ctx);
   int dump_deleted_objs_by_ns(ObIArray<AllocCacheObjInfo> &deleted_objs,
                               const int64_t safe_timestamp,
                               const ObLibCacheNameSpace ns);

@@ -30,11 +30,20 @@
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "rootserver/ob_root_minor_freeze.h"
 #include "rootserver/ob_system_admin_util.h"
-#include "rootserver/ob_root_inspection.h"
 #include "share/ob_structured_event_logger.h"
+
+namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 #include "rootserver/ob_snapshot_info_manager.h"
 #include "rootserver/ob_objpriv_mysql_ddl_service.h"
 #include "query/command/ob_root_command_service.h"
+
+namespace oceanbase::share { struct DdlJournalVersions; }
+namespace oceanbase::storage_io {
+class CatalogServices;
+class LockedPrimaryCatalog;
+class PrimaryCatalogBootstrap;
+class StartupCatalog;
+}
 
 namespace oceanbase
 {
@@ -79,16 +88,6 @@ class ObLocalManagementService : public query::ObIRootCommandService
 public:
   friend class TestLocalManagementServiceCreateTable_check_rs_capacity_Test;
 
-  class ObLoadDDLTask : public common::ObTimerTask
-  {
-  public:
-    explicit ObLoadDDLTask(ObLocalManagementService &local_management_service);
-    virtual ~ObLoadDDLTask() = default;
-    virtual void runTimerTask() override;
-  private:
-    ObLocalManagementService &local_management_service_;
-  };
-
   class ObDeadlockEventClearTask : public common::ObTimerTask
   {
   public:
@@ -131,9 +130,8 @@ public:
     local_command_service_ = &service;
   }
 
-  int execute_bootstrap();
+  int execute_bootstrap(const table_access::RuntimeVariableInputs &variables);
 
-  int check_config_result(const char *name, const char *value);
   int check_ddl_allowed();
 
   int merge_finish(const obcall::ObMergeFinishArg &arg);
@@ -240,10 +238,6 @@ public:
   //----End of functions for managing trigger----
 
   //----Functions for managing ai model----
-  int create_property_graph(const share::schema::GraphSchema &definition,
-                            const common::ObString &ddl) override;
-  int drop_property_graph(uint64_t database_id, const common::ObString &name,
-                          bool if_exists, const common::ObString &ddl) override;
   int create_ai_model(const obcall::ObCreateAiModelArg &arg);
   int drop_ai_model(const obcall::ObDropAiModelArg &arg);
   //----End of functions for managing ai model----
@@ -261,16 +255,18 @@ public:
   // may modify arg before taking effect
   int set_config_pre_hook(obcall::ObAdminSetConfigArg &arg);
 
-  int schedule_recyclebin_task(int64_t delay);
   //update statistic cache
   int update_stat_cache(const obcall::ObUpdateStatCacheArg &arg);
 
-  int schedule_load_ddl_task();
   ObDDLService &get_ddl_service() { return ddl_service_; }
   ObMaxIdCacheMgr &get_max_id_cache_mgr() { return max_id_cache_mgr_; }
   int purge_recyclebin_objects(int64_t purge_each_time);
   int recompile_all_views_batch(const obcall::ObRecompileAllViewsBatchArg &arg);
 private:
+  friend class storage_io::CatalogServices;
+  friend class storage_io::LockedPrimaryCatalog;
+  friend class storage_io::PrimaryCatalogBootstrap;
+  friend class storage_io::StartupCatalog;
   int check_based_schema_objects(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);
@@ -279,7 +275,6 @@ private:
   int init_sequence_id();
   int start_timer_tasks();
   int stop_timer_tasks();
-  int init_sys_admin_ctx(ObSystemAdminCtx &ctx);
   int clear_special_cluster_schema_status();
   bool continue_check(const int ret);
 
@@ -290,7 +285,8 @@ private:
                        const int64_t session_id,
                        const share::schema::ObTableSchema *&table_schema);
   int update_baseline_schema_version();
-  int finish_bootstrap();
+  int finish_bootstrap(const share::DdlJournalVersions &operation_versions);
+  int record_bootstrap_success();
   int set_config_after_bootstrap_();
 
 
@@ -299,7 +295,6 @@ private:
   int check_data_disk_write_limit_(obcall::ObAdminSetConfigItem &item);
   int check_data_disk_usage_limit_(obcall::ObAdminSetConfigItem &item);
   int start_ddl_service_();
-  int retire_obsolete_io_tables_();
 private:
   bool inited_;
   bool need_bootstrap_;
@@ -325,15 +320,11 @@ private:
   common::ObLatch bootstrap_lock_;
 
   // timers for local periodic tasks
-  common::ObTimer load_ddl_task_timer_;
   common::ObTimer deadlock_event_clear_task_timer_;
-  common::ObTimer purge_recyclebin_task_timer_;
 
   // async timer tasks
-  ObLoadDDLTask load_ddl_task_; // repeat on failure and cancel on success
   ObDeadlockEventClearTask deadlock_event_clear_task_;  // repeat & no retry
 
-  ObPurgeRecyclebinTask purge_recyclebin_task_;     // periodic schedule
   // for set_config
   ObLatch set_config_lock_;
 

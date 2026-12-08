@@ -112,20 +112,6 @@ ObResultSet::~ObResultSet()
   is_init_ = false;
 }
 
-int ObResultSet::open_cmd()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(cmd_)) {
-    LOG_ERROR("cmd and physical_plan both not init", K(stmt_type_));
-    ret = common::OB_NOT_INIT;
-  } else if (OB_FAIL(init_cmd_exec_context(get_exec_context()))) {
-  } else if (OB_FAIL(on_cmd_execute())) {
-  } else if (OB_FAIL(ObCmdExecutor::execute(get_exec_context(), *cmd_))) {
-  }
-
-  return ret;
-}
-
 OB_INLINE int ObResultSet::open_plan()
 {
   int ret = OB_SUCCESS;
@@ -177,9 +163,7 @@ int ObResultSet::open()
 
   if (OB_SUCC(ret)) {
     ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
-    if (OB_NOT_NULL(cmd_)) {
-      // cmd not set
-    } else if (ret != OB_NOT_INIT &&
+    if (ret != OB_NOT_INIT &&
         OB_ISNULL(physical_plan_)) {
     } else if (OB_FAIL(ret)) {
       physical_plan_->set_is_last_exec_succ(false);
@@ -199,8 +183,6 @@ int ObResultSet::execute()
 //      && stmt::T_DEALLOCATE != stmt_type_) {
     if (NULL != physical_plan_) {
       ret = open_plan();
-    } else if (NULL != cmd_) {
-      ret = open_cmd();
     } else {
       // inner sql executor, no plan or cmd. do nothing.
     }
@@ -243,28 +225,6 @@ int ObResultSet::open_result()
   return ret;
 }
 
-/* on_cmd_execute - prepare before start execute cmd
- *
- * some command implicit commit current transaction state,
- * include release savepoints
- */
-int ObResultSet::on_cmd_execute()
-{
-  int ret = OB_SUCCESS;
-
-  bool ac = true;
-  if (OB_ISNULL(cmd_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid inner state", K(cmd_));
-  } else if (cmd_->cause_implicit_commit()) {
-    if (OB_FAIL(implicit_commit_before_cmd_execute(my_session_,
-                                                   get_exec_context(),
-                                                   cmd_->get_cmd_type()))) {
-    }
-  }
-  return ret;
-}
-
 int ObResultSet::implicit_commit_before_cmd_execute(ObSQLSessionInfo &session_info,
                                                     ObExecContext &exec_ctx,
                                                     const int cmd_type)
@@ -272,7 +232,6 @@ int ObResultSet::implicit_commit_before_cmd_execute(ObSQLSessionInfo &session_in
   int ret = OB_SUCCESS;
   ret = ObSqlTransControl::end_trans_before_cmd_execute(session_info,
                                                         exec_ctx.get_need_disconnect_for_update(),
-                                                        exec_ctx.get_trans_state(),
                                                         cmd_type);
   return ret;
 }
@@ -361,18 +320,6 @@ OB_INLINE int ObResultSet::inner_get_next_row(const common::ObNewRow *&row)
       }
     } else {
       return_rows_++;
-    }
-  } else if (NULL != cmd_) {
-    if (is_pl_stmt(static_cast<stmt::StmtType>(cmd_->get_cmd_type()))) {
-      if (return_rows_ > 0) {
-        errcode_ = OB_ITER_END;
-      } else {
-        row = get_exec_context().get_output_row();
-        return_rows_++;
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      _OB_LOG(ERROR, "should not call get_next_row in CMD SQL");
     }
   } else {
     _OB_LOG(ERROR, "phy_plan not init");
@@ -754,7 +701,6 @@ int ObResultSet::do_close(int *client_ret)
   LinkExecCtxGuard link_guard(my_session_, get_exec_context());
 
   ObTraceSpanGuard close_span(&my_session_, TRACE_CLOSE);
-  const bool is_tx_active = my_session_.is_in_transaction();
   int do_close_plan_ret = OB_SUCCESS;
   ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
   if (OB_LIKELY(NULL != physical_plan_)) {
@@ -766,8 +712,6 @@ int ObResultSet::do_close(int *client_ret)
     if (OB_SUCC(ret)) {
       ret = do_close_plan_ret;
     }
-  } else if (NULL != cmd_) {
-    ret = OB_SUCCESS; // cmd mode always return true in close phase
   } else {
     // inner sql executor, no plan or cmd. do nothing.
   }
@@ -803,25 +747,8 @@ int ObResultSet::do_close(int *client_ret)
     ret = ins_ret;
   }
 
-  int prev_ret = ret;
-  bool async = false; // for debug purpose
   if (OB_NOT_NULL(physical_plan_)) {
-    if (is_end_trans_async()) {
-      const ObCurTraceId::TraceId *cur_trace_id = NULL;
-      if (OB_ISNULL(cur_trace_id = ObCurTraceId::get_trace_id())) {
-        ret = OB_ERR_UNEXPECTED;
-        set_end_trans_async(false);
-      } else {
-        observer::ObSqlEndTransCb &sql_end_cb = my_session_.get_mysql_end_trans_cb();
-        ObEndTransCbPacketParam pkt_param;
-        int fill_ret = OB_SUCCESS;
-        fill_ret = sql_end_cb.set_packet_param(pkt_param.fill(*this, my_session_, *cur_trace_id));
-        if (OB_SUCCESS != fill_ret) {
-          set_end_trans_async(false);
-        }
-      }
-    }
-    ret = auto_end_plan_trans(*physical_plan_, ret, is_tx_active, async);
+    ret = auto_end_plan_trans(*physical_plan_, ret);
   }
 
   if (is_user_sql_ && my_session_.need_reset_package()) {
@@ -840,17 +767,10 @@ int ObResultSet::do_close(int *client_ret)
   }
   // Record access errors for retry bookkeeping before statement cleanup.
   DAS_CTX(get_exec_context()).record_access_error(ret);
-  //NG_TRACE_EXT(result_set_close, OB_ID(ret), ret, OB_ID(arg1), prev_ret,
-               //OB_ID(arg2), ins_ret, OB_ID(arg3), errcode_, OB_ID(async), async);
-  return ret;  // All subsequent operations are completed through callback
+  return ret;
 }
-// Asynchronous call end_trans
-// 1. Only for phy plan with AC=1, not for cmd (except unimplemented commit/rollback)
-// 2. TODO: For commit/rollback this cmd, behind also needs to go through this path. Now it still goes through synchronous Callback.
-OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
-                                               int ret,
-                                               bool is_tx_active,
-                                               bool &async)
+
+OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan &plan, int ret)
 {
   NG_TRACE(auto_end_plan_begin);
   bool in_trans = my_session_.is_in_transaction();
@@ -858,10 +778,8 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
   bool explicit_trans = my_session_.has_explicit_start_trans();
   bool is_rollback = false;
   my_session_.get_autocommit(ac);
-  async = false;
   LOG_DEBUG("auto_end_plan_trans.start", K(ret),
-            K(in_trans), K(ac), K(explicit_trans),
-            K(is_async_end_trans_submitted()));
+            K(in_trans), K(ac), K(explicit_trans));
   // explicit start trans will disable auto-commit
   if (!explicit_trans && ac) {
     // Query like `select 1` will keep next scope set transaction xxx valid
@@ -900,39 +818,18 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
           lock_conflict_skip_end_trans = true;
         }
       }
-      if (lock_conflict_skip_end_trans) {
-      } else if (OB_LIKELY(false == is_end_trans_async()) || OB_LIKELY(false == is_user_sql_)) {
-        // For UPDATE and other asynchronously submitted statements, if retries are needed, then the rollback in between also goes through the synchronous interface
-        // If end_trans_cb is not set, use the synchronous interface. This is mainly provided for InnerSQL.
-        // Because InnerSQL did not go through the Obmp_query interface, but directly operated on ResultSet
-        int save_ret = ret;
+      if (!lock_conflict_skip_end_trans) {
+        const int save_ret = ret;
         if (OB_FAIL(ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                          is_rollback,
-                                                          NULL,
-                                                          reset_tx_variable))) {
+                                                         is_rollback,
+                                                         reset_tx_variable))) {
           if (OB_REPLICA_NOT_READABLE != ret) {
-              LOG_WARN("sync end trans callback return an error!", K(ret),
-                       K(is_rollback), "tx_desc",
-                       data_plane::ObTxDescLogView(my_session_.get_tx_desc()));
-            }
+            LOG_WARN("failed to end transaction", K(ret),
+                     K(is_rollback), "tx_desc",
+                     data_plane::ObTxDescLogView(my_session_.get_tx_desc()));
+          }
         }
-        ret = OB_SUCCESS != save_ret? save_ret : ret;
-        async = false;
-      } else {
-        int save_ret = ret;
-        my_session_.get_end_trans_cb().set_last_error(ret);
-        ret = ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                    is_rollback,
-                                                    &my_session_.get_end_trans_cb(),
-                                                    reset_tx_variable);
-        // NOTE: async callback client will not issued if:
-        // 1) it is a rollback, which will succeed immediately
-        // 2) the commit submit/starting failed, in this case
-        //    the connection will be released
-        // so the error code should not override, and return to plan-driver
-        // to decide whether a packet should be sent to client
-        ret = save_ret == OB_SUCCESS ? ret : save_ret;
-        async = true;
+        ret = OB_SUCCESS != save_ret ? save_ret : ret;
       }
       get_trans_state().clear_start_trans_executed();
     }
@@ -940,50 +837,10 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
   NG_TRACE(auto_end_plan_end);
   LOG_DEBUG("auto_end_plan_trans.end", K(ret),
             K(in_trans), K(ac), K(explicit_trans), K(plan.is_need_trans()),
-            K(is_rollback),  K(async),
-            K(is_async_end_trans_submitted()));
+            K(is_rollback));
   return ret;
 }
 
-
-int ObResultSet::from_plan(const ObPhysicalPlan &phy_plan, const ObIArray<ObPCParam *> &raw_params)
-{
-  int ret = OB_SUCCESS;
-  ObPhysicalPlanCtx *plan_ctx = NULL;
-  ObSQLSessionInfo *session_info = NULL;
-  if (OB_ISNULL(plan_ctx = get_exec_context().get_physical_plan_ctx()) ||
-      OB_ISNULL(session_info = get_exec_context().get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (phy_plan.contain_paramed_column_field()
-             && OB_FAIL(copy_field_columns(phy_plan))) {
-    // Because it will modify cname_ in ObField, so here we deep copy field_columns_ in the plan
-  } else if (phy_plan.contain_paramed_column_field()
-             && OB_FAIL(construct_field_name(raw_params, false, *session_info))) {
-  } else {
-    int64_t ps_param_count = plan_ctx->get_orig_question_mark_cnt();
-    p_field_columns_ = phy_plan.contain_paramed_column_field()
-                                  ? &field_columns_
-                                  : &phy_plan.get_field_columns();
-    stmt_type_ = phy_plan.get_stmt_type();
-    literal_stmt_type_ = phy_plan.get_literal_stmt_type();
-    plan_ctx->set_is_affect_found_row(phy_plan.is_affect_found_row());
-    if (is_ps_protocol() && ps_param_count != phy_plan.get_param_fields().count()) {
-      if (OB_FAIL(reserve_param_columns(ps_param_count))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < ps_param_count; ++i) {
-        ObField param_field;
-        param_field.type_.set_type(ObIntType); // @bug
-        param_field.cname_ = ObString::make_string("?");
-        OZ (add_param_column(param_field), K(param_field), K(i), K(ps_param_count));
-      }
-      LOG_DEBUG("reset param count ", K(ps_param_count), K(plan_ctx->get_orig_question_mark_cnt()),
-        K(phy_plan.get_param_fields().count()));
-    } else {
-      p_param_columns_ = &phy_plan.get_param_fields();
-    }
-  }
-  return ret;
-}
 
 int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
 {
@@ -1006,29 +863,6 @@ int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
   return ret;
 }
 
-int ObResultSet::init_cmd_exec_context(ObExecContext &exec_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(exec_ctx);
-  void *buf = NULL;
-  if (OB_ISNULL(cmd_) || OB_ISNULL(plan_ctx)) {
-    ret = OB_NOT_INIT;
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = get_mem_pool().alloc(sizeof(ObNewRow)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    exec_ctx.set_output_row(new(buf)ObNewRow());
-    exec_ctx.set_field_columns(&field_columns_);
-    int64_t plan_timeout = 0;
-    if (OB_FAIL(my_session_.get_query_timeout(plan_timeout))) {
-    } else {
-      int64_t start_time = my_session_.get_query_start_time();
-      plan_ctx->set_timeout_timestamp(start_time + plan_timeout);
-      THIS_WORKER.set_timeout_ts(plan_ctx->get_timeout_timestamp());
-    }
-  }
-  return ret;
-}
 // Tell mysql whether to pass an EndTransCallback
 bool ObResultSet::need_end_trans_callback() const
 {
@@ -1241,119 +1075,6 @@ int ObResultSet::copy_field_columns(const ObPhysicalPlan &plan)
     } else if (OB_FAIL(field_columns_.push_back(field))) {
     } else {
     }
-  }
-  return ret;
-}
-
-int ObResultSet::construct_field_name(const common::ObIArray<ObPCParam *> &raw_params,
-                                      const bool is_first_parse,
-                                      const ObSQLSessionInfo &session_info)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < field_columns_.count(); i++) {
-    ObField &field = field_columns_.at(i);
-    if (field.is_paramed_select_item_
-        && OB_FAIL(construct_display_field_name(field, raw_params, is_first_parse, session_info))) {
-    } else {
-      // do nothing
-    }
-  }
-  return ret;
-}
-
-int ObResultSet::construct_display_field_name(common::ObField &field,
-                                              const ObIArray<ObPCParam *> &raw_params,
-                                              const bool is_first_parse,
-                                              const ObSQLSessionInfo &session_info)
-{
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  // mysql mode, select '\t\t\t\t aaa' will remove the leading escape characters and spaces, the final length cannot be greater than MAX_COLUMN_CHAR_LENGTH
-  // So here we give some extra buffer to handle this situation
-  // If there are too many escape characters, there will still be a problem
-  int32_t buf_len = MAX_COLUMN_CHAR_LENGTH * 2;
-  int32_t pos = 0;
-  int32_t name_pos = 0;
-  if (!field.is_paramed_select_item_ || NULL == field.paramed_ctx_) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (0 == field.paramed_ctx_->paramed_cname_.length()) {
-    // 1. Parameterized cname length is 0, indicating that column names are specified
-    // 2. Specified an alias, the alias exists in cname_, use it directly
-    // do nothing
-  } else if (OB_ISNULL(buf = static_cast<char *>(get_mem_pool().alloc(buf_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    #define PARAM_CTX field.paramed_ctx_
-    for (int64_t i = 0; OB_SUCC(ret) && pos <= buf_len && i < PARAM_CTX->param_idxs_.count(); i++) {
-      int64_t idx = PARAM_CTX->param_idxs_.at(i);
-      if (idx >= raw_params.count()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid index", K(i), K(raw_params.count()));
-      } else if (OB_ISNULL(raw_params.at(idx)) || OB_ISNULL(raw_params.at(idx)->literal_)) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        int32_t len = (int32_t)PARAM_CTX->param_str_offsets_.at(i) - name_pos;
-        len = std::min(buf_len - pos, len);
-        if (len > 0) {
-          MEMCPY(buf + pos, PARAM_CTX->paramed_cname_.ptr() + name_pos, len);
-        }
-        name_pos = (int32_t)PARAM_CTX->param_str_offsets_.at(i) + 1; // skip '?'
-        pos += len;
-
-        if (is_first_parse && PARAM_CTX->neg_param_idxs_.has_member(idx) && pos < buf_len) {
-          buf[pos++] = '-'; // insert `-` for negative value
-        }
-        int64_t copy_str_len = 0;
-        const char *copy_str = NULL;
-
-        // Prefixed literals retain their SQL spelling in column names.
-        // Standalone strings use decoded text; adjacent strings use the first part.
-        if (raw_params.at(idx)->literal_->display_source()) {
-          copy_str_len = raw_params.at(idx)->literal_->source.length();
-          copy_str = raw_params.at(idx)->literal_->source.ptr();
-        } else if (PARAM_CTX->esc_str_flag_) {
-          const auto &literal = *raw_params.at(idx)->literal_;
-          copy_str_len = literal.concatenated ? literal.first_part_length : literal.text.length();
-          copy_str = literal.text.ptr();
-        } else if (0 == field.paramed_ctx_->paramed_cname_.compare("?") &&
-                   1 == PARAM_CTX->param_idxs_.count() &&
-                   peg::LiteralKind::Null == raw_params.at(idx)->literal_->kind) {
-          // MySQL sets the alias of standalone null value("\N","null"...) to "NULL" during projection.
-          copy_str_len = strlen("NULL");
-          copy_str = "NULL";
-        } else {
-          copy_str_len = raw_params.at(idx)->literal_->source.length();
-          copy_str = raw_params.at(idx)->literal_->source.ptr();
-        }
-
-        if (OB_SUCC(ret)) {
-          len = std::min(buf_len - pos, (int32_t)copy_str_len);
-          if (len > 0) {
-            MEMCPY(buf + pos, copy_str, len);
-          }
-
-          pos += len;
-        }
-      }
-    } // for end
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (name_pos < PARAM_CTX->paramed_cname_.length()) { // If there is a string after the last constant
-      int32_t len = std::min((int32_t)PARAM_CTX->paramed_cname_.length() - name_pos, buf_len - pos);
-      if (len > 0) {
-        MEMCPY(buf + pos, PARAM_CTX->paramed_cname_.ptr() + name_pos, len);
-      }
-      pos += len;
-    }
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (OB_FAIL(make_final_field_name(buf, pos, field.cname_))) {
-    } else {
-      // do nothing
-    }
-    #undef PARAM_CTX
   }
   return ret;
 }

@@ -1,0 +1,23 @@
+DO 5 + 7, NULL;
+--error 1690
+DO CAST(9223372036854775807 AS SIGNED) + 1;
+SHOW WARNINGS;
+--error 30007
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'anonymous failure', MYSQL_ERRNO = 30007;
+SHOW WARNINGS;
+SIGNAL SQLSTATE '01004';
+SHOW WARNINGS;
+SIGNAL SQLSTATE '01004' SET MYSQL_ERRNO = 30019;
+SHOW WARNINGS;
+
+--disable_query_log
+PREPARE anon_order FROM 'DO (SELECT @anon_seen := CONCAT(?, ?, ?))';
+SET @anon_left = '7.250', @anon_separator = '/', @anon_right = 23;
+--disable_result_log
+EXECUTE anon_order USING @anon_left, @anon_separator, @anon_right;
+--enable_result_log
+--enable_query_log
+SELECT @anon_seen;
+--disable_query_log
+DEALLOCATE PREPARE anon_order;
+--enable_query_log

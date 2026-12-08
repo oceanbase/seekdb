@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE static_sql_audit (id BIGINT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE static_sql_commands(IN inserted BIGINT, OUT copied BIGINT)
+BEGIN
+  CREATE TABLE static_sql_rows (id BIGINT PRIMARY KEY);
+  ALTER TABLE static_sql_rows ADD COLUMN copied_id BIGINT;
+  INSERT INTO static_sql_rows VALUES (inserted, inserted);
+  SELECT copied_id INTO copied FROM static_sql_rows WHERE id = inserted;
+  TRUNCATE TABLE static_sql_rows;
+  SELECT COUNT(*) AS rows_after_truncate FROM static_sql_rows;
+  DROP TABLE static_sql_rows;
+END//
+DELIMITER ;//
+--enable_query_log
+START TRANSACTION;
+INSERT INTO static_sql_audit VALUES (1);
+CALL static_sql_commands(42, @copied);
+ROLLBACK;
+SELECT @copied AS copied, COUNT(*) AS committed FROM static_sql_audit;
+--disable_query_log
+DROP PROCEDURE static_sql_commands;
+DROP TABLE static_sql_audit;
+--enable_query_log

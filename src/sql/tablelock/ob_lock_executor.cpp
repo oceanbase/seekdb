@@ -18,7 +18,6 @@
 #include "sql/tablelock/ob_lock_executor.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "query/session/ob_session_inner_sql.h"
-#include "query/tablelock/ob_table_lock_runtime.h"
 #include "data_plane/transaction/ob_deadlock.h"
 #include "share/ob_dml_sql_splicer.h"
 
@@ -403,40 +402,6 @@ int ObUnLockExecutor::execute(ObExecContext &ctx,
   return ret;
 }
 
-int ObUnLockExecutor::execute(uint8_t owner_type, int64_t owner_id)
-{
-  int ret = OB_SUCCESS;
-  int64_t release_cnt = 0;
-  const data_plane::ObPersistedLockOwner owner(owner_type, owner_id);
-  ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
-  SMART_VAR(sql::ObSQLSessionInfo, session) {
-    SMART_VAR(sql::ObExecContext, exec_ctx, allocator) {
-      ObSqlCtx sql_ctx;
-      
-      ObSchemaGetterGuard guard;
-      const ObServerRuntimeSchema *runtime_schema = nullptr;
-      LinkExecCtxGuard link_guard(session, exec_ctx);
-      sql::ObPhysicalPlanCtx phy_plan_ctx(allocator);
-      OZ (session.init(0 /*default session id*/, &allocator));
-      OX (session.set_inner_session());
-      OZ (GCTX.schema_service_->get_runtime_schema_guard(guard));
-      OZ (guard.get_server_runtime_info(runtime_schema));
-      OZ (session.init_runtime(runtime_schema->get_runtime_name_str()));
-      OZ (session.load_all_sys_vars(guard));
-      OZ (session.load_default_configs_in_pc());
-      OX (sql_ctx.schema_guard_ = &guard);
-      OX (exec_ctx.set_my_session(&session));
-      OX (exec_ctx.set_sql_ctx(&sql_ctx));
-      OX (exec_ctx.set_physical_plan_ctx(&phy_plan_ctx));
-
-      OZ (ObLockContext::valid_execute_context(exec_ctx));
-      OZ (execute_(exec_ctx, owner, release_cnt));
-      OX (exec_ctx.set_physical_plan_ctx(nullptr));  // avoid core during release exec_ctx
-    }
-  }
-  return ret;
-}
-
 int ObUnLockExecutor::execute_(ObExecContext &ctx,
                                const uint32_t session_id,
                                const uint64_t session_create_ts,
@@ -484,42 +449,6 @@ int ObUnLockExecutor::execute_(ObExecContext &ctx,
   return ret;
 }
 
-int ObUnLockExecutor::execute_(ObExecContext &ctx,
-                               const data_plane::ObPersistedLockOwner &owner,
-                               int64_t &release_cnt)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  bool is_rollback = false;
-
-  OZ (ObLockContext::valid_execute_context(ctx));
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObLockContext, stack_ctx) {
-      OZ (stack_ctx.init(ctx));
-      if (OB_SUCC(ret)) {
-        ObSQLSessionInfo *session = GET_MY_SESSION(ctx);
-        ObTxParam tx_param;
-        query::ObSessionInnerSql session_io(session);
-        OZ (ObSqlTransControl::build_tx_param(session, tx_param));
-        CK (OB_NOT_NULL(session->get_tx_desc()));
-        OZ (data_plane::release_persisted_locks(
-                session_io,
-                *session->get_tx_desc(),
-                tx_param,
-                owner,
-                data_plane::ObSessionLockScope::ALL_LOCKS,
-                release_cnt));
-      }
-      is_rollback = (OB_SUCCESS != ret);
-      if (OB_TMP_FAIL(stack_ctx.destroy(ctx, is_rollback))) {
-        LOG_WARN("stack ctx destroy failed", K(tmp_ret));
-        COVER_SUCC(tmp_ret);
-      }
-    }
-  }
-  return ret;
-}
-
 data_plane::ObSessionLockScope ObUnLockExecutor::to_scope_(ReleaseType release_type)
 {
   data_plane::ObSessionLockScope scope = data_plane::ObSessionLockScope::ALL_LOCKS;
@@ -542,14 +471,4 @@ data_plane::ObSessionLockScope ObUnLockExecutor::to_scope_(ReleaseType release_t
 } // tablelock
 } // transaction
 
-namespace query
-{
-
-int release_locks_for_dead_owner(uint8_t owner_type, int64_t owner_id)
-{
-  transaction::tablelock::ObUnLockExecutor executor;
-  return executor.execute(owner_type, owner_id);
-}
-
-} // namespace query
 } // oceanbase

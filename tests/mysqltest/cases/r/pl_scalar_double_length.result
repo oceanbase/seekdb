@@ -1,0 +1,12 @@
+CALL scalar_double_length(81,18446744073709551615,2.25,'雪😀z',X'E99BAA',@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+@s	@u	@f	@c	@b
+9	4294967296	1.5	3	3
+CALL scalar_double_length(-9,0,-1,'',X'',@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+@s	@u	@f	@c	@b
+NULL	0	NULL	0	0
+CALL scalar_double_length(NULL,NULL,NULL,NULL,NULL,@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+@s	@u	@f	@c	@b
+NULL	NULL	NULL	NULL	NULL

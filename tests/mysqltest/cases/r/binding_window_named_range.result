@@ -1,0 +1,39 @@
+CREATE TABLE binding_named_range (id INT PRIMARY KEY, happened DATETIME, amount INT);
+INSERT INTO binding_named_range VALUES (1,'2026-01-01',10),(2,'2026-01-02',20),(3,'2026-01-04',30);
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE 1 PRECEDING) ORDER BY id;
+id	n
+1	10
+2	30
+3	50
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (base RANGE INTERVAL 1 DAY PRECEDING),base AS (ORDER BY happened) ORDER BY id;
+id	n
+1	10
+2	30
+3	30
+SELECT id FROM binding_named_range WINDOW unused AS (ORDER BY happened RANGE 1 PRECEDING) ORDER BY id;
+id
+1
+2
+3
+SELECT id FROM binding_named_range WINDOW w AS (RANGE INTERVAL 1 DAY PRECEDING) ORDER BY id;
+ERROR HY000: Window '<unnamed window>' with RANGE N PRECEDING/FOLLOWING frame requires exactly one ORDER BY expression of numeric or temporal type
+SELECT id,SUM(amount) OVER child AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE 1 PRECEDING),child AS (w) ORDER BY id;
+ERROR HY000: Window 'w' has a frame definition, so cannot be referenced by another window
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE INTERVAL 1 DAY PRECEDING) ORDER BY id;
+ERROR HY000: Window '<unnamed window>' with RANGE frame has ORDER BY expression of numeric type. INTERVAL bound value not allowed.
+PREPARE binding_named_range_ps FROM 'SELECT id,SUM(amount) OVER w AS n FROM binding_named_range WINDOW w AS (ORDER BY happened RANGE INTERVAL ? DAY PRECEDING) ORDER BY id';
+SET @binding_days=2;
+EXECUTE binding_named_range_ps USING @binding_days;
+id	n
+1	10
+2	30
+3	50
+SET @binding_days=-1;
+EXECUTE binding_named_range_ps USING @binding_days;
+ERROR HY000: frame start or end is negative or NULL or of non-integral type
+DEALLOCATE PREPARE binding_named_range_ps;
+DROP TABLE binding_named_range;

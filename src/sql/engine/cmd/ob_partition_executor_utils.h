@@ -30,6 +30,7 @@ namespace schema
 {
 struct ObPartition;
 struct ObSubPartition;
+class ObPartitionSchema;
 }
 }
 namespace sql
@@ -74,6 +75,13 @@ public:
                                        bool is_subpart);
                                        
   static int calc_range_values_exprs(ObExecContext &ctx, ObCreateIndexStmt &stmt);
+
+  static int check_list_partition_append(
+      const share::schema::ObPartitionSchema &existing, const share::schema::ObPartitionSchema &proposed);
+  static int check_list_partition_append(
+      const share::schema::ObPartition &existing, const share::schema::ObPartition &proposed);
+
+  static int check_range_partition_append(const common::ObRowkey &previous, const common::ObRowkey &current);
 
   template<typename T>
   static int check_increasing_range_value(T **array,

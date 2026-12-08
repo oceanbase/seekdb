@@ -1,0 +1,39 @@
+CREATE DATABASE command_db_defaults;
+SELECT DEFAULT_CHARACTER_SET_NAME = @@character_set_server AS default_charset,
+       DEFAULT_COLLATION_NAME = @@collation_server AS default_collation
+FROM information_schema.schemata WHERE schema_name = 'command_db_defaults';
+
+CREATE SCHEMA command_db_options DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE DATABASE IF NOT EXISTS command_db_options;
+SHOW WARNINGS;
+CREATE USER command_db_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON command_db_options.* TO command_db_reader;
+connect (limited, localhost, command_db_reader, test_password, command_db_options, $MASTER_MYPORT);
+--error 1044
+CREATE DATABASE command_db_forbidden;
+--error 1044
+ALTER DATABASE command_db_options COLLATE utf8mb4_general_ci;
+disconnect limited;
+connection default;
+
+USE command_db_options;
+SELECT @@character_set_database, @@collation_database;
+ALTER DATABASE COLLATE utf8mb4_general_ci;
+SELECT @@character_set_database, @@collation_database;
+ALTER DATABASE command_db_defaults COLLATE utf8mb4_bin;
+SELECT @@character_set_database, @@collation_database;
+SELECT DEFAULT_COLLATION_NAME FROM information_schema.schemata WHERE schema_name = 'command_db_defaults';
+
+--error 1115
+ALTER DATABASE CHARACTER SET command_unknown_charset;
+--error 1273
+ALTER DATABASE COLLATE command_unknown_collation;
+--error 1302
+ALTER DATABASE COLLATE utf8mb4_bin CHARACTER SET binary;
+--error 1253
+ALTER DATABASE CHARACTER SET utf8mb4 COLLATE 'binary';
+ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHARACTER SET utf8mb4;
+SELECT @@character_set_database, @@collation_database;
+DROP USER command_db_reader;
+DROP DATABASE command_db_defaults;
+DROP DATABASE command_db_options;

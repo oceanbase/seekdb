@@ -1,0 +1,132 @@
+CREATE TABLE ipk_plain (a INT,b INT) PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+CREATE TABLE ipk_unique (a INT NOT NULL UNIQUE,b INT) PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+CREATE TABLE ipk_heap_empty (a INT,b INT) ORGANIZATION HEAP PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+CREATE TABLE ipk_heap (a INT,b INT,PRIMARY KEY(b,a)) ORGANIZATION HEAP PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+CREATE TABLE ipk_reordered (a INT,b INT,v VARCHAR(8),PRIMARY KEY(b,a)) PARTITION BY KEY() PARTITIONS 2;
+INSERT INTO ipk_reordered VALUES(1,8,'one'),(2,1,'two'),(8,1,'eight'),(5,5,'same');
+SELECT a,b,v FROM ipk_reordered PARTITION(p0) ORDER BY a,b;
+a	b	v
+1	8	one
+2	1	two
+5	5	same
+8	1	eight
+SELECT a,b,v FROM ipk_reordered PARTITION(p1) ORDER BY a,b;
+a	b	v
+SHOW CREATE TABLE ipk_reordered;
+Table	Create Table
+ipk_reordered	CREATE TABLE `ipk_reordered` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` varchar(8) DEFAULT NULL,
+  PRIMARY KEY (`b`, `a`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by key()
+(partition `p0`,
+partition `p1`)
+CREATE TABLE ipk_explicit (a INT,b INT,v VARCHAR(8),PRIMARY KEY(b,a)) PARTITION BY KEY(a,b) PARTITIONS 2;
+INSERT INTO ipk_explicit VALUES(1,8,'one'),(2,1,'two'),(8,1,'eight'),(5,5,'same');
+SELECT a,b,v FROM ipk_explicit PARTITION(p0) ORDER BY a,b;
+a	b	v
+1	8	one
+2	1	two
+5	5	same
+8	1	eight
+SELECT a,b,v FROM ipk_explicit PARTITION(p1) ORDER BY a,b;
+a	b	v
+CREATE TABLE ipk_after (a INT,b INT,PRIMARY KEY(b,a));
+INSERT INTO ipk_after VALUES(1,8),(8,1),(5,5);
+ALTER TABLE ipk_after PARTITION BY KEY() PARTITIONS 2;
+SELECT a,b FROM ipk_after PARTITION(p0) ORDER BY a,b;
+a	b
+1	8
+5	5
+8	1
+SELECT a,b FROM ipk_after PARTITION(p1) ORDER BY a,b;
+a	b
+CREATE TABLE ipk_secondary (a INT,b INT,PRIMARY KEY(b,a)) PARTITION BY RANGE(a) SUBPARTITION BY KEY() SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(100),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near ') SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(100),PARTITION p1 VALUES LESS T' at line 1
+CREATE TABLE ipk_index_source (a INT,b INT,PRIMARY KEY(a));
+CREATE INDEX ipk_idx ON ipk_index_source(b) GLOBAL PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: A GLOBAL INDEX must include all columns in the table's partitioning function
+CREATE INDEX ipk_idx_ok ON ipk_index_source(a,b) GLOBAL PARTITION BY KEY() PARTITIONS 2;
+INSERT INTO ipk_index_source VALUES(1,8),(8,1);
+SELECT a,b FROM ipk_index_source FORCE INDEX(ipk_idx_ok) ORDER BY a,b;
+a	b
+1	8
+8	1
+CREATE TABLE ipk_implicit (a INT,b INT,PRIMARY KEY(b,a)) PARTITION BY KEY() PARTITIONS 7;
+CREATE TABLE ipk_columns (a INT,b INT,PRIMARY KEY(b,a)) PARTITION BY KEY(a,b) PARTITIONS 7;
+CREATE TABLE ipk_primary (a INT,b INT,PRIMARY KEY(b,a)) PARTITION BY KEY(b,a) PARTITIONS 7;
+INSERT INTO ipk_implicit VALUES (1,8),(2,1),(8,1),(5,5),(13,23),(7,-8),(-1,7),(42,-13),(0,0),(1,1),(27,17),(99,4);
+INSERT INTO ipk_columns SELECT * FROM ipk_implicit;
+INSERT INTO ipk_primary SELECT * FROM ipk_implicit;
+SELECT a,b FROM ipk_implicit PARTITION(p0,p1,p2) ORDER BY a,b;
+a	b
+-1	7
+13	23
+SELECT a,b FROM ipk_columns PARTITION(p0,p1,p2) ORDER BY a,b;
+a	b
+-1	7
+13	23
+SELECT a,b FROM ipk_primary PARTITION(p0,p1,p2) ORDER BY a,b;
+a	b
+-1	7
+2	1
+7	-8
+13	23
+42	-13
+99	4
+SELECT a,b FROM ipk_implicit PARTITION(p3,p4,p5,p6) ORDER BY a,b;
+a	b
+0	0
+1	1
+1	8
+2	1
+5	5
+7	-8
+8	1
+27	17
+42	-13
+99	4
+SELECT a,b FROM ipk_columns PARTITION(p3,p4,p5,p6) ORDER BY a,b;
+a	b
+0	0
+1	1
+1	8
+2	1
+5	5
+7	-8
+8	1
+27	17
+42	-13
+99	4
+SELECT a,b FROM ipk_primary PARTITION(p3,p4,p5,p6) ORDER BY a,b;
+a	b
+0	0
+1	1
+1	8
+5	5
+8	1
+27	17
+CREATE TABLE ipk_enum (e ENUM('red','blue') PRIMARY KEY) PARTITION BY KEY() PARTITIONS 3;
+INSERT INTO ipk_enum VALUES ('red'),('blue');
+SELECT e FROM ipk_enum ORDER BY e;
+e
+red
+blue
+CREATE TABLE ipk_decimal (v DECIMAL(6,2) PRIMARY KEY) PARTITION BY KEY() PARTITIONS 3;
+INSERT INTO ipk_decimal VALUES (-1.25),(1.25);
+SELECT v FROM ipk_decimal ORDER BY v;
+v
+-1.25
+1.25
+CREATE TABLE ipk_text (v VARCHAR(10) COLLATE utf8mb4_general_ci PRIMARY KEY) PARTITION BY KEY() PARTITIONS 3;
+INSERT INTO ipk_text VALUES ('a'),('b');
+SELECT v FROM ipk_text WHERE v='A';
+v
+a
+DROP TABLE ipk_reordered,ipk_explicit,ipk_after,ipk_index_source,ipk_implicit,ipk_columns,ipk_primary,ipk_enum,ipk_decimal,ipk_text;

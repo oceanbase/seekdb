@@ -1,0 +1,21 @@
+CALL binary_roundtrip(1, UNHEX('4100FF'), @data_out);
+SELECT HEX(@data_out) AS data_out, HEX(v) AS stored_bytes FROM binary_rows WHERE id = 1;
+data_out	stored_bytes
+4100FF	4100FF
+CALL binary_roundtrip(2, NULL, @data_out);
+SELECT @data_out IS NULL AS is_null, v IS NULL AS stored_null FROM binary_rows WHERE id = 2;
+is_null	stored_null
+1	1
+CALL binary_roundtrip(3, UNHEX(''), @data_out);
+SELECT LENGTH(@data_out) AS returned_size, LENGTH(v) AS stored_size FROM binary_rows WHERE id = 3;
+returned_size	stored_size
+0	0
+ROLLBACK TO SAVEPOINT before_call;
+SELECT COUNT(*) FROM binary_rows;
+COUNT(*)
+0
+ROLLBACK;
+SELECT HEX(binary_tag(X'6120','a')) AS padded, HEX(binary_tag(X'61','a')) AS exact,
+HEX(binary_tag(NULL,'a')) AS missing;
+padded	exact	missing
+006120	01	NULL

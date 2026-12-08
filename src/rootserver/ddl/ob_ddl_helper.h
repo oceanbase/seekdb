@@ -20,6 +20,15 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct SchemaChangeCatalog;
+struct ActiveDdlDatabaseCatalog
+{
+  share::schema::ObSchemaGuardWrapper &guard;
+  const common::ObString &name;
+};
+}
 namespace common
 {
 class ObMySQLProxy;
@@ -57,13 +66,13 @@ protected:
 
   int gen_object_ids_(int64_t object_cnt, share::ObIDGenerator &id_generator);
   int gen_partition_object_and_tablet_ids_(ObIArray<ObTableSchema> &table_schemas);
-  int check_constraint_name_exist_(const ObTableSchema &table_schema,
-                                   const common::ObString &constraint_name,
-                                   bool is_foreign_key,
-                                   bool &exist);
+  int admit_created_constraints_(
+      const ObTableSchema &table, const common::ObIArray<share::schema::ObConstraint> &constraints);
+  int bind_copied_constraints_(
+      const ObTableSchema &table, const common::ObString &table_name, share::ObIDGenerator &ids);
   int check_database_legitimacy_(const ObString &database_name, uint64_t &database_id);
-  int check_based_schema_objects_(
-      const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos);
+  int check_create_view_dependencies_(const obcall::ObCreateTableArg &arg);
+  int check_create_table_dependencies_(const obcall::ObCreateTableArg &arg, uint64_t replacement_id);
 
   share::schema::ObMultiVersionSchemaService *schema_service_;
   ObDDLService *ddl_service_;
@@ -72,6 +81,7 @@ protected:
   share::schema::ObSchemaGuardWrapper schema_guard_wrapper_;
 
 private:
+  friend struct sql::command::SchemaChangeCatalog;
   const char *ddl_type_;
   ObDDLSQLTransaction trans_;
   DISALLOW_COPY_AND_ASSIGN(ObDDLHelper);

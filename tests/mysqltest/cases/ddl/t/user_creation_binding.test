@@ -1,0 +1,22 @@
+CREATE USER ddl_login IDENTIFIED WITH mysql_native_password BY 'test_password',
+  ddl_other IDENTIFIED BY 'other_password' REQUIRE NONE WITH MAX_CONNECTIONS_PER_HOUR 17 MAX_USER_CONNECTIONS 3;
+SELECT user, ssl_type, max_connections, max_user_connections
+FROM mysql.user WHERE user IN ('ddl_login','ddl_other') ORDER BY user;
+--error 1396
+CREATE USER ddl_login IDENTIFIED BY 'new_password', ddl_partial IDENTIFIED BY 'partial_password';
+CREATE USER IF NOT EXISTS ddl_login IDENTIFIED BY 'new_password', ddl_optional IDENTIFIED BY 'optional_password';
+GRANT SELECT ON test.* TO ddl_login;
+connect (created_user,localhost,ddl_login,test_password,test,$MASTER_MYPORT);
+SELECT CURRENT_USER() AS account_name;
+disconnect created_user;
+connection default;
+--error 1827
+CREATE USER ddl_invalid_hash IDENTIFIED WITH mysql_native_password AS '*12';
+--error 1524
+CREATE USER ddl_invalid_plugin IDENTIFIED WITH fake_plugin BY 'test_password';
+--error 1210
+CREATE USER ddl_invalid_limit IDENTIFIED BY 'test_password' WITH MAX_USER_CONNECTIONS 1.5;
+--error 1225
+CREATE USER ddl_duplicate_tls IDENTIFIED BY 'test_password' REQUIRE CIPHER 'first' AND CIPHER 'second';
+SELECT user FROM mysql.user WHERE user LIKE 'ddl_%' ORDER BY user;
+DROP USER ddl_login, ddl_other, ddl_partial, ddl_optional;

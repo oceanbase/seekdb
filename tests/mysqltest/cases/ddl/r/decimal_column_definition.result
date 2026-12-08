@@ -1,0 +1,47 @@
+CREATE TABLE decimal_definition (v DECIMAL(5,2));
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	numeric_scale	is_nullable
+v	decimal(5,2)	5	2	YES
+CREATE TABLE bad_precision (v DECIMAL(66,31));
+ERROR 42000: Too big precision 66 specified for column 'v'. Maximum is 65.
+CREATE TABLE bad_scale (v DECIMAL(5,31));
+ERROR 42000: Too big scale 31 specified for column 'v'. Maximum is 30.
+CREATE TABLE bad_order (v DECIMAL(4,5));
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'v').
+ALTER TABLE decimal_definition ADD COLUMN z DECIMAL(0,0) UNSIGNED;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NOT NULL;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(2,3);
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'v').
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	numeric_scale	is_nullable
+v	decimal(7,3)	7	3	NO
+z	decimal(10,0) unsigned	10	0	YES
+CREATE TABLE bad_owner (absent_db.bad_table.v DECIMAL(5,2));
+ERROR 42000: Incorrect database name 'absent_db'
+ALTER TABLE decimal_definition ADD wrong_table.v DECIMAL(5,2);
+ERROR 42000: Incorrect table name 'wrong_table'
+ALTER TABLE decimal_definition ADD `amount ` DECIMAL(5,2);
+ERROR 42000: Incorrect column name 'amount '
+ALTER TABLE decimal_definition ADD decimal_definition.`金额` DECIMAL;
+SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type
+v	decimal(7,3)
+z	decimal(10,0) unsigned
+金额	decimal(10,0)
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NULL NOT NULL;
+ERROR HY000: Column 'v' definition is ambiguous. Column has both NULL and NOT NULL attributes
+ALTER TABLE decimal_definition MODIFY v DECIMAL(66,2) NULL NOT NULL;
+ERROR 42000: Too big precision 66 specified for column 'v'. Maximum is 65.
+ALTER TABLE decimal_definition MODIFY v DECIMAL(5,2);
+INSERT INTO decimal_definition(v) VALUES (NULL);
+SELECT COUNT(*) AS null_rows FROM decimal_definition WHERE v IS NULL;
+null_rows
+1
+ALTER TABLE decimal_definition ADD optional DECIMAL(5,2) NULL;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	column_default
+v	decimal(5,2)	YES	NULL
+z	decimal(10,0) unsigned	YES	NULL
+金额	decimal(10,0)	YES	NULL
+optional	decimal(5,2)	YES	NULL
+DROP TABLE decimal_definition;

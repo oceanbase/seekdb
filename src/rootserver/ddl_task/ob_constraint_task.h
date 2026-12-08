@@ -19,6 +19,15 @@
 
 #include "rootserver/ddl_task/ob_ddl_task.h"
 
+namespace oceanbase::sql::command
+{
+struct CheckRollbackWriter;
+struct ConstraintLifecycle;
+struct ConstraintSnapshotWait;
+struct ConstraintTerminal;
+struct ConstraintValidationProgress;
+}
+
 namespace oceanbase
 {
 namespace rootserver
@@ -64,12 +73,8 @@ public:
   virtual int process() override;
   virtual int64_t get_deep_copy_size() const override { return sizeof(*this); }
   virtual ObAsyncTask *deep_copy(char *buf, const int64_t buf_size) const override;
-  static int get_foreign_key_info(const share::schema::ObTableSchema *table_schema, const int64_t foreign_key_id, share::schema::ObForeignKeyInfo &fk_info);
 private:
   int check_fk_by_send_sql() const;
-  int get_column_names(const share::schema::ObTableSchema &table_schema,
-      const common::ObIArray<uint64_t> &column_ids,
-      common::ObIArray<ObString> &column_name_str) const;
   int check_fk_constraint_data_valid(
       const share::schema::ObTableSchema &child_table_schema,
       const share::schema::ObDatabaseSchema &child_database_schema,
@@ -86,6 +91,11 @@ private:
 
 class ObConstraintTask : public ObDDLTask
 {
+  friend struct sql::command::CheckRollbackWriter;
+  friend struct sql::command::ConstraintLifecycle;
+  friend struct sql::command::ConstraintSnapshotWait;
+  friend struct sql::command::ConstraintTerminal;
+  friend struct sql::command::ConstraintValidationProgress;
 public:
   ObConstraintTask();
   virtual ~ObConstraintTask() = default;
@@ -114,19 +124,15 @@ private:
   int fail();
   int succ();
   virtual int cleanup_impl() override;
-  int send_check_constraint_request();
+  int send_check_constraint_request(bool check_table_empty);
   int send_fk_constraint_request();
   int set_foreign_key_constraint_validated();
-  int check_column_is_nullable(const uint64_t column_id, bool &is_nullable) const;
   int set_check_constraint_validated();
-  int set_constraint_validated();
   int set_new_not_null_column_validate();
   int report_error_code();
-  int report_check_constraint_error_code();
-  int report_foreign_key_constraint_error_code();
   int rollback_failed_schema();
   int rollback_failed_check_constraint();
-  int rollback_failed_foregin_key();
+  int rollback_failed_foreign_key();
   int rollback_failed_add_not_null_columns();
   int set_drop_constraint_ddl_stmt_str(
       obcall::ObAlterTableArg &alter_table_arg,
@@ -134,11 +140,6 @@ private:
   int set_alter_constraint_ddl_stmt_str_for_check(
       obcall::ObAlterTableArg &alter_table_arg,
       common::ObIAllocator &allocator);
-  int set_alter_constraint_ddl_stmt_str_for_fk(
-      obcall::ObAlterTableArg &alter_table_arg,
-      common::ObIAllocator &allocator);
-  int check_replica_end(bool &is_end);
-  int check_health();
   int release_ddl_locks();
 private:
   static const int64_t OB_CONSTRAINT_TASK_VERSION = 1;

@@ -627,6 +627,7 @@ int ObLS::register_composition_log_handler_(
   if (OB_ISNULL(adapter)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(adapter->resolve_log_handler(type, handler))) {
+  } else if (handler.is_empty()) {
   } else if (OB_UNLIKELY(!handler.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
@@ -669,18 +670,17 @@ int ObLS::register_local_services_()
 {
   int ret = OB_SUCCESS;
 
-  if (OB_FAIL(register_composition_log_handler_(DBMS_SCHEDULER_LOG_BASE_TYPE))) {
-  } else if (OB_FAIL(register_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE))) {
+  if (OB_FAIL(register_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE))) {
   } else if (OB_FAIL(register_composition_log_handler_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE))) {
   } else if (OB_FAIL(register_composition_log_handler_(VEC_INDEX_SERVICE_LOG_BASE_TYPE))) {
   }
+  // The directory-cache notification is optional. It does not replay WAL
+  // or participate in checkpoints.
   logservice::ObILocalLogHandler *refresh_handler =
       ::oceanbase::share::server_service<::oceanbase::logservice::ObILocalLogHandler>();
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(refresh_handler)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(local_log_handler_set_.register_handler(
-      INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE, refresh_handler))) {
+  if (OB_SUCC(ret) && nullptr != refresh_handler &&
+      OB_FAIL(local_log_handler_set_.register_handler(
+          INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE, refresh_handler))) {
   }
   if (OB_SUCC(ret)) {
     // The vector index scheduler owns its lifecycle independently.
@@ -780,7 +780,6 @@ void ObLS::unregister_common_service_()
 
 void ObLS::unregister_local_services_()
 {
-  unregister_log_handlers_(DBMS_SCHEDULER_LOG_BASE_TYPE);
   unregister_log_handlers_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
   unregister_log_handlers_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE);
@@ -1198,7 +1197,8 @@ int ObLS::replay_get_tablet(
     const common::ObTabletID &tablet_id,
     const SCN &scn,
     const bool is_update_mds_table,
-    ObTabletHandle &handle) const
+    ObTabletHandle &handle,
+    const transaction::ObTransID *row_owner) const
 {
   int ret = OB_SUCCESS;
   ObTabletHandle tablet_handle;
@@ -1239,9 +1239,15 @@ int ObLS::replay_get_tablet(
     } else if (mds::TwoPhaseCommitState::ON_COMMIT != trans_stat) {
       if (ObTabletStatus::NORMAL == data.tablet_status_
           && data.create_commit_version_ == ObTransVersion::INVALID_TRANS_VERSION) {
-        ret = OB_EAGAIN;
-        LOG_INFO("latest transaction has not committed yet, should retry", KR(ret), K(tablet_id),
-            K(scn), "clog_checkpoint_scn", tablet->get_clog_checkpoint_scn(), K(data));
+        // The creator's backfill redo precedes the commit of this same transaction.
+        const bool own_creation = row_owner != nullptr && !is_update_mds_table
+            && data.data_type_ == ObTabletMdsUserDataType::CREATE_TABLET
+            && trans_stat < mds::TwoPhaseCommitState::ON_COMMIT && writer == mds::MdsWriter(*row_owner);
+        if (!own_creation) {
+          ret = OB_EAGAIN;
+          LOG_INFO("latest transaction has not committed yet, should retry", KR(ret), K(tablet_id),
+              K(scn), "clog_checkpoint_scn", tablet->get_clog_checkpoint_scn(), K(data));
+        }
       }
     }
   }

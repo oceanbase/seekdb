@@ -26,6 +26,10 @@
 
 namespace oceanbase
 {
+namespace blocksstable
+{
+struct ObDatumRange;
+}
 namespace storage
 {
 class ObStoreRowLockState;
@@ -40,6 +44,7 @@ struct ObMvccScanRange
   common::ObBorderFlag border_flag_;
   ObMemtableKey *start_key_;
   ObMemtableKey *end_key_;
+  const blocksstable::ObDatumRange *native_index_range_;
 
   ObMvccScanRange()
   {
@@ -51,12 +56,12 @@ struct ObMvccScanRange
     border_flag_.set_data(0);
     start_key_ = NULL;
     end_key_ = NULL;
+    native_index_range_ = nullptr;
   }
 
   bool is_valid() const
   {
-    return (NULL != start_key_
-        && NULL != end_key_);
+    return nullptr != native_index_range_ || (NULL != start_key_ && NULL != end_key_);
   }
 
   int64_t to_string(char *buf, const int64_t buf_len) const

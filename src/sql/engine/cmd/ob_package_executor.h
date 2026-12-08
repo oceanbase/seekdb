@@ -14,44 +14,16 @@
  * limitations under the License.
  */
 
-#ifndef OCEANBASE_SQL_OB_PACKAGE_EXECUTOR_H_
-#define OCEANBASE_SQL_OB_PACKAGE_EXECUTOR_H_
+#pragma once
 
-#include "lib/container/ob_vector.h"
-#include "sql/syntax.h"
-#include "share/statement/ob_stmt_type.h"
-#include "share/schema/ob_package_info.h"
-
-#define DEF_SIMPLE_EXECUTOR(name)                          \
-  class name##Executor                                     \
-  {                                                        \
-  public:                                                  \
-    name##Executor() {}                                    \
-    virtual ~name##Executor() {}                           \
-    int execute(ObExecContext &ctx, name##Stmt &stmt);     \
-  private:                                                 \
-    DISALLOW_COPY_AND_ASSIGN(name##Executor);              \
-  }
-
-namespace oceanbase
-{
-namespace sql
+namespace oceanbase::sql
 {
 class ObExecContext;
-class ObCreatePackageStmt;
-class ObDropPackageStmt;
+class PackageCommandStmt;
 
-class ObCreatePackageExecutor
+class PackageCommandExecutor
 {
 public:
-  ObCreatePackageExecutor() {}
-  virtual ~ObCreatePackageExecutor() {}
-  int execute(ObExecContext &ctx, ObCreatePackageStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreatePackageExecutor);
+  int execute(ObExecContext &ctx, PackageCommandStmt &stmt);
 };
-
-DEF_SIMPLE_EXECUTOR(ObDropPackage);
-}//namespace sql
-}//namespace oceanbase
-#endif /* OCEANBASE_SQL_OB_PACKAGE_EXECUTOR_H_ */
+} // namespace oceanbase::sql

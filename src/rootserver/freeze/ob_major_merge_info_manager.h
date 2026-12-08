@@ -31,7 +31,6 @@ namespace oceanbase
 namespace common
 {
 class ObAddr;
-class ObMySQLProxy;
 }
 namespace share
 {
@@ -55,7 +54,7 @@ public:
   virtual ~ObMajorMergeInfoManager() {}
   ObGlobalMergeManager &get_global_merge_mgr() { return global_merge_mgr_; }
   share::ObFreezeInfoManager &get_freeze_info_mgr() { return freeze_info_mgr_; }
-  int init(common::ObMySQLProxy &sql_proxy);
+  int init();
   int try_reload();
   int reload(const bool force_reload_global_info = false);
   void reset_info()
@@ -65,6 +64,7 @@ public:
   };
 
   int set_freeze_info(const ObMajorFreezeReason freeze_reason);
+  int publish_storage_freeze(const ObMajorFreezeReason freeze_reason);
 
   int renew_snapshot_gc_scn(share::SCN &new_snapshot_gc_scn);
   int try_gc_freeze_info();
@@ -81,9 +81,6 @@ private:
   int generate_frozen_scn(
       const share::SCN &snapshot_gc_scn,
       share::SCN &new_frozen_scn);
-  int get_schema_version(
-      const share::SCN &frozen_scn,
-      int64_t &schema_version) const;
 
   int inner_get_min_freeze_info(share::ObFreezeInfo &frozen_status);
 

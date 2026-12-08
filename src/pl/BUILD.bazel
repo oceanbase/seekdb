@@ -44,6 +44,7 @@ cc_library(
     deps = [
         ":pl_interface",
         "//rust:config_headers",
+        "//rust:pl_runtime_headers",
         "//src/oblib:oblib_foundation",
         "//src/sql:sql_runtime_interface",
     ],
@@ -127,7 +128,6 @@ _PL_RUNTIME_DEPS = [
     "//src/query:query_api_interface",
     "//src/query:root_command_service",
     "//src/share:local_ddl_serial_call",
-    "//src/query:scheduler_interface",
     "//src/sql:sql_runtime_interface",
 ] + _PL_RUNTIME_SHARE_HEADER_DEPS
 
@@ -147,7 +147,10 @@ grouped_unity_cc_library(
     name = "pl_runtime",
     local_defines = RELEASE_LOCAL_DEFINES,
     unity_groups = _PL_RUNTIME_UNITY_GROUPS,
-    implementation_deps = _PL_RUNTIME_NON_OBLIB_DEPS + ["//rust:config_headers"] + [
+    implementation_deps = _PL_RUNTIME_NON_OBLIB_DEPS + [
+        "//rust:config_headers",
+        "//rust:pl_runtime_headers",
+    ] + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
         "//src/oblib:oblib_collections_primitives",
@@ -163,13 +166,6 @@ grouped_unity_cc_library(
     split_unity_groups = True,
     features = ["layering_check"],
     tags = ["manual"],
-)
-
-cc_library(
-    name = "syspack_source",
-    srcs = ["//src/share/inner_table/sys_package:bazel_generated/syspack/syspack_source.cpp"],
-    tags = ["manual"],
-    visibility = ["//src/observer:__pkg__"],
 )
 
 cc_library(

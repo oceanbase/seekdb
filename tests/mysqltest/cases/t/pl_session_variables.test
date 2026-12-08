@@ -1,0 +1,180 @@
+--disable_query_log
+CREATE TABLE prepared_rows (id BIGINT PRIMARY KEY);
+CREATE TABLE dynamic_source (id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO dynamic_source VALUES (9, 27);
+DELIMITER //;
+CREATE PROCEDURE set_session_values(IN n BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE value_to_store BIGINT DEFAULT 0;
+  WHILE value_to_store < n DO
+    SET value_to_store = value_to_store + 1;
+  END WHILE;
+  SET @pl_double = value_to_store * 2, @pl_original = value_to_store;
+  SELECT @pl_double + @pl_original INTO total;
+END//
+CREATE PROCEDURE prepared_write(IN n BIGINT, OUT row_count BIGINT)
+BEGIN
+  DECLARE next_id BIGINT DEFAULT 0;
+  WHILE next_id < n DO
+    SET next_id = next_id + 1;
+  END WHILE;
+  SET @prepared_sql = 'INSERT INTO prepared_rows VALUES (?)';
+  SET @bound_id = next_id;
+  PREPARE write_row FROM @prepared_sql;
+  EXECUTE write_row USING @bound_id;
+  DEALLOCATE PREPARE write_row;
+  SELECT COUNT(*) INTO row_count FROM prepared_rows;
+END//
+CREATE PROCEDURE dynamic_into(IN n BIGINT, OUT seen BIGINT)
+BEGIN
+  DECLARE key_to_find BIGINT DEFAULT 0;
+  WHILE key_to_find < n DO
+    SET key_to_find = key_to_find + 1;
+  END WHILE;
+  SET @dynamic_value = (SELECT value FROM dynamic_source WHERE id = key_to_find);
+  SELECT @dynamic_value INTO seen;
+END//
+CREATE PROCEDURE dynamic_compound(IN n BIGINT, OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1242 SET caught = 1242;
+  SET @before_query = 10,
+      @dynamic_value = (SELECT value FROM dynamic_source WHERE id >= n AND id >= n),
+      @after_query = 20;
+  SET caught = 0;
+END//
+CREATE PROCEDURE set_user_expression(IN amount DECIMAL(8,3))
+BEGIN
+  SET @calculated = COALESCE(@source_amount, amount) + amount,
+      @formatted = CONCAT(@calculated, '!');
+END//
+CREATE PROCEDURE set_numeric_expression(IN amount DECIMAL(8,3))
+BEGIN
+  SET @expression_total = amount + 0.250, @expression_division = amount / 3;
+END//
+CREATE PROCEDURE set_system_query(OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1232 SET caught = 1232;
+  SET caught = 0;
+  SET SESSION sql_select_limit = (SELECT 4);
+END//
+CREATE PROCEDURE set_nested_expression(IN selector INT, IN amount DECIMAL(8,3))
+BEGIN
+  SET @selected = CASE WHEN selector = 1 THEN 10 / selector ELSE 10 / (selector + 2) END,
+      @cast_result = CAST(amount / 3 AS DECIMAL(8,4));
+END//
+CREATE PROCEDURE set_nested_session_rhs(IN amount DECIMAL(8,3), OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1232 SET caught = 1232;
+  SET @chosen = CASE WHEN @context_gate = 1 THEN amount / 3 ELSE 0 END,
+      @joined = CONCAT(amount / 3, ':', @context_gate);
+  SET caught = 0;
+  SET sql_select_limit = CAST(amount / 3 + @context_gate AS UNSIGNED);
+END//
+CREATE PROCEDURE set_nested_typed_rhs(IN amount DECIMAL(8,3), OUT seen DECIMAL(14,6))
+BEGIN
+  DECLARE initialized DECIMAL(14,6) DEFAULT CASE WHEN @context_gate = 1 THEN amount / 3 ELSE 0 END;
+  SET seen = CAST(initialized / 3 + @context_gate AS DECIMAL(14,6));
+END//
+CREATE FUNCTION return_nested_typed_rhs(amount DECIMAL(8,3)) RETURNS DECIMAL(14,6)
+BEGIN
+  RETURN CASE WHEN @context_gate = 1 THEN amount / 3 ELSE 0.250 END;
+END//
+CREATE PROCEDURE set_direct_typed_rhs(IN amount DECIMAL(8,3), OUT seen DECIMAL(5,2))
+BEGIN
+  SET seen = CAST(amount / 3 AS DECIMAL(5,2));
+END//
+CREATE FUNCTION return_direct_typed_rhs(amount DECIMAL(8,3)) RETURNS DECIMAL(14,6)
+BEGIN
+  RETURN CAST(ABS(amount / 3 - 3) AS DECIMAL(14,6));
+END//
+CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
+BEGIN
+  DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
+  SET base = COALESCE(@source_amount, 0) + base;
+  SET result = base, branch = 0;
+  IF COALESCE(@gate, 0) > 0 AND result > 0 THEN
+    SET branch = 1;
+  END IF;
+END//
+DELIMITER ;//
+SET @pl_double = NULL, @pl_original = NULL;
+--enable_query_log
+CALL set_session_values(40, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+CALL set_session_values(NULL, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+START TRANSACTION;
+CALL prepared_write(12, @pl_count);
+SELECT @pl_count, id FROM prepared_rows;
+ROLLBACK;
+SELECT COUNT(*) FROM prepared_rows;
+CALL dynamic_into(9, @seen);
+SELECT @dynamic_value, @seen;
+CALL dynamic_into(10, @seen);
+SELECT @dynamic_value, @seen;
+--disable_query_log
+INSERT INTO dynamic_source VALUES (11, 33);
+--enable_query_log
+SET @before_query = 1, @dynamic_value = 2, @after_query = 3, @caught = 4;
+--error 1242
+CALL dynamic_compound(0, @caught);
+SELECT @before_query, @dynamic_value, @after_query, @caught;
+SET @source_amount = NULL;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
+SET @source_amount = 1.125;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
+CALL set_numeric_expression(8.005);
+SELECT @expression_total, @expression_division, @expression_total = 8.255 AS exact_total;
+--disable_query_log
+SET SESSION sql_select_limit = 41;
+--enable_query_log
+CALL set_system_query(@caught);
+SELECT @caught, @@session.sql_select_limit;
+--disable_query_log
+SET SESSION sql_select_limit = DEFAULT;
+SET SESSION div_precision_increment = 6;
+--enable_query_log
+CALL set_nested_expression(0, 8.005);
+SELECT @selected, @cast_result;
+CALL set_nested_expression(-2, NULL);
+SELECT @selected, @cast_result;
+--disable_query_log
+SET SESSION div_precision_increment = DEFAULT;
+SET SESSION sql_select_limit = 41;
+SET @context_gate = 1;
+--enable_query_log
+CALL set_nested_session_rhs(8.005, @caught);
+SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
+CALL set_nested_typed_rhs(8.005, @typed_value);
+SELECT @typed_value, return_nested_typed_rhs(8.005) AS returned;
+CALL set_direct_typed_rhs(8000.005, @typed_value);
+SELECT @typed_value, return_direct_typed_rhs(8.005) AS returned;
+--disable_query_log
+SET SESSION sql_select_limit = DEFAULT;
+--enable_query_log
+SET @source_amount = NULL, @gate = NULL;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+SET @source_amount = 1.125, @gate = 1;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+--disable_query_log
+DROP PROCEDURE set_session_values;
+DROP PROCEDURE prepared_write;
+DROP PROCEDURE dynamic_into;
+DROP PROCEDURE dynamic_compound;
+DROP PROCEDURE set_user_expression;
+DROP PROCEDURE set_numeric_expression;
+DROP PROCEDURE set_system_query;
+DROP PROCEDURE set_nested_expression;
+DROP PROCEDURE set_nested_session_rhs;
+DROP PROCEDURE set_nested_typed_rhs;
+DROP FUNCTION return_nested_typed_rhs;
+DROP PROCEDURE set_direct_typed_rhs;
+DROP FUNCTION return_direct_typed_rhs;
+DROP PROCEDURE read_session_projection;
+DROP TABLE prepared_rows;
+DROP TABLE dynamic_source;
+--enable_query_log

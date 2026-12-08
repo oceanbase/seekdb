@@ -16,12 +16,12 @@
 
 #include "rust/config.h"
 #include "observer/ai_service/ob_ai_service_proxy.h"
+#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_share_util.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_max_id_fetcher.h"
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
-#include "observer/ob_inner_sql_connection.h"
 #include "common/ob_timeout_ctx.h"
 #include "lib/utility/ob_utility.h"
 

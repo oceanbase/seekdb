@@ -31,7 +31,6 @@ class ObInnerSQLResult;
 namespace sql
 {
 class ObExecContext;
-class ObSql;
 class ObPhysicalPlan;
 class ObSQLSessionInfo;
 class ObExecStatCollector

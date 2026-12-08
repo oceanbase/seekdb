@@ -18,6 +18,7 @@
 
 #include "ob_tablet_autoincrement_service.h"
 #include "common/ob_timeout_ctx.h"
+#include "lib/worker.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ob_tablet_autoinc_seq_service.h"
 #include "storage/ls/ob_ls.h"
@@ -152,8 +153,9 @@ int ObTabletAutoincMgr::fetch_new_range(const ObTabletAutoincParam &param,
     const uint64_t range_size = MAX(cache_size_, param.auto_increment_cache_size_);
     bool finish = false;
     for (int64_t retry_times = 0; OB_SUCC(ret) && !finish; retry_times++) {
-      const int64_t timeout = THIS_WORKER.is_timeout_ts_valid()
-          ? THIS_WORKER.get_timeout_remain() : OB_DEFAULT_RPC_TIMEOUT;
+      auto *worker = lib::Worker::self_;
+      const int64_t timeout = worker != nullptr && worker->is_timeout_ts_valid()
+          ? worker->get_timeout_remain() : OB_DEFAULT_RPC_TIMEOUT;
       if (OB_FAIL(storage::ObTabletAutoincSeqService::get_instance().fetch_tablet_autoinc_seq_cache(
           tablet_id, range_size, interval))) {
       } else {
@@ -164,7 +166,7 @@ int ObTabletAutoincMgr::fetch_new_range(const ObTabletAutoincParam &param,
         // the next loop can retry the local log submission.
         if (OB_UNLIKELY(timeout <= 0)) {
           ret = OB_TIMEOUT;
-        } else if (OB_FAIL(THIS_WORKER.check_status())) {
+        } else if (OB_FAIL(worker != nullptr ? worker->check_status() : OB_SUCCESS)) {
         } else {
           interval.reset();
           ob_usleep<common::ObWaitEventIds::STORAGE_AUTOINC_FETCH_RETRY_SLEEP>(RETRY_INTERVAL);

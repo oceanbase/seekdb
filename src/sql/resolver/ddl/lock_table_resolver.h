@@ -18,10 +18,15 @@
 
 namespace oceanbase::sql {
 
+namespace command { struct TableLockCompiler; }
+
 class LockTableResolver : public ObDMLResolver {
 public:
   explicit LockTableResolver(ObResolverParams &params) : ObDMLResolver(params) {}
   int resolve(const peg::Node &node);
+
+private:
+  friend struct command::TableLockCompiler;
 };
 
 }

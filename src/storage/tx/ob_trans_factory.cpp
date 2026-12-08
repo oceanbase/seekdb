@@ -47,9 +47,10 @@ ObTxCtx *ObTxCtxFactory::alloc(TxCtxCache *cache)
     tmp_ret = OB_TRANS_CTX_COUNT_REACH_LIMIT;
   } else {
     if (nullptr == cache) {
-      sql::ObSQLSessionInfo *session = THIS_WORKER.get_session();
-      cache = static_cast<TxCtxCache *>(
-          query::ObSessionAccess::get_tx_ctx_cache(session, true));
+      auto *session = lib::Worker::registered_session();
+      if (session != nullptr) {
+        cache = static_cast<TxCtxCache *>(query::ObSessionAccess::get_tx_ctx_cache(session, true));
+      }
     }
     if (nullptr != cache) {
       ctx = cache->alloc();

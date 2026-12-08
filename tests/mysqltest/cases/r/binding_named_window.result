@@ -1,0 +1,18 @@
+CREATE TABLE binding_named (id INT PRIMARY KEY, grp INT);
+INSERT INTO binding_named VALUES (1,1),(2,1),(3,2);
+SELECT id,ROW_NUMBER() OVER W1 AS rn FROM binding_named
+WINDOW w1 AS (w2 ORDER BY id), W2 AS (PARTITION BY grp) ORDER BY id;
+id	rn
+1	1
+2	2
+3	1
+SELECT ROW_NUMBER() OVER (w ORDER BY grp) FROM binding_named WINDOW w AS (ORDER BY id);
+ERROR HY000: Window '<unnamed window>' cannot inherit 'w' since both contain an ORDER BY clause
+SELECT ROW_NUMBER() OVER w FROM binding_named WINDOW w AS (w2), w2 AS (w);
+ERROR 0A000: circle ref window not supported
+SELECT ROW_NUMBER() OVER w FROM binding_named
+WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1);
+ERROR 42S22: Unknown column 'missing' in 'none'
+SELECT ABS(grp),ROW_NUMBER() OVER w FROM binding_named WINDOW w AS (ORDER BY id), W AS (w);
+ERROR 0A000: duplicate window name not supported
+DROP TABLE binding_named;

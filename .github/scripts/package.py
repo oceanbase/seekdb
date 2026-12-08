@@ -214,7 +214,7 @@ def build():
     if os.environ["PACKAGE_OS"] == "macos":
         subprocess.run(["sysctl", "hw.ncpu", "hw.memsize", "vm.swapusage"], check=False)
     try:
-        run(arguments + ["//src/observer:seekdb", "//src/share/inner_table/sys_package:syspack_release"])
+        run(arguments + ["//src/observer:seekdb"])
     finally:
         if os.environ["PACKAGE_OS"] == "macos":
             subprocess.run(["sysctl", "vm.swapusage"], check=False)

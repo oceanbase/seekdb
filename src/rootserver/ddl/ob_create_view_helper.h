@@ -19,6 +19,11 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct ViewGenerationCatalog;
+struct ViewPersistenceCatalog;
+}
 namespace share
 {
 namespace schema
@@ -47,21 +52,10 @@ protected:
   virtual int check_schemas_() override;
   int check_view_name_();
   int fetch_view_dependencies_();
-  int check_view_dependencies_();
   virtual int generate_schemas_() override;
-  int drop_schemas_();
-  int drop_trigger_schemas_();
-  int drop_obj_privs_();
-  int modify_obj_status_();
   int drop_table_();
-  int create_schemas_();
   int create_table_();
   int print_view_expanded_definition_();
-  int insert_schema_object_dependency_();
-  int check_max_dependency_version_(const common::ObIArray<uint64_t> &obj_ids,
-                                    const common::ObIArray<ObSchemaIdVersion> &versions);
-  int restore_obj_privs_();
-  int handle_error_info_();
   virtual int operate_schemas_() override;
   virtual int construct_and_adjust_result_(int ret) override;
 protected:
@@ -78,6 +72,8 @@ protected:
   ObArray<ObObjPriv> obj_privs_;
   ObArray<std::pair<ObRawObjPrivArray, ObRawObjPrivArray>> raw_obj_privs_;
 private:
+  friend struct sql::command::ViewGenerationCatalog;
+  friend struct sql::command::ViewPersistenceCatalog;
   DISALLOW_COPY_AND_ASSIGN(ObCreateViewHelper);
 };
 

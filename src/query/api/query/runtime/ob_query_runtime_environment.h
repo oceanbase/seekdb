@@ -18,7 +18,6 @@
 #define OCEANBASE_QUERY_RUNTIME_OB_QUERY_RUNTIME_ENVIRONMENT_H_
 
 #include <cstdint>
-#include <functional>
 
 namespace oceanbase
 {
@@ -33,15 +32,11 @@ public:
   virtual int64_t network_speed_bytes_per_second() const = 0;
   virtual bool server_stopped() = 0;
   virtual bool server_has_tenant() const = 0;
-  virtual void request_ctas_cleanup() = 0;
   virtual int check_current_tenant_available() const = 0;
   virtual int get_current_tenant_cpu(double &min_cpu, double &max_cpu) const = 0;
   virtual int get_current_tenant_min_worker_count(int64_t &worker_count) const = 0;
   virtual int get_current_worker_unit_min_cpu(double &min_cpu) const = 0;
   virtual int64_t current_query_start_time() const = 0;
-  virtual int submit_px_task(
-      int64_t group_id,
-      const std::function<void(bool)> &task) const = 0;
 };
 
 inline uint64_t query_cpu_frequency_khz(
@@ -81,20 +76,6 @@ inline bool query_server_has_tenant(
     const ObIQueryRuntimeEnvironment &environment)
 {
   return environment.server_has_tenant();
-}
-
-inline void request_query_ctas_cleanup(
-    ObIQueryRuntimeEnvironment &environment)
-{
-  environment.request_ctas_cleanup();
-}
-
-inline void request_query_ctas_cleanup(
-    ObIQueryRuntimeEnvironment *environment)
-{
-  if (nullptr != environment) {
-    environment->request_ctas_cleanup();
-  }
 }
 
 } // namespace query

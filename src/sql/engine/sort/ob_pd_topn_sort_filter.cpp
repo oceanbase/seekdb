@@ -22,7 +22,7 @@
 #include "sql/engine/expr/ob_expr_topn_filter.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 #include "share/ob_server_struct.h"
-#include "sql/ob_sql.h"
+#include "sql/engine/ob_exec_context.h"
 
 namespace oceanbase
 {

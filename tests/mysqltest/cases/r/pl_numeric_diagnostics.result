@@ -1,0 +1,4 @@
+CALL numeric_conditions(@first, @second, @third);
+SELECT @first, @second, @third;
+@first	@second	@third
+64001	64001	64001.00

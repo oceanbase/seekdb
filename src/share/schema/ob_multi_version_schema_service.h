@@ -29,6 +29,9 @@
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/schema/ob_ddl_epoch.h"
 
+namespace oceanbase::storage_io { class EngineRuntime; }
+namespace oceanbase::table_access { class CatalogRefreshStorage; }
+
 namespace oceanbase
 {
 namespace obcall
@@ -49,7 +52,7 @@ namespace share
 namespace schema
 {
 
-class ObSchemaPublishSignal;
+class CatalogPublicationSignal;
 
 class ObISchemaRefreshScheduler
 {
@@ -147,7 +150,8 @@ public:
       const int64_t init_version_count,
       ObSchemaService &schema_backend,
       ObISchemaRefreshScheduler &schema_refresh_scheduler,
-      ObSchemaPublishSignal &schema_publish_signal);
+      CatalogPublicationSignal &schema_publish_signal,
+      const ObSysVariableSchema &startup_variables);
 
 
   /*--------------------- get schema guard --------------------*/
@@ -264,16 +268,13 @@ public:
   // new schema refresh interface
   int refresh_and_add_schema(bool check_bootstrap = false,
                              common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
+  int publish_local_schema_refresh(bool increment_sequence, int64_t &refreshed_version);
   // Trigger an asynchronous refresh task and wait for the refresh result
   int async_refresh_schema(const int64_t schema_version);
   int add_schema(const bool force_add = false);
 
   int try_eliminate_schema_mgr();
 
-  int get_schema_version_by_timestamp(
-      const ObRefreshSchemaStatus &schema_status,
-      int64_t timestamp,
-      int64_t &schema_version);
   int cal_purge_need_timeout(
       const obcall::ObPurgeRecycleBinArg &purge_recyclebin_arg,
       int64_t &cal_timeout);
@@ -296,11 +297,15 @@ protected:
   virtual int update_schema_cache(const share::schema::ObSysVariableSchema &schema) override;
 
 private:
+  friend class storage_io::EngineRuntime;
+  friend class table_access::CatalogRefreshStorage;
+
   // check inner stat
   bool check_inner_stat() const;
+  int resolve_runtime_baseline(int64_t &version);
 
   int init_original_schema();
-  int init_system_runtime_user_schema();
+  int init_system_runtime_user_schema(const ObSysVariableSchema &startup_variables);
 
   int refresh_runtime_schema(common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
 
@@ -376,7 +381,7 @@ private:
 
   bool init_;
   ObISchemaRefreshScheduler *schema_refresh_scheduler_;
-  ObSchemaPublishSignal *schema_publish_signal_;
+  CatalogPublicationSignal *schema_publish_signal_;
   mutable lib::ObMutex schema_refresh_mutex_;//assert only one thread can refresh schema
   ObSchemaCache schema_cache_;
   ObSchemaMgrCache schema_mgr_cache_;

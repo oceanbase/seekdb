@@ -81,6 +81,7 @@ grouped_unity_cc_library(
         ":optimizer_internal_headers",
         "//rust:fulltext_headers",
         "//rust:config_headers",
+        "//rust:pl_runtime_headers",
         "//src/data_plane:optimizer_storage_service",
         "//src/data_plane:parallel_range_task_planner",
         "//src/sql:sql_runtime_internal_headers",

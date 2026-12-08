@@ -9,7 +9,7 @@
     "LICENSE"
   ],
   "redistribution": "Retain the upstream license text and copyright notices.",
-  "evidence": "Cargo.lock checksum 0aad070be5b63aa72103f2fcdd70a83adbd5e90112ce5b574171ff1c65501773; rust/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
+  "evidence": "Cargo.lock checksum 0aad070be5b63aa72103f2fcdd70a83adbd5e90112ce5b574171ff1c65501773; rust/sql/parser/Cargo.toml; checksum-verified upstream crate archive",
   "shipped_in": [
     "engine"
   ]

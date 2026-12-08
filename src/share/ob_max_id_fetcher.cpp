@@ -19,6 +19,8 @@
 #include "share/ob_max_id_fetcher.h"
 #include <inttypes.h>
 
+#include "common/mysqlclient/ob_mysql_transaction.h"
+#include "share/schema/ob_schema_utils.h"
 #include "share/ob_sql_client_decorator.h"
 #include "share/ob_max_id_cache.h"
 

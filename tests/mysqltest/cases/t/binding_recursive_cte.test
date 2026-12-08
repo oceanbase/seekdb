@@ -1,0 +1,63 @@
+CREATE TABLE recursive_seed (n INT PRIMARY KEY, stop_at INT);
+INSERT INTO recursive_seed VALUES (1, 4);
+
+SET ob_enable_plan_cache=OFF;
+WITH RECURSIVE limits AS (SELECT stop_at FROM recursive_seed),
+seq(n) AS (SELECT n FROM recursive_seed
+UNION ALL SELECT seq.n+1 FROM seq JOIN limits ON seq.n<limits.stop_at)
+SELECT a.n,b.n AS next_n FROM seq a JOIN seq b ON b.n=a.n+1 ORDER BY a.n;
+WITH RECURSIVE seq AS (SELECT n FROM recursive_seed
+UNION ALL SELECT r.n+1 FROM seq r WHERE r.n<3)
+SELECT seq.* FROM seq ORDER BY n;
+WITH RECURSIVE seq(n) AS (SELECT NULL UNION ALL SELECT n FROM seq WHERE n IS NOT NULL)
+SELECT n FROM seq;
+WITH RECURSIVE copy_of_seed AS (SELECT n FROM recursive_seed)
+SELECT n FROM copy_of_seed ORDER BY n;
+WITH RECURSIVE seq(n) AS (SELECT 1 AS anchor_name
+UNION ALL SELECT n+1 FROM seq WHERE n<3 ORDER BY anchor_name DESC)
+SELECT n FROM seq ORDER BY n;
+WITH RECURSIVE seq AS
+(SELECT d.n FROM (WITH seq AS (SELECT n FROM recursive_seed) SELECT n FROM seq) d)
+SELECT n FROM seq ORDER BY n;
+
+--error 1054
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT n+1 FROM seq WHERE n<3 ORDER BY n DESC)
+SELECT n FROM seq ORDER BY n;
+--error 3573
+WITH RECURSIVE seq(n) AS (SELECT n+1 FROM seq WHERE n<4) SELECT n FROM seq;
+--error 3574
+WITH RECURSIVE seq(n) AS (SELECT n FROM seq UNION ALL SELECT 1) SELECT n FROM seq;
+--error 1235
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION SELECT n+1 FROM seq WHERE n<4) SELECT n FROM seq;
+--error 3576
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT s.n+1 FROM recursive_seed t LEFT JOIN seq s ON s.n=t.n)
+SELECT n FROM seq;
+--error 3577
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT n+1 FROM (SELECT n FROM seq WHERE n<4) t)
+SELECT n FROM seq;
+--error 3577
+WITH RECURSIVE seq(n) AS
+(SELECT n FROM (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4) t)
+SELECT n FROM seq;
+--error 5762
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT a.n+1 FROM seq a JOIN seq b ON a.n=b.n WHERE a.n<4)
+SELECT n FROM seq;
+--error 1353
+WITH RECURSIVE seq(n,m) AS (SELECT 1 UNION ALL SELECT n+1,2 FROM seq WHERE n<4)
+SELECT n FROM seq;
+--error 1222
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1,2 FROM seq WHERE n<4)
+SELECT n FROM seq;
+
+SET ob_enable_plan_cache=ON;
+PREPARE recursive_query FROM 'WITH RECURSIVE seq(n) AS (SELECT n FROM recursive_seed UNION ALL SELECT n+1 FROM seq WHERE n<?) SELECT n FROM seq ORDER BY n LIMIT ?';
+SET @bound=4,@count=3;
+EXECUTE recursive_query USING @bound,@count;
+SET @bound=2,@count=5;
+EXECUTE recursive_query USING @bound,@count;
+DEALLOCATE PREPARE recursive_query;
+DROP TABLE recursive_seed;

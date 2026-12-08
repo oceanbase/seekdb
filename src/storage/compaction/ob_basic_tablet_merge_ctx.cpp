@@ -32,7 +32,6 @@
 #include "storage/compaction/filter/ob_mds_info_compaction_filter.h"
 #include "storage/truncate_info/ob_mds_info_distinct_mgr.h"
 #include "storage/compaction/ob_sstable_merge_info_mgr.h"
-#include "share/truncate_info/ob_truncate_info_util.h"
 
 namespace oceanbase
 {

@@ -1,0 +1,24 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE TABLE target_rows (
+  id BIGINT PRIMARY KEY,
+  before_text VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+  after_text VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+  before_number BIGINT UNSIGNED, after_number BIGINT UNSIGNED,
+  before_date DATE, after_date DATE
+);
+DELIMITER //;
+CREATE TRIGGER write_before_insert BEFORE INSERT ON target_rows FOR EACH ROW
+BEGIN
+  SET NEW.after_text = NEW.before_text;
+  SET NEW.after_number = NEW.before_number;
+  SET NEW.after_date = NEW.before_date;
+END//
+DELIMITER ;//
+--enable_query_log
+INSERT INTO target_rows (id,before_text,before_number,before_date,after_text)
+VALUES (1,'值',18446744073709551615,'2024-02-29','old value'),(2,NULL,NULL,NULL,'overwritten');
+SELECT id, after_text, after_number, after_date FROM target_rows ORDER BY id;
+--disable_query_log
+DROP TABLE target_rows;
+--enable_query_log

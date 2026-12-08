@@ -1,0 +1,14 @@
+CREATE TABLE alter_wait_index_table (id INT PRIMARY KEY, k INT);
+INSERT INTO alter_wait_index_table VALUES (1, 10);
+ALTER SYSTEM SET debug_sync_timeout = '30s';
+SET ob_global_debug_sync = 'CREATE_INDEX_WAIT_TRANS_END SIGNAL alter_wait_index_started WAIT_FOR alter_wait_index_release EXECUTE 1';
+ALTER TABLE alter_wait_index_table ADD INDEX alter_wait_index_k (k);
+SET ob_global_debug_sync = 'now WAIT_FOR alter_wait_index_started';
+ERROR 70100: Query execution was interrupted
+SET ob_global_debug_sync = 'now SIGNAL alter_wait_index_release';
+SET ob_global_debug_sync = 'RESET';
+SELECT id, k FROM alter_wait_index_table;
+id	k
+1	10
+DROP TABLE alter_wait_index_table;
+ALTER SYSTEM SET debug_sync_timeout = 0;

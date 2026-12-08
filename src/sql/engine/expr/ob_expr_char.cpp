@@ -18,6 +18,7 @@
 
 #include "ob_expr_char.h"
 #include "sql/engine/ob_exec_context.h"
+#include "rust/sql_binding.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -67,7 +68,7 @@ int ObExprChar::calc_result_typeN(ObExprResType &type, ObExprResType *types, int
       types[i].set_calc_type(ObIntType);
     }
     ObExprOperator::calc_result_flagN(type, types, param_num);
-    type.set_length(static_cast<ObLength>(param_num * 4 - 4));
+    type.set_length(binding::character_constructor_width(param_num - 1));
   }
   return ret;
 }

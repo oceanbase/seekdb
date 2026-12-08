@@ -1,0 +1,118 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+DELIMITER //;
+CREATE PROCEDURE strict_d(IN input_value DECIMAL(12,4), OUT output_value DECIMAL(5,2))
+BEGIN
+  DECLARE decimal_value DECIMAL(5,2);
+  SET decimal_value = input_value;
+  SET output_value = decimal_value;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+DELIMITER //;
+CREATE PROCEDURE relaxed_d(IN input_value DECIMAL(12,4), OUT output_value DECIMAL(5,2))
+BEGIN
+  DECLARE decimal_value DECIMAL(5,2);
+  SET decimal_value = input_value;
+  SET output_value = decimal_value;
+END//
+DELIMITER ;//
+--enable_query_log
+SET @decimal_input = 1.236;
+CALL strict_d(@decimal_input, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL strict_d(12.3450, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL strict_d(-12.3450, @number);
+SHOW WARNINGS;
+SELECT @number;
+--error 1264
+CALL strict_d(999.9950, @number);
+SHOW WARNINGS;
+CALL strict_d(NULL, @number);
+SHOW WARNINGS;
+SELECT @number;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CALL relaxed_d(@decimal_input, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL relaxed_d(12.3450, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL relaxed_d(999.9950, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL relaxed_d(-999.9950, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL relaxed_d(NULL, @number);
+SHOW WARNINGS;
+SELECT @number;
+--disable_query_log
+DROP PROCEDURE strict_d;
+DROP PROCEDURE relaxed_d;
+SET sql_mode = @saved_mode;
+DELIMITER //;
+CREATE PROCEDURE decimal_flow(IN choice DECIMAL(5,2), OUT seen DECIMAL(5,2))
+BEGIN
+  DECLARE stage DECIMAL(5,2) DEFAULT 0;
+  SET seen = 0;
+  WHILE stage < 2 DO
+    BEGIN
+      DECLARE scratch DECIMAL(5,2);
+      IF scratch <=> NULL THEN
+        IF stage = 0 THEN SET seen = 1;
+        ELSEIF choice THEN SET seen = choice;
+        ELSE SET seen = 2;
+        END IF;
+      ELSE SET seen = 99;
+      END IF;
+      SET scratch = 25;
+      IF stage = 0 THEN SET stage = 1;
+      ELSE SET stage = 2;
+      END IF;
+    END;
+  END WHILE;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL decimal_flow(5.50, @seen);
+SELECT @seen;
+CALL decimal_flow(0, @seen);
+SELECT @seen;
+CALL decimal_flow(NULL, @seen);
+SELECT @seen;
+--disable_query_log
+DROP PROCEDURE decimal_flow;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE FUNCTION narrow_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC RETURN amount;
+DELIMITER //;
+CREATE FUNCTION conditional_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC
+BEGIN
+  IF amount > 0 THEN
+    RETURN amount;
+  END IF;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+CREATE FUNCTION relaxed_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC RETURN amount;
+--enable_query_log
+SELECT narrow_return(12.3456) AS rounded, narrow_return(NULL) AS missing;
+--error 1264
+SELECT narrow_return(999.995);
+SELECT conditional_return(12.3456) AS rounded;
+--error 1321
+SELECT conditional_return(-1);
+SELECT relaxed_return(999.995) AS clamped;
+--disable_query_log
+DROP FUNCTION narrow_return;
+DROP FUNCTION conditional_return;
+DROP FUNCTION relaxed_return;
+SET sql_mode = @saved_mode;
+--enable_query_log

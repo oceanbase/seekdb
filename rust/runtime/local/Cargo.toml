@@ -1,0 +1,13 @@
+[package]
+name = "local"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+file-io = { path = "../../storage/file-io", features = ["cxx"] }
+kv = { path = "../../storage/kv" }
+cxx = "1"

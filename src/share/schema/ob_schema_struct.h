@@ -42,6 +42,11 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct PartitionSchemaFormatCatalog;
+}
+
 namespace common
 {
 class ObIAllocator;
@@ -1100,7 +1105,6 @@ typedef enum {
   COLUMN_PRIV = 42,
   AI_MODEL_SCHEMA = 45,
   OBJ_MYSQL_PRIV = 47,
-  PROPERTY_GRAPH_SCHEMA = 48,
   ///<<< add schema type before this line
   OB_MAX_SCHEMA
 } ObSchemaType;
@@ -1249,8 +1253,7 @@ enum ObDependencyTableType
   DEPENDENCY_PACKAGE_BODY = 8,
   RESERVED_DEPENDENCY_10 = 10,
   RESERVED_DEPENDENCY_16 = 16,
-  DEPENDENCY_TRIGGER = 17,
-  DEPENDENCY_PROPERTY_GRAPH = 18
+  DEPENDENCY_TRIGGER = 17
 };
 
 enum class ObObjectType {
@@ -1335,9 +1338,6 @@ struct ObSchemaObjVersion
       case DEPENDENCY_OUTLINE:
         ret_type = OUTLINE_SCHEMA;
         break;
-      case DEPENDENCY_PROPERTY_GRAPH:
-        ret_type = PROPERTY_GRAPH_SCHEMA;
-        break;
       case DEPENDENCY_TRIGGER:
         ret_type = TRIGGER_SCHEMA;
         break;
@@ -1396,36 +1396,6 @@ struct ObSchemaObjVersion
 
 
 
-struct ObSysParam
-{
-  ObSysParam();
-  ~ObSysParam();
-
-  int init(const common::ObString &name,
-           const int64_t data_type,
-           const common::ObString &value,
-           const common::ObString &min_val,
-           const common::ObString &max_val,
-           const common::ObString &info,
-           const int64_t flags);
-  void reset();
-  inline bool is_valid() const;
-  int64_t to_string(char *buf, const int64_t buf_len) const;
-
-  
-  char name_[common::OB_MAX_SYS_PARAM_NAME_LENGTH];
-  int64_t data_type_;
-  char value_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char min_val_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char max_val_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char info_[common::OB_MAX_SYS_PARAM_INFO_LENGTH];
-  int64_t flags_;
-};
-
-bool ObSysParam::is_valid() const
-{
-  return true;
-}
 typedef common::ObFixedBitSet<common::OB_MAX_USER_DEFINED_COLUMNS_COUNT> ColumnReferenceSet;
 
 class ObSchemaNameComparator
@@ -2262,6 +2232,7 @@ private:
 class ObPartitionSchema : public ObSchema
 {
   OB_UNIS_VERSION(1);
+  friend struct sql::command::PartitionSchemaFormatCatalog;
 public:
   constexpr const static char * const MYSQL_NON_PARTITIONED_TABLE_PART_NAME = "p0";
 
@@ -2374,10 +2345,8 @@ public:
   inline ObSubPartitionOption &get_sub_part_option() { return sub_part_option_; }
 
   // deal with partition schema from ddl resolver
-  int try_generate_hash_part();
-  int try_generate_hash_subpart(bool &generated);
+  int format_partition_layout();
   int try_generate_subpart_by_template(bool &generated);
-  int try_init_partition_idx();
 
 
   int get_partition_by_part_id(const int64_t part_id,
@@ -3112,25 +3081,18 @@ enum class ObVetcorIndexDistanceMetric : int64_t
 
 struct ObVectorIndexRefreshInfo
 {
-  OB_UNIS_VERSION(1);
+  OB_UNIS_VERSION(2);
 public:
   // TODO:(@wangmiao) more infos for complete refresh (aka. rebuild)
-  ObVectorIndexRefreshInfo():
-    exec_env_(),
-    index_params_()
-  {}
   void reset() {
-    exec_env_.reset();
     index_params_.reset();
   }
   bool operator == (const ObVectorIndexRefreshInfo &other) const {
-    return exec_env_ == other.exec_env_ &&
-           index_params_ == other.index_params_;
+    return index_params_ == other.index_params_;
   }
 public:
-  ObString exec_env_;
   ObString index_params_;
-  TO_STRING_KV(K_(exec_env), K_(index_params));
+  TO_STRING_KV(K_(index_params));
 };
 
 class ObViewSchema : public ObSchema
@@ -6125,8 +6087,6 @@ public:
   void reset_column_array() { column_array_.reset(); }
   inline const ObMockFKParentTableColumnArray &get_column_array() const {return column_array_;}
   void get_column_name_by_column_id(const uint64_t column_id, common::ObString &column_name, bool &is_column_exist) const;
-  void get_column_id_by_column_name(const common::ObString column_name, uint64_t &column_id, bool &is_column_exist) const;
-  int reconstruct_column_array_by_foreign_key_infos(const ObMockFKParentTableSchema* orig_mock_fk_parent_table_ptr);
 
   inline void set_operation_type(const ObMockFKParentTableOperationType operation_type) { operation_type_ = operation_type; }
   inline ObMockFKParentTableOperationType get_operation_type() const { return operation_type_; }

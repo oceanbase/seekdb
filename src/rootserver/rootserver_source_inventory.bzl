@@ -42,6 +42,7 @@ ROOTSERVER_UNITY_GROUPS = [
         srcs = [
             "src/rootserver/ob_root_minor_freeze.cpp",
             "src/rootserver/ob_table_creator.cpp",
+            "src/rootserver/ob_tablet_catalog.cpp",
             "src/rootserver/ob_tablet_creator.cpp",
             "src/rootserver/ob_tablet_drop.cpp",
         ],
@@ -80,7 +81,6 @@ ROOTSERVER_UNITY_GROUPS = [
             "src/rootserver/ob_index_builder.cpp",
             "src/rootserver/ob_max_id_cache_adapter.cpp",
             "src/rootserver/ob_partition_creator.cpp",
-            "src/rootserver/ob_root_inspection.cpp",
             "src/rootserver/ob_system_admin_util.cpp",
         ],
     ),
@@ -93,7 +93,6 @@ ROOTSERVER_UNITY_GROUPS = [
             "src/rootserver/ob_partition_exchange.cpp",
             "src/rootserver/ob_alter_table_constraint_checker.cpp",
             "src/rootserver/ob_ai_model_ddl_service.cpp",
-            "src/rootserver/graph_ddl_service.cpp",
             "src/rootserver/ob_objpriv_mysql_ddl_service.cpp",
             "src/rootserver/ob_create_index_on_empty_table_helper.cpp",
         ],
@@ -147,7 +146,6 @@ ROOTSERVER_UNITY_GROUPS = [
             "src/rootserver/ddl/ob_table_helper.cpp",
             "src/rootserver/ddl/ob_create_table_like_helper.cpp",
             "src/rootserver/pl_ddl/ob_pl_ddl_service.cpp",
-            "src/rootserver/truncate_info/ob_truncate_info_service.cpp",
         ],
     ),
 ]

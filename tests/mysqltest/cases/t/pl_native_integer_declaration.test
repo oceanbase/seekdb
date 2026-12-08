@@ -1,0 +1,137 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+CREATE TABLE type_probe (id INT PRIMARY KEY, amount DECIMAL(8,2), code SMALLINT UNSIGNED);
+PREPARE type_insert FROM 'INSERT INTO type_probe VALUES (?, ?, ?)';
+SET @input_id = 1, @input_amount = 23.45, @input_code = 65535;
+EXECUTE type_insert USING @input_id, @input_amount, @input_code;
+DEALLOCATE PREPARE type_insert;
+DELIMITER //;
+CREATE PROCEDURE copy_signed(IN source INT, OUT result INT)
+BEGIN
+  DECLARE intermediate SMALLINT DEFAULT 11;
+  SET intermediate = source;
+  SET result = intermediate;
+END//
+CREATE PROCEDURE copy_unsigned(IN source INT UNSIGNED, OUT result INT UNSIGNED)
+BEGIN
+  DECLARE intermediate SMALLINT(5) ZEROFILL;
+  SET intermediate = source;
+  SET result = intermediate;
+END//
+CREATE PROCEDURE literal_widths(OUT result INT)
+BEGIN
+  DECLARE v SMALLINT(5) DEFAULT 120;
+  IF v < 127 THEN
+    SET v = -128;
+  END IF;
+  SET result = v;
+END//
+CREATE PROCEDURE bound_column(IN source INT, OUT result SMALLINT UNSIGNED)
+BEGIN
+  DECLARE intermediate SMALLINT UNSIGNED;
+  SELECT code INTO intermediate FROM type_probe WHERE id = source;
+  SET result = intermediate;
+END//
+CREATE PROCEDURE decimal_column(IN source DECIMAL(8,2), OUT result DECIMAL(8,2))
+BEGIN
+  DECLARE intermediate DECIMAL(8,2);
+  SELECT amount INTO intermediate FROM type_probe WHERE amount = source;
+  SET result = intermediate;
+END//
+--error 1439
+CREATE PROCEDURE bad_width()
+BEGIN
+  DECLARE invalid_display INT(256);
+END//
+CREATE PROCEDURE integer_steps(IN limit_at INT, OUT result INT)
+BEGIN
+  DECLARE steps INT DEFAULT 2 - 2;
+  WHILE steps < limit_at DO
+    SET steps = steps + 1;
+  END WHILE;
+  SET result = (steps + 2) * 3 - 1;
+END//
+CREATE PROCEDURE signed_wide(IN amount BIGINT, OUT result BIGINT)
+BEGIN
+  SET result = amount + 1;
+END//
+CREATE FUNCTION decimal_to_unsigned(source DECIMAL(24,4)) RETURNS BIGINT UNSIGNED RETURN source//
+CREATE FUNCTION unsigned_to_decimal(source BIGINT UNSIGNED) RETURNS DECIMAL(22,2) RETURN source//
+CREATE FUNCTION unsigned_literal_error() RETURNS BIGINT UNSIGNED RETURN -1//
+CREATE PROCEDURE decimal_to_small(IN source DECIMAL(12,4), OUT result TINYINT, OUT overflowed TINYINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1264 SET overflowed = 1;
+  SET overflowed = 0;
+  SET result = 11;
+  SET result = source;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+DELIMITER //;
+CREATE PROCEDURE relaxed_copy(IN source INT, OUT result INT)
+BEGIN
+  DECLARE intermediate TINYINT;
+  SET intermediate = source;
+  SET result = intermediate;
+END//
+CREATE FUNCTION relaxed_unsigned(source BIGINT) RETURNS BIGINT UNSIGNED RETURN source//
+DELIMITER ;//
+SET sql_mode = 'STRICT_ALL_TABLES';
+--enable_query_log
+CALL copy_signed(32767, @signed_value);
+SELECT @signed_value;
+CALL copy_signed(-32768, @signed_value);
+SELECT @signed_value;
+--error 1264
+CALL copy_signed(32768, @signed_value);
+SHOW WARNINGS;
+CALL copy_signed(NULL, @signed_value);
+SELECT @signed_value;
+CALL copy_unsigned(65535, @unsigned_value);
+SELECT @unsigned_value;
+--error 1264
+CALL copy_unsigned(65536, @unsigned_value);
+SHOW WARNINGS;
+CALL literal_widths(@literal_value);
+SELECT @literal_value;
+CALL bound_column(1, @bound_value);
+SELECT @bound_value;
+CALL decimal_column(@input_amount, @decimal_value);
+SELECT @decimal_value;
+CALL relaxed_copy(128, @relaxed_value);
+SHOW WARNINGS;
+SELECT @relaxed_value;
+CALL integer_steps(4, @step_value);
+SELECT @step_value;
+CALL integer_steps(NULL, @step_value);
+SELECT @step_value;
+--error 1690
+CALL signed_wide(9223372036854775807, @step_value);
+SELECT decimal_to_unsigned(18446744073709551615.49), unsigned_to_decimal(18446744073709551615);
+--error 1264
+SELECT decimal_to_unsigned(-0.4);
+--error 1264
+SELECT unsigned_literal_error();
+CALL decimal_to_small(-2.5, @small_value, @overflowed);
+SELECT @small_value, @overflowed;
+CALL decimal_to_small(127.5, @small_value, @overflowed);
+SELECT @small_value, @overflowed;
+SELECT relaxed_unsigned(-1);
+--disable_query_log
+DROP PROCEDURE integer_steps;
+DROP PROCEDURE signed_wide;
+DROP PROCEDURE copy_signed;
+DROP PROCEDURE copy_unsigned;
+DROP PROCEDURE literal_widths;
+DROP PROCEDURE bound_column;
+DROP PROCEDURE decimal_column;
+DROP PROCEDURE relaxed_copy;
+DROP FUNCTION decimal_to_unsigned;
+DROP FUNCTION unsigned_to_decimal;
+DROP FUNCTION unsigned_literal_error;
+DROP PROCEDURE decimal_to_small;
+DROP FUNCTION relaxed_unsigned;
+DROP TABLE type_probe;
+SET sql_mode = @saved_mode;
+--enable_query_log

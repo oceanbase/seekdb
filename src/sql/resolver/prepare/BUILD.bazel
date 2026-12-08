@@ -105,7 +105,6 @@ unity_cc_library(
         "ob_deallocate_stmt.cpp",
         "ob_execute_stmt.cpp",
         "ob_prepare_stmt.cpp",
-        "prepared_command_resolver.cpp",
     ],
     deps = [
         ":resolver_prepare_internal_headers",
@@ -130,6 +129,5 @@ unity_cc_library(
     tags = ["manual"],
     visibility = [
         "//src/sql:__pkg__",
-        "//src/sql/engine/prepare:__pkg__",
     ],
 )

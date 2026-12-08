@@ -1,0 +1,123 @@
+CREATE DATABASE alter_column_mutation_binding_db;
+USE alter_column_mutation_binding_db;
+SET @mutation_saved_mode = @@sql_mode;
+CREATE TABLE column_mutation (id INT PRIMARY KEY, old_label VARCHAR(8) DEFAULT 'orig', obsolete_value INT, protected_value INT, CONSTRAINT cn_check CHECK(protected_value > 0));
+INSERT INTO column_mutation(id,protected_value) VALUES (1,7);
+ALTER TABLE column_mutation ALTER COLUMN old_label SET DEFAULT 'next';
+INSERT INTO column_mutation(id,protected_value) VALUES (2,8);
+ALTER TABLE column_mutation ALTER COLUMN old_label DROP DEFAULT;
+INSERT INTO column_mutation(id,protected_value) VALUES (3,9);
+ALTER TABLE column_mutation RENAME COLUMN old_label TO label;
+ALTER TABLE column_mutation DROP COLUMN protected_value;
+ALTER TABLE column_mutation DROP COLUMN obsolete_value, DROP COLUMN obsolete_value;
+ERROR 42000: Can't DROP 'obsolete_value'; check that column/key exists
+ALTER TABLE column_mutation ADD COLUMN added_value INT DEFAULT 4, DROP COLUMN obsolete_value;
+INSERT INTO column_mutation(id,protected_value) VALUES (4,12);
+ERROR 42S22: Unknown column 'protected_value' in 'field list'
+SHOW CREATE TABLE column_mutation;
+Table	Create Table
+column_mutation	CREATE TABLE `column_mutation` (
+  `id` int(11) NOT NULL,
+  `label` varchar(8) DEFAULT NULL,
+  `added_value` int(11) DEFAULT '4',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM column_mutation ORDER BY id;
+id	label	added_value
+1	orig	4
+2	next	4
+3	NULL	4
+ALTER TABLE column_mutation ALTER COLUMN unknown_value SET DEFAULT 1;
+ERROR 42S22: Unknown column 'unknown_value' in 'column_mutation'
+ALTER TABLE column_mutation RENAME COLUMN unknown_value TO result_value;
+ERROR 42S22: Unknown column 'unknown_value' in 'column_mutation'
+ALTER TABLE column_mutation FORCE;
+SHOW CREATE TABLE column_mutation;
+Table	Create Table
+column_mutation	CREATE TABLE `column_mutation` (
+  `id` int(11) NOT NULL,
+  `label` varchar(8) DEFAULT NULL,
+  `added_value` int(11) DEFAULT '4',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE column_mutation;
+CREATE TABLE deferred_old (id INT PRIMARY KEY, obsolete_value INT, retained_value INT DEFAULT 6);
+INSERT INTO deferred_old(id) VALUES(1);
+ALTER TABLE deferred_old DROP COLUMN deferred_old.obsolete_value, RENAME TO deferred_new;
+ERROR 42000: Incorrect table name 'deferred_old'
+SHOW CREATE TABLE deferred_old;
+Table	Create Table
+deferred_old	CREATE TABLE `deferred_old` (
+  `id` int(11) NOT NULL,
+  `obsolete_value` int(11) DEFAULT NULL,
+  `retained_value` int(11) DEFAULT '6',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE deferred_old DROP COLUMN deferred_new.obsolete_value, RENAME TO deferred_new;
+SHOW CREATE TABLE deferred_new;
+Table	Create Table
+deferred_new	CREATE TABLE `deferred_new` (
+  `id` int(11) NOT NULL,
+  `retained_value` int(11) DEFAULT '6',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM deferred_new;
+id	retained_value
+1	6
+DROP TABLE deferred_new;
+SET sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+CREATE TABLE default_mutation (id INT PRIMARY KEY, d DATE, t TIME(3), dt DATETIME(3));
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2024-02-29';
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '12:34:56.125';
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2024-02-29 12:34:56.125';
+ALTER TABLE default_mutation ALTER COLUMN wrong_table.d SET DEFAULT DATE '2023-02-29';
+ERROR 42000: Incorrect table name 'wrong_table'
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2023-02-29';
+ERROR HY000: Incorrect DATE value: '2023-02-29'
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '24:61:00';
+ERROR HY000: Incorrect TIME value: '24:61:00'
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2023-02-29 12:34:56.125';
+ERROR HY000: Incorrect TIMESTAMP value: '2023-02-29 12:34:56.125'
+INSERT INTO default_mutation(id) VALUES (1);
+ALTER TABLE default_mutation ALTER COLUMN d DROP DEFAULT, ALTER COLUMN t DROP DEFAULT, ALTER COLUMN dt DROP DEFAULT;
+INSERT INTO default_mutation(id) VALUES (2);
+SELECT id, d, CAST(t AS CHAR), dt FROM default_mutation ORDER BY id;
+id	d	CAST(t AS CHAR)	dt
+1	2024-02-29	12:34:56.125	2024-02-29 12:34:56.125
+2	NULL	NULL	NULL
+DROP TABLE default_mutation;
+SET sql_mode = @mutation_saved_mode;
+CREATE TABLE pg_drop_last (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_literal (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_existing (id INT PRIMARY KEY,a INT,b INT,g INT GENERATED ALWAYS AS(a+b) STORED);
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (ABS(a)+b) STORED, DROP COLUMN b;
+ERROR 42S22: Unknown column 'b' in 'generated column function'
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (a+b+c) VIRTUAL, DROP COLUMN c, DROP COLUMN b;
+ERROR 42S22: Unknown column 'c' in 'generated column function'
+ALTER TABLE pg_literal ADD COLUMN g VARCHAR(16) GENERATED ALWAYS AS (CONCAT('c',a)) STORED, DROP COLUMN c;
+ALTER TABLE pg_existing DROP COLUMN b;
+ERROR HY000: Column 'b' has a generated column dependency
+DROP TABLE pg_drop_last, pg_literal, pg_existing;
+CREATE TABLE pge_missing (id INT PRIMARY KEY,g INT GENERATED ALWAYS AS (missing+1) STORED);
+ERROR 42S22: Unknown column 'missing' in 'generated column function'
+CREATE TABLE pge_qualified (a INT,g INT GENERATED ALWAYS AS (pge_qualified.a+1) VIRTUAL);
+ERROR 42S22: Unknown column 'pge_qualified.a' in 'generated column function'
+CREATE TABLE pge_generated (a INT,g INT GENERATED ALWAYS AS (a+1) STORED,h INT GENERATED ALWAYS AS (g+1) VIRTUAL);
+ERROR HY000: 'Defining a generated column on generated column(s)' is not supported for generated columns.
+CREATE TABLE pge_auto (id INT PRIMARY KEY AUTO_INCREMENT,g BIGINT GENERATED ALWAYS AS (id+1) STORED);
+ERROR 0A000: generated column refer to auto-increment column not supported
+CREATE TABLE pge_main (id INT PRIMARY KEY,a INT,b INT,s VARCHAR(10),g BIGINT GENERATED ALWAYS AS (ABS(a)+b+a) STORED,v VARCHAR(16) GENERATED ALWAYS AS (CONCAT(s,'z')) VIRTUAL,KEY ig(g));
+ALTER TABLE pge_main ADD COLUMN invalid INT GENERATED ALWAYS AS (g+1) VIRTUAL;
+ERROR HY000: 'Defining a generated column on generated column(s)' is not supported for generated columns.
+DROP TABLE pge_main;
+CREATE TABLE pgf_main (id INT PRIMARY KEY,a INT,d DATE,amount DECIMAL(6,2),s VARCHAR(8),g SMALLINT GENERATED ALWAYS AS (a+1) STORED, rounded DECIMAL(8,2) GENERATED ALWAYS AS (amount+0.005) STORED, dt DATETIME(3) GENERATED ALWAYS AS (CAST(d AS DATETIME)) VIRTUAL, v VARCHAR(12) GENERATED ALWAYS AS (CONCAT(s,'!')) VIRTUAL, KEY ir(rounded));
+CREATE TABLE pgf_bad_now (id INT PRIMARY KEY,g DATETIME GENERATED ALWAYS AS (NOW()) VIRTUAL);
+ERROR HY000: Expression of generated column contains a disallowed function
+CREATE INDEX ix_rand ON pgf_main ((RAND()+a));
+ERROR HY000: Expression of functional index contains a disallowed function.
+CREATE INDEX ix_decimal ON pgf_main ((CAST(amount AS DECIMAL(8,2))));
+ALTER TABLE pgf_main ADD COLUMN extra BIGINT GENERATED ALWAYS AS (ABS(a)+1) STORED;
+ALTER TABLE pgf_main ADD COLUMN bad INT GENERATED ALWAYS AS (RAND()) VIRTUAL;
+ERROR HY000: Expression of generated column contains a disallowed function
+DROP TABLE pgf_main;
+DROP DATABASE alter_column_mutation_binding_db;

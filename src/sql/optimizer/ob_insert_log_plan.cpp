@@ -15,11 +15,12 @@
  */
 
 #define USING_LOG_PREFIX SQL_OPT
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/optimizer/ob_log_select_into.h"
 #include "sql/optimizer/ob_insert_log_plan.h"
 #include "sql/optimizer/ob_log_expr_values.h"
 #include "sql/optimizer/ob_log_insert.h"
-#include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/ob_resolver_utils.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 using namespace oceanbase;
@@ -949,8 +950,7 @@ int ObInsertLogPlan::copy_index_dml_infos_for_insert_up(const ObInsertTableInfo&
   } else if (OB_FAIL(update_cst_exprs.assign(table_info.check_constraint_exprs_))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < update_cst_exprs.count(); ++i) {
-      if (OB_FAIL(ObDMLResolver::copy_schema_expr(optimizer_context_.get_expr_factory(),
-                                                  update_cst_exprs.at(i),
+      if (OB_FAIL(CopySchemaExpr(optimizer_context_.get_expr_factory()).copy(update_cst_exprs.at(i),
                                                   update_cst_exprs.at(i)))) {
       } else if (OB_FAIL(ObTableAssignment::expand_expr(optimizer_context_.get_expr_factory(),
                                                         table_info.assignments_,

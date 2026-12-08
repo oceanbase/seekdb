@@ -1,0 +1,24 @@
+CREATE TABLE build_index_items (id INT PRIMARY KEY, k INT, ext VARCHAR(12));
+INSERT INTO build_index_items VALUES (1, 10, 'first'), (2, 10, 'second');
+CREATE UNIQUE INDEX failed_unique_k ON build_index_items(k);
+ERROR 23000: Duplicate entry '10' for key 'failed_unique_k'
+CREATE INDEX ready_index_k ON build_index_items(k);
+CREATE INDEX IF NOT EXISTS ready_index_k ON build_index_items(k);
+Warnings:
+Warning	1061	Duplicate key name 'ready_index_k'
+CREATE INDEX ready_index_ext ON build_index_items(ext(3));
+SELECT INDEX_NAME, COLUMN_NAME, SUB_PART FROM information_schema.statistics
+WHERE table_schema = 'test' AND table_name = 'build_index_items' ORDER BY INDEX_NAME;
+INDEX_NAME	COLUMN_NAME	SUB_PART
+PRIMARY	id	NULL
+ready_index_ext	ext	3
+ready_index_k	k	NULL
+SELECT id FROM build_index_items FORCE INDEX (ready_index_k) WHERE k = 10 ORDER BY id;
+id
+1
+2
+ALTER TABLE build_index_items ADD INDEX ready_alter_index_ext (ext);
+SELECT id FROM build_index_items FORCE INDEX (ready_alter_index_ext) WHERE ext = 'second';
+id
+2
+DROP TABLE build_index_items;

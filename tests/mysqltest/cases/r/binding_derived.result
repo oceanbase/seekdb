@@ -1,0 +1,65 @@
+CREATE TABLE derived_rows (id INT PRIMARY KEY, weight BIGINT);
+CREATE TABLE derived_extra (id INT PRIMARY KEY, label INT);
+INSERT INTO derived_rows VALUES (1,10),(2,20),(3,NULL);
+INSERT INTO derived_extra VALUES (2,200),(3,300),(4,400);
+SET ob_enable_plan_cache=OFF;
+SELECT q.k, q.w, r.id FROM (SELECT id, weight FROM derived_rows) q(k,w)
+LEFT JOIN derived_extra r ON q.k=r.id ORDER BY q.k;
+k	w	id
+1	10	NULL
+2	20	2
+3	NULL	3
+SELECT d.* FROM (SELECT x.id, x.label FROM (SELECT id,label FROM derived_extra ORDER BY id DESC LIMIT 2) x) d ORDER BY d.id;
+id	label
+3	300
+4	400
+SELECT * FROM (SELECT id,weight FROM derived_rows) q LEFT JOIN (SELECT id,label FROM derived_extra) r USING (id) ORDER BY id;
+id	weight	label
+1	10	NULL
+2	20	200
+3	NULL	300
+SELECT * FROM (SELECT 5 AS k, NULL AS n) q;
+k	n
+5	NULL
+SELECT * FROM (SELECT id AS repeated, weight AS repeated FROM derived_rows) q(k,w) ORDER BY k LIMIT 1;
+k	w
+1	10
+SELECT q.* FROM (SELECT id AS repeated, weight AS repeated FROM derived_rows) q;
+ERROR 42S21: Duplicate column name 'repeated'
+SELECT q.* FROM (SELECT id, weight FROM derived_rows) q(k,K);
+ERROR 42S21: Duplicate column name 'K'
+SELECT q.* FROM (SELECT id, weight FROM derived_rows) q(k);
+ERROR HY000: View's SELECT and view's field list have different column counts
+SELECT q.weight FROM (SELECT missing FROM derived_rows) q;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+SET ob_enable_plan_cache=ON;
+SELECT q.* FROM (SELECT 05,5) q;
+05	5
+5	5
+SELECT q.* FROM (SELECT 5,5) q;
+ERROR 42S21: Duplicate column name '5'
+SELECT q.* FROM (SELECT 5,6) q;
+5	6
+5	6
+PREPARE derived_limit_params FROM 'SELECT q.id,q.weight FROM (SELECT id,weight FROM derived_rows WHERE id>=?) q ORDER BY q.id LIMIT ?';
+SET @lo=1,@count=2;
+EXECUTE derived_limit_params USING @lo,@count;
+id	weight
+1	10
+2	20
+SET @lo=2,@count=1;
+EXECUTE derived_limit_params USING @lo,@count;
+id	weight
+2	20
+DEALLOCATE PREPARE derived_limit_params;
+SET @saved_mode=@@sql_mode;
+SET sql_mode='ONLY_FULL_GROUP_BY';
+SELECT q.missing FROM (SELECT weight,id FROM derived_rows GROUP BY weight) q;
+ERROR 42000: nonaggregated column 'test.derived_rows.id' is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by
+SET sql_mode=@saved_mode;
+CREATE TABLE derived_target (id INT PRIMARY KEY, amount BIGINT);
+INSERT INTO derived_target SELECT q.id,q.weight FROM (SELECT id,weight FROM derived_rows WHERE id=2) q;
+SELECT * FROM derived_target ORDER BY id;
+id	amount
+2	20
+DROP TABLE derived_target, derived_extra, derived_rows;

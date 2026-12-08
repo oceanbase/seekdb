@@ -14,57 +14,18 @@
  * limitations under the License.
  */
 
-#ifndef OCEANBASE_SQL_RESOLVER_DCL_OB_CREATE_USE_STMT_
-#define OCEANBASE_SQL_RESOLVER_DCL_OB_CREATE_USE_STMT_
+#pragma once
 
-#include "sql/resolver/ddl/ob_ddl_stmt.h"
-#include "lib/string/ob_strings.h"
-#include "share/ob_define.h"
+#include "rust/sql_command.h"
+#include "share/ob_rpc_struct.h"
+#include "sql/resolver/ddl/command_stmt.h"
 
-namespace oceanbase
+namespace oceanbase::sql
 {
-namespace sql
-{
-class ObCreateUserStmt: public ObDDLStmt
+class UserCreationStmt final : public DdlCommandStmt<command::UserCreationBinding, obcall::ObCreateUserArg>
 {
 public:
-  explicit ObCreateUserStmt(common::ObIAllocator *name_pool);
-  ObCreateUserStmt();
-  virtual ~ObCreateUserStmt();
-
-  void set_if_not_exists(const bool if_not_exists) { if_not_exist_ = if_not_exists; }
-  
-  int add_user(const common::ObString &user_name,
-               const common::ObString &host_name,
-               const common::ObString &password,
-               const common::ObString &need_enc);
-  int add_ssl_info(const common::ObString &ssl_type,
-                   const common::ObString &ssl_cipher,
-                   const common::ObString &x509_issuer,
-                   const common::ObString &x509_subject);
-  
-  bool get_if_not_exists() const { return if_not_exist_; }
-  const common::ObStrings &get_users() const { return users_; }
-  virtual bool cause_implicit_commit() const { return true; }
-  virtual obcall::ObDDLArg &get_ddl_arg() { return create_user_arg_; }
-  uint64_t get_max_connections_per_hour() { return max_connections_per_hour_; }
-  void set_max_connections_per_hour(uint64_t val) { max_connections_per_hour_ = val; }
-  uint64_t get_max_user_connections() { return max_user_connections_; }
-  void set_max_user_connections(uint64_t val) { max_user_connections_ = val; }
-  DECLARE_VIRTUAL_TO_STRING;
-private:
-  // data members
-  common::ObStrings users_; // (user1, host1, pass1, need_enc1;
-                            //  user2, host2, pass2, need_enc2,
-                            //  ...,
-                            //  ssl_type, ssl_cipher, x509_issuer, x509_subject)
-  bool if_not_exist_;
-  obcall::ObCreateUserArg create_user_arg_; // used to return exec_tid_
-  uint64_t max_connections_per_hour_;
-  uint64_t max_user_connections_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreateUserStmt);
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::CreateUser; }
+  UserCreationStmt() : DdlCommandStmt(stmt::T_CREATE_USER) {}
 };
-} // end namespace sql
-} // end namespace oceanbase
-#endif //OCEANBASE_SQL_RESOLVER_DCL_OB_CREATE_USER_STMT_
+} // namespace oceanbase::sql

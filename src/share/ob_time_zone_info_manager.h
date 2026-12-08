@@ -17,21 +17,14 @@
 #ifndef OCEANBASE_SHARE_OB_TIME_ZONE_INFO_MGR_H
 #define OCEANBASE_SHARE_OB_TIME_ZONE_INFO_MGR_H
 
+#include "lib/atomic/ob_atomic.h"
 #include "lib/hash/ob_hashmap.h"
+#include "lib/lock/ob_mutex.h"
 #include "lib/thread/ob_simple_thread_pool.h"
 #include "lib/net/ob_addr.h"
 #include "common/timezone/ob_timezone_info.h"
 namespace oceanbase
 {
-namespace common
-{
-class ObISQLClient;
-namespace sqlclient
-{
-class ObMySQLResult;
-}
-class ObMySQLProxy;
-}
 namespace common
 {
 
@@ -71,7 +64,6 @@ class ObTimeZoneInfoManager
   const int64_t TZ_INFO_BUCKET_NUM = 600;
   const int64_t TASK_THREAD_NUM = 1;
   const int64_t TASK_NUM_LIMIT = 512;
-  static const char *UPDATE_TZ_INFO_VERSION_SQL;
 private:
   class TaskProcessThread : public common::ObSimpleThreadPool
   {
@@ -103,48 +95,39 @@ private:
   };
 
 public:
-ObTimeZoneInfoManager(common::ObMySQLProxy &sql_proxy)
-    : sql_proxy_(sql_proxy),
-      tz_info_map_(),
+  ObTimeZoneInfoManager()
+    : tz_info_map_(),
       inited_(false),
-      is_usable_(false),
       last_version_(-1)
       {}
   ~ObTimeZoneInfoManager()
   {}
   int init();
-  int is_usable() const { return is_usable_; }
-  void set_usable() { is_usable_ = true;  }
   //rs fetch tz_info from time_zone tables
   int fetch_time_zone_info();
   int get_time_zone();
   int find_time_zone_info(const common::ObString &tz_name, ObTimeZoneInfoPos &tz_info);
-  int64_t get_version() const { return last_version_; }
+  int64_t get_version() const { return ATOMIC_LOAD_ACQ(&last_version_); }
   ObTZInfoMap *get_tz_info_map() { return &tz_info_map_; }
 
-  static const char *FETCH_TZ_INFO_SQL;
-  static const char *FETCH_LATEST_TZ_VERSION_SQL;
   // calculate the offset between any two time zones
   static int calc_tz_info_offsets(ObTZInfoMap &tz_info_map);
-  static int fill_tz_info_map(common::sqlclient::ObMySQLResult &result, ObTZInfoMap &tz_info_map);
   static int set_tz_info_map(
       ObTimeZoneInfoPos *&stored_tz_info,
       ObTimeZoneInfoPos &new_tz_info,
       ObTZInfoMap &tz_info_map);
 private:
 
-  int refresh_time_zone_info(const int64_t current_tz_version);
+  int fill_tz_info_map(int64_t &version);
   static int calc_default_tran_type(const common::ObIArray<ObTZTransitionTypeInfo> &types_with_null,
                              ObTimeZoneInfoPos &type_info);
   static int prepare_tz_info(const common::ObIArray<ObTZTransitionTypeInfo> &types_with_null,
                       ObTimeZoneInfoPos &type_info);
 
 private:
-  common::ObMySQLProxy &sql_proxy_;
+  lib::ObMutex refresh_lock_;
   ObTZInfoMap tz_info_map_;
   bool inited_;
-  // is_usable_ is set after the server has loaded enough time-zone data to serve requests.
-  volatile bool is_usable_;
   int64_t last_version_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObTimeZoneInfoManager);

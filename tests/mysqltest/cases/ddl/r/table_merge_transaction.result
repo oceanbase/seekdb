@@ -1,0 +1,33 @@
+CREATE TABLE command_current (id INT PRIMARY KEY, payload INT UNIQUE);
+CREATE TABLE command_incoming LIKE command_current;
+INSERT INTO command_current VALUES (1, 10), (2, 20);
+INSERT INTO command_incoming VALUES (1, 20), (3, 30);
+MERGE TABLE command_incoming INTO command_current STRATEGY THEIRS;
+ERROR 23000: Duplicate entry '20' for key 'payload'
+SELECT id, payload FROM command_current ORDER BY id;
+id	payload
+1	10
+2	20
+START TRANSACTION;
+MERGE TABLE command_incoming INTO command_current STRATEGY OURS;
+SELECT ROW_COUNT();
+ROW_COUNT()
+0
+SELECT id, payload FROM command_current ORDER BY id;
+id	payload
+1	10
+2	20
+3	30
+ROLLBACK;
+SELECT id, payload FROM command_current ORDER BY id;
+id	payload
+1	10
+2	20
+CREATE USER comparison_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.command_incoming TO comparison_reader;
+DIFF TABLE command_incoming AGAINST command_current;
+ERROR 42000: SELECT command denied to user 'comparison_reader'@'%' for table 'command_current'
+MERGE TABLE command_incoming INTO command_current STRATEGY OURS;
+ERROR 42000: INSERT command denied to user 'comparison_reader'@'%' for table 'command_current'
+DROP USER comparison_reader;
+DROP TABLE command_incoming, command_current;

@@ -1,0 +1,8 @@
+CALL diag_reset_for_set();
+SELECT @before_count, @after_count, @triggered;
+@before_count	@after_count	@triggered
+1	0	1
+CALL diag_reset_before_overflow(9223372036854775807);
+SELECT @overflow_count, @overflow_errno, @triggered;
+@overflow_count	@overflow_errno	@triggered
+1	1690	1

@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE package_cursor_data(id INT PRIMARY KEY);
+INSERT INTO package_cursor_data VALUES(3),(7);
+DELIMITER //;
+CREATE PACKAGE cursor_scope
+  PROCEDURE open_data();
+  PROCEDURE read_data(OUT value INT);
+  PROCEDURE close_data();
+  PROCEDURE read_local(IN minimum_id INT, OUT value INT);
+END//
+CREATE PACKAGE BODY cursor_scope
+  DECLARE rows_cursor CURSOR FOR SELECT id FROM package_cursor_data ORDER BY id;
+  PROCEDURE open_data()
+  BEGIN OPEN rows_cursor; END;
+  PROCEDURE read_data(OUT value INT)
+  BEGIN FETCH rows_cursor INTO value; END;
+  PROCEDURE close_data()
+  BEGIN CLOSE rows_cursor; END;
+  PROCEDURE read_local(IN minimum_id INT, OUT value INT)
+  BEGIN
+    DECLARE local_cursor CURSOR FOR SELECT id FROM package_cursor_data WHERE id>=minimum_id ORDER BY id;
+    OPEN local_cursor;
+    FETCH local_cursor INTO value;
+    CLOSE local_cursor;
+  END;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL cursor_scope.open_data();
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+CALL cursor_scope.read_local(6,@local);
+SELECT @local;
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+CALL cursor_scope.close_data();
+CALL cursor_scope.open_data();
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+CALL cursor_scope.close_data();
+--disable_query_log
+DROP PACKAGE cursor_scope;
+DROP TABLE package_cursor_data;

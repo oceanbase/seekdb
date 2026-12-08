@@ -24,10 +24,13 @@
 #include "observer/omt/ob_server_runtime_controller.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/tablet/ob_tablet_table_operator.h"  // for ObTabletOperator
-#include "observer/ob_service.h"                    // for is_mini_mode
+#include "lib/ob_running_mode.h"
 #include "share/ob_tablet_local_checksum_operator.h" // for ObTabletLocalChecksumItem
 #include "storage/compaction/ob_compaction_diagnose.h"
 #include "share/storage/local_store.h"
+#include "storage/ls/ob_ls.h"
+#include "storage/tablet/ob_tablet.h"
+#include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase
 {
@@ -36,6 +39,32 @@ using namespace share;
 
 namespace observer
 {
+
+namespace
+{
+int read_tablet_runtime(const ObTabletID &tablet_id,
+    ObTabletRuntimeInfo &runtime_info, ObTabletLocalChecksumItem &checksum)
+{
+  int ret = OB_SUCCESS;
+  storage::ObLS *ls = nullptr;
+  storage::ObTabletHandle handle;
+  auto *service = share::server_service<storage::ObLSService>();
+  if (!tablet_id.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(service)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(service->get_ls(ls))) {
+  } else if (OB_ISNULL(ls)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ls->get_tablet(tablet_id, handle, 0, storage::ObMDSGetTabletMode::READ_WITHOUT_CHECK))) {
+  } else if (!handle.is_valid() || OB_ISNULL(handle.get_obj())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = handle.get_obj()->get_tablet_runtime_info(runtime_info, checksum);
+  }
+  return ret;
+}
+} // namespace
 
 void TSITabletRuntimeMetaUpdateStatistics::reset()
 {
@@ -455,7 +484,7 @@ int ObTabletRuntimeMetaUpdater::generate_tasks_(
   int64_t retry_tablet_count = 0;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.tablet_operator_) || OB_ISNULL(::oceanbase::share::server_service<::oceanbase::observer::ObService>())) {
+  } else if (OB_ISNULL(GCTX.tablet_operator_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(batch_tasks.count() <= 0)) {
     ret = OB_INVALID_ARGUMENT;
@@ -470,9 +499,7 @@ int ObTabletRuntimeMetaUpdater::generate_tasks_(
     } else if (FALSE_IT(task->check_task_status())) {
     } else if (FALSE_IT(tablet_info.reset())) {
     } else if (FALSE_IT(checksum_item.reset())) {
-    } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::observer::ObService>()->fill_tablet_runtime_info(task->get_tablet_id(),
-                                                                 tablet_info,
-                                                                 checksum_item))) {
+    } else if (OB_FAIL(read_tablet_runtime(task->get_tablet_id(), tablet_info, checksum_item))) {
       bool is_remove_task = false;
       if (OB_EAGAIN == ret) {
         if (OB_TMP_FAIL(add_task_(*task))) {

@@ -1,0 +1,3 @@
+SELECT @answer;
+@answer
+33

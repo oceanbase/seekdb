@@ -1,0 +1,26 @@
+CREATE TABLE complex_decl (
+  id INT PRIMARY KEY, info JSON, pt POINT NOT NULL, bounds LINESTRING,
+  nums ARRAY(INT), nested VARCHAR(8)[][], vec VECTOR(3)
+);
+SELECT column_name,column_type,character_set_name,collation_name
+FROM information_schema.columns WHERE table_schema = DATABASE()
+  AND table_name = 'complex_decl' ORDER BY ordinal_position;
+INSERT INTO complex_decl(id,info,pt,bounds,nums,vec)
+VALUES (1,'{"answer":42}',ST_GeomFromText('POINT(4 5)'),
+  ST_GeomFromText('LINESTRING(0 0,1 1)'),'[1,2]','[1,2,3]');
+SELECT JSON_EXTRACT(info,'$.answer'), ST_AsText(pt),ST_AsText(bounds),nums,vec FROM complex_decl;
+ALTER TABLE complex_decl ADD COLUMN more JSON;
+ALTER TABLE complex_decl ADD COLUMN other MULTIPOINT;
+ALTER TABLE complex_decl ADD COLUMN vec2 VECTOR(2);
+SELECT column_name,column_type FROM information_schema.columns WHERE table_schema = DATABASE()
+  AND table_name = 'complex_decl' AND column_name IN ('more','other','vec2') ORDER BY ordinal_position;
+--error 1235
+CREATE TABLE bad_zero_vector (v VECTOR(0));
+--error 1235
+CREATE TABLE bad_large_vector (v VECTOR(16001));
+--error 1210
+CREATE TABLE bad_overflow_vector (v VECTOR(18446744073709551616));
+--error 1235
+CREATE TABLE bad_array_geometry (v ARRAY(POINT));
+SELECT payload FROM JSON_TABLE('[{"x":4}]','$[*]' COLUMNS(payload JSON PATH '$')) t;
+DROP TABLE complex_decl;

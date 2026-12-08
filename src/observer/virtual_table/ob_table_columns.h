@@ -69,15 +69,6 @@ public:
   virtual int inner_get_next_row(common::ObNewRow *&row);
   virtual void reset();
   int init();
-  static int resolve_view_definition(
-      common::ObIAllocator* allocator,
-      sql::ObSQLSessionInfo *session,
-      share::schema::ObSchemaGetterGuard* guard,
-      const share::schema::ObTableSchema &table_schema,
-      sql::ObSelectStmt *&select_stmt,
-      sql::ObRawExprFactory &expr_factory,
-      sql::ObStmtFactory &stmt_factory,
-      bool throw_error);
   // skip inner added implicit cast and bool expr.
   static const sql::ObRawExpr *skip_inner_added_expr(const sql::ObRawExpr *expr);
   static int set_col_attrs_according_binary_expr(const sql::ObSelectStmt *select_stmt,
@@ -117,9 +108,6 @@ private:
   int fill_row_cells(const share::schema::ObTableSchema &table_schema,
                      const share::schema::ObColumnSchemaV2 &column_schema,
                      bool &has_column_priv);
-  int fill_row_cells(const ObTableSchema &table_schema,
-                     const sql::ObSelectStmt *select_stmt,
-                     const sql::SelectItem &select_item);
   int get_key_type(const share::schema::ObTableSchema &table_schema,
                    const share::schema::ObColumnSchemaV2 &column_schema,
                    KeyType &key_type) const;
@@ -149,7 +137,6 @@ private:
       const int64_t buf_len,
       int64_t &pos);
 private:
-  static bool can_rewrite_error_code(const int ret);
   char type_str_[common::OB_MAX_SYS_PARAM_NAME_LENGTH];
   char *column_type_str_;
   int64_t column_type_str_len_;

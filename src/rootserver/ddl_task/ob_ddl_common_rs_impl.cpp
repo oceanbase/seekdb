@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SHARE
 
+#include "share/system_variable/ob_system_variable_alias.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
@@ -34,7 +35,7 @@
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 #include "rootserver/ob_local_management_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 
 #include "sql/ob_sql_utils.h"
 #include "sql/engine/px/ob_px_dtl_msg.h"
@@ -229,7 +230,7 @@ int ObDDLTaskUtil::construct_domain_index_arg(ObSchemaGetterGuard &schema_guard,
     }
     if (index_schema->is_fts_index()) {
       create_index_arg.index_option_.parser_name_ = index_schema->get_parser_name_str();
-      create_index_arg.index_key_ = ObDDLResolver::INDEX_KEYNAME::FTS_KEY;
+      create_index_arg.index_key_ = sql::DdlSchemaUtils::INDEX_KEYNAME::FTS_KEY;
     }
   }
   return ret;
@@ -700,11 +701,8 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
   snapshot = 0;
   SCN curr_ts;
   const int64_t timeout_us = ObDDLUtil::get_default_ddl_rpc_timeout();
-  ObFreezeInfoProxy freeze_info_proxy{};
   ObFreezeInfo frozen_status;
   if (OB_UNLIKELY(ddl_task_id < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     {
@@ -713,8 +711,7 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
     }
     if (OB_SUCC(ret)) {
       snapshot = max(trans_end_snapshot, curr_ts.get_val_for_tx() - index_snapshot_version_diff);
-      if (OB_FAIL(freeze_info_proxy.get_freeze_info(
-          *GCTX.sql_proxy_, SCN::min_scn(), frozen_status))) {
+      if (OB_FAIL(read_latest_freeze_info(frozen_status))) {
       } else {
         const int64_t frozen_scn_val = frozen_status.frozen_scn_.get_val_for_tx();
         snapshot = max(snapshot, frozen_scn_val);

@@ -15,6 +15,7 @@
  */
 
 #include "ob_trans_result.h"
+#include "lib/worker.h"
 
 namespace oceanbase
 {
@@ -53,7 +54,10 @@ int ObTransCond::wait(const int64_t wait_time_us, int &result)
   } else {
     int64_t left_time_us = wait_time_us;
     int64_t start_time_us = ObClockGenerator::getClock();
-    THIS_WORKER.sched_wait();
+    auto *worker = lib::Worker::self_;
+    if (worker != nullptr) {
+      worker->sched_wait();
+    }
     {
       ObMonitor<Mutex>::Lock guard(monitor_);
       while (!finished_ && OB_SUCC(ret)) {
@@ -66,7 +70,9 @@ int ObTransCond::wait(const int64_t wait_time_us, int &result)
         result = result_;
       }
     }
-    THIS_WORKER.sched_run();
+    if (worker != nullptr) {
+      worker->sched_run();
+    }
   }
 
   return ret;

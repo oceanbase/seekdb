@@ -1160,16 +1160,6 @@ public:
     tz_info_wrap_.set_tz_info_map(tz_info_map);
   }
   int is_alter_comment(bool &is_alter_comment) const;
-  inline bool is_only_alter_index() const
-  {
-    return is_alter_indexs_
-       && !is_alter_columns_
-       && !is_alter_options_
-       && !is_alter_partitions_
-       && !is_convert_to_character_
-       && alter_constraint_type_ ==  CONSTRAINT_NO_OPERATION;
-  }
-
   TO_STRING_KV(K_(session_id),
                K_(alter_part_type),
                K_(index_arg_list),
@@ -3727,23 +3717,6 @@ public:
   TO_STRING_KV(K_(autoinc_params));
 public:
   common::ObSEArray<share::ObTabletAutoincSeqCopyParam, 1> autoinc_params_;
-};
-
-struct ObBatchGetTabletBindingArg final
-{
-  OB_UNIS_VERSION(2);
-public:
-  ObBatchGetTabletBindingArg()
-    : tablet_ids_(), check_committed_(false)
-  {}
-  ~ObBatchGetTabletBindingArg() {}
-public:
-  bool is_valid() const { return tablet_ids_.count() > 0; }
-  int init(const common::ObIArray<common::ObTabletID> &tablet_ids, const bool check_committed);
-  TO_STRING_KV(K_(tablet_ids), K_(check_committed));
-public:
-  common::ObSArray<common::ObTabletID> tablet_ids_;
-  bool check_committed_;
 };
 
 struct ObInitRuntimeConfigArg

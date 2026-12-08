@@ -60,6 +60,7 @@ void ObSimpleSysVariableSchema::reset()
   schema_version_ = OB_INVALID_VERSION;
   name_case_mode_ = OB_NAME_CASE_INVALID;
   read_only_ = false;
+  autocommit_ = -1;
 }
 
 bool ObSimpleSysVariableSchema::is_valid() const
@@ -88,6 +89,7 @@ ObSimpleSysVariableSchema &ObSimpleSysVariableSchema::operator =(const ObSimpleS
     schema_version_ = other.schema_version_;
     name_case_mode_ = other.name_case_mode_;
     read_only_ = other.read_only_;
+    autocommit_ = other.autocommit_;
   }
   return *this;
 }

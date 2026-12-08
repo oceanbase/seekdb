@@ -43,15 +43,18 @@ int ObVecEmbeddingAsyncTaskExecutor::load_task(uint64_t &task_trace_base_num)
     ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
     ObIAllocator *allocator = task_opt.get_allocator();
     const int64_t current_task_cnt = ObVecIndexAsyncTaskUtil::get_processing_task_cnt(task_opt);
-    ObSEArray<ObAdapterMapKeyValue, 4> adapter_array;
-    ObAdapterMapFunc adapter_map_func(adapter_array);
-
     RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-    if (OB_FAIL(index_mgr->get_complete_adapter_map().foreach_refactored(adapter_map_func))) {
-    }
-    FOREACH_X(iter, adapter_array, OB_SUCC(ret) && (task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT)) {
-      ObTabletID tablet_id = iter->tablet_id_;
-      ObPluginVectorIndexAdaptor *adapter = iter->adapter_;
+    ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+    for (int64_t i = 0;
+         OB_SUCC(ret) && i < adapter_snapshot.size()
+             && task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT;
+         ++i) {
+      ObTabletID tablet_id;
+      ObPluginVectorIndexAdapterGuard adapter_guard;
+      if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
       int64_t index_table_id = OB_INVALID_ID;
       if (OB_ISNULL(adapter)) {
         ret = OB_ERR_UNEXPECTED;
@@ -63,8 +66,8 @@ int ObVecEmbeddingAsyncTaskExecutor::load_task(uint64_t &task_trace_base_num)
         bool inc_new_task = false;
         common::ObCurTraceId::TraceId new_trace_id;
 
-        char *task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObHybridVectorRefreshTaskCtx)));
-        ObHybridVectorRefreshTaskCtx* task_ctx = nullptr;
+        char *task_ctx_buf = static_cast<char *>(ob_malloc(sizeof(ObHybridVectorRefreshTaskCtx), ObMemAttr("VecIdxATaskCtx")));
+        ObVecIndexAsyncTaskCtx* task_ctx = nullptr;
         if (OB_ISNULL(task_ctx_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else if (FALSE_IT(task_ctx = new(task_ctx_buf) ObHybridVectorRefreshTaskCtx())) {
@@ -84,14 +87,16 @@ int ObVecEmbeddingAsyncTaskExecutor::load_task(uint64_t &task_trace_base_num)
           task_ctx->task_status_.trace_id_ = new_trace_id;
           task_ctx->task_status_.target_scn_.convert_from_ts(ObTimeUtility::current_time());
           
+          ObVecIndexAsyncTaskCtx *registered_task = task_ctx;
           if (OB_FAIL(index_mgr->get_async_task_opt().add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-          } else if (inc_new_task && OB_FAIL(task_ctx_array.push_back(task_ctx))) {
+          } else if (inc_new_task && OB_FAIL(task_ctx_array.push_back(registered_task))) {
+            index_mgr->get_async_task_opt().del_task_ctx(tablet_id);
           }
         }
         if (OB_FAIL(ret) || !inc_new_task) { // release memory when fail
           if (OB_NOT_NULL(task_ctx)) {
-            task_ctx->~ObHybridVectorRefreshTaskCtx();
-            allocator->free(task_ctx); // arena need free
+            task_ctx->~ObVecIndexAsyncTaskCtx();
+            ob_free(task_ctx);
             task_ctx = nullptr;
           }
         }

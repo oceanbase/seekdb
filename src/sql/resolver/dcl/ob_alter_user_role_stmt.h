@@ -14,36 +14,22 @@
  * limitations under the License.
  */
 
-#ifndef OB_ALTER_USER_ROLE_STMT_H_
-#define OB_ALTER_USER_ROLE_STMT_H_
-#include "sql/resolver/ddl/ob_ddl_stmt.h"
-#include "lib/string/ob_strings.h"
-namespace oceanbase
+#pragma once
+
+#include "rust/sql_command.h"
+#include "share/ob_rpc_struct.h"
+#include "sql/resolver/ddl/command_stmt.h"
+
+namespace oceanbase::sql
 {
-namespace sql
-{
-class ObAlterUserRoleStmt: public ObDDLStmt
+class RoleActivationStmt final : public DdlCommandStmt<command::RoleActivationBinding, obcall::ObAlterUserRoleArg>
 {
 public:
-  ObAlterUserRoleStmt();
-  explicit ObAlterUserRoleStmt(common::ObIAllocator *name_pool);
-  virtual ~ObAlterUserRoleStmt();
-
-  obcall::ObAlterUserRoleArg &get_ddl_arg() { return arg_; }
-  // function members
-  TO_STRING_KV(K_(stmt_type), K_(arg));
-  enum {SET_ROLE = 1 << 0, SET_DEFAULT_ROLE = 1 << 1};
-  void set_set_role_flag(int set_role_flag) { set_role_flag_ = set_role_flag; }
-  int get_set_role_flag() const { return set_role_flag_; }
-  virtual bool cause_implicit_commit() const { return !(get_set_role_flag() == SET_ROLE); }
-private:
-  // data members
-  obcall::ObAlterUserRoleArg arg_;
-  int set_role_flag_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterUserRoleStmt);
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::RoleActivation; }
+  RoleActivationStmt() : DdlCommandStmt(stmt::T_ALTER_USER_ROLE) {}
+  bool cause_implicit_commit() const override
+  {
+    return request() == nullptr || !request()->session_role_activation();
+  }
 };
-} // end namespace sql
-} // end namespace oceanbase
-
-#endif //OB_ALTER_USER_ROLE_STMT_H_
+} // namespace oceanbase::sql

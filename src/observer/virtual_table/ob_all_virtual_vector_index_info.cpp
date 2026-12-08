@@ -59,7 +59,8 @@ int ObVectorIndexInfoIterator::get_next_info(ObVectorIndexInfo &info)
     ObTabletID tablet_id = cache_tablet_ids_.at(cache_idx_).tablet_id_;
     ObIvfCacheMgrGuard cache_mgr_guard;
     if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::share::ObPluginVectorIndexService>()->acquire_ivf_cache_mgr_guard(tablet_id, cache_mgr_guard))) {
-    } else if (OB_FAIL(cache_mgr_guard.get_ivf_cache_mgr()->fill_cache_info(info))) {
+    } else if (OB_FAIL(cache_mgr_guard.get_ivf_cache_mgr()->fill_cache_info(
+                   info, cache_mgr_guard.ref_count()))) {
     }
     cache_idx_++;
   } else { // fill vector index info

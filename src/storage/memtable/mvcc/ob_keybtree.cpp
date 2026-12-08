@@ -357,7 +357,8 @@ int ScanHandle<BtreeKey, BtreeVal>::pop_level_node(const int64_t level)
 }
 
 template<typename BtreeKey, typename BtreeVal>
-int ScanHandle<BtreeKey, BtreeVal>::find_path(BtreeNode *root, BtreeKey key)
+int ScanHandle<BtreeKey, BtreeVal>::find_path(BtreeNode *root, BtreeKey key,
+    const blocksstable::ObDatumRange *native_start)
 {
   int ret = OB_SUCCESS;
   int pos = -1;
@@ -369,7 +370,7 @@ int ScanHandle<BtreeKey, BtreeVal>::find_path(BtreeNode *root, BtreeKey key)
     root->prefetch();
     if (!may_exist || is_found) {
       pos = 0;
-    } else if (OB_FAIL(root->find_pos(this->get_comp(), key, is_found, pos, index))) {
+    } else if (OB_FAIL(root->find_pos(this->get_comp(), key, is_found, pos, index, native_start))) {
       break;
     }
     if (pos < 0) {
@@ -825,6 +826,15 @@ void Iterator<BtreeKey, BtreeVal>::reset()
 }
 
 template<typename BtreeKey, typename BtreeVal>
+bool Iterator<BtreeKey, BtreeVal>::has_native_start(const BtreeKey &key) const
+{
+  if constexpr (std::is_same_v<BtreeKey, memtable::ObStoreRowkeyWrapper>) {
+    return nullptr != native_range_ && nullptr == key.get_rowkey();
+  }
+  return false;
+}
+
+template<typename BtreeKey, typename BtreeVal>
 int Iterator<BtreeKey, BtreeVal>::set_key_range(const BtreeKey min_key,
                                                 const bool start_exclude,
                                                 const BtreeKey max_key,
@@ -833,10 +843,13 @@ int Iterator<BtreeKey, BtreeVal>::set_key_range(const BtreeKey min_key,
   int ret = OB_SUCCESS;
   int cmp = 0;
   if (OB_FAIL(scan_handle_.acquire_ref())) {
-  } else if (OB_FAIL(scan_handle_.find_path(ATOMIC_LOAD(&btree_.root_), min_key))) {
+  } else if (OB_FAIL(scan_handle_.find_path(ATOMIC_LOAD(&btree_.root_), min_key,
+                                            has_native_start(min_key) ? native_range_ : nullptr))) {
     // do nothing
   } else {
-    ret = comp_.compare(max_key, min_key, cmp);
+    if (nullptr == native_range_) {
+      ret = comp_.compare(max_key, min_key, cmp);
+    }
     scan_backward_ = (cmp < 0);
     start_key_ = min_key;
     end_key_ = max_key;
@@ -856,7 +869,13 @@ int Iterator<BtreeKey, BtreeVal>::get_next(BtreeKey &key, BtreeVal &value)
     // do nothing
   } else if (0 == iter_count_) {
     int cmp = 0;
-    ret = scan_backward_ ? comp_.compare(start_key_, key, cmp) : comp_.compare(key, start_key_, cmp);
+    if (has_native_start(start_key_)) {
+      if constexpr (std::is_same_v<BtreeKey, memtable::ObStoreRowkeyWrapper>) {
+        ret = storage::compare_memtable_index_bound(*key.get_rowkey(), *native_range_, false, cmp);
+      }
+    } else {
+      ret = scan_backward_ ? comp_.compare(start_key_, key, cmp) : comp_.compare(key, start_key_, cmp);
+    }
     if (OB_SUCC(ret) && (cmp < 0 || (start_exclude_ && 0 == cmp))) {
       ret = iter_next(key, value);
     }
@@ -1070,6 +1089,19 @@ int Iterator<BtreeKey, BtreeVal>::iter_next_batch_level_node(int64_t &element_co
 
 // cmp < 0: iter end
 template<typename BtreeKey, typename BtreeVal>
+int Iterator<BtreeKey, BtreeVal>::compare_range_end(const BtreeKey &candidate, int &cmp)
+{
+  if constexpr (std::is_same_v<BtreeKey, memtable::ObStoreRowkeyWrapper>) {
+    if (nullptr != native_range_) {
+      const int ret = storage::compare_memtable_index_bound(*candidate.get_rowkey(), *native_range_, true, cmp);
+      cmp = -cmp;
+      return ret;
+    }
+  }
+  return scan_backward_ ? comp_.compare(candidate, end_key_, cmp) : comp_.compare(end_key_, candidate, cmp);
+}
+
+template<typename BtreeKey, typename BtreeVal>
 int Iterator<BtreeKey, BtreeVal>::comp(BtreeKey& cur_key, BtreeKey* jump_key, int &cmp)
 {
   int ret = OB_SUCCESS;
@@ -1079,12 +1111,12 @@ int Iterator<BtreeKey, BtreeVal>::comp(BtreeKey& cur_key, BtreeKey* jump_key, in
   } else if (jump_key_ == jump_key) {
     cmp = cmp_result_;
   } else {
-    ret = scan_backward_? comp_.compare(*jump_key, end_key_, cmp_result_) : comp_.compare(end_key_, *jump_key, cmp_result_);
+    ret = compare_range_end(*jump_key, cmp_result_);
     jump_key_ = jump_key;
     cmp = cmp_result_;
   }
   if (OB_SUCC(ret) && cmp <= 0) {
-    ret = scan_backward_? comp_.compare(cur_key, end_key_, cmp) : comp_.compare(end_key_, cur_key, cmp);
+    ret = compare_range_end(cur_key, cmp);
   }
   return ret;
 }
@@ -1152,11 +1184,15 @@ template<typename BtreeKey, typename BtreeVal>
 int BtreeIterator<BtreeKey, BtreeVal>::set_key_range(const BtreeKey min_key,
                                                      const bool start_exclude,
                                                      const BtreeKey max_key,
-                                                     const bool end_exclude)
+                                                     const bool end_exclude,
+                                                     const blocksstable::ObDatumRange *native_index_range)
 {
   int ret = OB_SUCCESS;
   int cmp = 0;
-  ret = iter_->get_comp().compare(max_key, min_key, cmp);
+  iter_->set_native_index_range(native_index_range);
+  if (nullptr == native_index_range) {
+    ret = iter_->get_comp().compare(max_key, min_key, cmp);
+  }
   scan_backward_ = (cmp < 0);
   start_key_ = min_key;
   end_key_ = max_key;
@@ -1650,12 +1686,13 @@ int ObKeyBtree<BtreeKey, BtreeVal>::get(const BtreeKey key, BtreeVal &value, Btr
 
 template<typename BtreeKey, typename BtreeVal>
 int ObKeyBtree<BtreeKey, BtreeVal>::set_key_range(BtreeIterator &iter, const BtreeKey min_key, const bool start_exclude,
-                              const BtreeKey max_key, const bool end_exclude) const
+                              const BtreeKey max_key, const bool end_exclude,
+                              const blocksstable::ObDatumRange *native_index_range) const
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(iter.init(*this))) {
     // do nothing
-  } else if (OB_FAIL(iter.set_key_range(min_key, start_exclude, max_key, end_exclude))) {
+  } else if (OB_FAIL(iter.set_key_range(min_key, start_exclude, max_key, end_exclude, native_index_range))) {
     // do nothing
   }
   return ret;

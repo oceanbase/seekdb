@@ -34,18 +34,6 @@ int ObRecursiveInnerDataOp::init()
   return ret;
 }
 
-int ObRecursiveInnerDataOp::set_row_buffer_backing(common::ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(stored_row_buf_.total() != 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("cannot change recursive row buffer backing with live pages", K(ret));
-  } else {
-    stored_row_backing_.set_allocator(&allocator);
-  }
-  return ret;
-}
-
 int ObRecursiveInnerDataOp::get_all_data_from_left_child()
 {
   int ret = OB_SUCCESS;
@@ -124,10 +112,7 @@ int ObRecursiveInnerDataOp::get_all_data_from_right_child()
     ret = OB_ERR_UNEXPECTED;
   } else {
     while (OB_SUCC(ret) && OB_SUCC(right_op_->get_next_row())) {
-      bool accepted = true;
-      if (row_admission_ != nullptr && OB_FAIL(row_admission_->admit(
-              right_op_->get_spec().output_, eval_ctx_, accepted))) {
-      } else if (!accepted) {
+      if (OB_ITER_END == ret) {
       } else if (OB_SUCC(ret) && SearchStrategyType::BREADTH_FIRST_BULK == search_type_) {
         if (OB_FAIL(bfs_bulk_pump_.add_row(right_op_->get_spec().output_, eval_ctx_))) {
         }
@@ -162,10 +147,7 @@ int ObRecursiveInnerDataOp::get_all_data_from_right_batch()
           continue;
         }
         guard.set_batch_idx(i);
-        bool accepted = true;
-        if (row_admission_ != nullptr && OB_FAIL(row_admission_->admit(
-                right_op_->get_spec().output_, eval_ctx_, accepted))) {
-        } else if (accepted && OB_FAIL(pump->add_row(right_op_->get_spec().output_, eval_ctx_))) {
+        if (OB_FAIL(pump->add_row(right_op_->get_spec().output_, eval_ctx_))) {
         }
       }
 

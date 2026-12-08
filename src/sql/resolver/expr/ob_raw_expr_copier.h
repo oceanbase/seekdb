@@ -182,6 +182,13 @@ private:
   ObArray<const ObRawExpr *> uncopy_expr_nodes_; 
 };
 
+class CopySchemaExpr : public ObRawExprCopier
+{
+public:
+  using ObRawExprCopier::ObRawExprCopier;
+  int check_need_copy(const ObRawExpr *old_expr, ObRawExpr *&new_expr) override;
+};
+
 template <typename T>
 int ObRawExprCopier::copy_on_replace(const common::ObIArray<T *> &from_exprs,
                                      common::ObIArray<T *> &to_exprs,

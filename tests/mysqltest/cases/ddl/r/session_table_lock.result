@@ -1,0 +1,24 @@
+LOCK TABLES session_lock_missing READ;
+UNLOCK TABLES;
+ALTER SYSTEM SET enable_lock_priority = true;
+CREATE TABLE session_lock_data (n INT PRIMARY KEY);
+CREATE USER session_lock_reader;
+GRANT SELECT ON test.session_lock_data TO session_lock_reader;
+SET SESSION ob_query_timeout = 1500000;
+LOCK TABLES session_lock_data WRITE;
+INSERT INTO session_lock_data VALUES (3);
+UNLOCK TABLES;
+INSERT INTO session_lock_data VALUES (1), (2);
+SET SESSION ob_query_timeout = DEFAULT;
+LOCK TABLES session_lock_data READ;
+GRANT LOCK TABLES ON test.* TO session_lock_reader;
+LOCK TABLES session_lock_data READ LOCAL;
+SELECT n FROM session_lock_data ORDER BY n;
+n
+1
+2
+UNLOCK TABLE;
+LOCK TABLES session_lock_missing WRITE;
+DROP USER session_lock_reader;
+DROP TABLE session_lock_data;
+ALTER SYSTEM SET enable_lock_priority = false;

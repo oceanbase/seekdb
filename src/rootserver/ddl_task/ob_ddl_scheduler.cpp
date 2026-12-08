@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_scheduler.h"
+#include "rust/table_access.h"
 #include <inttypes.h>
 #include "rootserver/ddl_task/ob_drop_fts_index_task.h"
 #include "rootserver/ddl_task/ob_drop_vec_index_task.h"
@@ -637,7 +638,7 @@ int ObDDLScheduler::DDLScanTask::schedule()
 void ObDDLScheduler::DDLScanTask::runTimerTask()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObSysDDLSchedulerUtil::recover_task())) {
+  if (!ddl_scheduler_.rust_recovers_tasks_ && OB_FAIL(ObSysDDLSchedulerUtil::recover_task())) {
   }
 }
 
@@ -767,8 +768,9 @@ int ObDDLScheduler::activate()
     if (OB_FAIL(rootserver::ObServerThreadHelper::switch_to_leader())) {
     } else if (OB_FAIL(ddl_builder_.start())) {
     } else {
-      // try schedule ddl scan task
-      if (FALSE_IT(scan_timer_task_exist = scan_task_.task_exist())) {
+      if (rust_recovers_tasks_) {
+        // The Rust service owns recovery and does not preload the legacy dictionary.
+      } else if (FALSE_IT(scan_timer_task_exist = scan_task_.task_exist())) {
       } else if (scan_timer_task_exist) {
         FLOG_INFO("scan task already exist, no need to push again", K(scan_timer_task_exist));
       } else if (OB_FAIL(scan_task_.schedule())) {
@@ -776,8 +778,8 @@ int ObDDLScheduler::activate()
         FLOG_INFO("[DDLScanTask] scan task scheduled successfully", KR(ret));
       }
 
-      // try schedule heart beat check task
-      if (OB_FAIL(ret)) {
+      // Lease expiry serves the legacy table-redefinition heartbeat producer.
+      if (OB_FAIL(ret) || rust_recovers_tasks_) {
       } else if (FALSE_IT(heart_beat_check_timer_task_exist = heart_beat_check_task_.task_exist())) {
       } else if (heart_beat_check_timer_task_exist) {
         LOG_INFO("scan task already exist, no need to push again", K(heart_beat_check_timer_task_exist));
@@ -828,7 +830,7 @@ int ObDDLScheduler::init()
              lib::is_mini_mode() ? 2 : 8))) {
   } else if (OB_FAIL(ddl_builder_.init())) {
   } else if (OB_FAIL(scan_task_.init())) {
-  } else if (OB_FAIL(heart_beat_check_task_.init())) {
+  } else if (!rust_recovers_tasks_ && OB_FAIL(heart_beat_check_task_.init())) {
   } else {
     // create() has already created dormant reentrant threads.  Activation
     // starts them after the task queue is made runnable.
@@ -2270,20 +2272,31 @@ int ObDDLScheduler::insert_task_record(
   return ret;
 }
 
+int ObDDLScheduler::recover_persisted_tasks()
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  auto *schema_service = GCTX.schema_service_;
+  if (schema_service == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const table_access::DdlRecoveryTarget target(*this, *schema_service);
+  return table_access::recover_ddl_tasks(target);
+}
+
 int ObDDLScheduler::recover_task()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_) || OB_ISNULL(GCTX.schema_service_)) {
+  } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObSqlString sql_string;
     ObArray<ObDDLTaskRecord> task_records;
     ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
     bool write_enabled = true;
-    if (OB_FAIL(ObDDLTaskRecordOperator::get_all_ddl_task_record(*GCTX.sql_proxy_, allocator, task_records))) {
+    if (OB_FAIL(ObDDLTaskRecordOperator::get_ddl_recovery_records(allocator, task_records))) {
     } else if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
     } else if (!write_enabled) {
       LOG_INFO("server is read-only, skip schedule ddl task", K(write_enabled));
@@ -2292,32 +2305,16 @@ int ObDDLScheduler::recover_task()
       for (int64_t i = 0; OB_SUCC(ret) && i < task_records.count(); ++i) {
         const ObDDLTaskRecord &cur_record = task_records.at(i);
         int64_t runtime_schema_version = 0;
-        int64_t table_task_status = 0;
-        int64_t execution_id = -1;
-        int64_t ret_code = OB_SUCCESS;
-        int64_t unused_snapshot_ver = OB_INVALID_VERSION;
-        ObMySQLTransaction trans;
         if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_version(runtime_schema_version))) {
         } else if (runtime_schema_version < cur_record.schema_version_) {
           // schema has not publish, by pass now
           LOG_INFO("skip schedule ddl task because runtime schema version is too old", K(runtime_schema_version), K(cur_record));
-        } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-        } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(trans,
-                                                                      cur_record.task_id_,
-                                                                      table_task_status,
-                                                                      execution_id,
-                                                                      ret_code,
-                                                                      unused_snapshot_ver))) {
-        } else if (OB_FAIL(schedule_ddl_task(cur_record))) {
+        } else {
+          const table_access::DdlTaskAction action([&]() { return schedule_ddl_task(cur_record); });
+          ret = table_access::with_ddl_recovery_lock(cur_record.task_id_, action);
         }
-        bool commit = (OB_SUCCESS == ret);
-        int tmp_ret = trans.end(commit);
-        if (OB_SUCCESS != tmp_ret) {
-          ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
-        }
-        ret = OB_SUCCESS; // ignore ret
-
         LOG_INFO("recover ddl task", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(cur_record));
+        ret = OB_SUCCESS; // Keep processing the remaining persisted tasks.
       }
     }
   }
@@ -3196,3 +3193,29 @@ int ObDDLScheduler::update_ddl_task_active_time(const ObDDLTaskID &task_id)
 
 } // end namespace rootserver
 } // end namespace oceanbase
+
+namespace oceanbase::table_access
+{
+bool DdlRecoveryTarget::write_enabled() const noexcept
+{
+  return share::server_is_write_enabled();
+}
+
+int32_t DdlRecoveryTarget::published_version(int64_t &version) const noexcept
+{
+  return schema_service_.get_runtime_schema_version(version);
+}
+
+int32_t DdlRecoveryTarget::validate(const DdlTaskRecord &row) const noexcept
+{
+  rootserver::ObDDLTaskRecord record;
+  return rootserver::decode_ddl_recovery_record(row, record);
+}
+
+int32_t DdlRecoveryTarget::dispatch(const DdlTaskRecord &row) const noexcept
+{
+  rootserver::ObDDLTaskRecord record;
+  const int ret = rootserver::decode_ddl_recovery_record(row, record);
+  return ret == common::OB_SUCCESS ? scheduler_.schedule_ddl_task(record) : ret;
+}
+} // namespace oceanbase::table_access

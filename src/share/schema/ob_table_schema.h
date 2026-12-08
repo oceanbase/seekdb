@@ -47,6 +47,11 @@
 namespace oceanbase
 {
 
+namespace sql::command
+{
+  struct AlterColumnReader;
+}
+
 namespace storage
 {
   class ObStorageSchema;
@@ -1060,7 +1065,6 @@ public:
   int assign_constraint(const ObTableSchema &other);
   void clear_constraint();
   int set_index_params(const common::ObString &index_params) { return deep_copy_str(index_params, index_params_); }
-  int set_exec_env(const common::ObString &exec_env) { return deep_copy_str(exec_env, exec_env_); }
   void set_lob_inrow_threshold(const int64_t lob_inrow_threshold) { lob_inrow_threshold_ = lob_inrow_threshold;}
   inline void set_auto_increment_cache_size(const int64_t auto_increment_cache_size)
   { auto_increment_cache_size_ = auto_increment_cache_size; }
@@ -1130,7 +1134,6 @@ public:
   inline ObViewSchema &get_view_schema() { return view_schema_; }
   inline const ObViewSchema &get_view_schema() const { return view_schema_; }
   inline const common::ObString &get_index_params() const { return index_params_; }
-  inline const common::ObString &get_exec_env() const { return exec_env_; }
   inline int64_t get_lob_inrow_threshold() const { return lob_inrow_threshold_; }
   inline int64_t get_auto_increment_cache_size() const { return auto_increment_cache_size_; }
   bool has_check_constraint() const;
@@ -1289,9 +1292,6 @@ public:
   virtual int alloc_partition(const ObPartition *&partition);
   virtual int alloc_partition(const ObSubPartition *&subpartition);
   int check_primary_key_cover_partition_column();
-  int check_rowkey_cover_partition_keys(const common::ObPartitionKeyInfo &part_key);
-  int check_index_table_cover_partition_keys(const common::ObPartitionKeyInfo &part_key) const;
-  int check_create_index_on_hidden_primary_key(const ObTableSchema &index_table) const;
 
   int get_subpart_ids(const int64_t part_id, common::ObIArray<int64_t> &subpart_ids) const;
 
@@ -1365,44 +1365,13 @@ public:
                                     ObColumnSchemaV2 *dst_schema,
                                     ObSchemaGetterGuard &schema_guard,
                                     bool &is_offline) const;
-  int check_prohibition_rules(const ObColumnSchemaV2 &src_schema,
-                              const ObColumnSchemaV2 &dst_schema,
-                              ObSchemaGetterGuard &schema_guard,
-                              const bool is_offline) const;
-  int check_ddl_type_change_rules(const ObColumnSchemaV2 &src_schema,
-                                  const ObColumnSchemaV2 &dst_schema,
-                                  ObSchemaGetterGuard &schema_guard,
-                                  bool &is_offline) const;
   static int check_is_exactly_same_type(const ObColumnSchemaV2 &src_column,
                                         const ObColumnSchemaV2 &dst_column,
                                         bool &is_same);
-  int check_alter_column_in_index(const ObColumnSchemaV2 &src_column,
-                                  const ObColumnSchemaV2 &dst_column,
-                                  ObSchemaGetterGuard &schema_guard,
-                                  bool &is_in_index) const;
-  int check_alter_column_in_rowkey(const ObColumnSchemaV2 &src_column,
-                                   const ObColumnSchemaV2 &dst_column,
-                                   bool &is_in_rowkey) const;
-  int check_alter_column_accuracy(const ObColumnSchemaV2 &src_column,
-                                  ObColumnSchemaV2 &dst_column,
-                                  const int32_t src_col_byte_len,
-                                  const int32_t dst_col_byte_len,
-                                  bool &is_offline) const;
-  int check_alter_column_type(const ObColumnSchemaV2 &src_column,
-                              ObColumnSchemaV2 &dst_column,
-                              const int32_t src_col_byte_len,
-                              const int32_t dst_col_byte_len,
-                              bool &is_offline) const;
-
-  int get_column_byte_length(const ObColumnSchemaV2 &col,
-                             const bool use_lob_inrow_threshold, int64_t &length) const;
-  int64_t get_max_row_length() const;
   int check_row_length() const;
 
   int get_column_schema_in_same_col_group(uint64_t column_id, uint64_t udt_set_id,
                                           common::ObIArray<ObColumnSchemaV2 *> &column_group) const;
-  bool is_same_type_category(const ObColumnSchemaV2 &src_column,
-                             const ObColumnSchemaV2 &dst_column) const;
   int check_has_trigger_on_table(ObSchemaGetterGuard &schema_guard,
                                  bool &is_enable,
                                  uint64_t trig_event = ObTriggerEvents::get_all_event()) const;
@@ -1497,14 +1466,11 @@ private:
   int delete_column_internal(ObColumnSchemaV2 *column_schema, const bool for_view);
   ObColumnSchemaV2 *get_column_schema_by_id_internal(const uint64_t column_id) const;
   ObColumnSchemaV2 *get_column_schema_by_name_internal(const common::ObString &column_name) const;
-  int check_rowkey_column_can_be_altered(const ObColumnSchemaV2 *src_schema,
-                                         const ObColumnSchemaV2 *dst_schema) const;
+  friend struct sql::command::AlterColumnReader;
   int check_row_length(const ObColumnSchemaV2 *src_schema,
                        const ObColumnSchemaV2 *dst_schema) const;
   const ObConstraint *get_constraint_internal(
       std::function<bool(const ObConstraint *val)> func) const;
-  int check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src_schema,
-                                        const ObColumnSchemaV2 &dst_schema) const;
   int check_need_convert_id_hash_array(bool &need_convert_id_hash_array) const;
   int convert_basic_column_ids(
       const common::hash::ObHashMap<uint64_t, uint64_t> &column_id_map);
@@ -1612,8 +1578,6 @@ protected:
 
   // vector index
   common::ObString index_params_;
-  // exec_env
-  common::ObString exec_env_;
   ObSemiStructEncodingType semistruct_encoding_type_;
 };
 

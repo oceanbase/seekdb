@@ -26,6 +26,8 @@
 #include "storage/access/ob_dml_param.h"
 #include "storage/tx/ob_trans_define_v4.h"
 #include "storage/ob_value_row_iterator.h"
+#include "rust/vector_engine.h"
+#include <optional>
 
 namespace oceanbase
 {
@@ -182,27 +184,15 @@ public:
   void *extra_data_;
 };
 
-typedef common::hash::ObHashMap<common::ObTabletID, ObVecIndexAsyncTaskCtx *> VecIndexAsyncTaskMap;
 typedef common::ObArray<ObVecIndexAsyncTaskCtx*> ObVecIndexTaskCtxArray;
-
-class ObAsyncTaskMapFunc
-{
-public:
-  ObAsyncTaskMapFunc(ObVecIndexTaskCtxArray &array) :array_(array) {}
-  ~ObAsyncTaskMapFunc() {}
-  int operator()(const hash::HashMapPair<common::ObTabletID, ObVecIndexAsyncTaskCtx*> &entry);
-private:
-  ObVecIndexTaskCtxArray &array_;
-};
 
 class ObVecIndexAsyncTaskOption
 {
 public:
-  ObVecIndexAsyncTaskOption() : 
+  explicit ObVecIndexAsyncTaskOption(vector_engine::VectorRuntime &runtime) :
+    runtime_(runtime),
     mem_attr_("VecIdxATaskCtx"),
-    allocator_(mem_attr_), 
-    processing_task_cnt_(0),
-    stop_(false)
+    allocator_(mem_attr_)
   {
   }
 
@@ -210,24 +200,25 @@ public:
 
   int init(const int64_t capacity);
   void destroy();
-  int add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *task, bool &inc_new_task);
+  int add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *&task, bool &inc_new_task);
   int del_task_ctx(ObTabletID &tablet_id);
   int is_task_ctx_exist(ObTabletID &tablet_id, bool &is_exist);
-  void inc_processing_task_cnt() { ATOMIC_INC(&processing_task_cnt_); }
-  void dec_processing_task_cnt() { ATOMIC_DEC(&processing_task_cnt_); }
-  int64_t get_processing_task_cnt() const { return ATOMIC_LOAD(&processing_task_cnt_); }
-  void set_stop() { stop_ = true; }
-  bool is_stop() { return stop_; }
-  VecIndexAsyncTaskMap &get_async_task_map() { return task_ctx_map_; }
+  void inc_processing_task_cnt() { runtime_.inc_async_processing_task_count(); }
+  void dec_processing_task_cnt() { runtime_.dec_async_processing_task_count(); }
+  int64_t get_processing_task_cnt() const { return runtime_.async_processing_task_count(); }
+  void set_stop() { runtime_.set_async_task_stop(); }
+  bool is_stop() { return runtime_.async_task_is_stopped(); }
+  rust::Box<vector_engine::VectorAsyncTaskSnapshot> get_async_task_snapshot()
+  {
+    return runtime_.async_task_snapshot();
+  }
   ObIAllocator *get_allocator() { return &allocator_; }
   TO_STRING_KV(K(mem_attr_));
 
 private:
+  vector_engine::VectorRuntime &runtime_;
   ObMemAttr mem_attr_;
-  VecIndexAsyncTaskMap task_ctx_map_;
   ObArenaAllocator allocator_;
-  volatile int64_t processing_task_cnt_;
-  bool stop_;
 };
 
 // QUEUE_THREAD
@@ -240,8 +231,7 @@ public:
   int start();
   void stop();
   void destroy();
-  int push_task(ObVecIndexAsyncTaskCtx *ctx, ObIAllocator *allocator);
-  int get_allocator(ObIAllocator *&allocator);
+  int push_task(rust::Box<vector_engine::VectorAsyncTaskLease> lease);
   bool is_inited() const { return is_inited_; }
 
   void update_processing_task_count(const bool is_inc);
@@ -277,7 +267,7 @@ public:
         all_finished_(false)
   {}
   virtual ~ObVecIndexIAsyncTask() {}
-  int init(const int task_type, ObVecIndexAsyncTaskCtx *ctx);
+  int init(const int task_type, rust::Box<vector_engine::VectorAsyncTaskLease> lease);
   int get_task_type() { return task_type_; }
   ObVecIndexAsyncTaskCtx *get_task_ctx() { return ctx_; }
   void set_old_adapter(ObPluginVectorIndexAdaptor* adapter) { old_adapter_ = adapter; }
@@ -292,6 +282,7 @@ protected:
   int task_type_;  // 0. built; 1. opt; 2. ivf load; 3. ivf clean
   
   ObVecIndexAsyncTaskCtx *ctx_;
+  std::optional<rust::Box<vector_engine::VectorAsyncTaskLease>> lease_;
   ObPluginVectorIndexMgr *vec_idx_mgr_;
   ObPluginVectorIndexAdaptor* old_adapter_;
   ObMemAttr mem_attr_;
@@ -390,20 +381,8 @@ public:
       const char *tname,
       common::ObISQLClient &proxy,
       ObVecIndexTaskCtxArray &task);
-  static int clear_history_expire_task_record(const int64_t batch_size,
-      common::ObMySQLTransaction &proxy,
-      int64_t &clear_rows);
-  static int move_task_to_history_table(
-      const int64_t batch_size,
-      common::ObMySQLTransaction &proxy,
-      int64_t &move_rows);
-  static int resume_task_from_inner_table(
-      const char *tname,
-      const bool for_update /*false*/,
-      const ObVecIndexFieldArray &filters,
-      storage::ObLS *ls,
-      common::ObISQLClient &proxy,
-      ObVecIndexAsyncTaskOption &async_task_opt);
+  static int resume_task_from_inner_table(bool startup, storage::ObLS *ls, ObVecIndexAsyncTaskOption &tasks);
+  static int find_finished_task(int64_t task_id, bool &found);
   static int get_table_id_from_adapter(
       ObPluginVectorIndexAdaptor *adapter, 
       const ObTabletID &tablet_id, 
@@ -420,15 +399,6 @@ public:
   static int in_active_time(bool& is_active_time);
   static int check_task_is_cancel(ObVecIndexAsyncTaskCtx *task, bool &is_cancel);
   static int insert_new_task(ObVecIndexTaskCtxArray &task_ctx_array);
-  static int construct_read_task_sql(const char *tname,
-      const bool for_update /* select for update*/,
-      const bool is_read_global_task,
-      const ObVecIndexFieldArray &filters,
-      common::ObISQLClient &proxy,
-      ObSqlString &sql);
-  static int extract_one_task_sql_result(
-      sqlclient::ObMySQLResult *result,
-      ObVecIndexTaskStatus &task);
 };
 
 }

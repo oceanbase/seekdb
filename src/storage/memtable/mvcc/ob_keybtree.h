@@ -189,7 +189,8 @@ public:
   int set_key_range(const BtreeKey min_key,
                     const bool start_exclude,
                     const BtreeKey max_key,
-                    const bool end_exclude);
+                    const bool end_exclude,
+                    const blocksstable::ObDatumRange *native_index_range = nullptr);
   int get_next(BtreeKey &key, BtreeVal &val);
   bool is_reverse_scan() const { return scan_backward_; }
   bool is_iter_end() const { return is_iter_end_; }
@@ -217,9 +218,9 @@ private:
 STATIC_ASSERT(sizeof(keybtree::BtreeIterator<memtable::ObStoreRowkeyWrapper, memtable::ObMvccRow *>) <= 4096, "btree iterator size exceeded");
 #elif defined(__EMSCRIPTEN__) && __SIZEOF_POINTER__ == 4
 // The queue holds 32-bit keys/values and the nested iterator uses 32-bit links.
-STATIC_ASSERT(sizeof(keybtree::BtreeIterator<memtable::ObStoreRowkeyWrapper, memtable::ObMvccRow *>) == 2048, "btree iterator size changed");
+STATIC_ASSERT(sizeof(keybtree::BtreeIterator<memtable::ObStoreRowkeyWrapper, memtable::ObMvccRow *>) <= 2080, "btree iterator size exceeded");
 #else
-STATIC_ASSERT(sizeof(keybtree::BtreeIterator<memtable::ObStoreRowkeyWrapper, memtable::ObMvccRow *>) == 4016, "btree iterator size exceeded");
+STATIC_ASSERT(sizeof(keybtree::BtreeIterator<memtable::ObStoreRowkeyWrapper, memtable::ObMvccRow *>) <= 4096, "btree iterator size exceeded");
 #endif
 
 
@@ -291,7 +292,8 @@ public:
   int get(const BtreeKey key, BtreeVal &value);
   int get(const BtreeKey key, BtreeVal &value, BtreeKey &copy_inner_key);
   int set_key_range(BtreeIterator &iter, const BtreeKey min_key, const bool start_exclude,
-                    const BtreeKey max_key, const bool end_exclude) const;
+                    const BtreeKey max_key, const bool end_exclude,
+                    const blocksstable::ObDatumRange *native_index_range = nullptr) const;
   int set_key_range(BtreeRawIterator &handle, const BtreeKey min_key, const bool start_exclude,
                     const BtreeKey max_key, bool end_exclude) const;
   BtreeNode *alloc_node();

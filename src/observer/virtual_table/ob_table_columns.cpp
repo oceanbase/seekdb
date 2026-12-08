@@ -16,10 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 #include "observer/virtual_table/ob_table_columns.h"
-#include "observer/ob_server_runtime_access.h"
 #include "sql/optimizer/ob_optimizer_util.h"
-#include "sql/syntax.h"
-#include "sql/resolver/ddl/ob_create_view_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_copier.h"
 using namespace oceanbase::common;
 using namespace oceanbase::share;
@@ -137,54 +134,27 @@ int ObTableColumns::inner_get_next_row(ObNewRow *&row)
         }
       }
       if (OB_FAIL(ret)) {
+      } else if (table_schema->is_view_table()
+                 && (table_schema->get_object_status() == 0 || table_schema->get_column_count() == 0)) {
+        ret = OB_NOT_SUPPORTED;
       } else {
-        bool throw_error = true;
-        if (table_schema->is_view_table()) {
-          ObString view_definition;
-          ObSelectStmt *select_stmt = NULL;
-          ObSelectStmt *real_stmt = NULL;
-          ObStmtFactory stmt_factory(*allocator_);
-          ObRawExprFactory expr_factory(*allocator_);
-          if (OB_FAIL(ObSQLUtils::generate_view_definition_for_resolve(
-                        *allocator_,
-                        session_->get_local_collation_connection(),
-                        table_schema->get_view_schema(),
-                        view_definition))) {
-          } else if (OB_FAIL(resolve_view_definition(allocator_, session_, schema_guard_,
-                       *table_schema, select_stmt, expr_factory, stmt_factory, throw_error))) {
-          } else if (OB_UNLIKELY(NULL == select_stmt)) {
+        ObColumnIterByPrevNextID iter(*table_schema);
+        const ObColumnSchemaV2 *col = NULL;
+        while (OB_SUCC(ret) && OB_SUCC(iter.next(col))) {
+          bool has_column_priv = false;
+          if (OB_ISNULL(col)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_ISNULL(real_stmt = select_stmt->get_real_stmt())) {
-            // case : view definition is set_op
-            // Bug : 
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < real_stmt->get_select_item_size(); ++i) {
-              if (OB_FAIL(fill_row_cells(*table_schema,
-                                         real_stmt, real_stmt->get_select_item(i)))) {
-              } else if (OB_FAIL(scanner_.add_row(cur_row_))) {
-              } else {/*do nothing*/}
-            }
-          }
+          } else if (table_schema->is_heap_organized_table() && col->is_hidden_pk_column_id(col->get_column_id())) {
+            // heap organized table should not output hidden pk columns
+          } else if (OB_FAIL(fill_row_cells(*table_schema, *col, has_column_priv))) {
+          } else if (is_column_level && !has_column_priv) {
+            //do not output the column
+          } else if (OB_FAIL(scanner_.add_row(cur_row_))) {
+          } else {/*do nothing*/}
+        }
+        if (ret != OB_ITER_END) {
         } else {
-          ObColumnIterByPrevNextID iter(*table_schema);
-          const ObColumnSchemaV2 *col = NULL;
-          while (OB_SUCC(ret) && OB_SUCC(iter.next(col))) {
-            bool has_column_priv = false;
-            if (OB_ISNULL(col)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (table_schema->is_heap_organized_table() && col->is_hidden_pk_column_id(col->get_column_id())) {
-              // heap organized table should not output hidden pk columns
-            } else if (OB_FAIL(fill_row_cells(*table_schema, *col, has_column_priv))) {
-            } else if (is_column_level && !has_column_priv) {
-              //do not output the column
-            } else if (OB_FAIL(scanner_.add_row(cur_row_))) {
-            } else {/*do nothing*/}
-          }
-          if (ret != OB_ITER_END) {
-          } else {
-            ret = OB_SUCCESS;
-          }
+          ret = OB_SUCCESS;
         }
         if (OB_SUCC(ret)) {
           scanner_it_ = scanner_.begin();
@@ -636,121 +606,6 @@ int ObTableColumns::fill_row_cells(const ObTableSchema &table_schema,
   return ret;
 }
 
-int ObTableColumns::fill_row_cells(
-    const ObTableSchema &table_schema,
-    const ObSelectStmt *select_stmt,
-    const SelectItem &select_item)
-{
-  int ret = OB_SUCCESS;
-  uint64_t cell_idx = 0;
-  
-  const uint64_t table_id = table_schema.get_table_id();
-  ColumnAttributes column_attributes;
-  if (OB_ISNULL(cur_row_.cells_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(cur_row_.count_ < output_column_ids_.count())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(allocator_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(deduce_column_attributes(table_schema,
-                                              select_stmt,
-                                              select_item,
-                                              schema_guard_,
-                                              session_,
-                                              column_type_str_,
-                                              column_type_str_len_,
-                                              column_attributes,
-                                              false,
-                                              *allocator_))) {
-  } else {
-    for (int64_t j = 0; OB_SUCC(ret) && j < output_column_ids_.count(); ++j) {
-      uint64_t col_id = output_column_ids_.at(j);
-      switch(col_id) {
-      case TABLE_ID: {
-          cur_row_.cells_[cell_idx].set_int(static_cast<int64_t>(table_id));
-          break;
-        }
-      case FIELD: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.field_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case TYPE: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.type_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case COLLATION: {
-          cur_row_.cells_[cell_idx].set_varchar(ObString(""));
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case NULLABLE: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.null_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case KEY: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.key_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case DEFAULT: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.default_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case EXTRA: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.extra_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case PRIVILEGES: {
-          cur_row_.cells_[cell_idx].set_varchar(column_attributes.privileges_);
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case COMMENT: {
-          cur_row_.cells_[cell_idx].set_varchar(ObString(""));
-          cur_row_.cells_[cell_idx].set_collation_type(
-              ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          break;
-        }
-      case IS_HIDDEN: {
-          cur_row_.cells_[cell_idx].set_int(column_attributes.is_hidden_);
-          break;
-        }
-      default: {
-          ret = OB_ERR_UNEXPECTED;
-          break;
-        }
-      } // end switch
-      if (OB_SUCC(ret)) {
-        cell_idx++;
-      }
-    } // end for
-  }
-
-  return ret;
-}
-
-const ObRawExpr *ObTableColumns::skip_inner_added_expr(const ObRawExpr *expr)
-{
-  expr = ObRawExprUtils::skip_implicit_cast(expr);
-  if (NULL != expr && T_OP_BOOL == expr->get_expr_type()) {
-    expr = skip_inner_added_expr(expr->get_param_expr(0));
-  }
-  return expr;
-}
-
 int ObTableColumns::deduce_column_attributes(
     const ObTableSchema &table_schema,
     const ObSelectStmt *select_stmt,
@@ -1034,157 +889,6 @@ int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *sele
   return ret;
 }
 
-int ObTableColumns::resolve_view_definition(
-    ObIAllocator* allocator,
-    ObSQLSessionInfo *session,
-    ObSchemaGetterGuard* schema_guard,
-    const ObTableSchema &table_schema,
-    ObSelectStmt *&select_stmt,
-    ObRawExprFactory &expr_factory,
-    ObStmtFactory &stmt_factory,
-    bool throw_error) {
-  int ret = OB_SUCCESS;
-  const ObDatabaseSchema *db_schema = NULL;
-  
-  if (OB_UNLIKELY(!table_schema.is_view_table()
-                  || NULL == allocator
-                  || NULL == session
-                  || NULL == schema_guard)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_guard->get_database_schema(
-                                                       table_schema.get_database_id(),
-                                                       db_schema))) {
-  } else if (OB_UNLIKELY(NULL == db_schema)) {
-    ret = OB_ERR_BAD_DATABASE;
-  } else {
-    // construct sql
-    const ObString &db_name = db_schema->get_database_name_str();
-    const ObString &table_name = table_schema.get_table_name_str();
-#if defined(__ANDROID__)
-    {
-      ObString view_definition;
-      ParsedSql view_syntax;
-      ObParser view_parser(*allocator, session->get_sql_mode());
-      if (OB_FAIL(ObSQLUtils::generate_view_definition_for_resolve(
-                    *allocator,
-                    session->get_local_collation_connection(),
-                    table_schema.get_view_schema(),
-                    view_definition))) {
-      } else if (OB_FAIL(view_parser.parse(view_definition, view_syntax))) {
-      } else if (peg::query_has_mixed_string_array(*view_syntax.statement())) {
-        ret = OB_ERR_VIEW_INVALID;
-        if (throw_error) {
-          LOG_USER_ERROR(OB_ERR_VIEW_INVALID, db_name.length(), db_name.ptr(),
-                         table_name.length(), table_name.ptr());
-        } else {
-          LOG_USER_WARN(OB_ERR_VIEW_INVALID, db_name.length(), db_name.ptr(),
-                        table_name.length(), table_name.ptr());
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-      // skip resolving select * from view after marking the view invalid
-    } else {
-#endif
-    ObSqlString select_sql;
-    if (OB_FAIL(select_sql.append_fmt("select * from `%.*s`.`%.*s`",
-                                      db_name.length(),
-                                      db_name.ptr(),
-                                      table_name.length(),
-                                      table_name.ptr()))) {
-    } else {
-      ParsedSql syntax;
-      ObParser parser(*allocator, session->get_sql_mode());
-      if (OB_FAIL(parser.parse(select_sql.string(), syntax))) {
-      } else {
-        ObSchemaChecker schema_checker;
-        ObResolverParams resolver_ctx;
-        resolver_ctx.allocator_ = allocator;
-        resolver_ctx.syntax_ = &syntax;
-        resolver_ctx.schema_checker_ = &schema_checker;
-        resolver_ctx.session_info_ = const_cast<ObSQLSessionInfo*>(session);
-        resolver_ctx.expr_factory_ = &expr_factory;
-        resolver_ctx.stmt_factory_ = &stmt_factory;
-        resolver_ctx.sql_proxy_ = GCTX.sql_proxy_;
-        ObSql *sql_engine = get_observer_sql_engine();
-        if (OB_ISNULL(sql_engine)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (FALSE_IT(sql_engine->bind_resolver_runtime_services(resolver_ctx))) {
-        } else if (OB_ISNULL(resolver_ctx.query_ctx_ = stmt_factory.get_query_ctx())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          // set # of question marks
-          resolver_ctx.query_ctx_->set_questionmark_count(static_cast<int64_t> (syntax.metadata().question_mark_ctx_.count_));
-          resolver_ctx.query_ctx_->sql_schema_guard_.set_schema_guard(schema_guard);
-          uint64_t session_id = 0;
-          if (session->get_session_type() != ObSQLSessionInfo::INNER_SESSION) {
-            session_id = session->get_sessid_for_table();
-          } else {
-            session_id = OB_INVALID_ID;
-          }
-          if (OB_FAIL(resolver_ctx.schema_checker_->init(resolver_ctx.query_ctx_->sql_schema_guard_, session_id))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          ObSelectResolver select_resolver(resolver_ctx);
-          const peg::Node *select_stmt_node = syntax.statement();
-          if (OB_UNLIKELY(NULL == select_stmt_node || select_stmt_node->kind() != peg::NodeKind::Select)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(select_resolver.resolve(*select_stmt_node))) {
-            if (can_rewrite_error_code(ret)) {
-              ret = OB_ERR_VIEW_INVALID;
-            } else {
-            }
-            if (throw_error) {
-              LOG_USER_ERROR(OB_ERR_VIEW_INVALID, db_name.length(), db_name.ptr(),
-                            table_name.length(), table_name.ptr());
-            } else {
-              LOG_USER_WARN(OB_ERR_VIEW_INVALID, db_name.length(), db_name.ptr(),
-                            table_name.length(), table_name.ptr());
-            }
-          } else if (OB_UNLIKELY(NULL == select_resolver.get_basic_stmt())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            // Retrieve the stmt after view expansion
-            select_stmt = static_cast<ObSelectStmt*>(select_resolver.get_basic_stmt());
-            TableItem *view_item = NULL;
-            if (OB_UNLIKELY(select_stmt->get_table_size() != 1)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_ISNULL(view_item = select_stmt->get_table_item(0))) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_ISNULL(select_stmt = static_cast<ObSelectStmt*>(view_item->ref_query_))) {
-              ret = OB_ERR_UNEXPECTED;
-            } else { /*do-nothing*/ }
-          }
-        }
-        int tmp_ret = OB_SUCCESS;
-        bool reset_column_infos = false;
-        if (OB_UNLIKELY(OB_SUCCESS != ret && OB_ERR_VIEW_INVALID != ret)) {
-        } else if (OB_UNLIKELY(OB_ERR_VIEW_INVALID == ret)) {
-          // do nothing
-        } else if (OB_ISNULL(sql_engine)) {
-          tmp_ret = OB_ERR_UNEXPECTED;
-        } else if (OB_SUCCESS != (tmp_ret = ObSQLUtils::async_recompile_view(
-            table_schema, select_stmt, reset_column_infos, *allocator, *session,
-            sql_engine->get_dep_info_queue()))) {
-          LOG_WARN("failed to add recompile view task", K(tmp_ret));
-          if (OB_ERR_TOO_LONG_COLUMN_LENGTH == tmp_ret) {
-            tmp_ret = OB_SUCCESS; //ignore
-          }
-        }
-        if (OB_SUCCESS == ret) {
-          ret = tmp_ret;
-        }
-      }
-    }
-#if defined(__ANDROID__)
-    }
-#endif
-  }
-
-  return ret;
-}
-
 int ObTableColumns::is_primary_key(const ObTableSchema &table_schema,
                                    const ObColumnSchemaV2 &column_schema,
                                    bool &is_pri) const
@@ -1308,18 +1012,6 @@ int64_t ObTableColumns::ColumnAttributes::get_data_length() const
 {
   return ob_is_accuracy_length_valid_tc(result_type_.get_type()) ?
       result_type_.get_accuracy().get_length() : ob_obj_type_size(result_type_.get_type());
-}
-
-bool ObTableColumns::can_rewrite_error_code(const int ret)
-{
-  bool res = true;
-  if (OB_ALLOCATE_MEMORY_FAILED == ret
-      || OB_SQL_RESOLVER_NO_MEMORY == ret
-      || OB_TIMEOUT == ret
-      || OB_EAGAIN == ret) {
-    res = false;
-  }
-  return res;
 }
 
 }/* ns observer*/

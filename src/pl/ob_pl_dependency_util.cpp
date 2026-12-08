@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX PL_DEPENDENCY
 #include "lib/oblog/ob_log_module.h"
 #include "ob_pl_dependency_util.h"
-#include "ob_pl_resolver.h"
+#include "sql/pl/resolve_context.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
 #include "sql/resolver/ob_schema_checker.h"
 #include "sql/session/ob_sql_session_info.h"

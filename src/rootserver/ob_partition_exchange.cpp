@@ -15,14 +15,17 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "common/mysqlclient/ob_mysql_proxy.h"
+#include "common/mysqlclient/ob_mysql_result.h"
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
+#include <utility>
 #include "ob_partition_exchange.h"
 #include "share/schema/ob_table_sql_service.h"
-#include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
-#include "share/tablet/ob_tablet_mapping_operator.h"
+#include "rootserver/ob_tablet_catalog.h"
+#include "share/tablet/ob_tablet_info.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
 
 namespace oceanbase
 {
@@ -30,6 +33,553 @@ using namespace common;
 using namespace obcall;
 using namespace share;
 using namespace share::schema;
+namespace sql::command
+{
+struct ExchangePartitionCatalog
+{
+  const ObTableSchema &base;
+  const ObTableSchema &incoming;
+  const ObString &name;
+  const ObPartition *parent = nullptr;
+  const ObSubPartition *child = nullptr;
+};
+
+ExchangePartitionLookup lookup_exchange_parent(ExchangePartitionCatalog &catalog) noexcept
+{
+  const int ret = catalog.base.get_partition_by_name(catalog.name, catalog.parent);
+  return {ret, ret == OB_UNKNOWN_PARTITION, catalog.parent != nullptr,
+          catalog.parent == nullptr ? 0 : catalog.parent->get_subpartition_num()};
+}
+
+ExchangePartitionLookup lookup_exchange_child(ExchangePartitionCatalog &catalog) noexcept
+{
+  const int ret = catalog.base.get_subpartition_by_name(catalog.name, catalog.parent, catalog.child);
+  return {ret, false, catalog.parent != nullptr && catalog.child != nullptr, 0};
+}
+
+bool exchange_partition_keys_equal(const ExchangePartitionCatalog &catalog) noexcept
+{
+  return catalog.base.get_subpartition_key_info().equals(catalog.incoming.get_partition_key_info());
+}
+
+bool exchange_partition_has_bounds(const ExchangePartitionCatalog &catalog) noexcept
+{
+  return catalog.parent->get_subpart_array() != nullptr && catalog.incoming.get_part_array() != nullptr;
+}
+
+ExchangePartitionPair read_exchange_partition_pair(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept
+{
+  const auto *child = catalog.parent->get_subpart_array()[slot];
+  const auto *part = catalog.incoming.get_part_array()[slot];
+  return child == nullptr || part == nullptr ? ExchangePartitionPair{OB_ERR_UNEXPECTED, 0, 0}
+      : ExchangePartitionPair{OB_SUCCESS, child->get_list_row_values_struct().count(),
+                              part->get_list_row_values_struct().count()};
+}
+
+bool exchange_range_bounds_equal(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept
+{
+  const auto &child = *catalog.parent->get_subpart_array()[slot];
+  const auto &part = *catalog.incoming.get_part_array()[slot];
+  const bool equal = child.get_high_bound_val() == part.get_high_bound_val()
+      && child.get_low_bound_val() == part.get_low_bound_val();
+  if (!equal) {
+    LOG_WARN_RET(OB_NOT_SUPPORTED, "the partition bounds do not match the subpartition bounds of the partition",
+        K(child.get_high_bound_val()), K(part.get_high_bound_val()),
+        K(child.get_low_bound_val()), K(part.get_low_bound_val()));
+  }
+  return equal;
+}
+
+bool exchange_list_rows_equal(const ExchangePartitionCatalog &catalog, int64_t slot, int64_t row) noexcept
+{
+  const auto &child = catalog.parent->get_subpart_array()[slot]->get_list_row_values_struct().at(row);
+  const auto &part = catalog.incoming.get_part_array()[slot]->get_list_row_values_struct().at(row);
+  const bool equal = child == part;
+  if (!equal) {
+    LOG_WARN_RET(OB_NOT_SUPPORTED, "the partition bounds do not match the subpartition bounds of the partition",
+                 K(child), K(part), K(row));
+  }
+  return equal;
+}
+struct ExchangeTabletCatalog
+{
+  const ExchangePartitionCatalog &catalog;
+  ObIArray<ObTabletID> &base_ids;
+  ObIArray<ObTabletID> &incoming_ids;
+};
+
+ExchangeTabletTarget read_exchange_tablet_target(const ExchangeTabletCatalog &writer) noexcept
+{
+  const auto &catalog = writer.catalog;
+  const auto *parent = catalog.parent;
+  const auto *child = catalog.child;
+  return {catalog.base.is_valid() && !catalog.name.empty(), parent != nullptr, child != nullptr,
+          parent != nullptr && parent->get_part_idx() != OB_INVALID_INDEX,
+          child != nullptr && child->get_sub_part_idx() != OB_INVALID_INDEX};
+}
+
+int32_t append_exchange_tablets(ExchangeTabletCatalog &writer, ExchangeTabletSource source) noexcept
+{
+  const auto &catalog = writer.catalog;
+  switch (source) {
+    case ExchangeTabletSource::IncomingTable:
+      return writer.incoming_ids.push_back(catalog.incoming.get_tablet_id());
+    case ExchangeTabletSource::BaseParent:
+      return writer.base_ids.push_back(catalog.parent->get_tablet_id());
+    case ExchangeTabletSource::BaseChild:
+      return writer.base_ids.push_back(catalog.child->get_tablet_id());
+    case ExchangeTabletSource::BaseChildren:
+      return catalog.base.get_tablet_ids_by_part_object_id(catalog.parent->get_part_id(), writer.base_ids);
+    case ExchangeTabletSource::IncomingPartitions:
+      return catalog.incoming.get_tablet_ids(writer.incoming_ids);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+struct ExchangeCompatibilityCatalog
+{
+  rootserver::ObPartitionExchange &exchange;
+  const ObTableSchema &base;
+  const ObTableSchema &incoming;
+  const ObIArray<ObTabletID> *base_tablets;
+  const ObIArray<ObTabletID> *incoming_tablets;
+  ObTableSchema::const_column_iterator base_iterator = base.column_begin();
+  ObTableSchema::const_column_iterator incoming_iterator = incoming.column_begin();
+  const ObColumnSchemaV2 *base_column = nullptr;
+  const ObColumnSchemaV2 *incoming_column = nullptr;
+
+  int dependency(ExchangeDependency dependency) const noexcept
+  {
+    switch (dependency) {
+      case ExchangeDependency::BasePartitionTablespace:
+        return exchange.check_data_table_partitions_and_tablespace_(base, *base_tablets);
+      case ExchangeDependency::IncomingPartitionTablespace:
+        return exchange.check_data_table_partitions_and_tablespace_(incoming, *incoming_tablets);
+      case ExchangeDependency::Tablespace: return exchange.check_tablespace_(base, incoming);
+      case ExchangeDependency::Rowkey: return exchange.check_table_rowkey_infos_(base, incoming);
+      case ExchangeDependency::Indexes: return exchange.check_table_index_infos_(base, incoming);
+      case ExchangeDependency::Lob: return exchange.check_table_lob_infos_(base, incoming);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  ExchangeValueEquality compare(ExchangeColumnValue value) const noexcept
+  {
+    int ret = OB_SUCCESS;
+    bool equal = false;
+    const auto &left = *base_column;
+    const auto &right = *incoming_column;
+    switch (value) {
+      case ExchangeColumnValue::OriginalDefault:
+      case ExchangeColumnValue::CurrentDefault: {
+        const bool original = value == ExchangeColumnValue::OriginalDefault;
+        auto a = original ? left.get_orig_default_value() : left.get_cur_default_value();
+        auto b = original ? right.get_orig_default_value() : right.get_cur_default_value();
+        ret = exchange.compare_default_value_(a, b, equal);
+        break;
+      }
+      case ExchangeColumnValue::ExtendedType:
+        ret = exchange.compare_column_extended_type_info_(left.get_extended_type_info(),
+                                                           right.get_extended_type_info(), equal);
+        break;
+      case ExchangeColumnValue::GeneratedExpression: {
+        ObString a;
+        ObString b;
+        if (OB_FAIL(left.get_cur_default_value().get_string(a))) {
+        } else if (OB_FAIL(right.get_cur_default_value().get_string(b))) {
+        } else {
+          equal = (a.compare(b) == 0);
+        }
+        break;
+      }
+    }
+    return {ret, equal};
+  }
+};
+
+int32_t check_exchange_dependency(const ExchangeCompatibilityCatalog &catalog,
+                                  ExchangeDependency dependency) noexcept
+{
+  return catalog.dependency(dependency);
+}
+
+ExchangeColumn next_exchange_column(ExchangeCompatibilityCatalog &catalog, bool incoming) noexcept
+{
+  const auto &table = incoming ? catalog.incoming : catalog.base;
+  auto &iterator = incoming ? catalog.incoming_iterator : catalog.base_iterator;
+  auto &column = incoming ? catalog.incoming_column : catalog.base_column;
+  if (iterator == table.column_end()) {
+    return {OB_SUCCESS, true, false, false};
+  }
+  column = *iterator++;
+  return column == nullptr ? ExchangeColumn{OB_SCHEMA_ERROR, false, false, false}
+      : ExchangeColumn{OB_SUCCESS, false, column->is_prefix_column() || column->is_func_idx_column(),
+                       column->is_hidden()};
+}
+
+ExchangeColumnPair read_exchange_column_pair(const ExchangeCompatibilityCatalog &catalog) noexcept
+{
+  const auto &left = *catalog.base_column;
+  const auto &right = *catalog.incoming_column;
+  return {
+      ObColumnNameHashWrapper(left.get_column_name_str()) == ObColumnNameHashWrapper(right.get_column_name_str()),
+      left.is_on_update_current_timestamp() == right.is_on_update_current_timestamp()
+          && left.is_nullable() == right.is_nullable(),
+      left.is_virtual_generated_column() && right.is_virtual_generated_column(),
+      left.get_rowkey_position() == right.get_rowkey_position()
+          && left.get_index_position() == right.get_index_position()
+          && left.get_order_in_rowkey() == right.get_order_in_rowkey()
+          && left.get_data_length() == right.get_data_length()
+          && left.get_data_precision() == right.get_data_precision()
+          && left.get_data_scale() == right.get_data_scale()
+          && left.is_zero_fill() == right.is_zero_fill()
+          && left.is_autoincrement() == right.is_autoincrement()
+          && left.is_hidden() == right.is_hidden()
+          && left.get_collation_type() == right.get_collation_type()
+          && left.get_srs_id() == right.get_srs_id()
+          && left.get_sub_data_type() == right.get_sub_data_type()
+          && left.is_rowkey_column() == right.is_rowkey_column()
+          && left.get_data_type() == right.get_data_type()
+          && left.get_lob_chunk_size() == right.get_lob_chunk_size()
+          && left.get_local_session_var() == right.get_local_session_var()
+          && left.get_skip_index_attr().get_packed_value() == right.get_skip_index_attr().get_packed_value()
+          && left.get_udt_set_id() == right.get_udt_set_id()
+          && left.is_not_null_rely_column() == right.is_not_null_rely_column()
+          && left.is_not_null_enable_column() == right.is_not_null_enable_column()
+          && left.is_not_null_validate_column() == right.is_not_null_validate_column()
+          && left.is_invisible_column() == right.is_invisible_column()
+          && left.has_not_null_constraint() == right.has_not_null_constraint()
+          && left.is_fulltext_column() == right.is_fulltext_column(),
+      left.is_virtual_generated_column() == right.is_virtual_generated_column()
+          && left.is_stored_generated_column() == right.is_stored_generated_column(),
+      left.is_stored_generated_column() && right.is_stored_generated_column(),
+  };
+}
+
+ExchangeValueEquality compare_exchange_column_value(const ExchangeCompatibilityCatalog &catalog,
+                                                     ExchangeColumnValue value) noexcept
+{
+  return catalog.compare(value);
+}
+
+int32_t check_exchange_constraint_slot(const ExchangeCompatibilityCatalog &catalog, bool incoming,
+                                       size_t slot) noexcept
+{
+  const auto &table = incoming ? catalog.incoming : catalog.base;
+  const auto *constraints = table.constraint_begin();
+  return constraints == nullptr || constraints[slot] == nullptr ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+}
+
+bool compare_exchange_constraint(const ExchangeCompatibilityCatalog &catalog, size_t base, size_t incoming) noexcept
+{
+  return catalog.base.constraint_begin()[base]->is_match_partition_exchange_constraint_conditions(
+      *catalog.incoming.constraint_begin()[incoming]);
+}
+
+struct ExchangeAuxiliaryCatalog
+{
+  rootserver::ObPartitionExchange &exchange;
+  const ObIArray<const ObTableSchema *> &base;
+  const ObIArray<const ObTableSchema *> &incoming;
+
+  int check_index(size_t base_slot, size_t incoming_slot)
+  {
+    return exchange.check_exchange_compatibility_(
+        *base.at(base_slot), *incoming.at(incoming_slot), nullptr, nullptr);
+  }
+
+  int record(size_t base_slot, size_t incoming_slot)
+  {
+    return exchange.used_pt_nt_id_map_.set_refactored(
+        base.at(base_slot)->get_table_id(), incoming.at(incoming_slot)->get_table_id());
+  }
+};
+
+struct ExchangeAuxiliaryScan
+{
+  ObSchemaGetterGuard &guard;
+  const ObTableSchema &table;
+  const ObIArray<ObAuxTableMetaInfo> &indexes;
+  ObIArray<const ObTableSchema *> &retained;
+  const ObTableSchema *current = nullptr;
+
+  ExchangeAuxiliaryStorage read(uint64_t table_id)
+  {
+    current = nullptr;
+    const int code = guard.get_table_schema(table_id, current);
+    if (code != OB_SUCCESS || current == nullptr) {
+      return {code == OB_SUCCESS ? OB_ERR_UNEXPECTED : code, 0, false, false, false, false, false};
+    }
+    return {OB_SUCCESS, current->get_table_id(), current->is_index_table(), current->is_aux_lob_table(),
+        current->is_index_local_storage(), current->is_global_index_table(),
+        current->get_index_status() == INDEX_STATUS_AVAILABLE};
+  }
+};
+
+ExchangeAuxiliaryStorage read_exchange_index_storage(ExchangeAuxiliaryScan &catalog, size_t slot) noexcept
+{
+  return catalog.read(catalog.indexes.at(slot).table_id_);
+}
+
+ExchangeAuxiliaryStorage read_exchange_lob_storage(ExchangeAuxiliaryScan &catalog, bool meta) noexcept
+{
+  return catalog.read(meta ? catalog.table.get_aux_lob_meta_tid() : catalog.table.get_aux_lob_piece_tid());
+}
+
+int32_t retain_exchange_auxiliary(ExchangeAuxiliaryScan &catalog) noexcept
+{
+  return catalog.retained.push_back(catalog.current);
+}
+
+struct ExchangeGlobalIndexWriter
+{
+  ObSchemaGetterGuard &guard;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  bool base_offline;
+  bool incoming_offline;
+};
+
+int32_t invalidate_exchange_global_index(ExchangeGlobalIndexWriter &writer, bool incoming, uint64_t table_id) noexcept
+{
+  int ret = OB_SUCCESS;
+  const ObTableSchema *schema = nullptr;
+  if (OB_INVALID_ID == table_id) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(writer.guard.get_table_schema(table_id, schema))) {
+  } else if (schema == nullptr) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (!schema->is_index_table()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = writer.ddl_operator.update_index_status(
+        schema->get_data_table_id(), schema->get_table_id(), INDEX_STATUS_UNUSABLE,
+        incoming ? writer.incoming_offline : writer.base_offline, writer.trans, nullptr);
+  }
+  return ret;
+}
+
+ExchangeAuxiliaryMember read_exchange_auxiliary_member(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept
+{
+  using Kind = ExchangeAuxiliaryKind;
+  const auto *schema = (incoming ? catalog.incoming : catalog.base).at(slot);
+  if (schema == nullptr) {
+    return {OB_ERR_UNEXPECTED, Kind::Other};
+  }
+  if (schema->is_index_local_storage()) {
+    return {OB_SUCCESS, Kind::LocalIndex};
+  }
+  if (schema->is_aux_lob_meta_table()) {
+    return {OB_SUCCESS, Kind::LobMeta};
+  }
+  if (schema->is_aux_lob_piece_table()) {
+    return {OB_SUCCESS, Kind::LobPiece};
+  }
+  return {OB_SUCCESS, Kind::Other};
+}
+
+ExchangeAuxiliaryName read_exchange_auxiliary_name(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept
+{
+  ObString name;
+  const int ret = (incoming ? catalog.incoming : catalog.base).at(slot)->get_index_name(name);
+  if (ret != OB_SUCCESS) {
+    return {ret, {}};
+  }
+  return {OB_SUCCESS, {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())}};
+}
+
+int32_t check_exchange_auxiliary_index(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept
+{
+  return catalog.check_index(base, incoming);
+}
+
+int32_t record_exchange_auxiliary_pair(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept
+{
+  return catalog.record(base, incoming);
+}
+
+struct ExchangeAuxiliaryTabletSide
+{
+  const ObTableSchema &data;
+  const ObTableSchema &auxiliary;
+  const ObIArray<ObTabletID> &data_tablets;
+  ObIArray<ObTabletID> &auxiliary_tablets;
+};
+
+struct ExchangeAuxiliaryTabletCatalog
+{
+  rootserver::ObPartitionExchange &exchange;
+  ExchangeAuxiliaryTabletSide base;
+  ExchangeAuxiliaryTabletSide incoming;
+  const ObTableSchema *auxiliary = nullptr;
+  const ObPartition *data_parent = nullptr;
+  const ObSubPartition *data_child = nullptr;
+  const ObPartition *auxiliary_parent = nullptr;
+  int64_t parent_index = OB_INVALID_INDEX;
+  int64_t child_index = OB_INVALID_INDEX;
+
+  ExchangeAuxiliaryDataPartition locate(bool use_incoming, size_t slot, bool child)
+  {
+    const auto &side = use_incoming ? incoming : base;
+    const auto &tablet = side.data_tablets.at(slot);
+    if (!side.auxiliary.is_aux_table() || !tablet.is_valid()) {
+      return {OB_SUCCESS, false};
+    }
+    auxiliary = &side.auxiliary;
+    parent_index = OB_INVALID_INDEX;
+    child_index = OB_INVALID_INDEX;
+    int ret = exchange.get_part_by_tablet_id(side.data, tablet, data_parent, data_child, child);
+    if (ret == OB_SUCCESS) {
+      ret = side.data.get_part_idx_by_tablet(tablet, parent_index, child_index);
+    }
+    return {ret, true};
+  }
+
+  ExchangeAuxiliaryPartition read_parent()
+  {
+    bool same = false;
+    auxiliary_parent = nullptr;
+    int ret = auxiliary->get_partition_by_partition_index(
+        parent_index, CHECK_PARTITION_MODE_NORMAL, auxiliary_parent);
+    if (ret == OB_SUCCESS && auxiliary_parent != nullptr) {
+      ret = exchange.ddl_service_.check_same_partition(
+          *data_parent, *auxiliary_parent, auxiliary->get_part_option().get_part_func_type(), same);
+    }
+    return {ret, auxiliary_parent != nullptr, same,
+        auxiliary_parent == nullptr ? 0 : auxiliary_parent->get_tablet_id().id()};
+  }
+
+  ExchangeAuxiliaryPartition read_child() const
+  {
+    bool same = false;
+    const ObSubPartition *child = nullptr;
+    int ret = auxiliary_parent->get_normal_subpartition_by_subpartition_index(child_index, child);
+    if (ret == OB_SUCCESS && child != nullptr) {
+      ret = exchange.ddl_service_.check_same_subpartition(
+          *data_child, *child, auxiliary->get_sub_part_option().get_sub_part_func_type(), same);
+    }
+    return {ret, child != nullptr, same, child == nullptr ? 0 : child->get_tablet_id().id()};
+  }
+};
+
+uint64_t read_exchange_auxiliary_table_tablet(const ExchangeAuxiliaryTabletCatalog &catalog, bool incoming) noexcept
+{
+  return (incoming ? catalog.incoming : catalog.base).auxiliary.get_tablet_id().id();
+}
+
+ExchangeAuxiliaryDataPartition locate_exchange_auxiliary_data_partition(ExchangeAuxiliaryTabletCatalog &catalog,
+    bool incoming, size_t slot, bool child) noexcept
+{
+  return catalog.locate(incoming, slot, child);
+}
+
+ExchangeAuxiliaryPartition read_exchange_auxiliary_parent(ExchangeAuxiliaryTabletCatalog &catalog) noexcept
+{
+  return catalog.read_parent();
+}
+
+ExchangeAuxiliaryPartition read_exchange_auxiliary_child(const ExchangeAuxiliaryTabletCatalog &catalog) noexcept
+{
+  return catalog.read_child();
+}
+
+int32_t append_exchange_auxiliary_tablet_pair(ExchangeAuxiliaryTabletCatalog &catalog,
+    uint64_t base, uint64_t incoming) noexcept
+{
+  const int ret = catalog.base.auxiliary_tablets.push_back(ObTabletID(base));
+  return ret == OB_SUCCESS ? catalog.incoming.auxiliary_tablets.push_back(ObTabletID(incoming)) : ret;
+}
+
+struct ExchangeMetadataTableState
+{
+  const ObTableSchema &original;
+  ObTableSchema &updated;
+  const ObIArray<ObTabletID> &tablets;
+  const ObIArray<int64_t> &old_partition_ids;
+  const ObIArray<int64_t> &new_partition_ids;
+  AlterTableSchema &add;
+  AlterTableSchema &drop;
+  ObArray<ObTabletTablePair> history{};
+
+  ExchangeMetadataTable facts() const
+  {
+    return {static_cast<size_t>(tablets.count()), static_cast<size_t>(old_partition_ids.count()),
+        static_cast<size_t>(new_partition_ids.count()), original.is_aux_table()};
+  }
+};
+
+static StatLevel exchange_statistics_level(ExchangeStatisticsLevel level)
+{
+  switch (level) {
+    case ExchangeStatisticsLevel::Table: return StatLevel::TABLE_LEVEL;
+    case ExchangeStatisticsLevel::Partition: return StatLevel::PARTITION_LEVEL;
+    case ExchangeStatisticsLevel::Subpartition: return StatLevel::SUBPARTITION_LEVEL;
+  }
+  return StatLevel::INVALID_LEVEL;
+}
+
+struct ExchangeMetadataWriter
+{
+  rootserver::ObPartitionExchange &exchange;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  ExchangeMetadataTableState base;
+  ExchangeMetadataTableState incoming;
+
+  int apply(ExchangeMetadataWrite write)
+  {
+    auto &source = write.source_incoming ? incoming : base;
+    auto &destination = write.destination_incoming ? incoming : base;
+    const auto slot = write.slot;
+    using Kind = ExchangeMetadataKind;
+    switch (write.kind) {
+      case Kind::LiveOwner:
+        return rootserver::tablet_catalog::replace_owner(
+            trans, destination.original.get_table_id(), source.tablets.at(slot));
+      case Kind::Statistics:
+        return exchange.sync_exchange_partition_stats_info_(
+            destination.original.get_table_id(), exchange_statistics_level(write.level),
+            source.old_partition_ids.at(slot), source.new_partition_ids.at(slot),
+            source.tablets.at(slot), source.original, trans);
+      case Kind::DmlMonitor:
+        return exchange.update_table_all_monitor_modified_(
+            destination.original.get_table_id(), source.tablets.at(slot), source.original, trans);
+      case Kind::PartitionDefinition:
+        return exchange.ddl_exchange_table_partitions(
+            destination.updated, destination.add, destination.drop, ddl_operator, trans,
+            destination.original.get_part_level() == ObPartitionLevel::PARTITION_LEVEL_TWO);
+      case Kind::PrepareHistory: {
+        ObTabletTablePair pair;
+        const int ret = pair.init(source.tablets.at(slot), destination.updated.get_table_id());
+        return ret == OB_SUCCESS ? destination.history.push_back(pair) : ret;
+      }
+      case Kind::RefreshVersion:
+        return exchange.refresh_table_schema_version_(destination.updated);
+      case Kind::History:
+        return rootserver::tablet_catalog::append_history(
+            trans, destination.updated.get_schema_version(), destination.history);
+      case Kind::TableAttributes:
+        return exchange.update_table_attribute_(destination.updated, trans);
+      case Kind::ProtectWrites:
+        return exchange.build_single_table_rw_defensive_(
+            source.tablets, destination.updated.get_schema_version(), trans);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+};
+
+bool exchange_metadata_schemas_valid(const ExchangeMetadataWriter &writer) noexcept
+{
+  return writer.base.updated.is_valid() && writer.incoming.updated.is_valid();
+}
+
+int32_t write_exchange_metadata(ExchangeMetadataWriter &writer, ExchangeMetadataWrite write) noexcept
+{
+  return writer.apply(write);
+}
+} // namespace sql::command
+
 namespace rootserver
 {
 ObPartitionExchange::ObPartitionExchange(
@@ -56,6 +606,7 @@ int ObPartitionExchange::check_and_exchange_partition(const obcall::ObExchangePa
   bool base_has_drop_column_instant = false;
   bool inc_has_drop_column_instant = false;
   ObPartitionExchangeType part_exchange_type = ObPartitionExchangeType::PARTITION_EXCHANGE_TYPE_INVALID;
+  sql::command::ExchangeGlobalIndexes global_indexes;
   ObArray<ObTabletID> base_tablet_ids;
   ObArray<ObTabletID> inc_tablet_ids;
   if (OB_UNLIKELY(!ddl_service_.is_inited())) {
@@ -79,10 +630,84 @@ int ObPartitionExchange::check_and_exchange_partition(const obcall::ObExchangePa
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Table has drop column instant, exchange partition");
   } else if (OB_FAIL(check_partition_exchange_conditions_(arg, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids))) {
-  } else if (OB_FAIL(inner_init(*base_table_schema, *inc_table_schema, schema_guard))) {
-  } else if (OB_FAIL(do_exchange_partitions_(arg, res, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids))) {
+  } else if (OB_FAIL(inner_init(*base_table_schema, *inc_table_schema, schema_guard, global_indexes))) {
+  } else if (OB_FAIL(do_exchange_partitions_(arg, res, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids, global_indexes))) {
   }
   return ret;
+}
+
+static sql::command::ExchangePartitionLevel exchange_level(ObPartitionLevel level)
+{
+  using Level = sql::command::ExchangePartitionLevel;
+  switch (level) {
+    case PARTITION_LEVEL_ONE: return Level::Single;
+    case PARTITION_LEVEL_TWO: return Level::Composite;
+    default: return Level::Other;
+  }
+}
+
+static sql::command::ExchangePartitionFamily exchange_family(ObPartitionFuncType type)
+{
+  using Family = sql::command::ExchangePartitionFamily;
+  return is_range_part(type) ? Family::Range : is_list_part(type) ? Family::List : Family::Other;
+}
+
+static sql::command::ExchangePartitionResult validate_exchange_catalog(
+    sql::command::ExchangePartitionCatalog &catalog, ObPartitionLevel exchange_part_level)
+{
+  const auto &base_table_schema = catalog.base;
+  const auto &inc_table_schema = catalog.incoming;
+  const auto base = base_table_schema.get_part_option().get_part_func_type();
+  const auto child = base_table_schema.get_sub_part_option().get_sub_part_func_type();
+  const auto incoming = inc_table_schema.get_part_option().get_part_func_type();
+  const sql::command::ExchangePartitionFacts facts{
+      base_table_schema.is_user_table() && inc_table_schema.is_user_table(),
+      inc_table_schema.is_partitioned_table(),
+      exchange_level(base_table_schema.get_part_level()),
+      exchange_level(inc_table_schema.get_part_level()),
+      exchange_level(exchange_part_level),
+      exchange_family(base), exchange_family(child), exchange_family(incoming),
+      child == incoming, inc_table_schema.get_partition_num(),
+  };
+  return sql::command::validate_exchange_partition_catalog(catalog, facts);
+}
+
+static int exchange_catalog_error(const sql::command::ExchangePartitionResult &result)
+{
+  using Status = sql::command::ExchangePartitionStatus;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidLayout: return OB_ERR_UNEXPECTED;
+    case Status::TableType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter table type");
+      break;
+    case Status::RangeOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
+      break;
+    case Status::UseSubpartition: return OB_ERR_EXCHANGE_COMPOSITE_PARTITION;
+    case Status::CompositeAndPartitionedOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except composite-partitioned and partitioned table is");
+      break;
+    case Status::RangeOrListOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range(columns) and list(columns) is");
+      break;
+    case Status::PartitionType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different partition type is");
+      break;
+    case Status::PartitionCount:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different number of partitions is");
+      break;
+    case Status::PartitionKeys:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition keys is");
+      break;
+    case Status::PartitionBounds:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
+      break;
+  }
+  return OB_NOT_SUPPORTED;
 }
 
 int ObPartitionExchange::check_partition_exchange_schema_for_user(
@@ -91,131 +716,30 @@ int ObPartitionExchange::check_partition_exchange_schema_for_user(
     const ObString &partition_name,
     const ObPartitionLevel exchange_part_level)
 {
-  int ret = OB_SUCCESS;
-  const ObPartition *part = nullptr;
-  const ObSubPartition *subpart = nullptr;
-  if (OB_UNLIKELY(!base_table_schema.is_user_table() || !inc_table_schema.is_user_table())) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter table type");
-  } else if (!inc_table_schema.is_partitioned_table()) {
-    if (OB_UNLIKELY((exchange_part_level != base_table_schema.get_part_level())
-                    || ((ObPartitionLevel::PARTITION_LEVEL_ONE != exchange_part_level)
-                        && (ObPartitionLevel::PARTITION_LEVEL_TWO != exchange_part_level)))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == exchange_part_level) {
-      if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-      } else if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        share::schema::ObPartitionFuncType part_type = base_table_schema.get_part_option().get_part_func_type();
-        if (OB_UNLIKELY(PARTITION_FUNC_TYPE_RANGE != part_type && PARTITION_FUNC_TYPE_RANGE_COLUMNS != part_type)) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
-        }
-      }
-    } else if (ObPartitionLevel::PARTITION_LEVEL_TWO == exchange_part_level) {
-      if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-        if (OB_UNKNOWN_PARTITION == ret) {
-          ret = OB_SUCCESS;
-          if (OB_FAIL(base_table_schema.get_subpartition_by_name(partition_name, part, subpart))) {
-          } else if (OB_ISNULL(part) || OB_ISNULL(subpart)) {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_WARN("partition not found", K(ret), K(OB_ISNULL(part)), K(OB_ISNULL(subpart)));
-          } else {
-            share::schema::ObPartitionFuncType subpart_type = base_table_schema.get_sub_part_option().get_part_func_type();
-            if (OB_UNLIKELY(PARTITION_FUNC_TYPE_RANGE != subpart_type && PARTITION_FUNC_TYPE_RANGE_COLUMNS != subpart_type)) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
-            }
-          }
-        } else {
-        }
-      } else {
-        ret = OB_ERR_EXCHANGE_COMPOSITE_PARTITION;
-      }
-    }
-  } else { // inc_table_schema.is_partition_table()
-    if ((ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level())
-        && (ObPartitionLevel::PARTITION_LEVEL_ONE == inc_table_schema.get_part_level())
-        && (ObPartitionLevel::PARTITION_LEVEL_ONE == exchange_part_level)) {
-      ObPartitionFuncType orig_part_type = base_table_schema.get_part_option().get_part_func_type();
-      ObPartitionFuncType orig_subpart_type = base_table_schema.get_sub_part_option().get_part_func_type();
-      ObPartitionFuncType exchange_part_type = inc_table_schema.get_part_option().get_part_func_type();
-      if (OB_UNLIKELY(!((PARTITION_FUNC_TYPE_RANGE == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_RANGE_COLUMNS == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_LIST == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_LIST_COLUMNS == orig_part_type)))) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range(columns) and list(columns) is");
-      } else if (OB_UNLIKELY(orig_subpart_type != exchange_part_type)) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different partition type is");
-      } else if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-      } else if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(part->get_subpartition_num() != inc_table_schema.get_partition_num())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different number of partitions is");
-      } else {
-        const ObPartitionKeyInfo &subpart_key_info = base_table_schema.get_subpartition_key_info();
-        const ObPartitionKeyInfo &part_key_info = inc_table_schema.get_partition_key_info();
-        if (OB_UNLIKELY(!subpart_key_info.equals(part_key_info))) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition keys is");
-        }
-      }
+  sql::command::ExchangePartitionCatalog catalog{base_table_schema, inc_table_schema, partition_name};
+  return exchange_catalog_error(validate_exchange_catalog(catalog, exchange_part_level));
+}
 
-      if (OB_SUCC(ret)) { // check range/list partitions
-        ObSubPartition **base_sub_part_array = part->get_subpart_array();
-        ObPartition **inc_part_array = inc_table_schema.get_part_array();
-        if (OB_ISNULL(base_sub_part_array) || OB_ISNULL(inc_part_array)) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && (i < inc_table_schema.get_partition_num()); ++i) {
-          ObSubPartition *base_sub_part = base_sub_part_array[i];
-          ObPartition *inc_part = inc_part_array[i];
-          if (OB_ISNULL(base_sub_part) || OB_ISNULL(inc_part)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            const ObListRowValues &base_list_row_values = base_sub_part->get_list_row_values_struct();
-            const ObListRowValues &inc_list_row_values = inc_part->get_list_row_values_struct();
-            if ((PARTITION_FUNC_TYPE_RANGE == exchange_part_type)
-                || (PARTITION_FUNC_TYPE_RANGE_COLUMNS == exchange_part_type)) {
-              if (OB_UNLIKELY(!((base_sub_part->get_high_bound_val() == inc_part->get_high_bound_val())
-                  && (base_sub_part->get_low_bound_val() == inc_part->get_low_bound_val())))) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_WARN("the partition bounds do not match the subpartition bounds of the partition", KR(ret),
-                    K(base_sub_part->get_high_bound_val()), K(inc_part->get_high_bound_val()),
-                    K(base_sub_part->get_low_bound_val()), K(inc_part->get_low_bound_val()));
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
-              }
-            } else if ((PARTITION_FUNC_TYPE_LIST == exchange_part_type)
-                        || (PARTITION_FUNC_TYPE_LIST_COLUMNS == exchange_part_type)) {
-              for (int64_t j = 0; OB_SUCC(ret) && (j < base_list_row_values.count()); ++j) {
-                if (OB_UNLIKELY(!(base_list_row_values.at(j) == inc_list_row_values.at(j)))) {
-                  ret = OB_NOT_SUPPORTED;
-                  LOG_WARN("the partition bounds do not match the subpartition bounds of the partition", KR(ret),
-                      K(base_list_row_values.at(j)), K(inc_list_row_values.at(j)), K(j));
-                  LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
-                }
-              }
-            }
-          }
-        }
-      }
-    } else {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except composite-partitioned and partitioned table is");
-    }
+static int exchange_tablet_error(const sql::command::ExchangeTabletResult &result)
+{
+  using Status = sql::command::ExchangeTabletStatus;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
   }
-
-  return ret;
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidBase: return OB_INVALID_ARGUMENT;
+    case Status::MissingPartition: return OB_PARTITION_NOT_EXIST;
+    case Status::InvalidIndex: return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObPartitionExchange::inner_init(
     const ObTableSchema &base_table_schema,
     const ObTableSchema &inc_table_schema,
-    ObSchemaGetterGuard &schema_guard)
+    ObSchemaGetterGuard &schema_guard,
+    sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -224,7 +748,7 @@ int ObPartitionExchange::inner_init(
   } else if (OB_FAIL(used_table_to_tablet_ids_map_.create(MAX_INDEXES, lib::ObLabel("ExchangePart")))) {
   } else if (OB_FAIL(generate_auxiliary_table_mapping_(base_table_schema,
                                                        inc_table_schema,
-                                                       schema_guard))) {
+                                                       schema_guard, global_indexes))) {
   } else {
     is_inited_ = true;
   }
@@ -249,48 +773,27 @@ int ObPartitionExchange::check_partition_exchange_conditions_(
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partition exchange operations for non-user tables are");
   } else if (OB_UNLIKELY(arg.base_table_part_name_.empty())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_partition_exchange_schema_for_user(
-      base_table_schema, inc_table_schema, arg.base_table_part_name_, arg.exchange_partition_level_))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    if (inc_table_schema.is_partitioned_table()) {
-      part_exchange_type = ObPartitionExchangeType::SUBPART_AND_PART;
-      is_part_id_exchanged_ = false;
+  } else {
+    using Route = sql::command::ExchangePartitionRoute;
+    sql::command::ExchangePartitionCatalog catalog{base_table_schema, inc_table_schema, arg.base_table_part_name_};
+    const auto admission = validate_exchange_catalog(catalog, arg.exchange_partition_level_);
+    if (OB_FAIL(exchange_catalog_error(admission))) {
     } else {
-      part_exchange_type = (ObPartitionLevel::PARTITION_LEVEL_ONE == arg.exchange_partition_level_) ?
-                              ObPartitionExchangeType::PART_AND_NONPART
-                              : ObPartitionExchangeType::SUBPART_AND_NONPART;
-    }
-
-    if (is_partition_exchange_between_part_and_nonpart(part_exchange_type)) {
-      if (OB_FAIL(inc_tablet_ids.push_back(inc_table_schema.get_tablet_id()))) {
+      switch (admission.route) {
+        case Route::ParentAndTable: part_exchange_type = ObPartitionExchangeType::PART_AND_NONPART; break;
+        case Route::ChildAndTable: part_exchange_type = ObPartitionExchangeType::SUBPART_AND_NONPART; break;
+        case Route::ChildrenAndPartitions:
+          part_exchange_type = ObPartitionExchangeType::SUBPART_AND_PART;
+          is_part_id_exchanged_ = false;
+          break;
+        case Route::Invalid: ret = OB_ERR_UNEXPECTED; break;
+      }
+      sql::command::ExchangeTabletCatalog tablets{catalog, base_tablet_ids, inc_tablet_ids};
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(exchange_tablet_error(sql::command::collect_exchange_tablets(tablets, admission.route)))) {
       } else {
-        const ObPartition *data_part = nullptr;
-        if (OB_FAIL(get_and_check_data_partition_by_name(base_table_schema, arg.base_table_part_name_, data_part))) {
-        } else if (OB_FAIL(base_tablet_ids.push_back(data_part->get_tablet_id()))) {
-        }
-      }
-    } else if (is_partition_exchange_between_subpart_and_nonpart(part_exchange_type)) {
-      if (OB_FAIL(inc_tablet_ids.push_back(inc_table_schema.get_tablet_id()))) {
-      } else {
-        const ObPartition *data_part = nullptr;
-        const ObSubPartition *data_subpart = nullptr;
-        if (OB_FAIL(get_and_check_data_subpartition_by_name(base_table_schema, arg.base_table_part_name_, data_part, data_subpart))) {
-        } else if (OB_FAIL(base_tablet_ids.push_back(data_subpart->get_tablet_id()))) {
-        }
-      }
-    } else if (is_partition_exchange_between_subpart_and_part(part_exchange_type)) {
-      if (OB_FAIL(get_subpart_tablet_ids_by_part_name(base_table_schema,
-                                                      arg.base_table_part_name_,
-                                                      base_tablet_ids))) {
-      } else if (OB_FAIL(inc_table_schema.get_tablet_ids(inc_tablet_ids))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(check_data_table_partition_exchange_conditions_(base_table_schema,
-          inc_table_schema, base_tablet_ids, inc_tablet_ids))) {
+        ret = check_exchange_compatibility_(base_table_schema, inc_table_schema,
+                                            &base_tablet_ids, &inc_tablet_ids);
       }
     }
   }
@@ -305,7 +808,8 @@ int ObPartitionExchange::do_exchange_partitions_(
     ObSchemaGetterGuard &schema_guard,
     const ObPartitionExchangeType &part_exchange_type,
     const ObIArray<ObTabletID> &base_tablet_ids,
-    const ObIArray<ObTabletID> &inc_tablet_ids)
+    const ObIArray<ObTabletID> &inc_tablet_ids,
+    const sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
 
@@ -318,9 +822,13 @@ int ObPartitionExchange::do_exchange_partitions_(
   } else if (OB_FAIL(trans.start(&ddl_service_.get_sql_proxy(), schema_version))) {
   } else {
     if (OB_FAIL(lock_exchange_data_table_and_partitions_(base_table_schema, inc_table_schema, base_tablet_ids, trans))) {
-    } else if (OB_FAIL(exchange_data_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans, schema_guard))) {
+    } else if (OB_FAIL(exchange_data_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans))) {
     } else if (OB_FAIL(exchange_auxiliary_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans, schema_guard))) {
-    } else if (OB_FAIL(set_global_storage_index_unusable_( base_table_schema, inc_table_schema, ddl_operator, trans, schema_guard))) {
+    } else {
+      sql::command::ExchangeGlobalIndexWriter writer{
+          schema_guard, ddl_operator, trans, base_table_schema.get_in_offline_ddl_white_list(),
+          inc_table_schema.get_in_offline_ddl_white_list()};
+      ret = sql::command::invalidate_exchange_global_indexes(writer, global_indexes);
     }
 
     if (OB_SUCC(ret)) {
@@ -370,305 +878,74 @@ int ObPartitionExchange::lock_exchange_data_table_and_partitions_(const ObTableS
   return ret;
 }
 
-int ObPartitionExchange::check_data_table_partition_exchange_conditions_(const ObTableSchema &base_table_schema,
-                                                                         const ObTableSchema &inc_table_schema,
-                                                                         const ObIArray<ObTabletID> &base_tablet_ids,
-                                                                         const ObIArray<ObTabletID> &inc_tablet_ids)
+int ObPartitionExchange::check_exchange_compatibility_(
+    const ObTableSchema &base, const ObTableSchema &incoming,
+    const ObIArray<ObTabletID> *base_tablets, const ObIArray<ObTabletID> *incoming_tablets)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(base_tablet_ids.count() != inc_tablet_ids.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_data_table_partitions_and_tablespace_(base_table_schema, base_tablet_ids))) {
-  } else if (inc_table_schema.is_partitioned_table()
-      && OB_FAIL(check_data_table_partitions_and_tablespace_(inc_table_schema, inc_tablet_ids))) {
-  } else if (OB_FAIL(check_table_conditions_in_common_(base_table_schema, inc_table_schema))) {
-  } else if (OB_FAIL(check_table_conditions_in_mysql_mode_(base_table_schema, inc_table_schema))) {
+  using Status = sql::command::ExchangeCompatibilityStatus;
+  const bool data_table = base_tablets != nullptr;
+  const sql::command::ExchangeTableFacts facts{
+      base.check_can_do_ddl() && incoming.check_can_do_ddl(),
+      base.is_aux_table(),
+      base.is_aux_table() == incoming.is_aux_table(),
+      base.get_load_type() == incoming.get_load_type()
+          && base.get_def_type() == TABLE_DEF_TYPE_USER
+          && incoming.get_def_type() == TABLE_DEF_TYPE_USER
+          && base.is_read_only() == incoming.is_read_only(),
+      strcmp(base.get_compress_func_name(), incoming.get_compress_func_name()) == 0
+          && base.get_store_format() == incoming.get_store_format(),
+      base.get_block_size() == incoming.get_block_size()
+          && base.get_collation_type() == incoming.get_collation_type()
+          && base.get_tablet_size() == incoming.get_tablet_size()
+          && base.get_pctfree() == incoming.get_pctfree()
+          && base.get_partition_status() == ObPartitionStatus::PARTITION_STATUS_ACTIVE
+          && incoming.get_partition_status() == ObPartitionStatus::PARTITION_STATUS_ACTIVE
+          && base.get_partition_schema_version() == incoming.get_partition_schema_version()
+          && base.get_table_mode() == incoming.get_table_mode()
+          && base.get_table_flags() == incoming.get_table_flags()
+          && base.get_index_using_type() == incoming.get_index_using_type(),
+      base.get_row_store_type() == incoming.get_row_store_type(),
+      base.get_charset_type() == incoming.get_charset_type()
+          && base.get_compressor_type() == incoming.get_compressor_type(),
+      base.get_foreign_key_infos().count() != 0 || incoming.get_foreign_key_infos().count() != 0,
+      base.get_autoinc_column_id() != 0 || incoming.get_autoinc_column_id() != 0,
+      !data_table || base_tablets->count() == incoming_tablets->count(),
+      incoming.is_partitioned_table(),
+      static_cast<size_t>(base.get_constraint_count()),
+      static_cast<size_t>(incoming.get_constraint_count()),
+  };
+  sql::command::ExchangeCompatibilityCatalog catalog{*this, base, incoming, base_tablets, incoming_tablets};
+  const auto result = sql::command::validate_exchange_compatibility(catalog, facts, data_table);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
   }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(check_table_all_column_conditions_(base_table_schema, inc_table_schema))) {
-    } else if (OB_FAIL(check_table_constraints_(base_table_schema, inc_table_schema))) {
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_table_conditions_in_common_(
-    const ObTableSchema &base_table_schema,
-    const ObTableSchema &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  if (OB_UNLIKELY(!base_table_schema.check_can_do_ddl() || !inc_table_schema.check_can_do_ddl())) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_WARN("offline ddl is being executed, other ddl operations are not allowed", K(ret), K(base_table_schema.check_can_do_ddl()), K(inc_table_schema.check_can_do_ddl()), K(base_table_schema), K(inc_table_schema));
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "execute ddl while other ddl operations are executing long running ddl");
-  } else if (OB_UNLIKELY(base_table_schema.is_aux_table() != inc_table_schema.is_aux_table())) {
-  } else if (OB_FAIL(check_tablespace_(base_table_schema, inc_table_schema))) {
-  } else if (OB_FAIL(check_table_rowkey_infos_(base_table_schema, inc_table_schema))) {
-  } else if (OB_FAIL(check_table_index_infos_(base_table_schema, inc_table_schema))) {
-  } else if (OB_FAIL(check_table_lob_infos_(base_table_schema, inc_table_schema))) {
-  } else {
-    is_equal = false;
-    if (OB_UNLIKELY(base_table_schema.get_load_type() != inc_table_schema.get_load_type())) {
-    } else if (OB_UNLIKELY(share::schema::TABLE_DEF_TYPE_USER != base_table_schema.get_def_type() || share::schema::TABLE_DEF_TYPE_USER != inc_table_schema.get_def_type())) {
-    } else if (OB_UNLIKELY(base_table_schema.is_read_only() != inc_table_schema.is_read_only())) {
-    } else if (OB_UNLIKELY(0 != strcmp(base_table_schema.get_compress_func_name(), inc_table_schema.get_compress_func_name()))) {
-      ret = OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION;
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::TabletCount: return OB_INVALID_ARGUMENT;
+    case Status::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
+    case Status::Definitions: return OB_TABLES_DIFFERENT_DEFINITIONS;
+    case Status::RowFormat:
       LOG_USER_ERROR(OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION, "ROW_FORMAT");
-    } else if (OB_UNLIKELY(base_table_schema.get_store_format() != inc_table_schema.get_store_format())) {
-      ret = OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION;
-      LOG_USER_ERROR(OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION, "ROW_FORMAT");
-    } else if (OB_UNLIKELY(base_table_schema.get_block_size() != inc_table_schema.get_block_size())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_collation_type() != inc_table_schema.get_collation_type())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_tablet_size() != inc_table_schema.get_tablet_size())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_pctfree() != inc_table_schema.get_pctfree())) {
-    } else if (OB_UNLIKELY(ObPartitionStatus::PARTITION_STATUS_ACTIVE != base_table_schema.get_partition_status() || ObPartitionStatus::PARTITION_STATUS_ACTIVE != inc_table_schema.get_partition_status())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_partition_schema_version() != inc_table_schema.get_partition_schema_version())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_table_mode() != inc_table_schema.get_table_mode())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_table_flags() != inc_table_schema.get_table_flags())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_index_using_type() != inc_table_schema.get_index_using_type())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_row_store_type() != inc_table_schema.get_row_store_type())) {
-      ret = OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION;
-      LOG_USER_ERROR(OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION, "ROW_FORMAT");
-    } else if (OB_UNLIKELY(base_table_schema.get_charset_type() != inc_table_schema.get_charset_type())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_compressor_type() != inc_table_schema.get_compressor_type())) {
-    } else if (OB_UNLIKELY(base_table_schema.get_foreign_key_infos().count() != 0 || inc_table_schema.get_foreign_key_infos().count() != 0)) {
-      ret = OB_NOT_SUPPORTED;
+      return OB_ERR_PARTITION_EXCHANGE_DIFFERENT_OPTION;
+    case Status::DdlInProgress:
+      LOG_WARN_RET(OB_NOT_SUPPORTED, "offline ddl is being executed, other ddl operations are not allowed",
+                   K(base), K(incoming));
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "execute ddl while other ddl operations are executing long running ddl");
+      return OB_NOT_SUPPORTED;
+    case Status::ForeignKeys:
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "exchanging partition tables have foreign key are");
-    } else {
-      is_equal = true;
-      LOG_INFO("pass table level conditions check in common", K(ret), K(base_table_schema.get_table_id()), K(inc_table_schema.get_table_id()));
-    }
-  }
-  if (OB_SUCC(ret) && !is_equal) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_table_conditions_in_mysql_mode_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  if (OB_UNLIKELY((0 != base_table_schema.get_autoinc_column_id() || 0 != inc_table_schema.get_autoinc_column_id()))) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "exchanging partition tables have autoincrement column");
-  } else {
-    is_equal = true;
-  }
-  if (OB_SUCC(ret) && !is_equal) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_table_all_column_conditions_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-  ObTableSchema::const_column_iterator base_iter_begin = base_table_schema.column_begin();
-  ObTableSchema::const_column_iterator base_iter_end = base_table_schema.column_end();
-  ObTableSchema::const_column_iterator inc_iter_begin = inc_table_schema.column_begin();
-  ObTableSchema::const_column_iterator inc_iter_end = inc_table_schema.column_end();
-  ObColumnSchemaV2 *base_table_col_schema = NULL;
-  ObColumnSchemaV2 *inc_table_col_schema = NULL;
-  while (OB_SUCC(ret) && OB_SUCC(get_next_pair_column_schema_(base_iter_begin, base_iter_end, inc_iter_begin, inc_iter_end, base_table_col_schema, inc_table_col_schema))) {
-    if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_column_level_conditions_(base_table_col_schema, inc_table_col_schema, base_table_schema.is_aux_table()))) {
-    }
-  }
-  if (OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  } else {
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_table_constraints_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = true;
-  ObArray<bool> used_flag;
-  if (OB_UNLIKELY(base_table_schema.get_constraint_count() != inc_table_schema.get_constraint_count())) {
-    is_equal = false;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < base_table_schema.get_constraint_count(); i++) {
-      if (OB_FAIL(used_flag.push_back(false))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ObTableSchema::const_constraint_iterator base_iter = base_table_schema.constraint_begin();
-      ObTableSchema::const_constraint_iterator inc_iter = inc_table_schema.constraint_begin();
-      for (ObTableSchema::const_constraint_iterator base_iter = base_table_schema.constraint_begin(); OB_SUCC(ret) && is_equal && base_iter != base_table_schema.constraint_end(); ++base_iter) {
-        if (OB_ISNULL(base_iter) || OB_ISNULL(*base_iter)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          int64_t loc = 0;
-          bool found_same_constraint = false;
-          for (ObTableSchema::const_constraint_iterator inc_iter = inc_table_schema.constraint_begin(); OB_SUCC(ret) && !found_same_constraint && inc_iter != inc_table_schema.constraint_end(); ++inc_iter, loc++) {
-            if (OB_ISNULL(inc_iter) || OB_ISNULL(*inc_iter)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (used_flag[loc]) {
-            } else if ((*base_iter)->is_match_partition_exchange_constraint_conditions(*(*inc_iter))) {
-              found_same_constraint = true;
-              used_flag[loc] = true;
-            }
-          }
-          if (OB_SUCC(ret) && !found_same_constraint) {
-            is_equal = false;
-          }
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !is_equal) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_column_level_conditions_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, const bool is_aux_table_column)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_column_conditions_in_mysql_mode_(base_table_col_schema, inc_table_col_schema, is_aux_table_column))) {
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(check_column_conditions_in_common_(base_table_col_schema, inc_table_col_schema))) {
-    }
-  }
-  return ret;
-}
-// TODO: If the partition exchange tables contain instant columns, an error is reported now. In subsequent versions, if there are instant columns, both base_table_col_schema and inc_table_col_schema need to be instant columns, and the instant columns need not require the same column name.
-int ObPartitionExchange::check_column_conditions_in_common_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(base_table_col_schema->get_rowkey_position() != inc_table_col_schema->get_rowkey_position())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_index_position() != inc_table_col_schema->get_index_position())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_order_in_rowkey() != inc_table_col_schema->get_order_in_rowkey())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_data_length() != inc_table_col_schema->get_data_length())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_data_precision() != inc_table_col_schema->get_data_precision())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_data_scale() != inc_table_col_schema->get_data_scale())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_zero_fill() != inc_table_col_schema->is_zero_fill())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_autoincrement() != inc_table_col_schema->is_autoincrement())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_hidden() != inc_table_col_schema->is_hidden())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_collation_type() != inc_table_col_schema->get_collation_type())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_srs_id() != inc_table_col_schema->get_srs_id())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_sub_data_type() != inc_table_col_schema->get_sub_data_type())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_rowkey_column() != inc_table_col_schema->is_rowkey_column())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_data_type() != inc_table_col_schema->get_data_type())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_lob_chunk_size() != inc_table_col_schema->get_lob_chunk_size())) {
-  } else if (OB_UNLIKELY(!(base_table_col_schema->get_local_session_var() == inc_table_col_schema->get_local_session_var()))) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_skip_index_attr().get_packed_value() != inc_table_col_schema->get_skip_index_attr().get_packed_value())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->get_udt_set_id() != inc_table_col_schema->get_udt_set_id())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_not_null_rely_column() != inc_table_col_schema->is_not_null_rely_column())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_not_null_enable_column() != inc_table_col_schema->is_not_null_enable_column())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_not_null_validate_column() != inc_table_col_schema->is_not_null_validate_column())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_invisible_column() != inc_table_col_schema->is_invisible_column())) {
-  } else if (OB_FAIL(check_column_flags_(base_table_col_schema, inc_table_col_schema, is_equal))) {
-  } else if (!is_equal) {
-  } else if (OB_FAIL(compare_column_extended_type_info_(base_table_col_schema->get_extended_type_info(), inc_table_col_schema->get_extended_type_info(), is_equal))) {
-  } else if (!is_equal) {
-  } else if (OB_FAIL(check_generate_column_conditions_(base_table_col_schema, inc_table_col_schema, is_equal))) {
-  } else if (!is_equal) {
-  } else {
-    is_equal = true;
-  }
-  if (OB_SUCC(ret) && !is_equal) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_column_conditions_in_mysql_mode_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, const bool is_aux_table_column)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObColumnNameHashWrapper base_column_key(base_table_col_schema->get_column_name_str());
-    ObColumnNameHashWrapper inc_column_key(inc_table_col_schema->get_column_name_str());
-    //In the auxiliary table, the column names of redundant generated columns produced by function indexes are not required to be the same, as other columns of the indexed table from the data table, which has already been compared.
-    if (OB_UNLIKELY(!is_aux_table_column && !(base_column_key == inc_column_key))) {
-    } else if (OB_UNLIKELY(base_table_col_schema->is_on_update_current_timestamp() != inc_table_col_schema->is_on_update_current_timestamp())) {
-    } else if (OB_UNLIKELY(base_table_col_schema->is_nullable() != inc_table_col_schema->is_nullable())) {
-    } else if (OB_FAIL(check_column_default_value_(base_table_col_schema, inc_table_col_schema, is_equal))) {
-    } else if (!is_equal) {
-    } else {
-      is_equal = true;
-    }
-  }
-  if (OB_SUCC(ret) && !is_equal) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_generate_column_conditions_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal)
-{
-  int ret = OB_SUCCESS;
-  is_equal = true;
-  ObString base_col_expr_str;
-  ObString inc_col_expr_str;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(base_table_col_schema->is_virtual_generated_column() != inc_table_col_schema->is_virtual_generated_column())) {
-    ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-    LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Exchanging partitions for non-generated columns");
-  } else if (OB_UNLIKELY(base_table_col_schema->is_stored_generated_column() != inc_table_col_schema->is_stored_generated_column())) {
-    ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-    LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Exchanging partitions for non-generated columns");
-  } else if (base_table_col_schema->is_stored_generated_column() && inc_table_col_schema->is_stored_generated_column()) {
-    if (OB_FAIL(base_table_col_schema->get_cur_default_value().get_string(base_col_expr_str))) {
-    } else if (OB_FAIL(inc_table_col_schema->get_cur_default_value().get_string(inc_col_expr_str))) {
-    } else if (OB_UNLIKELY(0 != base_col_expr_str.compare(inc_col_expr_str))) {
-      is_equal = false;
-    }
-  }
-  return ret;
-}
-int ObPartitionExchange::check_column_flags_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal)
-{
-  int ret = OB_SUCCESS;
-  is_equal = false;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(base_table_col_schema->has_not_null_constraint() != inc_table_col_schema->has_not_null_constraint())) {
-  } else if (OB_UNLIKELY(base_table_col_schema->is_fulltext_column() != inc_table_col_schema->is_fulltext_column())) {
-  } else {
-    is_equal = true;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::check_column_default_value_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal)
-{
-  int ret = OB_SUCCESS;
-  is_equal = true;
-  if (OB_ISNULL(base_table_col_schema) || OB_ISNULL(inc_table_col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (base_table_col_schema->is_virtual_generated_column() && inc_table_col_schema->is_virtual_generated_column()) {
-  } else {
-    ObString base_col_expr_str;
-    ObString inc_col_expr_str;
-    ObObj base_orig_default_value = base_table_col_schema->get_orig_default_value();
-    ObObj inc_orig_default_value = inc_table_col_schema->get_orig_default_value();
-    ObObj base_cur_default_value = base_table_col_schema->get_cur_default_value();
-    ObObj inc_cur_default_value = inc_table_col_schema->get_cur_default_value();
-    if (OB_FAIL(compare_default_value_(base_orig_default_value, inc_orig_default_value, is_equal))) {
-    } else if (!is_equal) {
-      ret = OB_NOT_SUPPORTED;
+      return OB_NOT_SUPPORTED;
+    case Status::Autoincrement:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "exchanging partition tables have autoincrement column");
+      return OB_NOT_SUPPORTED;
+    case Status::OriginalDefault:
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "exchanging partition tables define different default values in alter table add column ddl operation");
-    } else if (OB_FAIL(compare_default_value_(base_cur_default_value, inc_cur_default_value, is_equal))) {
-    } else if (!is_equal) {
-    }
+      return OB_NOT_SUPPORTED;
+    case Status::GeneratedKind:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Exchanging partitions for non-generated columns");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObPartitionExchange::compare_default_value_(ObObj &l_value, ObObj &r_value, bool &is_equal)
@@ -800,147 +1077,13 @@ int ObPartitionExchange::compare_two_rowkey_info_(const common::ObRowkeyInfo &l_
   return ret;
 }
 
-int ObPartitionExchange::get_next_pair_column_schema_(ObTableSchema::const_column_iterator &base_iter_begin,
-                                                      ObTableSchema::const_column_iterator &base_iter_end,
-                                                      ObTableSchema::const_column_iterator &inc_iter_begin,
-                                                      ObTableSchema::const_column_iterator &inc_iter_end,
-                                                      ObColumnSchemaV2 *&base_table_col_schema,
-                                                      ObColumnSchemaV2 *&inc_table_col_schema)
-{
-  int ret = OB_SUCCESS;
-  base_table_col_schema = NULL;
-  inc_table_col_schema = NULL;
-  if (OB_FAIL(get_next_need_check_column_(base_iter_begin, base_iter_end, base_table_col_schema))) {
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-      if (OB_FAIL(get_next_need_check_column_(inc_iter_begin, inc_iter_end, inc_table_col_schema))) {
-        if (OB_ITER_END != ret) {
-        }
-      } else {
-        ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-      }
-    } else {
-    }
-  } else if (OB_FAIL(get_next_need_check_column_(inc_iter_begin, inc_iter_end, inc_table_col_schema))) {
-    if (OB_ITER_END == ret) {
-      ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-    } else {
-    }
-  } else if (OB_UNLIKELY(base_table_col_schema->is_hidden() != inc_table_col_schema->is_hidden())) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::get_next_need_check_column_(ObTableSchema::const_column_iterator &iter_begin, ObTableSchema::const_column_iterator &iter_end, ObColumnSchemaV2 *&table_col_schema)
-{
-  int ret = OB_SUCCESS;
-  bool found_col_schema = false;
-  for (; OB_SUCC(ret) && !found_col_schema && iter_begin != iter_end; iter_begin++) {
-    table_col_schema = *iter_begin;
-    if (OB_ISNULL(table_col_schema)) {
-      ret = OB_SCHEMA_ERROR;
-    } else if (table_col_schema->is_prefix_column() || table_col_schema->is_func_idx_column()) {
-    } else {
-      found_col_schema = true;
-    }
-  }
-  if (OB_SUCC(ret) && !found_col_schema) {
-    ret = OB_ITER_END;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::set_global_storage_index_unusable_(const ObTableSchema &partitioned_data_table_schema,
-                                                            const ObTableSchema &non_partitioned_data_table_schema,
-                                                            ObDDLOperator &ddl_operator,
-                                                            ObDDLSQLTransaction &trans,
-                                                            ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < unused_pt_index_id_.count(); i++) {
-    uint64_t pt_index_id = unused_pt_index_id_.at(i);
-    if (OB_FAIL(update_index_status_(
-                                     pt_index_id,
-                                     INDEX_STATUS_UNUSABLE,
-                                     partitioned_data_table_schema.get_in_offline_ddl_white_list(),
-                                     ddl_operator,
-                                     trans,
-                                     schema_guard))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < unused_nt_index_id_.count(); i++) {
-    uint64_t nt_index_id = unused_nt_index_id_.at(i);
-    if (OB_FAIL(update_index_status_(
-                                     nt_index_id,
-                                     INDEX_STATUS_UNUSABLE,
-                                     non_partitioned_data_table_schema.get_in_offline_ddl_white_list(),
-                                     ddl_operator,
-                                     trans,
-                                     schema_guard))) {
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::get_and_check_data_partition_by_name(const ObTableSchema &partitioned_data_table_schema, const ObString &data_part_name, const ObPartition *&data_part)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!partitioned_data_table_schema.is_valid() || data_part_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(partitioned_data_table_schema.get_partition_by_name(data_part_name, data_part))) {
-  } else if (OB_ISNULL(data_part)) {
-    ret = OB_PARTITION_NOT_EXIST;
-  } else if (OB_INVALID_INDEX == data_part->get_part_idx()) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::get_and_check_data_subpartition_by_name(const ObTableSchema &partitioned_data_table_schema,
-                                                          const ObString &data_subpart_name,
-                                                          const ObPartition *&data_part,
-                                                          const ObSubPartition *&data_subpart)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!partitioned_data_table_schema.is_valid() || data_subpart_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(partitioned_data_table_schema.get_subpartition_by_name(data_subpart_name, data_part, data_subpart))) {
-  } else if (OB_ISNULL(data_part) || OB_ISNULL(data_subpart)) {
-    ret = OB_PARTITION_NOT_EXIST;
-  } else if ((OB_INVALID_INDEX == data_part->get_part_idx()) || (OB_INVALID_INDEX == data_subpart->get_sub_part_idx())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::get_subpart_tablet_ids_by_part_name(
-    const ObTableSchema &part_table_schema,
-    const ObString &data_part_name,
-    ObIArray<ObTabletID> &tablet_ids)
-{
-  int ret = OB_SUCCESS;
-  const ObPartition *data_part = nullptr;
-  if (OB_UNLIKELY(!part_table_schema.is_valid() || data_part_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(part_table_schema.get_partition_by_name(data_part_name, data_part))) {
-  } else if (OB_ISNULL(data_part)) {
-    ret = OB_PARTITION_NOT_EXIST;
-  } else if (OB_INVALID_INDEX == data_part->get_part_idx()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(part_table_schema.get_tablet_ids_by_part_object_id(data_part->get_part_id(), tablet_ids))) {
-  }
-  return ret;
-}
-
 int ObPartitionExchange::exchange_data_table_partitions(const ObTableSchema &base_table_schema,
     const ObTableSchema &inc_table_schema,
     const ObIArray<ObTabletID> &base_tablet_ids,
     const ObIArray<ObTabletID> &inc_tablet_ids,
     const ObPartitionExchangeType &part_exchange_type,
     ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans,
-    ObSchemaGetterGuard &schema_guard)
+    ObDDLSQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -955,10 +1098,24 @@ int ObPartitionExchange::exchange_data_table_partitions(const ObTableSchema &bas
                                                           inc_tablet_ids,
                                                           part_exchange_type,
                                                           ddl_operator,
-                                                          trans,
-                                                          schema_guard))) {
+                                                          trans))) {
   }
   return ret;
+}
+
+static int exchange_auxiliary_tablet_error(const sql::command::ExchangeAuxiliaryTabletResult &result)
+{
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  using Status = sql::command::ExchangeAuxiliaryTabletStatus;
+  switch (result.status) {
+    case Status::Collected: return OB_SUCCESS;
+    case Status::InvalidSource: return OB_INVALID_ARGUMENT;
+    case Status::MissingPartition: return OB_PARTITION_NOT_EXIST;
+    case Status::DifferentPartition: return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObPartitionExchange::exchange_auxiliary_table_partitions(const ObTableSchema &base_data_table_schema,
@@ -992,27 +1149,22 @@ int ObPartitionExchange::exchange_auxiliary_table_partitions(const ObTableSchema
       } else {
         ObArray<ObTabletID> base_tablet_ids;
         ObArray<ObTabletID> inc_tablet_ids;
-        for (int64_t i = 0; OB_SUCC(ret) && (i < data_tablet_ids.count()); ++i) {
-          const ObTabletID &data_tablet_id = data_tablet_ids.at(i);
-          const ObTabletID &inc_data_tablet_id = inc_data_tablet_ids.at(i);
-          ObTabletID tablet_id;
-          ObTabletID inc_tablet_id;
+        using Layout = sql::command::ExchangeAuxiliaryTabletLayout;
+        const auto base_layout = base_data_table_schema.get_part_level() == PARTITION_LEVEL_TWO
+            ? Layout::Subpartition : Layout::Partition;
+        auto inc_layout = Layout::Table;
+        if (is_inc_table_partitioned) {
+          inc_layout = inc_data_table_schema.get_part_level() == PARTITION_LEVEL_TWO
+              ? Layout::Subpartition : Layout::Partition;
+        }
+        sql::command::ExchangeAuxiliaryTabletCatalog catalog{
+            *this,
+            {base_data_table_schema, *base_table_schema, data_tablet_ids, base_tablet_ids},
+            {inc_data_table_schema, *inc_table_schema, inc_data_tablet_ids, inc_tablet_ids}};
+        const auto collected = sql::command::collect_exchange_auxiliary_tablets(
+            catalog, base_layout, inc_layout, data_tablet_ids.count());
 
-          if (OB_FAIL(get_and_check_aux_tablet_id(base_data_table_schema, *base_table_schema, data_tablet_id, ObPartitionLevel::PARTITION_LEVEL_TWO == base_data_table_schema.get_part_level()/*is_subpartition*/, tablet_id))) {
-          } else if (is_inc_table_partitioned) {
-            if (OB_FAIL(get_and_check_aux_tablet_id(inc_data_table_schema, *inc_table_schema, inc_data_tablet_id, ObPartitionLevel::PARTITION_LEVEL_TWO == inc_data_table_schema.get_part_level()/*is_subpartition*/, inc_tablet_id))) {
-            }
-          } else {
-            inc_tablet_id = inc_table_schema->get_tablet_id();
-          }
-
-          if (OB_SUCC(ret)) {
-            OZ (base_tablet_ids.push_back(tablet_id));
-            OZ (inc_tablet_ids.push_back(inc_tablet_id));
-          }
-        } // end for
-
-        if (OB_FAIL(ret)) {
+        if (OB_FAIL(exchange_auxiliary_tablet_error(collected))) {
         } else if (OB_FAIL(add_table_to_tablet_ids_map(base_table_id, base_tablet_ids))) {
         } else if (OB_FAIL(add_table_to_tablet_ids_map(inc_table_id, inc_tablet_ids))) {
         } else if (OB_FAIL(exchange_partition_map_relationship_(*base_table_schema,
@@ -1021,8 +1173,7 @@ int ObPartitionExchange::exchange_auxiliary_table_partitions(const ObTableSchema
                                                                 inc_tablet_ids,
                                                                 part_exchange_type,
                                                                 ddl_operator,
-                                                                trans,
-                                                                schema_guard))) {
+                                                                trans))) {
         }
       } // end if
     } // end for
@@ -1036,8 +1187,7 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
     const ObIArray<ObTabletID> &inc_tablet_ids,
     const ObPartitionExchangeType &part_exchange_type,
     ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans,
-    ObSchemaGetterGuard &schema_guard)
+    ObDDLSQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(base_tablet_ids.count() != inc_tablet_ids.count() || !base_table_schema.is_valid() || !inc_table_schema.is_valid())) {
@@ -1101,18 +1251,6 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
       }
 
       if (OB_SUCC(ret)) {
-        StatLevel new_base_table_stat_level;
-        StatLevel new_inc_table_stat_level;
-        if (ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level()) {
-          new_base_table_stat_level = inc_table_schema.is_partitioned_table() ?
-                                          StatLevel::SUBPARTITION_LEVEL : StatLevel::TABLE_LEVEL;
-          new_inc_table_stat_level = StatLevel::SUBPARTITION_LEVEL;
-        } else {
-          new_base_table_stat_level = inc_table_schema.is_partitioned_table() ?
-                                          StatLevel::PARTITION_LEVEL : StatLevel::TABLE_LEVEL;
-          new_inc_table_stat_level = StatLevel::PARTITION_LEVEL;
-        }
-
         HEAP_VARS_2((ObTableSchema, new_pt_schema),
                     (ObTableSchema, new_inc_schema)) {
           if (OB_FAIL(new_pt_schema.assign(base_table_schema))) {
@@ -1120,43 +1258,18 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
           } else if (OB_FAIL(new_inc_schema.assign(inc_table_schema))) {
           } else if (!is_inc_table_partitioned && OB_FALSE_IT(new_inc_schema.set_tablet_id(base_tablet_ids.at(0)))) {
           } else if (OB_FALSE_IT(new_inc_schema.set_in_offline_ddl_white_list(true))) {
-          } else if (OB_FAIL(update_exchange_table_non_schema_attributes_(base_table_schema,
-                                                                          base_tablet_ids,
-                                                                          old_base_part_ids,
-                                                                          new_base_part_ids,
-                                                                          inc_table_schema.get_table_id(),
-                                                                          new_base_table_stat_level,
-                                                                          ddl_operator,
-                                                                          trans,
-                                                                          schema_guard))) {
-          } else if (OB_FAIL(update_exchange_table_non_schema_attributes_(inc_table_schema,
-                                                                          inc_tablet_ids,
-                                                                          old_inc_part_ids,
-                                                                          new_inc_part_ids,
-                                                                          base_table_schema.get_table_id(),
-                                                                          new_inc_table_stat_level,
-                                                                          ddl_operator,
-                                                                          trans,
-                                                                          schema_guard))) {
-          } else if (OB_FAIL(ddl_exchange_table_partitions(new_pt_schema,
-                                                           alter_pt_add_new_part_schema,
-                                                           alter_pt_drop_part_schema,
-                                                           ddl_operator,
-                                                           trans,
-                                                           ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level()/*is_subpartition*/))) {
-          } else if (is_inc_table_partitioned
-              && OB_FAIL(ddl_exchange_table_partitions(new_inc_schema,
-                                                       alter_inc_add_new_part_schema,
-                                                       alter_inc_drop_part_schema,
-                                                       ddl_operator,
-                                                       trans,
-                                                       ObPartitionLevel::PARTITION_LEVEL_TWO == inc_table_schema.get_part_level()/*is_subpartition*/))) {
-          } else if (OB_FAIL(update_exchange_table_level_attributes_(
-                                                                     base_tablet_ids,
-                                                                     inc_tablet_ids,
-                                                                     new_pt_schema,
-                                                                     new_inc_schema,
-                                                                     trans))) {
+          } else {
+            sql::command::ExchangeMetadataWriter writer{
+                *this, ddl_operator, trans,
+                {base_table_schema, new_pt_schema, base_tablet_ids, old_base_part_ids, new_base_part_ids,
+                 alter_pt_add_new_part_schema, alter_pt_drop_part_schema},
+                {inc_table_schema, new_inc_schema, inc_tablet_ids, old_inc_part_ids, new_inc_part_ids,
+                 alter_inc_add_new_part_schema, alter_inc_drop_part_schema}};
+            const auto result = sql::command::apply_exchange_metadata(writer, {
+                writer.base.facts(), writer.incoming.facts(),
+                base_table_schema.get_part_level() == ObPartitionLevel::PARTITION_LEVEL_TWO,
+                is_inc_table_partitioned, is_part_id_exchanged_});
+            ret = result.invalid_arguments ? OB_INVALID_ARGUMENT : result.code;
           }
         } // end HEAP_VARS_2
       } // end if
@@ -1394,112 +1507,6 @@ int ObPartitionExchange::generate_alter_table_part_schema_for_sub_pt(
   return ret;
 }
 
-int ObPartitionExchange::update_exchange_table_non_schema_attributes_(const ObTableSchema &old_table_schema,
-                                                                      const ObIArray<ObTabletID> &old_tablet_ids,
-                                                                      const ObIArray<int64_t> &old_partition_ids,
-                                                                      const ObIArray<int64_t> &new_partition_ids,
-                                                                      const uint64_t new_table_id,
-                                                                      const StatLevel new_stat_level,
-                                                                      ObDDLOperator &ddl_operator,
-                                                                      ObDDLSQLTransaction &trans,
-                                                                      ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(old_partition_ids.count() != new_partition_ids.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // modify inner table __all_tablet_to_ls, __all_table_stat, __all_column_stat, __all_histogram_stat, __all_monitor_modified
-    if (OB_FAIL(update_table_to_tablet_ids_mapping_( new_table_id, old_tablet_ids, trans))) {
-    } else if (!old_table_schema.is_aux_table()) {
-      // TODO: After confirming the specific behavior of self increasing columns in MySQL mode, supplement it.
-      // if (OB_FAIL(update_autoinc_column_information_(base_table_schema, inc_table_schema, ddl_operator, trans))) {
-      //   LOG_WARN("failed to update autoinc column information", K(ret), K(base_table_schema), K(inc_table_schema));
-      // }
-      for (int64_t i = 0; OB_SUCC(ret) && (i < old_tablet_ids.count()); ++i) {
-        const ObTabletID &tablet_id = old_tablet_ids.at(i);
-        if (is_part_id_exchanged_) {
-          if (OB_FAIL(sync_exchange_partition_stats_info_(
-                                                          new_table_id,
-                                                          new_stat_level,
-                                                          old_partition_ids.at(i),
-                                                          new_partition_ids.at(i),
-                                                          tablet_id,
-                                                          old_table_schema,
-                                                          trans))) {
-          }
-        } else {
-          if (OB_FAIL(update_table_all_monitor_modified_(
-                                                         new_table_id,
-                                                         tablet_id,
-                                                         old_table_schema,
-                                                         trans))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_exchange_table_level_attributes_(const ObIArray<ObTabletID> &base_tablet_ids,
-                                                                 const ObIArray<ObTabletID> &inc_tablet_ids,
-                                                                 ObTableSchema &partitioned_table_schema,
-                                                                 ObTableSchema &non_partitioned_table_schema,
-                                                                 ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(base_tablet_ids.count() != inc_tablet_ids.count() || !partitioned_table_schema.is_valid() || !non_partitioned_table_schema.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const uint64_t base_table_id = partitioned_table_schema.get_table_id();
-    const uint64_t inc_table_id = non_partitioned_table_schema.get_table_id();
-    // modify inner table __all_tablet_to_table_history and __all_table
-    share::ObTabletTablePair pair;
-    ObArray<share::ObTabletTablePair> base_pairs;
-    ObArray<share::ObTabletTablePair> inc_pairs;
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_tablet_ids.count(); i++) {
-      if (OB_FAIL(pair.init(inc_tablet_ids.at(i), base_table_id))) {
-      } else if (OB_FAIL(base_pairs.push_back(pair))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < base_tablet_ids.count(); i++) {
-      if (OB_FAIL(pair.init(base_tablet_ids.at(i), inc_table_id))) {
-      } else if (OB_FAIL(inc_pairs.push_back(pair))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(refresh_table_schema_version_( non_partitioned_table_schema))) {
-      } else if (OB_FAIL(refresh_table_schema_version_( partitioned_table_schema))) {
-      } else if (OB_FAIL(ObTabletToTableHistoryOperator::create_tablet_to_table_history(trans, partitioned_table_schema.get_schema_version(), base_pairs))) {
-      } else if (OB_FAIL(ObTabletToTableHistoryOperator::create_tablet_to_table_history(trans, non_partitioned_table_schema.get_schema_version(), inc_pairs))) {
-      } else if (OB_FAIL(update_table_attribute_(non_partitioned_table_schema, trans))) {
-      } else if (OB_FAIL(update_table_attribute_(partitioned_table_schema, trans))) {
-      } else if (partitioned_table_schema.is_aux_table() && non_partitioned_table_schema.is_aux_table()) {
-        if (OB_FAIL(build_single_table_rw_defensive_(base_tablet_ids, non_partitioned_table_schema.get_schema_version(), trans))) {
-        } else if (OB_FAIL(build_single_table_rw_defensive_(inc_tablet_ids, partitioned_table_schema.get_schema_version(), trans))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_table_to_tablet_ids_mapping_(const uint64_t table_id,
-                                                            const ObIArray<ObTabletID> &tablet_ids,
-                                                            ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(tablet_ids.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); i++) {
-      if (OB_FAIL(ObTabletMappingTableOperator::update_table_to_tablet_id_mapping(trans, table_id, tablet_ids.at(i)))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObPartitionExchange::refresh_table_schema_version_(ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
@@ -1569,60 +1576,44 @@ int ObPartitionExchange::push_data_table_schema_version_(const ObTableSchema &ta
   return ret;
 }
 
-int ObPartitionExchange::get_local_storage_index_and_lob_table_schemas_(const ObTableSchema &table_schema,
-                                                                        ObIArray<const ObTableSchema*> &table_schemas,
-                                                                        ObIArray<uint64_t> &unused_index_ids,
-                                                                        ObSchemaGetterGuard &schema_guard)
+static int exchange_auxiliary_error(const sql::command::ExchangeAuxiliaryResult &result)
+{
+  using Status = sql::command::ExchangeAuxiliaryStatus;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Mapped: return OB_SUCCESS;
+    case Status::InvalidKind: return OB_INVALID_ARGUMENT;
+    case Status::InvalidCatalog: return OB_ERR_UNEXPECTED;
+    case Status::Definitions: return OB_TABLES_DIFFERENT_DEFINITIONS;
+    case Status::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static int collect_exchange_auxiliary_schemas(const ObTableSchema &table,
+    ObIArray<const ObTableSchema *> &retained, rust::Vec<uint64_t> &global_indexes,
+    ObSchemaGetterGuard &guard)
 {
   int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  ObSEArray<uint64_t, 20> aux_table_ids;
-  table_schemas.reset();
-  if (OB_FAIL(!table_schema.is_valid())) {
+  ObSEArray<ObAuxTableMetaInfo, 16> indexes;
+  if (!table.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
+  } else if (OB_FAIL(table.get_simple_index_infos(indexes))) {
   } else {
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-      if (OB_FAIL(aux_table_ids.push_back(simple_index_infos.at(i).table_id_))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      uint64_t mtid = table_schema.get_aux_lob_meta_tid();
-      uint64_t ptid = table_schema.get_aux_lob_piece_tid();
-      if (!((mtid != OB_INVALID_ID && ptid != OB_INVALID_ID) || (mtid == OB_INVALID_ID && ptid == OB_INVALID_ID))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_INVALID_ID != mtid && OB_FAIL(aux_table_ids.push_back(mtid))) {
-      } else if (OB_INVALID_ID != ptid && OB_FAIL(aux_table_ids.push_back(ptid))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < aux_table_ids.count(); i++) {
-          const ObTableSchema *aux_table_schema = NULL;
-          if (OB_FAIL(schema_guard.get_table_schema( aux_table_ids.at(i), aux_table_schema))) {
-          } else if (OB_ISNULL(aux_table_schema)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(check_auxiliary_schema_conditions_(aux_table_schema))) {
-          } else if (aux_table_schema->is_index_table() && aux_table_schema->is_global_index_table()) {
-            if (OB_FAIL(unused_index_ids.push_back(aux_table_schema->get_table_id()))) {
-            }
-          } else if (OB_FAIL(table_schemas.push_back(aux_table_schema))) {
-          }
-        }
-      }
+    sql::command::ExchangeAuxiliaryScan catalog{guard, table, indexes, retained};
+    auto result = sql::command::collect_exchange_auxiliary(
+        catalog, indexes.count(), table.get_aux_lob_meta_tid() != OB_INVALID_ID,
+        table.get_aux_lob_piece_tid() != OB_INVALID_ID);
+    if (OB_FAIL(exchange_auxiliary_error(result.result))) {
+    } else {
+      global_indexes = std::move(result.global_indexes);
     }
   }
   return ret;
 }
 
-int ObPartitionExchange::check_auxiliary_schema_conditions_(const ObTableSchema *table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (!table_schema->is_index_table() && !table_schema->is_aux_lob_table()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(table_schema->is_index_table() && table_schema->is_index_local_storage() && INDEX_STATUS_AVAILABLE != table_schema->get_index_status())) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
 // it is required that the data and order of extended_type_info to be exactly the same in the mysql mode
 int ObPartitionExchange::compare_column_extended_type_info_(const common::ObIArray<common::ObString> &l_extended_type_info, const common::ObIArray<common::ObString> &r_extended_type_info, bool &is_equal)
 {
@@ -1647,136 +1638,22 @@ bool ObPartitionExchange::in_supported_table_type_white_list_(const ObTableSchem
 
 int ObPartitionExchange::generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                                            const ObTableSchema &inc_data_table_schema,
-                                                           ObSchemaGetterGuard &schema_guard)
+                                                           ObSchemaGetterGuard &schema_guard,
+                                                           sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
   ObArray<const ObTableSchema*> base_table_schemas;
   ObArray<const ObTableSchema*> inc_table_schemas;
-  ObArray<bool> used_nt_schema_flag;
-  bool is_equal = false;
   if (OB_UNLIKELY(!used_pt_nt_id_map_.created())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(base_data_table_schema, base_table_schemas, unused_pt_index_id_, schema_guard))) {
-  } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(inc_data_table_schema, inc_table_schemas, unused_nt_index_id_, schema_guard))) {
-  } else if (OB_UNLIKELY(base_table_schemas.count() != inc_table_schemas.count())) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
+  } else if (OB_FAIL(collect_exchange_auxiliary_schemas(
+      base_data_table_schema, base_table_schemas, global_indexes.base, schema_guard))) {
+  } else if (OB_FAIL(collect_exchange_auxiliary_schemas(
+      inc_data_table_schema, inc_table_schemas, global_indexes.incoming, schema_guard))) {
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_table_schemas.count(); i++) {
-      if (OB_FAIL(used_nt_schema_flag.push_back(false))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < base_table_schemas.count(); i++) {
-      // for each base table, find a one-to-one corresponding table in the inc table
-      if (OB_FAIL(generate_local_storage_index_and_lob_table_mapping_(*base_table_schemas.at(i), inc_table_schemas, used_nt_schema_flag))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_local_storage_index_and_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                                                             ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                                             ObIArray<bool> &used_nt_schema_flag)
-{
-  int ret = OB_SUCCESS;
-  bool find_related_nt_schema = false;
-  if (OB_UNLIKELY((!base_table_schema.is_index_local_storage() && !base_table_schema.is_aux_lob_table()) || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (base_table_schema.is_index_local_storage()) {
-    if (OB_FAIL(generate_local_storage_index_table_mapping_in_mysql_mode_(base_table_schema, inc_table_schemas, used_nt_schema_flag, find_related_nt_schema))) {
-    } else if (!find_related_nt_schema) {
-      ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-    }
-  } else if (OB_FAIL(generate_lob_table_mapping_(base_table_schema, inc_table_schemas, used_nt_schema_flag, find_related_nt_schema))){
-  } else if (!find_related_nt_schema) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_local_storage_index_table_mapping_in_mysql_mode_(const ObTableSchema &base_table_schema,
-                                                                                   ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                                                   ObIArray<bool> &used_nt_schema_flag,
-                                                                                   bool &find_related_nt_schema)
-{
-  int ret = OB_SUCCESS;
-  find_related_nt_schema = false;
-  if (OB_UNLIKELY(!base_table_schema.is_index_local_storage() || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && !find_related_nt_schema && i < inc_table_schemas.count(); i++) {
-      ObString pt_index_name;
-      ObString nt_index_name;
-      if (OB_ISNULL(inc_table_schemas.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!inc_table_schemas.at(i)->is_index_local_storage() || used_nt_schema_flag.at(i)) {
-      } else if (OB_FAIL(base_table_schema.get_index_name(pt_index_name))) {
-      } else if (OB_FAIL(inc_table_schemas.at(i)->get_index_name(nt_index_name))) {
-      } else if (0 == pt_index_name.compare(nt_index_name)) {
-        if (OB_FAIL(check_table_conditions_in_common_(base_table_schema, *inc_table_schemas.at(i)))) {
-        } else if (OB_FAIL(check_table_all_column_conditions_(base_table_schema, *inc_table_schemas.at(i)))) {
-        } else {
-          find_related_nt_schema = true;
-          used_nt_schema_flag.at(i) = true;
-          if (OB_FAIL(used_pt_nt_id_map_.set_refactored(base_table_schema.get_table_id(), inc_table_schemas.at(i)->get_table_id()))) {
-          }
-        }
-      } else {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                                     ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                     ObIArray<bool> &used_nt_schema_flag,
-                                                     bool &find_related_nt_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  find_related_nt_schema = false;
-  if (OB_UNLIKELY(!base_table_schema.is_aux_lob_table() || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && !find_related_nt_schema && i < inc_table_schemas.count(); i++) {
-      if (OB_ISNULL(inc_table_schemas.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!inc_table_schemas.at(i)->is_aux_lob_table() || used_nt_schema_flag.at(i)) {
-      } else if ((base_table_schema.is_aux_lob_meta_table() && inc_table_schemas.at(i)->is_aux_lob_meta_table()) || (base_table_schema.is_aux_lob_piece_table() && inc_table_schemas.at(i)->is_aux_lob_piece_table())) {
-        find_related_nt_schema = true;
-        used_nt_schema_flag.at(i) = true;
-        if (OB_FAIL(used_pt_nt_id_map_.set_refactored(base_table_schema.get_table_id(), inc_table_schemas.at(i)->get_table_id()))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_index_status_(const uint64_t table_id,
-                                              const share::schema::ObIndexStatus status,
-                                              const bool in_offline_ddl_white_list,
-                                              ObDDLOperator &ddl_operator,
-                                              ObDDLSQLTransaction &trans,
-                                              ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *index_schema = NULL;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id || status <= INDEX_STATUS_NOT_FOUND || status >= INDEX_STATUS_MAX)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, index_schema))) {
-  } else if (OB_ISNULL(index_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_UNLIKELY(!index_schema->is_index_table())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ddl_operator.update_index_status(
-    index_schema->get_data_table_id(),
-    index_schema->get_table_id(),
-    status,
-    in_offline_ddl_white_list,
-    trans,
-    nullptr /* ddl_stmt_str */))) {
+    sql::command::ExchangeAuxiliaryCatalog catalog{*this, base_table_schemas, inc_table_schemas};
+    ret = exchange_auxiliary_error(sql::command::map_exchange_auxiliary_tables(
+        catalog, base_table_schemas.count(), inc_table_schemas.count()));
   }
   return ret;
 }
@@ -2046,56 +1923,6 @@ int ObPartitionExchange::add_table_to_tablet_ids_map(
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(used_table_to_tablet_ids_map_.set_refactored(table_id, orig_tablet_ids, 1/*overwrite*/))) {
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::get_and_check_aux_tablet_id(
-    const ObTableSchema &data_table_schema,
-    const ObTableSchema &aux_table_schema,
-    const ObTabletID &data_tablet_id,
-    const bool is_subpart,
-    ObTabletID &aux_tablet_id)
-{
-  int ret = OB_SUCCESS;
-  const ObPartition *data_part = nullptr;
-  const ObPartition *part = nullptr;
-  const ObSubPartition *data_subpart = nullptr;
-  const ObSubPartition *subpart = nullptr;
-  if (OB_UNLIKELY(!aux_table_schema.is_aux_table())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!data_tablet_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_part_by_tablet_id(data_table_schema, data_tablet_id, data_part, data_subpart, is_subpart))) {
-  } else {
-    bool is_matched = false;
-    int64_t data_part_idx = OB_INVALID_INDEX;
-    int64_t data_subpart_idx = OB_INVALID_INDEX;
-    const schema::ObPartitionOption &pt_part_option = aux_table_schema.get_part_option();
-    schema::ObPartitionFuncType pt_part_func_type = pt_part_option.get_part_func_type();
-    if (OB_FAIL(data_table_schema.get_part_idx_by_tablet(data_tablet_id, data_part_idx, data_subpart_idx))) {
-    } else if (OB_FAIL(aux_table_schema.get_partition_by_partition_index(data_part_idx, CHECK_PARTITION_MODE_NORMAL, part))) {
-    } else if (OB_ISNULL(part)) {
-      ret = OB_PARTITION_NOT_EXIST;
-    } else if (OB_FAIL(ddl_service_.check_same_partition(*data_part, *part, pt_part_func_type, is_matched))) {
-    } else if (OB_UNLIKELY(!is_matched)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (is_subpart) {
-      const schema::ObSubPartitionOption &pt_subpart_option = aux_table_schema.get_sub_part_option();
-      schema::ObPartitionFuncType pt_subpart_func_type = pt_subpart_option.get_sub_part_func_type();
-      is_matched = false;
-      if (OB_FAIL(part->get_normal_subpartition_by_subpartition_index(data_subpart_idx, subpart))) {
-      } else if (OB_ISNULL(subpart)) {
-        ret = OB_PARTITION_NOT_EXIST;
-      } else if (OB_FAIL(ddl_service_.check_same_subpartition(*data_subpart, *subpart, pt_subpart_func_type, is_matched))) {
-      } else if (!is_matched) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        aux_tablet_id = subpart->get_tablet_id();
-      }
-    } else {
-      aux_tablet_id = part->get_tablet_id();
     }
   }
   return ret;

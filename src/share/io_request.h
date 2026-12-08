@@ -20,7 +20,7 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/utility/ob_print_utils.h"
 #include "rust/storage_io.h"
-#include "rust/storage-io/include/callback_adapter.h"
+#include "rust/storage/storage-io/include/callback_adapter.h"
 #include <optional>
 #include <memory>
 

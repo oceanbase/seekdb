@@ -18,10 +18,10 @@
 
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
+#include "rust/table_access.h"
 
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_ddl_service.h"
-#include "share/ob_global_stat_proxy.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/ob_structured_event_logger.h"
 
@@ -37,14 +37,13 @@ namespace rootserver
 {
 
 /****************************** ObMajorMergeInfoManager ******************************/
-int ObMajorMergeInfoManager::init(
-    common::ObMySQLProxy &sql_proxy)
+int ObMajorMergeInfoManager::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(global_merge_mgr_.init(sql_proxy))) {
-  } else if (OB_FAIL(freeze_info_mgr_.init(sql_proxy))) {
+  } else if (OB_FAIL(global_merge_mgr_.init())) {
+  } else if (OB_FAIL(freeze_info_mgr_.init())) {
   } else {
     
     is_inited_ = true;
@@ -106,7 +105,7 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
       int64_t schema_version_in_frozen_ts = 0;
       // 2. generate new frozen_scn
       if (OB_FAIL(generate_frozen_scn(remote_snapshot_gc_scn, new_frozen_scn))) {
-      } else if (OB_FAIL(get_schema_version(new_frozen_scn, schema_version_in_frozen_ts))) {
+      } else if (OB_FAIL(read_ddl_log_version(schema_version_in_frozen_ts, &new_frozen_scn))) {
       } else {
         freeze_info.frozen_scn_ = new_frozen_scn;
         freeze_info.schema_version_ = schema_version_in_frozen_ts;
@@ -134,18 +133,53 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
   return ret;
 }
 
+int ObMajorMergeInfoManager::publish_storage_freeze(const ObMajorFreezeReason freeze_reason)
+{
+  ObRecursiveMutexGuard guard(lock_);
+  int ret = try_reload();
+  ObFreezeInfo latest;
+  uint64_t committed_scn = 0;
+  int64_t schema_version = 0;
+  table_access::TimestampSource clock([&](uint64_t &raw) {
+    SCN next;
+    const int status = get_gts(next);
+    if (status == OB_SUCCESS) {
+      raw = next.get_val_for_inner_table_field();
+    }
+    return status;
+  });
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(freeze_info_mgr_.get_latest_freeze_info(latest))) {
+  } else if (OB_FAIL(table_access::record_major_freeze(
+      latest.frozen_scn_.get_val_for_inner_table_field(), DATA_CURRENT_VERSION, config::rpc_timeout(),
+      clock, committed_scn, schema_version))) {
+  } else {
+    SCN frozen;
+    if (OB_FAIL(frozen.convert_for_inner_table_field(committed_scn))) {
+    } else {
+      ret = freeze_info_mgr_.add_freeze_info(ObFreezeInfo(frozen, schema_version, DATA_CURRENT_VERSION));
+    }
+  }
+  if (ret != OB_SUCCESS) {
+    freeze_info_mgr_.reset_freeze_info();
+  }
+  MANAGEMENT_EVENT_ADD("major_merge", "root_major_freeze", K(ret),
+                        "new_frozen_scn", committed_scn,
+                        "freeze_reason", major_freeze_reason_to_str(freeze_reason));
+  return ret;
+}
+
 // lock guarded by caller
 int ObMajorMergeInfoManager::generate_frozen_scn(
     const SCN &snapshot_gc_scn,
     SCN &new_frozen_scn)
 {
   int ret = OB_SUCCESS;
-  ObSnapshotTableProxy snapshot_proxy;
   ObSnapshotInfo snapshot_info;
 
   // build index or backup will acquire snapshot,
   // so should make sure frozen_scn will be greater max snapshot_ts.
-  if (OB_FAIL(snapshot_proxy.get_max_snapshot_info(*GCTX.sql_proxy_, snapshot_info))) {
+  if (OB_FAIL(read_latest_acquired_snapshot(snapshot_info))) {
    if (OB_ENTRY_NOT_EXIST == ret) {
      // no acquired snapshot
      ret = OB_SUCCESS;
@@ -157,8 +191,7 @@ int ObMajorMergeInfoManager::generate_frozen_scn(
   share::ObFreezeInfo latest_frozen_status;
   SCN local_max_frozen_scn;
   ObFreezeInfo max_frozen_status;
-  ObFreezeInfoProxy freeze_info_proxy{};
-  if (FAILEDx(freeze_info_proxy.get_max_freeze_info(*GCTX.sql_proxy_, max_frozen_status))) {
+  if (FAILEDx(read_latest_freeze_info(max_frozen_status))) {
   } else if (OB_FAIL(freeze_info_mgr_.get_latest_freeze_info(latest_frozen_status))) {
   } else if (FALSE_IT(local_max_frozen_scn = latest_frozen_status.frozen_scn_)) {
   } else if (max_frozen_status.frozen_scn_ != local_max_frozen_scn) {
@@ -185,31 +218,6 @@ int ObMajorMergeInfoManager::generate_frozen_scn(
   return ret;
 }
 
-int ObMajorMergeInfoManager::get_schema_version(
-    const SCN &frozen_scn,
-    int64_t &schema_version) const
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService *server_schema_service = nullptr;
-
-  if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(server_schema_service = GCTX.schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObRefreshSchemaStatus status;
-    
-    // TODO snapshot_timestamp_ should be SCN
-    status.snapshot_timestamp_ = frozen_scn.get_val_for_inner_table_field();
-
-    if (OB_FAIL(server_schema_service->fetch_schema_version(status, *GCTX.sql_proxy_, schema_version))) {
-    }
-  }
-
-  return ret;
-}
-
-
 int ObMajorMergeInfoManager::get_local_latest_frozen_scn(SCN &frozen_scn)
 {
   int ret = OB_SUCCESS;
@@ -228,35 +236,28 @@ int ObMajorMergeInfoManager::renew_snapshot_gc_scn(SCN &new_snapshot_gc_scn)
 {
   int ret = OB_SUCCESS;
 
-  SCN cur_snapshot_gc_scn;
-  SCN latest_snapshot_gc_scn;
-  int64_t affected_rows = 0;
-  ObMySQLTransaction trans;
   ObRecursiveMutexGuard guard(lock_);
   new_snapshot_gc_scn = SCN::min_scn();
 
-  if (OB_FAIL(try_reload())) {
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(ObGlobalStatProxy::select_snapshot_gc_scn_for_update(trans,
-      cur_snapshot_gc_scn))) {
+  ret = try_reload();
+  if (OB_SUCC(ret)) {
+    table_access::TimestampSource clock([&](uint64_t &raw) {
+      SCN next;
+      const int status = get_gts(next);
+      if (status == OB_SUCCESS) {
+        raw = next.get_val_for_inner_table_field();
+      }
+      return status;
+    });
+    uint64_t committed = 0;
+    if (OB_FAIL(table_access::advance_watermark(
+            freeze_info_mgr_.get_snapshot_gc_scn().get_val_for_inner_table_field(), clock, committed))) {
+    } else if (OB_FAIL(new_snapshot_gc_scn.convert_for_inner_table_field(committed))) {
+    } else {
+      ret = freeze_info_mgr_.update_snapshot_gc_scn(new_snapshot_gc_scn);
+    }
   }
-  // no need to minus max_stale_time_for_weak_consistency since 4.1, because the collection of
-  // multi-version data no longer depends on snapshot_gc_scn since 4.1
-  else if (OB_FAIL(get_gts(new_snapshot_gc_scn))) {
-  } else if (FALSE_IT(latest_snapshot_gc_scn = freeze_info_mgr_.get_snapshot_gc_scn())) {
-  } else if ((new_snapshot_gc_scn <= latest_snapshot_gc_scn)
-             || (cur_snapshot_gc_scn >= new_snapshot_gc_scn)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObGlobalStatProxy::update_snapshot_gc_scn(trans, new_snapshot_gc_scn,
-      affected_rows))) {
-  } else if (!is_single_row(affected_rows)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(freeze_info_mgr_.update_snapshot_gc_scn(new_snapshot_gc_scn))) {
-  }
-
-  ret = trans.handle_trans_in_the_end(ret);
-
-  if (OB_FAIL(ret)) {
+  if (ret != OB_SUCCESS) {
     freeze_info_mgr_.reset_freeze_info();
   }
   LOG_INFO("renew snapshot_gc_scn", K(ret), K(new_snapshot_gc_scn));

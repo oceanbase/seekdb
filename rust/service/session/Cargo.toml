@@ -1,0 +1,27 @@
+[package]
+name = "sql-session"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+transactions = { path = "../../transaction/transactions" }
+catalog-metadata = { path = "../../catalog/metadata" }
+sql-optimizer = { path = "../../sql/optimizer" }
+sql-codegen = { path = "../../sql/codegen" }
+sql-logical-plan = { path = "../../sql/logical-plan" }
+table-scan = { path = "../../storage/table-scan" }
+row-data = { path = "../../shared/row-data" }
+cxx = "=1.0.202"
+sql-binding = { path = "../../sql/binding" }
+physical-plan = { path = "../../sql/physical-plan" }
+sql-executor = { path = "../../sql/executor" }
+logger = { path = "../../runtime/logger" }
+sql-parser = { path = "../../sql/parser" }
+sql-scalar = { path = "../../sql/expr" }
+sql-types = { path = "../../shared/sql-types" }
+table-access = { path = "../../catalog/table-access" }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ring = "0.17"
+subtle = "2.6"

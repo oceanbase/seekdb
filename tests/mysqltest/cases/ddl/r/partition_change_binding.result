@@ -1,0 +1,1388 @@
+CREATE DATABASE ddl_partition_binding;
+USE ddl_partition_binding;
+CREATE TABLE repartition_probe (id INT PRIMARY KEY, a INT);
+INSERT INTO repartition_probe VALUES (1,11),(20,22);
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 2;
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `p0`,
+partition `p1`)
+SELECT * FROM repartition_probe ORDER BY id;
+id	a
+1	11
+20	22
+ALTER TABLE repartition_probe PARTITION BY RANGE COLUMNS(id) (PARTITION low_values VALUES LESS THAN (10), PARTITION high_values VALUES LESS THAN (MAXVALUE));
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range columns(id)
+(partition `low_values` values less than (10),
+partition `high_values` values less than (MAXVALUE))
+SELECT * FROM repartition_probe PARTITION (low_values);
+id	a
+1	11
+SELECT * FROM repartition_probe PARTITION (high_values);
+id	a
+20	22
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 0;
+ERROR HY000: Number of partitions = 0 is not an allowed value
+ALTER TABLE repartition_probe PARTITION BY HASH(a) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+ALTER TABLE repartition_probe PARTITION BY HASH(absent) PARTITIONS 2;
+ERROR 42S22: Unknown column 'absent' in 'partition function'
+ALTER TABLE repartition_probe ADD COLUMN b INT, PARTITION BY HASH(id) PARTITIONS 4;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'PARTITION BY HASH(id) PARTITIONS 4' at line 1
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 4, ADD COLUMN c INT;
+ERROR HY000: Invalid argument
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range columns(id)
+(partition `low_values` values less than (10),
+partition `high_values` values less than (MAXVALUE))
+SELECT * FROM repartition_probe ORDER BY id;
+id	a
+1	11
+20	22
+DROP TABLE repartition_probe;
+CREATE TABLE mut_partition(id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20));
+ALTER TABLE mut_partition ADD PARTITION (PARTITION p2 VALUES LESS THAN (MAXVALUE));
+INSERT INTO mut_partition VALUES (1),(11),(22);
+ALTER TABLE mut_partition TRUNCATE PARTITION p2;
+SELECT id FROM mut_partition ORDER BY id;
+id
+1
+11
+ALTER TABLE mut_partition DROP PARTITION (p1,p2);
+SHOW CREATE TABLE mut_partition;
+Table	Create Table
+mut_partition	CREATE TABLE `mut_partition` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id)
+(partition `p0` values less than (10))
+CREATE TABLE swap_partition(id INT PRIMARY KEY);
+INSERT INTO swap_partition VALUES (4);
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE ddl_partition_binding.swap_partition WITHOUT VALIDATION;
+SELECT id FROM mut_partition PARTITION (p0);
+id
+4
+SELECT id FROM swap_partition;
+id
+1
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE missing_swap WITHOUT VALIDATION;
+ERROR 42S02: Table 'ddl_partition_binding.missing_swap' doesn't exist
+DROP TABLE swap_partition, mut_partition;
+CREATE TABLE mut_subpartition(id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id)
+(PARTITION p0 VALUES LESS THAN (10) (SUBPARTITION s01 VALUES IN (1)), PARTITION p1 VALUES LESS THAN (MAXVALUE) (SUBPARTITION s11 VALUES IN (11)));
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s02 VALUES IN (2));
+INSERT INTO mut_subpartition VALUES (1),(2),(11);
+ALTER TABLE mut_subpartition TRUNCATE SUBPARTITION s02;
+SELECT id FROM mut_subpartition ORDER BY id;
+id
+1
+11
+ALTER TABLE mut_subpartition DROP SUBPARTITION s02;
+SHOW CREATE TABLE mut_subpartition;
+Table	Create Table
+mut_subpartition	CREATE TABLE `mut_subpartition` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id) subpartition by list(id)
+(partition `p0` values less than (10) (
+subpartition `s01` values in (1)),
+partition `p1` values less than (MAXVALUE) (
+subpartition `s11` values in (11)))
+ALTER TABLE mut_subpartition MODIFY PARTITION bad_parent ADD SUBPARTITION (SUBPARTITION s03 VALUES IN (3));
+ERROR HY000: Unkown partition 'bad_parent' in table 'mut_subpartition'
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s03 VALUES LESS THAN (3));
+ERROR HY000: VALUES IN (<value list>) clause expected
+DROP TABLE mut_subpartition;
+CREATE TABLE flat_partition(id INT PRIMARY KEY);
+ALTER TABLE flat_partition ADD PARTITION (PARTITION p1 VALUES LESS THAN (10));
+ERROR HY000: Partition management on a not partitioned table is not possible
+ALTER TABLE flat_partition TRUNCATE PARTITION p1;
+ERROR HY000: Partition management on a not partitioned table is not possible
+DROP TABLE flat_partition;
+CREATE TABLE hash_partition_names (id INT PRIMARY KEY) PARTITION BY HASH(id) (PARTITION alpha ENGINE=InNoDB, PARTITION beta);
+SHOW CREATE TABLE hash_partition_names;
+Table	Create Table
+hash_partition_names	CREATE TABLE `hash_partition_names` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `alpha`,
+partition `beta`)
+DROP TABLE hash_partition_names;
+CREATE TABLE wrong_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (MAXVALUE) ENGINE=MyISAM);
+ERROR 0A000: Partition storage engine other than InnoDB not supported
+CREATE TABLE duplicate_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (10) ENGINE=MyISAM, PARTITION P0 VALUES LESS THAN (MAXVALUE));
+ERROR HY000: Duplicate partition name 'P0'
+CREATE TABLE list_bound_values (a INT, b INT, PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN (1,2), PARTITION p1 VALUES IN ((3,4),(5,6)), PARTITION other_values VALUES IN (DEFAULT));
+INSERT INTO list_bound_values VALUES (1,2),(3,4),(5,6),(7,8);
+SELECT a,b FROM list_bound_values PARTITION (p0);
+a	b
+1	2
+SELECT a,b FROM list_bound_values PARTITION (p1) ORDER BY a;
+a	b
+3	4
+5	6
+SELECT a,b FROM list_bound_values PARTITION (other_values);
+a	b
+7	8
+SHOW CREATE TABLE list_bound_values;
+Table	Create Table
+list_bound_values	CREATE TABLE `list_bound_values` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list columns(a,b)
+(partition `p1` values in ((3,4),(5,6)),
+partition `p0` values in ((1,2)),
+partition `other_values` values in (DEFAULT))
+DROP TABLE list_bound_values;
+CREATE TABLE apal_one (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(10));
+ALTER TABLE apal_one ADD PARTITION (PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION bad_a));
+ERROR HY000: table is not partitioned by composite partition method
+ALTER TABLE apal_one ADD PARTITION (PARTITION p1 VALUES LESS THAN(20));
+INSERT INTO apal_one VALUES(5),(15);
+SELECT a FROM apal_one PARTITION(p1) ORDER BY a;
+a
+15
+CREATE TABLE apal_template (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITION TEMPLATE (SUBPARTITION s0,SUBPARTITION s1) (PARTITION p0 VALUES LESS THAN(10));
+ALTER TABLE apal_template ADD PARTITION (PARTITION p1 VALUES LESS THAN(20));
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `s0`,
+subpartition `s1`)
+(partition `p0` values less than (10),
+partition `p1` values less than (20))
+ALTER TABLE apal_template ADD PARTITION (PARTITION p2 VALUES LESS THAN(30) (SUBPARTITION c20,SUBPARTITION c21));
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `p0ss0`,
+subpartition `p0ss1`),
+partition `p1` values less than (20) (
+subpartition `p1ss0`,
+subpartition `p1ss1`),
+partition `p2` values less than (30) (
+subpartition `c20`,
+subpartition `c21`))
+ALTER TABLE apal_template ADD PARTITION (PARTITION p3 VALUES LESS THAN(40) (SUBPARTITION c30),PARTITION p4 VALUES LESS THAN(50));
+ERROR 0A000: Add partition with subpartition and add another partition without subpartition  not supported
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `p0ss0`,
+subpartition `p0ss1`),
+partition `p1` values less than (20) (
+subpartition `p1ss0`,
+subpartition `p1ss1`),
+partition `p2` values less than (30) (
+subpartition `c20`,
+subpartition `c21`))
+INSERT INTO apal_template VALUES(12,8),(22,9);
+SELECT a,b FROM apal_template PARTITION(p2) ORDER BY a,b;
+a	b
+22	9
+CREATE TABLE apal_hash (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1));
+ALTER TABLE apal_hash ADD PARTITION (PARTITION `区域` VALUES LESS THAN(20),PARTITION End9 VALUES LESS THAN(30));
+SHOW CREATE TABLE apal_hash;
+Table	Create Table
+apal_hash	CREATE TABLE `apal_hash` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `c0`,
+subpartition `c1`),
+partition `区域` values less than (20) (
+subpartition `区域sp0`),
+partition `End9` values less than (30) (
+subpartition `End9sp0`))
+INSERT INTO apal_hash VALUES(1,4),(12,8),(22,9);
+SELECT a,b FROM apal_hash FORCE INDEX(ib) WHERE b=8;
+a	b
+12	8
+CREATE TABLE apal_range (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION pa VALUES LESS THAN(5)));
+ALTER TABLE apal_range ADD PARTITION (PARTITION PartR9 VALUES LESS THAN(20));
+SHOW CREATE TABLE apal_range;
+Table	Create Table
+apal_range	CREATE TABLE `apal_range` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by range(b)
+(partition `p0` values less than (10) (
+subpartition `pa` values less than (5)),
+partition `PartR9` values less than (20) (
+subpartition `PartR9sp0` values less than (MAXVALUE)))
+INSERT INTO apal_range VALUES(12,9);
+SELECT a,b FROM apal_range PARTITION(PartR9) ORDER BY a,b;
+a	b
+12	9
+CREATE TABLE apal_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES IN(1) (SUBPARTITION pa VALUES IN(5)));
+ALTER TABLE apal_list ADD PARTITION (PARTITION PartL9 VALUES IN(2));
+SHOW CREATE TABLE apal_list;
+Table	Create Table
+apal_list	CREATE TABLE `apal_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a) subpartition by list(b)
+(partition `p0` values in (1) (
+subpartition `pa` values in (5)),
+partition `PartL9` values in (2) (
+subpartition `PartL9sp0` values in (DEFAULT)))
+INSERT INTO apal_list VALUES(2,9);
+SELECT a,b FROM apal_list PARTITION(PartL9) ORDER BY a,b;
+a	b
+2	9
+SELECT TABLE_NAME,PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'apal_%' ORDER BY TABLE_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME
+apal_hash	p0	c0
+apal_hash	p0	c1
+apal_hash	区域	区域sp0
+apal_hash	End9	End9sp0
+apal_list	p0	pa
+apal_list	PartL9	PartL9sp0
+apal_one	p0	NULL
+apal_one	p1	NULL
+apal_range	p0	pa
+apal_range	PartR9	PartR9sp0
+apal_template	p0	p0ss0
+apal_template	p0	p0ss1
+apal_template	p1	p1ss0
+apal_template	p1	p1ss1
+apal_template	p2	c20
+apal_template	p2	c21
+DROP TABLE apal_one, apal_template, apal_hash, apal_range, apal_list;
+CREATE TABLE aprm_plain (id INT PRIMARY KEY);
+ALTER TABLE aprm_plain DROP PARTITION missing;
+ERROR HY000: Partition management on a not partitioned table is not possible
+ALTER TABLE aprm_plain TRUNCATE SUBPARTITION missing;
+ERROR HY000: Partition management on a not partitioned table is not possible
+CREATE TABLE aprm_hash (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 2;
+ALTER TABLE aprm_hash DROP PARTITION p0;
+ERROR 0A000: Drop hash partition not supported
+ALTER TABLE aprm_hash TRUNCATE PARTITION p0;
+ERROR 0A000: Drop hash partition not supported
+ALTER TABLE aprm_hash DROP SUBPARTITION missing;
+ERROR HY000: table is not partitioned by composite partition method
+CREATE TABLE aprm_composite_hash (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(20));
+SELECT PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='aprm_composite_hash' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME
+p0	p0sp0
+p0	p0sp1
+p1	p1sp0
+p1	p1sp1
+ALTER TABLE aprm_composite_hash DROP SUBPARTITION missing;
+ERROR 0A000: Drop hash subpartition not supported
+ALTER TABLE aprm_composite_hash TRUNCATE SUBPARTITION missing;
+ERROR 0A000: Drop hash subpartition not supported
+CREATE TABLE aprm_range (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(20),PARTITION p2 VALUES LESS THAN(30));
+INSERT INTO aprm_range VALUES(1),(11),(21);
+ALTER TABLE aprm_range DROP PARTITION (p1,P1);
+ERROR HY000: Duplicate partition name 'P1'
+ALTER TABLE aprm_range DROP PARTITION (p1,missing);
+ERROR HY000: Error in list of partitions to DROP
+ALTER TABLE aprm_range TRUNCATE PARTITION missing;
+ERROR HY000: Error in list of partitions to DROP
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+11
+21
+ALTER TABLE aprm_range TRUNCATE PARTITION p1;
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+21
+INSERT INTO aprm_range VALUES(12);
+ALTER TABLE aprm_range DROP PARTITION p1;
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+21
+SHOW CREATE TABLE aprm_range;
+Table	Create Table
+aprm_range	CREATE TABLE `aprm_range` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id)
+(partition `p0` values less than (10),
+partition `p2` values less than (30))
+CREATE TABLE aprm_range_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(1),SUBPARTITION other0 VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION c1 VALUES IN(1),SUBPARTITION other1 VALUES IN(DEFAULT)));
+INSERT INTO aprm_range_list VALUES(1,1),(1,2),(11,1),(11,2);
+ALTER TABLE aprm_range_list DROP SUBPARTITION (c1,C1);
+ERROR HY000: Duplicate partition name 'C1'
+ALTER TABLE aprm_range_list DROP SUBPARTITION (c1,missing);
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+ALTER TABLE aprm_range_list TRUNCATE SUBPARTITION missing;
+ERROR HY000: Partition entry not exists
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	1
+11	2
+ALTER TABLE aprm_range_list TRUNCATE SUBPARTITION c1;
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	2
+INSERT INTO aprm_range_list VALUES(12,1);
+ALTER TABLE aprm_range_list DROP SUBPARTITION c1;
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	2
+SHOW CREATE TABLE aprm_range_list;
+Table	Create Table
+aprm_range_list	CREATE TABLE `aprm_range_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `p0` values less than (10) (
+subpartition `c0` values in (1),
+subpartition `other0` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `other1` values in (DEFAULT)))
+CREATE TABLE aprs_list (a INT) PARTITION BY LIST(a) (PARTITION p0 VALUES IN(0),PARTITION p1 VALUES IN(1),PARTITION p2 VALUES IN(2));
+INSERT INTO aprs_list VALUES(0),(1),(2);
+ALTER TABLE aprs_list TRUNCATE PARTITION p1,P1;
+ERROR HY000: Duplicate partition name 'P1'
+ALTER TABLE aprs_list DROP PARTITION p0,p1,absent;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+SELECT a FROM aprs_list ORDER BY a;
+a
+0
+1
+2
+ALTER TABLE aprs_list TRUNCATE PARTITION p0,p1,absent;
+ERROR HY000: Error in list of partitions to DROP
+SELECT a FROM aprs_list ORDER BY a;
+a
+0
+1
+2
+ALTER TABLE aprs_list TRUNCATE PARTITION p0,p1,p2;
+SELECT a FROM aprs_list ORDER BY a;
+a
+SHOW CREATE TABLE aprs_list;
+Table	Create Table
+aprs_list	CREATE TABLE `aprs_list` (
+  `a` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a)
+(partition `p0` values in (0),
+partition `p1` values in (1),
+partition `p2` values in (2))
+CREATE TABLE aprs_children (a INT,b INT) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(0),SUBPARTITION other0 VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION c1 VALUES IN(1),SUBPARTITION other1 VALUES IN(DEFAULT)));
+INSERT INTO aprs_children VALUES(1,0),(1,2),(11,1),(11,2);
+ALTER TABLE aprs_children TRUNCATE SUBPARTITION c0,C0;
+ERROR HY000: Duplicate partition name 'C0'
+ALTER TABLE aprs_children DROP SUBPARTITION c0,other0;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+SELECT a,b FROM aprs_children ORDER BY a,b;
+a	b
+1	0
+1	2
+11	1
+11	2
+ALTER TABLE aprs_children TRUNCATE SUBPARTITION c0,other0;
+SELECT a,b FROM aprs_children ORDER BY a,b;
+a	b
+11	1
+11	2
+SHOW CREATE TABLE aprs_children;
+Table	Create Table
+aprs_children	CREATE TABLE `aprs_children` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `p0` values less than (10) (
+subpartition `c0` values in (0),
+subpartition `other0` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `c1` values in (1),
+subpartition `other1` values in (DEFAULT)))
+DROP TABLE aprm_plain, aprm_hash, aprm_composite_hash, aprm_range, aprm_range_list, aprs_list, aprs_children;
+CREATE TABLE aprf_parent (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION low_ids VALUES LESS THAN(10),PARTITION high_ids VALUES LESS THAN(20));
+CREATE TABLE aprf_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT aprf_ref FOREIGN KEY(parent_id) REFERENCES aprf_parent(id));
+INSERT INTO aprf_parent VALUES(1),(11);
+INSERT INTO aprf_child VALUES(1,11);
+ALTER TABLE aprf_parent DROP PARTITION absent;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+ALTER TABLE aprf_parent DROP PARTITION low_ids,absent;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+ALTER TABLE aprf_parent DROP PARTITION low_ids;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+ALTER TABLE aprf_parent TRUNCATE PARTITION low_ids;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+SELECT id FROM aprf_parent ORDER BY id;
+id
+1
+11
+DROP TABLE aprf_child;
+ALTER TABLE aprf_parent DROP PARTITION low_ids,absent;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+ALTER TABLE aprf_parent DROP PARTITION absent;
+ERROR HY000: Error in list of partitions to DROP
+ALTER TABLE aprf_parent TRUNCATE PARTITION low_ids;
+SELECT id FROM aprf_parent ORDER BY id;
+id
+11
+CREATE TABLE aprf_self (id INT PRIMARY KEY, parent_id INT, CONSTRAINT aprf_self_ref FOREIGN KEY(parent_id) REFERENCES aprf_self(id)) PARTITION BY RANGE(id) (PARTITION low_ids VALUES LESS THAN(10),PARTITION high_ids VALUES LESS THAN(20));
+INSERT INTO aprf_self VALUES(1,NULL),(11,NULL);
+ALTER TABLE aprf_self TRUNCATE PARTITION low_ids;
+SELECT id FROM aprf_self ORDER BY id;
+id
+11
+CREATE TABLE aprf_parent_comp (id INT,k INT,PRIMARY KEY(id,k)) PARTITION BY RANGE(id) SUBPARTITION BY LIST(k) (PARTITION first_range VALUES LESS THAN(10) (SUBPARTITION first_key VALUES IN(1),SUBPARTITION other_key VALUES IN(DEFAULT)),PARTITION final_range VALUES LESS THAN(20) (SUBPARTITION final_key VALUES IN(1),SUBPARTITION final_other VALUES IN(DEFAULT)));
+CREATE TABLE aprf_child_comp (id INT PRIMARY KEY, parent_id INT, parent_k INT, CONSTRAINT aprf_comp_ref FOREIGN KEY(parent_id,parent_k) REFERENCES aprf_parent_comp(id,k));
+INSERT INTO aprf_parent_comp VALUES(1,1),(1,2),(11,1),(11,2);
+ALTER TABLE aprf_parent_comp TRUNCATE SUBPARTITION first_key;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+ALTER TABLE aprf_parent_comp DROP SUBPARTITION missing;
+ERROR HY000: unique/primary keys in table referenced by enabled foreign keys
+SELECT id,k FROM aprf_parent_comp ORDER BY id,k;
+id	k
+1	1
+1	2
+11	1
+11	2
+DROP TABLE aprf_child_comp;
+ALTER TABLE aprf_parent_comp DROP SUBPARTITION first_key,final_key;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+ALTER TABLE aprf_parent_comp TRUNCATE SUBPARTITION first_key,final_key;
+SELECT id,k FROM aprf_parent_comp ORDER BY id,k;
+id	k
+1	2
+11	2
+CREATE TABLE aprf_children (id INT,k INT,PRIMARY KEY(id,k),KEY ik(k)) PARTITION BY RANGE(id) SUBPARTITION BY LIST(k) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(1),SUBPARTITION c2 VALUES IN(2),SUBPARTITION co VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION d0 VALUES IN(1),SUBPARTITION d2 VALUES IN(2),SUBPARTITION do1 VALUES IN(DEFAULT)));
+INSERT INTO aprf_children VALUES(1,1),(1,2),(1,3),(11,1),(11,2),(11,3);
+ALTER TABLE aprf_children DROP SUBPARTITION c0,d0;
+ERROR HY000: partition not valid
+ALTER TABLE aprf_children DROP SUBPARTITION c0,missing;
+ERROR HY000: Partition entry not exists
+ALTER TABLE aprf_children DROP SUBPARTITION missing,c0,co;
+ERROR HY000: Partition entry not exists
+SELECT id,k FROM aprf_children FORCE INDEX(ik) WHERE k=1 ORDER BY id,k;
+id	k
+1	1
+11	1
+ALTER TABLE aprf_children TRUNCATE SUBPARTITION c0,d0;
+SELECT id,k FROM aprf_children ORDER BY id,k;
+id	k
+1	2
+1	3
+11	2
+11	3
+INSERT INTO aprf_children VALUES(2,1),(2,2),(12,1);
+ALTER TABLE aprf_children DROP SUBPARTITION c0,c2;
+SELECT id,k FROM aprf_children ORDER BY id,k;
+id	k
+1	3
+11	2
+11	3
+12	1
+SHOW CREATE TABLE aprf_children;
+Table	Create Table
+aprf_children	CREATE TABLE `aprf_children` (
+  `id` int(11) NOT NULL,
+  `k` int(11) NOT NULL,
+  PRIMARY KEY (`id`, `k`),
+  KEY `ik` (`k`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id) subpartition by list(k)
+(partition `p0` values less than (10) (
+subpartition `co` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `d0` values in (1),
+subpartition `d2` values in (2),
+subpartition `do1` values in (DEFAULT)))
+DROP TABLE aprf_parent, aprf_self, aprf_parent_comp, aprf_children;
+CREATE TABLE child_routes (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(1),SUBPARTITION c2 VALUES IN(2),SUBPARTITION other0 VALUES IN(DEFAULT)),   PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION d0 VALUES IN(1),SUBPARTITION d2 VALUES IN(2),SUBPARTITION other1 VALUES IN(DEFAULT)),   PARTITION p2 VALUES LESS THAN(30) (SUBPARTITION e0 VALUES IN(1),SUBPARTITION e2 VALUES IN(2),SUBPARTITION other2 VALUES IN(DEFAULT)));
+INSERT INTO child_routes VALUES(1,1),(1,2),(1,3),(11,1),(11,2),(11,3),(21,1),(21,2),(21,3);
+ALTER TABLE child_routes DROP SUBPARTITION e0,c0;
+ERROR HY000: partition not valid
+ALTER TABLE child_routes DROP SUBPARTITION e0,missing;
+ERROR HY000: Partition entry not exists
+ALTER TABLE child_routes TRUNCATE SUBPARTITION E0,c0,e2,d0;
+SELECT a,b FROM child_routes ORDER BY a,b;
+a	b
+1	2
+1	3
+11	2
+11	3
+21	3
+INSERT INTO child_routes VALUES(2,1),(12,1),(22,1),(22,2);
+ALTER TABLE child_routes TRUNCATE SUBPARTITION missing,e0;
+ERROR HY000: Partition entry not exists
+ALTER TABLE child_routes DROP SUBPARTITION e0,e2;
+SELECT a,b FROM child_routes FORCE INDEX(ib) WHERE b IN(1,2) ORDER BY a,b;
+a	b
+1	2
+2	1
+11	2
+12	1
+SHOW CREATE TABLE child_routes;
+Table	Create Table
+child_routes	CREATE TABLE `child_routes` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `p0` values less than (10) (
+subpartition `c0` values in (1),
+subpartition `c2` values in (2),
+subpartition `other0` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `d0` values in (1),
+subpartition `d2` values in (2),
+subpartition `other1` values in (DEFAULT)),
+partition `p2` values less than (30) (
+subpartition `other2` values in (DEFAULT)))
+SELECT PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='child_routes' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME
+p0	c0
+p0	c2
+p0	other0
+p1	d0
+p1	d2
+p1	other1
+p2	other2
+DROP TABLE child_routes;
+CREATE TABLE parent_routes (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION low_a VALUES LESS THAN(10) (SUBPARTITION low_b VALUES IN(1),SUBPARTITION low_other VALUES IN(DEFAULT)),   PARTITION `区域` VALUES LESS THAN(20) (SUBPARTITION middle_b VALUES IN(1),SUBPARTITION middle_other VALUES IN(DEFAULT)),   PARTITION high_a VALUES LESS THAN(30) (SUBPARTITION high_b VALUES IN(1),SUBPARTITION high_other VALUES IN(DEFAULT)),   PARTITION max_a VALUES LESS THAN(MAXVALUE) (SUBPARTITION max_b VALUES IN(1),SUBPARTITION max_other VALUES IN(DEFAULT)));
+CREATE INDEX ig ON parent_routes(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 3;
+INSERT INTO parent_routes VALUES(1,1,41),(1,2,42),(11,1,51),(11,2,52),(21,1,61),(21,2,62),(31,1,71),(31,2,72);
+ALTER TABLE parent_routes TRUNCATE PARTITION High_A,missing;
+ERROR HY000: Error in list of partitions to DROP
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,51,61,71) ORDER BY a,b;
+a	b	v
+1	1	41
+11	1	51
+21	1	61
+31	1	71
+ALTER TABLE parent_routes TRUNCATE PARTITION High_A,`区域`;
+SELECT a,b,v FROM parent_routes FORCE INDEX(ib) WHERE b=1 ORDER BY a,b;
+a	b	v
+1	1	41
+31	1	71
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,51,61,71) ORDER BY a,b;
+a	b	v
+1	1	41
+31	1	71
+INSERT INTO parent_routes VALUES(12,1,53),(22,1,63);
+ALTER TABLE parent_routes DROP PARTITION (high_a,low_a);
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,53,63,71) ORDER BY a,b;
+a	b	v
+12	1	53
+31	1	71
+SHOW CREATE TABLE parent_routes;
+Table	Create Table
+parent_routes	CREATE TABLE `parent_routes` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ig` (`v`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(v)
+(partition `p0`,
+partition `p1`,
+partition `p2`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `区域` values less than (20) (
+subpartition `middle_b` values in (1),
+subpartition `middle_other` values in (DEFAULT)),
+partition `max_a` values less than (MAXVALUE) (
+subpartition `max_b` values in (1),
+subpartition `max_other` values in (DEFAULT)))
+SELECT PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='parent_routes' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME
+区域	middle_b
+区域	middle_other
+max_a	max_b
+max_a	max_other
+DROP TABLE parent_routes;
+CREATE TABLE lipr (a INT,b INT,c INT,PRIMARY KEY(a,b),KEY ib(b),KEY ic(c))  PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION early_a VALUES LESS THAN(10) (SUBPARTITION early_1 VALUES IN(1),SUBPARTITION early_else VALUES IN(DEFAULT)),   PARTITION middle_a VALUES LESS THAN(20) (SUBPARTITION middle_1 VALUES IN(1),SUBPARTITION middle_else VALUES IN(DEFAULT)),   PARTITION late_a VALUES LESS THAN(30) (SUBPARTITION late_1 VALUES IN(1),SUBPARTITION late_else VALUES IN(DEFAULT)));
+INSERT INTO lipr VALUES(1,1,11),(2,2,12),(11,1,21),(12,2,22),(21,1,31),(22,2,32);
+ALTER TABLE lipr TRUNCATE SUBPARTITION late_1,early_1;
+SELECT a,b,c FROM lipr FORCE INDEX(ib) WHERE b=1 ORDER BY a,b;
+a	b	c
+11	1	21
+SELECT a,b,c FROM lipr FORCE INDEX(ic) WHERE c IN(11,12,21,22,31,32) ORDER BY a,b;
+a	b	c
+2	2	12
+11	1	21
+12	2	22
+22	2	32
+ALTER TABLE lipr DROP SUBPARTITION middle_1;
+INSERT INTO lipr VALUES(11,1,23);
+SELECT a,b,c FROM lipr PARTITION(middle_a) ORDER BY a,b;
+a	b	c
+11	1	23
+12	2	22
+ALTER TABLE lipr TRUNCATE PARTITION late_a,early_a;
+INSERT INTO lipr VALUES(3,2,13),(23,2,33);
+ALTER TABLE lipr DROP PARTITION (late_a,early_a);
+SELECT a,b,c FROM lipr FORCE INDEX(ic) WHERE c IN(13,22,23,33) ORDER BY a,b;
+a	b	c
+11	1	23
+12	2	22
+SHOW CREATE TABLE lipr;
+Table	Create Table
+lipr	CREATE TABLE `lipr` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ic` (`c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `middle_a` values less than (20) (
+subpartition `middle_else` values in (DEFAULT)))
+ALTER TABLE lipr ADD PARTITION (PARTITION `区域` VALUES LESS THAN(30) (SUBPARTITION zone_1 VALUES IN(1),SUBPARTITION zone_else VALUES IN(DEFAULT)));
+INSERT INTO lipr VALUES(24,1,34),(25,2,35);
+SELECT a,b,c FROM lipr FORCE INDEX(ib) WHERE b=1 ORDER BY a,b;
+a	b	c
+11	1	23
+24	1	34
+ALTER TABLE lipr DROP PARTITION `区域`;
+SELECT a,b,c FROM lipr FORCE INDEX(ic) WHERE c IN(22,23,34,35) ORDER BY a,b;
+a	b	c
+11	1	23
+12	2	22
+DROP TABLE lipr;
+CREATE TABLE lipx_parent (a INT PRIMARY KEY,b INT,KEY ib(b)) PARTITION BY RANGE(a) (PARTITION pa VALUES LESS THAN(10),PARTITION pb VALUES LESS THAN(MAXVALUE));
+CREATE TABLE lipx_swap (a INT PRIMARY KEY,b INT,KEY ib(b));
+INSERT INTO lipx_parent VALUES(1,11),(12,22);
+INSERT INTO lipx_swap VALUES(3,33);
+ALTER TABLE lipx_parent EXCHANGE PARTITION pa WITH TABLE lipx_swap WITHOUT VALIDATION;
+SELECT a,b FROM lipx_parent FORCE INDEX(ib) WHERE b IN(11,22,33) ORDER BY a;
+a	b
+3	33
+12	22
+SELECT a,b FROM lipx_swap FORCE INDEX(ib) WHERE b=11;
+a	b
+1	11
+CREATE TABLE lipx_child (a INT,b INT,c INT,PRIMARY KEY(a,b),KEY ic(c)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (PARTITION pa VALUES LESS THAN(10) (SUBPARTITION sa VALUES LESS THAN(5),SUBPARTITION sx VALUES LESS THAN(MAXVALUE)));
+CREATE TABLE lipx_child_swap (a INT,b INT,c INT,PRIMARY KEY(a,b),KEY ic(c));
+INSERT INTO lipx_child VALUES(1,1,11),(1,6,12);
+INSERT INTO lipx_child_swap VALUES(3,1,31);
+ALTER TABLE lipx_child EXCHANGE PARTITION sa WITH TABLE lipx_child_swap WITHOUT VALIDATION;
+SELECT a,b,c FROM lipx_child FORCE INDEX(ic) WHERE c IN(11,12,31) ORDER BY a,b;
+a	b	c
+1	6	12
+3	1	31
+SELECT a,b,c FROM lipx_child_swap FORCE INDEX(ic) WHERE c IN(11,31) ORDER BY a,b;
+a	b	c
+1	1	11
+DROP TABLE lipx_parent, lipx_swap, lipx_child, lipx_child_swap;
+CREATE TABLE pac_range (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION low_a VALUES LESS THAN(10),PARTITION middle_a VALUES LESS THAN(20));
+ALTER TABLE pac_range ADD PARTITION (PARTITION Middle_A VALUES LESS THAN(15));
+ERROR HY000: Duplicate partition name 'Middle_A'
+ALTER TABLE pac_range ADD PARTITION (PARTITION lower_a VALUES LESS THAN(19));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_range ADD PARTITION (PARTITION equal_a VALUES LESS THAN(20));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_range ADD PARTITION (PARTITION next_a VALUES LESS THAN(30),PARTITION last_a VALUES LESS THAN(MAXVALUE));
+INSERT INTO pac_range VALUES(1),(19),(25),(31);
+SELECT a FROM pac_range PARTITION(next_a,last_a) ORDER BY a;
+a
+25
+31
+SHOW CREATE TABLE pac_range;
+Table	Create Table
+pac_range	CREATE TABLE `pac_range` (
+  `a` int(11) NOT NULL,
+  PRIMARY KEY (`a`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a)
+(partition `low_a` values less than (10),
+partition `middle_a` values less than (20),
+partition `next_a` values less than (30),
+partition `last_a` values less than (MAXVALUE))
+CREATE TABLE pac_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION first_a VALUES IN((1,1),(1,2)),PARTITION second_a VALUES IN((2,2)));
+ALTER TABLE pac_list ADD PARTITION (PARTITION FIRST_A VALUES IN((2,2)));
+ERROR HY000: Duplicate partition name 'FIRST_A'
+ALTER TABLE pac_list ADD PARTITION (PARTITION duplicate_value VALUES IN((2,2)));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE pac_list ADD PARTITION (PARTITION third_a VALUES IN((3,3)),PARTITION remainder VALUES IN(DEFAULT));
+ALTER TABLE pac_list ADD PARTITION (PARTITION another_default VALUES IN(DEFAULT));
+ERROR HY000: cannot add partition when DEFAULT partition exists
+INSERT INTO pac_list VALUES(3,3),(4,4);
+SELECT a,b FROM pac_list PARTITION(third_a,remainder) ORDER BY a,b;
+a	b
+3	3
+4	4
+SHOW CREATE TABLE pac_list;
+Table	Create Table
+pac_list	CREATE TABLE `pac_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list columns(a,b)
+(partition `first_a` values in ((1,1),(1,2)),
+partition `second_a` values in ((2,2)),
+partition `third_a` values in ((3,3)),
+partition `remainder` values in (DEFAULT))
+CREATE TABLE pac_child (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (PARTITION first_a VALUES LESS THAN(10) (SUBPARTITION small_b VALUES LESS THAN(5),SUBPARTITION large_b VALUES LESS THAN(10)),PARTITION second_a VALUES LESS THAN(20) (SUBPARTITION mid_b VALUES LESS THAN(5),SUBPARTITION mid_last VALUES LESS THAN(10)));
+ALTER TABLE pac_child ADD PARTITION (PARTITION FIRST_A VALUES LESS THAN(12) (SUBPARTITION small_b VALUES LESS THAN(5)));
+ERROR HY000: Duplicate partition name 'FIRST_A'
+ALTER TABLE pac_child ADD PARTITION (PARTITION lower_a VALUES LESS THAN(18) (SUBPARTITION LARGE_B VALUES LESS THAN(5)));
+ERROR HY000: Duplicate partition name large_b
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION second_a VALUES LESS THAN(8));
+ERROR HY000: Duplicate partition name second_a
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION MID_B VALUES LESS THAN(8));
+ERROR HY000: Duplicate partition name mid_b
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION low_end VALUES LESS THAN(9));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION new_end VALUES LESS THAN(15));
+ALTER TABLE pac_child ADD PARTITION (PARTITION third_a VALUES LESS THAN(30) (SUBPARTITION third_b VALUES LESS THAN(20)));
+INSERT INTO pac_child VALUES(1,12),(21,15);
+SELECT a,b FROM pac_child FORCE INDEX(ib) WHERE b IN(12,15) ORDER BY a,b;
+a	b
+1	12
+21	15
+SHOW CREATE TABLE pac_child;
+Table	Create Table
+pac_child	CREATE TABLE `pac_child` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by range(b)
+(partition `first_a` values less than (10) (
+subpartition `small_b` values less than (5),
+subpartition `large_b` values less than (10),
+subpartition `new_end` values less than (15)),
+partition `second_a` values less than (20) (
+subpartition `mid_b` values less than (5),
+subpartition `mid_last` values less than (10)),
+partition `third_a` values less than (30) (
+subpartition `third_b` values less than (20)))
+CREATE TABLE pac_list_child (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY LIST(a) SUBPARTITION BY LIST(b) (PARTITION pa VALUES IN(1) (SUBPARTITION sa VALUES IN(1)),PARTITION pb VALUES IN(2) (SUBPARTITION sb VALUES IN(2)));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION SB VALUES IN(1));
+ERROR HY000: Duplicate partition name sb
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION conflict_values VALUES IN(1));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION p2 VALUES IN(2));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION p_other VALUES IN(DEFAULT));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION another_value VALUES IN(3));
+ERROR HY000: cannot add partition when DEFAULT partition exists
+ALTER TABLE pac_list_child ADD PARTITION (PARTITION pc VALUES IN(3) (SUBPARTITION p3 VALUES IN(1)));
+INSERT INTO pac_list_child VALUES(1,1),(1,2),(1,3),(2,2),(3,1);
+SELECT a,b FROM pac_list_child FORCE INDEX(ib) WHERE b IN(1,2,3) ORDER BY a,b;
+a	b
+1	1
+1	2
+1	3
+2	2
+3	1
+SHOW CREATE TABLE pac_list_child;
+Table	Create Table
+pac_list_child	CREATE TABLE `pac_list_child` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a) subpartition by list(b)
+(partition `pa` values in (1) (
+subpartition `sa` values in (1),
+subpartition `p2` values in (2),
+subpartition `p_other` values in (DEFAULT)),
+partition `pb` values in (2) (
+subpartition `sb` values in (2)),
+partition `pc` values in (3) (
+subpartition `p3` values in (1)))
+DROP TABLE pac_range, pac_list, pac_child, pac_list_child;
+CREATE TABLE append_routes (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (  PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION sa VALUES IN(1),SUBPARTITION sb VALUES IN(2)),  PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION sc VALUES IN(1),SUBPARTITION sd VALUES IN(2)));
+INSERT INTO append_routes VALUES(1,1,11),(1,2,12),(11,1,21),(11,2,22);
+ALTER TABLE append_routes ADD PARTITION (PARTITION p2 VALUES LESS THAN(30) (SUBPARTITION se VALUES IN(1),SUBPARTITION sf VALUES IN(2)),PARTITION p3 VALUES LESS THAN(40) (SUBPARTITION sg VALUES IN(1),SUBPARTITION sh VALUES IN(2)));
+ALTER TABLE append_routes MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s0c VALUES IN(3),SUBPARTITION s0d VALUES IN(4));
+INSERT INTO append_routes VALUES(2,3,13),(2,4,14),(22,1,31),(32,2,42);
+ALTER TABLE append_routes DROP SUBPARTITION s0d;
+ALTER TABLE append_routes DROP PARTITION p3;
+ALTER TABLE append_routes MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s0e VALUES IN(5));
+ALTER TABLE append_routes ADD PARTITION (PARTITION `区域` VALUES LESS THAN(40) (SUBPARTITION s_zone VALUES IN(1)));
+INSERT INTO append_routes VALUES(1,5,15),(31,1,51);
+SELECT a,b,v FROM append_routes FORCE INDEX(iv) WHERE v IN(13,14,15,31,42,51) ORDER BY a,b;
+a	b	v
+1	5	15
+2	3	13
+22	1	31
+31	1	51
+SELECT PARTITION_NAME,SUBPARTITION_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='append_routes' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME	PARTITION_ORDINAL_POSITION	SUBPARTITION_ORDINAL_POSITION
+p0	sa	1	1
+p0	sb	1	2
+p0	s0c	1	3
+p0	s0e	1	4
+p1	sc	2	1
+p1	sd	2	2
+p2	se	3	1
+p2	sf	3	2
+区域	s_zone	4	1
+DROP TABLE append_routes;
+CREATE TABLE pi_plain (a INT PRIMARY KEY);
+CREATE TABLE pi_flat (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION fp0 VALUES LESS THAN(10),PARTITION fp1 VALUES LESS THAN(20),PARTITION fp2 VALUES LESS THAN(30));
+CREATE TABLE pi_children (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION cp0 VALUES LESS THAN(10) (SUBPARTITION cs0 VALUES IN(1),SUBPARTITION cs1 VALUES IN(2)),   PARTITION cp1 VALUES LESS THAN(20) (SUBPARTITION cs2 VALUES IN(1),SUBPARTITION cs3 VALUES IN(2)));
+INSERT INTO pi_plain VALUES(1);
+INSERT INTO pi_flat VALUES(1),(11),(21);
+INSERT INTO pi_children VALUES(1,1),(1,2),(11,1),(11,2);
+CREATE TABLE pi_saved (name VARCHAR(32) PRIMARY KEY,obj BIGINT,tablet BIGINT);
+INSERT INTO pi_saved SELECT P.part_name,P.part_id,P.tablet_id FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name IN('pi_flat','pi_children');
+INSERT INTO pi_saved SELECT P.sub_part_name,P.sub_part_id,P.tablet_id FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name='pi_children';
+SELECT COUNT(*),COUNT(DISTINCT obj) FROM pi_saved;
+COUNT(*)	COUNT(DISTINCT obj)
+9	9
+ALTER TABLE pi_flat ADD PARTITION (PARTITION fp3 VALUES LESS THAN(40));
+ALTER TABLE pi_children MODIFY PARTITION cp0 ADD SUBPARTITION (SUBPARTITION cs4 VALUES IN(3));
+ALTER TABLE pi_flat TRUNCATE PARTITION fp1;
+ALTER TABLE pi_children TRUNCATE SUBPARTITION cs2;
+SELECT P.part_name,P.part_idx,P.part_id=S.obj AS same_id,P.tablet_id=S.tablet AS same_tablet   FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) LEFT JOIN pi_saved S ON S.name=P.part_name  WHERE T.table_name IN('pi_flat','pi_children') ORDER BY P.part_name;
+part_name	part_idx	same_id	same_tablet
+cp0	0	1	1
+cp1	1	1	1
+fp0	0	1	1
+fp1	1	0	0
+fp2	2	1	1
+fp3	3	NULL	NULL
+SELECT P.sub_part_name,P.sub_part_idx,P.sub_part_id=S.obj AS same_id,P.tablet_id=S.tablet AS same_tablet   FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) LEFT JOIN pi_saved S ON S.name=P.sub_part_name  WHERE T.table_name='pi_children' ORDER BY P.sub_part_name;
+sub_part_name	sub_part_idx	same_id	same_tablet
+cs0	0	1	1
+cs1	1	1	1
+cs2	0	0	0
+cs3	1	1	1
+cs4	2	NULL	NULL
+DROP TABLE pi_plain, pi_flat, pi_children, pi_saved;
+CREATE TABLE ps_key (a INT PRIMARY KEY,v INT,KEY iv(v)) PARTITION BY KEY(a) PARTITIONS 3;
+CREATE TABLE ps_template (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITION TEMPLATE (SUBPARTITION first_b,SUBPARTITION second_b) (PARTITION low_a VALUES LESS THAN(10),PARTITION `区域` VALUES LESS THAN(20));
+CREATE TABLE ps_like LIKE ps_template;
+CREATE TABLE ps_repart (a INT PRIMARY KEY,b INT,v INT);
+INSERT INTO ps_repart VALUES(1,2,11),(12,5,22),(23,7,33);
+ALTER TABLE ps_repart PARTITION BY KEY(a) PARTITIONS 3;
+CREATE INDEX iv_global ON ps_repart(v) GLOBAL PARTITION BY KEY(v) PARTITIONS 2;
+ALTER TABLE ps_template ADD PARTITION (PARTITION later_a VALUES LESS THAN(MAXVALUE));
+INSERT INTO ps_key VALUES(1,11),(2,22),(3,33);
+INSERT INTO ps_template VALUES(1,2,11),(12,5,22),(23,7,33);
+INSERT INTO ps_like VALUES(2,2,12),(13,5,23);
+SHOW CREATE TABLE ps_repart;
+Table	Create Table
+ps_repart	CREATE TABLE `ps_repart` (
+  `a` int(11) NOT NULL,
+  `b` int(11) DEFAULT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`),
+  KEY `iv_global` (`v`) BLOCK_SIZE 16384 GLOBAL
+ partition by key(v)
+(partition `p0`,
+partition `p1`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by key(a)
+(partition `p0`,
+partition `p1`,
+partition `p2`)
+SHOW CREATE TABLE ps_template;
+Table	Create Table
+ps_template	CREATE TABLE `ps_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `iv` (`v`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `first_b`,
+subpartition `second_b`)
+(partition `low_a` values less than (10),
+partition `区域` values less than (20),
+partition `later_a` values less than (MAXVALUE))
+SHOW CREATE TABLE ps_like;
+Table	Create Table
+ps_like	CREATE TABLE `ps_like` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `iv` (`v`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `first_b`,
+subpartition `second_b`)
+(partition `low_a` values less than (10),
+partition `区域` values less than (20))
+SELECT TABLE_NAME,PARTITION_NAME,SUBPARTITION_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME	PARTITION_ORDINAL_POSITION	SUBPARTITION_ORDINAL_POSITION
+ps_key	p0	NULL	1	NULL
+ps_key	p1	NULL	2	NULL
+ps_key	p2	NULL	3	NULL
+ps_like	low_a	low_asfirst_b	1	1
+ps_like	low_a	low_assecond_b	1	2
+ps_like	区域	区域sfirst_b	2	1
+ps_like	区域	区域ssecond_b	2	2
+ps_repart	p0	NULL	1	NULL
+ps_repart	p1	NULL	2	NULL
+ps_repart	p2	NULL	3	NULL
+ps_template	low_a	low_asfirst_b	1	1
+ps_template	low_a	low_assecond_b	1	2
+ps_template	区域	区域sfirst_b	2	1
+ps_template	区域	区域ssecond_b	2	2
+ps_template	later_a	later_asfirst_b	3	1
+ps_template	later_a	later_assecond_b	3	2
+DROP TABLE ps_key, ps_template, ps_like, ps_repart;
+CREATE TABLE pec_swap (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v));
+CREATE TABLE pec_base (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (  PARTITION bp0 VALUES LESS THAN(10) (SUBPARTITION bs0 VALUES LESS THAN(5),SUBPARTITION bs1 VALUES LESS THAN(MAXVALUE)),  PARTITION bp1 VALUES LESS THAN(20) (SUBPARTITION bs2 VALUES LESS THAN(5),SUBPARTITION bs3 VALUES LESS THAN(MAXVALUE)));
+INSERT INTO pec_base VALUES(1,1,11),(1,6,16),(11,1,111);
+INSERT INTO pec_swap VALUES(2,1,21);
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_base WITHOUT VALIDATION;
+ERROR 42000: Not unique table/alias: 'pec_base'
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_absent WITHOUT VALIDATION;
+ERROR 42S02: Table 'ddl_partition_binding.pec_absent' doesn't exist
+ALTER TABLE pec_base EXCHANGE PARTITION missing WITH TABLE pec_swap WITHOUT VALIDATION;
+ERROR HY000: Unknown partition
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_swap WITHOUT VALIDATION;
+ERROR HY000: Subpartitioned table, use subpartition instead of partition
+ALTER TABLE pec_base EXCHANGE PARTITION bs0 WITH TABLE pec_swap WITHOUT VALIDATION;
+SELECT a,b,v FROM pec_base FORCE INDEX(iv) WHERE v IN(11,16,21,111) ORDER BY a,b;
+a	b	v
+1	6	16
+2	1	21
+11	1	111
+SELECT a,b,v FROM pec_swap FORCE INDEX(iv) WHERE v IN(11,21) ORDER BY a,b;
+a	b	v
+1	1	11
+CREATE TABLE pec_hash (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY HASH(a) PARTITIONS 2;
+ALTER TABLE pec_hash EXCHANGE PARTITION absent WITH TABLE pec_swap WITHOUT VALIDATION;
+ERROR HY000: Unknown partition
+ALTER TABLE pec_hash EXCHANGE PARTITION p0 WITH TABLE pec_swap WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition except range/range columns not supported
+CREATE TABLE pec_type (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY HASH(b) PARTITIONS 2;
+ALTER TABLE pec_base EXCHANGE PARTITION missing WITH TABLE pec_type WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition between different partition type is not supported
+CREATE TABLE pec_count (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(b) (PARTITION rp0 VALUES LESS THAN(MAXVALUE));
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_count WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition between different number of partitions is not supported
+CREATE TABLE pec_key (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) (PARTITION rp0 VALUES LESS THAN(5),PARTITION rp1 VALUES LESS THAN(MAXVALUE));
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_key WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition between tables with different partition keys is not supported
+CREATE TABLE pec_bound (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(b) (PARTITION rp0 VALUES LESS THAN(6),PARTITION rp1 VALUES LESS THAN(MAXVALUE));
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_bound WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition between tables with different partition bounds is not supported
+CREATE TABLE pec_match (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(b) (PARTITION rp0 VALUES LESS THAN(5),PARTITION rp1 VALUES LESS THAN(MAXVALUE));
+INSERT INTO pec_match VALUES(3,3,33),(4,7,47);
+ALTER TABLE pec_base EXCHANGE PARTITION bp0 WITH TABLE pec_match WITHOUT VALIDATION;
+SELECT a,b,v FROM pec_base FORCE INDEX(iv) WHERE v IN(16,21,33,47,111) ORDER BY a,b;
+a	b	v
+3	3	33
+4	7	47
+11	1	111
+SELECT a,b,v FROM pec_match FORCE INDEX(iv) WHERE v IN(16,21,33,47) ORDER BY a,b;
+a	b	v
+1	6	16
+2	1	21
+CREATE TABLE pec_list (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY LIST(a) SUBPARTITION BY LIST(b) (  PARTITION lp0 VALUES IN(1) (SUBPARTITION ls0 VALUES IN(1,2),SUBPARTITION ls1 VALUES IN(DEFAULT)),  PARTITION lp1 VALUES IN(2) (SUBPARTITION ls2 VALUES IN(1,2),SUBPARTITION ls3 VALUES IN(DEFAULT)));
+CREATE TABLE pec_list_bound (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY LIST(b) (PARTITION tp0 VALUES IN(1,3),PARTITION tp1 VALUES IN(DEFAULT));
+CREATE TABLE pec_list_match (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY LIST(b) (PARTITION tp0 VALUES IN(1,2),PARTITION tp1 VALUES IN(DEFAULT));
+INSERT INTO pec_list VALUES(1,2,12),(1,4,14),(2,1,21);
+INSERT INTO pec_list_match VALUES(1,1,11),(1,5,15);
+ALTER TABLE pec_list EXCHANGE PARTITION lp0 WITH TABLE pec_list_bound WITHOUT VALIDATION;
+ERROR 0A000: Exchange partition between tables with different partition bounds is not supported
+ALTER TABLE pec_list EXCHANGE PARTITION lp0 WITH TABLE pec_list_match WITHOUT VALIDATION;
+SELECT a,b,v FROM pec_list FORCE INDEX(iv) WHERE v IN(11,12,14,15,21) ORDER BY a,b;
+a	b	v
+1	1	11
+1	5	15
+2	1	21
+SELECT a,b,v FROM pec_list_match FORCE INDEX(iv) WHERE v IN(11,12,14,15) ORDER BY a,b;
+a	b	v
+1	2	12
+1	4	14
+DROP TABLE pec_swap, pec_base, pec_hash, pec_type, pec_count, pec_key, pec_bound, pec_match, pec_list, pec_list_bound, pec_list_match;
+CREATE TABLE ex_base (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (  PARTITION pa VALUES LESS THAN(10) (SUBPARTITION ca VALUES LESS THAN(5),SUBPARTITION cb VALUES LESS THAN(MAXVALUE)),  PARTITION pb VALUES LESS THAN(20) (SUBPARTITION cc VALUES LESS THAN(5),SUBPARTITION cd VALUES LESS THAN(MAXVALUE)));
+CREATE TABLE ex_swap (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v));
+CREATE TABLE ex_part (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(b) (PARTITION p0 VALUES LESS THAN(5),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE TABLE ex_single (a INT PRIMARY KEY,v INT,KEY iv(v)) PARTITION BY RANGE(a) (PARTITION p10 VALUES LESS THAN(10),PARTITION p20 VALUES LESS THAN(MAXVALUE));
+CREATE TABLE ex_single_swap (a INT PRIMARY KEY,v INT,KEY iv(v));
+INSERT INTO ex_base VALUES(1,1,11),(1,6,16),(11,1,111);
+INSERT INTO ex_swap VALUES(2,1,21);
+INSERT INTO ex_part VALUES(3,3,33),(4,7,47);
+INSERT INTO ex_single VALUES(1,111),(15,151);
+INSERT INTO ex_single_swap VALUES(2,222);
+CREATE TABLE ex_saved (name VARCHAR(30) PRIMARY KEY, tablet BIGINT);
+INSERT INTO ex_saved SELECT P.sub_part_name,P.tablet_id FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name='ex_base';
+INSERT INTO ex_saved SELECT CONCAT(T.table_name,P.part_name),P.tablet_id FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name IN('ex_part','ex_single');
+INSERT INTO ex_saved SELECT table_name,tablet_id FROM oceanbase.__all_table WHERE table_name IN('ex_swap','ex_single_swap');
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name,'/',P.sub_part_name),P.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id JOIN oceanbase.__all_sub_part P ON P.table_id=I.table_id WHERE D.table_name='ex_base';
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name,'/',P.part_name),P.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id JOIN oceanbase.__all_part P ON P.table_id=I.table_id WHERE D.table_name IN ('ex_part','ex_single');
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name),I.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('ex_swap','ex_single_swap');
+ALTER TABLE ex_base EXCHANGE PARTITION ca WITH TABLE ex_swap WITHOUT VALIDATION;
+ALTER TABLE ex_base EXCHANGE PARTITION pa WITH TABLE ex_part WITHOUT VALIDATION;
+ALTER TABLE ex_single EXCHANGE PARTITION p10 WITH TABLE ex_single_swap WITHOUT VALIDATION;
+SELECT P.sub_part_name,S.name FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) JOIN ex_saved S ON S.tablet=P.tablet_id WHERE T.table_name='ex_base' ORDER BY P.sub_part_name;
+sub_part_name	name
+ca	ex_partp0
+cb	ex_partp1
+cc	cc
+cd	cd
+SELECT T.table_name,P.part_name,S.name FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) JOIN ex_saved S ON S.tablet=P.tablet_id WHERE T.table_name IN('ex_part','ex_single') ORDER BY T.table_name,P.part_name;
+table_name	part_name	name
+ex_part	p0	ex_swap
+ex_part	p1	cb
+ex_single	p10	ex_single_swap
+ex_single	p20	ex_singlep20
+SELECT T.table_name,S.name FROM oceanbase.__all_table T JOIN ex_saved S ON S.tablet=T.tablet_id WHERE T.table_name IN('ex_swap','ex_single_swap') ORDER BY T.table_name;
+table_name	name
+ex_single_swap	ex_singlep10
+ex_swap	ca
+SELECT S.name,COALESCE(D.table_name,T.table_name) AS mapped_table, COALESCE(HD.table_name,HT.table_name) AS history_table, H.schema_version=HT.schema_version AS history_is_current, H.is_deleted FROM ex_saved S JOIN oceanbase.__all_tablet_to_table M ON M.tablet_id=S.tablet JOIN oceanbase.__all_table T ON T.table_id=M.table_id LEFT JOIN oceanbase.__all_table D ON D.table_id=T.data_table_id JOIN oceanbase.__all_tablet_to_table_history H ON H.tablet_id=S.tablet AND H.schema_version=(SELECT MAX(V.schema_version) FROM oceanbase.__all_tablet_to_table_history V WHERE V.tablet_id=S.tablet) JOIN oceanbase.__all_table HT ON HT.table_id=H.table_id LEFT JOIN oceanbase.__all_table HD ON HD.table_id=HT.data_table_id ORDER BY S.name;
+name	mapped_table	history_table	history_is_current	is_deleted
+ca	ex_swap	ex_swap	0	0
+cb	ex_part	ex_part	0	0
+cc	ex_base	ex_base	0	0
+cd	ex_base	ex_base	0	0
+ex_partp0	ex_base	ex_base	0	0
+ex_partp1	ex_base	ex_base	0	0
+ex_singlep10	ex_single_swap	ex_single_swap	0	0
+ex_singlep20	ex_single	ex_single	0	0
+ex_single_swap	ex_single	ex_single	0	0
+ex_swap	ex_part	ex_part	0	0
+idx/ex_base/ca	ex_swap	ex_swap	1	0
+idx/ex_base/cb	ex_part	ex_part	1	0
+idx/ex_base/cc	ex_base	ex_base	0	0
+idx/ex_base/cd	ex_base	ex_base	0	0
+idx/ex_part/p0	ex_base	ex_base	1	0
+idx/ex_part/p1	ex_base	ex_base	1	0
+idx/ex_single/p10	ex_single_swap	ex_single_swap	1	0
+idx/ex_single/p20	ex_single	ex_single	0	0
+idx/ex_single_swap	ex_single	ex_single	1	0
+idx/ex_swap	ex_part	ex_part	1	0
+DROP TABLE ex_base, ex_swap, ex_part, ex_single, ex_single_swap, ex_saved;
+CREATE TABLE px_base (a INT PRIMARY KEY, b INT DEFAULT 7, c INT, KEY ic(c)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+INSERT INTO px_base VALUES(1,7,11),(11,7,21);
+CREATE TABLE px_format (a INT PRIMARY KEY,b INT DEFAULT 7,c INT,KEY ic(c)) ROW_FORMAT=COMPACT;
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_format WITHOUT VALIDATION;
+ERROR HY000: Non matching attribute 'ROW_FORMAT' between partition and table
+CREATE TABLE px_type (a INT PRIMARY KEY,b BIGINT DEFAULT 7,c INT,KEY ic(c));
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_type WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+CREATE TABLE px_default (a INT PRIMARY KEY,b INT DEFAULT 8,c INT,KEY ic(c));
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_default WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+CREATE TABLE px_nullable (a INT PRIMARY KEY,b INT NOT NULL DEFAULT 7,c INT,KEY ic(c));
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_nullable WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+CREATE TABLE px_auto (a INT AUTO_INCREMENT PRIMARY KEY,b INT DEFAULT 7,c INT,KEY ic(c));
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_auto WITHOUT VALIDATION;
+ERROR 0A000: exchanging partition tables have autoincrement column not supported
+CREATE TABLE px_no_index (a INT PRIMARY KEY,b INT DEFAULT 7,c INT);
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_no_index WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+CREATE TABLE px_check (a INT PRIMARY KEY,b INT DEFAULT 7,c INT,KEY ic(c),CONSTRAINT px_positive CHECK(c>0));
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_check WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT a,b,c FROM px_base FORCE INDEX(ic) WHERE c IN(11,21) ORDER BY a;
+a	b	c
+1	7	11
+11	7	21
+CREATE TABLE px_good (a INT PRIMARY KEY,b INT DEFAULT 7,c INT,KEY jc(c));
+INSERT INTO px_good VALUES(2,7,12);
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_good WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT a,b,c FROM px_base FORCE INDEX(ic) WHERE c IN(11,12,21) ORDER BY a;
+a	b	c
+1	7	11
+11	7	21
+SELECT a,b,c FROM px_good FORCE INDEX(jc) WHERE c IN(11,12,21) ORDER BY a;
+a	b	c
+2	7	12
+CREATE TABLE px_gbase (a INT PRIMARY KEY,b INT,c INT GENERATED ALWAYS AS (b+1) STORED) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE px_gother (a INT PRIMARY KEY,b INT,c INT GENERATED ALWAYS AS (b+2) STORED);
+ALTER TABLE px_gbase EXCHANGE PARTITION lo WITH TABLE px_gother WITHOUT VALIDATION;
+ERROR 0A000: exchanging partition tables define different default values in alter table add column ddl operation not supported
+INSERT INTO px_gbase(a,b) VALUES(1,3);
+SELECT a,b,c FROM px_gbase ORDER BY a;
+a	b	c
+1	3	4
+CREATE TABLE px_same (a INT PRIMARY KEY,b INT DEFAULT 7,c INT,KEY ic(c));
+INSERT INTO px_same VALUES(3,7,13);
+ALTER TABLE px_base EXCHANGE PARTITION lo WITH TABLE px_same WITHOUT VALIDATION;
+SELECT a,b,c FROM px_base FORCE INDEX(ic) WHERE c IN(11,13,21) ORDER BY a;
+a	b	c
+3	7	13
+11	7	21
+SELECT a,b,c FROM px_same FORCE INDEX(ic) WHERE c IN(11,13,21) ORDER BY a;
+a	b	c
+1	7	11
+CREATE TABLE pxc_base (a INT PRIMARY KEY,b INT,c INT,KEY ic(c),CONSTRAINT pxc_b CHECK(b>0),CONSTRAINT pxc_c CHECK(c>0)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pxc_swap (a INT PRIMARY KEY,b INT,c INT,KEY ic(c),CONSTRAINT pxc_sc CHECK(c>0),CONSTRAINT pxc_sb CHECK(b>0));
+CREATE TABLE pxc_wrong (a INT PRIMARY KEY,b INT,c INT,KEY ic(c),CONSTRAINT pxc_wc CHECK(c>0),CONSTRAINT pxc_wb CHECK(b>1));
+INSERT INTO pxc_base VALUES(1,2,11),(11,3,21);
+INSERT INTO pxc_swap VALUES(2,4,12);
+ALTER TABLE pxc_base EXCHANGE PARTITION lo WITH TABLE pxc_wrong WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+ALTER TABLE pxc_base EXCHANGE PARTITION lo WITH TABLE pxc_swap WITHOUT VALIDATION;
+SELECT a,b,c FROM pxc_base FORCE INDEX(ic) WHERE c IN(11,12,21) ORDER BY a;
+a	b	c
+2	4	12
+11	3	21
+SELECT a,b,c FROM pxc_swap FORCE INDEX(ic) WHERE c IN(11,12) ORDER BY a;
+a	b	c
+1	2	11
+DROP TABLE px_base, px_format, px_type, px_default, px_nullable, px_auto, px_no_index, px_check, px_good, px_gbase, px_gother, px_same, pxc_base, pxc_swap, pxc_wrong;
+CREATE TABLE pax_base (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ib(b),KEY ic(c)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pax_bad (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY jb(b),KEY jc(c));
+CREATE TABLE pax_swap (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ic(c),KEY ib(b));
+INSERT INTO pax_base VALUES(1,2,3,REPEAT('a',19000)),(11,12,13,REPEAT('b',22000));
+INSERT INTO pax_swap VALUES(2,4,6,REPEAT('xy',12000));
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_bad WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_swap WITHOUT VALIDATION;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+2	4	6	24000	b802938d97bd43ee59dd81cc60c39528
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ic) WHERE c IN(3,6,13) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+2	4	6	24000	b802938d97bd43ee59dd81cc60c39528
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ib) WHERE b IN(2,4) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ic) WHERE c IN(3,6) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+CREATE TABLE gx_base(a INT PRIMARY KEY,b INT,c INT,KEY lb(b)) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE TABLE gx_swap(a INT PRIMARY KEY,b INT,c INT,KEY lb(b));
+CREATE TABLE gx_wrong(a INT PRIMARY KEY,b INT,c INT,KEY lx(b));
+CREATE INDEX gb1 ON gx_base(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gb2 ON gx_base(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+CREATE INDEX gs1 ON gx_swap(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gs2 ON gx_swap(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+CREATE INDEX gw1 ON gx_wrong(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gw2 ON gx_wrong(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+INSERT INTO gx_base VALUES(1,11,111),(11,110,1100);
+INSERT INTO gx_swap VALUES(2,22,222);
+INSERT INTO gx_wrong VALUES(3,33,333);
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	2
+gx_base	gb2	3	2
+gx_base	lb	1	2
+gx_swap	gs1	3	2
+gx_swap	gs2	3	2
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+ALTER TABLE gx_base EXCHANGE PARTITION p0 WITH TABLE gx_wrong WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	2
+gx_base	gb2	3	2
+gx_base	lb	1	2
+gx_swap	gs1	3	2
+gx_swap	gs2	3	2
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+ALTER TABLE gx_base EXCHANGE PARTITION p0 WITH TABLE gx_swap WITHOUT VALIDATION;
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	7
+gx_base	gb2	3	7
+gx_base	lb	1	2
+gx_swap	gs1	3	7
+gx_swap	gs2	3	7
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+SELECT a,b,c FROM gx_base FORCE INDEX(lb) WHERE b IN(11,22,110) ORDER BY a;
+a	b	c
+2	22	222
+11	110	1100
+SELECT a,b,c FROM gx_swap FORCE INDEX(lb) WHERE b IN(11,22) ORDER BY a;
+a	b	c
+1	11	111
+DROP TABLE gx_base, gx_swap, gx_wrong;
+CREATE TABLE k_range_dup(a INT,b INT) PARTITION BY RANGE COLUMNS(a,A) (PARTITION p0 VALUES LESS THAN(10,10),PARTITION p1 VALUES LESS THAN(MAXVALUE,MAXVALUE));
+ERROR HY000: Duplicate partition field name 'A'
+CREATE TABLE k_list_dup(a INT,b INT) PARTITION BY LIST COLUMNS(a,A) (PARTITION p0 VALUES IN((1,2)));
+ERROR HY000: Duplicate partition field name 'A'
+CREATE TABLE k_range_missing(a INT,b INT) PARTITION BY RANGE COLUMNS(a,A,no_such_column) (PARTITION p0 VALUES LESS THAN(10,10,10));
+ERROR 42S22: Unknown column 'no_such_column' in 'partition function'
+CREATE TABLE k_alter(a INT,b INT,v INT,PRIMARY KEY(a,b));
+CREATE TABLE k_index(a INT,b INT,v INT,PRIMARY KEY(a,b));
+CREATE INDEX ki_bad ON k_index(a,b) GLOBAL PARTITION BY RANGE COLUMNS(a,A) (PARTITION p0 VALUES LESS THAN(10,10));
+ERROR HY000: Duplicate partition field name 'A'
+CREATE INDEX ki_ok ON k_index(a,b) GLOBAL PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(10,10),PARTITION p1 VALUES LESS THAN(MAXVALUE,MAXVALUE));
+ALTER TABLE k_alter PARTITION BY LIST COLUMNS(a,A) (PARTITION p0 VALUES IN((1,2)));
+ERROR HY000: Duplicate partition field name 'A'
+ALTER TABLE k_alter PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,2)),PARTITION p1 VALUES IN((3,4)));
+CREATE TABLE k_arity(c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, c10 INT, c11 INT, c12 INT, c13 INT, c14 INT, c15 INT, c16 INT) PARTITION BY RANGE COLUMNS(c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16) (PARTITION p0 VALUES LESS THAN(MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE));
+CREATE TABLE k_arity_bad(c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, c10 INT, c11 INT, c12 INT, c13 INT, c14 INT, c15 INT, c16 INT) PARTITION BY RANGE COLUMNS(c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,missing) (PARTITION p0 VALUES LESS THAN(MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE));
+ERROR HY000: Too many fields in 'list of partition fields'
+DROP TABLE k_arity, k_alter, k_index;
+CREATE TABLE pb_hash(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY HASH(Ab + 1) PARTITIONS 3;
+CREATE TABLE pb_key(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY KEY(Ab) PARTITIONS 3;
+CREATE TABLE pb_implicit(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY KEY() PARTITIONS 3;
+CREATE TABLE pb_range(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY RANGE(ABS(Ab)) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_list(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY LIST(ABS(Ab)) (PARTITION p0 VALUES IN(1,2),PARTITION p1 VALUES IN(3,4));
+CREATE TABLE pb_mixed(Ab INT,Bb INT,V INT,PRIMARY KEY(Ab,Bb),KEY kv(V)) PARTITION BY RANGE COLUMNS(Ab) SUBPARTITION BY HASH(Bb + 1) SUBPARTITIONS 2 (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_alter(Ab INT PRIMARY KEY,V INT);
+ALTER TABLE pb_alter PARTITION BY RANGE(ABS(Ab)) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_empty(v INT) PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+SELECT table_name, part_func_type, CONCAT('[',part_func_expr,']') AS part_expr, CONCAT('[',COALESCE(sub_part_func_expr,''),']') AS sub_expr FROM oceanbase.__all_table WHERE table_name IN ('pb_hash','pb_key','pb_implicit','pb_range','pb_list','pb_mixed','pb_alter') ORDER BY table_name;
+table_name	part_func_type	part_expr	sub_expr
+pb_alter	3	[ABS(Ab)]	[]
+pb_hash	0	[ab + 1]	[]
+pb_implicit	2	[]	[]
+pb_key	1	[ab]	[]
+pb_list	5	[ABS(Ab)]	[]
+pb_mixed	4	[Ab]	[bb + 1]
+pb_range	3	[ABS(Ab)]	[]
+DROP TABLE pb_hash,pb_key,pb_implicit,pb_range,pb_list,pb_mixed,pb_alter;
+CREATE TABLE ps_range(`Order` INT,b INT,v INT,PRIMARY KEY(`Order`,b),KEY iv(v)) PARTITION BY RANGE COLUMNS(`Order`,b) (PARTITION r0 VALUES LESS THAN(10,10));
+CREATE TABLE ps_hash(Ab INT PRIMARY KEY,v INT) PARTITION BY HASH(Ab + 1) PARTITIONS 2;
+CREATE TABLE ps_key(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY(Ab) PARTITIONS 2;
+CREATE TABLE ps_implicit(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY() PARTITIONS 2;
+ALTER TABLE ps_range ADD PARTITION (PARTITION bad VALUES LESS THAN(20));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+ALTER TABLE ps_range ADD PARTITION (PARTITION r1 VALUES LESS THAN(20,20));
+ALTER TABLE ps_hash ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 0A000: Add hash partition not supported
+ALTER TABLE ps_key ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 0A000: Add hash partition not supported
+ALTER TABLE ps_implicit ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near ')' at line 1
+DROP TABLE ps_range, ps_hash, ps_key, ps_implicit;
+CREATE TABLE pe_rw(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa VALUES LESS THAN(10));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE pe_lw(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa VALUES IN((1)));
+ERROR 42000: Identifier name is too long
+CREATE TABLE pe_rnull(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(NULL,10));
+ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
+CREATE TABLE pe_hash_bad(a INT) PARTITION BY HASH(a) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,PARTITION p1);
+ERROR 42000: Identifier name is too long
+CREATE TABLE pd_cap60(a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1), PARTITION pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx VALUES LESS THAN(20));
+CREATE TABLE pd_cap61(a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1), PARTITION pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx VALUES LESS THAN(20));
+ERROR HY000: Internal error
+SELECT TABLE_NAME,PARTITION_NAME,LENGTH(SUBPARTITION_NAME),SUBPARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('pd_cap60','pd_cap61') ORDER BY 1,PARTITION_ORDINAL_POSITION,4;
+TABLE_NAME	PARTITION_NAME	LENGTH(SUBPARTITION_NAME)	SUBPARTITION_ORDINAL_POSITION
+pd_cap60	p0	2	1
+pd_cap60	p0	2	2
+pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	1
+pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	2
+DROP TABLE pd_cap60;
+CREATE TABLE pv_range_error(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(missing,NULL));
+ERROR 42S22: Unknown column 'missing' in 'partition function'
+CREATE TABLE pv_range_null_first(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(NULL,missing));
+ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
+CREATE TABLE pv_list_error(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((missing,2),3));
+ERROR 42S22: Unknown column 'missing' in 'partition function'
+CREATE TABLE pv_list_shape(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,2),3));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE ps_named_subquery(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing + (SELECT 1)));
+ERROR HY000: This partition function is not allowed
+CREATE TABLE ps_unknown_database(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_db.missing_t.col));
+ERROR 42S02: Unknown table 'missing_t' in missing_db
+CREATE TABLE ps_unknown_fn(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_fn(1)));
+ERROR 42000: FUNCTION missing_fn does not exist
+CREATE TABLE ps_date_arity(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(TO_DAYS(1,2)));
+ERROR 42000: Incorrect parameter count in the call to native function 'TO_DAYS'
+CREATE TABLE pkse_empty(a INT) PARTITION BY HASH(1+1) PARTITIONS 2;
+ERROR HY000: Constant or random or timezone-dependent expressions in (sub)partitioning function are not allowed
+CREATE TABLE pkse_db_qualified(a INT) PARTITION BY HASH(pxkey_scalar.pkse_db_qualified.a) PARTITIONS 2;
+ERROR 42S22: Unknown column 'pxkey_scalar.pkse_db_qualified.a' in 'partition function'
+CREATE TABLE pkse_hidden(a INT) PARTITION BY HASH(__pk_increment) PARTITIONS 2;
+ERROR 42S22: Unknown column '__pk_increment' in 'partition function'
+CREATE TABLE pkse_key_dup(a INT,b INT) PARTITION BY KEY(a,A) PARTITIONS 2;
+ERROR HY000: Duplicate partition field name 'A'
+CREATE TABLE pkv_hash_bad(d VARCHAR(20)) PARTITION BY HASH(d) PARTITIONS 2;
+ERROR HY000: Field 'd' is of a not allowed type for this type of partitioning
+CREATE TABLE pkv_hash_func(d VARCHAR(20)) PARTITION BY HASH(TO_DAYS(d)) PARTITIONS 2;
+ERROR HY000: Constant or random or timezone-dependent expressions in (sub)partitioning function are not allowed
+CREATE TABLE pkv_key_second(a INT,b TEXT) PARTITION BY KEY(a,b) PARTITIONS 2;
+ERROR HY000: Field 'b' is of a not allowed type for this type of partitioning
+CREATE TABLE pka_idx(id INT PRIMARY KEY,a INT,b VARCHAR(12),v INT);
+CREATE INDEX ga ON pka_idx(a,id) GLOBAL PARTITION BY RANGE COLUMNS(a) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE INDEX gb ON pka_idx(b,id) GLOBAL PARTITION BY KEY(b) PARTITIONS 2;
+ALTER TABLE pka_idx MODIFY COLUMN a BIGINT;
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN a INT;
+ALTER TABLE pka_idx CHANGE COLUMN a a BIGINT;
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN b VARCHAR(20);
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN v BIGINT;
+DROP TABLE pka_idx;
+DROP DATABASE ddl_partition_binding;

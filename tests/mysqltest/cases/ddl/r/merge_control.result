@@ -1,0 +1,20 @@
+CREATE USER merge_control_plain;
+ALTER SYSTEM SUSPEND MERGE;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM RESUME MERGE;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM CLEAR MERGE ERROR;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+ALTER SYSTEM SUSPEND MERGE;
+SELECT DISTINCT suspend_merging FROM oceanbase.__all_virtual_merge_info;
+suspend_merging
+1
+ALTER SYSTEM RESUME MERGE;
+SELECT DISTINCT suspend_merging FROM oceanbase.__all_virtual_merge_info;
+suspend_merging
+0
+ALTER SYSTEM CLEAR MERGE ERROR;
+SELECT DISTINCT is_error FROM oceanbase.DBA_OB_MAJOR_COMPACTION;
+is_error
+NO
+DROP USER merge_control_plain;

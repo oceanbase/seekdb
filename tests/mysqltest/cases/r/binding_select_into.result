@@ -1,0 +1,43 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE into_source (id INT PRIMARY KEY, v INT);
+INSERT INTO into_source VALUES (1,40),(2,45);
+SET @out_id=0,@out_value=0;
+SELECT id,v INTO @OUT_ID,@out_value FROM into_source WHERE id=1;
+SELECT @out_id,@out_value;
+@out_id	@out_value
+1	40
+SELECT id,v FROM into_source WHERE id=100 INTO @out_id,@out_value;
+SELECT @out_id,@out_value;
+@out_id	@out_value
+1	40
+SELECT id,v FROM into_source WHERE id=1 INTO @out_id;
+ERROR 21000: The used SELECT statements have a different number of columns
+SELECT id,v FROM into_source ORDER BY id INTO @out_id,@out_value;
+ERROR 42000: Result consisted of more than one row
+SELECT @out_id,@out_value;
+@out_id	@out_value
+2	45
+SELECT 4,8 UNION ALL SELECT 5,10 LIMIT 1 INTO @out_id,@out_value;
+SELECT @out_id,@out_value;
+@out_id	@out_value
+4	8
+SET ob_enable_plan_cache=ON;
+PREPARE select_into_bound FROM 'WITH selected AS (SELECT id,v FROM into_source WHERE id=?) SELECT id,v FROM selected INTO @out_id,@out_value';
+SET @key=2;
+EXECUTE select_into_bound USING @key;
+DEALLOCATE PREPARE select_into_bound;
+SELECT @out_id,@out_value;
+@out_id	@out_value
+2	45
+DROP TABLE into_source;
+CREATE TABLE into_temporal (t TIMESTAMP, elapsed TIME, d DATETIME, y YEAR);
+INSERT INTO into_temporal VALUES ('2020-01-01 12:34:56','10:10:10','2020-01-01 12:34:56',20);
+SELECT * FROM into_temporal INTO @ts,@elapsed,@date_time,@year;
+SELECT @ts,@elapsed,@date_time,@year;
+@ts	@elapsed	@date_time	@year
+2020-01-01 12:34:56	10:10:10	2020-01-01 12:34:56	2020
+SELECT t,elapsed,d,y INTO @ts,@elapsed,@date_time,@year FROM into_temporal;
+SELECT @ts,@elapsed,@date_time,@year;
+@ts	@elapsed	@date_time	@year
+2020-01-01 12:34:56	10:10:10	2020-01-01 12:34:56	2020
+DROP TABLE into_temporal;

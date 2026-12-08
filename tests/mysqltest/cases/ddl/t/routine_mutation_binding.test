@@ -1,0 +1,35 @@
+CREATE TABLE routine_effect (id INT PRIMARY KEY);
+CREATE PROCEDURE command_proc() SELECT 11 AS result;
+CREATE FUNCTION command_func() RETURNS INT DETERMINISTIC NO SQL RETURN 7;
+START TRANSACTION;
+INSERT INTO routine_effect VALUES (1);
+ALTER PROCEDURE test.command_proc COMMENT 'first' SQL SECURITY INVOKER READS SQL DATA COMMENT 'final';
+ROLLBACK;
+SELECT id FROM routine_effect;
+ALTER FUNCTION command_func COMMENT 'function' SQL SECURITY DEFINER MODIFIES SQL DATA;
+SELECT ROUTINE_NAME, SQL_DATA_ACCESS, SECURITY_TYPE, ROUTINE_COMMENT
+FROM information_schema.routines WHERE routine_schema = 'test' AND routine_name IN ('command_proc','command_func')
+ORDER BY routine_name;
+CALL command_proc();
+SELECT command_func() AS result;
+CREATE USER routine_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.routine_effect TO routine_reader;
+connect (reader,localhost,routine_reader,test_password,test,$MASTER_MYPORT);
+--error 1370
+ALTER PROCEDURE test.command_proc COMMENT 'denied';
+disconnect reader;
+connection default;
+DROP USER routine_reader;
+DROP PROCEDURE command_proc;
+DROP FUNCTION command_func;
+--error 1305
+ALTER PROCEDURE command_proc COMMENT 'missing';
+DROP FUNCTION IF EXISTS test.command_func;
+CONNECT (without_db,localhost,admin,admin,*NO-ONE*,$MASTER_MYPORT);
+SELECT DATABASE() AS selected_database;
+DROP FUNCTION IF EXISTS command_func;
+--error 1046
+DROP PROCEDURE IF EXISTS command_proc;
+disconnect without_db;
+connection default;
+DROP TABLE routine_effect;

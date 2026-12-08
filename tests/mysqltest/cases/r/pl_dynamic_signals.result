@@ -1,0 +1,30 @@
+CALL dynamic_signal(32000, 'changed');
+ERROR 45001: changed
+CALL dynamic_signal(NULL, 'ignored');
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of 'NULL'
+CALL dynamic_signal(65536, 'ignored');
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of '65536'
+CALL dynamic_signal(7, NULL);
+ERROR 42000: Variable 'MESSAGE_TEXT' can't be set to the value of 'NULL'
+CALL dynamic_signal(31001, REPEAT('1234567890', 14));
+ERROR 45001: 12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678
+CALL dynamic_resignal(32001, 'raised again');
+ERROR 45001: raised again
+CALL dynamic_resignal(0, 'ignored');
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of '0'
+CALL dynamic_resignal(7, NULL);
+ERROR 42000: Variable 'MESSAGE_TEXT' can't be set to the value of 'NULL'
+CALL dynamic_warning(32002, 'continue');
+Warnings:
+Warning	32002	continue
+SHOW WARNINGS;
+Level	Code	Message
+Warning	32002	continue
+CALL named_integer_signal(32100);
+ERROR 45007: re-raised named error
+CALL named_integer_signal(65536);
+ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of '65536'
+CALL function_signal();
+ERROR 45008: from a stored function
+CALL local_signal();
+ERROR 45008: from a local variable

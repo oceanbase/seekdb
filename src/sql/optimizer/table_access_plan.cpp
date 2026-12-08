@@ -17,7 +17,9 @@
 #define USING_LOG_PREFIX SQL_OPT
 #include "share/rc/ob_server_runtime.h"
 #include "table_access_plan.h"
-#include "sql/resolver/dml/ob_delete_resolver.h"
+#include "sql/resolver/dml/ob_delete_stmt.h"
+#include "sql/resolver/expr/schema_partition_expr.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "sql/engine/expr/ob_expr_func_part_hash.h"
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/optimizer/ob_log_plan.h"
@@ -1068,36 +1070,21 @@ int TableAccessPlan::init_access_plan_with_column_ids(ObSqlSchemaGuard &schema_g
     // And the partition information of the global index is independent of the main table, so the global index should pass its own table_id
     uint64_t real_table_id = (table_schema->is_index_local_storage() || table_schema->is_aux_lob_table())
         ? table_schema->get_data_table_id() : table_id;
-    ObResolverParams resolver_ctx;
     ObRawExprFactory expr_factory(allocator_);
     ObStmtFactory stmt_factory(allocator_);
     TableItem table_item;
-    resolver_ctx.allocator_  = &allocator_;
-    resolver_ctx.schema_checker_ = &schema_checker;
-    resolver_ctx.session_info_ = session_info;
-    resolver_ctx.disable_privilege_check_ = PRIV_CHECK_FLAG_DISABLE;
-    resolver_ctx.expr_factory_ = &expr_factory;
-    resolver_ctx.stmt_factory_ = &stmt_factory;
-    resolver_ctx.query_ctx_ = stmt_factory.get_query_ctx();
     table_item.table_id_ = real_table_id;
     table_item.ref_id_ = real_table_id;
     table_item.type_ = TableItem::BASE_TABLE;
     RowDesc row_desc;
-    // Here is just to use the resolver interface to parse the partition expr, any statement's resolver has this capability
-    // Use delete resolver because delete resolver is the simplest
-    SMART_VAR (ObDeleteResolver, delete_resolver, resolver_ctx) {
+    {
       ObDeleteStmt *delete_stmt = nullptr;
       const ObTableSchema *real_table_schema = table_schema;
-      if (OB_ISNULL(resolver_ctx.query_ctx_) ||
-          OB_ISNULL(delete_stmt = delete_resolver.create_stmt<ObDeleteStmt>())) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_WARN("create query_ctx or delete stmt failed", K_(resolver_ctx.query_ctx), K(delete_stmt));
-      } else if (OB_FAIL(delete_stmt->get_table_items().push_back(&table_item))) {
-      } else if (OB_FAIL(delete_stmt->set_table_bit_index(real_table_id))) {
+      if (OB_FAIL(init_schema_partition_stmt(stmt_factory, *session_info, table_item, delete_stmt))) {
       } else if (OB_UNLIKELY(table_schema->is_index_local_storage() || table_schema->is_aux_lob_table())
           && OB_FAIL(schema_guard.get_table_schema(real_table_id, real_table_schema))) {
         // Since local index does not have its own partition information, if it is to calculate the partition information of the index table, you need to get the partition rule expression from the main table
-      } else if (OB_FAIL(delete_resolver.resolve_table_partition_expr(table_item, *real_table_schema))) {
+      } else if (OB_FAIL(bind_schema_partitions(expr_factory, *session_info, *real_table_schema, table_item, *delete_stmt))) {
       } else if (OB_FAIL(generate_rowkey_desc(*delete_stmt,
                                               column_ids,
                                               real_table_id,

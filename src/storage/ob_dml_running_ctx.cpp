@@ -243,6 +243,8 @@ int ObDMLRunningCtx::check_schema_version(
   int tmp_ret = check_runtime_schema_version(schema_service, table_id, runtime_schema_version);
   if (OB_SUCCESS == tmp_ret) {
     // The runtime-wide check passed, so no table-level schema check is needed.
+  } else if (dml_param_.table_param_->requires_current_schema()) {
+    ret = tmp_ret;
   } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard_))) {
   } else if (check_formal && OB_FAIL(schema_guard_.check_formal_guard())) {
   } else if (OB_FAIL(schema_guard_.get_table_schema( table_id, table_schema))) {

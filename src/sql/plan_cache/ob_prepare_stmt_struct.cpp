@@ -19,7 +19,6 @@
 #include <inttypes.h>
 #include "sql/plan_cache/ob_ps_sql_utils.h"
 #include "sql/plan_cache/ob_ps_cache.h"
-#include "sql/plan_cache/literal_token.h"
 
 namespace oceanbase
 {
@@ -275,8 +274,6 @@ ObPsStmtInfo::ObPsStmtInfo(ObIAllocator *inner_allocator)
     no_param_sql_(),
     is_sensitive_sql_(false),
     raw_sql_(),
-    raw_params_(inner_allocator),
-    raw_params_idx_(inner_allocator),
     literal_stmt_type_(stmt::T_NONE),
     memory_owner_(NULL),
     accounted_size_(0)
@@ -305,8 +302,6 @@ ObPsStmtInfo::ObPsStmtInfo(ObIAllocator *inner_allocator,
     no_param_sql_(),
     is_sensitive_sql_(false),
     raw_sql_(),
-    raw_params_(inner_allocator),
-    raw_params_idx_(inner_allocator),
     literal_stmt_type_(stmt::T_NONE),
     memory_owner_(NULL),
     accounted_size_(0)
@@ -349,74 +344,6 @@ int ObPsStmtInfo::assign_raw_sql(const common::ObString &raw_sql)
   return ret;
 }
 
-int ObPsStmtInfo::add_fixed_raw_param(const ObPCParam &source)
-{
-  int ret = OB_SUCCESS;
-  char *buf = NULL;
-  const int64_t alloc_size = sizeof(ObPCParam) + sizeof(LiteralToken);
-  if (OB_ISNULL(allocator_) || OB_ISNULL(source.literal_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(alloc_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    ObPCParam *param = new (buf) ObPCParam(source);
-    LiteralToken *literal = new (buf + sizeof(ObPCParam)) LiteralToken(*source.literal_);
-    if (OB_FAIL(ObPsSqlUtils::deep_copy_str(*allocator_, source.literal_->text, literal->text))) {
-    } else if (OB_FAIL(ObPsSqlUtils::deep_copy_str(*allocator_, source.literal_->source, literal->source))) {
-    } else {
-      param->literal_ = literal;
-      OZ (raw_params_.push_back(param));
-    }
-  }
-  return ret;
-}
-
-int ObPsStmtInfo::assign_fixed_raw_params(const common::ObIArray<int64_t> &param_idxs,
-                                          const common::ObIArray<ObPCParam *> &raw_params)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(allocator_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(raw_params_.reserve(param_idxs.count()))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < param_idxs.count(); ++i) {
-      ObPCParam *tmp_param = NULL;
-      const int64_t idx = param_idxs.at(i);
-      if (idx >= raw_params.count()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(tmp_param = raw_params.at(idx)) || OB_ISNULL(tmp_param->literal_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(add_fixed_raw_param(*tmp_param))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(raw_params_idx_.assign(param_idxs))) {
-    }
-  }
-  return ret;
-}
-
-int ObPsStmtInfo::deep_copy_fixed_raw_params(const common::ObIArray<int64_t> &param_idxs,
-                                             const common::ObIArray<ObPCParam *> &raw_params)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(allocator_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(raw_params_.reserve(raw_params.count()))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < raw_params.count(); ++i) {
-      if (OB_FAIL(add_fixed_raw_param(*raw_params.at(i)))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(raw_params_idx_.assign(param_idxs))) {
-    }
-  }
-  return ret;
-}
-
 int ObPsStmtInfo::deep_copy(const ObPsStmtInfo &other)
 {
   int ret = OB_SUCCESS;
@@ -450,7 +377,6 @@ int ObPsStmtInfo::deep_copy(const ObPsStmtInfo &other)
                no_param_sql_))) {
     } else if (OB_FAIL(ObPsSqlUtils::deep_copy_str(*allocator_, other.get_raw_sql(),
                raw_sql_))) {
-    } else if (OB_FAIL(deep_copy_fixed_raw_params(other.raw_params_idx_, other.raw_params_))) {
     } else if (OB_FAIL(ps_sql_meta_.deep_copy(other.get_ps_sql_meta()))) {
     }
   }
@@ -482,23 +408,10 @@ int ObPsStmtInfo::get_convert_size(int64_t &cv_size) const
   convert_size += no_param_sql_.length() + 1;
   convert_size += raw_sql_.length() + 1;
   int64_t meta_convert_size = 0;
-  int64_t raw_params_size = 0;
   if (OB_FAIL(ps_sql_meta_.get_convert_size(meta_convert_size))) {
   }
-  for (int i = 0; OB_SUCC(ret) && i < raw_params_.count(); ++i) {
-    const ObPCParam *param = raw_params_.at(i);
-    if (OB_ISNULL(param) || OB_ISNULL(param->literal_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      raw_params_size += sizeof(ObPCParam) + sizeof(LiteralToken)
-          + param->literal_->text.length() + 1 + param->literal_->source.length() + 1;
-    }
-  }
   if (OB_SUCC(ret)) {
-    raw_params_size += (raw_params_.count() * sizeof(ObPCParam*));
-    raw_params_size += (raw_params_idx_.count() * sizeof(int64_t));
     convert_size += meta_convert_size;
-    convert_size += raw_params_size;
     convert_size += dep_objs_cnt_ * sizeof(share::schema::ObSchemaObjVersion);
     cv_size = convert_size;
   }

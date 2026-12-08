@@ -1,0 +1,47 @@
+CREATE TABLE wcc_normal (id INT PRIMARY KEY, v INT CONSTRAINT wcc_v CHECK (v > 0) CHECK (v < 10));
+SELECT constraint_name,enforced FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wcc_normal' AND constraint_name='wcc_v';
+constraint_name	enforced
+wcc_v	YES
+SELECT COUNT(*) AS generated_check FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wcc_normal' AND constraint_type='CHECK' AND constraint_name<>'wcc_v';
+generated_check
+1
+INSERT INTO wcc_normal VALUES (1,4);
+INSERT INTO wcc_normal VALUES (2,-1);
+ERROR HY000: check constraint violated
+INSERT INTO wcc_normal VALUES (3,12);
+ERROR HY000: check constraint violated
+CREATE TABLE wcc_invalid (id INT PRIMARY KEY, v INT CONSTRAINT wcc_other_ref CHECK (id > 0));
+ERROR HY000: Column check constraint 'wcc_other_ref' references other column.
+CREATE TABLE wcc_duplicate (id INT CONSTRAINT duplicate_check CHECK(id>0), v INT CONSTRAINT DUPLICATE_CHECK CHECK(v>0));
+ERROR HY000: Duplicate check constraint name 'DUPLICATE_CHECK'.
+CREATE TABLE wcc_generated (id INT PRIMARY KEY, g INT GENERATED ALWAYS AS (id+1) STORED CONSTRAINT wcc_g CHECK(g<4));
+INSERT INTO wcc_generated(id) VALUES (1);
+INSERT INTO wcc_generated(id) VALUES (4);
+ERROR HY000: check constraint violated
+SELECT * FROM wcc_generated ORDER BY id;
+id	g
+1	2
+ALTER TABLE wcc_generated ADD COLUMN h INT GENERATED ALWAYS AS (id+2) STORED CHECK(h<10);
+ERROR 0A000: Add column-level check constraint while altering table not supported
+ALTER TABLE wcc_normal ADD COLUMN added_value INT DEFAULT 8 CONSTRAINT wcc_added CHECK(added_value<9);
+INSERT INTO wcc_normal(id,v,added_value) VALUES (4,3,9);
+ERROR HY000: check constraint violated
+ALTER TABLE wcc_normal ADD COLUMN new_value INT DEFAULT 40 CONSTRAINT wcc_new CHECK(new_value<30);
+ERROR HY000: check constraint violated
+ALTER TABLE wcc_normal ADD COLUMN bad_reference INT CONSTRAINT wcc_wrong_ref CHECK (v > 0);
+ERROR HY000: Column check constraint 'wcc_wrong_ref' references other column.
+ALTER TABLE wcc_normal ADD COLUMN dup_name INT CONSTRAINT wcc_v CHECK(dup_name > 0);
+ERROR HY000: Duplicate check constraint name 'wcc_v'.
+ALTER TABLE wcc_normal ADD COLUMN repeated INT CONSTRAINT twice CHECK(repeated > 0) CONSTRAINT TWICE CHECK(repeated < 99);
+ERROR HY000: Duplicate check constraint name 'TWICE'.
+ALTER TABLE wcc_normal ADD COLUMN other_value INT DEFAULT 1 CHECK(other_value > 0), ADD COLUMN n INT;
+ERROR 0A000: Add/modify constraint together with other DDLs not supported
+ALTER TABLE wcc_normal ADD COLUMN diagnose INT CONSTRAINT `` CHECK(diagnose > 0);
+ERROR HY000: illegal zero-length identifier
+ALTER TABLE wcc_normal ALTER CHECK wcc_added NOT ENFORCED;
+INSERT INTO wcc_normal(id,v,added_value) VALUES (4,3,9);
+SELECT id,v,added_value FROM wcc_normal ORDER BY id;
+id	v	added_value
+1	4	8
+4	3	9
+DROP TABLE wcc_normal,wcc_generated;

@@ -231,6 +231,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
+name = "catalog-metadata"
+version = "0.1.0"
+dependencies = [
+ "sql-types",
+]
+
+[[package]]
 name = "cc"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -314,6 +321,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "kv",
+ "libc",
  "local",
 ]
 
@@ -592,8 +600,8 @@ name = "fulltext"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "fulltext-query",
  "libm",
- "sql-parser",
 ]
 
 [[package]]
@@ -602,6 +610,14 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "serde_json",
+]
+
+[[package]]
+name = "fulltext-query"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "peg",
 ]
 
 [[package]]
@@ -1300,6 +1316,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "physical-plan"
+version = "0.1.0"
+dependencies = [
+ "sql-scalar",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1330,6 +1353,17 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "pl-runtime"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "row-data",
+ "sql-decimal",
+ "sql-parser",
+ "sql-scalar",
+]
 
 [[package]]
 name = "powerfmt"
@@ -1550,6 +1584,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "row-data"
+version = "0.1.0"
+dependencies = [
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
 name = "rpc"
 version = "0.1.0"
 dependencies = [
@@ -1679,6 +1721,7 @@ dependencies = [
  "file-io",
  "fulltext",
  "fulltext-analysis",
+ "fulltext-query",
  "http-client",
  "in-process",
  "json",
@@ -1689,14 +1732,21 @@ dependencies = [
  "mvt",
  "number-parser",
  "path-utils",
+ "pl-runtime",
  "regex-engine",
  "spatial-covering",
+ "sql-binding",
+ "sql-command",
  "sql-nio",
  "sql-parser",
+ "sql-scalar",
+ "sql-session",
  "standby-rpc",
  "storage-io",
+ "table-access",
  "tmp-file",
  "uuid-generator",
+ "vector-engine",
  "vector-kernels",
  "wal",
  "xml-parser",
@@ -1858,10 +1908,74 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-binding"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "cxx",
+ "json",
+ "logger",
+ "sql-codegen",
+ "sql-decimal",
+ "sql-logical-plan",
+ "sql-parser",
+ "sql-scalar",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-codegen"
+version = "0.1.0"
+dependencies = [
+ "physical-plan",
+ "row-data",
+ "sql-logical-plan",
+ "sql-optimizer",
+ "sql-scalar",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-command"
+version = "0.1.0"
+dependencies = [
+ "config",
+ "cxx",
+ "sql-decimal",
+ "sql-parser",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-decimal"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+]
+
+[[package]]
+name = "sql-executor"
+version = "0.1.0"
+dependencies = [
+ "physical-plan",
+ "row-data",
+ "sql-scalar",
+]
+
+[[package]]
+name = "sql-logical-plan"
+version = "0.1.0"
+dependencies = [
+ "sql-parser",
+ "sql-types",
+]
+
+[[package]]
 name = "sql-nio"
 version = "0.1.0"
 dependencies = [
  "compression",
+ "config",
  "cxx",
  "libc",
  "mio",
@@ -1869,17 +1983,68 @@ dependencies = [
  "rustls-pki-types",
  "slab",
  "socket2",
+ "sql-session",
  "windows-sys 0.61.2",
  "x509-parser",
+]
+
+[[package]]
+name = "sql-optimizer"
+version = "0.1.0"
+dependencies = [
+ "row-data",
+ "sql-logical-plan",
+ "sql-types",
 ]
 
 [[package]]
 name = "sql-parser"
 version = "0.1.0"
 dependencies = [
- "cxx",
  "peg",
  "psm",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-scalar"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "row-data",
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-session"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "cxx",
+ "logger",
+ "physical-plan",
+ "ring",
+ "row-data",
+ "sql-binding",
+ "sql-codegen",
+ "sql-executor",
+ "sql-logical-plan",
+ "sql-optimizer",
+ "sql-parser",
+ "sql-scalar",
+ "sql-types",
+ "subtle",
+ "table-access",
+ "table-scan",
+ "transactions",
+]
+
+[[package]]
+name = "sql-types"
+version = "0.1.0"
+dependencies = [
+ "sql-decimal",
 ]
 
 [[package]]
@@ -1902,6 +2067,7 @@ dependencies = [
  "cxx",
  "file-io",
  "libc",
+ "local",
  "tokio",
 ]
 
@@ -2033,6 +2199,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "table-access"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "cxx",
+ "json",
+ "sql-decimal",
+ "sql-types",
+ "table-scan",
+ "transactions",
+]
+
+[[package]]
+name = "table-scan"
+version = "0.1.0"
+dependencies = [
+ "row-data",
+ "sql-types",
 ]
 
 [[package]]
@@ -2308,6 +2495,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "transactions"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2398,6 +2592,14 @@ dependencies = [
  "sval_json",
  "sval_ref",
  "sval_serde",
+]
+
+[[package]]
+name = "vector-engine"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "vector-kernels",
 ]
 
 [[package]]

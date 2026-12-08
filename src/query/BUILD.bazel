@@ -80,20 +80,6 @@ cc_library(
 )
 
 cc_library(
-    name = "mysql_packet_sender_interface",
-    hdrs = ["api/query/protocol/ob_mysql_packet_sender.h"],
-    deps = [
-        ":client_protocol_interface",
-        "//src/oblib:oblib_foundation",
-        "//src/share:runtime_context",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "ai_endpoint_resolver",
     hdrs = ["api/query/ai/ob_ai_endpoint_resolver.h"],
     deps = ["//src/share:ai_endpoint_interface"],
@@ -151,6 +137,7 @@ cc_library(
         "//src/share:lob_runtime",
         "//src/share:schema_registry",
         "//bazel/third_party:roaring_headers",
+        "//rust:vector_engine_headers",
     ],
     includes = ["api"],
     features = ["layering_check"],
@@ -270,27 +257,6 @@ cc_library(
     features = ["layering_check"],
     tags = ["manual"],
     visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
-    name = "scheduler_interface",
-    srcs = ["scheduler/ob_scheduler_job.cpp"],
-    hdrs = [
-        "api/query/scheduler/ob_scheduler_job.h",
-        "api/query/scheduler/ob_scheduler_service.h",
-    ],
-    textual_hdrs = ["api/query/scheduler/ob_scheduler_func_type.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-    implementation_deps = [
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_common",
-    ],
 )
 
 cc_library(

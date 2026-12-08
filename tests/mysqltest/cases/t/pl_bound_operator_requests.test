@@ -1,0 +1,38 @@
+--disable_query_log
+SET NAMES utf8mb4;
+SET @saved_operator_mode=@@sql_mode;
+SET sql_mode='STRICT_TRANS_TABLES';
+DELIMITER //;
+CREATE PROCEDURE store_host_text(IN text_value CHAR(5), OUT copied VARCHAR(40))
+BEGIN
+  SET copied=CONCAT(text_value,'!');
+END//
+CREATE PROCEDURE host_operator_boundary(IN seed VARCHAR(20), IN repeats INT, OUT local_total INT,
+  OUT parsed INT, OUT err INT, OUT swapped VARCHAR(40), OUT call_result VARCHAR(40))
+BEGIN
+  DECLARE n INT DEFAULT 0;
+  DECLARE v INT DEFAULT 8;
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION GET STACKED DIAGNOSTICS CONDITION 1 err=MYSQL_ERRNO;
+  WHILE n<repeats DO
+    SET n=n+1;
+  END WHILE;
+  SET err=0;
+  SET @op_first=REPLACE(seed,'a','z'), @op_second=REVERSE(seed);
+  SET v=CAST(seed AS SIGNED);
+  IF ABS(n)>0 THEN
+    SET swapped=REPLACE(seed,'a','z');
+  END IF;
+  CALL store_host_text(RIGHT(seed,3),call_result);
+  SET parsed=v;
+  SET local_total=n;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL host_operator_boundary('12',10000,@n,@p,@e,@x,@c);
+SELECT @n,@p,@e,@x,@c,@op_first,@op_second;
+CALL host_operator_boundary('aaaaaa',2,@n,@p,@e,@x,@c);
+SELECT @n,@p,@e,@x,@c,@op_first,@op_second;
+--disable_query_log
+DROP PROCEDURE host_operator_boundary;
+DROP PROCEDURE store_host_text;
+SET sql_mode=@saved_operator_mode;

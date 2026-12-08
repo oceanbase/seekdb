@@ -1,0 +1,6 @@
+CALL mode_defaults();
+restored_mode
+STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER
+SELECT LENGTH(@@sql_mode) AS caller_mode_length;
+caller_mode_length
+0

@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_SESSION_OB_SQL_SESSION_INFO_
 #define OCEANBASE_SQL_SESSION_OB_SQL_SESSION_INFO_
 
+#include <memory>
 #include "common/sql_mode/ob_sql_mode.h"
 #include "common/ob_range.h"
 #include "lib/net/ob_addr.h"
@@ -33,7 +34,6 @@
 #include "lib/hash/ob_link_hashmap.h"
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "sql/ob_sql_config_provider.h"
-#include "sql/ob_end_trans_callback.h"
 #include "sql/session/ob_session_val_map.h"
 #include "sql/session/ob_basic_session_info.h"
 #include "sql/monitor/ob_exec_stat.h"
@@ -55,17 +55,11 @@ class ObISQLConnection;
 }
 namespace observer
 {
-class ObSqlEndTransCb;
-}
-namespace dbms_scheduler
-{
-class ObDBMSSchedJobInfo;
 }
 namespace pl
 {
 class ObPLPackageState;
 class ObPL;
-struct ObPLExecRecursionCtx;
 struct ObPLSqlCodeInfo;
 class ObPLContext;
 class ObPLServerCursorInfo;
@@ -85,7 +79,7 @@ class ObIPlanCacheAccessService;
 using common::ObPsStmtId;
 namespace sql
 {
-class ObConnectResourceMgr;
+namespace binding { struct ConnectionId; }
 class ObIVirtualTableFactoryProvider;
 class ObSQLSessionMgr;
 class ObResultSet;
@@ -394,6 +388,7 @@ public:
   ObSQLSessionInfo();
   virtual ~ObSQLSessionInfo();
 
+  int init_with_connection_id();
   int init(uint32_t sessid,
            common::ObIAllocator *bucket_allocator,
            const ObTZInfoMap *tz_info = NULL);
@@ -580,11 +575,6 @@ public:
 
   // show trace
 
-  ObEndTransAsyncCallback &get_end_trans_cb() { return end_trans_cb_; }
-  observer::ObSqlEndTransCb &get_mysql_end_trans_cb()
-  {
-    return end_trans_cb_.get_mysql_end_trans_cb();
-  }
   int get_collation_type_of_names(const ObNameTypeClass type_class, common::ObCollationType &cs_type) const;
   int kill_query();
   int set_query_deadlocked();
@@ -816,16 +806,6 @@ public:
   void set_load_data_exec_session(bool v) { is_load_data_exec_session_ = v; }
   bool is_load_data_exec_session() const { return is_load_data_exec_session_; }
   inline ObSqlString &get_pl_exact_err_msg() { return pl_exact_err_msg_; }
-  void set_got_server_conn_res(bool v) { got_server_conn_res_ = v; }
-  bool has_got_server_conn_res() const { return got_server_conn_res_; }
-  void set_got_user_conn_res(bool v) { got_user_conn_res_ = v; }
-  bool has_got_user_conn_res() const { return got_user_conn_res_; }
-  void set_conn_res_user_id(uint64_t v) { conn_res_user_id_ = v; }
-  uint64_t get_conn_res_user_id() const { return conn_res_user_id_; }
-  void set_connect_resource_manager(ObConnectResourceMgr *conn_res_mgr)
-  {
-    conn_res_mgr_ = conn_res_mgr;
-  }
   void set_session_manager(ObSQLSessionMgr *session_mgr)
   {
     session_mgr_ = session_mgr;
@@ -834,8 +814,6 @@ public:
   {
     return session_mgr_;
   }
-  int on_user_connect(share::schema::ObSessionPrivInfo &priv_info, const ObUserInfo *user_info);
-  int on_user_disconnect();
   virtual void reset_tx_variable(bool reset_next_scope = true);
   ObOptimizerTraceImpl& get_optimizer_tracer() { return optimizer_tracer_; }
   void set_is_lock_session(bool v) { is_lock_session_ = v; }
@@ -858,11 +836,15 @@ private:
   static const int64_t MAX_STORED_PLANS_COUNT = 10240;
   static const int64_t MAX_IPADDR_LENGTH = 64;
 private:
+  friend class ObSQLSessionMgr;
+  using ConnectionIdOwner = std::unique_ptr<binding::ConnectionId, void (*)(binding::ConnectionId *)>;
+  static ConnectionIdOwner reserve_connection_id();
+  int init_with_connection_id(ConnectionIdOwner owner);
+  ConnectionIdOwner connection_id_{nullptr, nullptr};
   bool is_inited_;
   // store the warning message from the most recent statement in the current session
   common::ObWarningBuffer warnings_buf_;
   common::ObWarningBuffer show_warnings_buf_;
-  sql::ObEndTransAsyncCallback end_trans_cb_;
   ObAuditRecordData audit_record_;
 
   ObPrivSet user_priv_set_;
@@ -972,10 +954,6 @@ private:
   // It's used for on_user_disconnect.
   // No matter whether apply for resource successfully, a session will call on_user_disconnect when disconnect.
   // While only session got connection resource can release connection resource and decrease connections count.
-  bool got_server_conn_res_;
-  bool got_user_conn_res_;
-  uint64_t conn_res_user_id_;
-  ObConnectResourceMgr *conn_res_mgr_;
   ObSQLSessionMgr *session_mgr_;
   bool tx_level_temp_table_;
   ApplicationInfo client_app_info_;
@@ -992,8 +970,6 @@ public:
   bool is_pl_prepare_stage() const;
   inline ObExecutingSqlStatRecord& get_executing_sql_stat_record() {return executing_sql_stat_record_; }
   int sql_sess_record_sql_stat_start_value(ObExecutingSqlStatRecord& executing_sqlstat);
-  dbms_scheduler::ObDBMSSchedJobInfo *get_job_info() const { return job_info_; }
-  void set_job_info(dbms_scheduler::ObDBMSSchedJobInfo *job_info) { job_info_ = job_info; }
 private:
   //save the current sql exec context in session
   //and remove the record when the SQL execution ends
@@ -1003,7 +979,6 @@ private:
   int64_t in_bytes_;
   int64_t out_bytes_;
   share::schema::ObUserLoginInfo login_info_;
-  dbms_scheduler::ObDBMSSchedJobInfo *job_info_; // dbms_scheduler related.
   void *iter_cache_;
   void *tx_ctx_cache_;
   common::ObString audit_filter_name_;

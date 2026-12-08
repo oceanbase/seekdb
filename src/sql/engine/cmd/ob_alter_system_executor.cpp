@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include <cstring>
 #include "sql/engine/cmd/ob_alter_system_executor.h"
 #include "query/command/ob_local_command_service.h"
 #include "query/command/ob_root_command_service.h"
@@ -26,355 +27,258 @@
 #include "data_plane/scheduler/ob_dag_warning_history.h"
 #include "sql/pl/pl_cache/ob_pl_cache_mgr.h"
 #include "sql/plan_cache/ob_ps_cache.h"
+#include "sql/sql_text.h"
 
 namespace oceanbase
 {
 using namespace common;
 using namespace obcall;
 using namespace share;
-using namespace omt;
 using namespace obmysql;
 namespace sql
 {
-int ObFreezeExecutor::execute(ObExecContext &ctx, ObFreezeStmt &stmt)
+namespace command
+{
+int32_t evict_cache(CacheExecution request) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else {
-    if (!stmt.is_major_freeze()) {
-      ObMinorFreezeArg arg;
-      arg.tablet_id_ = stmt.get_tablet_id();
-      if (OB_FAIL(ctx.root_command_service().root_minor_freeze(arg))) {
-      }
-    } else if (stmt.get_tablet_id().is_valid()) {
-      if (OB_FAIL(ctx.root_command_service().tablet_major_freeze(
-              stmt.get_tablet_id()))) {
-      }
-    } else {
-      if (OB_FAIL(ctx.root_command_service().major_freeze())) {
-        if (OB_FROZEN_INFO_ALREADY_EXIST == ret
-            || OB_MAJOR_FREEZE_NOT_FINISHED == ret) {
-          const char *warn_buf =
-              "larger frozen_scn already exist, prev merge may not finish";
-          LOG_USER_WARN(OB_FROZEN_INFO_ALREADY_EXIST, warn_buf);
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-      LOG_INFO("major freeze request finished", KR(ret));
-    }
-  }
-  return ret;
-}
-
-int ObFlushCacheExecutor::execute(ObExecContext &ctx, ObFlushCacheStmt &stmt)
-{
-  UNUSED(ctx);
-  int ret = OB_SUCCESS;
-  const int64_t db_num = stmt.flush_cache_arg_.db_ids_.count();
-  common::ObString sql_id = stmt.flush_cache_arg_.sql_id_;
-  switch (stmt.flush_cache_arg_.cache_type_) {
-      case CACHE_TYPE_LIB_CACHE: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (stmt.flush_cache_arg_.ns_type_ != ObLibCacheNameSpace::NS_INVALID) {
-            ret = plan_cache->flush_lib_cache_by_ns(stmt.flush_cache_arg_.ns_type_);
-          } else {
-            ret = plan_cache->flush_lib_cache();
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PLAN: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!stmt.flush_cache_arg_.is_fine_grained_) {
-            ret = plan_cache->flush_plan_cache();
-          } else if (0 == db_num) {
-            ret = plan_cache->flush_plan_cache_by_sql_id(OB_INVALID_ID, sql_id);
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < db_num; ++i) {
-              ret = plan_cache->flush_plan_cache_by_sql_id(
-                  stmt.flush_cache_arg_.db_ids_.at(i), sql_id);
-            }
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PL_OBJ: {
-        SERVER_MODULE_SCOPE {
-          ObPlanCache *plan_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPlanCache>();
-          const bool by_schema_id =
-              common::OB_INVALID_ID != stmt.flush_cache_arg_.schema_id_;
-          if (OB_ISNULL(plan_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!stmt.flush_cache_arg_.is_fine_grained_) {
-            ret = plan_cache->flush_pl_cache();
-          } else if (0 == db_num) {
-            if (by_schema_id) {
-              ret = plan_cache->flush_pl_cache_single_cache_obj<
-                  pl::ObGetPLKVEntryBySchemaIdOp>(
-                      OB_INVALID_ID, stmt.flush_cache_arg_.schema_id_);
-            } else {
-              ret = plan_cache->flush_pl_cache_single_cache_obj<
-                  pl::ObGetPLKVEntryBySQLIDOp>(OB_INVALID_ID, sql_id);
-            }
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < db_num; ++i) {
-              const uint64_t db_id = stmt.flush_cache_arg_.db_ids_.at(i);
-              if (by_schema_id) {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryBySchemaIdOp>(
-                        db_id, stmt.flush_cache_arg_.schema_id_);
-              } else if (sql_id.empty()) {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryByDbIdOp, uint64_t>(
-                        db_id, stmt.flush_cache_arg_.schema_id_);
-              } else {
-                ret = plan_cache->flush_pl_cache_single_cache_obj<
-                    pl::ObGetPLKVEntryBySQLIDOp>(db_id, sql_id);
-              }
-            }
-          }
-        }
-        break;
-      }
-      case CACHE_TYPE_PS_OBJ: {
-        SERVER_MODULE_SCOPE {
-          ObPsCache *ps_cache = ::oceanbase::share::server_service<::oceanbase::sql::ObPsCache>();
-          if (OB_ISNULL(ps_cache)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (ps_cache->is_inited()) {
-            ret = ps_cache->cache_evict_all_ps();
-          }
-        }
-        break;
-      }
-      default: {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid cache type", "type", stmt.flush_cache_arg_.cache_type_);
-        break;
-      }
-  }
-  return ret;
-}
-
-int ObFlushKVCacheExecutor::execute(ObExecContext &ctx, ObFlushKVCacheStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  if (stmt.cache_name_.is_empty()) {
-    if (OB_FAIL(common::ObKVGlobalCache::get_instance().erase_cache())) {
-    } else {
-      LOG_INFO("success erase all kvcache");
-    }
-  } else if (OB_FAIL(common::ObKVGlobalCache::get_instance().erase_cache(
-                 stmt.cache_name_.ptr()))) {
-  } else {
-    LOG_INFO("success erase kvcache", K(stmt.cache_name_));
-  }
-  return ret;
-}
-
-int ObFlushIlogCacheExecutor::execute(ObExecContext &ctx, ObFlushIlogCacheStmt &stmt)
-{
-  UNUSEDx(ctx, stmt);
-  return OB_NOT_SUPPORTED;
-}
-
-
-int ObFlushDagWarningsExecutor::execute(ObExecContext &ctx, ObFlushDagWarningsStmt &stmt)
-{
-  UNUSED(stmt);
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else {
+  if (request.action == CacheAction::DagWarnings) {
     share::clear_dag_warning_history();
-  }
-  return ret;
-}
-
-int ObAdminMergeExecutor::execute(ObExecContext &ctx, ObAdminMergeStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
+  } else if (request.action == CacheAction::KeyValue) {
+    auto &cache = ObKVGlobalCache::get_instance();
+    if (request.text.empty()) {
+      if (OB_SUCC(ret = cache.erase_cache())) {
+        LOG_INFO("success erase all kvcache");
+      }
+    } else {
+      char name[OB_MAX_RUNTIME_NAME_LENGTH + 1] = {};
+      if (request.text.size() >= sizeof(name)) {
+        ret = OB_BUF_NOT_ENOUGH;
+      } else {
+        std::memcpy(name, request.text.data(), request.text.size());
+        if (OB_SUCC(ret = cache.erase_cache(name))) {
+          LOG_INFO("success erase kvcache", K(name));
+        }
+      }
+    }
+  } else if (request.action == CacheAction::PreparedStatements) {
+    SERVER_MODULE_SCOPE {
+      auto *cache = ::oceanbase::share::server_service<ObPsCache>();
+      if (OB_ISNULL(cache)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (cache->is_inited()) {
+        ret = cache->cache_evict_all_ps();
+      }
+    }
   } else {
-    switch (stmt.get_merge_type()) {
-      case ObAdminMergeStmt::MergeType::SUSPEND:
-        if (OB_FAIL(ctx.root_command_service().suspend_merge())) {
+    SERVER_MODULE_SCOPE {
+      auto *cache = ::oceanbase::share::server_service<ObPlanCache>();
+      if (OB_ISNULL(cache)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        switch (request.action) {
+          case CacheAction::Plans:
+            ret = cache->flush_plan_cache();
+            break;
+          case CacheAction::PlanSql:
+            ret = cache->flush_plan_cache_by_sql_id(request.database, syntax_text(request.text));
+            break;
+          case CacheAction::Procedures:
+            ret = cache->flush_pl_cache();
+            break;
+          case CacheAction::ProcedureSql: {
+            ObString sql_id = syntax_text(request.text);
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryBySQLIDOp>(request.database, sql_id);
+            break;
+          }
+          case CacheAction::ProcedureSchema:
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryBySchemaIdOp>(
+                request.database, request.value);
+            break;
+          case CacheAction::ProceduresInDatabase: {
+            uint64_t any_schema = OB_INVALID_ID;
+            ret = cache->flush_pl_cache_single_cache_obj<pl::ObGetPLKVEntryByDbIdOp>(request.database, any_schema);
+            break;
+          }
+          case CacheAction::Library:
+            ret = cache->flush_lib_cache();
+            break;
+          case CacheAction::LibraryNamespace:
+            ret = cache->flush_lib_cache_by_ns(static_cast<ObLibCacheNameSpace>(request.value));
+            break;
+          default:
+            ret = OB_INVALID_ARGUMENT;
+            break;
         }
-        break;
-      case ObAdminMergeStmt::MergeType::RESUME:
-        if (OB_FAIL(ctx.root_command_service().resume_merge())) {
-        }
-        break;
-      default:
-        ret = OB_INVALID_ARGUMENT;
-        break;
+      }
     }
   }
   return ret;
 }
 
-
-
-
-int ObRefreshIOCalibraitonExecutor::execute(ObExecContext &ctx, ObRefreshIOCalibraitonStmt &stmt)
+int32_t suspend_merge(const ObExecContext &ctx) noexcept
 {
-  UNUSED(ctx);
-  UNUSED(stmt);
-  LOG_USER_ERROR(OB_NOT_SUPPORTED, "manual I/O calibration");
-  return OB_NOT_SUPPORTED;
+  return ctx.root_command_service().suspend_merge();
 }
 
-int ObSwitchRoleExecutor::execute(ObExecContext &ctx, ObSwitchRoleStmt &stmt)
+int32_t resume_merge(const ObExecContext &ctx) noexcept
 {
-  int ret = OB_SUCCESS;
-  UNUSED(ctx);
-  share::ObTenantRoleTransitionOp op = share::ObTenantRoleTransitionOp::INVALID;
-  share::ObITenantRoleTransitionService *transition_service = nullptr;
-  if (stmt::T_SWITCHOVER_TO_STANDBY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::SWITCHOVER_TO_STANDBY;
-  } else if (stmt::T_SWITCHOVER_TO_PRIMARY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::SWITCHOVER_TO_PRIMARY;
-  } else if (stmt::T_ACTIVATE_STANDBY == stmt.get_stmt_type()) {
-    op = share::ObTenantRoleTransitionOp::FAILOVER_TO_PRIMARY;
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected switch role statement", KR(ret), K(stmt));
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(transition_service =
-      share::server_service<share::ObITenantRoleTransitionService>())) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("server role transition service is not initialized", KR(ret), K(stmt));
-  } else if (OB_FAIL(transition_service->execute(op, stmt.is_verify()))) {
-    LOG_WARN("failed to execute server role transition", KR(ret), K(op), K(stmt));
-  }
-  return ret;
+  return ctx.root_command_service().resume_merge();
 }
 
-int ObSetConfigExecutor::execute(ObExecContext &ctx, ObSetConfigStmt &stmt)
+int32_t clear_merge_error(const ObExecContext &ctx) noexcept
 {
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().admin_set_config(
-                 stmt.get_rpc_arg()))) {
-  }
-  return ret;
+  return ctx.root_command_service().clear_merge_error();
 }
 
-int ObSetTPExecutor::execute(ObExecContext &ctx, ObSetTPStmt &stmt)
+int32_t cancel_task(const ObExecContext &ctx, rust::Slice<const uint8_t> id) noexcept
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(ctx.get_local_command_service())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ctx.local_command_service().set_tracepoint(
-                 stmt.get_param()))) {
-  } else {
-    LOG_INFO("set tracepoint locally", K(stmt.get_param()));
-  }
-  return ret;
-}
-
-int ObClearMergeErrorExecutor::execute(ObExecContext &ctx, ObClearMergeErrorStmt &stmt)
-{
-  UNUSED(stmt);
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-  if (OB_ISNULL(task_exec_ctx)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().clear_merge_error())) {
-  }
-  return ret;
-}
-
-
-
-
-
-int ObCancelTaskExecutor::execute(ObExecContext &ctx, ObCancelTaskStmt &stmt)
-{
-  int ret = OB_SUCCESS;
+  char trace_text[OB_TRACE_STAT_BUFFER_SIZE] = {};
   share::ObTaskId task_id;
+  if (id.empty() || id.size() >= sizeof(trace_text)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    std::memcpy(trace_text, id.data(), id.size());
+    if (OB_FAIL(task_id.parse_from_buf(trace_text))
+        || task_id.get_addr().using_ipv6() != (trace_text[0] == 'Z')) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      LOG_INFO("cancel sys task log", K(task_id));
+      auto &local_commands = ctx.local_command_service();
+      ret = ex_rpc::sync_call([&] {
+        return local_commands.cancel_sys_task(task_id);
+      });
+    }
+  }
+  return ret;
+}
+} // namespace command
 
-  LOG_INFO("cancel sys task log", K(stmt.get_task_id()), K(stmt.get_cmd_type()));
+namespace command
+{
+int32_t minor_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept
+{
+  ObMinorFreezeArg arg;
+  arg.tablet_id_ = tablet_id;
+  return ctx.root_command_service().root_minor_freeze(arg);
+}
 
-  query::ObILocalCommandService *local_commands =
-      ctx.get_local_command_service();
-  if (OB_ISNULL(local_commands)) {
+FreezeResult major_freeze(const ObExecContext &ctx) noexcept
+{
+  const int code = ctx.root_command_service().major_freeze();
+  const bool pending = code == OB_FROZEN_INFO_ALREADY_EXIST || code == OB_MAJOR_FREEZE_NOT_FINISHED;
+  LOG_INFO("major freeze request finished", K(code), K(pending));
+  return {pending ? OB_SUCCESS : code, pending};
+}
+
+int32_t tablet_major_freeze(const ObExecContext &ctx, uint64_t tablet_id) noexcept
+{
+  return ctx.root_command_service().tablet_major_freeze(ObTabletID(tablet_id));
+}
+
+int32_t transition_role(TransitionOperation operation, bool verify) noexcept
+{
+  using Transition = share::ObTenantRoleTransitionOp;
+  Transition transition;
+  switch (operation) {
+    case TransitionOperation::Standby: transition = Transition::SWITCHOVER_TO_STANDBY; break;
+    case TransitionOperation::Primary: transition = Transition::SWITCHOVER_TO_PRIMARY; break;
+    case TransitionOperation::Failover: transition = Transition::FAILOVER_TO_PRIMARY; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<share::ObITenantRoleTransitionService>();
+  if (service == nullptr) {
+    ret = OB_NOT_INIT;
+    LOG_WARN("server role transition service is not initialized", KR(ret), K(transition));
+  } else if (OB_FAIL(service->execute(transition, verify))) {
+    LOG_WARN("failed to execute server role transition", KR(ret), K(transition), K(verify));
+  }
+  return ret;
+}
+
+int32_t set_tracepoint(const ObExecContext &ctx, TracepointRequest request) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (ctx.get_local_command_service() == nullptr) {
+    ret = OB_NOT_INIT;
+  } else {
+    ObSetTracepointParam param;
+    param.event_no_ = request.number;
+    param.event_name_ = syntax_text(request.name);
+    param.occur_ = request.occurrence;
+    param.trigger_freq_ = request.frequency;
+    param.error_code_ = request.error;
+    param.cond_ = request.condition;
+    if (OB_FAIL(ctx.local_command_service().set_tracepoint(param))) {
+    } else {
+      LOG_INFO("set tracepoint locally", K(param));
+    }
+  }
+  return ret;
+}
+int32_t write_configuration(const ObExecContext &ctx,
+    rust::Slice<const ConfigurationWrite> updates) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObAdminSetConfigArg arg;
+  for (const auto &update : updates) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    HEAP_VAR(ObAdminSetConfigItem, item) {
+      OZ(item.name_.assign(syntax_text(update.name)));
+      OZ(item.value_.assign(syntax_text(update.value)));
+      OZ(item.comment_.assign(syntax_text(update.comment)));
+      item.is_reset_ = update.reset;
+      OZ(arg.items_.push_back(item));
+    }
+  }
+  OZ(ctx.root_command_service().admin_set_config(arg));
+  return ret;
+}
+} // namespace command
+
+int RustManagementExecutor::execute(ObExecContext &ctx, RustManagementStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  const auto type = stmt.get_stmt_type();
+  const bool cancel = type == stmt::T_CANCEL_TASK;
+  const bool needs_task_context = type == stmt::T_FREEZE || type == stmt::T_ADMIN_MERGE
+      || type == stmt::T_CLEAR_MERGE_ERROR
+      || type == stmt::T_ALTER_SYSTEM_SET_PARAMETER || type == stmt::T_ALTER_SYSTEM_RESET_PARAMETER;
+  if (cancel && ctx.get_local_command_service() == nullptr) {
     ret = OB_ERR_SYS;
     LOG_ERROR("local command service is not bound", K(ret));
-  } else if (OB_FAIL(parse_task_id(stmt.get_task_id(), task_id))) {
-  } else if (OB_FAIL(ex_rpc::sync_call([&]{
-    return local_commands->cancel_sys_task(task_id);
-  }))) {
-  }
-  return ret;
-}
-
-int ObCancelTaskExecutor::parse_task_id(
-    const common::ObString &task_id_str, share::ObTaskId &task_id)
-{
-  int ret = OB_SUCCESS;
-  char task_id_buf[common::OB_TRACE_STAT_BUFFER_SIZE] = "";
-  task_id.reset();
-
-	int n = snprintf(task_id_buf, sizeof(task_id_buf), "%.*s",
-		  task_id_str.length(), task_id_str.ptr());
-	if (n < 0 || n >= sizeof(task_id_buf)) {
-		ret = common::OB_BUF_NOT_ENOUGH;
-	} else if (OB_FAIL(task_id.parse_from_buf(task_id_buf))) {
-		ret = OB_INVALID_ARGUMENT;
-	} else {
-
-	  // double check
-    ObCStringHelper helper;
-	  n = snprintf(task_id_buf, sizeof(task_id_buf), "%s", helper.convert(task_id));
-		if (n < 0 || n >= sizeof(task_id_buf)) {
-		  ret = OB_BUF_NOT_ENOUGH;
-		} else if (0 != task_id_str.case_compare(task_id_buf)) {
-		  ret = OB_INVALID_ARGUMENT;
-		  LOG_WARN("task id is not valid",
-			  K(ret), K(task_id_str), K(task_id_buf), K(task_id_str.length()), K(strlen(task_id_buf)));
-		}
-	}
-	return ret;
-}
-
-int ObResetConfigExecutor::execute(ObExecContext &ctx, ObResetConfigStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx);
-
-  if (OB_ISNULL(task_exec_ctx)) {
+  } else if (needs_task_context && GET_SQL_EXECUTOR_CTX(ctx) == nullptr) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(ctx.root_command_service().admin_set_config(
-                 stmt.get_rpc_arg()))) {
+  } else if (!stmt.request_.has_value()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    const auto result = (*stmt.request_)->execute_management(ctx, OB_TRACE_STAT_BUFFER_SIZE);
+    switch (result.status) {
+      case command::ManagementStatus::ServiceResult:
+        ret = result.service_code;
+        break;
+      case command::ManagementStatus::InvalidTaskId:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case command::ManagementStatus::TaskIdTooLong:
+        ret = OB_BUF_NOT_ENOUGH;
+        break;
+      case command::ManagementStatus::MajorFreezePending:
+        LOG_USER_WARN(OB_FROZEN_INFO_ALREADY_EXIST,
+            "larger frozen_scn already exist, prev merge may not finish");
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
   }
   return ret;
 }
-
 
 } // end namespace sql
 } // end namespace oceanbase

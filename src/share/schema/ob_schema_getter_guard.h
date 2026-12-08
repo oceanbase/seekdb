@@ -26,7 +26,6 @@
 #include "share/schema/ob_routine_info.h"
 #include "share/schema/ob_outline_mgr.h"
 #include "share/schema/ob_ai_model_mgr.h"
-#include "share/schema/graph_schema.h"
 #include "share/schema/ob_objpriv_mysql_schema_struct.h"
 #include "lib/net/ob_sql_tls_info.h"
 
@@ -300,12 +299,6 @@ public:
   // for readonly
   int verify_read_only(const ObStmtNeedPrivs &stmt_need_privs);
   int verify_read_only(const ObCachedStmtNeedPrivs &stmt_need_privs);
-  int is_user_empty_passwd(const ObUserLoginInfo &login_info, bool &is_empty_passwd_account);
-  int check_user_access(const ObUserLoginInfo &login_info,
-                        ObSessionPrivInfo &s_priv,
-                        common::ObIArray<uint64_t> &enable_role_id_array,
-                        const common::ObSqlTlsInfo *tls_info,
-                        const ObUserInfo *&sel_user_info);
   int check_db_access(ObSessionPrivInfo &s_priv,
                       const common::ObIArray<uint64_t> &enable_role_id_array,
                       const common::ObString& database_name);
@@ -462,10 +455,6 @@ public:
                                  const common::ObString &outline_name,
                                  const bool is_format,
                                  const ObOutlineInfo *&outline_info);
-  int get_outline_info_with_signature(const uint64_t database_id,
-                                      const common::ObString &signature,
-                                      const bool is_format,
-                                      const ObOutlineInfo *&outline_info);
   //package
   int check_package_exist(uint64_t database_id,
                           const common::ObString &package_name,
@@ -541,10 +530,6 @@ public:
                        uint64_t routine_id,
                        const ObRoutineInfo *&routine_info);
 
-  int get_outline_info_with_sql_id(const uint64_t database_id,
-                                      const common::ObString &sql_id,
-                                      const bool is_format,
-                                      const ObOutlineInfo *&outline_info) ;
   // mock_fk_parent_table begin
   int get_mock_fk_parent_table_ids_in_database(const uint64_t database_id,
                                                ObIArray<uint64_t> &mock_fk_parent_table_ids);
@@ -622,11 +607,6 @@ public:
                                        ObIArray<const ObObjMysqlPriv *> &obj_privs,
                                        bool reset_flag);
 
-  int get_graph_schema(uint64_t graph_id, const GraphSchema *&schema);
-  int get_graph_schema(uint64_t database_id, const common::ObString &name,
-                       const GraphSchema *&schema);
-  int get_graph_schemas(common::ObIArray<const GraphSchema *> &schemas);
-
   // ai function
   int get_ai_model_schema(
                           const uint64_t ai_model_id,
@@ -636,9 +616,6 @@ public:
                           const ObString &ai_model_name,
                           const ObAiModelSchema *&ai_model_schema);
 private:
-  int check_ssl_access(const ObUserInfo &user_info,
-                       const common::ObSqlTlsInfo *tls_info);
-  int check_ssl_invited_cn(const common::ObSqlTlsInfo *tls_info);
   int check_db_priv(const ObSessionPrivInfo &session_priv,
                     const common::ObIArray<uint64_t> &enable_role_id_array,
                     const common::ObString &db,
@@ -739,7 +716,6 @@ private:
                                           const common::ObIArray<uint64_t> &enable_role_id_array,
                                           const ObNeedPrivView &table_need_priv,
                                           const ObPrivMgr &priv_mgr);
-  int check_activate_all_role_var(bool &activate_all_role);
 private:
   common::ObArenaAllocator local_allocator_;
   ObMultiVersionSchemaService *schema_service_;

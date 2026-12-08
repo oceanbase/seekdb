@@ -28,6 +28,7 @@ class ObISQLClient;
 }
 namespace share
 {
+class BootstrapCatalogFields;
 namespace schema
 {
 class ObDatabaseSchema;
@@ -38,6 +39,8 @@ public:
   ObDatabaseSqlService(ObSchemaService &schema_service)
     : ObDDLSqlService(schema_service) {}
   virtual ~ObDatabaseSqlService() {}
+
+  static int gen_bootstrap_fields(const ObDatabaseSchema &database, BootstrapCatalogFields &fields);
 
   virtual int insert_database(const ObDatabaseSchema &database_schema,
                               common::ObISQLClient &sql_client,

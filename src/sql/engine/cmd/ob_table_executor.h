@@ -62,6 +62,8 @@ class ObCreateTableStmt;
 class ObTableStmt;
 class ObExprRegexpSessionVariables;
 
+namespace command { struct CreateTableExecutionAdapter; }
+
 class ObCreateTableExecutor
 {
   class ObInsSQLPrinter : public ObISqlPrinter
@@ -91,9 +93,8 @@ public:
   virtual ~ObCreateTableExecutor();
   int execute(ObExecContext &ctx, ObCreateTableStmt &stmt);
   int set_index_arg_list(ObExecContext &ctx, ObCreateTableStmt &stmt);
-  int execute_ctas(ObExecContext &ctx, ObCreateTableStmt &stmt);
 private:
-  int prepare_stmt(ObCreateTableStmt &stmt, const ObSQLSessionInfo &my_session, ObString &create_table_name);
+  friend struct command::CreateTableExecutionAdapter;
   int prepare_ins_arg(ObCreateTableStmt &stmt,
                       const ObSQLSessionInfo *my_session,
                       ObSchemaGetterGuard *schema_guard,
@@ -104,6 +105,8 @@ private:
 };
 
 class ObAlterTableStmt;
+namespace command { struct AlterTableExecutionAdapter; }
+
 class ObAlterTableExecutor
 {
 public:
@@ -111,35 +114,7 @@ public:
   virtual ~ObAlterTableExecutor();
   int execute(ObExecContext &ctx, ObAlterTableStmt &stmt);
 private:
-  static const int64_t TIME_INTERVAL_PER_PART_US = 50 * 1000; // 50ms
-  static const int64_t MAX_WAIT_CHECK_SCHEMA_VERSION_INTERVAL_US = 120LL * 1000000LL; // 120s
-  static const int64_t MIN_WAIT_CHECK_SCHEMA_VERSION_INTERVAL_US = 20LL * 1000000LL; // 20s
-  static const int64_t WAIT_US = 500 * 1000; // 500ms
-  static const int64_t GET_ASSOCIATED_SNAPSHOT_TIMEOUT = 9000000LL; // 9s
-  int check_constraint_validity(ObExecContext &ctx,
-      obcall::ObAlterTableArg &alter_table_arg,
-      common::ObIAllocator &allocator,
-      obcall::ObAlterTableRes &res,
-      ObString first_stmt,
-      const bool need_modify_notnull_validate);
-
-  int alter_table_rpc_v2(
-      obcall::ObAlterTableArg &alter_table_arg,
-      obcall::ObAlterTableRes &res,
-      common::ObIAllocator &allocator,
-      ObSQLSessionInfo *my_session,
-      query::ObIRootCommandService &root_commands,
-      query::ObIQueryRuntimeEnvironment &runtime_environment,
-      query::ObILocalCommandService &local_commands);
-
-  int alter_table_exchange_partition_rpc(
-      obcall::ObExchangePartitionArg &exchange_partition_arg,
-      obcall::ObAlterTableRes &res,
-      ObSQLSessionInfo *my_session,
-      query::ObIRootCommandService &root_commands);
-
-  int need_check_constraint_validity(obcall::ObAlterTableArg &alter_table_arg, bool &need_check);
-
+  friend struct command::AlterTableExecutionAdapter;
 
   int check_alter_partition(
       ObExecContext &ctx,
@@ -199,85 +174,18 @@ private:
   //DISALLOW_COPY_AND_ASSIGN(ObAlterTableExecutor);
 };
 
-class ObDropTableStmt;
-class ObDropTableExecutor
+class TableMutationStmt;
+class TableMutationExecutor
 {
 public:
-  ObDropTableExecutor();
-  virtual ~ObDropTableExecutor();
-  int execute(ObExecContext &ctx, ObDropTableStmt &stmt);
-private:
+  int execute(ObExecContext &ctx, TableMutationStmt &stmt);
 };
 
-class ObRenameTableStmt;
-class ObRenameTableExecutor
+class TableCopyStmt;
+class TableCopyExecutor
 {
 public:
-  ObRenameTableExecutor();
-  virtual ~ObRenameTableExecutor();
-  int execute(ObExecContext &ctx, ObRenameTableStmt &stmt);
-private:
-
-};
-
-class ObTruncateTableStmt;
-class ObTruncateTableExecutor
-{
-public:
-  ObTruncateTableExecutor();
-  virtual ~ObTruncateTableExecutor();
-  int execute(ObExecContext &ctx, ObTruncateTableStmt &stmt);
-};
-
-class ObCreateTableLikeStmt;
-class ObCreateTableLikeExecutor
-{
-public:
-  ObCreateTableLikeExecutor();
-  virtual ~ObCreateTableLikeExecutor();
-  int execute(ObExecContext &ctx, ObCreateTableLikeStmt &stmt);
-private:
-
-};
-
-class ObForkTableStmt;
-class ObForkTableExecutor
-{
-public:
-  ObForkTableExecutor();
-  virtual ~ObForkTableExecutor();
-  int execute(ObExecContext &ctx, ObForkTableStmt &stmt);
-private:
-
-};
-
-class ObRecyclebinRestoreTableStmt;
-class ObRecyclebinRestoreTableExecutor
-{
-public:
-  ObRecyclebinRestoreTableExecutor() {}
-  virtual ~ObRecyclebinRestoreTableExecutor() {}
-  int execute(ObExecContext &ctx, ObRecyclebinRestoreTableStmt &stmt);
-private:
-};
-
-class ObPurgeTableStmt;
-class ObPurgeTableExecutor
-{
-public:
-  ObPurgeTableExecutor() {}
-  virtual ~ObPurgeTableExecutor() {}
-  int execute(ObExecContext &ctx, ObPurgeTableStmt &stmt);
-private:
-};
-
-class ObOptimizeTableStmt;
-class ObOptimizeTableExecutor
-{
-public:
-  ObOptimizeTableExecutor() = default;
-  virtual ~ObOptimizeTableExecutor() = default;
-  int execute(ObExecContext &ctx, ObOptimizeTableStmt &stmt);
+  int execute(ObExecContext &ctx, TableCopyStmt &stmt);
 };
 
 } //end namespace sql

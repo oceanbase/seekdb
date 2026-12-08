@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_
 #define OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_ 1
 #include "sql/resolver/ob_stmt_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include <inttypes.h>
 #include "sql/resolver/ob_resolver_utils.h"
 #include "lib/hash/ob_placement_hashset.h"
@@ -39,8 +40,38 @@ struct ObObjCastParams;
 
 namespace sql
 {
+namespace command {
+enum class IndexKeyDiagnostic : uint8_t;
+enum class IndexNameStatus : uint8_t;
+struct ColumnAttributeAdapter;
+struct BoundColumnDeclaration;
+struct BoundColumnName;
+struct ColumnBindingFacts;
+struct BoundDefaultValue;
+struct BoundScalarOption;
+struct BoundIndexOptions;
+struct BoundIndexOption;
+enum class IndexForm : uint8_t;
+enum class IndexDomainDiagnostic : uint8_t;
+struct SpatialIndexColumn;
+enum class IndexStorage : uint8_t;
+struct DdlParallelHint;
+struct TableCompressorName;
+struct BoundJsonStorage;
+struct BoundEnumSetMember;
+struct BoundForeignKey;
+struct BoundPartition;
+struct PartitionFunctionBinder;
+struct PartitionElementWriter;
+struct DefaultPartitionElementWriter;
+enum class DefaultPartitionElementKind : uint8_t;
+struct BoundPartitionLevel;
+struct BoundPartitionElement;
+struct SubpartitionElementsPlan;
+struct PrimaryKeyTypeFacts;
+enum class PrimaryKeyDiagnostic : uint8_t;
+}
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
-typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
 struct PartitionInfo
 {
   share::schema::ObPartitionLevel part_level_;
@@ -107,23 +138,9 @@ struct ObDefaultValueRes
   common::ObObjParam &value_;
 };
 
-class ObDDLResolver : public ObStmtResolver
+class ObDDLResolver : public ObStmtResolver, public DdlSchemaUtils
 {
 public:
-  enum INDEX_TYPE {
-    NOT_SPECIFIED = 0,
-    LOCAL_INDEX = 1,
-    GLOBAL_INDEX = 2
-  };
-  enum INDEX_KEYNAME {
-    NORMAL_KEY = 0,
-    UNIQUE_KEY = 1,
-    SPATIAL_KEY = 2,
-    FTS_KEY = 3,
-    MULTI_KEY = 4,
-    MULTI_UNIQUE_KEY = 5,
-    VEC_KEY = 6,
-  };
   enum COLUMN_NODE {
     COLUMN_REF_NODE = 0,
     COLUMN_TYPE_NODE,
@@ -136,9 +153,6 @@ public:
     OB_ORGANIZATION_MAX
   };
 
-  static const int64_t MAX_PROGRESSIVE_MERGE_NUM = 100;
-  static const int64_t MIN_BLOCK_SIZE = 1024;
-  static const int64_t MAX_BLOCK_SIZE = 1048576;
   static const int64_t DEFAULT_TABLE_DOP = 1;
   explicit ObDDLResolver(ObResolverParams &params);
   virtual ~ObDDLResolver();
@@ -158,171 +172,38 @@ public:
       ObIArray<ObPartitionResolveResult> &resolve_results,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
-  static int check_text_length(ObCharsetType cs_type, ObCollationType co_type,
-                               const char *name, ObObjType &type,
-                               int32_t &length,
-                               bool need_rewrite_length,
-                               const bool is_byte_length = false);
-  static int rewrite_text_length_mysql(ObObjType &type, int32_t &length);
   // check whether the column is allowed to be primary key.
-  int check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema);
-  static bool is_valid_prefix_key_type(
-      const common::ObObjTypeClass column_type_class);
-  static int check_prefix_key(
+  static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
+  static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
+  static int check_index_prefix(
       const int32_t prefix_len,
-      const share::schema::ObColumnSchemaV2 &column_schema);
+      const share::schema::ObColumnSchemaV2 &column_schema, bool generated = false);
   int resolve_default_value(
       const peg::Node &node,
       ObDefaultValueRes &resolve_res);
-  int resolve_sign_in_default_value(
-      const peg::DefaultExpression &syntax, ObDefaultValueRes &resolve_res);
-  static int check_and_fill_column_charset_info(
-      share::schema::ObColumnSchemaV2 &column,
-      const common::ObCharsetType table_charset_type,
-      const common::ObCollationType table_collation_type);
-  static int check_string_column_length(
-      const share::schema::ObColumnSchemaV2 &column,
-      const bool is_prepare_stage=false);
-  static int check_default_value_length(
-      const share::schema::ObColumnSchemaV2 &column,
-      common::ObObj &default_value);
-  static int cast_default_value(
-      ObSQLSessionInfo *session_info,
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfo *tz_info,
-      common::ObIAllocator &allocator,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      const ObSQLMode sql_mode);
-  static int print_expr_to_default_value(ObRawExpr &expr,
-                                         share::schema::ObColumnSchemaV2 &column,
-                                         ObSchemaChecker *schema_checker,
-                                         const common::ObTimeZoneInfo *tz_info);
-  static int init_empty_session(const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                const ObLocalSessionVar *local_session_var,
-                                common::ObIAllocator &allocator,
-                                share::schema::ObTableSchema &table_schema,
-                                const ObSQLMode sql_mode,
-                                ObSchemaChecker *schema_checker,
-                                ObSQLSessionInfo &session_info);
-  static int reformat_generated_column_expr(ObObj &default_value,
-                                            const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                            const ObLocalSessionVar &local_session_var,
-                                            common::ObIAllocator &allocator,
-                                            share::schema::ObTableSchema &table_schema,
-                                            share::schema::ObColumnSchemaV2 &column,
-                                            const ObSQLMode sql_mode,
-                                            ObSchemaChecker *schema_checker);
-  static int resolve_generated_column_expr(
-      ObString &expr_str,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      ObRawExpr *&expr,
-      ObRawExprFactory &expr_factory,
-      bool coltype_not_defined = false);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const ObLocalSessionVar *local_session_var,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      share::schema::ObColumnSchemaV2 *hidden_col = NULL);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const ObLocalSessionVar *local_session_var,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      bool coltype_not_defined = false);
-  static int check_default_value(
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      common::ObIAllocator &allocator,
-      share::schema::ObTableSchema &table_schema,
-      ObIArray<share::schema::ObColumnSchemaV2 *> &resolved_cols,
-      share::schema::ObColumnSchemaV2 &column_schema,
-      ObIArray<ObString> &gen_col_expr_arr,
-      const ObSQLMode sql_mode,
-      ObSQLSessionInfo *session_info,
-      ObSchemaChecker *schema_checker,
-      common::ObISrsProvider *srs_provider,
-      common::ObILobReadService *lob_read_service,
-      bool coltype_not_defined = false);
-  static int calc_default_value(
-      share::schema::ObColumnSchemaV2 &column_schema,
-      common::ObObj &default_value,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      common::ObIAllocator &allocator);
   static int ob_add_ddl_dependency(const uint64_t schema_id,
                                    const ObSchemaType schema_type,
                                    const int64_t schema_version,
                                    obcall::ObDDLArg &ddl_arg);
   static int ob_add_ddl_dependency(const pl::ObPLDependencyTable & dependency_table,
                                    obcall::ObDDLArg &ddl_arg);
-  static int adjust_string_column_length_within_max(
-      share::schema::ObColumnSchemaV2 &column);
-  static int adjust_number_decimal_column_accuracy_within_max(share::schema::ObColumnSchemaV2 &column);
-  static int fill_column_with_subschema(const ObRawExpr &expr,
-                                        sql::ObSQLSessionInfo &session_info,
-                                        share::schema::ObColumnSchemaV2 &column);
 
-  // { used for enum and set
-  int fill_extended_type_info(
-      const peg::Node &type_node,
-      share::schema::ObColumnSchemaV2 &column);
-  int check_extended_type_info(
-      share::schema::ObColumnSchemaV2 &column,
-      ObSQLMode sql_mode);
-  static int calc_enum_or_set_data_length(
-      const ObIArray<common::ObString> &type_info,
-      const ObCollationType &collation_type,
-      const ObObjType &type,
-      int32_t &length);
-  static int calc_enum_or_set_data_length(
-      share::schema::ObColumnSchemaV2 &column);
   static int check_type_info_incremental_change(
       const share::schema::ObColumnSchemaV2 &ori_schema,
       const share::schema::ObColumnSchemaV2 &new_schema,
       bool &is_incremental);
-  static int cast_enum_or_set_default_value(
-      const share::schema::ObColumnSchemaV2 &column,
-      common::ObObjCastParams &params, common::ObObj &def_val);
-  int check_partition_name_duplicate(rust::Slice<const peg::Node> elements);
-  static int check_text_column_length_and_promote(share::schema::ObColumnSchemaV2 &column,
-                                                  int64_t table_id,
-                                                  const bool is_byte_length = false);
+  int check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements);
   // this func is for compatibility, the row_store_type of OB_STORE_FORMAT_COMPRESSED_MYSQL
   static int get_row_store_type(const ObStoreFormatType store_format, ObRowStoreType &row_store_type);
 
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> IndexNameSet;
-  int generate_index_name(ObString &index_name, IndexNameSet &current_index_name_set, const common::ObString &first_col_name);
-  int resolve_range_partition_elements(rust::Slice<const peg::Node> elements,
-                                       const bool is_subpartition,
-                                       const share::schema::ObPartitionFuncType part_type,
-                                       const int64_t expr_num,
-                                       common::ObIArray<ObRawExpr *> &range_value_exprs,
-                                       common::ObIArray<share::schema::ObPartition> &partitions,
-                                       common::ObIArray<share::schema::ObSubPartition> &subpartitions);
+  int select_generated_index_name(ObString &index_name, const IndexNameSet &names,
+      const ObString &first_column, bool functional);
+  static int check_inline_index_name(const ObString &name, const IndexNameSet &names);
+  int check_index_name(const ObString &name) const;
    int resolve_partition_hash_or_key(
        ObPartitionedStmt *stmt,
-       const peg::Node &node,
+       const command::BoundPartition &partition,
        const bool is_subpartition,
        share::schema::ObTableSchema &table_schema);
   int check_column_in_foreign_key(const share::schema::ObTableSchema &table_schema,
@@ -334,6 +215,8 @@ public:
       const ObReducedVisibleColSet &drop_column_names_set,
       ObAlterTableStmt *alter_table_stmt);
 
+  static int find_foreign_key_index_dependency(const share::schema::ObTableSchema &table_schema,
+      const share::schema::ObTableSchema &index_schema, common::ObString &index_name, bool &required);
   int check_index_columns_equal_foreign_key(const share::schema::ObTableSchema &table_schema,
                                             const share::schema::ObTableSchema &index_table_schema);
   static bool is_ids_match(const common::ObIArray<uint64_t> &src_list, const common::ObIArray<uint64_t> &dest_list);
@@ -342,12 +225,10 @@ public:
                                         ObSchemaChecker &schema_checker,
                                         bool &has_other_indexes_on_same_cols);
 
-  int resolve_partition_node(ObPartitionedStmt *stmt,
-                             const peg::Node &part_node,
-                             share::schema::ObTableSchema &table_schema);
-  int resolve_subpartition_option(ObPartitionedStmt *stmt,
-                                  const peg::Node &subpart_node,
-                                  share::schema::ObTableSchema &table_schema);
+  int apply_partition(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                      share::schema::ObTableSchema &table_schema);
+  int apply_partition_level(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                            bool is_subpartition, share::schema::ObTableSchema &table_schema);
   // @param [in] resolved_cols the columns which have been resolved in alter table, default null
   int resolve_spatial_index_constraint(
       const share::schema::ObTableSchema &table_schema,
@@ -371,21 +252,25 @@ public:
   int resolve_fts_index_constraint(
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value);
-  int resolve_multivalue_index_constraint(
-      const share::schema::ObColumnSchemaV2 &column_schema,
-      const int64_t index_keyname_value);
   int resolve_vec_index_constraint(
       const share::schema::ObTableSchema &table_schema,
       ObSchemaChecker &schema_checker,
       const common::ObString &column_name,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
   int resolve_vec_index_constraint(
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
 protected:
-  static INDEX_KEYNAME index_keyname(peg::IndexKind kind);
+  static int report_index_domain_error(command::IndexDomainDiagnostic diagnostic, const common::ObString &name);
+  int apply_spatial_index_column(int64_t declared, const command::SpatialIndexColumn &column,
+      const common::ObString &name);
+  int validate_functional_index_key(int64_t declared, const ObRawExpr &expr, bool inline_index);
+  static INDEX_KEYNAME index_keyname(command::IndexForm form);
+  static int index_form(INDEX_KEYNAME key, command::IndexForm &form);
+  static share::schema::ObIndexType index_storage_type(command::IndexStorage storage);
+  int bind_index_key_expression(const common::ObString &spelling, bool explicit_direction, bool &multivalue);
   static int append_vec_hnsw_args(
       const ObPartitionResolveResult &resolve_result,
       const obcall::ObCreateIndexArg &index_arg,
@@ -416,8 +301,7 @@ protected:
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
 
-  int resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema);
-  int calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism);
+  int apply_parallel_hint(command::DdlParallelHint hint, ObDDLStmt &stmt, uint64_t table_dop);
   int deep_copy_str(const common::ObString &src, common::ObString &dest);
   int set_vec_column_name(
       const common::ObString &column_name);
@@ -425,59 +309,35 @@ protected:
       const common::ObString &table_name);
   int set_database_name(
       const common::ObString &database_name);
-  int resolve_table_options(
-      rust::Slice<const peg::Node> options,
-      bool is_index_option);
-  int resolve_table_option(
-      const peg::Node &option,
-      const bool is_index_option);
-  int resolve_json_storage(const peg::Node &node);
-  int resolve_storage_chunk(share::schema::ObColumnSchemaV2 &column, const peg::Node &node);
-  int resolve_column_definition_ref(
-      share::schema::ObColumnSchemaV2 &column,
-      const peg::Node &node,
-      bool is_resolve_for_alter_table);
+  int apply_index_options(const command::BoundIndexOptions &options);
+  int apply_index_option(const command::BoundIndexOption &option);
+  int apply_json_storage(const command::BoundJsonStorage &storage);
   int resolve_column_name(common::ObString &col_name, const peg::Node *node);
-  int resolve_column_name(share::schema::ObColumnSchemaV2 &column, const peg::Node &node);
-  int resolve_column_definition(
+  command::ColumnBindingFacts column_binding_facts(bool disallow_invisible) const;
+  int apply_column_name(common::ObString &column, const command::BoundColumnName &name);
+  int apply_column_name(share::schema::ObColumnSchemaV2 &column, const command::BoundColumnName &name);
+  int apply_origin_column_name(share::schema::AlterColumnSchema &column,
+                               const command::BoundColumnName &name);
+  int apply_column_definition(
       share::schema::ObColumnSchemaV2 &column,
-      const peg::Node &node,
-      ObColumnResolveStat &reslove_stat,
-      bool &is_modify_column_visibility,
-      common::ObString &pk_name,
-      const ObTableSchema &table_schema,
-      const bool unused_flag = false,
-      const bool is_create_table_as = false,
-      const bool allow_has_default = true);
+      const command::BoundColumnDeclaration &bound,
+      int session_status,
+      ObColumnResolveStat &resolve_stat);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
-  int resolve_normal_column_attribute_constr_not_null(ObColumnSchemaV2 &column,
-                                                      const peg::Node &attribute,
-                                                      ObColumnResolveStat &resolve_stat);
-  int resolve_normal_column_attribute_constr_default(ObColumnSchemaV2 &column,
-                                                     const peg::Node &attribute,
-                                                     ObColumnResolveStat &resolve_stat,
-                                                     ObObjParam& default_value,
-                                                     bool& is_set_cur_default);
-  int resolve_normal_column_attribute_constr_null(ObColumnSchemaV2 &column,
-                                                  ObColumnResolveStat &resolve_stat);
-  int resolve_normal_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                      rust::Slice<const peg::Node> attributes,
-                                      ObColumnResolveStat &reslove_stat,
-                                      common::ObString &pk_name,
-                                      bool &is_modify_column,
-                                      bool &is_modify_column_visibility,
-                                      const bool allow_has_default = true);
-  int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
-                                                 const peg::Node &attribute,
-                                                 ObCreateTableStmt *create_table_stmt);
-
-  int resolve_generated_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                         rust::Slice<const peg::Node> attributes,
-                                         ObColumnResolveStat &reslove_stat);
-  int resolve_srid_node(share::schema::ObColumnSchemaV2 &column,
-                        const peg::Node &node);
-  int check_skip_index(share::schema::ObTableSchema &table_schema);
-  int resolve_lob_inrow_threshold(const peg::Node &option, const bool is_index_option);
+  friend struct command::ColumnAttributeAdapter;
+  friend struct command::PartitionFunctionBinder;
+  friend struct command::PartitionElementWriter;
+  friend struct command::DefaultPartitionElementWriter;
+  int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
+  int apply_column_attributes(share::schema::ObColumnSchemaV2 &column,
+                              rust::Slice<const peg::Node> attributes,
+                              ObColumnResolveStat &resolve_stat, bool generated);
+  int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
+  int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
+  int validate_table_option_target();
+  int apply_bound_scalar_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
+  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
+  static rust::Slice<const command::TableCompressorName> table_option_compressors();
 
 
   virtual int add_storing_column(
@@ -495,12 +355,12 @@ protected:
       const common::ObString &table_name);
   int resolve_partition_range(
       ObPartitionedStmt *stmt,
-      const peg::Node &node,
+      const command::BoundPartition &partition,
       const bool is_subpartition,
       share::schema::ObTableSchema &table_schema);
   int resolve_partition_list(
       ObPartitionedStmt *stmt,
-      const peg::Node &node,
+      const command::BoundPartition &partition,
       const bool is_subpartition,
       share::schema::ObTableSchema &table_schema);
     static int resolve_part_func(
@@ -512,67 +372,26 @@ protected:
       common::ObIArray<common::ObString> &partition_keys);
     int set_partition_option_to_schema(
       share::schema::ObTableSchema &table_schema);
-  int build_partition_key_info(
-      share::schema::ObTableSchema &table_schema,
-      common::ObSEArray<ObString, 4> &partition_keys,
-      const share::schema::ObPartitionFuncType &part_func_type);
+  int bind_implicit_partition_keys(
+      const share::schema::ObTableSchema &table_schema, common::ObIArray<common::ObString> &partition_keys);
   int set_partition_keys(
       share::schema::ObTableSchema &table_schema,
       common::ObIArray<common::ObString> &partition_keys,
       bool is_subpart);
-    int resolve_enum_or_set_column(
-      const peg::Node *type_node,
-      share::schema::ObColumnSchemaV2 &column);
-    int resolve_collection_column(
-      const peg::Node *type_node,
+  int resolve_enum_or_set_column(
+      rust::Slice<const command::BoundEnumSetMember> members,
       share::schema::ObColumnSchemaV2 &column);
 
-
-  static int is_gen_col_with_udf(const ObTableSchema &table_schema,
-                                 const ObRawExpr *col_expr,
-                                 bool &res);
-
-  int resolve_range_value_exprs(rust::Slice<const peg::Node> values,
-                                const share::schema::ObPartitionFuncType part_type,
-                                const common::ObString &partition_name,
-                                common::ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_index_partition_node(
-      const peg::Node &index_partition_node,
+  int apply_index_partition(
+      const command::BoundPartition &partition,
       ObCreateIndexStmt *crt_idx_stmt);
-  int check_key_cover_partition_keys(
-      const bool is_range_part,
-      const common::ObPartitionKeyInfo &part_key_info,
-      share::schema::ObTableSchema &index_schema);
-  int check_key_cover_partition_column(
-      ObCreateIndexStmt *crt_idx_stmt,
-      share::schema::ObTableSchema &index_schema);
-  int generate_global_index_schema(
-      ObCreateIndexStmt *crt_idx_stmt);
-  int do_generate_global_index_schema(
-      obcall::ObCreateIndexArg &create_index_arg,
-      share::schema::ObTableSchema &table_schema);
-  int resolve_check_constraint_node(
-      const peg::Node &cst_node,
-      common::ObIArray<share::schema::ObConstraint> &csts,
-      const share::schema::ObColumnSchemaV2 *column_schema = NULL);
-  int resolve_foreign_key(rust::Slice<const peg::Node> elements, common::ObArray<int> &node_position_list);
-  int resolve_foreign_key_node(
-      const peg::Node &node,
-      obcall::ObCreateForeignKeyArg &arg,
-      bool is_alter_table = false);
-  int resolve_foreign_key_columns(rust::Slice<const peg::Node> names, common::ObIArray<common::ObString> &columns);
-  int resolve_foreign_key_options(rust::Slice<const peg::Node> options,
-                                  share::schema::ObReferenceAction &update_action,
-                                  share::schema::ObReferenceAction &delete_action);
-  int resolve_foreign_key_name(const peg::Node *name,
-                               common::ObString &foreign_key_name,
-                               ObNameGeneratedType &name_generated_type);
-  int check_foreign_key_reference(
-      obcall::ObCreateForeignKeyArg &arg,
-      bool is_alter_table = false,
-      const share::schema::ObColumnSchemaV2 *column = NULL);
-  int create_fk_cons_name_automatically(ObString &foreign_key_name);
+  int apply_check_constraint(const peg::Node &expression, const common::ObString &name, bool generated, bool enforced,
+      common::ObIArray<share::schema::ObConstraint> &constraints, const share::schema::ObColumnSchemaV2 *column);
+  int apply_foreign_key(const command::BoundForeignKey &key,
+                        obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
+  int bind_foreign_key_name(const command::BoundForeignKey &key,
+                            obcall::ObCreateForeignKeyArg &arg);
+  int bind_foreign_key_parent(obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
   int resolve_not_null_constraint_node(share::schema::ObColumnSchemaV2 &column);
   static int add_not_null_constraint(share::schema::ObColumnSchemaV2 &column,
                               const common::ObString &cst_name,
@@ -580,145 +399,57 @@ protected:
                               share::schema::ObConstraint &cst,
                               common::ObIAllocator &allocator,
                               ObStmt *stmt);
-  int create_name_for_empty_partition(const bool is_subpartition,
-                                      ObIArray<share::schema::ObPartition> &partitions,
-                                      ObIArray<share::schema::ObSubPartition> &subpartitions);
-  template <typename PARTITION>
-  int create_name_for_empty_partition(ObIArray<PARTITION> &partitions);
-  template <typename PARTITION>
-  int check_partition_name_valid(const ObIArray<PARTITION> &partitions,
-                                 const common::ObString &part_name_str,
-                                 bool &is_valid);
   bool is_column_exists(ObIArray<share::schema::ObColumnNameWrapper> &sort_column_array,
                         share::schema::ObColumnNameWrapper &column_key,
                         bool check_prefix_len);
 
-  inline bool is_hash_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::HashPartition == type || peg::NodeKind::KeyPartition == type;
-  }
-  inline bool is_range_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::RangePartition == type || peg::NodeKind::RangeColumnsPartition == type;
-  }
-  inline bool is_list_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::ListPartition == type || peg::NodeKind::ListColumnsPartition == type;
-  }
-
+  int prepare_subpartition(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                           share::schema::ObTableSchema &table_schema);
   int resolve_individual_subpartition(ObPartitionedStmt *stmt,
-                                      rust::Slice<const peg::Node> elements,
-                                      const peg::Node &subpart_node,
-                                      share::schema::ObTableSchema &table_schema,
-                                      bool &force_template);
+                                      const command::BoundPartitionLevel &definition,
+                                      share::schema::ObTableSchema &table_schema);
 
   int resolve_subpartition_elements(ObPartitionedStmt *stmt,
-                                    rust::Slice<const peg::Node> elements,
+                                    const rust::Vec<command::BoundPartitionElement> &elements,
                                     share::schema::ObTableSchema &table_schema,
-                                    share::schema::ObPartition *partition);
+                                    share::schema::ObPartition *partition,
+                                    bool alter_add = false);
 
-  int resolve_partition_element(const peg::PartitionElement &definition,
+  int resolve_partition_element(const command::BoundPartitionElement &definition,
                              ObString &partition_name,
                              share::schema::ObBasePartition &partition);
 
-  int resolve_hash_or_key_partition_basic_infos(const peg::Node &node,
-                                                bool is_subpartition,
-                                                share::schema::ObTableSchema &table_schema,
-                                                share::schema::ObPartitionFuncType &part_func_type,
-                                                ObString &func_expr_name);
+  int bind_partition_function(const command::BoundPartitionLevel &definition,
+                              bool is_subpartition,
+                              share::schema::ObTableSchema &table_schema,
+                              share::schema::ObPartitionFuncType &part_func_type,
+                              ObString &func_expr_name,
+                              ObIArray<ObRawExpr *> *part_func_exprs = nullptr);
 
-  int resolve_range_partition_basic_infos(const peg::Node &node,
+  int bind_partition_elements(ObPartitionedStmt *stmt,
+                              const rust::Vec<command::BoundPartitionElement> &elements,
+                              share::schema::ObTableSchema &table_schema,
+                              share::schema::ObPartitionFuncType part_type,
+                              bool is_subpartition,
+                              share::schema::ObPartition *parent = nullptr,
+                              const ObIArray<ObRawExpr *> *part_func_exprs = nullptr,
+                              ObIArray<ObRawExpr *> *value_exprs = nullptr);
+
+  int generate_default_partition_elements(ObPartitionedStmt *stmt,
+                                          share::schema::ObTableSchema &table_schema,
+                                          command::DefaultPartitionElementKind kind,
                                           bool is_subpartition,
-                                          share::schema::ObTableSchema &table_schema,
-                                          share::schema::ObPartitionFuncType &part_func_type,
-                                          ObString &func_expr_name,
-                                          ObIArray<ObRawExpr*> &part_func_exprs);
+                                          int64_t count,
+                                          share::schema::ObPartition *parent = nullptr,
+                                          int64_t width = 0,
+                                          ObIArray<ObRawExpr *> *values = nullptr);
 
-  int resolve_list_partition_basic_infos(const peg::Node &node,
-                                         bool is_subpartition,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartitionFuncType &part_func_type,
-                                         ObString &func_expr_name,
-                                         ObIArray<ObRawExpr*> &part_func_exprs);
-
-  int resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                      rust::Slice<const peg::Node> elements,
-                                      share::schema::ObTableSchema &table_schema);
-
-  int resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                         rust::Slice<const peg::Node> elements,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartition *partition);
-
-  int resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                       rust::Slice<const peg::Node> elements,
-                                       share::schema::ObTableSchema &table_schema,
-                                       const share::schema::ObPartitionFuncType part_type,
-                                       const ObIArray<ObRawExpr *> &part_func_exprs,
-                                       ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                          rust::Slice<const peg::Node> elements,
-                                          share::schema::ObTableSchema &table_schema,
-                                          share::schema::ObPartition *partition,
-                                          const share::schema::ObPartitionFuncType part_type,
-                                          const ObIArray<ObRawExpr *> &part_func_exprs,
-                                          ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_list_partition_elements(ObPartitionedStmt*stmt,
-                                      rust::Slice<const peg::Node> elements,
-                                      share::schema::ObTableSchema &table_schema,
-                                      const share::schema::ObPartitionFuncType part_type,
-                                      const ObIArray<ObRawExpr *> &part_func_exprs,
-                                      ObDDLStmt::array_t &list_value_exprs);
-
-  int resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                         rust::Slice<const peg::Node> elements,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartition *partition,
-                                         const share::schema::ObPartitionFuncType part_type,
-                                         const ObIArray<ObRawExpr *> &part_func_exprs,
-                                         ObDDLStmt::array_t &list_value_exprs);
-
-  int resolve_range_partition_value_node(const peg::Node &expr_list_node,
-                                         const ObString &partition_name,
-                                         const share::schema::ObPartitionFuncType part_type,
-                                         const ObIArray<ObRawExpr *> &part_func_exprs,
-                                         ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_list_partition_value_node(const peg::Node &expr_list_node,
-                                        const ObString &partition_name,
-                                        const share::schema::ObPartitionFuncType part_type,
-                                        const ObIArray<ObRawExpr *> &part_func_exprs,
-                                        ObDDLStmt::array_t &list_value_exprs);
-
-  int generate_default_hash_part(const int64_t partition_num,
-                                 share::schema::ObTableSchema &table_schema);
-
-  int generate_default_hash_subpart(ObPartitionedStmt *stmt,
-                                    const int64_t partition_num,
-                                    share::schema::ObTableSchema &table_schema,
-                                    share::schema::ObPartition *partition);
-
-  int generate_default_range_subpart(ObPartitionedStmt *stmt,
-                                     ObTableSchema &table_schema,
-                                     ObPartition *partition,
-                                     ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int generate_default_list_subpart(ObPartitionedStmt *stmt,
-                                    ObTableSchema &table_schema,
-                                    ObPartition *partition,
-                                    ObIArray<ObRawExpr *> &list_value_exprs);
-
+  int finalize_partition_layout(ObPartitionedStmt *stmt,
+                                share::schema::ObTableSchema &table_schema, int64_t max_count);
   int check_and_set_partition_names(ObPartitionedStmt *stmt,
                                     share::schema::ObTableSchema &table_schema);
-  int check_and_set_partition_names(ObPartitionedStmt *stmt,
-                                    share::schema::ObTableSchema &table_schema,
-                                    bool is_subpart);
   int check_and_set_individual_subpartition_names(ObPartitionedStmt *stmt,
                                                   share::schema::ObTableSchema &table_schema);
-  int set_partition_name_in_hashset(const share::schema::ObPartitionNameHashWrapper &partition_name_key, 
-                                    ObPartitionNameSet &partition_name_set);
   int deep_copy_string_in_part_expr(ObPartitionedStmt* stmt);
   int deep_copy_column_expr_name(common::ObIAllocator &allocator, ObIArray<ObRawExpr*> &exprs);
 
@@ -729,14 +460,9 @@ protected:
   // while create table can garentee some table info is behind the index arg, which will not be
   // reset
   void reset_index();
-  static int trim_space_for_default_value(
-      const bool is_char_type,
-      const ObCollationType &collation_type,
-      ObObj &default_value, ObString &str);
   bool is_organization_set_to_heap() { return table_organization_ == ObTableOrganizationType::OB_HEAP_ORGANIZATION; }
   int64_t block_size_;
   int64_t consistency_level_;
-  INDEX_TYPE index_scope_;
   int64_t tablet_size_;
   int64_t pctfree_;
   uint64_t index_attributes_set_;
@@ -788,62 +514,6 @@ private:
   template <typename STMT>
   DISALLOW_COPY_AND_ASSIGN(ObDDLResolver);
 };
-//FIXME:support non-template secondary partitioning
-
-/**
- * @brief create_name_for_empty_partition
- * Automatically name partitions that the user has not explicitly named, with partition names Pnumber
- * number starts from 8192 and increments
- */
-template <typename PARTITION>
-int ObDDLResolver::create_name_for_empty_partition(ObIArray<PARTITION> &partitions)
-{
-  int ret = OB_SUCCESS;
-  int64_t max_part_id = OB_MAX_PARTITION_NUM_MYSQL;
-  common::ObString part_name_str;
-  for (int64_t i = 0; OB_SUCC(ret) && i < partitions.count(); ++i) {
-    PARTITION &part = partitions.at(i);
-    bool is_valid = !part.is_empty_partition_name();
-    while (!is_valid) {
-      char part_name[OB_MAX_PARTITION_NAME_LENGTH];
-      int64_t pos = 0;
-      if (OB_FAIL(databuff_printf(part_name, OB_MAX_PARTITION_NAME_LENGTH,
-          pos, "P%" PRId64 "", max_part_id))) {
-      } else if (FALSE_IT(part_name_str.assign(part_name, static_cast<int32_t>(pos)))) {
-        // never reach
-      } else if (OB_FAIL(check_partition_name_valid(partitions, part_name_str, is_valid))) {
-      } else if (is_valid) {
-        if (OB_FAIL(part.set_part_name(part_name_str))) {
-        } else {
-          part.set_is_empty_partition_name(false);
-          ++max_part_id;
-        }
-      } else {
-        ++max_part_id;
-      }
-    }
-  }
-  return ret;
-}
-
-template <typename PARTITION>
-int ObDDLResolver::check_partition_name_valid(const ObIArray<PARTITION> &partitions,
-                                              const common::ObString &part_name_str,
-                                              bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && i < partitions.count(); ++i) {
-    const PARTITION &part = partitions.at(i);
-    if (part.is_empty_partition_name()) {
-      // do nothing
-    } else if (common::ObCharset::case_insensitive_equal(part.get_part_name(),
-                                                         part_name_str)) {
-      is_valid = false;
-    }
-  }
-  return ret;
-}
 }  // namespace sql
 }  // namespace oceanbase
 #endif /* OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_ */

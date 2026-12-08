@@ -1,0 +1,12 @@
+--error 1064
+ALTER ROLE historical_role IDENTIFIED BY 'not-used';
+--error 1064
+ALTER TRIGGER historical_trigger ENABLE;
+--error 1064
+ALTER SYSTEM FLUSH ILOGCACHE;
+--error 1235
+ALTER SYSTEM REFRESH IO CALIBRATION;
+CREATE VIEW historical_view AS SELECT 1 AS n;
+ALTER VIEW historical_view AS SELECT 2 AS n;
+SELECT n FROM historical_view;
+DROP VIEW historical_view;

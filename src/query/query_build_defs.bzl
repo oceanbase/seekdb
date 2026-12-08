@@ -55,7 +55,6 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/engine/vector/static_check_utils.h",
     "api/query/engine/vector/type_traits.h",
     "api/query/monitor/ob_monitor_node.h",
-    "api/query/ob_i_active_snapshot_service.h",
     "api/query/ob_sql_define.h",
     "api/query/ob_sql_name_service.h",
     "api/query/optimizer/ob_opt_default_stat.h",
@@ -71,7 +70,6 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/engine/expr/ob_item_type.h",
     "api/query/engine/expr/ob_item_type_str.h",
     "api/query/plan_cache/ob_lib_cache_register.h",
-    "api/query/resolver/ob_partition_type_policy.h",
     "api/query/resolver/ob_raw_expr_traits.h",
     "api/query/resolver/ob_schema_lookup.h",
     "api/query/session/ob_deadlock_session.h",
@@ -80,5 +78,4 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/session/ob_local_session_var.h",
     "api/query/session/ob_session_access.h",
     "api/query/session/ob_session_inner_sql.h",
-    "api/query/tablelock/ob_table_lock_runtime.h",
 ]

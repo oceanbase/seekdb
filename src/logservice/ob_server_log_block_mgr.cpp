@@ -19,6 +19,7 @@
 #include "ob_server_log_block_mgr.h"
 #include "share/io_request.h"
 #include "logservice/ob_log_service.h"
+#include "rust/storage/storage-io/include/physical_files.h"
 
 namespace oceanbase
 {
@@ -38,20 +39,8 @@ int ObServerLogBlockMgr::check_clog_directory_is_empty(const char *clog_dir, boo
     return OB_ERR_SYS;
 #endif
   }
-  auto cursor = file_io::directory_entries(*directory);
-  file_io::DirectoryStep entry;
-  file_io::ObservationResult observation;
-  bool empty = true;
-  for (;;) {
-    entry = cursor->next_entry();
-    if (entry.code == file_io::DirectoryStepCode::End) { result = empty; return OB_SUCCESS; }
-    if (entry.code != file_io::DirectoryStepCode::Entry) return OB_IO_ERROR;
-    observation = file_io::inspect_at(*directory, {entry.name.data(), entry.name.size()}, false);
-    if (observation.error.domain != file_io::ErrorDomain::None) return OB_IO_ERROR;
-    if (observation.presence == file_io::Presence::Missing) continue;
-    if (observation.kind == file_io::EntryKind::Link) return OB_IO_ERROR;
-    empty = false;
-  }
+  return directory->is_empty_without_links(result).domain == file_io::ErrorDomain::None
+      ? OB_SUCCESS : OB_IO_ERROR;
 }
 
 ObServerLogBlockMgr::ObServerLogBlockMgr()
@@ -192,3 +181,11 @@ int ObServerLogBlockMgr::get_runtime_log_disk_size_(int64_t &runtime_log_disk_si
 
 } // namespace logservice
 } // namespace oceanbase
+
+namespace oceanbase::storage_io
+{
+int32_t start_primary_redo_pool(logservice::ObServerLogBlockMgr &pool, int64_t bytes) noexcept
+{
+  return pool.start(bytes);
+}
+} // namespace oceanbase::storage_io

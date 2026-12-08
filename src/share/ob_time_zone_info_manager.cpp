@@ -16,36 +16,13 @@
 
 #define USING_LOG_PREFIX SHARE
 #include "ob_time_zone_info_manager.h"
-#include "lib/utility/ob_fast_convert.h"  // ObFastAtoi, previously hidden behind a transitive include(free within lib)
-#include "share/ob_timezone_mgr.h"
-#include "share/ob_sql_client_decorator.h"
+#include "rust/table_access.h"
 
 using namespace oceanbase::share;
 namespace oceanbase
 {
 namespace common
 {
-
-const char *ObTimeZoneInfoManager::FETCH_TZ_INFO_SQL =
-    "SELECT * "
-    "FROM ("
-    "SELECT t1.time_zone_id, t1.inner_tz_id, t1.name, t3.transition_time, t2.offset, t2.is_dst, "
-    "t2.transition_type_id, t2.abbreviation, "
-    "row_number() over (partition by t1.inner_tz_id, t3.transition_time order by t2.transition_type_id) as tran_row_number "
-    "FROM (SELECT time_zone_id, row_number() over (order by time_zone_id) as inner_tz_id, name "
-    "      FROM oceanbase.__all_time_zone_name "
-    "      ORDER BY time_zone_id "
-    ") t1 "
-    "JOIN oceanbase.__all_time_zone_transition_type t2 "
-    "ON t1.time_zone_id = t2.time_zone_id "
-    "LEFT JOIN oceanbase.__all_time_zone_transition t3 "
-    "ON t2.time_zone_id = t3.time_zone_id "
-    "  AND t2.transition_type_id=t3.transition_type_id "
-    ") tz_info WHERE tz_info.tran_row_number = 1 "
-    "ORDER BY tz_info.time_zone_id, tz_info.transition_time ";
-
-const char *ObTimeZoneInfoManager::FETCH_LATEST_TZ_VERSION_SQL =
-  "SELECT value from oceanbase.__all_sys_stat where name = 'current_timezone_version'";
 
 int ObTimeZoneInfoManager::init()
 {
@@ -90,66 +67,19 @@ void ObTimeZoneInfoManager::TaskProcessThread::handle(void *task)
 int ObTimeZoneInfoManager::fetch_time_zone_info()
 {
   int ret = OB_SUCCESS;
+  lib::ObMutexGuard guard(refresh_lock_);
+  const int64_t loaded = get_version();
+  int64_t current_tz_version = loaded;
   if (!inited_ && OB_FAIL(init())) {
-  } else {
-    int64_t current_tz_version = -1;
-    auto &sql_client_retry_weak = sql_proxy_;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sqlclient::ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql_client_retry_weak.read(res, FETCH_LATEST_TZ_VERSION_SQL))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          // timezone_version is not in all_sys_stat, indicating that the upgrade process is ongoing
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        ObString version_str;
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "value", version_str);
-        bool is_valid = false;
-        current_tz_version = ObFastAtoi<int64_t>::atoi(version_str.ptr(),
-            version_str.ptr() + version_str.length(), is_valid);
-        if (!is_valid) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(refresh_time_zone_info(current_tz_version))) {
-    }
-  }
-
-  return ret;
-}
-int ObTimeZoneInfoManager::refresh_time_zone_info(const int64_t current_tz_version)
-{
-  int ret = OB_SUCCESS;
-  if (current_tz_version == last_version_) {
-    // already latest
-  } else if (current_tz_version < last_version_) {
+  } else if (OB_FAIL(fill_tz_info_map(current_tz_version))) {
+  } else if (current_tz_version < loaded) {
     LOG_ERROR("current timezone version is lower than the loaded version",
-      K(current_tz_version), K(last_version_));
-  } else {
-    auto &sql_client_retry_weak = sql_proxy_;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sqlclient::ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql_client_retry_weak.read(res, FETCH_TZ_INFO_SQL))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(fill_tz_info_map(*result, tz_info_map_))) {
-      } else if (OB_FAIL(calc_tz_info_offsets(tz_info_map_))) {
-      } else {
-        last_version_ = current_tz_version;
-        LOG_INFO("successfully refreshed timezone information", K(last_version_),
-                 K(tz_info_map_.id_map_->size()));
-      }
-    }
-  }
-  if (OB_SUCC(ret) &&
-      OB_UNLIKELY(false == OTTZ_MGR.is_usable())) {
-    OTTZ_MGR.set_usable();
+      K(current_tz_version), K(loaded));
+  } else if (current_tz_version > loaded && OB_FAIL(calc_tz_info_offsets(tz_info_map_))) {
+  } else if (current_tz_version > loaded) {
+    ATOMIC_STORE_REL(&last_version_, current_tz_version);
+    LOG_INFO("successfully refreshed timezone information", K(current_tz_version),
+             K(tz_info_map_.id_map_->size()));
   }
 
   return ret;
@@ -292,72 +222,43 @@ int ObTimeZoneInfoManager::calc_tz_info_offsets(ObTZInfoMap &tz_info_map)
   return ret;
 }
 
-int ObTimeZoneInfoManager::fill_tz_info_map(sqlclient::ObMySQLResult &result,
-    ObTZInfoMap &tz_info_map)
+int ObTimeZoneInfoManager::fill_tz_info_map(int64_t &version)
 {
-  int ret = OB_SUCCESS;
-  ObString tz_name_str;
-  ObString tz_abbr_str;
-  int64_t tz_id = 0;
-  UNUSED(tz_id);
-  int64_t inner_tz_id = 0;
-  ObTZTransitionTypeInfo tz_tran_type;
   ObTimeZoneInfoPos tz_info;
-  ObTimeZoneInfoPos *stored_tz_info = NULL;;
+  ObTimeZoneInfoPos *stored_tz_info = nullptr;
   ObArray<ObTZTransitionTypeInfo> types_with_null;
-  bool is_tran_time_null = false;
-  while(OB_SUCC(ret) && OB_SUCC(result.next())) {
-    tz_tran_type.reset();
-    is_tran_time_null = false;
-    inner_tz_id = 0;
-    tz_name_str.reset();
-    tz_abbr_str.reset();
-    EXTRACT_INT_FIELD_MYSQL(result, "time_zone_id", tz_id, int64_t);
-    EXTRACT_UINT_FIELD_MYSQL(result, "inner_tz_id", inner_tz_id, int64_t);
-    EXTRACT_VARCHAR_FIELD_MYSQL(result, "name", tz_name_str)
-    EXTRACT_INT_FIELD_MYSQL(result, "transition_type_id", tz_tran_type.info_.tran_type_id_, int32_t);
-    EXTRACT_VARCHAR_FIELD_MYSQL(result, "abbreviation", tz_abbr_str)
-    EXTRACT_INT_FIELD_MYSQL(result, "offset", tz_tran_type.info_.offset_sec_, int32_t);
-    EXTRACT_BOOL_FIELD_MYSQL(result, "is_dst", tz_tran_type.info_.is_dst_);
-
-    if (OB_SUCC(ret)) {
-      int64_t int_value = 0;
-      if (OB_FAIL(result.get_int("transition_time", int_value))) {
-        //is NULL transition time
-        if (OB_ERR_NULL_VALUE == ret) {
-          ret = OB_SUCCESS;
-          is_tran_time_null = true;
-        } else {
-        }
-      } else {
-        tz_tran_type.lower_time_ = int_value;
-      }
+  table_access::TimeZoneSink sink([&](const table_access::TimeZoneTransition &record) -> int32_t {
+    int ret = OB_SUCCESS;
+    ObTZTransitionTypeInfo tz_tran_type;
+    const int64_t inner_tz_id = static_cast<int64_t>(record.zone);
+    const ObString tz_name_str(static_cast<int32_t>(record.name.size()),
+                               reinterpret_cast<const char *>(record.name.data()));
+    const ObString tz_abbr_str(static_cast<int32_t>(record.abbreviation.size()),
+                               reinterpret_cast<const char *>(record.abbreviation.data()));
+    tz_tran_type.info_.tran_type_id_ = record.kind;
+    tz_tran_type.info_.offset_sec_ = record.offset;
+    tz_tran_type.info_.is_dst_ = record.is_dst;
+    if (record.timed) {
+      tz_tran_type.lower_time_ = record.at;
     }
 
-    if (OB_SUCC(ret)) {
-      if (tz_name_str.empty() || tz_name_str.length() >= OB_MAX_TZ_NAME_LEN) {
-        ret = OB_SIZE_OVERFLOW;
-      } else if (tz_abbr_str.empty() || tz_abbr_str.length() >= OB_MAX_TZ_ABBR_LEN) {
-        ret = OB_SIZE_OVERFLOW;
-      } else {
-        tz_tran_type.set_tz_abbr(tz_abbr_str);
-      }
+    if (tz_name_str.empty() || tz_name_str.length() >= OB_MAX_TZ_NAME_LEN ||
+        tz_abbr_str.empty() || tz_abbr_str.length() >= OB_MAX_TZ_ABBR_LEN) {
+      return OB_SIZE_OVERFLOW;
     }
+    tz_tran_type.set_tz_abbr(tz_abbr_str);
 
-
-    //set tz_info_map and create new tz_info
-    if (OB_FAIL(ret)) {
-    } else if (OB_UNLIKELY(!ObOTimestampData::is_valid_tz_id(static_cast<int32_t>(inner_tz_id)))
+    if (OB_UNLIKELY(!ObOTimestampData::is_valid_tz_id(static_cast<int32_t>(inner_tz_id)))
         || OB_UNLIKELY(!ObOTimestampData::is_valid_tran_type_id(tz_tran_type.info_.tran_type_id_))) {
       ret = OB_ERR_UNEXPECTED;
     } else if (inner_tz_id != tz_info.get_tz_id()) {
       if (tz_info.is_valid()) {//not the first record
         if (OB_FAIL(prepare_tz_info(types_with_null, tz_info))) {
-        } else if (OB_FAIL(set_tz_info_map(stored_tz_info, tz_info, tz_info_map))) {
+        } else if (OB_FAIL(set_tz_info_map(stored_tz_info, tz_info, tz_info_map_))) {
         } else {
           tz_info.reset();
           types_with_null.reset();
-          tz_info_map.id_map_->revert(stored_tz_info);
+          tz_info_map_.id_map_->revert(stored_tz_info);
           stored_tz_info = NULL;
         }
       }
@@ -370,7 +271,7 @@ int ObTimeZoneInfoManager::fill_tz_info_map(sqlclient::ObMySQLResult &result,
       if (OB_FAIL(ret)) {
       } else if (OB_NOT_NULL(stored_tz_info)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(tz_info_map.get_tz_info_by_name(tz_name_str, stored_tz_info))) {
+      } else if (OB_FAIL(tz_info_map_.get_tz_info_by_name(tz_name_str, stored_tz_info))) {
         if (OB_ERR_UNKNOWN_TIME_ZONE == ret) {
           ret = OB_SUCCESS;
         } else {
@@ -383,21 +284,21 @@ int ObTimeZoneInfoManager::fill_tz_info_map(sqlclient::ObMySQLResult &result,
     //add transition_type to tz_info
     if (OB_SUCC(ret)) {
       if (OB_FAIL(types_with_null.push_back(tz_tran_type))) {
-      } else if (!is_tran_time_null && OB_FAIL(tz_info.add_tran_type_info(tz_tran_type))) {
+      } else if (record.timed && OB_FAIL(tz_info.add_tran_type_info(tz_tran_type))) {
       } else {
       }
     }
-  }//while
-  //set last tz_info
-  ret = OB_ITER_END == ret ? OB_SUCCESS : ret;
+    return ret;
+  });
+  int ret = table_access::load_timezone_transitions(version, sink, version);
   if (OB_FAIL(ret)) {
   } else if (tz_info.is_valid()) {
     if (OB_FAIL(prepare_tz_info(types_with_null, tz_info))) {
-    } else if (OB_FAIL(set_tz_info_map(stored_tz_info, tz_info, tz_info_map))) {
+    } else if (OB_FAIL(set_tz_info_map(stored_tz_info, tz_info, tz_info_map_))) {
     }
   }
 
-  tz_info_map.id_map_->revert(stored_tz_info);
+  tz_info_map_.id_map_->revert(stored_tz_info);
   stored_tz_info = NULL;
   return ret;
 }

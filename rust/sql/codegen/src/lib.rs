@@ -1,0 +1,199 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Assign input slots and lower optimized SQL reads to physical operators.
+
+mod program;
+pub use program::{Lowering, ProgramError};
+
+use physical_plan::{
+    IndexJoin, LimitPlan, PhysicalQuery, ProjectPlan, Projection, ReadSource, RowSelection,
+    TableAccess,
+};
+use row_data::{ColumnDesc, RowLayout};
+use sql_logical_plan::{Expression, LogicalQuery, Predicate};
+use sql_optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
+use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
+use sql_types::{
+    BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
+    TextCollation, TextType,
+};
+
+pub struct GeneratedQuery<'sql, T, I> {
+    pub root: PhysicalQuery<T, I>,
+    pub projection: Vec<sql_logical_plan::OutputColumn<'sql>>,
+}
+
+pub fn generate<'sql, T, I, const N: usize>(
+    plan: OptimizedQuery<'sql, I>,
+    inputs: [(T, &[u64]); N],
+) -> Result<GeneratedQuery<'sql, T, I>, ProgramError> {
+    let mut inputs = inputs.map(Some);
+    let mut take_input = |sql_logical_plan::RelationId(relation)| {
+        inputs
+            .get_mut(relation)
+            .and_then(Option::take)
+            .ok_or(ProgramError::Unsupported)
+    };
+    let (input, lowering, conditions) = match plan.strategy {
+        ReadStrategy::Table { relation, access } => {
+            let (table, ids) = take_input(relation)?;
+            let access = match access {
+                AccessStrategy::Full => TableAccess::Base(RowSelection::Full),
+                AccessStrategy::PrimaryKey(key) => TableAccess::Base(RowSelection::PrimaryKey(key)),
+                AccessStrategy::Index { storage, value } => TableAccess::Index { storage, value },
+                AccessStrategy::ParallelScan => TableAccess::ParallelScan,
+            };
+            (
+                ReadSource::Table { table, access },
+                Lowering::new(ids),
+                &[][..],
+            )
+        }
+        ReadStrategy::IndexNestedLoop {
+            outer_key,
+            inner,
+            index,
+            conditions,
+        } => {
+            let (outer, outer_slots) = take_input(outer_key.relation)?;
+            let (inner, inner_slots) = take_input(inner)?;
+            let outer_slot = outer_slots
+                .iter()
+                .position(|id| *id == outer_key.id)
+                .ok_or(ProgramError::Unsupported)?;
+            let input = IndexJoin {
+                outer,
+                inner,
+                outer_slot,
+                index,
+            };
+            let Some(sql_logical_plan::Source::Join { conditions, .. }) =
+                plan.query.sources.get(conditions)
+            else {
+                return Err(ProgramError::Unsupported);
+            };
+            (
+                ReadSource::Join(input),
+                Lowering::join(outer_slots, inner_slots),
+                conditions.as_slice(),
+            )
+        }
+    };
+    let root = project_query(&plan.query, lowering, conditions, input)?;
+    Ok(GeneratedQuery {
+        root,
+        projection: plan.query.projection,
+    })
+}
+
+fn project_query<I>(
+    query: &LogicalQuery<'_>,
+    mut lowering: Lowering<'_>,
+    join_conditions: &[Predicate],
+    input: I,
+) -> Result<LimitPlan<ProjectPlan<I>>, ProgramError> {
+    let count = match &query.limit {
+        None => u64::MAX,
+        Some(limit) if limit.offset.is_none() => match &limit.count.expression {
+            Expression::SignedInteger { value, .. } => {
+                u64::try_from(*value).map_err(|_| ProgramError::Unsupported)?
+            }
+            Expression::UnsignedInteger { value, .. } => *value,
+            _ => return Err(ProgramError::Unsupported),
+        },
+        _ => return Err(ProgramError::Unsupported),
+    };
+    let filter = join_conditions
+        .iter()
+        .chain(&query.filter)
+        .map(|p| lowering.predicate(p))
+        .collect::<Result<_, _>>()?;
+    let mut slots = Vec::with_capacity(query.projection.len());
+    let mut columns = Vec::with_capacity(query.projection.len());
+    for item in &query.projection {
+        columns.push(output_column(&item.expression)?);
+        slots.push(lowering.expression(&item.expression)?);
+    }
+    let project = Projection {
+        expressions: lowering.finish()?,
+        filter,
+        projection: slots,
+        output: RowLayout::new(columns),
+    };
+    Ok(LimitPlan {
+        count,
+        input: ProjectPlan { input, project },
+    })
+}
+
+fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let result = |ty, nullable| Ok(ColumnDesc { ty, nullable });
+    let ty = match expression {
+        Expression::Column(column) => column.ty(),
+        Expression::Literal(literal) => literal.ty,
+        Expression::Arithmetic(arithmetic) => arithmetic.ty.ok_or(ProgramError::Unsupported)?,
+        Expression::SignedInteger { .. } | Expression::Boolean(_) => return result(signed, false),
+        Expression::UnsignedInteger { .. } => return result(unsigned, false),
+        Expression::Predicate(_) | Expression::Negate(_) => return result(signed, true),
+        Expression::Null => return result(SqlType::Null, true),
+        _ => return Err(ProgramError::Unsupported),
+    };
+    let coercibility = if matches!(expression, Expression::Literal(_)) {
+        CollationCoercibility::Coercible
+    } else {
+        CollationCoercibility::Implicit
+    };
+    let logical = match ty.scalar {
+        ScalarType::Integer(IntegerType::Signed(width)) => {
+            SqlType::Integer(IntegerType::Signed(width))
+        }
+        ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
+            SqlType::Varchar(CharacterType {
+                max_chars: ty.length as u32,
+                text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
+            })
+        }
+        ScalarType::Varchar if ty.collation == BINARY_COLLATION => {
+            SqlType::Varbinary(BinaryStringType {
+                max_bytes: ty.length as u32,
+                coercibility,
+            })
+        }
+        _ => return Err(ProgramError::Unsupported),
+    };
+    result(logical, ty.nullable)
+}
+
+pub fn prepare_point<T>(
+    table: T,
+    payload_slot: usize,
+    column: ColumnDesc,
+) -> Result<physical_plan::PreparedPoint<T>, ProgramError> {
+    let expressions = sql_scalar::Program::prepare(vec![sql_scalar::Node::Input(payload_slot)])?;
+    Ok(physical_plan::PreparedPoint {
+        table,
+        project: Projection {
+            expressions,
+            filter: Vec::new(),
+            projection: vec![0],
+            output: RowLayout::new(vec![column]),
+        },
+    })
+}
+
+mod write;
+pub use write::{generate_write, WriteColumn};

@@ -109,7 +109,11 @@ int ObGlobalVariables::inner_get_next_row(ObNewRow *&row)
                     }
                   } else if (share::SYS_VAR_VERSION == sysvar->get_type()
                              && 0 == sysvar->get_value().get_string_len()) {
-                    cells[cell_idx].set_varchar(ObSpecialSysVarValues::version_);
+                    int64_t store_idx = -1;
+                    if (OB_FAIL(ObSysVarMeta::calc_sys_var_store_idx(SYS_VAR_VERSION, store_idx))) {
+                    } else {
+                      cells[cell_idx] = ObSysVariables::get_base_value(store_idx);
+                    }
                   } else {
                     ObString show_str;
                     if (OB_FAIL(sysvar->to_show_str(*allocator_, *session_, show_str))) {

@@ -1,0 +1,66 @@
+CREATE TABLE storage_modes (id INT PRIMARY KEY, v VARCHAR(8))
+ENGINE=InnoDB ROW_FORMAT=COMPACT COMPRESSION=' ZsTd ' TABLE_MODE='normal';
+Warnings:
+Warning	1286	Unknown storage engine 'InnoDB'
+ALTER TABLE storage_modes ENGINE=MyISAM;
+Warnings:
+Warning	1286	Unknown storage engine 'MyISAM'
+SHOW CREATE TABLE storage_modes;
+Table	Create Table
+storage_modes	CREATE TABLE `storage_modes` (
+  `id` int(11) NOT NULL,
+  `v` varchar(8) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPACT COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO storage_modes VALUES (1, 'before');
+ALTER TABLE storage_modes ROW_FORMAT=COMPRESSED, COMPRESSION='zlib_1.0', TABLE_MODE='moderate';
+SHOW CREATE TABLE storage_modes;
+Table	Create Table
+storage_modes	CREATE TABLE `storage_modes` (
+  `id` int(11) NOT NULL,
+  `v` varchar(8) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPRESSED COMPRESSION = 'zlib_1.0' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 TABLE_MODE = 'MODERATE'
+ALTER TABLE storage_modes ROW_FORMAT=DYNAMIC, COMPRESSION='none', TABLE_MODE='normal';
+SHOW CREATE TABLE storage_modes;
+Table	Create Table
+storage_modes	CREATE TABLE `storage_modes` (
+  `id` int(11) NOT NULL,
+  `v` varchar(8) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id, v FROM storage_modes;
+id	v
+1	before
+CREATE TABLE storage_bad_engine (id INT PRIMARY KEY) ENGINE=NoSuchEngine;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'NoSuchEngine' at line 1
+CREATE TABLE storage_bad_compress (id INT PRIMARY KEY) COMPRESSION=' unknown ';
+ERROR HY000: Incorrect arguments to unknown
+CREATE TABLE storage_bad_mode (id INT PRIMARY KEY) TABLE_MODE='unknown';
+ERROR 0A000: Table mode unknown is not supported
+CREATE TABLE storage_bad_mode (id INT PRIMARY KEY) TABLE_MODE=' normal ';
+ERROR 0A000: Table mode  normal  is not supported
+CREATE TABLE storage_bad_order (id INT PRIMARY KEY) COMPRESSION='x' ENGINE=bad;
+ERROR HY000: Incorrect arguments to x
+CREATE TABLE storage_bad_order (id INT PRIMARY KEY) ENGINE=bad COMPRESSION='x';
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'bad' at line 1
+CREATE TABLE storage_engine_warning (id INT PRIMARY KEY) ENGINE=iNnOdB COMPRESSION='x';
+ERROR HY000: Incorrect arguments to x
+CREATE TABLE storage_duplicate (id INT PRIMARY KEY)
+ROW_FORMAT=REDUNDANT ROW_FORMAT=CONDENSED COMPRESSION='none' COMPRESSION='ZSTD';
+SHOW CREATE TABLE storage_duplicate;
+Table	Create Table
+storage_duplicate	CREATE TABLE `storage_duplicate` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = CONDENSED COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER SYSTEM SET default_compress_func='NoNe';
+CREATE TABLE storage_compressor_default (id INT PRIMARY KEY) ROW_FORMAT=DEFAULT;
+SHOW CREATE TABLE storage_compressor_default;
+Table	Create Table
+storage_compressor_default	CREATE TABLE `storage_compressor_default` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER SYSTEM SET default_compress_func='zstd';
+DROP TABLE storage_modes, storage_duplicate, storage_compressor_default;

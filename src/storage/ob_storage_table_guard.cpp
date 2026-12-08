@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_storage_table_guard.h"
+#include "lib/worker.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"  // previously hidden behind a transitive include
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "share/rc/ob_server_runtime.h"
@@ -114,7 +115,7 @@ int ObStorageTableGuard::refresh_and_protect_memtable_for_write(ObRelativeTable 
   }
 
   while (OB_SUCC(ret) && need_to_refresh_table(*iter.table_iter())) {
-    const int64_t remain_timeout = THIS_WORKER.get_timeout_remain();
+    const int64_t remain_timeout = lib::Worker::remaining_timeout_for_thread();
     if (OB_UNLIKELY(remain_timeout <= 0)) {
       ret = OB_TIMEOUT;
     } else if (OB_FAIL(store_ctx_.ls_->get_tablet_svr()->get_read_tables(

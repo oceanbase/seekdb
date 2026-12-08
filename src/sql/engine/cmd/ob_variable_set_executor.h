@@ -36,6 +36,11 @@ namespace sql
 class ObExecContext;
 class ObSQLSessionInfo;
 class ObPhysicalPlanCtx;
+namespace command
+{
+struct VariableUpdateAdapter;
+}
+
 class ObVariableSetExecutor
 {
 public:
@@ -79,6 +84,7 @@ public:
   static int switch_to_session_variable(const common::ObObj &value,
                                         ObSessionVariable &sess_var);
 private:
+  friend struct command::VariableUpdateAdapter;
   struct ObValidatePasswordCtx {
     ObValidatePasswordCtx() :
       expect_length_(0),

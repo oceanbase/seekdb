@@ -1386,7 +1386,8 @@ int ObLSTabletService::rollback_remove_tablet_without_lock(const common::ObTable
   return ret;
 }
 
-int ObLSTabletService::create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg)
+int ObLSTabletService::create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg,
+    const transaction::ObTransID *tablet_creator)
 {
   int ret = OB_SUCCESS;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
@@ -1420,6 +1421,10 @@ int ObLSTabletService::create_memtable(const common::ObTabletID &tablet_id, Crea
       if (arg.for_replay_) {
       } else if (OB_FAIL(old_tablet.ObITabletMdsInterface::get_latest_tablet_status(user_data, writer, trans_stat, trans_version))) {
       } else if (FALSE_IT(is_committed = mds::TwoPhaseCommitState::ON_COMMIT == trans_stat)) {
+      } else if (tablet_creator != nullptr && trans_stat < mds::TwoPhaseCommitState::ON_COMMIT
+          && user_data.create_commit_version_ < 0 && user_data.tablet_status_.is_writable_for_dml()
+          && writer == mds::MdsWriter(*tablet_creator)) {
+        // Backfill can initialize a tablet owned by the same creation transaction.
       } else if (!is_committed || !user_data.tablet_status_.is_writable_for_dml()) {
         ret = OB_EAGAIN;
         if (REACH_TIME_INTERVAL(10000)) {
@@ -4281,7 +4286,7 @@ int ObLSTabletService::prepare_scan_table_param(
          //TODO table param should not generate twice!!!!
          table_param = new (buf) ObTableParam(*param.allocator_);
          table_param->get_enable_lob_locator_v2() = true;
-         if (OB_FAIL(table_param->convert(*table_schema, param.column_ids_, param.pd_storage_flag_))) {
+         if (OB_FAIL(table_param->convert(*table_schema, param.column_ids_))) {
          } else {
            param.table_param_ = table_param;
          }

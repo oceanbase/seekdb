@@ -22,10 +22,6 @@
 
 namespace oceanbase
 {
-namespace common
-{
-class ObMySQLProxy;
-}
 namespace rootserver
 {
 class ObMajorMergeInfoManager;
@@ -38,7 +34,6 @@ public:
   ObMajorMergeInfoDetector();
   virtual ~ObMajorMergeInfoDetector();
   int init(const bool is_primary_service,
-           common::ObMySQLProxy &sql_proxy,
            ObMajorMergeInfoManager &major_merge_info_mgr,
            ObSnapshotGcScnRenewer &snapshot_gc_scn_renewer,
            ObThreadIdling &major_scheduler_idling);
@@ -82,7 +77,6 @@ private:
   bool is_replay_mode_;
   bool is_global_merge_info_adjusted_;
   bool is_gc_scn_inited_;
-  common::ObMySQLProxy *sql_proxy_;
   ObMajorMergeInfoManager *major_merge_info_mgr_;
   ObSnapshotGcScnRenewer *snapshot_gc_scn_renewer_;
   ObThreadIdling *major_scheduler_idling_;

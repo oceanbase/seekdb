@@ -19,6 +19,7 @@
 #include "rust/config.h"
 #include "share/io_request.h"
 #include "ob_tablet.h"
+#include "lib/worker.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_runtime_service.h"
@@ -3395,6 +3396,7 @@ int ObTablet::write_sync_tablet_seq_log(ObTabletAutoincSeq &autoinc_seq,
   wal::LSN lsn;
   const SCN ref_scn = SCN::min_scn();
   uint64_t new_autoinc_seq = 0;
+  auto *worker = lib::Worker::self_;
   if (OB_FAIL(autoinc_seq.get_autoinc_seq_value(new_autoinc_seq))) {
   } else if (OB_FAIL(log.init(tablet_id, new_autoinc_seq))) {
   } else if (OB_ISNULL(cb = op_alloc(ObSyncTabletSeqMdsLogCb))) {
@@ -3402,7 +3404,9 @@ int ObTablet::write_sync_tablet_seq_log(ObTabletAutoincSeq &autoinc_seq,
   } else if (OB_FAIL(base_header.serialize(buffer, buffer_size, pos))) {
   } else if (OB_FAIL(log.serialize(buffer, buffer_size, pos))) {
   } else if (OB_FAIL(cb->init(tablet_id, static_cast<int64_t>(new_autoinc_seq)))) {
-  } else if (OB_FAIL(set<ObTabletAutoincSeq>(std::move(autoinc_seq), cb->get_mds_ctx(), THIS_WORKER.is_timeout_ts_valid() ? THIS_WORKER.get_timeout_remain() : OB_DEFAULT_RPC_TIMEOUT))) {
+  } else if (OB_FAIL(set<ObTabletAutoincSeq>(std::move(autoinc_seq), cb->get_mds_ctx(),
+      worker != nullptr && worker->is_timeout_ts_valid()
+          ? worker->get_timeout_remain() : OB_DEFAULT_RPC_TIMEOUT))) {
   } else if (OB_FAIL(log_handler->append(buffer,
                                          buffer_size,
                                          ref_scn,

@@ -25,6 +25,10 @@
 
 namespace oceanbase
 {
+namespace storage_io
+{
+struct ServiceHandle;
+}
 namespace logservice
 {
 class ObServerLogBlockMgr;
@@ -53,7 +57,8 @@ public:
 public:
   explicit ObServerRuntimeController();
 
-  int init(logservice::ObServerLogBlockMgr &log_block_mgr);
+  int init(logservice::ObServerLogBlockMgr &log_block_mgr,
+           const storage_io::ServiceHandle &io_service);
 
   int start();
   void stop();
@@ -78,10 +83,8 @@ public:
   int update_dag_scheduler_config();
   int get_runtime(ObServerRuntime *&runtime) const;
   int lock_runtime(ObServerRuntime *&runtime) const;
-  int recv_request(rpc::ObRequest &req) const;
   int update_freezer_mem_limit(const int64_t server_min_mem,
                                const int64_t server_max_mem);
-  void reload_request_queue_size();
 
   inline ObServerRuntime *runtime();
   int get_server_cpu(double &min_cpu, double &max_cpu) const;
@@ -133,7 +136,6 @@ private:
   int apply_server_resource_config_(const share::ObServerRuntimeConfig &runtime_config);
   int bring_up_runtime_();
   int refresh_server_config_();
-  void periodically_check_runtime_();
   int64_t get_refresh_interval_();
 protected:
       enum class ObRuntimeCreateStep {
@@ -156,6 +158,7 @@ protected:
   common::ObTimer memory_printer_timer_;
   bool timer_stopped_;
   logservice::ObServerLogBlockMgr *log_block_mgr_;
+  const storage_io::ServiceHandle *io_service_;
 
 private:
   // Serializes timer-driven and explicit resource-config updates.

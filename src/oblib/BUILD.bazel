@@ -21,6 +21,15 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
+filegroup(
+    name = "utf8_collation_data",
+    srcs = [
+        "lib/charset/ob_ctype_uca_tab.h",
+        "lib/charset/ob_ctype_utf8_tab.h",
+    ],
+    visibility = ["//rust/shared/sql-types:__pkg__"],
+)
+
 _OBLIB_INTERFACE_VISIBILITY = [
     "//src/oblib:__subpackages__",
     "//src:__subpackages__",
@@ -538,16 +547,10 @@ cc_library(
     name = "oblib_mysql_protocol",
     hdrs = [
         "rpc/obmysql/ob_i_cs_mem_pool.h",
-        "rpc/obmysql/ob_i_sm_conn_callback.h",
-        "rpc/obmysql/ob_login_info.h",
         "rpc/obmysql/ob_mysql_field.h",
         "rpc/obmysql/ob_mysql_packet.h",
         "rpc/obmysql/ob_mysql_row.h",
         "rpc/obmysql/ob_mysql_util.h",
-        "rpc/obmysql/ob_sql_nio_server.h",
-        "rpc/obmysql/ob_sql_sock_handler.h",
-        "rpc/obmysql/ob_sql_sock_session.h",
-        "rpc/obmysql/obsm_struct.h",
         "rpc/obmysql/packet/ompk_auth_switch.h",
         "rpc/obmysql/packet/ompk_eof.h",
         "rpc/obmysql/packet/ompk_error.h",
@@ -583,13 +586,11 @@ cc_library(
         "rpc/frame/ob_req_queue_thread.h",
         "rpc/frame/ob_req_translator.h",
         "rpc/frame/ob_result_code.h",
-        "rpc/frame/ob_sql_processor.h",
         "rpc/frame/obi_req_qhandler.h",
         "rpc/ob_lock_wait_node.h",
         "rpc/ob_packet.h",
         "rpc/ob_request.h",
         "rpc/ob_sql_mem_pool.h",
-        "rpc/ob_sql_request_operator.h",
     ],
     deps = [
         ":oblib_base",
@@ -774,6 +775,7 @@ grouped_unity_cc_library(
         ":_oblib_implementation_headers",
         ":oblib_foundation",
         "//bazel/third_party:vsag_headers",
+        "//rust:vector_engine_headers",
     ],
     copts = OBLIB_CXX_COPTS + openmp_copts(),
     local_defines = OBLIB_LOCAL_DEFINES,

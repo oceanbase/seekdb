@@ -1,0 +1,21 @@
+SELECT choice_eval(NULL,4) AS null_input, choice_eval(2,8) AS positive,
+choice_eval(-2,10) AS negative, choice_eval(5,NULL) AS null_branch;
+null_input	positive	negative	null_branch
+5	8	8	90
+SELECT choice_simple(1,5) AS selected, choice_simple(2,5) AS null_branch,
+choice_simple(3,5) AS defaulted, choice_simple(NULL,5) AS null_selector;
+selected	null_branch	defaulted	null_selector
+5	NULL	8	NULL
+SELECT choice_lazy(6,9223372036854775807) AS kept, choice_lazy(0,9223372036854775807) AS skipped;
+kept	skipped
+9223372036854775807	42
+SELECT choice_lazy(1,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+SELECT choice_text('AbC') AS case_insensitive, choice_text('missing') AS missing, choice_text(NULL) AS null_selector;
+case_insensitive	missing	null_selector
+1	NULL	NULL
+SELECT choice_null_selector(NULL,9223372036854775807) AS skipped_when;
+skipped_when
+3
+SELECT choice_null_selector(1,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

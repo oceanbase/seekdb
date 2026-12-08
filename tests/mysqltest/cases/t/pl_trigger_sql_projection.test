@@ -1,0 +1,57 @@
+--disable_query_log
+CREATE TABLE trigger_base(id INT PRIMARY KEY, amount BIGINT, seen BIGINT);
+CREATE TABLE trigger_lookup(id INT PRIMARY KEY, step BIGINT);
+INSERT INTO trigger_lookup VALUES (1,4), (2,7);
+CREATE TABLE trigger_audit(id INT, original BIGINT, updated BIGINT);
+DELIMITER //;
+CREATE FUNCTION trigger_sql_offset(value BIGINT) RETURNS BIGINT
+BEGIN
+  RETURN value+3;
+END//
+CREATE TRIGGER before_projection BEFORE UPDATE ON trigger_base FOR EACH ROW
+BEGIN
+  DECLARE delta BIGINT DEFAULT 0;
+  SET NEW.amount=NEW.amount+1;
+  SET delta=trigger_sql_offset(NEW.amount);
+  IF (SELECT step FROM trigger_lookup WHERE id=NEW.id) > OLD.amount THEN
+    SET NEW.seen=delta;
+  ELSE
+    SET NEW.seen=OLD.amount;
+  END IF;
+  INSERT INTO trigger_audit VALUES(NEW.id,OLD.amount,NEW.amount);
+END//
+CREATE TRIGGER after_projection AFTER UPDATE ON trigger_base FOR EACH ROW
+BEGIN
+  INSERT INTO trigger_audit VALUES(NEW.id+10,OLD.amount,NEW.amount);
+END//
+DELIMITER ;//
+INSERT INTO trigger_base VALUES (1,1,0), (2,10,0);
+--enable_query_log
+START TRANSACTION;
+UPDATE trigger_base SET amount=amount+2;
+SELECT * FROM trigger_base ORDER BY id;
+SELECT * FROM trigger_audit ORDER BY id;
+ROLLBACK;
+SELECT * FROM trigger_base ORDER BY id;
+SELECT COUNT(*) FROM trigger_audit;
+--disable_query_log
+DROP TRIGGER before_projection;
+DROP TRIGGER after_projection;
+DROP FUNCTION trigger_sql_offset;
+DROP TABLE trigger_base,trigger_lookup,trigger_audit;
+
+CREATE TABLE trigger_update_source(id SMALLINT ZEROFILL, label CHAR(10));
+CREATE TABLE trigger_update_target(id INT, label VARCHAR(10));
+INSERT INTO trigger_update_source VALUES(0,'AAA'),(1,'BBB');
+INSERT INTO trigger_update_target VALUES(0,'DD'),(1,'EE');
+DELIMITER //;
+CREATE TRIGGER after_mixed_update AFTER UPDATE ON trigger_update_source FOR EACH ROW
+BEGIN
+  UPDATE trigger_update_target SET id=NEW.id,label=CONCAT(NEW.label,NEW.label) WHERE id=OLD.id;
+END//
+DELIMITER ;//
+--enable_query_log
+UPDATE trigger_update_source SET id=2,label='HHH' WHERE id=0;
+SELECT * FROM trigger_update_target ORDER BY id;
+--disable_query_log
+DROP TABLE trigger_update_source,trigger_update_target;

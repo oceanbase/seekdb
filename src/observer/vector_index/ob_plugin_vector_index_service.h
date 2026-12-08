@@ -16,7 +16,7 @@
 
 #ifndef OCEANBASE_OBSERVER_OB_PLUGIN_VECTOR_INDEX_SERVICE_DEFINE_H_
 #define OCEANBASE_OBSERVER_OB_PLUGIN_VECTOR_INDEX_SERVICE_DEFINE_H_
-#include <type_traits> // For std::invoke_result
+#include <functional>
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "share/log/ob_log_base_type.h"
@@ -32,6 +32,7 @@
 #include "query/vector/ob_vector_index_cache.h"
 #include "query/vector/ob_vector_index_service.h"
 #include "storage/api/storage/vector/ob_i_vector_index_runtime.h"
+#include "observer/vector_index/ob_vector_index_adapter_snapshot.h"
 
 namespace oceanbase
 {
@@ -76,61 +77,58 @@ public:
   ObPluginVectorIndexAdapterGuard embedded_adatper_guard_;
 };
 
-struct ObAdapterMapKeyValue
-{
-public:
-  ObAdapterMapKeyValue(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter)
-      : tablet_id_(tablet_id),
-        adapter_(adapter)
-  {}
-  ObAdapterMapKeyValue()
-      : tablet_id_(),
-        adapter_(nullptr)
-  {}
-  TO_STRING_KV(K_(tablet_id), K_(adapter));
-
-  ObTabletID tablet_id_;
-  ObPluginVectorIndexAdaptor *adapter_;
-};
-
-class ObAdapterMapFunc
-{
-public:
-  ObAdapterMapFunc(ObIArray<ObAdapterMapKeyValue> &array) :array_(array) {}
-  ~ObAdapterMapFunc() {}
-  int operator()(const hash::HashMapPair<common::ObTabletID, ObPluginVectorIndexAdaptor*> &entry);
-private:
-  ObIArray<ObAdapterMapKeyValue> &array_;
-};
-
-typedef common::hash::ObHashMap<ObIvfHelperKey, ObIvfBuildHelper*> IvfVectorIndexHelperMap;
-typedef common::hash::ObHashMap<common::ObTabletID, ObIvfCacheMgr*> IvfCacheMgrMap;
 // Manage all vector index adapter in a ls
 class ObPluginVectorIndexMgr
 {
 public:
   ObPluginVectorIndexMgr(lib::MemoryContext &memory_context)
       : is_inited_(false),
-      complete_index_adpt_map_(),
-      partial_index_adpt_map_(),
-      ivf_index_helper_map_(),
+      runtime_(vector_engine::new_vector_runtime()),
       adapter_map_rwlock_(),
-      task_ctx_(),
       vector_index_service_(nullptr),
-      mem_sync_info_{},
       memory_context_(memory_context),
       all_vsag_use_mem_(nullptr),
-      async_task_opt_{},
+      async_task_opt_(*runtime_),
       is_leader_(false)
   {}
   virtual ~ObPluginVectorIndexMgr();
 
   int init(lib::MemoryContext &memory_context, uint64_t *all_vsag_use_mem);
 
-  ObPluginVectorIndexScheduleCtx& get_task_ctx() { return task_ctx_; }
-  VectorIndexAdaptorMap& get_partial_adapter_map() { return partial_index_adpt_map_; }
-  VectorIndexAdaptorMap& get_complete_adapter_map() { return complete_index_adpt_map_; }
-  IvfCacheMgrMap& get_ivf_cache_mgr_map() { return ivf_cache_mgr_map_; }
+  uint8_t get_schedule_state() { return runtime_->schedule_state(); }
+  int64_t get_schedule_task_id() { return runtime_->schedule_snapshot().task_id; }
+  void restart_schedule(uint8_t status) { runtime_->restart_schedule(status); }
+  bool record_schedule_sync_check(bool received) { return runtime_->record_schedule_sync_check(received); }
+  void mark_schedule_processing_finished() { runtime_->mark_schedule_processing_finished(); }
+  bool schedule_all_finished() { return runtime_->schedule_all_finished(); }
+  void set_schedule_all_finished(bool value) { runtime_->set_schedule_all_finished(value); }
+  bool schedule_need_memdata_sync() { return runtime_->schedule_need_memdata_sync(); }
+  bool add_waiting_memdata_task(const ObTabletID &tablet_id, uint64_t table_id)
+  {
+    return runtime_->add_waiting_memdata_task(tablet_id.id(), table_id);
+  }
+  bool add_processing_memdata_task(const ObTabletID &tablet_id, uint64_t table_id)
+  {
+    return runtime_->add_processing_memdata_task(tablet_id.id(), table_id);
+  }
+  rust::Box<vector_engine::VectorMemDataTaskSnapshot> get_memdata_task_snapshot()
+  {
+    return runtime_->memdata_processing_snapshot();
+  }
+  vector_engine::VectorMemDataTaskCounts get_memdata_task_counts()
+  {
+    return runtime_->memdata_processing_counts();
+  }
+  ObVectorIndexAdapterSnapshot get_partial_adapter_snapshot()
+  {
+    return ObVectorIndexAdapterSnapshot(runtime_->adapter_snapshot(true));
+  }
+  ObVectorIndexAdapterSnapshot get_complete_adapter_snapshot()
+  {
+    return ObVectorIndexAdapterSnapshot(runtime_->adapter_snapshot(false));
+  }
+  int64_t get_partial_adapter_count() const { return runtime_->adapter_count(true); }
+  int64_t get_complete_adapter_count() const { return runtime_->adapter_count(false); }
   lib::MemoryContext& get_memory_context() { return memory_context_; }
   uint64_t *get_all_vsag_use_mem() { return all_vsag_use_mem_; }
 
@@ -185,20 +183,13 @@ public:
   int erase_complete_adapter(ObTabletID tablet_id);
   int erase_partial_adapter(ObTabletID tablet_id);
   int erase_ivf_build_helper(const ObIvfHelperKey &key);
-  int release_ivf_cache_mgr(ObIvfCacheMgr* &mgr);
-  int set_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key,
-                        ObIvfCacheMgr *cache_mgr,
-                        int overwrite = 0);
-  int get_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgr *&cache_mgr);
   int erase_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key);
   int get_ivf_cache_mgr_guard(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgrGuard &cache_mgr_guard);
-  int get_or_create_ivf_cache_mgr_guard(ObIAllocator &allocator,
-                                        const ObIvfCacheMgrKey &key,
+  int get_or_create_ivf_cache_mgr_guard(const ObIvfCacheMgrKey &key,
                                         const ObVectorIndexParam &vec_index_param,
                                         int64_t dim,
                                         int64_t table_id,
                                         ObIvfCacheMgrGuard &cache_mgr_guard);
-  ObVectorIndexMemSyncInfo &get_mem_sync_info() { return mem_sync_info_; }
   ObVecIndexAsyncTaskOption &get_async_task_opt() { return async_task_opt_; }
   // for debug
   void dump_all_inst();
@@ -206,14 +197,19 @@ public:
   int get_snapshot_tablet_ids(ObIArray<obcall::ObTabletPair> &complete_tablet_ids,  ObIArray<obcall::ObTabletPair> &partial_tablet_ids);
   int get_cache_tablet_ids(ObIArray<obcall::ObTabletPair> &cache_tablet_ids);
 
-  TO_STRING_KV(K_(is_inited), K_(task_ctx));
+  TO_STRING_KV(K_(is_inited), K(runtime_->schedule_snapshot().task_id), K(runtime_->schedule_snapshot().status));
 
 private:
   // non-thread save inner functions
-  int get_adapter_inst_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *&index_inst);
+  int set_adapter_(ObTabletID tablet_id,
+                   ObPluginVectorIndexAdaptor *adapter_inst,
+                   bool partial,
+                   int overwrite);
   int set_complete_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
 
   int set_partial_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
+  int set_adapter_guard_(ObPluginVectorIndexAdaptor *adapter,
+                         ObPluginVectorIndexAdapterGuard &adapter_guard);
   int erase_partial_adapter_(ObTabletID tablet_id);
   int set_ivf_build_helper_(const ObIvfHelperKey &key, ObIvfBuildHelper *helper_inst);
   // thread save inner functions
@@ -224,9 +220,7 @@ private:
                                      int64_t dim,
                                      ObIAllocator &allocator);
 
-  int get_build_helper_inst_(const ObIvfHelperKey &key, ObIvfBuildHelper *&helper_inst);
-  int create_ivf_cache_mgr(ObIAllocator &allocator,
-                          const ObIvfCacheMgrKey &key,
+  int create_ivf_cache_mgr(const ObIvfCacheMgrKey &key,
                           const ObVectorIndexParam &vec_index_param,
                           int64_t dim,
                           int64_t table_id);
@@ -239,16 +233,10 @@ private:
   typedef RWLock::WLockGuard WLockGuard;
 
   bool is_inited_;
-  VectorIndexAdaptorMap complete_index_adpt_map_; // map of complete index adapters with full info
-  VectorIndexAdaptorMap partial_index_adpt_map_; // map of passive created index adapters
-  IvfVectorIndexHelperMap ivf_index_helper_map_; // map of ivf inder build helper
-  IvfCacheMgrMap ivf_cache_mgr_map_; // map of ivf cache managers
+  rust::Box<vector_engine::VectorRuntime> runtime_;
   TCRWLock adapter_map_rwlock_; // lock for adapter maps
-  ObPluginVectorIndexScheduleCtx task_ctx_;
-
   ObPluginVectorIndexService *vector_index_service_;
   int64_t local_schema_version_; // detect schema change
-  ObVectorIndexMemSyncInfo mem_sync_info_; // handle follower memdata sync
   lib::MemoryContext &memory_context_;
   uint64_t *all_vsag_use_mem_;
   ObVecIndexAsyncTaskOption async_task_opt_;
@@ -349,7 +337,6 @@ public:
 
   // feature interfaces
   ObVecIndexAsyncTaskHandler &get_vec_async_task_handle() { return vec_async_task_handle_; }
-  ObKmeansBuildTaskHandler& get_kmeans_build_handler() { return kmeans_build_task_handler_; };
   int get_embedding_task_handler(ObEmbeddingTaskHandler *&handler);
   int get_adapter_inst_guard(ObTabletID tablet_id, ObPluginVectorIndexAdapterGuard &adapter_guard);
   int get_build_helper_inst_guard(const ObIvfHelperKey &key, ObIvfBuildHelperGuard &helper_guard);
@@ -401,12 +388,9 @@ public:
       uint64_t &center_prefix);
   // NOTE(liyao): int callback_func(int64_t dim, float *data);
   //              data should be deep copied if used outside callback_func
-  template<class CallbackFunc>
   int process_ivf_aux_info(
-      const uint64_t table_id,
-      const ObTabletID tablet_id,
-      ObIAllocator &allocator,
-      CallbackFunc &callback_func);
+      uint64_t table_id, ObTabletID tablet_id, ObIAllocator &allocator,
+      const std::function<int(const common::ObString &, int64_t, float *)> &consume);
   int acquire_ivf_cache_mgr_guard(const ObIvfCacheMgrKey &key,
                                   const ObVectorIndexParam &vec_index_param,
                                   int64_t dim,
@@ -448,78 +432,11 @@ private:
   bool is_vec_async_task_started_;
   ObPluginVectorIndexMgr *single_index_mgr_;
   ObVecIndexAsyncTaskHandler vec_async_task_handle_;
-  ObKmeansBuildTaskHandler kmeans_build_task_handler_;
   ObEmbeddingTaskHandler embedding_task_handler_;
 
 public:
   volatile bool stop_flag_;
 };
-
-template<class CallbackFunc>
-int ObPluginVectorIndexService::process_ivf_aux_info(
-    const uint64_t table_id,
-    const ObTabletID tablet_id,
-    ObIAllocator &allocator,
-    CallbackFunc &callback_func)
-{
-  int ret = OB_SUCCESS;
-  bool is_hidden_table = false;
-  ObSqlString sql_string;
-  static_assert(std::is_same<typename std::invoke_result<CallbackFunc, const common::ObString&, int64_t, float*>::type, int>::value,
-        "process_ivf_aux_info callback format error");
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    OB_LOG(WARN, "ObPluginVectorIndexService is not inited", KR(ret));
-  } else if (OB_ISNULL(lob_read_service_)) {
-    ret = OB_NOT_INIT;
-    OB_LOG(WARN, "LOB read service is not installed", KR(ret));
-  } else if (OB_FAIL(generate_get_aux_info_sql(table_id, tablet_id, is_hidden_table, sql_string))) {
-  } else {
-    const common::ObLobReadOptions lob_read_options(*lob_read_service_);
-    ObSessionParam session_param;
-    session_param.sql_mode_ = nullptr;
-    session_param.tz_info_wrap_ = nullptr;
-    session_param.ddl_info_.set_is_dummy_ddl_for_inner_visibility(true);
-    session_param.ddl_info_.set_source_table_hidden(is_hidden_table);
-    session_param.ddl_info_.set_dest_table_hidden(false);
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sqlclient::ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql_proxy_->read(res, sql_string.ptr(), &session_param))) {
-      } else if (NULL == (result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-        OB_LOG(WARN, "failed to execute sql", K(ret), K(sql_string));
-      } else {
-        while (OB_SUCC(ret) && OB_SUCC(result->next())) {
-          const int64_t cid_col_idx = 0;
-          const int64_t vec_col_idx = 1;
-          ObObj cid_obj;
-          ObObj vec_obj;
-          ObString blob_data;
-          if (OB_FAIL(result->get_obj(cid_col_idx, cid_obj))) {
-          } else if (OB_FAIL(result->get_obj(vec_col_idx, vec_obj))) {
-          } else if (FALSE_IT(blob_data = vec_obj.get_string())) {
-          } else if (OB_FAIL(sql::ObTextStringHelper::read_real_string_data(
-              lob_read_options,
-              &allocator,
-              ObLongTextType,
-              CS_TYPE_BINARY,
-              true,
-              blob_data))) {
-          } else {
-            int64_t dim = blob_data.length() / sizeof(float);
-            if (OB_FAIL(callback_func(cid_obj.get_string(), dim, reinterpret_cast<float*>(blob_data.ptr())))) {
-            }
-          }
-        }
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-      }
-    }
-  }
-
-  return ret;
-}
 
 } // namespace share
 } // namespace oceanbase

@@ -23,7 +23,6 @@
 #include "share/ob_debug_sync.h"
 #include "share/ob_server_info.h"
 #include "standby/ob_standby_log_sync_service.h"
-#include "standby/ob_standby_schema_refresh_trigger.h"
 #include "standby/control/ob_standby_timestamp_provider.h"
 #include "standby/control/standby_state_store.h"
 #include "standby/standby_host.h"
@@ -148,38 +147,35 @@ int prepare_primary_id_services(const int64_t deadline_us)
   return ret;
 }
 
-int stop_recovery_tasks(
-    ObStandbyLogSyncService &log_sync_service,
-    ObStandbySchemaRefreshTrigger &schema_refresh_trigger)
+int stop_recovery_tasks(IStandbyHost &host)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = log_sync_service.stop();
-  if (OB_SUCCESS != tmp_ret) {
-    ret = tmp_ret;
-    LOG_WARN("failed to stop standby log importer", KR(tmp_ret));
+  if (OB_FAIL(host.stop_standby_log_poll())) {
+    LOG_WARN("failed to stop standby log poll", KR(ret));
   }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger.stop())) {
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
-    LOG_WARN("failed to stop standby schema refresh trigger", KR(tmp_ret));
-  }
-  if (OB_SUCCESS != (tmp_ret = log_sync_service.wait())) {
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
-    LOG_WARN("failed to wait standby log importer", KR(tmp_ret));
-  }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger.wait())) {
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
-    LOG_WARN("failed to wait standby schema refresh trigger", KR(tmp_ret));
+  host.stop_standby_schema_refresh();
+  host.wait_standby_schema_refresh();
+  return ret;
+}
+
+} // namespace
+
+int ObStandbyRoleTransitionService::prepare_primary_storage(const int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  storage::ObLSService *ls_service = nullptr;
+  if (OB_FAIL(get_ls_service(ls_service))) {
+  } else if (OB_FAIL(ls_service->prepare_local_append(deadline_us))) {
+    LOG_WARN("failed to prepare local append infrastructure", KR(ret));
+  } else if (OB_FAIL(prepare_primary_id_services(deadline_us))) {
+    LOG_WARN("failed to prepare primary id services", KR(ret));
+  } else if (OB_FAIL(ObStandbyTimestampProvider::disable())) {
+    LOG_WARN("failed to bind primary timestamp provider", KR(ret));
   }
   return ret;
 }
 
-int finish_committed_promotion()
+int ObStandbyRoleTransitionService::publish_primary_storage()
 {
   int ret = OB_SUCCESS;
   storage::ObLSService *ls_service = nullptr;
@@ -198,16 +194,17 @@ int finish_committed_promotion()
   return ret;
 }
 
+namespace
+{
+
 int complete_promotion(
     ObStandbyLogSyncService &log_sync_service,
-    ObStandbySchemaRefreshTrigger &schema_refresh_trigger,
     StandbyStateStore &state_store,
     const int64_t operation_timeout_us,
     IStandbyHost &host,
     share::ObServerInfo &server_info)
 {
   int ret = OB_SUCCESS;
-  storage::ObLSService *ls_service = nullptr;
   const int64_t deadline_us = operation_deadline(operation_timeout_us);
 
   if (!server_info.cutover_scn_.is_valid()) {
@@ -216,22 +213,16 @@ int complete_promotion(
   } else if (OB_FAIL(log_sync_service.prepare_persisted_promotion(
       server_info.cutover_scn_))) {
     LOG_WARN("failed to validate persisted promotion boundary", KR(ret), K(server_info));
-  } else if (OB_FAIL(stop_recovery_tasks(log_sync_service, schema_refresh_trigger))) {
+  } else if (OB_FAIL(stop_recovery_tasks(host))) {
     LOG_WARN("failed to retire recovery-only tasks", KR(ret));
-  } else if (OB_FAIL(get_ls_service(ls_service))) {
-  } else if (OB_FAIL(ls_service->prepare_local_append(deadline_us))) {
-    LOG_WARN("failed to prepare local append infrastructure", KR(ret));
-  } else if (OB_FAIL(prepare_primary_id_services(deadline_us))) {
-    LOG_WARN("failed to prepare primary id services", KR(ret));
-  } else if (OB_FAIL(ObStandbyTimestampProvider::disable())) {
-    LOG_WARN("failed to bind primary timestamp provider", KR(ret));
+  } else if (OB_FAIL(ObStandbyRoleTransitionService::prepare_primary_storage(deadline_us))) {
   } else {
     host.reset_max_id_cache();
     if (OB_FAIL(commit_primary_role(state_store, server_info))) {
       LOG_WARN("failed to commit primary role after runtime preparation", KR(ret));
     } else if (OB_FAIL(DEBUG_SYNC(common::AFTER_STANDBY_PRIMARY_ROLE_COMMITTED))) {
       LOG_WARN("debug sync failed after primary role commit", KR(ret));
-    } else if (OB_FAIL(finish_committed_promotion())) {
+    } else if (OB_FAIL(ObStandbyRoleTransitionService::publish_primary_storage())) {
       LOG_WARN("failed to publish committed primary runtime", KR(ret));
     }
   }
@@ -292,7 +283,6 @@ int prepare_to_primary(
     const bool is_verify,
     const bool is_failover,
     ObStandbyLogSyncService &log_sync_service,
-    ObStandbySchemaRefreshTrigger &schema_refresh_trigger,
     StandbyStateStore &state_store,
     const int64_t operation_timeout_us,
     IStandbyHost &host)
@@ -302,7 +292,7 @@ int prepare_to_primary(
   if (OB_FAIL(load_server_info(state_store, server_info))) {
   } else if (server_info.is_primary() && !server_info.has_pending_role()) {
     if (!is_verify && !share::server_is_write_enabled()
-        && OB_FAIL(finish_committed_promotion())) {
+        && OB_FAIL(ObStandbyRoleTransitionService::publish_primary_storage())) {
       LOG_WARN("failed to resume committed primary publication", KR(ret), K(server_info));
     } else {
       LOG_INFO("server is already running with primary profile", K(server_info), K(is_verify));
@@ -348,7 +338,6 @@ int prepare_to_primary(
     }
     if (OB_SUCC(ret) && OB_FAIL(complete_promotion(
         log_sync_service,
-        schema_refresh_trigger,
         state_store,
         operation_timeout_us,
         host,
@@ -363,22 +352,18 @@ int prepare_to_primary(
 
 int ObStandbyRoleTransitionService::init(
     ObStandbyLogSyncService &log_sync_service,
-    ObStandbySchemaRefreshTrigger &schema_refresh_trigger,
     StandbyStateStore &state_store,
     const StandbyConfig &config,
     IStandbyHost &host)
 {
   int ret = OB_SUCCESS;
   if ((OB_NOT_NULL(log_sync_service_) && log_sync_service_ != &log_sync_service)
-      || (OB_NOT_NULL(schema_refresh_trigger_)
-          && schema_refresh_trigger_ != &schema_refresh_trigger)
       || (OB_NOT_NULL(state_store_) && state_store_ != &state_store)
       || (OB_NOT_NULL(host_) && host_ != &host)) {
     ret = OB_INIT_TWICE;
     LOG_WARN("standby role transition service is already initialized", KR(ret));
   } else {
     log_sync_service_ = &log_sync_service;
-    schema_refresh_trigger_ = &schema_refresh_trigger;
     state_store_ = &state_store;
     operation_timeout_us_ = config.operation_timeout_us_;
     host_ = &host;
@@ -389,7 +374,6 @@ int ObStandbyRoleTransitionService::init(
 void ObStandbyRoleTransitionService::destroy()
 {
   log_sync_service_ = nullptr;
-  schema_refresh_trigger_ = nullptr;
   state_store_ = nullptr;
   operation_timeout_us_ = 0;
   host_ = nullptr;
@@ -404,7 +388,6 @@ int ObStandbyRoleTransitionService::execute(
   if (OB_FAIL(guard.get_ret())) {
     LOG_WARN("failed to lock server role preparation", KR(ret), K(op), K(is_verify));
   } else if (OB_ISNULL(log_sync_service_)
-             || OB_ISNULL(schema_refresh_trigger_)
              || OB_ISNULL(state_store_)
              || OB_ISNULL(host_)) {
     ret = OB_NOT_INIT;
@@ -419,7 +402,6 @@ int ObStandbyRoleTransitionService::execute(
             is_verify,
             false /*is_failover*/,
             *log_sync_service_,
-            *schema_refresh_trigger_,
             *state_store_,
             operation_timeout_us_,
             *host_);
@@ -429,7 +411,6 @@ int ObStandbyRoleTransitionService::execute(
             is_verify,
             true /*is_failover*/,
             *log_sync_service_,
-            *schema_refresh_trigger_,
             *state_store_,
             operation_timeout_us_,
             *host_);
@@ -451,7 +432,6 @@ int ObStandbyRoleTransitionService::resume_pending_promotion()
   if (OB_FAIL(guard.get_ret())) {
     LOG_WARN("failed to lock pending standby promotion", KR(ret));
   } else if (OB_ISNULL(log_sync_service_)
-             || OB_ISNULL(schema_refresh_trigger_)
              || OB_ISNULL(state_store_)
              || OB_ISNULL(host_)) {
     ret = OB_NOT_INIT;
@@ -459,7 +439,7 @@ int ObStandbyRoleTransitionService::resume_pending_promotion()
     LOG_WARN("failed to load pending standby promotion", KR(ret));
   } else if (server_info.is_primary() && !server_info.has_pending_role()) {
     if (!share::server_is_write_enabled()
-        && OB_FAIL(finish_committed_promotion())) {
+        && OB_FAIL(publish_primary_storage())) {
       LOG_WARN("failed to resume committed primary publication", KR(ret));
     }
   } else if (!server_info.is_standby()
@@ -469,7 +449,6 @@ int ObStandbyRoleTransitionService::resume_pending_promotion()
     LOG_WARN("no resumable standby promotion is persisted", KR(ret), K(server_info));
   } else if (OB_FAIL(complete_promotion(
       *log_sync_service_,
-      *schema_refresh_trigger_,
       *state_store_,
       operation_timeout_us_,
       *host_,

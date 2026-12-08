@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TABLE trigger_decimal(id INT PRIMARY KEY, amount DECIMAL(22,1), exact_amount DECIMAL(38,2));
+INSERT INTO trigger_decimal VALUES(1,1.1,123456789012345678901234567890123456.20);
+DELIMITER //;
+CREATE TRIGGER before_decimal_insert BEFORE INSERT ON trigger_decimal FOR EACH ROW
+BEGIN
+  SET NEW.amount=(SELECT SUM(amount) FROM trigger_decimal);
+  SET NEW.exact_amount=NEW.exact_amount + 0.01;
+END//
+DELIMITER ;//
+--enable_query_log
+START TRANSACTION;
+INSERT INTO trigger_decimal VALUES(2,10.0,-123456789012345678901234567890123456.20);
+INSERT INTO trigger_decimal VALUES(3,10.0,NULL);
+SELECT * FROM trigger_decimal ORDER BY id;
+ROLLBACK;
+SELECT * FROM trigger_decimal ORDER BY id;
+--disable_query_log
+DROP TRIGGER before_decimal_insert;
+DROP TABLE trigger_decimal;

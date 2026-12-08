@@ -17,12 +17,176 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
 #include "ob_server_schema_service.h"
+#include "rust/table_access.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_share_util.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/statistic_event/ob_stat_event.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
+
+namespace oceanbase::table_access
+{
+using namespace share::schema;
+using common::OB_ERR_UNEXPECTED;
+using common::OB_INNER_STAT_ERROR;
+using common::OB_SUCCESS;
+
+struct JournalReplayStorage::State
+{
+  ObServerSchemaService &service;
+  const ObSchemaMgr &manager;
+  const ObSchemaService::SchemaOperationSetWithAlloc &operations;
+  ObServerSchemaService::AllSchemaKeys &keys;
+};
+
+size_t JournalReplayStorage::len() const noexcept
+{
+  return state_.operations.count();
+}
+
+int64_t JournalReplayStorage::operation_code(size_t index) const noexcept
+{
+  const ObSchemaOperation &schema_operation = state_.operations.at(index);
+  LOG_INFO("schema operation", K(schema_operation));
+  return schema_operation.op_type_;
+}
+
+int32_t JournalReplayStorage::prepare_keys() noexcept
+{
+  return state_.keys.create(state_.operations.count()) == OB_SUCCESS ? OB_SUCCESS : OB_INNER_STAT_ERROR;
+}
+
+int32_t JournalReplayStorage::collect_non_system_tables() noexcept
+{
+  return state_.service.extract_non_sys_table_ids_(state_.keys.new_table_keys_, state_.keys.non_sys_table_ids_);
+}
+
+TableReplayKey JournalReplayStorage::replay_table_key(size_t index) const noexcept
+{
+  const ObSchemaOperation &operation = state_.operations.at(index);
+  return {operation.table_id_, operation.schema_version_};
+}
+
+int32_t JournalReplayStorage::cached_table_exists(uint64_t table_id, bool &exists) const noexcept
+{
+  const ObSimpleTableSchemaV2 *table = nullptr;
+  const int ret = state_.manager.get_table_schema(table_id, table);
+  exists = table != nullptr;
+  return ret;
+}
+
+int32_t JournalReplayStorage::mutate_table_key(
+    const TableReplayKey &key, TableKeyMutation action, bool replace) noexcept
+{
+  SchemaKey physical;
+  physical.table_id_ = key.id;
+  physical.schema_version_ = key.version;
+  switch (action) {
+    case TableKeyMutation::EraseFetch:
+      return state_.keys.new_table_keys_.erase_refactored(physical);
+    case TableKeyMutation::Fetch:
+      return state_.keys.new_table_keys_.set_refactored_1(physical, replace);
+    case TableKeyMutation::Remove:
+      return state_.keys.del_table_keys_.set_refactored_1(physical, replace);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int32_t JournalReplayStorage::collect_key(size_t index, JournalReplayKind kind, bool reverse) noexcept
+{
+  using Service = ObServerSchemaService;
+  using Collector = int (Service::*)(const ObSchemaMgr &, const ObSchemaOperation &, Service::AllSchemaKeys &);
+  const auto collect = [&](Collector forward, Collector backward) {
+    return (state_.service.*(reverse ? backward : forward))(state_.manager, state_.operations.at(index), state_.keys);
+  };
+  switch (kind) {
+    case JournalReplayKind::Database:
+      return collect(&Service::get_increment_database_keys, &Service::get_increment_database_keys_reversely);
+    case JournalReplayKind::User:
+      return collect(&Service::get_increment_user_keys, &Service::get_increment_user_keys_reversely);
+    case JournalReplayKind::DatabasePrivilege:
+      return collect(&Service::get_increment_db_priv_keys, &Service::get_increment_db_priv_keys_reversely);
+    case JournalReplayKind::TablePrivilege:
+      return collect(&Service::get_increment_table_priv_keys, &Service::get_increment_table_priv_keys_reversely);
+    case JournalReplayKind::Outline:
+      return collect(&Service::get_increment_outline_keys, &Service::get_increment_outline_keys_reversely);
+    case JournalReplayKind::Routine:
+      return collect(&Service::get_increment_routine_keys, &Service::get_increment_routine_keys_reversely);
+    case JournalReplayKind::Package:
+      return collect(&Service::get_increment_package_keys, &Service::get_increment_package_keys_reversely);
+    case JournalReplayKind::SystemVariable:
+      return collect(&Service::get_increment_sys_variable_keys, &Service::get_increment_sys_variable_keys_reversely);
+    case JournalReplayKind::Trigger:
+      return collect(&Service::get_increment_trigger_keys, &Service::get_increment_trigger_keys_reversely);
+    case JournalReplayKind::SystemPrivilege:
+      return collect(&Service::get_increment_sys_priv_keys, &Service::get_increment_sys_priv_keys_reversely);
+    case JournalReplayKind::ObjectPrivilege:
+      return collect(&Service::get_increment_obj_priv_keys, &Service::get_increment_obj_priv_keys_reversely);
+    case JournalReplayKind::MockForeignKeyParent:
+      return collect(&Service::get_increment_mock_fk_parent_table_keys,
+                     &Service::get_increment_mock_fk_parent_table_keys_reversely);
+    case JournalReplayKind::RoutinePrivilege:
+      return collect(&Service::get_increment_routine_priv_keys, &Service::get_increment_routine_priv_keys_reversely);
+    case JournalReplayKind::ColumnPrivilege:
+      return collect(&Service::get_increment_column_priv_keys, &Service::get_increment_column_priv_keys_reversely);
+    case JournalReplayKind::AiModel:
+      return collect(&Service::get_increment_ai_model_keys, &Service::get_increment_ai_model_keys_reversely);
+    case JournalReplayKind::MySqlObjectPrivilege:
+      return collect(&Service::get_increment_obj_mysql_priv_keys, &Service::get_increment_obj_mysql_priv_keys_reversely);
+    case JournalReplayKind::Table:
+    case JournalReplayKind::Ignored:
+      break;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+struct CatalogDeltaStorage::State
+{
+  ObServerSchemaService &service;
+  common::ObMySQLProxy &sql;
+  const ObRefreshSchemaStatus &status;
+  ObSchemaMgr &manager;
+  int64_t version;
+  const ObServerSchemaService::AllSchemaKeys &keys;
+  int (*check_consistency)(ObSchemaMgr &) noexcept;
+  std::optional<ObServerSchemaService::AllSimpleIncrementSchema> fetched;
+};
+
+bool CatalogDeltaStorage::available() const noexcept
+{
+  return state_.service.check_inner_stat();
+}
+
+int32_t CatalogDeltaStorage::load_runtime_variables() noexcept
+{
+  return state_.service.add_sys_variable_schemas_to_cache(state_.keys.new_sys_variable_keys_, state_.sql);
+}
+
+int32_t CatalogDeltaStorage::fetch_definitions() noexcept
+{
+  return state_.service.fetch_increment_schemas(
+      state_.status, state_.keys, state_.version, state_.sql, state_.fetched.emplace());
+}
+
+int32_t CatalogDeltaStorage::apply_definitions() noexcept
+{
+  return state_.service.apply_increment_schema_to_cache(state_.keys, *state_.fetched, state_.manager);
+}
+
+int32_t CatalogDeltaStorage::apply_full_table_definitions() noexcept
+{
+  return state_.service.update_non_sys_schemas_in_cache_(state_.manager, state_.fetched->non_sys_tables_);
+}
+
+int32_t CatalogDeltaStorage::verify_cache() noexcept
+{
+  state_.fetched.reset();
+  return state_.check_consistency(state_.manager);
+}
+}  // namespace oceanbase::table_access
+
 namespace oceanbase
 {
 namespace share
@@ -118,9 +282,7 @@ int ObServerSchemaService::init(ObMySQLProxy *sql_proxy,
 {
   int ret = OB_SUCCESS;
   auto attr = lib::ObMemAttr(ObModIds::OB_SCHEMA_ID_VERSIONS, ObCtxIds::SCHEMA_SERVICE);
-  if (OB_ISNULL(sql_proxy)
-     || NULL != schema_service_
-     || !sql_proxy->is_inited()) {
+  if (OB_ISNULL(sql_proxy) || NULL != schema_service_) {
     ret = OB_INIT_FAIL;
   } else if (OB_FAIL(ObSysTableChecker::instance().init())) {
   } else if (FALSE_IT(schema_service_ = &schema_backend)) {
@@ -207,8 +369,6 @@ int ObServerSchemaService::AllSchemaKeys::create(int64_t bucket_size)
   } else if (OB_FAIL(del_mock_fk_parent_table_keys_.create(bucket_size))) {
   } else if (OB_FAIL(new_ai_model_keys_.create(bucket_size))) {
   } else if (OB_FAIL(del_ai_model_keys_.create(bucket_size))) {
-  } else if (OB_FAIL(new_graph_keys_.create(bucket_size))) {
-  } else if (OB_FAIL(del_graph_keys_.create(bucket_size))) {
   }
   return ret;
 }
@@ -475,8 +635,7 @@ int ObServerSchemaService::get_increment_table_keys(
 {
   int ret = OB_SUCCESS;
 
-  if (!(schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-        && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END)) {
+  if (!is_table_operation(schema_operation.op_type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ALL_CORE_TABLE_TID == schema_operation.table_id_) {
     // won't load __all_core_table schema from inner_table
@@ -524,8 +683,7 @@ int ObServerSchemaService::get_increment_table_keys_reversely(
     AllSchemaKeys &schema_keys)
 {
   int ret = OB_SUCCESS;
-  if (!(schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-        && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END)) {
+  if (!is_table_operation(schema_operation.op_type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ALL_CORE_TABLE_TID == schema_operation.table_id_) {
     // won't load __all_core_table schema from inner_table
@@ -1531,87 +1689,6 @@ int ObServerSchemaService::get_increment_ai_model_keys_reversely(
   return ret;
 }
 
-int ObServerSchemaService::get_increment_graph_keys(
-    const ObSchemaMgr &schema_mgr,
-    const ObSchemaOperation &schema_operation,
-    AllSchemaKeys &schema_keys)
-{
-  int ret = OB_SUCCESS;
-  if (!(schema_operation.op_type_ > OB_DDL_PROPERTY_GRAPH_OPERATION_BEGIN &&
-        schema_operation.op_type_ < OB_DDL_PROPERTY_GRAPH_OPERATION_END)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid argument", K(schema_operation.op_type_), KR(ret));
-  } else {
-
-    uint64_t graph_id = schema_operation.graph_id_;
-    int64_t schema_version = schema_operation.schema_version_;
-    int hash_ret = OB_SUCCESS;
-    SchemaKey schema_key;
-
-    schema_key.graph_id_ = graph_id;
-    schema_key.schema_version_ = schema_version;
-
-    if (OB_DDL_DROP_PROPERTY_GRAPH == schema_operation.op_type_) {
-      hash_ret = schema_keys.new_graph_keys_.erase_refactored(schema_key);
-      if (OB_SUCCESS != hash_ret && OB_HASH_NOT_EXIST != hash_ret) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("failed to del schema key from new_graph_keys_", K(ret), K(schema_key));
-      } else {
-        const GraphSchema *schema = nullptr;
-        if (OB_FAIL(schema_mgr.get_graph_schema(graph_id, schema))) {
-        } else if (OB_NOT_NULL(schema)) {
-          hash_ret = schema_keys.del_graph_keys_.set_refactored_1(schema_key, 1);
-          if (OB_SUCCESS != hash_ret) {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_WARN("failed to add del graph id", K(hash_ret), K(ret));
-          }
-        }
-      }
-    } else {
-      hash_ret = schema_keys.new_graph_keys_.set_refactored_1(schema_key, 1);
-      if (OB_SUCCESS != hash_ret) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("failed to add new graph id", K(hash_ret), K(ret));
-      }
-    }
-  }
-  return ret;
-}
-
-int ObServerSchemaService::get_increment_graph_keys_reversely(
-    const ObSchemaMgr &schema_mgr,
-    const ObSchemaOperation &schema_operation,
-    AllSchemaKeys &schema_keys)
-{
-  int ret = OB_SUCCESS;
-  if (!(schema_operation.op_type_ > OB_DDL_PROPERTY_GRAPH_OPERATION_BEGIN &&
-        schema_operation.op_type_ < OB_DDL_PROPERTY_GRAPH_OPERATION_END)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid argument", K(schema_operation.op_type_), KR(ret));
-  } else {
-
-    uint64_t graph_id = schema_operation.graph_id_;
-    int64_t schema_version = schema_operation.schema_version_;
-    SchemaKey schema_key;
-
-    schema_key.graph_id_ = graph_id;
-    schema_key.schema_version_ = schema_version;
-    bool is_delete = (OB_DDL_CREATE_PROPERTY_GRAPH == schema_operation.op_type_);
-    bool is_exist = false;
-    const GraphSchema *schema = nullptr;
-    if (OB_FAIL(schema_mgr.get_graph_schema(graph_id, schema))) {
-    } else if (OB_NOT_NULL(schema)) {
-      is_exist = true;
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(REPLAY_OP(schema_key, schema_keys.del_graph_keys_,
-          schema_keys.new_graph_keys_, is_delete, is_exist))) {
-      }
-    }
-  }
-  return ret;
-}
-
 // Cache the full system-variable schema for the server runtime.
 int ObServerSchemaService::add_sys_variable_schemas_to_cache(
     const SysVariableKeys &sys_variable_keys,
@@ -1626,8 +1703,7 @@ int ObServerSchemaService::add_sys_variable_schemas_to_cache(
       {
          ObRefreshSchemaStatus schema_status;
          
-        if (OB_FAIL(add_sys_variable_schema_to_cache(sql_client,
-                                                     schema_status,
+        if (OB_FAIL(add_sys_variable_schema_to_cache(schema_status,
                                                      schema_key->schema_version_))) {
         } else {
           LOG_INFO("add sys variable schema to cache success", K(ret), KPC(schema_key));
@@ -1639,11 +1715,307 @@ int ObServerSchemaService::add_sys_variable_schemas_to_cache(
   return ret;
 }
 
+namespace
+{
+ObString history_string(const rust::Vec<uint8_t> &value)
+{
+  return ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data()));
+}
+
+template <typename Record, typename Schema, typename Fill>
+int copy_history_rows(const rust::Vec<Record> &rows, ObIArray<Schema> &schemas, Fill fill)
+{
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  Schema schema(&arena);
+  int ret = OB_SUCCESS;
+  for (const auto &row : rows) {
+    schema.reset();
+    arena.reuse();
+    schema.set_schema_version(row.version);
+    if (OB_FAIL(fill(row, schema)) || OB_FAIL(schemas.push_back(schema))) {
+      return ret;
+    }
+  }
+  return ret;
+}
+
+template <typename Record, typename Schema, typename Read, typename Fill>
+int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys,
+    uint64_t SchemaKey::*id, Read read, Fill fill)
+{
+  rust::Vec<uint64_t> ids;
+  schemas.reset();
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    ids.reserve(keys->count());
+    for (const auto &key : *keys) {
+      ids.push_back(key.*id);
+    }
+  }
+  rust::Vec<Record> rows;
+  const int read_status = read(version, {ids.data(), ids.size()}, rows);
+  const int copy_status = copy_history_rows(rows, schemas, fill);
+  return copy_status == OB_SUCCESS ? read_status : copy_status;
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleUserSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::UserRecord>(version, schemas, keys, &SchemaKey::user_id_,
+      table_access::read_user_history, [](const auto &row, ObSimpleUserSchema &schema) {
+        schema.set_user_id(row.id);
+        schema.set_type(row.kind);
+        const int ret = schema.set_user_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_host(history_string(row.host)) : ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleDatabaseSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::DatabaseRecord>(version, schemas, keys, &SchemaKey::database_id_,
+      table_access::read_database_history, [](const auto &row, ObSimpleDatabaseSchema &schema) {
+        schema.set_database_id(row.id);
+        return schema.set_database_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleOutlineSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::OutlineRecord>(version, schemas, keys, &SchemaKey::outline_id_,
+      table_access::read_outline_history, [](const auto &row, ObSimpleOutlineSchema &schema) {
+        schema.set_outline_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_format_outline(row.formatted);
+        int ret = schema.set_name(history_string(row.name));
+        if (ret == OB_SUCCESS) ret = schema.set_signature(history_string(row.signature));
+        if (ret == OB_SUCCESS) ret = schema.set_sql_id(history_string(row.sql_id));
+        if (ret == OB_SUCCESS) ret = schema.set_format_sql_id(history_string(row.format_sql_id));
+        return ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleRoutineSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::RoutineRecord>(version, schemas, keys, &SchemaKey::routine_id_,
+      table_access::read_routine_history, [](const auto &row, ObSimpleRoutineSchema &schema) {
+        schema.set_routine_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_package_id(row.package);
+        schema.set_overload(row.overload);
+        schema.set_routine_type(static_cast<ObRoutineType>(row.kind));
+        const int ret = schema.set_routine_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_priv_user(history_string(row.privilege_user)) : ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimplePackageSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::PackageRecord>(version, schemas, keys, &SchemaKey::package_id_,
+      table_access::read_package_history, [](const auto &row, ObSimplePackageSchema &schema) {
+        schema.set_package_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_type(static_cast<ObPackageType>(row.kind));
+        return schema.set_package_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleTriggerSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::TriggerRecord>(version, schemas, keys, &SchemaKey::trigger_id_,
+      table_access::read_trigger_history, [](const auto &row, ObSimpleTriggerSchema &schema) {
+        schema.set_trigger_id(row.id);
+        schema.set_database_id(row.database);
+        return schema.set_trigger_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleMockFKParentTableSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::MockForeignKeyParentRecord>(
+      version, schemas, keys, &SchemaKey::mock_fk_parent_table_id_,
+      table_access::read_mock_fk_parent_table_history,
+      [](const auto &row, ObSimpleMockFKParentTableSchema &schema) {
+        schema.set_mock_fk_parent_table_id(row.id);
+        schema.set_database_id(row.database);
+        return schema.set_mock_fk_parent_table_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObAiModelSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::AiModelRecord>(version, schemas, keys, &SchemaKey::ai_model_id_,
+      table_access::read_ai_model_history, [](const auto &row, ObAiModelSchema &schema) {
+        schema.set_model_id(row.id);
+        schema.set_type(EndpointType::convert_type_from_int(row.kind));
+        const int ret = schema.set_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_model_name(history_string(row.model_name)) : ret;
+      });
+}
+
+int read_scoped_grant_history(int64_t version, ObIArray<ObColumnPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::ColumnGrantRecord>(version, schemas, keys, &SchemaKey::column_priv_id_,
+      table_access::read_column_grants, [](const auto &row, ObColumnPriv &schema) {
+        schema.set_priv_id(row.id);
+        schema.set_user_id(row.user);
+        schema.set_priv_set(row.privileges);
+        int ret = OB_SUCCESS;
+        if (OB_FAIL(schema.set_database_name(history_string(row.database)))) {
+        } else if (OB_FAIL(schema.set_table_name(history_string(row.table)))) {
+        } else if (OB_FAIL(schema.set_column_name(history_string(row.column)))) {
+        }
+        return ret;
+      });
+}
+
+int read_scoped_grant_history(int64_t version, ObIArray<ObSysPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::SystemGrantRecord>(version, schemas, keys, &SchemaKey::grantee_id_,
+      [](int64_t version, rust::Slice<const uint64_t> ids, auto &rows) {
+        return table_access::read_system_grants(PRIV_ID_MAX, version, ids, rows);
+      }, [](const auto &row, ObSysPriv &schema) {
+        schema.set_grantee_id(row.grantee);
+        ObPackedPrivArray packed;
+        int ret = OB_SUCCESS;
+        for (const auto mask : row.masks) {
+          if (OB_FAIL(packed.push_back(mask))) {
+            return ret;
+          }
+        }
+        return schema.set_priv_array(packed);
+      });
+}
+
+int read_scoped_grant_history(int64_t version, ObIArray<ObObjPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  schemas.reset();
+  ObSEArray<table_access::ObjectGrantKey, 8> requested;
+  int ret = OB_SUCCESS;
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::ObjectGrantKey request{key.table_id_, key.obj_type_, key.col_id_, key.grantor_id_, key.grantee_id_};
+      if (OB_FAIL(requested.push_back(request))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::ObjectGrantRecord> rows;
+  if (OB_FAIL(table_access::read_object_grants(OBJ_PRIV_ID_MAX, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, rows))) {
+    return ret;
+  }
+  return copy_history_rows(rows, schemas, [](const auto &row, ObObjPriv &schema) {
+    schema.set_obj_id(row.key.object);
+    schema.set_objtype(row.key.kind);
+    schema.set_col_id(row.key.column);
+    schema.set_grantor_id(row.key.grantor);
+    schema.set_grantee_id(row.key.grantee);
+    schema.set_obj_privs(row.mask);
+    return OB_SUCCESS;
+  });
+}
+
+template <typename Schema>
+int read_scoped_grant_history(int64_t version, ObIArray<Schema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  constexpr bool routine = std::is_same_v<Schema, ObRoutinePriv>;
+  schemas.reset();
+  const auto bytes = [](const ObString &value) -> rust::Slice<const uint8_t> {
+    return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+  };
+  ObSEArray<table_access::NamedGrantKey, 8> requested;
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::NamedGrantKey request{key.user_id_, static_cast<int64_t>(key.obj_type_),
+          routine ? bytes(key.database_name_) : rust::Slice<const uint8_t>{},
+          bytes(routine ? key.routine_name_ : key.obj_name_)};
+      if (OB_FAIL(requested.push_back(request))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::NamedGrantRecord> rows;
+  const int read_status = table_access::read_named_grants(routine, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, rows);
+  const int copy_status = copy_history_rows(rows, schemas, [](const auto &row, Schema &schema) {
+    schema.set_user_id(row.user);
+    schema.set_priv_set(row.privileges);
+    if constexpr (routine) {
+      schema.set_routine_type(row.kind);
+      const int ret = schema.set_database_name(history_string(row.database));
+      return ret == OB_SUCCESS ? schema.set_routine_name(history_string(row.name)) : ret;
+    } else {
+      schema.set_obj_type(static_cast<uint64_t>(row.kind));
+      return schema.set_obj_name(history_string(row.name));
+    }
+  });
+  return copy_status == OB_SUCCESS ? read_status : copy_status;
+}
+
+template<typename Schema>
+int read_grant_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys = nullptr)
+{
+  schemas.reset();
+  if (keys != nullptr && keys->empty()) { return OB_SUCCESS; }
+  constexpr bool table_level = std::is_same_v<Schema, ObTablePriv>;
+  int ret = OB_SUCCESS;
+  ObSEArray<table_access::GrantKey, 8> requested;
+  const auto bytes = [](const ObString &s) -> rust::Slice<const uint8_t> {
+    return {reinterpret_cast<const uint8_t *>(s.ptr()), static_cast<size_t>(s.length())};
+  };
+  if (keys != nullptr) {
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::GrantKey grant{key.user_id_, bytes(key.database_name_),
+                                         table_level ? bytes(key.table_name_) : rust::Slice<const uint8_t>{}};
+      if (OB_FAIL(requested.push_back(grant))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::GrantRecord> grants;
+  if (OB_FAIL(table_access::read_grants(table_level, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, grants))) {
+    return ret;
+  }
+  if (keys != nullptr && static_cast<size_t>(keys->count()) != grants.size()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto name = [](const rust::Vec<uint8_t> &s) {
+    return ObString(static_cast<int32_t>(s.size()), reinterpret_cast<const char *>(s.data()));
+  };
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &row : grants) {
+    arena.reuse();
+    Schema schema(&arena);
+    schema.set_user_id(row.user);
+    schema.set_schema_version(row.version);
+    schema.set_priv_set(row.privileges);
+    if (OB_FAIL(schema.set_database_name(name(row.database)))) { break; }
+    if constexpr (table_level) {
+      if (OB_FAIL(schema.set_table_name(name(row.table)))) { break; }
+    }
+    if (OB_FAIL(schemas.push_back(schema))) { break; }
+  }
+  return ret;
+}
+} // namespace
+
 int ObServerSchemaService::fetch_increment_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const AllSchemaKeys &all_keys,
     const int64_t schema_version,
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     AllSimpleIncrementSchema &simple_incre_schemas)
 {
   int ret = OB_SUCCESS;
@@ -1676,7 +2048,7 @@ int ObServerSchemaService::fetch_increment_schemas(
     ObArray<SCHEMA_TYPE *> &simple_schemas = simple_incre_schemas.simple_##SCHEMA##_schemas_;\
     if (OB_FAIL(convert_schema_keys_to_array(new_keys, schema_keys))) {                   \
       LOG_WARN("convert set to array failed", KR(ret));                                   \
-    } else if (OB_FAIL(schema_service_->get_batch_##SCHEMA##s(schema_status, sql_client,  \
+    } else if (OB_FAIL(schema_service_->get_batch_##SCHEMA##s(schema_status,              \
       simple_incre_schemas.allocator_, schema_version, schema_keys, simple_schemas))) {   \
       LOG_WARN("get batch "#SCHEMA"s failed", KR(ret), K(schema_keys));                   \
     } else {                                                                              \
@@ -1708,25 +2080,87 @@ int ObServerSchemaService::fetch_increment_schemas(
     }\
   }
 
-  GET_BATCH_SCHEMAS(user, ObSimpleUserSchema, UserKeys);
-  GET_BATCH_SCHEMAS(database, ObSimpleDatabaseSchema, DatabaseKeys);
+  const auto load_changed_definitions = [&](const auto &changed, auto &schemas) {
+    schema_keys.reset();
+    int rc = convert_schema_keys_to_array(changed, schema_keys);
+    if (rc == OB_SUCCESS) {
+      lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+      rc = read_definition_history(schema_version, schemas, &schema_keys);
+      if (rc == OB_SUCCESS && schema_keys.count() != schemas.count()) {
+        rc = OB_ERR_UNEXPECTED;
+      }
+    }
+    return rc;
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_user_keys_, simple_incre_schemas.simple_user_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_database_keys_, simple_incre_schemas.simple_database_schemas_);
+  }
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR(table, ObSimpleTableSchemaV2, TableKeys);
-  GET_BATCH_SCHEMAS(outline, ObSimpleOutlineSchema, OutlineKeys);
-  GET_BATCH_SCHEMAS(routine, ObSimpleRoutineSchema, RoutineKeys);
-  GET_BATCH_SCHEMAS(package, ObSimplePackageSchema, PackageKeys);
-  GET_BATCH_SCHEMAS(trigger, ObSimpleTriggerSchema, TriggerKeys);
-  GET_BATCH_SCHEMAS(db_priv, ObDBPriv, DBPrivKeys);
-  GET_BATCH_SCHEMAS(table_priv, ObTablePriv, TablePrivKeys);
-  GET_BATCH_SCHEMAS(routine_priv, ObRoutinePriv, RoutinePrivKeys);
-  GET_BATCH_SCHEMAS(sys_priv, ObSysPriv, SysPrivKeys);
-  GET_BATCH_SCHEMAS(obj_priv, ObObjPriv, ObjPrivKeys);
-  GET_BATCH_SCHEMAS(obj_mysql_priv, ObObjMysqlPriv, ObjMysqlPrivKeys);
-  GET_BATCH_SCHEMAS(column_priv, ObColumnPriv, ColumnPrivKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_outline_keys_, simple_incre_schemas.simple_outline_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_routine_keys_, simple_incre_schemas.simple_routine_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_package_keys_, simple_incre_schemas.simple_package_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_trigger_keys_, simple_incre_schemas.simple_trigger_schemas_);
+  }
+  const auto load_changed_grants = [&](const auto &changed, auto &grants) {
+    schema_keys.reset();
+    const int rc = convert_schema_keys_to_array(changed, schema_keys);
+    if (rc != OB_SUCCESS) { return rc; }
+    // Keep the key sequence used by the privilege manager's batched updates.
+    lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+    return read_grant_history(schema_version, grants, &schema_keys);
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_grants(all_keys.new_db_priv_keys_, simple_incre_schemas.simple_db_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_grants(all_keys.new_table_priv_keys_, simple_incre_schemas.simple_table_priv_schemas_);
+  }
+  const auto load_changed_scoped_grants = [&](const auto &changed, auto &grants) {
+    schema_keys.reset();
+    int rc = convert_schema_keys_to_array(changed, schema_keys);
+    if (rc == OB_SUCCESS) {
+      lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+      rc = read_scoped_grant_history(schema_version, grants, &schema_keys);
+      if (rc == OB_SUCCESS && schema_keys.count() != grants.count()) {
+        rc = OB_ERR_UNEXPECTED;
+      }
+    }
+    return rc;
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_routine_priv_keys_, simple_incre_schemas.simple_routine_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_sys_priv_keys_, simple_incre_schemas.simple_sys_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_obj_priv_keys_, simple_incre_schemas.simple_obj_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_obj_mysql_priv_keys_, simple_incre_schemas.simple_obj_mysql_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_column_priv_keys_, simple_incre_schemas.simple_column_priv_schemas_);
+  }
 
   GET_BATCH_SCHEMAS(sys_variable, ObSimpleSysVariableSchema, SysVariableKeys);
-  GET_BATCH_SCHEMAS(mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
-  GET_BATCH_SCHEMAS(ai_model, ObAiModelSchema, AiModelKeys);
-  GET_BATCH_SCHEMAS(graph, GraphSchema, GraphKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_mock_fk_parent_table_keys_,
+        simple_incre_schemas.simple_mock_fk_parent_table_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_ai_model_keys_, simple_incre_schemas.simple_ai_model_schemas_);
+  }
 
   if (OB_SUCC(ret)) {
     ObArray<uint64_t> non_sys_table_ids;
@@ -1785,8 +2219,6 @@ int ObServerSchemaService::apply_increment_schema_to_cache(
   } else if (OB_FAIL(apply_mock_fk_parent_table_schema_to_cache(
              all_keys, simple_incre_schemas, schema_mgr.mock_fk_parent_table_mgr_))) {
   } else if (OB_FAIL(apply_ai_model_schema_to_cache(
-             all_keys, simple_incre_schemas, schema_mgr))) {
-  } else if (OB_FAIL(apply_graph_schema_to_cache(
              all_keys, simple_incre_schemas, schema_mgr))) {
   }
 
@@ -1856,9 +2288,23 @@ APPLY_SCHEMA_TO_CACHE_IMPL(ObPrivMgr, obj_priv, ObObjPriv, ObjPrivKeys);
 APPLY_SCHEMA_TO_CACHE_IMPL(ObPrivMgr, obj_mysql_priv, ObObjMysqlPriv, ObjMysqlPrivKeys);
 APPLY_SCHEMA_TO_CACHE_IMPL(ObMockFKParentTableMgr, mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
 APPLY_SCHEMA_TO_CACHE_IMPL(ObSchemaMgr, ai_model, ObAiModelSchema, AiModelKeys);
-APPLY_SCHEMA_TO_CACHE_IMPL(ObSchemaMgr, graph, GraphSchema, GraphKeys);
 
-int ObServerSchemaService::update_schema_mgr(ObISQLClient &sql_client,
+int ObServerSchemaService::apply_catalog_keys(ObMySQLProxy &sql_client,
+                                              const ObRefreshSchemaStatus &schema_status,
+                                              ObSchemaMgr &schema_mgr,
+                                              int64_t schema_version,
+                                              const AllSchemaKeys &keys)
+{
+  const auto check_consistency = [](ObSchemaMgr &manager) noexcept {
+    return manager.rebuild_schema_meta_if_not_consistent();
+  };
+  table_access::CatalogDeltaStorage::State state{
+      *this, sql_client, schema_status, schema_mgr, schema_version, keys, check_consistency, {}};
+  table_access::CatalogDeltaStorage storage(state);
+  return table_access::apply_catalog_replay_keys(storage);
+}
+
+int ObServerSchemaService::update_schema_mgr(ObMySQLProxy &sql_client,
                                              const ObRefreshSchemaStatus &schema_status,
                                              ObSchemaMgr &schema_mgr,
                                              const int64_t schema_version,
@@ -1944,7 +2390,7 @@ int ObServerSchemaService::fallback_schema_mgr(
   } else if (OB_INVALID_VERSION == schema_version) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObISQLClient &sql_client = *sql_proxy_;
+    ObMySQLProxy &sql_client = *sql_proxy_;
     SMART_VAR(AllSchemaKeys, all_keys) {
       int64_t start_ver = OB_INVALID_VERSION;
       int64_t end_ver = OB_INVALID_VERSION;
@@ -1961,21 +2407,11 @@ int ObServerSchemaService::fallback_schema_mgr(
 
       if (start_ver < end_ver) {
         ObSchemaService::SchemaOperationSetWithAlloc schema_operations;
-        if (OB_FAIL(schema_service_->get_increment_schema_operations(
-            schema_status, start_ver, end_ver, sql_client, schema_operations))) {
+        if (OB_FAIL(ObSchemaService::read_ddl_operations(
+            schema_status, start_ver, end_ver, schema_operations))) {
         } else if (schema_operations.count() > 0) {
-          if (is_fallback) {
-            if (OB_FAIL(replay_log_reversely(schema_mgr, schema_operations, all_keys))) {
-            }
-          } else {
-            if (OB_FAIL(replay_log(schema_mgr, schema_operations, all_keys))) {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            {
-              if (OB_FAIL(update_schema_mgr(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
-              }
-            }
+          if (OB_FAIL(replay_catalog_log(schema_mgr, schema_operations, all_keys, is_fallback))) {
+          } else if (OB_FAIL(apply_catalog_keys(sql_client, schema_status, schema_mgr, schema_version, all_keys))) {
           }
         }
       }
@@ -1992,6 +2428,20 @@ int ObServerSchemaService::fallback_schema_mgr(
             "target_version", schema_version,
             "cost", ObTimeUtility::current_time() - start);
   return ret;
+}
+
+int ObServerSchemaService::replay_catalog_log(
+    const ObSchemaMgr &schema_mgr,
+    const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
+    AllSchemaKeys &schema_keys,
+    bool reverse)
+{
+  if (!reverse && !check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  table_access::JournalReplayStorage::State state{*this, schema_mgr, schema_operations, schema_keys};
+  table_access::JournalReplayStorage storage(state);
+  return table_access::collect_catalog_replay_keys(storage, reverse);
 }
 
 int ObServerSchemaService::replay_log(
@@ -2026,8 +2476,7 @@ int ObServerSchemaService::replay_log(
           if (OB_FAIL(get_increment_database_keys(schema_mgr,
                                                   schema_operation, schema_keys))) {
           }
-        } else if (schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-                   && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END) {
+        } else if (is_table_operation(schema_operation.op_type_)) {
           if (OB_FAIL(get_increment_table_keys(schema_mgr,
                                                schema_operation, schema_keys))) {
           }
@@ -2088,10 +2537,6 @@ int ObServerSchemaService::replay_log(
             schema_operation.op_type_ < OB_DDL_AI_MODEL_OPERATION_END) {
           if (OB_FAIL(get_increment_ai_model_keys(schema_mgr, schema_operation, schema_keys))) {
           }
-        } else if (schema_operation.op_type_ > OB_DDL_PROPERTY_GRAPH_OPERATION_BEGIN &&
-            schema_operation.op_type_ < OB_DDL_PROPERTY_GRAPH_OPERATION_END) {
-          if (OB_FAIL(get_increment_graph_keys(schema_mgr, schema_operation, schema_keys))) {
-          }
         }
       }
     }
@@ -2130,8 +2575,7 @@ int ObServerSchemaService::replay_log_reversely(
                  && schema_operation.op_type_ < OB_DDL_DATABASE_OPERATION_END) {
         if (OB_FAIL(get_increment_database_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
         }
-      } else if (schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-                 && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END) {
+      } else if (is_table_operation(schema_operation.op_type_)) {
         if (OB_FAIL(get_increment_table_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
         }
       } else if (schema_operation.op_type_ > OB_DDL_OUTLINE_OPERATION_BEGIN
@@ -2186,10 +2630,6 @@ int ObServerSchemaService::replay_log_reversely(
                  schema_operation.op_type_ < OB_DDL_AI_MODEL_OPERATION_END) {
         if (OB_FAIL(get_increment_ai_model_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
         }
-      } else if (schema_operation.op_type_ > OB_DDL_PROPERTY_GRAPH_OPERATION_BEGIN &&
-                 schema_operation.op_type_ < OB_DDL_PROPERTY_GRAPH_OPERATION_END) {
-        if (OB_FAIL(get_increment_graph_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
-        }
       } else {
         // ingore other operaton.
       }
@@ -2211,10 +2651,7 @@ bool ObServerSchemaService::need_construct_aux_infos_(
   return bret;
 }
 
-int ObServerSchemaService::construct_aux_infos_(
-    common::ObISQLClient &sql_client,
-    const share::schema::ObRefreshSchemaStatus &schema_status,
-    ObTableSchema &table_schema)
+int ObServerSchemaService::construct_aux_infos_(ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObAuxTableMetaInfo, 8> aux_table_metas;
@@ -2222,9 +2659,7 @@ int ObServerSchemaService::construct_aux_infos_(
   const uint64_t table_id = table_schema.get_table_id();
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
-  } else if (OB_FAIL(schema_service_->fetch_aux_tables(
-             schema_status, table_id,
-             schema_version, sql_client, aux_table_metas))) {
+  } else if (OB_FAIL(schema_service_->fetch_aux_tables(table_id, schema_version, aux_table_metas))) {
   } else {
     FOREACH_CNT_X(tmp_aux_table_meta, aux_table_metas, OB_SUCC(ret)) {
       const ObAuxTableMetaInfo &aux_table_meta = *tmp_aux_table_meta;
@@ -2406,11 +2841,10 @@ int ObServerSchemaService::refresh_full_schema(
         } else if (retry_count > 0) {
           LOG_WARN("refresh_full_schema failed, retry", K(schema_status), K(retry_count));
         }
-        ObISQLClient &sql_client = *sql_proxy_;
+        ObMySQLProxy &sql_client = *sql_proxy_;
         // refresh core table schemas
         if (OB_SUCC(ret) && core_schema_change) {
-          if (OB_FAIL(schema_service_->get_core_version(
-                      sql_client, schema_status, core_schema_version))) {
+          if (OB_FAIL(schema_service_->get_core_version(core_schema_version))) {
           } else if (core_schema_version <= OB_CORE_SCHEMA_VERSION + 1) {
             ret = OB_EAGAIN;
             LOG_WARN("schema may be not persisted, try again",
@@ -2420,7 +2854,7 @@ int ObServerSchemaService::refresh_full_schema(
             int64_t publish_version = 0;
             if (OB_FAIL(ObSchemaService::gen_core_temp_version(core_schema_version, publish_version))) {
             } else if (OB_FAIL(try_fetch_publish_core_schemas(schema_status, core_schema_version,
-                publish_version, sql_client, core_schema_change))) {
+                publish_version, core_schema_change))) {
             }
           } else {
             core_schema_change = false;
@@ -2429,7 +2863,7 @@ int ObServerSchemaService::refresh_full_schema(
 
         // refresh sys table schemas
         if (OB_SUCC(ret) && !core_schema_change && sys_schema_change) {
-          if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, schema_version))) {
+          if (OB_FAIL(get_schema_version_in_inner_table(schema_status, schema_version))) {
           } else if (schema_version <= OB_CORE_SCHEMA_VERSION + 1) {
             ret = OB_EAGAIN;
             LOG_WARN("schema may be not persisted, try again",
@@ -2438,11 +2872,11 @@ int ObServerSchemaService::refresh_full_schema(
             ret = OB_ERR_UNEXPECTED;
             LOG_ERROR("schema version fallback, unexpected",
                       KR(ret), K(schema_status), K(core_schema_version), K(schema_version));
-          } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+          } else if (OB_FAIL(check_core_schema_change_(schema_status,
                      core_schema_version, core_schema_change))) {
           } else if (core_schema_change) {
             sys_schema_change = true;
-          } else if (OB_FAIL(check_sys_schema_change(sql_client, schema_status,
+          } else if (OB_FAIL(check_sys_schema_change(schema_status,
               local_schema_version, schema_version, sys_schema_change))) {
           } else if (sys_schema_change) {
             // for sys table schema, we publish as sys_temp_version
@@ -2461,8 +2895,7 @@ int ObServerSchemaService::refresh_full_schema(
           if (OB_FAIL(ret)) {
             // check whether failed because of core table schema change, go to suitable pos
             int temp_ret = OB_SUCCESS;
-            if (OB_SUCCESS != (temp_ret = check_core_schema_change_(
-                sql_client, schema_status, core_schema_version, core_schema_change))) {
+            if (OB_SUCCESS != (temp_ret = check_core_schema_change_(schema_status, core_schema_version, core_schema_change))) {
             } else if (core_schema_change) {
               sys_schema_change = true;
               ret = OB_SUCCESS;
@@ -2491,7 +2924,7 @@ int ObServerSchemaService::refresh_full_schema(
             // if during check core table schema change, go to suitable pos
             int temp_ret = OB_SUCCESS;
             if (OB_SUCCESS != (temp_ret = check_core_or_sys_schema_change(
-                sql_client, schema_status, core_schema_version, schema_version,
+                schema_status, core_schema_version, schema_version,
                 core_schema_change, sys_schema_change))) {
             } else if (core_schema_change || sys_schema_change) {
               ret = OB_SUCCESS;
@@ -2600,7 +3033,7 @@ int ObServerSchemaService::init_schema_struct()
   return ret;
 }
 
-int ObServerSchemaService::check_need_refresh_increment_sys_schema_(ObISQLClient &sql_client,
+int ObServerSchemaService::check_need_refresh_increment_sys_schema_(
       const int64_t &local_schema_version,
       int64_t &core_schema_version,
       bool &core_schema_change,
@@ -2612,8 +3045,7 @@ int ObServerSchemaService::check_need_refresh_increment_sys_schema_(ObISQLClient
   sys_schema_change = true;
   if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_core_and_sys_version(sql_client,
-          core_schema_version, sys_schema_version))) {
+  } else if (OB_FAIL(schema_service_->get_core_and_sys_version(core_schema_version, sys_schema_version))) {
   }
   if (OB_FAIL(ret)) {
   } else if (core_schema_version <= local_schema_version) {
@@ -2635,7 +3067,6 @@ int ObServerSchemaService::check_need_refresh_increment_sys_schema_(ObISQLClient
 
 int ObServerSchemaService::refresh_increment_core_schema_(
     const ObRefreshSchemaStatus &schema_status,
-    ObISQLClient &sql_client,
     const int64_t &local_schema_version,
     const int64_t &core_schema_version)
 {
@@ -2652,7 +3083,7 @@ int ObServerSchemaService::refresh_increment_core_schema_(
     if (OB_FAIL(ObSchemaService::gen_core_temp_version(
             core_schema_version, publish_version))) {
     } else if (OB_FAIL(try_fetch_publish_core_schemas(schema_status,
-            core_schema_version, publish_version, sql_client, core_schema_change))) {
+            core_schema_version, publish_version, core_schema_change))) {
     }
   }
   return ret;
@@ -2693,38 +3124,43 @@ int ObServerSchemaService::refresh_increment_sys_schema_(
 
 int ObServerSchemaService::refresh_increment_all_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
+      ObMySQLProxy &sql_client,
       const int64_t &core_schema_version,
       const int64_t &schema_version_in_inner_table,
       const int64_t &local_schema_version,
       ObSchemaMgr *&schema_mgr_for_cache)
 {
-  int ret = OB_SUCCESS;
   const int64_t fetch_version = std::max(core_schema_version, schema_version_in_inner_table);
-  
+  return apply_catalog_log_window(schema_status, sql_client, local_schema_version,
+      fetch_version, schema_mgr_for_cache);
+}
+
+int ObServerSchemaService::apply_catalog_log_window(const ObRefreshSchemaStatus &schema_status,
+    ObMySQLProxy &sql_client, int64_t from, int64_t through, ObSchemaMgr *&schema_mgr_for_cache)
+{
+  int ret = OB_SUCCESS;
   ObSchemaService::SchemaOperationSetWithAlloc schema_operations;
   if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (FALSE_IT(schema_mgr_for_cache = ATOMIC_LOAD(&schema_mgr_for_cache_))) {
   } else if (OB_ISNULL(schema_mgr_for_cache)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_increment_schema_operations(schema_status,
-          local_schema_version, fetch_version, sql_client, schema_operations))) {
+  } else if (OB_FAIL(ObSchemaService::read_ddl_operations(schema_status,
+          from, through, schema_operations))) {
   } else if (schema_operations.count() > 0) {
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
-      if (OB_FAIL(replay_log(*schema_mgr_for_cache, schema_operations, all_keys))) {
-      } else if (OB_FAIL(update_schema_mgr(sql_client, schema_status,
-              *schema_mgr_for_cache, fetch_version, all_keys))){
+      if (OB_FAIL(replay_catalog_log(*schema_mgr_for_cache, schema_operations, all_keys, false))) {
+      } else if (OB_FAIL(apply_catalog_keys(sql_client, schema_status,
+              *schema_mgr_for_cache, through, all_keys))){
       }
     }
   }
   if (OB_SUCC(ret)) {
-    schema_mgr_for_cache->set_schema_version(fetch_version);
+    schema_mgr_for_cache->set_schema_version(through);
     if (OB_FAIL(publish_schema())) {
     } else {
-      LOG_INFO("change schema version", K(schema_status),
-          K(schema_version_in_inner_table), K(core_schema_version));
+      LOG_INFO("change schema version", K(schema_status), K(from), K(through));
     }
   }
   return ret;
@@ -2766,19 +3202,19 @@ int ObServerSchemaService::refresh_increment_schema(
           break;
         }
       }
-      ObISQLClient &sql_client = *sql_proxy_;
-      if (OB_FAIL(check_need_refresh_increment_sys_schema_(sql_client,
+      ObMySQLProxy &sql_client = *sql_proxy_;
+      if (OB_FAIL(check_need_refresh_increment_sys_schema_(
               local_schema_version, core_schema_version, core_schema_change, sys_schema_change))) {
       } else if (core_schema_change && OB_FAIL(refresh_increment_core_schema_(schema_status,
-              sql_client, local_schema_version, core_schema_version))) {
+              local_schema_version, core_schema_version))) {
         LOG_ERROR("failed to refresh core schema", KR(ret), K(schema_status), K(local_schema_version),
               K(core_schema_version), K(core_schema_change));
-      } else if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, schema_version))) {
+      } else if (OB_FAIL(get_schema_version_in_inner_table(schema_status, schema_version))) {
       } else if ((core_schema_change || sys_schema_change) && OB_FAIL(refresh_increment_sys_schema_(
               schema_status, sql_client, local_schema_version, core_schema_version, schema_version))) {
         LOG_ERROR("failed to refresh sys schema", KR(ret), K(schema_status), K(local_schema_version),
             K(core_schema_version), K(schema_version), K(core_schema_change), K(sys_schema_change));
-      } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status, core_schema_version, core_schema_change))) {
+      } else if (OB_FAIL(check_core_schema_change_(schema_status, core_schema_version, core_schema_change))) {
       } else if (core_schema_change) {
         // the first two stage refresh rely on core schema
         // make sure core schema not changed in the first two stage
@@ -2791,7 +3227,7 @@ int ObServerSchemaService::refresh_increment_schema(
       if (OB_FAIL(ret)) {
         // check whether failed because of sys table schema change, go to suitable pos,
         // if during check core table schema change, go to suitable pos
-        if (OB_TMP_FAIL(check_core_or_sys_schema_change(sql_client, schema_status,
+        if (OB_TMP_FAIL(check_core_or_sys_schema_change(schema_status,
                 core_schema_version, schema_version, core_schema_change, sys_schema_change))) {
         } else if (core_schema_change || sys_schema_change) {
           ret = OB_SUCCESS;
@@ -2824,7 +3260,6 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     const int64_t publish_version,
-    ObISQLClient &sql_client,
     bool &core_schema_change)
 {
   int ret = OB_SUCCESS;
@@ -2833,10 +3268,8 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
     ret = OB_INNER_STAT_ERROR;
   } else {
     ObArray<ObTableSchema> core_schemas;
-    ObArray<uint64_t> core_table_ids;
-    if (OB_FAIL(schema_service_->get_core_table_schemas(
-        sql_client, schema_status, core_schemas))) {
-    } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+    if (OB_FAIL(schema_service_->get_core_table_schemas(INT64_MAX, core_schemas))) {
+    } else if (OB_FAIL(check_core_schema_change_(schema_status,
                core_schema_version, core_schema_change))) {
     } else if (core_schema_change) {
     } else {
@@ -2897,9 +3330,8 @@ int ObServerSchemaService::try_fetch_publish_sys_schemas(
       LOG_WARN("construct sys table schemas from bootstrap schemas failed", KR(ret), K(schema_status));
     } else if (OB_FAIL(schema_service_->get_sys_table_schemas(
                sql_client, schema_status, sys_table_ids, allocator, sys_schemas))) {
-    } else if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, new_schema_version))) {
-    } else if (OB_FAIL(check_sys_schema_change(sql_client,
-                                               schema_status,
+    } else if (OB_FAIL(get_schema_version_in_inner_table(schema_status, new_schema_version))) {
+    } else if (OB_FAIL(check_sys_schema_change(schema_status,
                                                schema_version,
                                                new_schema_version,
                                                sys_schema_change))) {
@@ -2956,7 +3388,6 @@ int ObServerSchemaService::add_runtime_schema_to_cache(
 }
 
 int ObServerSchemaService::add_sys_variable_schema_to_cache(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version)
 {
@@ -2969,7 +3400,7 @@ int ObServerSchemaService::add_sys_variable_schema_to_cache(
   } else {
     ObSysVariableSchema new_sys_variable;
     if (OB_FAIL(schema_service_->get_sys_variable_schema(
-        sql_client, schema_status, schema_version, new_sys_variable))) {
+        schema_status, schema_version, new_sys_variable))) {
     } else if (OB_FAIL(update_schema_cache(new_sys_variable))) {
     }
   }
@@ -2979,7 +3410,7 @@ int ObServerSchemaService::add_sys_variable_schema_to_cache(
 
 // new schema full refresh
 int ObServerSchemaService::refresh_runtime_full_schema(
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     common::ObIArray<share::schema::ObTableSchema> *table_schemas)
@@ -3015,7 +3446,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
         }
         if (OB_SUCC(ret) && OB_FAIL(schema_mgr_for_cache->add_runtime_schema(simple_runtime))) {
         } else if (OB_SUCC(ret) && OB_FAIL(add_runtime_schema_to_cache(sql_client, schema_version))) {
-        } else if (OB_SUCC(ret) && OB_FAIL(add_sys_variable_schema_to_cache(sql_client, schema_status, schema_version))) {
+        } else if (OB_SUCC(ret) && OB_FAIL(add_sys_variable_schema_to_cache(schema_status, schema_version))) {
         }
       }
     }
@@ -3042,65 +3473,40 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       INIT_ARRAY(ObObjMysqlPriv, obj_mysql_privs);
       INIT_ARRAY(ObSimpleMockFKParentTableSchema, simple_mock_fk_parent_tables);
       INIT_ARRAY(ObAiModelSchema, simple_ai_models);
-      INIT_ARRAY(GraphSchema, simple_graphs);
       #undef INIT_ARRAY
       ObSimpleSysVariableSchema simple_sys_variable;
 
-      if (OB_FAIL(schema_service_->get_sys_variable(sql_client, schema_status,
+      if (OB_FAIL(schema_service_->get_sys_variable(schema_status,
           schema_version, simple_sys_variable))) {
-      } else if (OB_FAIL(schema_service_->get_all_users(
-          sql_client, schema_status, schema_version, simple_users))) {
-      } else if (OB_FAIL(schema_service_->get_all_databases(
-          sql_client, schema_status, schema_version, simple_databases))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_users))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_databases))) {
       } else if (!is_in_bootstrap() && OB_FAIL(schema_service_->get_all_tables(
-          sql_client, allocator, schema_status, schema_version, simple_tables))) {
-      } else if (OB_FAIL(schema_service_->get_all_outlines(
-          sql_client, schema_status, schema_version, simple_outlines))) {
-      } else if (OB_FAIL(schema_service_->get_all_routines(
-          sql_client, schema_status, schema_version, simple_routines))) {
-      } else if (OB_FAIL(schema_service_->get_all_packages(
-          sql_client, schema_status, schema_version, simple_packages))) {
-      } else if (OB_FAIL(schema_service_->get_all_triggers(
-          sql_client, schema_status, schema_version, simple_triggers))) {
-      } else if (OB_FAIL(schema_service_->get_all_db_privs(
-          sql_client, schema_status, schema_version, db_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_table_privs(
-          sql_client, schema_status, schema_version, table_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_obj_privs(
-          sql_client, schema_status, schema_version, obj_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_sys_privs(
-          sql_client, schema_status, schema_version, sys_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_mock_fk_parent_tables(
-          sql_client, schema_status, schema_version, simple_mock_fk_parent_tables))) {
+          allocator, schema_status, schema_version, simple_tables))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_outlines))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_routines))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_packages))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_triggers))) {
+      } else if (OB_FAIL(read_grant_history(schema_version, db_privs))) {
+      } else if (OB_FAIL(read_grant_history(schema_version, table_privs))) {
+      } else if (OB_FAIL(read_scoped_grant_history(schema_version, obj_privs))) {
+      } else if (OB_FAIL(read_scoped_grant_history(schema_version, sys_privs))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_mock_fk_parent_tables))) {
       } else {
       }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_routine_privs(
-          sql_client, schema_status, schema_version, routine_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, routine_privs);
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_column_privs(
-          sql_client, schema_status, schema_version, column_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, column_privs);
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_ai_models(
-          sql_client, schema_status, schema_version, simple_ai_models))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_graphs(
-          sql_client, schema_status, schema_version, simple_graphs))) {
-        }
+        ret = read_definition_history(schema_version, simple_ai_models);
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_obj_mysql_privs(
-          sql_client, schema_status, schema_version, obj_mysql_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, obj_mysql_privs);
       }
 
       const bool refresh_full_schema = true;
@@ -3125,7 +3531,6 @@ int ObServerSchemaService::refresh_runtime_full_schema(
                          simple_mock_fk_parent_tables))) {
       } else if (OB_FAIL(schema_mgr_for_cache->priv_mgr_.add_column_privs(column_privs))) {
       } else if (OB_FAIL(schema_mgr_for_cache->add_ai_models(simple_ai_models))) {
-      } else if (OB_FAIL(schema_mgr_for_cache->add_graphs(simple_graphs))) {
       }
 
       LOG_INFO("add runtime schemas finish", K(schema_version), K(schema_status),
@@ -3200,21 +3605,17 @@ int ObServerSchemaService::construct_related_table_schemas(
 }
 
 int ObServerSchemaService::get_schema_version_in_inner_table(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t &target_version)
+    const ObRefreshSchemaStatus &schema_status, int64_t &target_version)
 {
-  int ret = OB_SUCCESS;
-  
-  const bool did_use_weak = (schema_status.snapshot_timestamp_ >= 0);
-  if (OB_FAIL(schema_service_->fetch_schema_version(
-      schema_status, sql_client, target_version))) {
+  if (schema_status.snapshot_timestamp_ <= 0) {
+    return read_ddl_log_version(target_version);
   }
-  return ret;
+  SCN as_of;
+  const int ret = as_of.convert_for_inner_table_field(schema_status.snapshot_timestamp_);
+  return OB_SUCCESS == ret ? read_ddl_log_version(target_version, &as_of) : ret;
 }
 
 int ObServerSchemaService::check_core_or_sys_schema_change(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     const int64_t schema_version,
@@ -3227,19 +3628,18 @@ int ObServerSchemaService::check_core_or_sys_schema_change(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(get_schema_version_in_inner_table(
-    sql_client, schema_status, new_schema_version))) {
-  } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+    schema_status, new_schema_version))) {
+  } else if (OB_FAIL(check_core_schema_change_(schema_status,
              core_schema_version, core_schema_change))) {
   } else if (core_schema_change) {
     sys_schema_change = true;
-  } else if (OB_FAIL(check_sys_schema_change(sql_client, schema_status,
+  } else if (OB_FAIL(check_sys_schema_change(schema_status,
              schema_version, new_schema_version, sys_schema_change))) {
   }
   return ret;
 }
 
 int ObServerSchemaService::check_core_schema_change_(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     bool &core_schema_change)
@@ -3248,7 +3648,7 @@ int ObServerSchemaService::check_core_schema_change_(
   int64_t new_core_schema_version = OB_INVALID_VERSION;
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
-  } else if (OB_FAIL(schema_service_->get_core_version(sql_client, schema_status, new_core_schema_version))) {
+  } else if (OB_FAIL(schema_service_->get_core_version(new_core_schema_version))) {
   } else if (core_schema_version != new_core_schema_version) {
     core_schema_change = true;
   } else {
@@ -3260,7 +3660,6 @@ int ObServerSchemaService::check_core_schema_change_(
 }
 
 int ObServerSchemaService::check_sys_schema_change(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     const int64_t new_schema_version,
@@ -3271,7 +3670,7 @@ int ObServerSchemaService::check_sys_schema_change(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(get_sys_table_ids(table_ids))) {
-  } else if (OB_FAIL(schema_service_->check_sys_schema_change(sql_client, schema_status,
+  } else if (OB_FAIL(ObSchemaService::has_ddl_table_changes(schema_status,
              table_ids, schema_version, new_schema_version, sys_schema_change))) {
   }
   return ret;
@@ -3343,7 +3742,7 @@ int ObServerSchemaService::construct_schema_version_history(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(schema_service_->construct_schema_version_history(
-             schema_status, *sql_proxy_, snapshot_version, key, val))) {
+             schema_status, snapshot_version, key, val))) {
   }
 
   return ret;

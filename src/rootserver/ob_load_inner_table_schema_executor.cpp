@@ -18,11 +18,11 @@
 
 #include "rust/config.h"
 #include "ob_load_inner_table_schema_executor.h"
+#include "rust/catalog/table-access/include/catalog_bootstrap.h"
 
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/utility/utility.h"
 #include "share/ob_server_struct.h"
-#include "share/ob_global_stat_proxy.h"
 #include "share/inner_table/ob_dump_inner_table_schema.h"
 
 namespace oceanbase
@@ -65,46 +65,19 @@ int ObLoadInnerTableSchemaExecutor::load_inner_table_schema(
     const share::ObLoadInnerTableSchemaInfo &info)
 {
   int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
-  ObSqlString insert_header;
-  if (!arg.is_valid() || arg.get_table_id() != info.get_inner_table_id() || OB_ISNULL(GCTX.sql_proxy_)) {
+  if (!arg.is_valid() || arg.get_table_id() != info.get_inner_table_id()) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(insert_header.append_fmt("INSERT INTO %s(%s) VALUES ", info.get_inner_table_name(),
-              info.get_inner_table_column_names()))) {
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (share::OB_ALL_CORE_TABLE_TID == info.get_inner_table_id()) {
+    ret = share::insert_core_table_bootstrap_rows(
+        info.get_core_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
+  } else if (share::OB_ALL_DDL_OPERATION_TID == info.get_inner_table_id()) {
+    ret = share::insert_bootstrap_ddl_operations(
+        info.journal_versions(), info.get_ddl_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
+  } else if (OB_ISNULL(info.get_schema()) || OB_ISNULL(info.get_catalog())) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    ObSqlString sql;
-    const ObIArray<int64_t> &insert_idx = arg.get_insert_idx();
-    for (int64_t i = 0; OB_SUCC(ret) && i < insert_idx.count(); i += LOAD_ROWS_PER_INSERT) {
-      int64_t affected_rows = 0;
-      int64_t current_row_count = 0;
-      uint64_t table_id = 0;
-      const char *row = nullptr;
-      sql.reuse();
-      if (OB_FAIL(sql.append(insert_header.string()))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < LOAD_ROWS_PER_INSERT && i + j < insert_idx.count(); j++) {
-        int64_t idx = insert_idx.at(i + j);
-        if (idx >= info.get_row_count() || idx < 0) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(info.get_row(idx, row, table_id))) {
-        } else if (OB_FAIL(sql.append_fmt("%s(%s)", j != 0 ? ", " : "", row))) {
-        } else {
-          current_row_count++;
-        }
-      }
-      if (FAILEDx(trans.write(sql.ptr(), affected_rows))) {
-      } else if (current_row_count != affected_rows) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  if (trans.is_started()) {
-    int temp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
-      ret = (OB_SUCC(ret)) ? temp_ret : ret;
-    }
+    ret = share::insert_bootstrap_catalog_rows(
+        *info.get_catalog(), *info.get_schema(), info.get_catalog_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
   }
   return ret;
 }
@@ -150,12 +123,10 @@ int ObLoadInnerTableSchemaExecutor::init_args_(ObIArray<share::schema::ObTableSc
     insert_idx.reuse();
     {
       OB_ASSERT(info != nullptr);
-      const char *row = nullptr;
-      uint64_t table_id = 0;
       for (int64_t j = 0; OB_SUCC(ret) && j < info->get_row_count(); j++) {
-        if (OB_FAIL(info->get_row(j, row, table_id))) {
-        } else if (FALSE_IT(tmp_ret = all_table_ids.exist_refactored(table_id))) {
-        } else if (OB_HASH_EXIST == tmp_ret || share::OB_ALL_CORE_TABLE_TID == table_id) {
+        const uint64_t table_id = info->get_source_table_id(j);
+        tmp_ret = all_table_ids.exist_refactored(table_id);
+        if (OB_HASH_EXIST == tmp_ret || share::OB_ALL_CORE_TABLE_TID == table_id) {
           if (OB_FAIL(insert_idx.push_back(j))) {
           } else if (insert_idx.count() == LOAD_ROWS_PER_BATCH) {
             if (OB_FAIL(append_arg(insert_idx, *info))) {
@@ -197,19 +168,6 @@ int ObLoadInnerTableSchemaExecutor::init(
 }
 
 
-int ObLoadInnerTableSchemaExecutor::load_schema_version(common::ObISQLClient &client,
-    const int64_t core_schema_version,
-    const int64_t sys_schema_version)
-{
-  int ret = OB_SUCCESS;
-  share::ObGlobalStatProxy proxy(client);
-  if (OB_FAIL(proxy.set_core_schema_version(core_schema_version))) {
-  } else if (OB_FAIL(proxy.set_sys_schema_version(sys_schema_version))) {
-  } else if (OB_FAIL(proxy.set_normal_schema_version(sys_schema_version))) {
-  }
-  return ret;
-}
-
 int ObLoadInnerTableSchemaExecutor::execute()
 {
   int ret = OB_SUCCESS;
@@ -229,5 +187,14 @@ int ObLoadInnerTableSchemaExecutor::execute()
   return ret;
 }
 
+}
+
+namespace table_access
+{
+int32_t check_bootstrap_catalog_batch() noexcept
+{
+  DEBUG_SYNC(common::LOAD_INNER_TABLE_SCHEMA);
+  return rootserver::ERRSIM_LOAD_INNER_TABLE_SCHEMA;
+}
 }
 }

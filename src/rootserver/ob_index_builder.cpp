@@ -15,14 +15,16 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "sql/resolver/ob_resolver_utils.h"
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include "ob_index_builder.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include "ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
 #include "storage/tablelock/ob_table_lock_service.h"
@@ -38,6 +40,48 @@ using namespace share;
 using namespace share::schema;
 using namespace sql;
 using namespace wal;
+namespace sql::command
+{
+struct IndexKeyCatalog
+{
+  const ObCreateIndexArg &arg;
+  const ObTableSchema &schema;
+};
+
+IndexKeyMemberFact read_index_key_member(const IndexKeyCatalog &catalog, size_t slot) noexcept
+{
+  const auto &item = catalog.arg.index_columns_.at(slot);
+  const auto *column = catalog.schema.get_column_schema(item.column_name_);
+  IndexKeyMemberFact facts{};
+  if (column != nullptr) {
+    facts.available = true;
+    facts.id_matches = item.get_column_id() == OB_INVALID_ID || item.get_column_id() == column->get_column_id();
+    facts.prefix = item.prefix_len_;
+    facts.functional = column->is_func_idx_column();
+    facts.text = ob_is_text_tc(column->get_data_type());
+    facts.forbid_lob = column->is_key_forbid_lob();
+    facts.fulltext = column->is_fulltext_column();
+    facts.blob = column->get_meta_type().is_blob();
+    facts.extension = column->get_meta_type().is_ext();
+    facts.json = ob_is_json_tc(column->get_data_type());
+    facts.array_component = column->is_multivalue_generated_array_column();
+    facts.string = column->is_string_type();
+    facts.string_lob = column->is_string_lob();
+    facts.vector = column->is_vec_index_column();
+  }
+  return facts;
+}
+
+CreationKeyLength read_index_key_bytes(const IndexKeyCatalog &catalog, size_t slot) noexcept
+{
+  const auto &item = catalog.arg.index_columns_.at(slot);
+  const auto *column = catalog.schema.get_column_schema(item.column_name_);
+  int64_t bytes = 0;
+  const int ret = column == nullptr ? OB_ERR_UNEXPECTED : column->get_byte_length(bytes, false);
+  return {ret, bytes};
+}
+} // namespace sql::command
+
 namespace rootserver
 {
 
@@ -245,7 +289,7 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
         }
       }
     }
-    bool have_index = false;
+    bool schedule_drop = false;
     const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema->get_foreign_key_infos();
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(index_table_schema)) {
@@ -256,27 +300,9 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
     } else if (!arg.is_inner_ && ObIndexType::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == index_table_schema->get_index_type()) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping index with a name reserved by the heap table is");
-    } else if (OB_FAIL(ddl_service_.check_index_on_foreign_key(index_table_schema,
-                                                               foreign_key_infos,
-                                                               have_index))) {
-    } else if (have_index) {
-      if (index_table_schema->is_unique_index()) {
-        ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-      } else {
-        ObString index_name;
-        if (OB_FAIL(ObTableSchema::get_index_name(allocator,
-          index_table_schema->get_data_table_id(),
-          index_table_schema->get_table_name_str(),
-          index_name))) {
-        } else {
-          ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
-          LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, index_name.length(), index_name.ptr());
-        }
-      }
-    } else if (!arg.is_inner_ && index_table_schema->is_unavailable_index()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
-    } else if (arg.is_add_to_scheduler_) {
+    } else if (OB_FAIL(ddl_service_.check_index_drop_admission(
+        *index_table_schema, foreign_key_infos, arg, allocator, schedule_drop))) {
+    } else if (schedule_drop) {
       ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
       ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
       int64_t refreshed_schema_version = 0;
@@ -1318,7 +1344,7 @@ int ObIndexBuilder::do_create_local_index(
         index_schema.set_index_status(INDEX_STATUS_AVAILABLE);
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(new_table_schema.check_create_index_on_hidden_primary_key(index_schema))) {
+      } else if (OB_FAIL(sql::command::validate_heap_index_partition_coverage(new_table_schema, index_schema))) {
       } else if (gen_columns.empty()) {
         if (OB_FAIL(ddl_service_.create_index_table(my_arg, data_format_version, create_index_on_empty_table_opt, index_schema, trans))) {
         }
@@ -1535,70 +1561,20 @@ int ObIndexBuilder::generate_schema(
                 data_schema, arg))) {
         }
       }
-      int64_t index_data_length = 0;
-      bool is_ctxcat_added = false;
-      bool is_mysql_func_index = false;
-      for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
-        const ObColumnSchemaV2 *data_column = NULL;
-        const ObColumnSortItem &sort_item = arg.index_columns_.at(i);
-        if (NULL == (data_column = data_schema.get_column_schema(sort_item.column_name_))) {
-          ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-          LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        } else if (OB_INVALID_ID != sort_item.get_column_id()
-                   && data_column->get_column_id() != sort_item.get_column_id()) {
-          ret = OB_ERR_INVALID_COLUMN_ID;
-          LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_ID, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-          LOG_WARN("Column ID specified by create index mismatch with data table Column ID",
-                   "data_table_column_id", data_column->get_column_id(),
-                   "user_specidifed_column_id", sort_item.get_column_id(),
-                   K(ret));
-        } else if (sort_item.prefix_len_ > 0) {
-          if ((index_data_length += sort_item.prefix_len_) > OB_MAX_USER_ROW_KEY_LENGTH) {
-            ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-            LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
-          }
-        } else if (FALSE_IT(is_mysql_func_index |= data_column->is_func_idx_column())) {
-        } else if (data_column->is_func_idx_column() && ob_is_text_tc(data_column->get_data_type())) {
-          ret = OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
-        } else if (data_column->is_key_forbid_lob() && !data_column->is_fulltext_column()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        } else if (data_column->get_meta_type().is_blob() && data_column->is_fulltext_column()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        } else if (data_column->get_meta_type().is_ext()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        } else if (ob_is_json_tc(data_column->get_data_type())) {
-          if (data_column->is_multivalue_generated_array_column()) {
-          } else if (data_column->is_func_idx_column()) {
-            ret = OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
-          } else {
-            ret = OB_ERR_JSON_USED_AS_KEY;
-            LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-          }
-        } else if (data_column->is_string_type()) {
-          int64_t length = 0;
-          if (data_column->is_fulltext_column()) {
-            if (!is_ctxcat_added) {
-              length = OB_MAX_OBJECT_NAME_LENGTH;
-              is_ctxcat_added = true;
-            }
-          } else if (data_column->is_string_lob()) {
-            length = 0;
-          } else if (share::schema::is_hybrid_vec_index(arg.index_type_)) {
-            length = 0;
-          } else if (OB_FAIL(data_column->get_byte_length(length, false))) {
-          } else if (length < 0 || (0 == length && !data_column->is_vec_index_column())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-          } else { /*do nothing*/ }
-
-          if (OB_SUCC(ret)) {
-            index_data_length += length;
-            if (index_data_length > OB_MAX_USER_ROW_KEY_LENGTH) {
-              ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-              LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, (OB_MAX_USER_ROW_KEY_LENGTH));
+      if (OB_SUCC(ret)) {
+        const command::IndexKeyCatalog catalog{arg, data_schema};
+        const auto result = command::validate_index_key_catalog(catalog, arg.index_columns_.count(),
+            OB_MAX_USER_ROW_KEY_LENGTH, OB_MAX_OBJECT_NAME_LENGTH, share::schema::is_hybrid_vec_index(arg.index_type_));
+        ret = result.code;
+        if (OB_SUCC(ret) && result.diagnostic != command::IndexKeyDiagnostic::Allowed) {
+          const auto &item = arg.index_columns_.at(result.slot);
+          ret = sql::DdlSchemaUtils::report_index_key_error(result.diagnostic, item.column_name_);
+          if (result.diagnostic == command::IndexKeyDiagnostic::InvalidColumnId) {
+            const auto *column = data_schema.get_column_schema(item.column_name_);
+            if (column != nullptr) {
+              LOG_WARN("Column ID specified by create index mismatch with data table Column ID",
+                       "data_table_column_id", column->get_column_id(),
+                       "user_specidifed_column_id", item.get_column_id(), K(ret));
             }
           }
         }
@@ -1642,7 +1618,8 @@ int ObIndexBuilder::generate_schema(
   if (OB_SUCC(ret)) {
     schema.set_micro_index_clustered(data_schema.get_micro_index_clustered());
   }
-  if (OB_SUCC(ret) && OB_FAIL(ObDDLService::set_vec_index_exec_env(arg, schema))) {
+  if (OB_SUCC(ret) && schema.is_vec_delta_buffer_type() && arg.index_type_ != INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL) {
+    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }

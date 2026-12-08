@@ -18,11 +18,11 @@ Run the XML, compression, SQL network compression, HTTP, and crypto module tests
 
 ```bash
 python3 build.py test -j32 \
-  //rust/xml-parser:xml_parser_test \
-  //rust/compression:compression_test \
-  //rust/sql-nio:compression_test \
-  //rust/http-client:http_client_test \
-  //rust/crypto:crypto_test \
+  //rust/libraries/xml-parser:xml_parser_test \
+  //rust/libraries/compression:compression_test \
+  //rust/service/sql-nio:compression_test \
+  //rust/runtime/http-client:http_client_test \
+  //rust/libraries/crypto:crypto_test \
   --@rules_rust//rust/settings:extra_rustc_flags=-Cpanic=unwind \
   --test_output=errors
 ```

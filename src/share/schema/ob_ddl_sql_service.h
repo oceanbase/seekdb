@@ -29,7 +29,6 @@ class ObISQLClient;
 }
 namespace share
 {
-class ObDMLSqlSplicer;
 namespace schema
 {
 
@@ -47,30 +46,13 @@ public:
                         common::ObISQLClient &sql_client);
 
 protected:
-  virtual int log_operation(ObSchemaOperation &ddl_operation,
-                            common::ObISQLClient &sql_client,
-                            common::ObSqlString *public_sql_string = NULL);
-  int log_operation_dml(
-      const ObSchemaOperation &ddl_operation,
-      share::ObDMLSqlSplicer &ddl_operation_dml);
-  int gen_ddl_operation_dml(
-      const ObSchemaOperation &ddl_operation,
-      share::ObDMLSqlSplicer &ddl_operation_dml);
-private:
-  uint64_t fill_schema_id(const uint64_t schema_id);
+  int log_operation(ObSchemaOperation &ddl_operation, common::ObISQLClient &sql_client);
+  static int record_ddl_operation(const ObSchemaOperation &operation);
 
 protected:
   ObSchemaService &schema_service_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLSqlService);
-};
-
-struct TSILastOper {
-  uint64_t last_operation_schema_version_;
-  
-  TSILastOper():
-      last_operation_schema_version_(OB_INVALID_VERSION)
-  {}
 };
 
 } //end of namespace schema

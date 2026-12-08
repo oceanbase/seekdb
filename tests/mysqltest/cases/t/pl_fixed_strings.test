@@ -1,0 +1,55 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'PAD_CHAR_TO_FULL_LENGTH';
+CREATE TABLE fixed_rows (id BIGINT PRIMARY KEY,
+  char_value CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, binary_value BINARY(4));
+DELIMITER //;
+CREATE PROCEDURE fixed_copy(IN id_in BIGINT,
+    IN char_in CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    IN char_to_compare CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    IN binary_in BINARY(4),
+    OUT char_out CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+    OUT binary_out BINARY(4), OUT same_text BIGINT)
+BEGIN
+  DECLARE local_text CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+  DECLARE local_binary BINARY(4);
+  SET local_text = char_in, local_binary = binary_in;
+  IF local_text IS NULL THEN
+    SET same_text = NULL;
+  ELSE
+    SET same_text = local_text = char_to_compare;
+  END IF;
+  INSERT INTO fixed_rows VALUES (id_in, local_text, local_binary);
+  SELECT char_value, binary_value INTO char_out, binary_out FROM fixed_rows WHERE id = id_in;
+END//
+CREATE FUNCTION fixed_conversion(source_text VARCHAR(12)) RETURNS VARCHAR(12)
+BEGIN
+  DECLARE local_text CHAR(4) DEFAULT source_text;
+  RETURN CONCAT(local_text,'|');
+END//
+CREATE FUNCTION fixed_same(source_text CHAR(4)) RETURNS CHAR(4)
+BEGIN
+  RETURN source_text;
+END//
+CREATE FUNCTION fixed_choice(x CHAR(4), y CHAR(4), n BIGINT) RETURNS CHAR(4)
+BEGIN
+  RETURN IF(n, COALESCE(x,y), y);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL fixed_copy(1, 'A', 'A ', 0x4100, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+CALL fixed_copy(2, 'a', 'A', 0x41102030, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+CALL fixed_copy(3, NULL, 'A', NULL, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+SELECT HEX(fixed_conversion('a ')) AS converted, HEX(fixed_same('a ')) AS copied;
+SELECT HEX(fixed_choice('a','b',1)) AS coalesced, HEX(fixed_choice(NULL,'b',0)) AS other_branch;
+--disable_query_log
+DROP PROCEDURE fixed_copy;
+DROP FUNCTION fixed_conversion;
+DROP FUNCTION fixed_same;
+DROP FUNCTION fixed_choice;
+DROP TABLE fixed_rows;
+SET sql_mode = @saved_mode;
+--enable_query_log

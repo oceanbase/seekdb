@@ -1,0 +1,17 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "sql_codegen",
+    srcs = glob(["src/*.rs"]),
+    edition = "2021",
+    deps = [
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/logical-plan:sql_logical_plan",
+        "//rust/sql/physical-plan:physical_plan",
+        "//rust/sql/optimizer:sql_optimizer",
+        "//rust/sql/expr:sql_scalar",
+    ],
+)

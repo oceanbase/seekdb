@@ -1,0 +1,18 @@
+CREATE USER merge_control_plain;
+connect (plain,$OBMYSQL_MS0,merge_control_plain,,information_schema,$OBMYSQL_PORT);
+--error 1227
+ALTER SYSTEM SUSPEND MERGE;
+--error 1227
+ALTER SYSTEM RESUME MERGE;
+--error 1227
+ALTER SYSTEM CLEAR MERGE ERROR;
+disconnect plain;
+
+connection default;
+ALTER SYSTEM SUSPEND MERGE;
+SELECT DISTINCT suspend_merging FROM oceanbase.__all_virtual_merge_info;
+ALTER SYSTEM RESUME MERGE;
+SELECT DISTINCT suspend_merging FROM oceanbase.__all_virtual_merge_info;
+ALTER SYSTEM CLEAR MERGE ERROR;
+SELECT DISTINCT is_error FROM oceanbase.DBA_OB_MAJOR_COMPACTION;
+DROP USER merge_control_plain;

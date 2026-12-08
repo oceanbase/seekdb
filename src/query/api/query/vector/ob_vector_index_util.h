@@ -46,17 +46,12 @@ class ObDDLService;
 }
 namespace sql
 {
-namespace peg { struct Node; }
 class ObColumnRefRawExpr;
 class ObDMLStmt;
 class ObExecContext;
 class ObRawExpr;
 class ObSQLSessionInfo;
 class ObSqlSchemaGuard;
-}
-namespace dbms_scheduler
-{
-class ObDBMSSchedJobInfo;
 }
 namespace query
 {
@@ -65,6 +60,14 @@ class ObIVectorIndexService;
 namespace share
 {
 struct ObVectorNormalizeInfo;
+
+struct VectorIndexOption
+{
+  common::ObString name;
+  common::ObString value;
+  int64_t integer_value;
+  bool decimal_literal;
+};
 
 enum VecColType {
   IVF_CENTER_ID_COL = 0,
@@ -126,11 +129,6 @@ enum ObVectorIndexAlgorithmType : uint16_t
   VIAT_MAX
 };
 
-enum ObKmeansAlgoType
-{
-  KAT_ELKAN = 0,
-  KAT_MAX
-};
 const static double VEC_ESTIMATE_MEMORY_FACTOR = 2.0;
 constexpr static uint32_t VEC_INDEX_MIN_METRIC = 8;
 constexpr static int64_t MAX_DIM_LIMITED = 4096;
@@ -482,7 +480,7 @@ public:
       int64_t extra_info_max_size,
       int64_t& extra_info_actual_size);
   static int update_param_extra_actual_size(const schema::ObTableSchema &data_schema, schema::ObTableSchema &index_schema);
-  static int check_vec_index_param(const sql::peg::Node &option_node,
+  static int check_vec_index_param(const common::ObIArray<VectorIndexOption> &parameters,
       const ObString &parameter_text,
       common::ObIAllocator &allocator,
       const schema::ObTableSchema &tbl_schema,
@@ -496,9 +494,6 @@ public:
       ObVectorIndexParam &param,
       const bool set_default=true);
   static int parse_time_string_to_seconds(const ObString &time_str, int64_t &seconds);
-  static int resolve_query_param(const ObString &name,
-                                 const ObString &value,
-                                 ObVectorIndexQueryParam &query_param);
   static int get_vector_from_text_by_embedding(
       ObIAllocator &allocator,
       const ObString &query_text,
@@ -765,16 +760,6 @@ public:
       rootserver::ObDDLService &ddl_service,
       const schema::ObTableSchema &origin_table_schema,
       const ObString &ori_index_name);
-  static int add_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                  const uint64_t vidx_table_id,
-                                  const common::ObString &exec_env);
-  static int remove_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                     const uint64_t vidx_table_id);
-  static int get_dbms_vector_job_info(common::ObISQLClient &sql_client,
-                                      const uint64_t vidx_table_id,
-                                      common::ObIAllocator &allocator,
-                                      share::schema::ObSchemaGetterGuard &schema_guard,
-                                      dbms_scheduler::ObDBMSSchedJobInfo &job_info);
   static bool has_multi_index_on_same_column(
       ObIArray<uint64_t> &vec_index_cols,
       const uint64_t col_id);
@@ -894,7 +879,7 @@ private:
       const schema::ObColumnSchemaV2 *&new_column,
       const schema::ObColumnSchemaV2 *cur_column);
   static int check_index_param(
-      const sql::peg::Node &option_node,
+      const common::ObIArray<VectorIndexOption> &parameters,
       common::ObIAllocator &allocator,
       const int64_t vector_dim,
       const bool is_sparse_vec,

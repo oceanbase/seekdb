@@ -1,0 +1,10 @@
+[package]
+name = "sql-executor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+row-data = { path = "../../shared/row-data" }
+physical-plan = { path = "../physical-plan" }
+sql-scalar = { path = "../expr" }

@@ -1,0 +1,72 @@
+--disable_query_log
+SET @old_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+CREATE TABLE label_keys (id INT PRIMARY KEY);
+INSERT INTO label_keys VALUES (1);
+DELIMITER //;
+CREATE FUNCTION warn_until(n BIGINT) RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 33100, MESSAGE_TEXT = 'condition warning';
+  RETURN n < 3;
+END//
+CREATE PROCEDURE warning_loops(OUT iterations BIGINT, OUT caught_while BIGINT, OUT caught_repeat BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33100
+  BEGIN
+    IF caught_while IS NULL THEN
+      SET caught_while = iterations;
+    ELSE
+      SET caught_repeat = iterations;
+    END IF;
+  END;
+  SET iterations = 0;
+  WHILE warn_until(iterations) DO
+    SET iterations = iterations + 1;
+  END WHILE;
+  SET iterations = 0;
+  repeating: REPEAT
+    SET iterations = iterations + 1;
+  UNTIL NOT warn_until(iterations) END REPEAT;
+END//
+CREATE PROCEDURE warning_case(IN initial BIGINT, OUT selected BIGINT, OUT caught BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33100 SET caught = selected;
+  CASE warn_until(initial)
+    WHEN 1 THEN SET selected = 10;
+    WHEN 0 THEN SET selected = 20;
+  END CASE;
+END//
+CREATE PROCEDURE labeled_repeat(OUT result INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1062 SET result = 1;
+  SET result = 0;
+  again: REPEAT
+    INSERT INTO label_keys VALUES (1);
+    IF result = 1 THEN
+      SET result = 2;
+      ITERATE AGAIN;
+    END IF;
+    SET result = 99;
+    LEAVE again;
+  UNTIL result = 2 END REPEAT again;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL warning_loops(@n, @cw, @cr);
+SELECT @n, @cw, @cr;
+CALL warning_case(2, @selected, @caught);
+SELECT @selected, @caught;
+CALL warning_case(3, @selected, @caught);
+SELECT @selected, @caught;
+--error 1235
+CALL labeled_repeat(@repeat_result);
+SHOW WARNINGS;
+SELECT @repeat_result;
+--disable_query_log
+DROP PROCEDURE labeled_repeat;
+DROP TABLE label_keys;
+DROP PROCEDURE warning_case;
+DROP PROCEDURE warning_loops;
+DROP FUNCTION warn_until;
+SET GLOBAL log_bin_trust_function_creators = @old_creators;
+--enable_query_log

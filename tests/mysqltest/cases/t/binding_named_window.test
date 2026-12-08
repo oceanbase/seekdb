@@ -1,0 +1,14 @@
+CREATE TABLE binding_named (id INT PRIMARY KEY, grp INT);
+INSERT INTO binding_named VALUES (1,1),(2,1),(3,2);
+SELECT id,ROW_NUMBER() OVER W1 AS rn FROM binding_named
+WINDOW w1 AS (w2 ORDER BY id), W2 AS (PARTITION BY grp) ORDER BY id;
+--error 3583
+SELECT ROW_NUMBER() OVER (w ORDER BY grp) FROM binding_named WINDOW w AS (ORDER BY id);
+--error 1235
+SELECT ROW_NUMBER() OVER w FROM binding_named WINDOW w AS (w2), w2 AS (w);
+--error 1054
+SELECT ROW_NUMBER() OVER w FROM binding_named
+WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1);
+--error 1235
+SELECT ABS(grp),ROW_NUMBER() OVER w FROM binding_named WINDOW w AS (ORDER BY id), W AS (w);
+DROP TABLE binding_named;

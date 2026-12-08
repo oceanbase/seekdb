@@ -37,6 +37,8 @@ class ObPrivSqlService : public ObDDLSqlService
 public:
   ObPrivSqlService(ObSchemaService &schema_service)
     : ObDDLSqlService(schema_service) {}
+  static int gen_bootstrap_db_priv_fields(const ObOriginalDBKey &key, ObPrivSet privileges,
+      BootstrapCatalogFields &fields);
   virtual ~ObPrivSqlService() {}
 
   virtual int grant_database(

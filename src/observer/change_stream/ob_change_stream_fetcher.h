@@ -28,7 +28,6 @@
 #include "common/ob_tablet_id.h"
 #include "share/scn.h"
 #include "share/ob_thread_pool.h"
-#include "lib/lock/ob_thread_cond.h"
 #include "lib/atomic/ob_atomic.h"
 #include "share/log/types/lsn.h"
 #include "logservice/wal_adapter/iterator.h"
@@ -36,6 +35,12 @@
 #include "logservice/wal_adapter/callback.h"
 #include "storage/tx/ob_tx_seq.h"
 #include "storage/tx/ob_trans_define.h"
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access {
+class ChangeStreamCatalog;
+struct StreamReadiness;
+}
 
 namespace oceanbase
 {
@@ -47,13 +52,13 @@ namespace share
 {
 namespace schema
 {
-class ObSchemaPublishSignal;
+class CatalogPublicationSignal;
 }
 
 /// Interval for refreshing the in-memory min_dep_lsn (us).
 static constexpr int64_t CS_FETCHER_MIN_DEP_LSN_UPDATE_INTERVAL_US = 5 * 1000 * 1000;
 /// Interval for schema version check and mode switching (us).
-/// Only calls check_has_async_index_tables_() when version changes (DDL), so 10ms is essentially free.
+/// Reuses the ready proof when the runtime schema version has not changed.
 static constexpr int64_t CS_FETCHER_SCHEMA_CHECK_INTERVAL_US = 10 * 1000;
 /// Interval for progress log (us).
 static constexpr int64_t CS_FETCHER_PROGRESS_LOG_INTERVAL_US = 10 * 1000 * 1000;
@@ -165,7 +170,7 @@ public:
   int init(
       ObCSDispatcher *dispatcher,
       wal::Env &wal_env,
-      schema::ObSchemaPublishSignal &schema_publish_signal,
+      schema::CatalogPublicationSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
   int start();
   void stop();
@@ -204,6 +209,7 @@ protected:
   void run1() override;
 
 private:
+  friend class table_access::ChangeStreamCatalog;
   ObCSFetcher(const ObCSFetcher &) = delete;
   ObCSFetcher &operator=(const ObCSFetcher &) = delete;
   enum RunningMode { IDLE = 0, ACTIVE = 1 };
@@ -220,6 +226,7 @@ private:
   /// Check exactly the requested runtime schema version.
   int check_has_async_index_tables_(const int64_t schema_version, bool &has_async);
   int refresh_async_schema_state_(bool &iter_ready);
+  int refresh_catalog_(bool &iter_ready);
   int drain_to_idle_(const int64_t schema_version);
   void publish_schema_state_(const int64_t schema_version,
                              const bool has_async_index,
@@ -255,11 +262,10 @@ private:
   int64_t total_tx_committed_;
   RunningMode running_mode_;           // IDLE: no async-index tables; ACTIVE: consuming logs.
   int64_t pending_ready_schema_version_;
-  ObCSAsyncSchemaState async_schema_state_;
+  rust::Box<table_access::StreamReadiness> stream_readiness_;
   transaction::ObTransID current_processing_tx_id_;
-  schema::ObSchemaPublishSignal *schema_publish_signal_;
+  schema::CatalogPublicationSignal *schema_publish_signal_;
   int64_t observed_schema_publish_epoch_;
-  common::ObThreadCond schema_state_cond_; // Protects async_schema_state_ and wakes refresh waiters.
 };
 
 }  // namespace share

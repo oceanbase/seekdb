@@ -723,6 +723,7 @@ STORAGE_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/storage/tx_storage/ob_access_service.cpp",
+            "src/storage/tx_storage/ob_core_table_cells.cpp",
             "src/storage/tx_storage/ob_checkpoint_service.cpp",
             "src/storage/tx_storage/ob_ls_freeze_thread.cpp",
             "src/storage/tx_storage/ob_ls_service.cpp",

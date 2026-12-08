@@ -1,0 +1,33 @@
+CREATE DATABASE column_plan_binding_db;
+USE column_plan_binding_db;
+CREATE TABLE plan_generated (id INT PRIMARY KEY, computed INT AS (base + 1) STORED, base INT NOT NULL DEFAULT 4, text_value VARCHAR(8) DEFAULT 'xy');
+INSERT INTO plan_generated(id) VALUES(1);
+SELECT id,computed,base,text_value FROM plan_generated;
+SHOW CREATE TABLE plan_generated;
+--error 3106
+ALTER TABLE plan_generated ADD COLUMN computed2 INT AS (base + computed) STORED;
+--error 1054
+SELECT id,computed2 FROM plan_generated;
+ALTER TABLE plan_generated CHANGE COLUMN text_value text_value VARCHAR(8) DEFAULT 'za';
+INSERT INTO plan_generated(id,base) VALUES(2,6);
+ALTER TABLE plan_generated ADD COLUMN suffix_value INT AS (base + 2) STORED;
+SELECT id,computed,suffix_value,base,text_value FROM plan_generated ORDER BY id;
+--error 1060
+CREATE TABLE plan_duplicate (id DECIMAL(70,2), ID INT, g INT AS (later + 1), later INT);
+--error 1054
+CREATE TABLE plan_unknown_generated (a INT AS (missing_col + 1), b CHAR(4));
+--error 1427
+CREATE TABLE plan_bad_type (a DECIMAL(5,7) DEFAULT 1);
+--error 1103
+CREATE TABLE plan_qualified (`plan_qualified`.id INT DEFAULT 1, other.bad INT);
+CREATE TABLE plan_ctas (explicit_value INT DEFAULT 3) AS SELECT 4 AS projected;
+SHOW CREATE TABLE plan_ctas;
+SELECT explicit_value,projected FROM plan_ctas;
+--error 1103
+CREATE TABLE plan_name_before_type (id DECIMAL(5,7), other.col INT);
+--error 1060
+CREATE TABLE plan_ctas_duplicate (id DECIMAL(5,7), ID INT) AS SELECT 4 AS projected;
+--error 1146
+SELECT * FROM plan_ctas_duplicate;
+DROP TABLE plan_generated, plan_ctas;
+DROP DATABASE column_plan_binding_db;

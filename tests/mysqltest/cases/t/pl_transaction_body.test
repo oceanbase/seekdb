@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE tcl_rows (id BIGINT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE tcl_body(IN n BIGINT, OUT found_value BIGINT)
+BEGIN
+  INSERT INTO tcl_rows VALUES (n);
+  SAVEPOINT inside_call;
+  INSERT INTO tcl_rows VALUES (n + 1);
+  ROLLBACK TO SAVEPOINT inside_call;
+  SELECT id INTO found_value FROM tcl_rows WHERE id = n FOR UPDATE;
+  DO 1 + 1;
+END//
+DELIMITER ;//
+START TRANSACTION;
+SAVEPOINT before_call;
+CALL tcl_body(3, @found_value);
+--enable_query_log
+SELECT @found_value AS locked_value, COUNT(*) AS rows_before_rollback FROM tcl_rows;
+--disable_query_log
+ROLLBACK TO SAVEPOINT before_call;
+--enable_query_log
+SELECT COUNT(*) AS rows_after_rollback FROM tcl_rows;
+--disable_query_log
+ROLLBACK;
+DROP PROCEDURE tcl_body;
+DROP TABLE tcl_rows;
+SET autocommit = 0;
+DELIMITER //;
+CREATE FUNCTION tcl_function() RETURNS INT
+BEGIN
+  SAVEPOINT function_only;
+  SAVEPOINT inner_point;
+  ROLLBACK TO inner_point;
+  RETURN 1;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT tcl_function();
+--error 1305
+ROLLBACK WORK TO function_only;
+--disable_query_log
+SET autocommit = 1;
+DROP FUNCTION tcl_function;
+--enable_query_log

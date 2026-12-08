@@ -1,0 +1,54 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE unsigned_math(IN left_operand BIGINT UNSIGNED, IN right_operand BIGINT UNSIGNED,
+  OUT added BIGINT UNSIGNED, OUT subtracted BIGINT UNSIGNED, OUT multiplied BIGINT UNSIGNED,
+  OUT divided BIGINT UNSIGNED, OUT remainder BIGINT UNSIGNED)
+BEGIN
+  SET added = left_operand + right_operand;
+  SET subtracted = left_operand - right_operand;
+  SET multiplied = left_operand * right_operand;
+  SET divided = left_operand DIV right_operand;
+  SET remainder = left_operand MOD right_operand;
+END//
+CREATE PROCEDURE mixed_unsigned_math(IN unsigned_operand BIGINT UNSIGNED, IN signed_operand BIGINT,
+  OUT added BIGINT UNSIGNED, OUT subtracted BIGINT UNSIGNED, OUT multiplied BIGINT UNSIGNED)
+BEGIN
+  SET added = unsigned_operand + signed_operand;
+  SET subtracted = unsigned_operand - signed_operand;
+  SET multiplied = signed_operand * unsigned_operand;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL unsigned_math(15, 4, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+CALL unsigned_math(5, 0, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+CALL unsigned_math(NULL, 4, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+--error 1690
+CALL unsigned_math(18446744073709551615, 1, @add, @sub, @mul, @div, @mod);
+--error 1690
+CALL unsigned_math(1, 2, @add, @sub, @mul, @div, @mod);
+--error 1690
+CALL unsigned_math(1000000000000, 1000000000000, @add, @sub, @mul, @div, @mod);
+SET @left = CAST(18446744073709551612 AS UNSIGNED), @right = CAST(2 AS UNSIGNED);
+SELECT @left + @right AS sum_value;
+SET @right = NULL;
+SELECT @left + @right AS null_value;
+SET @right = CAST(4 AS UNSIGNED);
+--error 1690
+SELECT @left + @right AS overflow_value;
+CALL mixed_unsigned_math(20, 3, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+CALL mixed_unsigned_math(20, NULL, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+--error 1690
+CALL mixed_unsigned_math(0, -1, @add, @sub, @mul);
+--error 1690
+CALL mixed_unsigned_math(18446744073709551615, 1, @add, @sub, @mul);
+--error 1690
+CALL mixed_unsigned_math(3, -1, @add, @sub, @mul);
+--disable_query_log
+DROP PROCEDURE unsigned_math;
+DROP PROCEDURE mixed_unsigned_math;
+--enable_query_log

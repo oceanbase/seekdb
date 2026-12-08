@@ -1,0 +1,46 @@
+CREATE TABLE als_layout (id INT PRIMARY KEY,a INT,b INT,c INT,d INT,e INT);
+INSERT INTO als_layout VALUES (1,11,21,31,41,51),(2,12,22,32,42,52);
+ALTER TABLE als_layout ADD INDEX als_l(a);
+ALTER TABLE als_layout ADD INDEX als_g(b) GLOBAL;
+ALTER TABLE als_layout ADD UNIQUE INDEX als_ul(c) GLOBAL LOCAL;
+ALTER TABLE als_layout ADD UNIQUE INDEX als_ug(d) LOCAL GLOBAL;
+ALTER TABLE als_layout ADD INDEX als_part(e) PARTITION BY HASH(e) PARTITIONS 2;
+--error 1235
+ALTER TABLE als_layout ADD INDEX als_bad(e) LOCAL PARTITION BY HASH(e) PARTITIONS 2;
+SHOW CREATE TABLE als_layout;
+--error 1062
+INSERT INTO als_layout VALUES(3,13,23,31,43,53);
+--error 1062
+INSERT INTO als_layout VALUES(4,14,24,34,42,54);
+SELECT id,b FROM als_layout FORCE INDEX(als_g) WHERE b=22;
+SELECT id,e FROM als_layout FORCE INDEX(als_part) WHERE e=51;
+CREATE TABLE als_spatial (id INT PRIMARY KEY,g POINT NOT NULL);
+ALTER TABLE als_spatial ADD INDEX als_sg(g) GLOBAL;
+SHOW CREATE TABLE als_spatial;
+INSERT INTO als_spatial VALUES(1,ST_GeomFromText('POINT(2 3)'));
+SELECT id,ST_AsText(g) FROM als_spatial;
+CREATE TABLE als_spatial_p (id INT PRIMARY KEY,g POINT NOT NULL) PARTITION BY HASH(id) PARTITIONS 2;
+--error 1235
+ALTER TABLE als_spatial_p ADD INDEX als_sg(g) GLOBAL;
+ALTER TABLE als_spatial_p ADD INDEX als_sl(g) LOCAL;
+SHOW CREATE TABLE als_spatial_p;
+CREATE TABLE als_fts (id INT PRIMARY KEY,body TEXT);
+--error 1235
+ALTER TABLE als_fts ADD FULLTEXT KEY als_fg(body) GLOBAL;
+ALTER TABLE als_fts ADD FULLTEXT KEY als_fl(body) LOCAL;
+INSERT INTO als_fts VALUES(1,'alpha query'),(2,'beta case');
+SELECT id FROM als_fts WHERE MATCH(body) AGAINST('alpha') ORDER BY id;
+CREATE TABLE ali_second (id INT PRIMARY KEY, a INT, b INT);
+ALTER TABLE ali_second ADD INDEX k(a) GLOBAL, ADD COLUMN u INT UNIQUE;
+SHOW CREATE TABLE ali_second;
+INSERT INTO ali_second VALUES(1,11,21,31);
+--error 1062
+INSERT INTO ali_second VALUES(2,12,22,31);
+CREATE TABLE ali_single (id INT PRIMARY KEY,v INT);
+ALTER TABLE ali_single ADD COLUMN u INT UNIQUE;
+SHOW CREATE TABLE ali_single;
+INSERT INTO ali_single VALUES(1,11,21),(2,22,22);
+--error 1062
+INSERT INTO ali_single VALUES(3,33,22);
+SELECT id,v,u FROM ali_single ORDER BY id;
+DROP TABLE als_layout, als_spatial, als_spatial_p, als_fts, ali_second, ali_single;

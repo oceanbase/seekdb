@@ -28,6 +28,7 @@
 #include "object/ob_object.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_dml_sql_splicer.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_schema_utils.h"
 
@@ -38,6 +39,28 @@ namespace share
 {
 namespace schema
 {
+
+template <typename Fields>
+static int write_database_fields(const ObDatabaseSchema &database_schema, Fields &dml)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(dml.add_pk_column("database_id", ObSchemaUtils::get_extract_schema_id(
+          database_schema.get_database_id())))
+      || OB_FAIL(dml.add_column("database_name", ObHexEscapeSqlStr(database_schema.get_database_name_str())))
+      || OB_FAIL(dml.add_column("collation_type", database_schema.get_collation_type()))
+      || OB_FAIL(dml.add_column("comment", database_schema.get_comment()))
+      || OB_FAIL(dml.add_column("read_only", database_schema.is_read_only()))
+      || OB_FAIL(dml.add_column("in_recyclebin", database_schema.is_in_recyclebin()))
+      || OB_FAIL(dml.add_gmt_modified())) {
+  }
+  return ret;
+}
+
+int ObDatabaseSqlService::gen_bootstrap_fields(const ObDatabaseSchema &database,
+    BootstrapCatalogFields &fields)
+{
+  return database.is_valid() ? write_database_fields(database, fields) : OB_INVALID_ARGUMENT;
+}
 
 int ObDatabaseSqlService::insert_database(const ObDatabaseSchema &database_schema,
                                           common::ObISQLClient &sql_client,
@@ -53,16 +76,7 @@ int ObDatabaseSqlService::insert_database(const ObDatabaseSchema &database_schem
   } else {
     int64_t affected_rows = 0;
     ObDMLSqlSplicer dml;
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(dml.add_pk_column("database_id", ObSchemaUtils::get_extract_schema_id(
-                                                      database_schema.get_database_id())))
-          || OB_FAIL(dml.add_column("database_name", ObHexEscapeSqlStr(database_schema.get_database_name_str())))
-          || OB_FAIL(dml.add_column("collation_type", database_schema.get_collation_type()))
-          || OB_FAIL(dml.add_column("comment", database_schema.get_comment()))
-          || OB_FAIL(dml.add_column("read_only", database_schema.is_read_only()))
-          || OB_FAIL(dml.add_column("in_recyclebin", database_schema.is_in_recyclebin()))
-          || OB_FAIL(dml.add_gmt_modified())) {
-      }
+    if (OB_FAIL(write_database_fields(database_schema, dml))) {
     }
     ObDMLExecHelper exec(sql_client);
 

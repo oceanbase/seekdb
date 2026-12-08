@@ -21,7 +21,6 @@
 #include "lib/lock/ob_mutex.h"
 #include "lib/oblog/ob_log.h"
 #include "standby/ob_standby_bootstrap_service.h"
-#include "standby/ob_standby_schema_refresh_trigger.h"
 #include "standby/control/ob_standby_timestamp_provider.h"
 #include "standby/control/ob_standby_role_transition_service.h"
 #include "standby/control/standby_state_store.h"
@@ -47,17 +46,37 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
-  int prepare_service_start(const bool need_bootstrap);
+  static constexpr bool supports_standby() { return true; }
+  int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion);
+  int activate_storage_role() { return is_inited_ ? activate_current_role_() : OB_NOT_INIT; }
+  int restore_standby_catalog() { return is_inited_ ? bootstrap_standby_() : OB_NOT_INIT; }
+  int copy_standby_catalog(const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end);
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap);
   int start();
+  int attach_log_poll();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
-  int wait_metadata_ready();
+  int prepare_startup_replay(bool &required, uint64_t &target);
+  int read_startup_replay_target(bool &required, uint64_t &target);
+  int resume_startup_promotion();
+  int prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us);
+  int prepare_primary_storage(int64_t deadline_us);
+  int publish_primary_storage();
+  int read_startup_replay(bool &available, uint64_t &replayed);
+  int read_startup_replay(share::SCN &end, share::SCN &replayed) {
+    return is_inited_ ? log_sync_service_.read_startup_progress(end, replayed) : OB_NOT_INIT;
+  }
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
+  int start_listener(bool enabled);
 
 private:
   int bootstrap_standby_();
   int activate_current_role_();
+  int resume_startup_promotion_();
+  int start_listener_locked_(bool enabled);
   int start_listener_if_enabled_();
+  int configure_transport_locked_(bool enabled);
 
   bool is_inited_;
   bool standby_profile_;
@@ -68,7 +87,6 @@ private:
   IStandbyHost *host_;
   StandbyStateStore state_store_;
   RpcServer *rpc_server_;
-  ObStandbySchemaRefreshTrigger schema_refresh_trigger_;
   ObStandbyLogSyncService log_sync_service_;
   ObStandbyRoleTransitionService role_transition_service_;
 };
@@ -83,7 +101,6 @@ StandbyModule::Impl::Impl()
     host_(nullptr),
     state_store_(),
     rpc_server_(nullptr),
-    schema_refresh_trigger_(),
     log_sync_service_(),
     role_transition_service_()
 {
@@ -109,9 +126,60 @@ int StandbyModule::start()
   return nullptr == impl_ ? OB_NOT_INIT : impl_->start();
 }
 
+int StandbyModule::attach_log_poll()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->attach_log_poll();
+}
+
+int StandbyModule::copy_standby_catalog(
+    const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end)
+{
+  return impl_ == nullptr ? OB_NOT_INIT : impl_->copy_standby_catalog(ip, ip_size, port, source_end);
+}
+
 int StandbyModule::wait_replay_ready(const std::function<bool()> &is_stopping)
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->wait_replay_ready(is_stopping);
+}
+
+int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_startup_replay(required, target);
+}
+
+int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->read_startup_replay_target(required, target);
+}
+
+int StandbyModule::resume_startup_promotion()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->resume_startup_promotion();
+}
+
+int StandbyModule::prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_promotion_replay(cutover_scn, deadline_us);
+}
+
+int StandbyModule::prepare_primary_storage(int64_t deadline_us)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_primary_storage(deadline_us);
+}
+
+int StandbyModule::publish_primary_storage()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->publish_primary_storage();
+}
+
+int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->read_startup_replay(available, replayed);
+}
+
+int StandbyModule::read_startup_replay(share::SCN &end, share::SCN &replayed)
+{
+  return impl_ == nullptr ? OB_NOT_INIT : impl_->read_startup_replay(end, replayed);
 }
 
 int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
@@ -134,16 +202,12 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
   } else if (OB_FAIL(create_and_register_standby_rpc_service(
       *rpc_server_, config_, state_store_, *host_))) {
     LOG_WARN("failed to register standby RPC service", KR(ret));
-  } else if (OB_FAIL(schema_refresh_trigger_.init(config_, *host_))) {
-    LOG_WARN("failed to init standby schema refresh trigger", KR(ret));
-  } else if (OB_FAIL(log_sync_service_.init(config_, *host_))) {
+  } else if (OB_FAIL(log_sync_service_.init_external(config_, *host_))) {
     LOG_WARN("failed to init standby log sync service", KR(ret));
-    schema_refresh_trigger_.destroy();
   } else if (OB_FAIL(role_transition_service_.init(
-      log_sync_service_, schema_refresh_trigger_, state_store_, config_, *host_))) {
+      log_sync_service_, state_store_, config_, *host_))) {
     LOG_WARN("failed to init standby role transition service", KR(ret));
     log_sync_service_.destroy();
-    schema_refresh_trigger_.destroy();
   } else {
     share::bind_server_service<share::IServerRoleStateProvider>(&state_store_);
     share::bind_server_service<share::ObITenantRoleTransitionService>(&role_transition_service_);
@@ -164,7 +228,6 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
 int StandbyModule::Impl::stop()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   {
     lib::ObMutexGuard guard(listener_lock_);
     listener_ready_ = false;
@@ -173,32 +236,21 @@ int StandbyModule::Impl::stop()
       host_->publish_rpc_cert_expire_time(0);
     }
   }
-  if (OB_FAIL(log_sync_service_.stop())) {
-    LOG_WARN("failed to stop standby log sync service", KR(ret));
-  }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger_.stop())) {
-    LOG_WARN("failed to stop standby schema refresh trigger", KR(tmp_ret));
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
+  if (nullptr != host_) {
+    if (OB_FAIL(host_->stop_standby_log_poll())) {
+      LOG_WARN("failed to stop standby log poll", KR(ret));
     }
+    host_->stop_standby_schema_refresh();
   }
   return ret;
 }
 
 int StandbyModule::Impl::wait()
 {
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  if (OB_FAIL(log_sync_service_.wait())) {
-    LOG_WARN("failed to wait standby log sync service", KR(ret));
+  if (nullptr != host_) {
+    host_->wait_standby_schema_refresh();
   }
-  if (OB_SUCCESS != (tmp_ret = schema_refresh_trigger_.wait())) {
-    LOG_WARN("failed to wait standby schema refresh trigger", KR(tmp_ret));
-    if (OB_SUCC(ret)) {
-      ret = tmp_ret;
-    }
-  }
-  return ret;
+  return OB_SUCCESS;
 }
 
 void StandbyModule::Impl::destroy()
@@ -209,7 +261,6 @@ void StandbyModule::Impl::destroy()
   (void)stop();
   (void)wait();
   log_sync_service_.destroy();
-  schema_refresh_trigger_.destroy();
   if (share::server_service<share::ObITenantRoleTransitionService>() == &role_transition_service_) {
     share::unbind_server_service<share::ObITenantRoleTransitionService>();
   }
@@ -262,19 +313,31 @@ int StandbyModule::Impl::prepare_storage_replay()
       LOG_WARN("persisted role transition cannot be recovered", KR(ret), K(server_info));
     }
     if (OB_SUCC(ret)) {
-      standby_profile_ = server_info.is_standby();
-      share::set_server_role(server_info.server_role_.value());
-      share::set_server_recovery_mode(standby_profile_);
-      // Startup publishes write capability only after the selected profile is
-      // fully activated. This also covers a crash after durable role commit.
-      share::set_server_write_enabled(false);
-      LOG_INFO("selected server boot profile", K(server_info), K_(standby_profile));
+      ret = apply_storage_replay(server_info.server_role_.value(), resume_pending_promotion_);
     }
   }
   return ret;
 }
 
-int StandbyModule::Impl::prepare_service_start(const bool need_bootstrap)
+int StandbyModule::Impl::apply_storage_replay(
+    share::ObServerRole::Role role, bool resume_promotion)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  standby_profile_ = role == share::ObServerRole::STANDBY_ROLE;
+  resume_pending_promotion_ = resume_promotion;
+  share::set_server_role(role);
+  share::set_server_recovery_mode(standby_profile_);
+  // Startup publishes write capability only after the selected profile is
+  // fully activated. This also covers a crash after durable role commit.
+  share::set_server_write_enabled(false);
+  LOG_INFO("selected server boot profile", K(role), K_(standby_profile), K_(resume_pending_promotion));
+  return OB_SUCCESS;
+}
+
+int StandbyModule::Impl::prepare_service_start(bool need_bootstrap,
+    const std::function<int()> &bootstrap_primary, const std::function<int()> &report_bootstrap)
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
@@ -290,10 +353,10 @@ int StandbyModule::Impl::prepare_service_start(const bool need_bootstrap)
     LOG_WARN("failed to bootstrap standby server", KR(ret));
   } else if (need_bootstrap
              && !standby_profile_
-             && OB_FAIL(host_->bootstrap_primary())) {
+             && OB_FAIL(bootstrap_primary())) {
     LOG_WARN("failed to bootstrap primary server", KR(ret));
   } else {
-    const int tmp_ret = host_->report_bootstrap_telemetry();
+    const int tmp_ret = report_bootstrap ? report_bootstrap() : host_->report_bootstrap_telemetry();
     if (OB_SUCCESS != tmp_ret) {
       FLOG_WARN("failed to report bootstrap telemetry synchronously", KR(tmp_ret));
     }
@@ -337,6 +400,40 @@ int StandbyModule::Impl::bootstrap_standby_()
   return ret;
 }
 
+int StandbyModule::Impl::copy_standby_catalog(
+    const uint8_t *ip, size_t ip_size, uint16_t port, uint64_t &source_end)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  if (ip == nullptr || port == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  common::ObAddr source;
+  if (ip_size == 4) {
+    const uint32_t address = (uint32_t{ip[0]} << 24) | (uint32_t{ip[1]} << 16)
+        | (uint32_t{ip[2]} << 8) | uint32_t{ip[3]};
+    source.set_ipv4_addr(static_cast<int32_t>(address), port);
+  } else if (ip_size == 16) {
+    source.set_ipv6_addr(ip, port);
+  } else {
+    return OB_INVALID_ARGUMENT;
+  }
+
+  int ret = OB_SUCCESS;
+  share::SCN source_end_scn;
+  // A local timestamp ahead of the source WAL would make the restored LS skip history.
+  if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
+  } else if (OB_FAIL(ObStandbyBootstrapService::copy_baseline(
+      source, config_.bandwidth_throttle_, config_, *host_, source_end_scn))) {
+  } else if (!source_end_scn.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    source_end = source_end_scn.get_val_for_logservice();
+  }
+  return ret;
+}
+
 int StandbyModule::Impl::activate_current_role_()
 {
   int ret = OB_SUCCESS;
@@ -357,13 +454,19 @@ int StandbyModule::Impl::start()
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (standby_profile_ && OB_FAIL(schema_refresh_trigger_.start())) {
-    LOG_WARN("failed to start standby schema refresh trigger", KR(ret));
+  } else if (standby_profile_ && !config_.embedded_mode_
+             && OB_FAIL(host_->start_standby_schema_refresh())) {
+    LOG_WARN("failed to start standby schema refresh", KR(ret));
   } else if (standby_profile_ && !resume_pending_promotion_ && !config_.embedded_mode_
-             && OB_FAIL(log_sync_service_.start())) {
-    LOG_WARN("failed to start standby log sync service", KR(ret), K(config_.boot_role_));
+             && OB_FAIL(host_->start_standby_log_poll(log_sync_service_))) {
+    LOG_WARN("failed to start standby log poll", KR(ret), K(config_.boot_role_));
   }
   return ret;
+}
+
+int StandbyModule::Impl::attach_log_poll()
+{
+  return is_inited_ ? host_->start_standby_log_poll(log_sync_service_) : OB_NOT_INIT;
 }
 
 int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopping)
@@ -373,31 +476,104 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
     ret = OB_NOT_INIT;
   } else if (!config_.embedded_mode_ && standby_profile_) {
     if (!resume_pending_promotion_
-        && OB_FAIL(log_sync_service_.wait_startup_replay(is_stopping))) {
+        && OB_FAIL(log_sync_service_.wait_external_startup_replay(is_stopping))) {
       LOG_WARN("failed to wait standby startup replay", KR(ret));
-    } else if (resume_pending_promotion_
-               && OB_FAIL(role_transition_service_.resume_pending_promotion())) {
-      LOG_WARN("failed to resume persisted standby promotion", KR(ret));
     } else if (resume_pending_promotion_) {
-      standby_profile_ = false;
-      resume_pending_promotion_ = false;
+      ret = resume_startup_promotion_();
     }
   }
   return ret;
 }
 
-int StandbyModule::Impl::wait_metadata_ready()
+int StandbyModule::Impl::resume_startup_promotion_()
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(role_transition_service_.resume_pending_promotion())) {
+    LOG_WARN("failed to resume persisted standby promotion", KR(ret));
+  } else {
+    standby_profile_ = false;
+    resume_pending_promotion_ = false;
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::resume_startup_promotion()
+{
+  return is_inited_ ? resume_startup_promotion_() : OB_NOT_INIT;
+}
+
+int StandbyModule::Impl::prepare_promotion_replay(uint64_t cutover_scn, int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  share::SCN target;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(target.convert_for_logservice(cutover_scn))) {
+  } else {
+    ret = log_sync_service_.prepare_persisted_promotion(target, deadline_us);
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::prepare_primary_storage(int64_t deadline_us)
+{
+  return is_inited_ ? ObStandbyRoleTransitionService::prepare_primary_storage(deadline_us) : OB_NOT_INIT;
+}
+
+int StandbyModule::Impl::publish_primary_storage()
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (standby_profile_) {
-    if (OB_FAIL(host_->start_timezone_manager())) {
-      LOG_WARN("failed to start standby timezone manager", KR(ret));
-    }
-  } else if (OB_FAIL(host_->wait_primary_metadata_ready())) {
-    LOG_WARN("failed to wait for primary metadata readiness", KR(ret));
+  } else if (!share::server_is_write_enabled()
+             && OB_FAIL(ObStandbyRoleTransitionService::publish_primary_storage())) {
+  } else {
+    standby_profile_ = false;
+    resume_pending_promotion_ = false;
   }
+  return ret;
+}
+
+int StandbyModule::Impl::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  int ret = OB_SUCCESS;
+  required = false;
+  target = 0;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (!config_.embedded_mode_ && standby_profile_) {
+    if (resume_pending_promotion_) {
+      ret = resume_startup_promotion_();
+    } else {
+      ret = read_startup_replay_target(required, target);
+    }
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  int ret = OB_SUCCESS;
+  required = false;
+  target = 0;
+  share::SCN target_scn;
+  if (!is_inited_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(log_sync_service_.read_startup_target(target_scn))) {
+    LOG_WARN("failed to read standby startup replay target", KR(ret));
+  } else if (target_scn.is_valid()) {
+    required = true;
+    target = target_scn.get_val_for_logservice();
+  }
+  return ret;
+}
+
+int StandbyModule::Impl::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  share::SCN replayed_scn;
+  const int ret = log_sync_service_.read_startup_progress(replayed_scn);
+  available = ret == OB_SUCCESS && replayed_scn.is_valid();
+  replayed = available ? replayed_scn.get_val_for_logservice() : 0;
   return ret;
 }
 
@@ -420,15 +596,26 @@ int StandbyModule::Impl::reload_config(const bool rpc_service_enabled)
 
 int StandbyModule::Impl::start_listener()
 {
-  int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(listener_lock_);
+  return start_listener_locked_(!config_.embedded_mode_ && config_.rpc_service_enabled_);
+}
+
+int StandbyModule::Impl::start_listener(bool enabled)
+{
+  lib::ObMutexGuard guard(listener_lock_);
+  return start_listener_locked_(enabled);
+}
+
+int StandbyModule::Impl::start_listener_locked_(bool enabled)
+{
+  int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
     listener_ready_ = true;
-    if (OB_FAIL(start_listener_if_enabled_())) {
+    if (OB_FAIL(configure_transport_locked_(enabled))) {
       LOG_WARN("failed to start configured standby RPC service", KR(ret),
-          K(config_.rpc_service_enabled_));
+          K(enabled));
     }
   }
   return ret;
@@ -436,8 +623,13 @@ int StandbyModule::Impl::start_listener()
 
 int StandbyModule::Impl::start_listener_if_enabled_()
 {
+  return configure_transport_locked_(!config_.embedded_mode_ && config_.rpc_service_enabled_);
+}
+
+int StandbyModule::Impl::configure_transport_locked_(bool enabled)
+{
   int ret = OB_SUCCESS;
-  if (config_.embedded_mode_ || !config_.rpc_service_enabled_) {
+  if (!enabled) {
     host_->publish_rpc_cert_expire_time(0);
   } else if (nullptr == rpc_server_) {
     ret = OB_ERR_UNEXPECTED;

@@ -33,7 +33,7 @@ namespace oceanbase
 namespace common
 {
 class ObKVCacheHandle;
-class ObISQLClient;
+class ObMySQLProxy;
 class ObIAllocator;
 }
 namespace share
@@ -218,11 +218,12 @@ public:
   virtual ~ObSchemaFetcher() {}
   bool check_inner_stat() const;
   int init(ObSchemaService *schema_service,
-           common::ObISQLClient *sql_client);
+           common::ObMySQLProxy *sql_client);
   int fetch_schema(ObSchemaType schema_type,
                    const ObRefreshSchemaStatus &schema_status,
                    uint64_t schema_id,
                    int64_t schema_version,
+                   bool version_in_snapshot,
                    common::ObIAllocator &allocator,
                    ObSchema *&schema);
 private:
@@ -269,7 +270,7 @@ private:
 
 private:
   ObSchemaService *schema_service_;
-  common::ObISQLClient *sql_client_;
+  common::ObMySQLProxy *sql_client_;
   bool is_inited_;
 };
 

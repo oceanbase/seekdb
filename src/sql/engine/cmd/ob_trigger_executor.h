@@ -18,7 +18,6 @@
 #define OCEANBASE_SQL_OB_TRIGGER_EXECUTOR_H_
 
 #include "lib/container/ob_vector.h"
-#include "sql/syntax.h"
 #include "share/statement/ob_stmt_type.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/ob_rpc_struct.h"
@@ -30,49 +29,12 @@ namespace sql
 {
 class ObExecContext;
 class ObIPLSqlRuntime;
-class ObCreateTriggerStmt;
-class ObAlterTriggerStmt;
-class ObDropTriggerStmt;
+class TriggerMutationStmt;
 
-class ObCreateTriggerExecutor
+class TriggerMutationExecutor
 {
 public:
-  ObCreateTriggerExecutor() {}
-  virtual ~ObCreateTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObCreateTriggerStmt &stmt);
-  int analyze_dependencies(share::schema::ObSchemaGetterGuard &schema_guard,
-                           ObSQLSessionInfo *session_info,
-                           ObPlanCache &plan_cache,
-                           ObIPLSqlRuntime *pl_sql_runtime,
-                           pl::ObPL *pl_engine,
-                           common::ObMySQLProxy *sql_proxy,
-                           ObIAllocator &allocator,
-                           obcall::ObCreateTriggerArg &arg);
-private:
-  ObCreateTriggerExecutor(const ObCreateTriggerExecutor&);
-  void operator=(const ObCreateTriggerExecutor&);
-};
-
-class ObDropTriggerExecutor
-{
-public:
-  ObDropTriggerExecutor() {}
-  virtual ~ObDropTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObDropTriggerStmt &stmt);
-private:
-  ObDropTriggerExecutor(const ObDropTriggerExecutor&);
-  void operator=(const ObDropTriggerExecutor&);
-};
-
-class ObAlterTriggerExecutor
-{
-public:
-  ObAlterTriggerExecutor() {}
-  virtual ~ObAlterTriggerExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterTriggerStmt &stmt);
-private:
-  ObAlterTriggerExecutor(const ObAlterTriggerExecutor&);
-  void operator=(const ObAlterTriggerExecutor&);
+  int execute(ObExecContext &ctx, TriggerMutationStmt &stmt);
 };
 
 } // namespace sql

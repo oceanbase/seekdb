@@ -1,0 +1,35 @@
+CREATE TABLE view_source (id INT PRIMARY KEY, v INT);
+INSERT INTO view_source VALUES (1, 10), (2, 20);
+CREATE VIEW invalid_view (a) AS SELECT id, v FROM view_source;
+ERROR HY000: View's SELECT and view's field list have different column counts
+CREATE VIEW duplicate_view (a, A) AS SELECT id, v FROM view_source;
+ERROR 42S21: Duplicate column name 'a'
+CREATE VIEW command_view (item) AS SELECT v FROM view_source WHERE v >= 10 WITH LOCAL CHECK OPTION;
+SELECT item FROM command_view ORDER BY item;
+item
+10
+20
+CREATE USER view_definition_writer IDENTIFIED BY 'test_password';
+GRANT CREATE VIEW ON test.* TO view_definition_writer;
+GRANT SELECT ON test.view_source TO view_definition_writer;
+CREATE OR REPLACE VIEW command_view AS SELECT v FROM view_source;
+ERROR 42000: DROP command denied to user 'view_definition_writer'@'%' for table 'command_view'
+ALTER VIEW command_view AS SELECT id, v FROM view_source WHERE id = 2 WITH CASCADED CHECK OPTION;
+SELECT id, v FROM command_view;
+id	v
+2	20
+INSERT INTO command_view VALUES (3, 30);
+ERROR HY000: CHECK OPTION failed
+INSERT INTO command_view VALUES (2, 25) ON DUPLICATE KEY UPDATE v = 25;
+SELECT id, v FROM view_source ORDER BY id;
+id	v
+1	10
+2	25
+CREATE OR REPLACE VIEW command_view (id) AS SELECT id FROM view_source;
+SELECT id FROM command_view ORDER BY id;
+id
+1
+2
+DROP VIEW command_view;
+DROP USER view_definition_writer;
+DROP TABLE view_source;

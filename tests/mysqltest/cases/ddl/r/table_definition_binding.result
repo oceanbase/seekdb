@@ -1,0 +1,32 @@
+CREATE TEMPORARY TABLE definition_binding_temp (id INT);
+ERROR 0A000: MySQL compatible temporary table not supported
+CREATE TEMPORARY TABLE definition_binding_partition (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 2;
+ERROR HY000: Cannot create temporary table with partitions
+CREATE TABLE __recyclebin.definition_binding_protected (id INT);
+ERROR HY000: Operation not allowed now
+CREATE TABLE definition_binding_duplicate (id INT, ID INT);
+ERROR 42S21: Duplicate column name 'ID'
+CREATE TABLE definition_binding_parent (id INT PRIMARY KEY);
+INSERT INTO definition_binding_parent VALUES (1);
+CREATE TABLE definition_binding_child (
+id INT PRIMARY KEY,
+parent_id INT NOT NULL,
+label VARCHAR(8) DEFAULT '值',
+CONSTRAINT definition_link FOREIGN KEY (parent_id) REFERENCES definition_binding_parent(id)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+INSERT INTO definition_binding_child (id, parent_id) VALUES (1, 1);
+SELECT id, label, COLLATION(label) AS column_collation FROM definition_binding_child;
+id	label	column_collation
+1	值	utf8mb4_bin
+INSERT INTO definition_binding_child (id, parent_id) VALUES (2, 9);
+ERROR 23000: Cannot add or update a child row: a foreign key constraint fails
+CREATE TABLE definition_binding_part (
+id INT PRIMARY KEY,
+mark INT DEFAULT 4,
+KEY definition_mark(mark)
+) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (MAXVALUE));
+INSERT INTO definition_binding_part (id) VALUES (1), (11);
+SELECT id, mark FROM definition_binding_part PARTITION (p1);
+id	mark
+11	4
+DROP TABLE definition_binding_part, definition_binding_child, definition_binding_parent;

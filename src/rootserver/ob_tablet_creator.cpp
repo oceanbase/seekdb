@@ -18,8 +18,6 @@
 #include "rust/config.h"
 #include "ob_tablet_creator.h"
 #include "share/ob_share_util.h"
-#include "storage/tx/ob_trans_service.h"
-#include "query/session/ob_inner_sql_connection_access.h"
 #include "storage/tx/ob_tx_log.h"
 #include "storage/tablet/ob_tablet_ddl_complete_mds_helper.h"
 
@@ -293,16 +291,13 @@ int ObTabletCreator::add_create_tablet_arg(const ObTabletCreatorArg &arg)
   return ret;
 }
 
-int ObTabletCreator::execute()
+int ObTabletCreator::execute(const RegisterMds &register_mds)
 {
   int ret = OB_SUCCESS;
   ObTimeoutCtx ctx;
   const int64_t default_timeout_ts = config::rpc_timeout();
-  common::sqlclient::ObISQLConnection *conn = NULL;
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(conn = trans_.get_connection())) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(single_batch_arg_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -319,16 +314,18 @@ int ObTabletCreator::execute()
         int64_t start_time = ObTimeUtility::current_time();
         if (ctx.is_timeouted()) {
           ret = OB_TIMEOUT;
-        } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::register_multi_data_source(
-                       conn, transaction::ObTxDataSourceType::CREATE_TABLET_NEW_MDS,
-                       buf, buf_len))) {
+        } else if (OB_FAIL(register_mds(transaction::ObTxDataSourceType::CREATE_TABLET_NEW_MDS, buf, pos))) {
         }
         int64_t end_time = ObTimeUtility::current_time();
         LOG_INFO("generate create arg", KR(ret), K(buf_len), K(batch_arg->batch_arg_.tablets_.count()),
                                         K(batch_arg->batch_arg_), "cost_ts", end_time - start_time);
         if (OB_SUCC(ret) && batch_arg->batch_arg_.set_binding_info_outside_create()) {
           const int64_t start_time = ObTimeUtility::current_time();
-          if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_create(batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_))) {
+          const auto register_binding = [&](const char *binding, int64_t size) {
+            return register_mds(transaction::ObTxDataSourceType::TABLET_BINDING, binding, size);
+          };
+          if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_create(
+                  batch_arg->batch_arg_, ctx.get_abs_timeout(), register_binding))) {
           }
           const int64_t end_time = ObTimeUtility::current_time();
           LOG_INFO("modify binding for create", KR(ret), K(buf_len), K(batch_arg->batch_arg_.tablets_.count()),

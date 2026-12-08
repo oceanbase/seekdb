@@ -19,6 +19,7 @@
 
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_schema_cache.h"
+#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/cache/ob_cache_name_define.h"
 #include "share/ob_server_struct.h"
 #include "lib/utility/ob_smart_call.h"
@@ -586,7 +587,7 @@ ObSchemaFetcher::ObSchemaFetcher()
 }
 
 int ObSchemaFetcher::init(ObSchemaService *schema_service,
-                          ObISQLClient *sql_client)
+                          ObMySQLProxy *sql_client)
 {
   int ret = OB_SUCCESS;
 
@@ -616,6 +617,7 @@ int ObSchemaFetcher::fetch_schema(ObSchemaType schema_type,
                                   const ObRefreshSchemaStatus &schema_status,
                                   uint64_t schema_id,
                                   int64_t schema_version,
+                                  bool version_in_snapshot,
                                   common::ObIAllocator &allocator,
                                   ObSchema *&schema)
 {
@@ -629,8 +631,8 @@ int ObSchemaFetcher::fetch_schema(ObSchemaType schema_type,
     ret = OB_INNER_STAT_ERROR;
   } else {
     do {
-      if (INT64_MAX == schema_version) {
-        // skip inspection while fetch latest schema
+      if (INT64_MAX == schema_version || version_in_snapshot) {
+        // Exact versions from the published local manager are already readable.
       } else if (OB_FAIL(schema_service_->can_read_schema_version(schema_status, schema_version))) {
         if (OB_SCHEMA_EAGAIN == ret) {
           retry = (retry_times++ < RETRY_TIMES_MAX);
@@ -825,7 +827,6 @@ int ObSchemaFetcher::fetch_sys_variable_schema(
   } else if (schema_version < 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(schema_service_->get_sys_variable_schema(
-                     *sql_client_,
                      schema_status,
                      schema_version,
                      tmp_schema))) {
@@ -938,7 +939,6 @@ int ObSchemaFetcher::fetch_table_schema(const ObRefreshSchemaStatus &schema_stat
   } else if (OB_FAIL(schema_keys.push_back(table_schema_key))) {
   } else {
     if (OB_FAIL(schema_service_->get_batch_tables(schema_status,
-                                                  *sql_client_,
                                                   allocator,
                                                   schema_version,
                                                   schema_keys,

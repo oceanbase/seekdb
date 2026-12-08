@@ -15,12 +15,13 @@
  */
 
 #define USING_LOG_PREFIX PL
+#include "sql/pl/resolve_context.h"
+#include "sql/ob_spi.h"
 #include "rust/config.h"
 #include "ob_pl_type.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
 #include "pl/ob_pl_package.h"
 #include "sql/engine/expr/ob_lob_result_materializer.h"
-#include "sql/resolver/ob_stmt_resolver.h"
 #include "sql/pl/ob_pl_stmt.h"
 #include "pl/ob_pl_dependency_util.h"
 #include "share/schema/ob_routine_info.h"
@@ -58,57 +59,6 @@ DEF_TO_STRING(ObPLDataType)
     J_KV(K(pl_type));
   }
   return pos;
-}
-
-int ObPLDataType::get_table_type_by_name(uint64_t owner_id,
-                                         const ObString &table,
-                                         const ObString &type,
-                                         ObIAllocator &allocator,
-                                         sql::ObSQLSessionInfo &session_info,
-                                         share::schema::ObSchemaGetterGuard &schema_guard,
-                                         bool is_rowtype,
-                                         ObPLDataType &pl_type,
-                                         ObIArray<ObSchemaObjVersion> *deps)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *table_info = NULL;
-  ObPLPackageGuard dummy_guard{};
-  ObMySQLProxy dummy_proxy;
-  ObPLResolveCtx ctx(allocator, session_info, schema_guard, dummy_guard, dummy_proxy, false);
-  OZ (schema_guard.get_table_schema( owner_id, table, false, table_info));
-  if (OB_SUCC(ret) && OB_ISNULL(table_info)) {
-    ret = OB_TABLE_NOT_EXIST;
-  }
-  if (is_rowtype) {
-    CK (type.empty());
-    CK (OB_NOT_NULL(table_info));
-    OX (pl_type.set_user_type_id(PL_RECORD_TYPE, table_info->get_table_id()));
-    OX (pl_type.set_type_from(PL_TYPE_ATTR_ROWTYPE));
-  } else {
-    ObRecordType *record_type = NULL;
-    const ObPLDataType *member_type = NULL;
-    CK (!type.empty());
-    OZ (ObPLResolver::build_record_type_by_schema(ctx, table_info, record_type));
-    CK (OB_NOT_NULL(record_type));
-    int64_t i = 0;
-    for (; OB_SUCC(ret) && i < record_type->get_member_count(); ++i) {
-      const ObString *record_name = record_type->get_record_member_name(i);
-      CK (OB_NOT_NULL(record_name));
-      if (OB_SUCC(ret) && 0 == record_name->case_compare(type)) {
-        CK (OB_NOT_NULL(member_type = record_type->get_record_member_type(i)));
-        OX (pl_type = *member_type);
-        OX (pl_type.set_type_from(PL_TYPE_ATTR_TYPE));
-        break;
-      }
-    }
-    if (OB_SUCC(ret) && i == record_type->get_member_count()) {
-      ret = OB_ERR_COLUMN_NOT_FOUND;
-    }
-  }
-  if (OB_SUCC(ret) && OB_NOT_NULL(deps)) {
-    OZ (ObPLResolver::collect_dep_info_by_schema(ctx, table_info, *deps));
-  }
-  return ret;
 }
 
 int ObPLDataType::transform_from_iparam(const ObRoutineParam *iparam,
@@ -150,15 +100,9 @@ int ObPLDataType::transform_from_iparam(const ObRoutineParam *iparam,
     
     switch (type) {
       case SP_EXTERN_TAB: {
-        OZ (get_table_type_by_name(iparam->get_type_owner(),
-                                   iparam->get_type_name(),
-                                   ObString(""),
-                                   allocator,
-                                   session_info,
-                                   schema_guard,
-                                   true,
-                                   pl_type,
-                                   deps));
+        // TODO: Bind table-backed stored routine parameter types in the Rust compiler.
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Table-backed stored routine parameter types");
         break;
       }
       case SP_EXTERN_LOCAL_VAR : {
@@ -204,9 +148,15 @@ int ObPLDataType::transform_and_add_routine_param(const pl::ObPLRoutineParam *pa
   OZ (param_info.set_param_name(param->get_name()));
   if (OB_FAIL(ret)) {
   } else if (param->get_extern_type() == ObParamExternType::SP_EXTERN_INVALID) {
-    CK (param->get_pl_data_type().is_obj_type());
-    CK (OB_NOT_NULL(param->get_pl_data_type().get_data_type()));
-    OX (param_info.set_param_type(*(param->get_pl_data_type().get_data_type())));
+    const auto &type = param->get_pl_data_type();
+    CK (type.is_obj_type());
+    CK (OB_NOT_NULL(type.get_data_type()));
+    ObIArray<ObString> *labels = nullptr;
+    OZ (type.get_type_info(labels));
+    if (labels != nullptr) {
+      OZ (param_info.set_extended_type_info(*labels));
+    }
+    OX (param_info.set_param_type(*type.get_data_type()));
   } else {
     OX (param_info.set_param_type(ObExtendType));
     OZ (param_info.set_type_name(param->get_type_name()));
@@ -254,15 +204,21 @@ int ObPLDataType::deep_copy(ObPLEnumSetCtx &enum_set_ctx, const ObPLDataType &ot
 
 bool ObPLDataType::operator==(const ObPLDataType &other) const
 {
-  return type_ == other.type_
+  const bool equal = type_ == other.type_
       && type_from_ == other.type_from_
       && (is_obj_type() ? obj_type_ == other.obj_type_ : true)
       && not_null_ == other.not_null_
       && pls_type_ == other.pls_type_
-      && (!is_obj_type() ? user_type_id_ == other.user_type_id_ : true)
-      && (is_enum_or_set_type() //enum or set type maybe not in the same enum_set_ctx_, so check array is equal
-          ? (enum_set_ctx_ != NULL && other.enum_set_ctx_ != NULL && is_array_equal(*(enum_set_ctx_->get_enum_type_info(type_info_id_)), *(other.enum_set_ctx_->get_enum_type_info(other.type_info_id_))))
-          : true);
+      && (!is_obj_type() ? user_type_id_ == other.user_type_id_ : true);
+  if (!equal || !is_enum_or_set_type()) {
+    return equal;
+  }
+  // The two domain definitions may belong to different contexts.
+  ObIArray<ObString> *labels = nullptr;
+  ObIArray<ObString> *other_labels = nullptr;
+  return OB_SUCCESS == get_type_info(labels) && labels != nullptr
+      && OB_SUCCESS == other.get_type_info(other_labels) && other_labels != nullptr
+      && is_array_equal(*labels, *other_labels);
 }
 
 void ObPLDataType::set_data_type(const common::ObDataType &obj_type)
@@ -421,49 +377,8 @@ int ObPLDataType::add_package_routine_schema_param(const ObPLResolveCtx &resolve
     OZ (param_info.set_param_name(param_name));
     OX (param_info.set_param_type(*get_data_type()));
     OZ (routine_info.add_routine_param(param_info));
-  } else { // complex data type
-    const ObUserDefinedType *user_type = NULL;
-    ObString type_package_name;
-    uint64_t type_package_id = OB_INVALID_ID;
-    OZ (block_ns.get_pl_data_type_by_id(get_user_type_id(), user_type));
-    CK (OB_NOT_NULL(user_type));
-    CK (is_package_type() || is_local_type() || is_rowtype_type() || is_udt_type());
-    if (OB_SUCC(ret) && is_package_type()) {
-      const ObPackageInfo *package_info = NULL;
-      type_package_id = extract_package_id(user_type->get_user_type_id());
-      
-      CK (OB_INVALID_ID != type_package_id);
-      OZ (resolve_ctx.schema_guard_.get_package_info( type_package_id, package_info));
-      CK (OB_NOT_NULL(package_info));
-      OX (param_info.set_type_owner(package_info->get_database_id()));
-      OZ (param_info.set_type_subname(package_info->get_package_name()));
-    }
-    if (OB_SUCC(ret) && is_local_type()) {
-      OX (param_info.set_type_owner(resolve_ctx.session_info_.get_database_id()));
-      OZ (param_info.set_type_subname(package_name));
-    }
-    if (OB_SUCC(ret) && is_rowtype_type()) {
-      uint64_t table_id = user_type->get_user_type_id();
-      
-      const share::schema::ObTableSchema *table_schema = NULL;
-      OZ (resolve_ctx.schema_guard_.get_table_schema( table_id, table_schema));
-      CK (OB_NOT_NULL(table_schema));
-      OX (param_info.set_type_owner(table_schema->get_database_id()));
-    }
-    OX (param_info.set_routine_id(routine_info.get_routine_id()));
-    OX (param_info.set_sequence(sequence++));
-    OX (param_info.set_subprogram_id(routine_info.get_subprogram_id()));
-    OX (param_info.set_param_position(position));
-    OX (param_info.set_param_level(level));
-    OX (param_info.set_flag(mode));
-    OZ (param_info.set_param_name(param_name));
-    OZ (param_info.set_type_name(user_type->get_name()));
-    OX (param_info.set_param_type(ObExtendType));
-    OZ (routine_info.add_routine_param(param_info));
-    // The information recorded in Type is sufficient for use, therefore here we do not expand
-    // complex types, only retaining the interface.
-    // OZ (user_type->add_package_routine_schema_param(resolve_ctx, block_ns, package_name,
-    //              param_name, mode, position, level, sequence, routine_info));
+  } else {
+    ret = OB_NOT_SUPPORTED;
   }
   return ret;
 }
@@ -485,39 +400,7 @@ int ObPLDataType::get_external_user_type(const ObPLResolveCtx &resolve_ctx,
 int ObPLDataType::get_all_depended_user_type(const ObPLResolveCtx &resolve_ctx,
                                              const ObPLBlockNS &current_ns) const
 {
-  int ret = OB_SUCCESS;
-  if (is_obj_type()) {
-    //do nothing
-  } else {
-    uint64_t user_type_id = get_user_type_id();
-    const ObUserDefinedType *user_type = NULL;
-    if (OB_ISNULL(user_type = current_ns.get_type_table()->get_type(user_type_id))) {
-      if (OB_ISNULL(user_type = current_ns.get_type_table()->get_external_type(user_type_id))) {
-        if (OB_ISNULL(current_ns.get_external_ns())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(current_ns.get_external_ns()->get_parent_ns())) {
-          OZ (get_external_user_type(resolve_ctx, user_type));
-          CK (OB_NOT_NULL(user_type));
-        } else {
-          const ObPLBlockNS *parent_ns = current_ns.get_external_ns()->get_parent_ns();
-          if (OB_FAIL(parent_ns->get_pl_data_type_by_id(user_type_id, user_type))) {
-          } else if (OB_ISNULL(user_type)) {
-            OZ (get_external_user_type(resolve_ctx, user_type));
-            CK (OB_NOT_NULL(user_type));
-          }
-        }
-        if (OB_SUCC(ret)) {
-          ObSEArray<ObDataType, 8> types;
-          if (OB_FAIL(current_ns.expand_data_type(user_type, types))) {
-          } else if (OB_FAIL(current_ns.get_type_table()->add_external_type(user_type))) {
-          }
-        }
-      }
-    }
-
-    OZ (SMART_CALL(user_type->get_all_depended_user_type(resolve_ctx, current_ns)));
-  }
-  return ret;
+  return is_obj_type() ? OB_SUCCESS : OB_NOT_SUPPORTED;
 }
 
 int ObPLDataType::set_type_info(const ObIArray<common::ObString>& type_info)

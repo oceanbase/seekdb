@@ -33,7 +33,6 @@ namespace oceanbase
 {
 namespace common
 {
-class ObISQLClient;
 }
 
 namespace share
@@ -101,7 +100,6 @@ public:
   static bool is_multivalue_generated_array_column(uint64_t flag);
   static bool is_spatial_generated_column(uint64_t flag);
   static bool is_generated_column(uint64_t flag) { return is_virtual_generated_column(flag) || is_stored_generated_column(flag); }
-  static int convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam, ObSysVarSchema &sysvar_schema);
   static int get_runtime_int_variable(
       ObMultiVersionSchemaService &schema_service,
       share::ObSysVarClassType var_id,
@@ -140,7 +138,6 @@ public:
              ObIArray<ObTableSchema> &table_schemas);
   // Optimized method to batch get latest table schemas from cache or inner_table automatically.
   //
-  // @param[in] sql_client: ObISQLClient
   // @param[in] allocator:  allocator to manage memory of table schemas
   // @param[in] table_ids:   target table_id array
   // @param[out] table_schemas: array of ObSimpleTableSchemaV2 pointers
@@ -148,14 +145,12 @@ public:
   // @return: OB_SUCCESS if success
   static int batch_get_latest_table_schemas(
       ObMultiVersionSchemaService *schema_service,
-      common::ObISQLClient &sql_client,
       common::ObIAllocator &allocator,
       const common::ObIArray<ObObjectID> &table_ids,
       common::ObIArray<ObSimpleTableSchemaV2 *> &table_schemas);
 
   // batch get table schemas by specified schema_version from cache or inner_table automatically
   //
-  // @param[in] sql_client: ObISQLClient
   // @param[in] allocator:  allocator to manage memory of table schemas
   // @param[in] schema_version:  specified schema_version
   // @param[in] table_ids:   target table_id array
@@ -164,7 +159,6 @@ public:
   // @return: OB_SUCCESS if success
   static int batch_get_table_schemas_by_version(
       ObMultiVersionSchemaService *schema_service,
-      common::ObISQLClient &sql_client,
       common::ObIAllocator &allocator,
       const int64_t schema_version,
       const common::ObIArray<ObObjectID> &table_ids,
@@ -172,7 +166,6 @@ public:
 
   // Optimized method to get latest table schema from cache or inner_table automatically.
   //
-  // @param[in] sql_client: ObISQLClient
   // @param[in] allocator:  allocator to manage memory of table schema
   // @param[in] table_id:   target table_id
   // @param[out] table_schema: pointer of ObSimpleTableSchemaV2 (not null)
@@ -180,7 +173,6 @@ public:
   //          OB_TABLE_NOT_EXIST if table not exist
   static int get_latest_table_schema(
       ObMultiVersionSchemaService *schema_service,
-      common::ObISQLClient &sql_client,
       common::ObIAllocator &allocator,
       const ObObjectID &table_id,
       ObSimpleTableSchemaV2 *&table_schema);
@@ -203,7 +195,6 @@ private:
       common::ObIArray<ObSimpleTableSchemaV2 *> &table_schemas);
   static int batch_get_table_schemas_from_inner_table_(
       ObMultiVersionSchemaService *schema_service,
-      common::ObISQLClient &sql_client,
       common::ObIAllocator &allocator,
       const int64_t schema_version,
       common::ObArray<SchemaKey> &need_refresh_table_schema_keys,

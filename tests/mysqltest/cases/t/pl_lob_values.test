@@ -1,0 +1,37 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE TABLE lob_values_table (
+  id BIGINT PRIMARY KEY,
+  text_payload LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+  binary_payload LONGBLOB
+);
+DELIMITER //;
+CREATE PROCEDURE lob_values_copy(
+    IN id_in BIGINT,
+    IN text_in LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+    IN binary_in LONGBLOB,
+    OUT text_out LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+    OUT binary_out LONGBLOB,
+    OUT null_seen BIGINT)
+BEGIN
+  DECLARE local_text LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+  DECLARE local_binary LONGBLOB;
+  SET local_text = text_in, local_binary = binary_in;
+  INSERT INTO lob_values_table VALUES (id_in, local_text, local_binary);
+  SET null_seen = local_text IS NULL;
+  SELECT text_payload, binary_payload INTO local_text, local_binary
+    FROM lob_values_table WHERE id = id_in;
+  SET text_out = local_text, binary_out = local_binary;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL lob_values_copy(1, REPEAT('A海', 20000), REPEAT(0x00FF4142, 20000), @text, @raw, @isnull);
+SELECT LENGTH(@text), SHA2(@text, 256), LENGTH(@raw), SHA2(@raw, 256), @isnull;
+CALL lob_values_copy(2, '', 0x00, @text, @raw, @isnull);
+SELECT HEX(@text), HEX(@raw), @isnull;
+CALL lob_values_copy(3, NULL, NULL, @text, @raw, @isnull);
+SELECT @text, @raw, @isnull;
+--disable_query_log
+DROP PROCEDURE lob_values_copy;
+DROP TABLE lob_values_table;
+--enable_query_log

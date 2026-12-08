@@ -31,6 +31,8 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "storage/ob_table_dml_param.h"
+#include "storage/tablet/ob_tablet_create_delete_mds_user_data.h"
+#include "storage/multi_data_source/mds_writer.h"
 namespace oceanbase
 {
 using namespace common;
@@ -691,7 +693,28 @@ int ObAccessService::check_write_allowed_(
   }
   // After locking the table, it can prevent the tablet from being deleted.
   // It is necessary to obtain the tablet handle after locking the table to avoid operating the deleted tablet.
-  if (OB_SUCC(ret) && OB_FAIL(construct_store_ctx_other_variables_(*ls, tablet_id, dml_param.timeout_,
+  if (OB_SUCC(ret) && dml_param.creating_local_index_) {
+    // A DDL transaction can fill only the local index tablet it is creating.
+    // All other callers still use committed tablet visibility below.
+    ObTabletCreateDeleteMdsUserData status;
+    mds::MdsWriter creator;
+    mds::TwoPhaseCommitState state;
+    share::SCN version;
+    ObTableHandleV2 memtable;
+    if (!(dml_param.table_param_->get_data_table().is_index_local_storage())) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(ls->get_tablet_svr()->get_tablet_with_timeout(tablet_id, tablet_handle,
+        dml_param.timeout_, ObMDSGetTabletMode::READ_WITHOUT_CHECK, share::SCN::max_scn()))) {
+    } else if (OB_FAIL(tablet_handle.get_obj()->get_latest(status, creator, state, version))) {
+    } else if (creator != mds::MdsWriter(tx_desc.get_tx_id()) || state >= mds::TwoPhaseCommitState::ON_COMMIT
+        || status.create_commit_version_ >= 0
+        || status.tablet_status_.get_status() != ObTabletStatus::NORMAL) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(tablet_handle.get_obj()->get_active_memtable(memtable)) && ret == OB_ENTRY_NOT_EXIST) {
+      CreateMemtableArg arg;
+      ret = ls->get_tablet_svr()->create_memtable(tablet_id, arg, &tx_desc.get_tx_id());
+    }
+  } else if (OB_SUCC(ret) && OB_FAIL(construct_store_ctx_other_variables_(*ls, tablet_id, dml_param.timeout_,
       share::SCN::max_scn(), tablet_handle, ctx_guard))) {
   }
   return ret;
@@ -738,11 +761,15 @@ int ObAccessService::prepare_execution(
     dml_param.tz_info_ = write_spec.tz_info_;
     dml_param.sql_mode_ = static_cast<ObSQLMode>(write_spec.sql_mode_);
     dml_param.table_param_ = legacy_table_plan;
+    if (legacy_table_plan->requires_current_schema()) {
+      dml_param.runtime_schema_version_ = legacy_table_plan->get_runtime_schema_version();
+    }
     dml_param.prelock_ = write_spec.prelock_;
     dml_param.is_batch_stmt_ = write_spec.is_batch_stmt_;
     dml_param.dml_allocator_ = &allocator;
     dml_param.is_main_table_in_fts_ddl_ = write_spec.is_main_table_in_fts_ddl_;
-    dml_param.check_schema_version_ = write_spec.check_schema_version_;
+    dml_param.check_schema_version_ = write_spec.check_schema_version_ && !write_spec.creating_local_index_;
+    dml_param.creating_local_index_ = write_spec.creating_local_index_;
     dml_param.has_async_index_ =
         legacy_table_plan->get_data_table().has_async_index()
         || inherited_has_async_index;

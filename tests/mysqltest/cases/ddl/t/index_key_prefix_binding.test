@@ -1,0 +1,92 @@
+CREATE TABLE ip_inline_ok (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), KEY ix(a(2048),b(2048))) DEFAULT CHARSET=utf8mb4;
+INSERT INTO ip_inline_ok VALUES (1,'a','b');
+SHOW CREATE TABLE ip_inline_ok;
+SELECT id,a,b FROM ip_inline_ok;
+--error 1071
+CREATE TABLE ip_inline_over (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), KEY ix(a(2048),b(2049))) DEFAULT CHARSET=utf8mb4;
+--error 1391
+CREATE TABLE ip_inline_zero (a VARCHAR(30), KEY ix(a(0)));
+--error 1089
+CREATE TABLE ip_inline_long (a VARCHAR(30), KEY ix(a(31)));
+--error 1089
+CREATE TABLE ip_inline_number (a INT, KEY ix(a(1)));
+--error 1167
+CREATE TABLE ip_inline_text_bad (a TEXT, KEY ix(a));
+CREATE TABLE ip_inline_text_ok (a TEXT, KEY ix(a(8)));
+SHOW CREATE TABLE ip_inline_text_ok;
+--error 1060
+CREATE TABLE ip_inline_dup (a VARCHAR(30), KEY ix(a(2),a(3)));
+--error 1089
+CREATE TABLE ip_inline_dup_late (a VARCHAR(30), KEY ix(a(2),a(31)));
+CREATE TABLE ip_alter (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), n INT, t TEXT) DEFAULT CHARSET=utf8mb4;
+--error 1071
+ALTER TABLE ip_alter ADD KEY badwidth(a(2048),b(2049));
+--error 1391
+ALTER TABLE ip_alter ADD KEY badzero(a(0));
+--error 1089
+ALTER TABLE ip_alter ADD KEY badlong(a(2501));
+--error 1089
+ALTER TABLE ip_alter ADD KEY badnumeric(n(1));
+--error 1167
+ALTER TABLE ip_alter ADD KEY badtext(t);
+--error 1060
+ALTER TABLE ip_alter ADD KEY baddup(a(2),a(3));
+--error 1060
+ALTER TABLE ip_alter ADD KEY baddup_late(a(2),a(2501));
+ALTER TABLE ip_alter ADD KEY ix(a(2048),b(2048));
+ALTER TABLE ip_alter ADD KEY ix_text(t(64));
+SHOW CREATE TABLE ip_alter;
+CREATE TABLE ip_standalone (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), n INT, t TEXT) DEFAULT CHARSET=utf8mb4;
+--error 1071
+CREATE INDEX badwidth ON ip_standalone(a(2048),b(2049));
+--error 1391
+CREATE INDEX badzero ON ip_standalone(a(0));
+--error 1089
+CREATE INDEX badlong ON ip_standalone(a(2501));
+--error 1089
+CREATE INDEX badnumeric ON ip_standalone(n(1));
+--error 1167
+CREATE INDEX badtext ON ip_standalone(t);
+--error 1060
+CREATE INDEX baddup ON ip_standalone(a(2),a(3));
+--error 1060
+CREATE INDEX baddup_late ON ip_standalone(a(2),a(2501));
+CREATE INDEX ix ON ip_standalone(a(2048),b(2048));
+CREATE INDEX ix_text ON ip_standalone(t(64));
+SHOW CREATE TABLE ip_standalone;
+INSERT INTO ip_alter VALUES (1,'alpha','beta',1,'search'),(2,'nu','xi',2,'other');
+SELECT id,a,b FROM ip_alter FORCE INDEX(ix) WHERE a='alpha' AND b='beta';
+SELECT id,t FROM ip_alter FORCE INDEX(ix_text) WHERE t='search';
+INSERT INTO ip_standalone VALUES (1,'alpha','beta',1,'search'),(2,'nu','xi',2,'other');
+SELECT id,a,b FROM ip_standalone FORCE INDEX(ix) WHERE a='alpha' AND b='beta';
+SELECT id,t FROM ip_standalone FORCE INDEX(ix_text) WHERE t='search';
+--error 3152
+CREATE TABLE ip_types_json (id INT PRIMARY KEY,j JSON,KEY ix(j));
+--error 1167
+CREATE TABLE ip_types_blob (id INT PRIMARY KEY,b BLOB,KEY ix(b));
+CREATE TABLE ip_types_blob_ok (id INT PRIMARY KEY,b BLOB,KEY ix(b(7)));
+SHOW CREATE TABLE ip_types_blob_ok;
+CREATE TABLE ip_types_string (id INT PRIMARY KEY,s STRING,KEY ix(s));
+INSERT INTO ip_types_string VALUES (1,'value');
+SELECT id,s FROM ip_types_string FORCE INDEX(ix) WHERE s='value';
+--error 1235
+CREATE TABLE ip_types_gen (id INT PRIMARY KEY,s VARCHAR(20), g VARCHAR(20) AS (LOWER(s)) STORED,KEY ix(g(5)));
+--error 1089
+CREATE TABLE ip_types_gen_long (id INT PRIMARY KEY,s VARCHAR(20), g VARCHAR(20) AS (LOWER(s)) STORED,KEY ix(g(21)));
+CREATE TABLE ip_types_alt (id INT PRIMARY KEY,j JSON,b BLOB,s VARCHAR(20),g VARCHAR(20) AS (LOWER(s)) STORED);
+--error 1235
+ALTER TABLE ip_types_alt ADD KEY gen_long(g(21));
+--error 1235
+ALTER TABLE ip_types_alt ADD KEY gen_prefix(g(5));
+--error 3152
+ALTER TABLE ip_types_alt ADD KEY json_key(j);
+--error 1167
+CREATE INDEX blob_bad ON ip_types_alt(b);
+CREATE INDEX blob_good ON ip_types_alt(b(7));
+INSERT INTO ip_types_alt (id,j,b,s) VALUES (1,'{"k":1}',X'616263','ABC');
+SELECT id,HEX(b),g FROM ip_types_alt FORCE INDEX(blob_good) WHERE b=X'616263';
+SHOW CREATE TABLE ip_types_alt;
+CREATE TABLE ip_types_bytes (id INT PRIMARY KEY,a VARBINARY(9000),b VARBINARY(9000), KEY ix(a(8000),b(8384)));
+--error 1071
+CREATE TABLE ip_types_bytes_over (id INT PRIMARY KEY,a VARBINARY(9000),b VARBINARY(9000), KEY ix(a(8000),b(8385)));
+DROP TABLE ip_inline_ok,ip_inline_text_ok,ip_alter,ip_standalone,ip_types_blob_ok,ip_types_string,ip_types_alt,ip_types_bytes;

@@ -35,7 +35,6 @@
 #include "sql/ob_scanner.h"
 #include "sql/executor/ob_executor.h"
 #include "sql/executor/ob_execute_result.h"
-#include "sql/executor/ob_cmd_executor.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/ob_sql_trans_control.h"
 #include "sql/plan_cache/ob_cache_object_factory.h"
@@ -213,7 +212,6 @@ public:
   int add_field_column(const common::ObField &field);
   int add_param_column(const common::ObField &field);
 
-  int from_plan(const ObPhysicalPlan &phy_plan, const common::ObIArray<ObPCParam *> &raw_params);
   int to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan);
   const common::ObString &get_statement_name() const;
   void set_statement_id(const uint64_t stmt_id);
@@ -228,9 +226,6 @@ public:
   uint64_t get_last_insert_id_to_client();
   void set_warning_count(const int64_t &warning_count);
   ObCacheObjGuard& get_cache_obj_guard();
-  void set_cmd(ObICmd *cmd);
-  bool is_end_trans_async();
-  void set_end_trans_async(bool is_async);
   void set_mysql_end_trans_callback(ObIEndTransCallback *cb);
   void fields_clear();
   void set_stmt_type(stmt::StmtType stmt_type);
@@ -250,19 +245,10 @@ public:
   void set_is_from_plan_cache(bool is_from_plan_cache) { is_from_plan_cache_ = is_from_plan_cache; }
   void set_is_inner_result_set(const bool v) { is_inner_result_set_ = v; }
   bool get_is_from_plan_cache() const { return  is_from_plan_cache_; }
-  const ObICmd *get_cmd() const { return cmd_; }
-  ObICmd *get_cmd() { return cmd_; }
   void set_has_top_limit(const bool has_limit);
   void set_is_calc_found_rows(const bool is_calc_found_rows);
   bool get_has_top_limit() const;
   bool is_calc_found_rows() const;
-  // Determine if an asynchronous EndTrans request has been submitted, if the request has been submitted, the client needs to wait for the asynchronous response.
-  // ref: obmp_query.cpp, ob_mysql_end_trans_callback.cpp
-  bool is_async_end_trans_submitted() const
-  {
-    const TransState &s = get_exec_context().get_trans_state();
-    return s.is_end_trans_executed() && s.is_end_trans_success();
-  }
   inline TransState &get_trans_state()  { return get_exec_context().get_trans_state(); }
   inline const TransState &get_trans_state() const {return get_exec_context().get_trans_state();}
   int update_last_insert_id_to_client();
@@ -278,14 +264,7 @@ public:
   // Fill parameter information into the field name with ?
   // Note that, except for cname_, all other strings are shallow copied from the plan,
   // cname_'s memory is allocated by result_set's allocator
-  int construct_field_name(const common::ObIArray<ObPCParam *> &raw_params, 
-                           const bool is_first_parse,
-                           const ObSQLSessionInfo &session_info);
 
-  int construct_display_field_name(common::ObField &field,
-                                   const ObIArray<ObPCParam *> &raw_params,
-                                   const bool is_first_parse,
-                                   const ObSQLSessionInfo &session_info);
   // Deep copy the field columns from the deep copy plan, stored in the field_columns_ member
   int copy_field_columns(const ObPhysicalPlan &plan);
   bool has_implicit_cursor() const;
@@ -304,27 +283,6 @@ public:
   static int implicit_commit_before_cmd_execute(ObSQLSessionInfo &session_info,
                                                 ObExecContext &exec_ctx,
                                                 const int cmd_type);
-  inline bool is_commit_cmd() const {
-    bool is_commit = false;
-    if (stmt::T_END_TRANS == get_stmt_type() && OB_NOT_NULL(get_cmd())) {
-      const ObEndTransStmt* end_trans_stmt = static_cast<const ObEndTransStmt*>(get_cmd());
-      if (OB_NOT_NULL(end_trans_stmt)) {
-        is_commit = !end_trans_stmt->get_is_rollback();
-      }
-    }
-    return is_commit;
-  }
-
-  inline bool is_rollback_cmd() const {
-    bool is_rollback = false;
-    if (stmt::T_END_TRANS == get_stmt_type() && OB_NOT_NULL(get_cmd())) {
-      const ObEndTransStmt* end_trans_stmt = static_cast<const ObEndTransStmt*>(get_cmd());
-      if (OB_NOT_NULL(end_trans_stmt)) {
-        is_rollback = end_trans_stmt->get_is_rollback();
-      }
-    }
-    return is_rollback;
-  }
 private:
   // types and constants
   static const int64_t TRANSACTION_SET_VIOLATION_MAX_RETRY = 3;
@@ -335,15 +293,12 @@ private:
   // function members
   int execute();
   int open_plan();
-  int open_cmd();
   int open_result();
   int do_open_plan(ObExecContext &ctx);
   int do_close_plan(int errcode, ObExecContext &ctx);
   int deal_feedback_info(ObPhysicalPlan *physical_plan, bool is_rollback, ObExecContext &ctx);
   bool transaction_set_violation_and_retry(int &err, int64_t &retry);
-  int init_cmd_exec_context(ObExecContext &exec_ctx);
-  int on_cmd_execute();
-  int auto_end_plan_trans(ObPhysicalPlan& plan, int ret, bool is_tx_active, bool &async);
+  int auto_end_plan_trans(ObPhysicalPlan &plan, int ret);
   int do_close(int *client_ret = NULL);
   void store_affected_rows(ObPhysicalPlanCtx &plan_ctx);
   void store_found_rows(ObPhysicalPlanCtx &plan_ctx);
@@ -400,15 +355,11 @@ private:
   ExternalRetrieveInfo &external_retrieve_info_;
   bool compound_;
   bool has_global_variable_; // indicates that it contains a global variable, used in conjunction with stmt_type_ being T_VARIABLE_SET
-  /* ob_sql.h is the interface for the SQL module, external parties do not need to understand ObExecContext
-   * Therefore, exec_ctx_ is made a member of ObResultSet without exposing it outside of SQL
-   */
   int errcode_;
   ObSQLSessionInfo &my_session_; // The session who owns this result set
   query::ObIPlanCacheAccessService &plan_cache_access_service_;
   int64_t begin_timestamp_;
   ObIExecuteResult *exec_result_;
-  ObICmd *cmd_;
   char inner_exec_ctx_buf_[sizeof(ObExecContext)];
   ObExecContext *inner_exec_ctx_;
   ObExecContext *exec_ctx_;
@@ -459,7 +410,6 @@ inline ObResultSet::ObResultSet(
       plan_cache_access_service_(plan_cache_access_service),
       begin_timestamp_(0),
       exec_result_(nullptr),
-      cmd_(NULL),
       inner_exec_ctx_(new(inner_exec_ctx_buf_)ObExecContext(allocator)),
       exec_ctx_(inner_exec_ctx_),
       is_from_plan_cache_(false),
@@ -645,21 +595,6 @@ inline int64_t ObResultSet::to_string(char *buf, const int64_t buf_len) const
                           statement_name_.length(), statement_name_.ptr());
   common::databuff_printf(buf, buf_len, pos, "sql_id=%" PRIu64 " ", sql_id_);
   return pos;
-}
-
-inline void ObResultSet::set_end_trans_async(bool is_async)
-{
-  get_exec_context().set_end_trans_async(is_async);
-}
-
-inline bool ObResultSet::is_end_trans_async()
-{
-  return get_exec_context().is_end_trans_async();
-}
-
-inline void ObResultSet::set_cmd(ObICmd *cmd)
-{
-  cmd_ = cmd;
 }
 
 inline ObCacheObjGuard& ObResultSet::get_cache_obj_guard()

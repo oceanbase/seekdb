@@ -24,7 +24,7 @@
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
 #include "sql/optimizer/stat/ob_opt_stat_gather_stat.h"
 #include "sql/optimizer/stat/ob_dbms_stats_copy_table_stats.h"
-#include "rust/sql_parser.h"
+namespace oceanbase::sql::peg { struct Node; }
 
 namespace oceanbase
 {
@@ -263,14 +263,7 @@ public:
                               const bool is_async_gather,
                               bool &use_size_auto);
 
-  static int parser_for_all_clause(const peg::Node &clause,
-                                   ObIArray<ObColumnStatParam> &column_params,
-                                   const bool is_async_gather,
-                                   bool &use_size_auto);
 
-  static int parser_for_columns_clause(const peg::Node &clause,
-                                       ObIArray<ObColumnStatParam> &column_params,
-                                       common::ObIArray<ObString> &record_cols);
 
   static int parse_partition_name(ObExecContext &ctx,
                                   const share::schema::ObTableSchema *&table_schema,
@@ -378,12 +371,7 @@ public:
 
   static int set_default_column_params(ObIArray<ObColumnStatParam> &column_params);
 
-  static int parse_size_clause(const peg::Node &clause, MethodOptSizeConf &size_opt);
 
-  static int parse_for_columns(const peg::Node &column,
-                               const ObIArray<ObColumnStatParam> &column_params,
-                               common::ObIArray<ObString> &cols,
-                               common::ObIArray<ObString> &record_cols);
 
   static int check_is_valid_col(const ObString &src_str,
                                 const ObIArray<ObColumnStatParam> &column_params,

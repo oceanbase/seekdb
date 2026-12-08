@@ -63,46 +63,11 @@ const static char * const NOT_ALLOW_ENABLE_ONE_PHASE_COMMIT_FOR_INVALID = "Canno
 const static char * const NOT_ALLOW_ENABLE_ONE_PHASE_COMMIT = "enable_one_phase_commit not supported";
 };
 
-struct ObSystemAdminCtx
-{
-  ObSystemAdminCtx()
-      : sql_proxy_(NULL),
-      schema_service_(NULL),
-      ddl_service_(NULL), config_mgr_(NULL),
-      local_management_service_(NULL), inited_(false)
-  {}
-
-  bool is_inited() const { return inited_; }
-
-  common::ObMySQLProxy *sql_proxy_;
-  share::schema::ObMultiVersionSchemaService *schema_service_;
-  ObDDLService *ddl_service_;
-  common::ObConfigManager *config_mgr_;
-  ObLocalManagementService *local_management_service_;
-  bool inited_;
-};
-
-class ObSystemAdminUtil
+class ObAdminSetConfig
 {
 public:
-  const static int64_t WAIT_LEADER_SWITCH_TIMEOUT_US = 10 * 1000 * 1000; // 10s
-  const static int64_t WAIT_LEADER_SWITCH_INTERVAL_US = 300 * 1000; // 300ms
-
-  explicit ObSystemAdminUtil(const ObSystemAdminCtx &ctx) : ctx_(ctx) {}
-  virtual ~ObSystemAdminUtil() {}
-
-protected:
-    const ObSystemAdminCtx &ctx_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObSystemAdminUtil);
-};
-
-class ObAdminSetConfig : public ObSystemAdminUtil
-{
-public:
-  static const uint64_t OB_PARAMETER_SEED_ID = UINT64_MAX;
-  explicit ObAdminSetConfig(const ObSystemAdminCtx &ctx) : ObSystemAdminUtil(ctx) {}
-  virtual ~ObAdminSetConfig() {}
+  ObAdminSetConfig(ObLocalManagementService &service, common::ObConfigManager &manager)
+      : service_(service), manager_(manager) {}
 
   int execute(obcall::ObAdminSetConfigArg &arg);
 
@@ -113,6 +78,8 @@ private:
                          obcall::ObAdminSetConfigArg &arg);
 
 private:
+  ObLocalManagementService &service_;
+  common::ObConfigManager &manager_;
   DISALLOW_COPY_AND_ASSIGN(ObAdminSetConfig);
 };
 

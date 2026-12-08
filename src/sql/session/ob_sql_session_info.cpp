@@ -32,7 +32,6 @@
 #include "share/ob_server_struct.h"
 #include "sql/plan_cache/ob_ps_cache.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h" // for ObOptStatManager
-#include "sql/session/ob_user_resource_mgr.h"
 
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
@@ -90,7 +89,6 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       is_inited_(false),
       warnings_buf_(),
       show_warnings_buf_(),
-      end_trans_cb_(),
       user_priv_set_(),
       db_priv_set_(),
       curr_trans_start_time_(0),
@@ -128,15 +126,10 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       is_load_data_exec_session_(false),
       pl_exact_err_msg_(),
       is_varparams_sql_prepare_(false),
-      got_server_conn_res_(false),
-      got_user_conn_res_(false),
-      conn_res_user_id_(OB_INVALID_ID),
-      conn_res_mgr_(nullptr),
       session_mgr_(nullptr),
       cur_exec_ctx_(nullptr),
       in_bytes_(0),
       out_bytes_(0),
-      job_info_(nullptr),
       iter_cache_(nullptr),
       tx_ctx_cache_(nullptr),
       executing_sql_stat_record_()
@@ -225,7 +218,6 @@ void ObSQLSessionInfo::reset(bool skip_sys_var)
     // ObVersionProvider::reset();
     warnings_buf_.reset();
     show_warnings_buf_.reset();
-    end_trans_cb_.reset(),
     audit_record_.reset();
     user_priv_set_ = 0;
     db_priv_set_ = 0;
@@ -283,7 +275,6 @@ void ObSQLSessionInfo::reset(bool skip_sys_var)
   in_bytes_ = 0;
   out_bytes_ = 0;
   is_lock_session_ = false;
-  job_info_ = nullptr;
   executing_sql_stat_record_.reset();
 }
 
@@ -1134,19 +1125,13 @@ int ObSQLSessionInfo::make_server_cursor(pl::ObPLServerCursorInfo *&cursor,
 
 int64_t ObSQLSessionInfo::get_plsql_exec_time()
 {
-  return (NULL == pl_context_ || 0 == pl_context_->get_exec_stack().count()
-          || NULL == pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1))
-            ? plsql_exec_time_
-            : pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1)->get_sub_plsql_exec_time();
+  const auto *state = pl_context_ == nullptr ? nullptr : pl_context_->get_current_state();
+  return state == nullptr ? plsql_exec_time_ : state->get_sub_plsql_exec_time();
 }
 
 void ObSQLSessionInfo::update_pure_sql_exec_time(int64_t elapsed_time)
 {
-  if (OB_NOT_NULL(pl_context_)
-      && pl_context_->get_exec_stack().count() > 0
-      && OB_NOT_NULL(pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1))) {
-    int64_t pos = pl_context_->get_exec_stack().count()-1;
-    pl::ObPLExecState *state = pl_context_->get_exec_stack().at(pos);
+  if (auto *state = pl_context_ == nullptr ? nullptr : pl_context_->get_current_state(); state != nullptr) {
     state->add_pure_sql_exec_time(elapsed_time - state->get_sub_plsql_exec_time() - state->get_pure_sql_exec_time());
   }
 }
@@ -1589,53 +1574,6 @@ int ObSQLSessionInfo::set_login_auth_data(const ObString &auth_data) {
   return ret;
 }
 
-
-
-int ObSQLSessionInfo::on_user_connect(share::schema::ObSessionPrivInfo &priv_info,
-                                      const ObUserInfo *user_info)
-{
-  int ret = OB_SUCCESS;
-  if (get_is_deserialized()) {
-    // do nothing
-  } else if (OB_ISNULL(conn_res_mgr_) || OB_ISNULL(user_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObPrivSet &priv = priv_info.user_priv_set_;
-    const ObString &user_name = priv_info.user_name_;
-    
-    const uint64_t user_id = priv_info.user_id_;
-    uint64_t max_connections_per_hour = user_info->get_max_connections();
-    uint64_t max_user_connections = user_info->get_max_user_connections();
-    uint64_t max_server_connections = 0;
-    if (OB_FAIL(get_sys_variable(SYS_VAR_MAX_CONNECTIONS, max_server_connections))) {
-    } else if (0 == max_user_connections) {
-      if (OB_FAIL(get_sys_variable(SYS_VAR_MAX_USER_CONNECTIONS, max_user_connections))) {
-      }
-    } else {
-      ObObj val;
-      val.set_uint64(max_user_connections);
-      if (OB_FAIL(update_sys_variable(SYS_VAR_MAX_USER_CONNECTIONS, val))) {
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(conn_res_mgr_->on_user_connect(
-                user_id, priv, user_name,
-                max_connections_per_hour,
-                max_user_connections,
-                max_server_connections, *this))) {
-    }
-  }
-  return ret;
-}
-
-int ObSQLSessionInfo::on_user_disconnect()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(conn_res_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(conn_res_mgr_->on_user_disconnect(*this))) {
-  }
-  return ret;
-}
 
 void ObSQLSessionInfo::reset_tx_variable(bool reset_next_scope)
 {

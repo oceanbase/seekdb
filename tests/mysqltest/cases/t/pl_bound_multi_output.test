@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE multi_output_rows (id BIGINT PRIMARY KEY, payload VARBINARY(8));
+INSERT INTO multi_output_rows VALUES (1, UNHEX('4100FF'));
+DELIMITER //;
+CREATE PROCEDURE multi_output(IN wanted BIGINT, OUT selected BIGINT, OUT selected_payload VARBINARY(8),
+    OUT fetched BIGINT, OUT fetched_payload VARBINARY(8), OUT misses BIGINT)
+BEGIN
+  DECLARE cur CURSOR FOR SELECT id, payload FROM multi_output_rows WHERE id = wanted;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET misses = misses + 1;
+  SET selected = 100;
+  SET fetched = 200;
+  SET misses = 0;
+  SELECT id, payload INTO selected, selected_payload FROM multi_output_rows WHERE id = wanted;
+  OPEN cur;
+  FETCH cur INTO fetched, fetched_payload;
+  FETCH cur INTO fetched, fetched_payload;
+  CLOSE cur;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL multi_output(1, @s, @s_data, @f, @f_data, @misses);
+SELECT @s, HEX(@s_data), @f, HEX(@f_data), @misses;
+CALL multi_output(2, @s, @s_data, @f, @f_data, @misses);
+SELECT @s, HEX(@s_data), @f, HEX(@f_data), @misses;
+--disable_query_log
+DROP PROCEDURE multi_output;
+DROP TABLE multi_output_rows;
+--enable_query_log

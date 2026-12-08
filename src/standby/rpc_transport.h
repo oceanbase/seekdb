@@ -24,6 +24,8 @@
 #include <cstring>
 #include <utility>
 namespace oceanbase::rpc {
+int resolve_restore_endpoint(const common::ObString &source, common::ObAddr &address);
+
 class Message {
 public:
   Message() = default;

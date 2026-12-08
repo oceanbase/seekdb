@@ -30,19 +30,10 @@ namespace oceanbase
 {
 namespace sql
 {
-// Optional consumer policy applied before a recursive row enters the pump.
-// The operator owns the policy and resets it at query rescan, not child rescan.
-class IRecursiveRowAdmission
-{
-public:
-  virtual ~IRecursiveRowAdmission() = default;
-  virtual int admit(const common::ObIArray<ObExpr *> &row,
-                    ObEvalCtx &ctx, bool &accepted) = 0;
-};
-
 class ObRecursiveInnerDataOp {
   using ObTreeNode = ObSearchMethodOp::ObTreeNode;
-  friend class RecursivePumpOp;
+  friend class ObRecursiveUnionAllOp;
+  friend class ObRecursiveUnionAllSpec;
 public:
   struct RowComparer;
   enum RecursiveUnionState {
@@ -63,7 +54,7 @@ public:
                                   const common::ObIArray<ObExpr *> &output_union_exprs) :
       state_(RecursiveUnionState::R_UNION_READ_LEFT),
       stored_row_buf_(lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),
-                      OB_MALLOC_NORMAL_BLOCK_SIZE, &stored_row_backing_),
+                      OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
       pump_operator_(nullptr),
       left_op_(nullptr),
       right_op_(nullptr),
@@ -97,8 +88,6 @@ public:
   int init();
   void set_cte_column_exprs(common::ObIArray<ObExpr *> *exprs) { cte_columns_ = exprs; }
   void set_batch_size(const int64_t batch_size) { batch_size_ = batch_size; };
-  void set_row_admission(IRecursiveRowAdmission *admission) { row_admission_ = admission; }
-  int set_row_buffer_backing(common::ObIAllocator &allocator);
 
 private:
   void destroy();
@@ -139,10 +128,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObRecursiveInnerDataOp);
 private:
   RecursiveUnionState state_;
-  IRecursiveRowAdmission *row_admission_{nullptr};
-  common::ModulePageAllocator stored_row_backing_{
-      lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),
-      &get_workarea_backing_allocator()};
   common::ObArenaAllocator stored_row_buf_;
   ObFakeCTETableOp* pump_operator_;
   ObOperator* left_op_;

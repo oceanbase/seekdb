@@ -1,0 +1,73 @@
+CREATE DATABASE alter_index_mutation_binding_db;
+USE alter_index_mutation_binding_db;
+CREATE TABLE ix_migration (id INT PRIMARY KEY, a INT NOT NULL, b INT NOT NULL, KEY ix_a(a), KEY ix_b(b));
+INSERT INTO ix_migration VALUES(1,10,11),(2,20,21);
+ALTER TABLE ix_migration RENAME INDEX ix_a TO ix_a_renamed;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed INVISIBLE;
+SELECT index_name,column_name,is_visible FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_migration' ORDER BY index_name,seq_in_index;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed VISIBLE;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 3;
+SELECT dop FROM oceanbase.__all_table WHERE table_name LIKE '%ix_a_renamed' AND data_table_id > 0;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed NOPARALLEL;
+SELECT dop FROM oceanbase.__all_table WHERE table_name LIKE '%ix_a_renamed' AND data_table_id > 0;
+--error 1176
+ALTER TABLE ix_migration ALTER INDEX missing_index PARALLEL 2;
+SHOW CREATE TABLE ix_migration;
+--error 1210
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 0;
+--error 1210
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 9223372036854775808;
+--error 1176
+ALTER TABLE ix_migration RENAME INDEX missing_index TO different_name;
+--error 1061
+ALTER TABLE ix_migration RENAME INDEX ix_a_renamed TO ix_b;
+--error 1091
+ALTER TABLE ix_migration DROP INDEX missing_index;
+ALTER TABLE ix_migration DROP INDEX ix_b;
+ALTER TABLE ix_migration ADD INDEX ix_b2(b);
+SELECT index_name,column_name,is_visible FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_migration' ORDER BY index_name,seq_in_index;
+SELECT id,a,b FROM ix_migration ORDER BY id;
+--error 1068
+ALTER TABLE ix_migration ADD PRIMARY KEY(a);
+--error 1235
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD INDEX cannot_mix(a);
+--error 1235
+ALTER TABLE ix_migration DROP PRIMARY KEY, DROP PRIMARY KEY;
+--error 1176
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD PRIMARY KEY(missing_column);
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD PRIMARY KEY(a,b);
+SHOW CREATE TABLE ix_migration;
+SELECT id,a,b FROM ix_migration ORDER BY id;
+ALTER TABLE ix_migration ADD PRIMARY KEY(id), DROP PRIMARY KEY;
+SHOW CREATE TABLE ix_migration;
+ALTER TABLE ix_migration DROP PRIMARY KEY;
+SHOW CREATE TABLE ix_migration;
+ALTER TABLE ix_migration ADD PRIMARY KEY(a);
+SHOW CREATE TABLE ix_migration;
+SELECT id,a,b FROM ix_migration ORDER BY id;
+DROP TABLE ix_migration;
+CREATE TABLE ix_implicit (id INT PRIMARY KEY, a INT NOT NULL) PARTITION BY KEY() PARTITIONS 2;
+--error 1488
+ALTER TABLE ix_implicit DROP PRIMARY KEY, ADD INDEX cannot_mix(a);
+DROP TABLE ix_implicit;
+CREATE TABLE ix_heap (id INT, a INT NOT NULL) ORGANIZATION HEAP;
+--error 1235
+ALTER TABLE ix_heap DROP PRIMARY KEY;
+--error 1176
+ALTER TABLE ix_heap ADD PRIMARY KEY(missing_column);
+--error 1235
+ALTER TABLE ix_heap ADD PRIMARY KEY(a);
+SHOW CREATE TABLE ix_heap;
+DROP TABLE ix_heap;
+CREATE TABLE ix_pk_parent (id INT PRIMARY KEY);
+CREATE TABLE ix_pk_child (id INT PRIMARY KEY, parent_id INT, KEY ix_parent_id(parent_id), CONSTRAINT fk_index_mutation FOREIGN KEY(parent_id) REFERENCES ix_pk_parent(id));
+--error 5320
+ALTER TABLE ix_pk_child DROP INDEX ix_parent_id;
+--error 5320
+ALTER TABLE ix_pk_child ALTER INDEX ix_parent_id INVISIBLE;
+ALTER TABLE ix_pk_child DROP FOREIGN KEY fk_index_mutation;
+ALTER TABLE ix_pk_child DROP INDEX ix_parent_id;
+SHOW CREATE TABLE ix_pk_child;
+DROP TABLE ix_pk_child;
+DROP TABLE ix_pk_parent;
+DROP DATABASE alter_index_mutation_binding_db;

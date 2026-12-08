@@ -20,8 +20,8 @@
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "common/mysqlclient/ob_isql_client.h"
 #include "common/mysqlclient/ob_mysql_result.h"
+#include "lib/string/ob_sql_string.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
-#include "share/ob_dml_sql_splicer.h" // ObDMLSqlSplicer
 
 namespace oceanbase
 {
@@ -141,145 +141,6 @@ namespace share
         } \
       } \
     } while(0)
-
-int ObTabletMappingTableOperator::batch_update(
-    common::ObISQLClient &sql_proxy,
-    const ObIArray<ObTabletTablePair> &infos)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(infos.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int64_t start_idx = 0;
-    int64_t end_idx = min(MAX_BATCH_COUNT, infos.count());
-    while (OB_SUCC(ret) && start_idx < end_idx) {
-      if (OB_FAIL(inner_batch_update_by_sql_(sql_proxy, infos, start_idx, end_idx))) {
-      } else {
-        start_idx = end_idx;
-        end_idx = min(start_idx + MAX_BATCH_COUNT, infos.count());
-      }
-    }
-    if (OB_SUCC(ret)) {
-    }
-  }
-  return ret;
-}
-int ObTabletMappingTableOperator::update_table_to_tablet_id_mapping(common::ObISQLClient &sql_proxy,
-                                                                 const uint64_t table_id,
-                                                                 const common::ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id || !tablet_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    ObDMLSqlSplicer dml_splicer;
-    int64_t affected_rows = 0;
-    if (OB_FAIL(dml_splicer.add_pk_column("tablet_id", tablet_id.id()))
-       || OB_FAIL(dml_splicer.add_column("table_id", table_id))) {
-    } else if (OB_FAIL(dml_splicer.splice_update_sql(OB_ALL_TABLET_TO_TABLE_TNAME, sql))) {
-    } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
-    } else if(!is_single_row(affected_rows)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-    }
-  }
-  return ret;
-}
-
-int ObTabletMappingTableOperator::inner_batch_update_by_sql_(
-    common::ObISQLClient &sql_proxy,
-    const ObIArray<ObTabletTablePair> &infos,
-    const int64_t start_idx,
-    const int64_t end_idx)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(infos.empty()
-      || start_idx < 0
-      || start_idx >= end_idx
-      || end_idx > infos.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    ObDMLSqlSplicer dml_splicer;
-    int64_t affected_rows = 0;
-    for (int64_t idx = start_idx; OB_SUCC(ret) && (idx < end_idx); ++idx) {
-      const ObTabletTablePair &info = infos.at(idx);
-      if (OB_UNLIKELY(!info.is_valid()
-          || !info.get_tablet_id().is_valid())) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(dml_splicer.add_pk_column("tablet_id", info.get_tablet_id().id()))
-          || OB_FAIL(dml_splicer.add_column("table_id", info.get_table_id()))) {
-      } else if (OB_FAIL(dml_splicer.finish_row())) {
-      }
-    }
-    if (FAILEDx(dml_splicer.splice_batch_insert_update_sql(OB_ALL_TABLET_TO_TABLE_TNAME, sql))) {
-    } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
-    } else {
-    }
-  }
-  return ret;
-}
-
-int ObTabletMappingTableOperator::batch_remove(
-    common::ObISQLClient &sql_proxy,
-    const ObIArray<common::ObTabletID> &tablet_ids)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(tablet_ids.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int64_t start_idx = 0;
-    int64_t end_idx = min(MAX_BATCH_COUNT, tablet_ids.count());
-    while (OB_SUCC(ret) && start_idx < end_idx) {
-      if (OB_FAIL(inner_batch_remove_by_sql_(
-          sql_proxy,
-          tablet_ids,
-          start_idx,
-          end_idx))) {
-      } else {
-        start_idx = end_idx;
-        end_idx = min(start_idx + MAX_BATCH_COUNT, tablet_ids.count());
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTabletMappingTableOperator::inner_batch_remove_by_sql_(
-    common::ObISQLClient &sql_proxy,
-    const ObIArray<common::ObTabletID> &tablet_ids,
-    const int64_t start_idx,
-    const int64_t end_idx)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  if (OB_UNLIKELY(
-      false
-      || tablet_ids.empty()
-      || start_idx < 0
-      || start_idx >= end_idx
-      || end_idx > tablet_ids.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql.append_fmt(
-      "DELETE FROM %s WHERE tablet_id IN (",
-      OB_ALL_TABLET_TO_TABLE_TNAME))) {
-  } else {
-    int64_t affected_rows = 0;
-    for (int64_t idx = start_idx; OB_SUCC(ret) && (idx < end_idx); ++idx) {
-      const ObTabletID &tablet_id = tablet_ids.at(idx);
-      if (OB_UNLIKELY(!tablet_id.is_valid())) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(sql.append_fmt("%s %" PRIu64, start_idx == idx ? "" : ",", tablet_id.id()))) {
-      }
-    }
-    if (FAILEDx(sql.append_fmt(")"))) {
-    } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
-    }
-  }
-  return ret;
-}
-
 
 int ObTabletMappingTableOperator::batch_get(
     common::ObISQLClient &sql_proxy,

@@ -21,6 +21,7 @@
 #include "sql/session/ob_inner_sql_connection.h"
 #include "share/ob_lob_access_utils.h"
 #include "sql/session/ob_basic_session_info.h"
+#include "sql/pl/ob_pl.h"
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
@@ -194,57 +195,53 @@ int ObGetDiagnosticsExecutor::assign_condition_val(ObExecContext &ctx, ObGetDiag
         int64_t idx = const_expr->get_value().get_unknown();
         idx = stmt.get_origin_param_index(idx);
         CK (idx != OB_INVALID_INDEX);
-        CK (idx < pl_state->get_function().get_variables().count());
+        const ObObjMeta *meta = OB_SUCC(ret) ? pl_state->diagnostic_variable_meta(idx) : nullptr;
+        CK (OB_NOT_NULL(meta));
         if (OB_SUCC(ret)) {
-          ObObj obj;
-          pl::ObPLDataType pl_data_type = pl_state->get_function().get_variables().at(idx);
-          CK (nullptr != pl_data_type.get_data_type());
-          if (OB_SUCC(ret)) {
-            ObObjType expect_type = pl_data_type.get_data_type()->get_obj_type();
-            bool has_lob_header = pl_data_type.get_data_type()->get_meta_type().has_lob_header();
-            switch (info_type) {
-              case MYSQL_ERRNO_TYPE:
-                {
-                  int64_t errnum = ob_errpkt_errno(err_ret);
-                  sprintf(str, "%" PRId64, errnum);
-                  SET_OBJ_VAR(expect_type, errnum, ObString(str), has_lob_header);
+          const ObObjType expect_type = meta->get_type();
+          const bool has_lob_header = meta->has_lob_header();
+          switch (info_type) {
+            case MYSQL_ERRNO_TYPE:
+              {
+                int64_t errnum = ob_errpkt_errno(err_ret);
+                sprintf(str, "%" PRId64, errnum);
+                SET_OBJ_VAR(expect_type, errnum, ObString(str), has_lob_header);
+              }
+              break;
+            case MESSAGE_TEXT_TYPE:
+              {
+                SET_OBJ_VAR(expect_type, (int64_t)0, err_msg_c, has_lob_header);
+              }
+              break;
+            case RETURNED_SQLSTATE_TYPE:
+              {
+                ObString sqlstate(ob_sqlstate(err_ret));
+                if (err_ret > 0) {
+                  SET_OBJ_VAR(expect_type, (int64_t)0, sql_state_c, has_lob_header);
+                } else {
+                  SET_OBJ_VAR(expect_type, (int64_t)0, sqlstate, has_lob_header);
                 }
-                break;
-              case MESSAGE_TEXT_TYPE:
-                {
-                  SET_OBJ_VAR(expect_type, (int64_t)0, err_msg_c, has_lob_header);
-                }
-                break;
-              case RETURNED_SQLSTATE_TYPE:
-                {
-                  ObString sqlstate(ob_sqlstate(err_ret));
-                  if (err_ret > 0) {
-                    SET_OBJ_VAR(expect_type, (int64_t)0, sql_state_c, has_lob_header);
-                  } else {
-                    SET_OBJ_VAR(expect_type, (int64_t)0, sqlstate, has_lob_header);
-                  }
-                }
-                break;
-              case CLASS_ORIGIN_TYPE:
-              case SUBCLASS_ORIGIN_TYPE:
-                {
-                  SET_OBJ_VAR(expect_type, (int64_t)0, ObString("ISO 9075"), has_lob_header);
-                }
-                break;
-              case COLUMN_NAME_TYPE:
-              case CONSTRAINT_CATALOG_TYPE:
-              case CONSTRAINT_SCHEMA_TYPE:
-              case CONSTRAINT_NAME_TYPE:
-              case CATALOG_NAME_TYPE:
-              case SCHEMA_NAME_TYPE:
-              case CURSOR_NAME_TYPE:
-                /* do nothing */
-                break;
-              default:
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "diag info type");
-                break;
-            }
+              }
+              break;
+            case CLASS_ORIGIN_TYPE:
+            case SUBCLASS_ORIGIN_TYPE:
+              {
+                SET_OBJ_VAR(expect_type, (int64_t)0, ObString("ISO 9075"), has_lob_header);
+              }
+              break;
+            case COLUMN_NAME_TYPE:
+            case CONSTRAINT_CATALOG_TYPE:
+            case CONSTRAINT_SCHEMA_TYPE:
+            case CONSTRAINT_NAME_TYPE:
+            case CATALOG_NAME_TYPE:
+            case SCHEMA_NAME_TYPE:
+            case CURSOR_NAME_TYPE:
+              /* do nothing */
+              break;
+            default:
+              ret = OB_NOT_SUPPORTED;
+              LOG_USER_ERROR(OB_NOT_SUPPORTED, "diag info type");
+              break;
           }
         }
 
@@ -347,6 +344,19 @@ int ObGetDiagnosticsExecutor::get_condition_num(ObExecContext &ctx, ObGetDiagnos
   return ret;
 }
 
+static int read_stacked_diagnostic(ObSQLSessionInfo &session, pl::StackedDiagnostic &diagnostic)
+{
+  if (auto *context = session.get_pl_context(); context != nullptr) {
+    if (const auto *state = context->get_current_state(); state != nullptr) {
+      if (const auto *stacked = state->stacked_diagnostic(); stacked != nullptr) {
+        diagnostic = *stacked;
+        return OB_SUCCESS;
+      }
+    }
+  }
+  return OB_ERR_GET_STACKED_DIAGNOSTICS;
+}
+
 int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &stmt) {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
@@ -446,21 +456,10 @@ int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &
     } else if (restored_arg > 1) { /* todo:hr-the current stack diagnostic area only supports storing one piece of information */
       LOG_USER_WARN(OB_ERR_INVALID_CONDITION_NUMBER);
     } else {
-      int err_ret;
-      int mysql_errcode;
-      ObString err_msg_c, sqlstate_c;
-      pl::ObPLSqlCodeInfo *sqlcode_info = NULL;
-      int64_t idx;
-      CK (OB_NOT_NULL(session_info->get_pl_sqlcode_info()));
-      OX (sqlcode_info = session_info->get_pl_sqlcode_info());
-      CK (sqlcode_info->get_stack_warning_buf().count() > 0);
-      OX (idx = sqlcode_info->get_stack_warning_buf().count() - 1);
-      if (OB_SUCC(ret)) {
-        err_ret = sqlcode_info->get_stack_warning_buf().at(idx).get_err_code();
-        err_msg_c = sqlcode_info->get_stack_warning_buf().at(idx).get_err_msg();
-        sqlstate_c = sqlcode_info->get_stack_warning_buf().at(idx).get_sql_state();
-      }
-      OZ (assign_condition_val(ctx, stmt, session_info, conn, err_ret, err_msg_c, sqlstate_c));
+      pl::StackedDiagnostic diagnostic{};
+      OZ (read_stacked_diagnostic(*session_info, diagnostic));
+      OZ (assign_condition_val(ctx, stmt, session_info, conn,
+          diagnostic.error_code_, diagnostic.message_, diagnostic.sqlstate_));
     }
   } else if (stmt.get_diagnostics_type() == DiagnosticsType::GET_CURRENT_INFO ||
              stmt.get_diagnostics_type() == DiagnosticsType::GET_STACKED_INFO) {
@@ -470,13 +469,9 @@ int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &
     if (stmt.get_diagnostics_type() == DiagnosticsType::GET_CURRENT_INFO) {
       number = warning_count;
     } else {
-      int64_t idx;
-      pl::ObPLSqlCodeInfo *sqlcode_info = NULL;
-      CK (OB_NOT_NULL(session_info->get_pl_sqlcode_info()));
-      OX (sqlcode_info = session_info->get_pl_sqlcode_info());
-      CK (sqlcode_info->get_stack_warning_buf().count() > 0);
-      OX (idx = sqlcode_info->get_stack_warning_buf().count() - 1);
-      OX (number = 1 + sqlcode_info->get_stack_warning_buf().at(idx).get_readable_warning_count());
+      pl::StackedDiagnostic diagnostic{};
+      OZ (read_stacked_diagnostic(*session_info, diagnostic));
+      OX (number = diagnostic.count_);
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_info_argument().count(); ++i) {
       ObString var;
@@ -523,23 +518,20 @@ int ObGetDiagnosticsExecutor::execute(ObExecContext &ctx, ObGetDiagnosticsStmt &
           int64_t idx = const_expr->get_value().get_unknown();
           idx = stmt.get_origin_param_index(idx);
           CK (idx != OB_INVALID_INDEX);
-          CK (idx < pl_state->get_function().get_variables().count());
+          const ObObjMeta *meta = OB_SUCC(ret) ? pl_state->diagnostic_variable_meta(idx) : nullptr;
+          CK (OB_NOT_NULL(meta));
           OZ (session_info->get_collation_connection(collation_type));
           if (OB_SUCC(ret)) {
-            pl::ObPLDataType pl_data_type = pl_state->get_function().get_variables().at(idx);
-            CK (nullptr != pl_data_type.get_data_type());
-            if (OB_SUCC(ret)) {
-              ObObjType expect_type = pl_data_type.get_data_type()->get_obj_type();
-              bool has_lob_header = pl_data_type.get_data_type()->get_meta_type().has_lob_header();
-              if (val == "NUMBER") {
-                sprintf(str, "%" PRId64, number);
-                SET_OBJ_VAR(expect_type, number, ObString(str), has_lob_header);
-              } else if (val == "ROW_COUNT") {
-                sprintf(str, "%" PRId64, old_affected_rows);
-                SET_OBJ_VAR(expect_type, old_affected_rows, ObString(str), has_lob_header);
-              } else {
-                ret = OB_ERR_UNEXPECTED;
-              }
+            const ObObjType expect_type = meta->get_type();
+            const bool has_lob_header = meta->has_lob_header();
+            if (val == "NUMBER") {
+              sprintf(str, "%" PRId64, number);
+              SET_OBJ_VAR(expect_type, number, ObString(str), has_lob_header);
+            } else if (val == "ROW_COUNT") {
+              sprintf(str, "%" PRId64, old_affected_rows);
+              SET_OBJ_VAR(expect_type, old_affected_rows, ObString(str), has_lob_header);
+            } else {
+              ret = OB_ERR_UNEXPECTED;
             }
           }
 

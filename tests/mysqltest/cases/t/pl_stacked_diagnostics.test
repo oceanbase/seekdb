@@ -1,0 +1,121 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE stacked_nested(OUT outer_errno BIGINT, OUT inner_errno BIGINT, OUT restored_errno BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '45000'
+  BEGIN
+    GET STACKED DIAGNOSTICS @outer_count = NUMBER;
+    GET STACKED DIAGNOSTICS CONDITION 1 outer_errno = MYSQL_ERRNO,
+        @outer_state = RETURNED_SQLSTATE, @outer_text = MESSAGE_TEXT;
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLSTATE '45001'
+      BEGIN
+        GET STACKED DIAGNOSTICS @inner_count = NUMBER;
+        GET STACKED DIAGNOSTICS CONDITION 1 inner_errno = MYSQL_ERRNO,
+            @inner_state = RETURNED_SQLSTATE, @inner_text = MESSAGE_TEXT;
+      END;
+      SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 30091, MESSAGE_TEXT = 'inner signal';
+    END;
+    GET STACKED DIAGNOSTICS CONDITION 1 restored_errno = MYSQL_ERRNO,
+        @restored_state = RETURNED_SQLSTATE, @restored_text = MESSAGE_TEXT;
+  END;
+  SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 30090, MESSAGE_TEXT = 'outer signal';
+END//
+DELIMITER ;//
+--enable_query_log
+CALL stacked_nested(@outer, @inner, @restored);
+SELECT @outer, @outer_count, @outer_state, @outer_text;
+SELECT @inner, @inner_count, @inner_state, @inner_text;
+SELECT @restored, @restored_state, @restored_text;
+--disable_query_log
+DROP PROCEDURE stacked_nested;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE stacked_warning()
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING
+  BEGIN
+    GET STACKED DIAGNOSTICS @warning_count = NUMBER;
+    GET STACKED DIAGNOSTICS CONDITION 1 @warning_state = RETURNED_SQLSTATE, @warning_text = MESSAGE_TEXT;
+  END;
+  SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'caught warning';
+END//
+DELIMITER ;//
+--enable_query_log
+CALL stacked_warning();
+SELECT @warning_count, @warning_state, @warning_text;
+--disable_query_log
+DROP PROCEDURE stacked_warning;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE stacked_overflow(IN number_in BIGINT, OUT number_seen BIGINT)
+BEGIN
+  DECLARE EXIT HANDLER FOR 1690
+  BEGIN
+    GET STACKED DIAGNOSTICS CONDITION 1 number_seen = MYSQL_ERRNO,
+        @overflow_state = RETURNED_SQLSTATE, @overflow_text = MESSAGE_TEXT;
+  END;
+  SET number_seen = number_in + 1;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL stacked_overflow(9223372036854775807, @number_seen);
+SELECT @number_seen, @overflow_state, @overflow_text;
+--disable_query_log
+DROP PROCEDURE stacked_overflow;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE current_from_signal()
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '45000'
+  BEGIN
+    GET CURRENT DIAGNOSTICS @condition_count = NUMBER;
+    GET CURRENT DIAGNOSTICS CONDITION 1 @signal_number = MYSQL_ERRNO, @signal_message = MESSAGE_TEXT;
+  END;
+  SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 30092, MESSAGE_TEXT = 'current from signal';
+END//
+CREATE PROCEDURE current_from_warning()
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING
+  BEGIN
+    GET CURRENT DIAGNOSTICS @warning_count = NUMBER;
+    GET CURRENT DIAGNOSTICS CONDITION 1 @warning_number = MYSQL_ERRNO, @warning_message = MESSAGE_TEXT;
+  END;
+  SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'current from warning';
+END//
+DELIMITER ;//
+--enable_query_log
+CALL current_from_signal();
+SELECT @condition_count, @signal_number, @signal_message;
+CALL current_from_warning();
+SELECT @warning_count, @warning_number, @warning_message;
+--disable_query_log
+DROP PROCEDURE current_from_signal;
+DROP PROCEDURE current_from_warning;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE inactive_stacked(IN run_stmt INT, OUT answer INT)
+BEGIN
+  IF run_stmt THEN GET STACKED DIAGNOSTICS @stacked_seen = NUMBER; END IF;
+  SET answer = 2;
+END//
+DELIMITER ;//
+--enable_query_log
+SET @answer = 41, @stacked_seen = 51;
+--disable_warnings
+CALL inactive_stacked(0,@answer);
+--enable_warnings
+--replace_column 3 <message>
+SHOW WARNINGS;
+SELECT @answer, @stacked_seen;
+SET @answer = 41;
+--error 3004
+CALL inactive_stacked(1,@answer);
+SELECT @answer, @stacked_seen;
+--disable_query_log
+DROP PROCEDURE inactive_stacked;
+--enable_query_log

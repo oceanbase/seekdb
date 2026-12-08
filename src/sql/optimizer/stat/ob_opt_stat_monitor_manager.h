@@ -112,8 +112,6 @@ public:
       destroyed_(false),
       mysql_proxy_(NULL),
       monitor_modified_epoch_(0),
-      completed_gather_epoch_(INVALID_GATHER_EPOCH),
-      async_gather_scheduled_(false),
       async_gather_running_(false),
       maintenance_lock_(common::ObLatchIds::DEFAULT_MUTEX)
       {}
@@ -133,8 +131,7 @@ public:
   int reconcile_persisted_dml_stat_info();
   int run_periodic_maintenance_once();
   bool try_begin_async_gather_stats();
-  void finish_async_gather_stats(const int64_t target_epoch, const bool completed);
-  bool has_pending_async_gather_stats() const;
+  void finish_async_gather_stats();
   int update_opt_stat_monitoring_info(const obcall::ObFlushOptStatArg &arg);
   int update_local_cache(common::ObIArray<ColumnUsageArg> &args);
   int update_local_cache(ObOptDmlStat &dml_stat);
@@ -225,19 +222,14 @@ private:
                                  const int64_t begin_idx);
   int restore_dml_stat_info_(ObIArray<ObOptDmlStat> &dml_stats,
                              const int64_t begin_idx);
-  int schedule_async_gather_stats_();
-  int run_timer_driven_async_gather_stats_();
   const static int64_t UPDATE_OPT_STAT_BATCH_CNT = 200;
   const static int64_t info_count = 8;
   const static int64_t MAX_PROCESS_BATCH_TABLET_CNT = 1000;
-  const static int64_t INVALID_GATHER_EPOCH = -1;
   bool inited_;
   
   bool destroyed_;
   ObMySQLProxy *mysql_proxy_;
   std::atomic<int64_t> monitor_modified_epoch_;
-  std::atomic<int64_t> completed_gather_epoch_;
-  std::atomic<bool> async_gather_scheduled_;
   std::atomic<bool> async_gather_running_;
   lib::ObMutex maintenance_lock_;
   ColumnUsageMap column_usage_map_;

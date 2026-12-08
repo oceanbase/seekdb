@@ -1,0 +1,36 @@
+CALL bare_duplicate();
+ERROR 23000: Duplicate entry '1' for key 'PRIMARY'
+SHOW WARNINGS;
+Level	Code	Message
+Error	1062	Duplicate entry '1' for key 'PRIMARY'
+CALL nested_resignal(@n);
+SELECT @n;
+@n
+113
+SHOW WARNINGS;
+Level	Code	Message
+CALL warning_resignal(@n);
+Warnings:
+Warning	1642	warn
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1642	warn
+SELECT @n;
+@n
+12
+CALL deferred_resignal(0,@n);
+SHOW WARNINGS;
+Level	Code	Message
+Warning	9800	<message>
+SELECT @n;
+@n
+2
+SET @n = 41;
+CALL deferred_resignal(1,@n);
+ERROR 0K000: RESIGNAL when handler not active
+SHOW WARNINGS;
+Level	Code	Message
+Error	1645	RESIGNAL when handler not active
+SELECT @n;
+@n
+41

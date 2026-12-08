@@ -1133,6 +1133,18 @@ def generate_cluster_private_table(f):
       cluster_private_switch += 'case ' + table_name2tid(kw['table_name'] + kw['name_postfix']) + ':\n'
   f.write('\n\n#ifdef CLUSTER_PRIVATE_TABLE_SWITCH\n' + cluster_private_switch + '\n#endif\n')
 
+def generate_physical_catalog_tables(f):
+  f.write('\n#ifdef PHYSICAL_CATALOG_TABLE\n')
+  for name, table_id in table_name_postfix_ids:
+    if is_sys_table(table_id):
+      method = name.replace('$', '_').lower().strip('_') + '_schema'
+      f.write(f'PHYSICAL_CATALOG_TABLE({table_name2tid(name)}, {method})\n')
+  for kw in sys_index_tables:
+    name, index = kw['table_name'], kw['index_name']
+    method = name.replace('$', '_').strip('_').lower() + '_' + index.lower() + '_schema'
+    f.write(f'PHYSICAL_CATALOG_TABLE({table_name2index_tid(name, index)}, {method})\n')
+  f.write('#endif\n')
+
 def generate_local_virtual_table_registration(f):
   """
   Generate local virtual table registration code snippets
@@ -2531,6 +2543,7 @@ if __name__ == "__main__":
   write_lob_mapping_cpp("ob_inner_table_schema.lob.cpp")
   f = start_generate_misc_data("ob_inner_table_schema_misc.ipp")
   generate_cluster_private_table(f)
+  generate_physical_catalog_tables(f)
   generate_sys_index_table_misc_data(f)
   generate_local_virtual_table_registration(f)
 

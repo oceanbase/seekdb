@@ -22,7 +22,6 @@
 #include "sql/engine/aggregate/ob_aggregate_processor.h"
 #include "sql/engine/expr/ob_expr_between.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
-#include "sql/syntax.h"
 #include "rpc/obmysql/ob_mysql_util.h"
 
 namespace oceanbase
@@ -338,12 +337,7 @@ int ObRawExprDeduceType::push_back_types(const ObRawExpr *param_expr, ObIExprRes
   } else if (OB_FAIL(types.push_back(param_expr->get_result_type()))) {
   } else {
     const int64_t idx = types.count() - 1;
-    const char *p_normal_start = nullptr;
-    bool is_explain_stmt =
-      (my_session_ != NULL && my_session_->get_cur_exec_ctx() != NULL
-       && my_session_->get_cur_exec_ctx()->get_sql_ctx() != NULL
-       && ObParser::is_explain_stmt(my_session_->get_cur_exec_ctx()->get_sql_ctx()->cur_sql_,
-                                    p_normal_start));
+    const bool is_explain_stmt = my_session_ != nullptr && my_session_->get_stmt_type() == stmt::T_EXPLAIN;
     bool is_ddl_stmt =
       (my_session_ != NULL && ObStmt::is_ddl_stmt(my_session_->get_stmt_type(), false));
     bool is_show_stmt = (my_session_ != NULL && ObStmt::is_show_stmt(my_session_->get_stmt_type()));

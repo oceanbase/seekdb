@@ -137,6 +137,15 @@ int ObLSService::wait()
   return ret;
 }
 
+void ObLSService::run_registered_freeze(uint64_t generation, bool log_stream)
+{
+  // Keep the log stream alive while executing a queued request.
+  lib::ObMutexGuard change_guard(change_lock_);
+  if (is_running_ && ls_ != nullptr) {
+    ls_->get_freezer()->run_registered_freeze(generation, log_stream);
+  }
+}
+
 int ObLSService::init(storage_io::BlockOwner &block_file)
 {
   int ret = OB_SUCCESS;

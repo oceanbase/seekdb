@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_RESOLVER_CMD_VARIABLE_SET_STMT_
 #define OCEANBASE_SQL_RESOLVER_CMD_VARIABLE_SET_STMT_
 
+#include <memory>
 #include "lib/string/ob_string.h"
 #include "lib/container/ob_array.h"
 #include "sql/resolver/ddl/ob_ddl_stmt.h"
@@ -27,9 +28,20 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace peg
+{
+struct Node;
+}
+
+namespace command
+{
+struct GlobalVariableBinding;
+}
+
 class ObVariableSetStmt : public ObDDLStmt
 {
 public:
+  command::DispatchRoute dispatch_route() const override;
   class VariableSetNode
   {
   public:
@@ -53,8 +65,7 @@ public:
   };
 
   ObVariableSetStmt() : ObDDLStmt(stmt::T_VARIABLE_SET),
-                        variable_nodes_(),
-                        has_global_variable_(false)
+                        variable_nodes_()
   {}
   virtual ~ObVariableSetStmt() {}
 
@@ -63,9 +74,12 @@ public:
   inline int add_variable_node(const VariableSetNode &node);
   inline int64_t get_variables_size() const;
   int get_variable_node(int64_t index, VariableSetNode &node) const;
-  inline void set_has_global_variable(bool has_global_variable)
-  { has_global_variable_ = has_global_variable; }
-  inline bool has_global_variable() const { return has_global_variable_; }
+  void bind_global_variables(const peg::Node &syntax);
+  bool has_global_variable() const;
+  const command::GlobalVariableBinding *global_update() const
+  {
+    return global_update_.get();
+  }
 
   virtual int get_cmd_type() const { return get_stmt_type(); }
   virtual bool cause_implicit_commit() const {
@@ -85,7 +99,10 @@ public:
 private:
   
   common::ObArray<VariableSetNode, common::ModulePageAllocator, true> variable_nodes_;
-  bool has_global_variable_;
+  struct ReleaseGlobalUpdate {
+    void operator()(command::GlobalVariableBinding *binding) const noexcept;
+  };
+  std::unique_ptr<command::GlobalVariableBinding, ReleaseGlobalUpdate> global_update_;
   obcall::ObModifySysVarArg modify_sysvar_arg_; // used to return exec_tid_
   DISALLOW_COPY_AND_ASSIGN(ObVariableSetStmt);
 };

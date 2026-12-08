@@ -1,0 +1,13 @@
+[package]
+name = "sql-codegen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+physical-plan = { path = "../physical-plan" }
+row-data = { path = "../../shared/row-data" }
+sql-logical-plan = { path = "../logical-plan" }
+sql-optimizer = { path = "../optimizer" }
+sql-scalar = { path = "../expr" }
+sql-types = { path = "../../shared/sql-types" }

@@ -17,19 +17,13 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "share/ob_global_merge_table_operator.h"
-#include "lib/utility/ob_smart_var.h"
-#include "share/inner_table/ob_inner_table_schema.h"
-#include "share/ob_merge_info.h"
-#include "share/ob_dml_sql_splicer.h"
 #include "share/storage/ob_merge_info_table_storage.h"
-#include "share/ob_server_struct.h"
 
 namespace oceanbase
 {
 namespace share
 {
 using namespace oceanbase::common;
-using namespace oceanbase::common::sqlclient;
 
 // Static storage instance
 ObMergeInfoTableStorage ObGlobalMergeTableOperator::storage_;
@@ -43,9 +37,7 @@ int ObGlobalMergeTableOperator::init(LocalStore &store)
 }
 
 int ObGlobalMergeTableOperator::load_global_merge_info(
-    ObISQLClient &sql_client,
-    ObGlobalMergeInfo &info,
-    const bool print_sql)
+    ObGlobalMergeInfo &info)
 {
   int ret = OB_SUCCESS;
   if (!storage_.is_inited()) {
@@ -60,9 +52,7 @@ int ObGlobalMergeTableOperator::load_global_merge_info(
   return ret;
 }
 
-int ObGlobalMergeTableOperator::insert_global_merge_info(
-    ObISQLClient &sql_client,
-    const ObGlobalMergeInfo &info)
+int ObGlobalMergeTableOperator::insert_global_merge_info(const ObGlobalMergeInfo &info)
 {
   int ret = OB_SUCCESS;
   if (!storage_.is_inited()) {
@@ -78,7 +68,6 @@ int ObGlobalMergeTableOperator::insert_global_merge_info(
 }
 
 int ObGlobalMergeTableOperator::update_partial_global_merge_info(
-    ObISQLClient &sql_client,
     const ObGlobalMergeInfo &info)
 {
   int ret = OB_SUCCESS;

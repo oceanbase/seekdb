@@ -17,8 +17,6 @@
 #define USING_LOG_PREFIX PL
 #include "ob_dbms_space.h"
 #include <inttypes.h>
-#include "sql/syntax.h"
-#include "sql/resolver/ddl/ob_create_index_resolver.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
@@ -53,88 +51,7 @@ int ObDbmsSpace::create_index_cost(sql::ObExecContext &ctx,
                                    sql::ParamStore &params,
                                    common::ObObj &result)
 {
-  int ret = OB_SUCCESS;
-  ObCreateIndexStmt *stmt = nullptr;
-  IndexCostInfo info;
-  OptStats opt_stats;
-  ObString ddl_str;
-
-  if (params.count() != 4) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "param count do not match", K(ret), K(params));
-  } else if (OB_FAIL(params.at(0).get_string(ddl_str))) {
-  } else if (OB_FAIL(parse_ddl_sql(ctx, ddl_str, stmt))) {
-  } else if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_ENG_LOG(WARN, "get unexpected null pointer", K(ret));
-  } else if (OB_FAIL(extract_info_from_stmt(ctx,
-                                            stmt,
-                                            info))) {
-  } else if (OB_FAIL(get_compressed_ratio(ctx, info))) {
-  } else if (OB_FAIL(get_optimizer_stats(info,
-                                         opt_stats))) {
-  } else if (OB_FAIL(calc_index_size(opt_stats,
-                                     info,
-                                     params.at(1),
-                                     params.at(2)))) {
-  }
-
-  return ret;
-}
-
-// parser sql_string to statement
-int ObDbmsSpace::parse_ddl_sql(ObExecContext &ctx,
-                               const ObString &ddl_sql,
-                               ObCreateIndexStmt *&stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = nullptr;
-  ObSchemaChecker schema_checker;
-  stmt = nullptr;
-
-  if (OB_ISNULL(session = ctx.get_my_session())) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_ENG_LOG(WARN, "the args is null", K(ret), KP(session));
-  } else if (OB_FAIL(schema_checker.init(*(ctx.get_sql_ctx()->schema_guard_)))) {
-  } else {
-    ObParser parser(ctx.get_allocator(), session->get_sql_mode());
-    ParsedSql parsed;
-    SMART_VAR(ObResolverParams, resolver_ctx) {
-      resolver_ctx.allocator_  = &ctx.get_allocator();
-      resolver_ctx.syntax_ = &parsed;
-      resolver_ctx.schema_checker_ = &schema_checker;
-      resolver_ctx.session_info_ = session;
-      resolver_ctx.expr_factory_ = ctx.get_expr_factory();
-      resolver_ctx.stmt_factory_ = ctx.get_stmt_factory();
-      if (OB_ISNULL(ctx.get_stmt_factory())) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_ENG_LOG(WARN, "stmt factory is NULL", K(ret));
-      } else if (FALSE_IT(resolver_ctx.query_ctx_ =
-                          ctx.get_stmt_factory()->get_query_ctx())) {
-      } else if (OB_ISNULL(ctx.get_physical_plan_ctx())) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_ENG_LOG(WARN, "phy plan ctx is NULL", K(ret));
-      } else {
-        resolver_ctx.param_list_ = &ctx.get_physical_plan_ctx()->get_param_store();
-        resolver_ctx.query_ctx_->sql_schema_guard_.set_schema_guard(ctx.get_sql_ctx()->schema_guard_);
-      }
-
-      if (OB_SUCC(ret)) {
-        HEAP_VAR(ObCreateIndexResolver, resolver, resolver_ctx) {
-          if (OB_FAIL(parser.parse(ddl_sql, parsed))) {
-          } else if (OB_ISNULL(parsed.statement())) {
-            ret = OB_ERR_UNEXPECTED;
-            SQL_ENG_LOG(WARN, "result tree is null", K(ret));
-          } else if (OB_FAIL(resolver.resolve(*parsed.statement()))) {
-          } else {         
-            stmt = resolver.get_create_index_stmt();
-          }
-        }
-      }
-    }
-  }
-
-  return ret;
+  return OB_NOT_SUPPORTED;
 }
 
 // get table_id, index column's column_id, partition_id

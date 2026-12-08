@@ -28,19 +28,13 @@ thread_local ObMemTracker ObMemTrackerGuard::mem_tracker_;
 
 
 
-int64_t ObMemTrackerGuard::get_query_memory_limit()
+void ObMemTrackerGuard::update_mem_limit()
 {
   const int64_t mem_quota_pct = config::query_memory_limit_percentage();
-  return mem_quota_pct > 0
+  mem_tracker_.cache_mem_limit_ = mem_quota_pct > 0
       ? lib::get_memory_budget() / 100 * mem_quota_pct
       : 0;
 }
-
-void ObMemTrackerGuard::update_mem_limit()
-{
-  mem_tracker_.cache_mem_limit_ = get_query_memory_limit();
-}
-
 int ObMemTrackerGuard::check_status()
 {
   int ret = common::OB_SUCCESS;

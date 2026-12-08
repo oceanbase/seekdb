@@ -1,0 +1,65 @@
+--disable_query_log
+CREATE TABLE resignal_rows (id BIGINT PRIMARY KEY);
+INSERT INTO resignal_rows VALUES (1);
+DELIMITER //;
+CREATE PROCEDURE bare_duplicate()
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1062 RESIGNAL;
+  INSERT INTO resignal_rows VALUES (1);
+END//
+CREATE PROCEDURE nested_resignal(OUT n BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '23000' SET n = 3;
+  SET n = 0;
+  BEGIN
+    DECLARE CONTINUE HANDLER FOR 1062 RESIGNAL;
+    INSERT INTO resignal_rows VALUES (1);
+    SET n = n + 10;
+  END;
+  SET n = n + 100;
+END//
+CREATE PROCEDURE warning_resignal(OUT n BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING BEGIN
+    RESIGNAL;
+    SET n = n + 1;
+  END;
+  SET n = 1;
+  SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'warn', MYSQL_ERRNO = 30003;
+  SET n = n + 10;
+END//
+CREATE PROCEDURE deferred_resignal(IN run_stmt INT, OUT n BIGINT)
+BEGIN
+  SET n = 1;
+  IF run_stmt THEN RESIGNAL; END IF;
+  SET n = 2;
+END//
+DELIMITER ;//
+--enable_query_log
+--error ER_DUP_ENTRY
+CALL bare_duplicate();
+SHOW WARNINGS;
+CALL nested_resignal(@n);
+SELECT @n;
+SHOW WARNINGS;
+CALL warning_resignal(@n);
+SHOW WARNINGS;
+SELECT @n;
+--disable_warnings
+CALL deferred_resignal(0,@n);
+--enable_warnings
+--replace_column 3 <message>
+SHOW WARNINGS;
+SELECT @n;
+SET @n = 41;
+--error 1645
+CALL deferred_resignal(1,@n);
+SHOW WARNINGS;
+SELECT @n;
+--disable_query_log
+DROP PROCEDURE deferred_resignal;
+DROP PROCEDURE warning_resignal;
+DROP PROCEDURE nested_resignal;
+DROP PROCEDURE bare_duplicate;
+DROP TABLE resignal_rows;
+--enable_query_log

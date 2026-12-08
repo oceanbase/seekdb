@@ -4421,6 +4421,7 @@ int ObPlQueryRefRawExpr::assign(const ObRawExpr &other)
       OX (type_ = tmp.type_);
       OX (route_sql_ = tmp.route_sql_);
       OX (subquery_result_type_ = tmp.subquery_result_type_);
+      OX (user_variable_arithmetic_ = tmp.user_variable_arithmetic_);
     }
   }
   return ret;
@@ -4463,6 +4464,7 @@ int ObPlQueryRefRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   } else if (copier.deep_copy_attributes()) {
     CK (OB_NOT_NULL(inner_alloc_));
     OZ (ob_write_string(*inner_alloc_, route_sql_, route_sql_));
+    OZ (ob_write_string(*inner_alloc_, user_variable_arithmetic_.variable_, user_variable_arithmetic_.variable_));
   }
   return ret;
 }
@@ -6389,3 +6391,20 @@ bool is_topn_filter(const sql::ObRawExpr *expr)
 
 } // namespace query
 }//namespace oceanbase
+
+bool ObWinFunRawExpr::should_not_contain_window_clause(const ObItemType function)
+{
+  switch (function) {
+    case T_WIN_FUN_ROW_NUMBER:
+    case T_WIN_FUN_NTILE:
+    case T_WIN_FUN_CUME_DIST:
+    case T_WIN_FUN_LAG:
+    case T_WIN_FUN_LEAD:
+    case T_WIN_FUN_RANK:
+    case T_WIN_FUN_DENSE_RANK:
+    case T_WIN_FUN_PERCENT_RANK:
+      return true;
+    default:
+      return false;
+  }
+}

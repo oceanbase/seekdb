@@ -27,6 +27,13 @@
 #include "share/log/ob_log_base_type.h"
 #include "logservice/ob_log_handler.h"
 #include "observer/vector_index/ob_ivf_async_task_executor.h"
+#include "observer/vector_index/ob_vector_index_adapter_snapshot.h"
+#include <optional>
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access {
+struct VectorIndexInventory;
+}
 
 namespace oceanbase 
 {
@@ -134,47 +141,6 @@ enum ObVectorIndexTaskStatus
   OB_VECTOR_INDEX_TASK_FINISH = 4,
 };
 
-// Scheduling state shared by the tenant's vector-index tablet tasks.
-struct ObPluginVectorIndexScheduleCtx
-{
-  void reuse()
-  {
-    need_check_ = false;
-    all_finished_ = false;
-    state_ = ObVectorIndexTaskStatus::OB_VECTOR_INDEX_TASK_FINISH;
-  }
-
-  TO_STRING_KV(K_(task_id), K_(need_check), K_(all_finished), K_(state));
-  static const uint32 NON_MEMDATA_TASK_CYCLE_MAX = 90; // check force memdata sync every 15 mins
-  uint32 non_memdata_task_cycle_;
-  bool need_memdata_sync_;
-  int64_t task_id_;
-  bool need_check_;
-  bool all_finished_;
-  ObVectorIndexTaskStatus state_;
-};
-
-// memdata sync task ctx
-struct ObPluginVectorIndexTaskCtx
-{
-  ObPluginVectorIndexTaskCtx(ObTabletID &index_tablet_id, uint64_t index_table_id)
-    : index_tablet_id_(index_tablet_id),
-      index_table_id_(index_table_id),
-      task_start_time_(0),
-      failure_times_(0),
-      err_code_(OB_SUCCESS),
-      task_status_(ObVectorIndexTaskStatus::OB_VECTOR_INDEX_TASK_PREPARE)
-  {}
-  TO_STRING_KV(K_(index_table_id), K_(index_tablet_id), K_(task_start_time),
-               K_(failure_times), K_(err_code), K_(task_status));
-  ObTabletID index_tablet_id_;  
-  uint64_t index_table_id_;
-  int64_t task_start_time_;
-  int64_t failure_times_;
-  int64_t err_code_;
-  ObVectorIndexTaskStatus task_status_;
-  common::ObSpinLock lock_; // lock for update task_status_
-};
 typedef hash::ObHashMap<ObTabletID, ObVectorIndexSharedTableInfo> ObVecIdxSharedTableInfoMap;
 
 // schedule vector tasks for a ls
@@ -185,27 +151,8 @@ class ObPluginVectorIndexLoadScheduler : public data_plane::ObIVectorIndexSchedu
                                          public logservice::ObILocalLogHandler
 {
 public: 
-  ObPluginVectorIndexLoadScheduler() 
-    : is_inited_(false),
-      is_leader_(false),
-      need_do_for_switch_(false),
-      is_stopped_(false),
-      is_logging_(false),
-      need_refresh_(true),
-      basic_period_(VEC_INDEX_SCHEDULAR_BASIC_PERIOD),
-      current_memory_config_(0),
-      dag_ref_cnt_(0),
-      vector_index_service_(nullptr),
-      ls_(nullptr),
-      local_schema_version_(OB_INVALID_VERSION),
-      runtime_check_needed_(false),
-      cb_(),
-      last_schedule_time_{ObTimeUtility::fast_current_time()},
-      can_schedule_{false}
-  {}
-  virtual ~ObPluginVectorIndexLoadScheduler()
-  {
-  }
+  ObPluginVectorIndexLoadScheduler();
+  ~ObPluginVectorIndexLoadScheduler() override;
 
   logservice::ObIReplaySubHandler &replay_handler() override { return *this; }
   logservice::ObICheckpointSubHandler &checkpoint_handler() override { return *this; }
@@ -233,7 +180,9 @@ public:
   int set_shared_table_info_in_maintenance(const int64_t table_id, 
                                            const ObSimpleTableSchemaV2 *table_schema,
                                            ObVecIdxSharedTableInfoMap &shared_table_info_map);
-  int check_task_state(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *task_ctx, bool &is_stop);
+  int check_task_state(ObPluginVectorIndexMgr *mgr,
+                       vector_engine::VectorMemDataTaskExecutionGuard &task,
+                       bool &is_stop);
   int check_is_vector_index_table(const ObSimpleTableSchemaV2 &table_schema,
                                   bool &is_vector_index_table,
                                   bool &is_shared_index_table);
@@ -241,17 +190,21 @@ public:
   int check_index_adpter_exist(ObPluginVectorIndexMgr *mgr);
 
   int log_tablets_need_memdata_sync(ObPluginVectorIndexMgr *mgr);
+  int add_processing_memdata_tasks(ObPluginVectorIndexMgr *mgr);
   int execute_all_memdata_sync_task(ObPluginVectorIndexMgr *mgr);
-  int execute_one_memdata_sync_task(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *ctx);
+  int execute_one_memdata_sync_task(ObPluginVectorIndexMgr *mgr,
+                                    vector_engine::VectorMemDataTaskLease &task);
   int check_task_state(ObPluginVectorIndexMgr *mgr);
   int check_has_vector_index(bool &has_ivf_index, ObIArray<uint64_t> &vec_table_id_array);
 
   // task generation interfaces
   bool can_schedule_runtime(const ObPluginVectorIndexMgr *mgr);
-  bool can_schedule_task(const ObPluginVectorIndexTaskCtx *task_ctx);
-  int try_schedule_task(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *task_ctx);
-  int try_schedule_remaining_tasks(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *current_ctx);
-  int generate_vec_idx_memdata_dag(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *task_ctx);
+  int try_schedule_task(ObPluginVectorIndexMgr *mgr,
+                        vector_engine::VectorMemDataTaskLease &task,
+                        vector_engine::VectorMemDataTaskScheduleGuard &schedule);
+  int try_schedule_remaining_tasks(ObPluginVectorIndexMgr *mgr, uint64_t current_tablet_id);
+  int generate_vec_idx_memdata_dag(ObPluginVectorIndexMgr *mgr,
+                                   vector_engine::VectorMemDataTaskLease &task);
   int get_index_mgr(ObPluginVectorIndexMgr *&mgr);
   void refresh_adapter_rb_flag();
 
@@ -334,6 +287,7 @@ private:
   ObLS *ls_;
   int64_t local_schema_version_;
   bool runtime_check_needed_;
+  rust::Box<table_access::VectorIndexInventory> vector_index_inventory_;
   ObVectorIndexSyncLogCb cb_;
   ObVectorIndexTabletIDArray tablet_id_array_;
   ObVectorIndexTableIDArray table_id_array_;
@@ -352,17 +306,17 @@ public:
       is_inited_(false),
       vec_idx_scheduler_(nullptr),
       vec_idx_mgr_(nullptr),
-      task_ctx_(nullptr),
+      task_(),
       read_snapshot_(),
       allocator_(ObMemAttr("VecIdxTask"))
   {}
   ~ObVectorIndexTask() {};
   int init(ObPluginVectorIndexLoadScheduler *schedular,
            ObPluginVectorIndexMgr *mgr,
-           ObPluginVectorIndexTaskCtx *task_ctx);
+           vector_engine::VectorMemDataTaskLease &task);
   common::ObIAllocator &get_allocator() { return allocator_; }
   virtual int process() override;
-  TO_STRING_KV(K_(is_inited), K_(read_snapshot), KPC_(task_ctx));
+  TO_STRING_KV(K_(is_inited), K_(read_snapshot));
 private:
   int process_one();
 
@@ -370,7 +324,7 @@ private:
   bool is_inited_;
   ObPluginVectorIndexLoadScheduler *vec_idx_scheduler_;
   ObPluginVectorIndexMgr *vec_idx_mgr_;
-  ObPluginVectorIndexTaskCtx *task_ctx_;
+  std::optional<rust::Box<vector_engine::VectorMemDataTaskExecutionGuard>> task_;
   SCN read_snapshot_;
   common::ObArenaAllocator allocator_;
 
@@ -383,7 +337,7 @@ public:
   ObVectorIndexTaskParam()
     : table_id_(OB_INVALID_ID),
       tablet_id_(common::OB_INVALID_ID),
-      task_ctx_(nullptr)
+      task_()
   {}
   ~ObVectorIndexTaskParam() {}
   bool is_valid() const 
@@ -398,11 +352,11 @@ public:
            && table_id_ == param.table_id_
            && tablet_id_ == param.tablet_id_;
   }
-  TO_STRING_KV(K_(tablet_id), KP_(task_ctx));
+  TO_STRING_KV(K_(tablet_id), K_(table_id));
 public:
   uint64_t table_id_;
   common::ObTabletID tablet_id_;
-  ObPluginVectorIndexTaskCtx *task_ctx_;
+  std::optional<rust::Box<vector_engine::VectorMemDataTaskLease>> task_;
 };
 
 class ObVectorIndexDag final: public share::ObIDag
@@ -415,58 +369,13 @@ public:
   virtual ~ObVectorIndexDag() {}
   virtual bool operator==(const ObIDag& other) const override;
   virtual uint64_t hash() const override;
-  int init(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *task_ctx);
+  int init(ObPluginVectorIndexMgr *mgr, vector_engine::VectorMemDataTaskLease &task);
   virtual int fill_dag_key(char *buf, const int64_t buf_len) const override;
   virtual int fill_info_param(compaction::ObIBasicInfoParam *&out_param, ObIAllocator &allocator) const override;
 private:
   bool is_inited_;
   ObVectorIndexTaskParam param_;
   DISALLOW_COPY_AND_ASSIGN(ObVectorIndexDag);
-};
-
-typedef common::hash::ObHashMap<common::ObTabletID, ObPluginVectorIndexTaskCtx*> VectorIndexMemSyncMap;
-typedef common::hash::ObHashMap<common::ObTabletID, ObPluginVectorIndexAdaptor*> VectorIndexAdaptorMap;
-class ObVectorIndexMemSyncInfo
-{
-public:
-  ObVectorIndexMemSyncInfo() : 
-    processing_first_mem_sync_(true),
-    first_mem_sync_map_(),
-    second_mem_sync_map_(),
-    first_task_allocator_(ObMemAttr("VecIdxTask")),
-    second_task_allocator_(ObMemAttr("VecIdxTask"))
-  {}
-
-  ~ObVectorIndexMemSyncInfo(){}
-
-  int init(int64_t hash_capacity);
-  void destroy();
-
-  int add_task_to_waiting_map(ObVectorIndexSyncLog &ls_log);
-  int add_task_to_waiting_map(VectorIndexAdaptorMap &adapter_map);
-  int add_task_to_waiting_map(ObTabletID &tablet_id, int64_t table_id);
-  int count_processing_finished(bool &is_finished, 
-                                uint32_t &total_count,
-                                uint32_t &finished_count);
-  void check_and_switch_if_needed(bool &need_sync, bool &all_finished);
-  VectorIndexMemSyncMap &get_processing_map() { return processing_first_mem_sync_ ? first_mem_sync_map_ : second_mem_sync_map_; }
-
-private:
-  VectorIndexMemSyncMap &get_waiting_map() { return processing_first_mem_sync_ ? second_mem_sync_map_ : first_mem_sync_map_; }
-  ObIAllocator &get_processing_allocator() { return processing_first_mem_sync_ ? first_task_allocator_ : second_task_allocator_; }
-  ObIAllocator &get_waiting_allocator() { return processing_first_mem_sync_ ? second_task_allocator_ : first_task_allocator_; }
-  void switch_processing_map();
-
-  TO_STRING_KV(K_(processing_first_mem_sync), K(first_mem_sync_map_.size()), K(second_mem_sync_map_.size()));
-
-private:
-  // pingpong map/allocator for follower receive memdata sync task from log
-  bool processing_first_mem_sync_;
-  common::ObSpinLock switch_lock_;
-  VectorIndexMemSyncMap first_mem_sync_map_;
-  VectorIndexMemSyncMap second_mem_sync_map_;
-  ObArenaAllocator first_task_allocator_;
-  ObArenaAllocator second_task_allocator_;
 };
 
 } // namespace share

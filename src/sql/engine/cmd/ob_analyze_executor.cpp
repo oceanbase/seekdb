@@ -15,120 +15,141 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
-#include "sql/optimizer/stat/ob_dbms_stats_executor.h"
-#include "sql/pl/sys_package/ob_dbms_stats.h"
 #include "sql/engine/cmd/ob_analyze_executor.h"
+#include "sql/engine/ob_exec_context.h"
+#include "sql/optimizer/stat/ob_dbms_stats_executor.h"
 #include "sql/optimizer/stat/ob_dbms_stats_lock_unlock.h"
-#include "sql/optimizer/stat/ob_opt_stat_monitor_manager.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
+#include "sql/optimizer/stat/ob_opt_stat_monitor_manager.h"
+#include "sql/pl/sys_package/ob_dbms_stats.h"
+#include "sql/resolver/ddl/analyze_table.h"
 #include "share/ob_share_util.h"
 
-//#define COMPUTE_FREQUENCY_HISTOGRAM
-//   "SELECT /*+NO_USE_PX*/ col, sum(val) over (order by col rows between unbounded preceding and current row) "
-//   "FROM (SELECT %.*s as col, count(*) as val FROM %s WHERE %.*s IS NOT NULL GROUP BY %.*s) temp;"
-//
-//#define COMPUTE_TOP_FREQUENCY_HISTOGRAM
-//   "SELECT /*+NO_USE_PX*/ col, sum(val) over (order by col rows between unbounded preceding and current row) "
-//   "FROM (SELECT * FROM (SELECT %.*s as col, count(*) as val FROM %s WHERE %.*s IS NOT NULL GROUP BY %.*s ORDER BY val LIMIT %lld) temp) temp2;"
-//
-//#define COMPUTE_HEIGHT_BASED_HISTOGRAM
-//   "SELECT /*+NO_USE_PX*/ endpoint_value, sum(endpoint_num) over (order by endpoint_value rows between unbounded preceding and current row) "
-//   "FROM (SELECT endpoint_value, count(*) as endpoint_num "
-//   "FROM (SELECT MAX(col) as endpoint_value "
-//   "FROM (SELECT %.*s as col, ntile(%lld) over (order by %.*s) as bucket FROM %s WHERE %.*s IS NOT NULL) temp GROUP BY bucket) temp2 group by endpoint_value) temp3;"
-
-namespace oceanbase
+namespace oceanbase::sql
 {
 using namespace common;
-namespace sql
-{
 
-int ObAnalyzeExecutor::execute(ObExecContext &ctx, ObAnalyzeStmt &stmt)
+namespace command
+{
+struct AnalyzeExecutionAdapter
+{
+  ObExecContext &execution;
+  const AnalyzeTableStmt &statement;
+  ObSEArray<ObTableStatParam, 1> params;
+  ObOptStatTaskInfo task;
+};
+
+int32_t check_analyze_writable(const AnalyzeExecutionAdapter &ctx) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSEArray<ObTableStatParam,1> params;
-  ObSQLSessionInfo *session = ctx.get_my_session();
-  if (OB_ISNULL(session)) {
+  bool write_enabled = false;
+  if (OB_ISNULL(ctx.execution.get_my_session())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
+  } else if (!write_enabled) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "analyze table on a read-only server");
+  }
+  return ret;
+}
+
+int32_t commit_before_analyze(AnalyzeExecutionAdapter &ctx) noexcept
+{
+  return ObDbmsStatsUtils::implicit_commit_before_gather_stats(ctx.execution);
+}
+
+int32_t cancel_automatic_analyze(AnalyzeExecutionAdapter &ctx) noexcept
+{
+  return ObDbmsStatsUtils::cancel_async_gather_stats(ctx.execution);
+}
+
+int32_t prepare_analyze_stats(AnalyzeExecutionAdapter &ctx, uint64_t degree, uint64_t rows) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto &tables = ctx.statement.tables_;
+  OZ(ctx.params.prepare_allocate(tables.count()));
+  for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
+    auto &param = ctx.params.at(i);
+    param.degree_ = degree;
+    if (rows > 0) {
+      param.sample_info_.is_sample_ = true;
+      param.sample_info_.sample_type_ = SampleType::RowSample;
+      param.sample_info_.sample_value_ = rows;
+    }
+    OZ(tables.at(i).fill(ctx.execution, param));
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < ctx.params.count(); ++i) {
+    OZ(pl::ObDbmsStats::process_not_size_manual_column(ctx.execution, ctx.params.at(i)));
+  }
+  return ret;
+}
+
+int32_t delete_analyze_histogram(AnalyzeExecutionAdapter &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (ctx.params.count() != 1) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    
-    bool write_enabled = false;
-    if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
-    } else if (OB_UNLIKELY(!write_enabled)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "analyze table on a read-only server");
-    }
-  }
-  if (FAILEDx(ObDbmsStatsUtils::implicit_commit_before_gather_stats(ctx))) {
-  } else if (OB_FAIL(ObDbmsStatsUtils::cancel_async_gather_stats(ctx))) {
-  } else if (OB_FAIL(stmt.fill_table_stat_params(ctx, params))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
-      if (OB_FAIL(pl::ObDbmsStats::process_not_size_manual_column(ctx, params.at(i)))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (stmt.is_delete_histogram()) {
-        bool cascade_columns = true;
-        bool cascade_indexes = true;
-        if (OB_UNLIKELY(params.count() != 1)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ObArenaAllocator tmp_alloc("DeleteStats", OB_MALLOC_NORMAL_BLOCK_SIZE);
-          params.at(0).allocator_ = &tmp_alloc;//use the temp allocator to free memory after delete stats.
-          if (OB_FAIL(ObDbmsStatsLockUnlock::check_stat_locked(ctx, params.at(0)))) {
-          } else if (OB_FAIL(ObDbmsStatsExecutor::delete_table_stats(ctx, params.at(0), cascade_columns))) {
-          } else if (OB_FAIL(pl::ObDbmsStats::update_stat_cache(params.at(0)))) {
-          } else if (cascade_indexes && params.at(0).part_name_.empty()) {
-            if (OB_FAIL(pl::ObDbmsStats::delete_table_index_stats(ctx, params.at(0)))) {
-            } else {/*do nothing*/}
-          }
-        }
-      } else {
-        int64_t task_cnt = params.count();
-        int64_t start_time = ObTimeUtility::current_time();
-        ObOptStatTaskInfo task_info;
-        if (OB_FAIL(pl::ObDbmsStats::init_gather_task_info(ctx, ObOptStatGatherType::MANUAL_GATHER,
-                                                          start_time, task_cnt, task_info))) {
-        } else {
-          int64_t i = 0;
-          for (; OB_SUCC(ret) && i < params.count(); ++i) {
-            ObTableStatParam &param = params.at(i);
-            ObArenaAllocator tmp_alloc("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
-            param.allocator_ = &tmp_alloc;//use the temp allocator to free memory after gather stats.
-            start_time = ObTimeUtility::current_time();
-            ObOptStatGatherStat gather_stat(task_info);
-            ObOptStatGatherStatList::instance().push(gather_stat);
-            ObOptStatGatherAudit audit(tmp_alloc);
-            ObOptStatRunningMonitor running_monitor(ctx.get_allocator(), start_time, param.allocator_->used(), gather_stat, audit);
-            if (OB_FAIL(running_monitor.add_monitor_info(ObOptStatRunningPhase::GATHER_PREPARE))) {
-            } else if (OB_FAIL(running_monitor.add_table_info(param))) {
-            } else if (OB_FAIL(ObDbmsStatsLockUnlock::check_stat_locked(ctx, param))) {
-            } else if (OB_FAIL(ObOptStatMonitorManager::flush_database_monitoring_info(ctx, false, true))) {
-            } else if (OB_FAIL(ObDbmsStatsExecutor::gather_table_stats(ctx, param, running_monitor))) {
-            } else if (OB_FAIL(pl::ObDbmsStats::update_stat_cache(param))) {
-            } else {
-            }
-            if (ret == OB_SUCCESS || ret == OB_TIMEOUT) {
-              int tmp_ret = ret;
-              if (OB_FAIL(running_monitor.flush_gather_audit())) {
-              } else {
-                ret = tmp_ret;
-              }
-            }
-            running_monitor.set_monitor_result(ret, ObTimeUtility::current_time(), param.allocator_->used());
-            ObOptStatGatherStatList::instance().remove(gather_stat);
-            task_info.completed_table_count_ ++;
-          }
-          task_info.task_end_time_ = ObTimeUtility::current_time();
-          task_info.ret_code_ = ret;
-          task_info.failed_count_ = ret == OB_SUCCESS ? 0 : params.count() - i + 1;
-        }
-      }
+    auto &param = ctx.params.at(0);
+    ObArenaAllocator allocator("DeleteStats", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    param.allocator_ = &allocator;
+    OZ(ObDbmsStatsLockUnlock::check_stat_locked(ctx.execution, param));
+    OZ(ObDbmsStatsExecutor::delete_table_stats(ctx.execution, param, true));
+    OZ(pl::ObDbmsStats::update_stat_cache(param));
+    if (OB_SUCC(ret) && param.part_name_.empty()) {
+      OZ(pl::ObDbmsStats::delete_table_index_stats(ctx.execution, param));
     }
   }
   return ret;
 }
 
-} // end of SQL
-} // end of OceanBase
+int32_t begin_analyze_gather(AnalyzeExecutionAdapter &ctx, size_t count) noexcept
+{
+  return pl::ObDbmsStats::init_gather_task_info(ctx.execution, ObOptStatGatherType::MANUAL_GATHER,
+      ObTimeUtility::current_time(), count, ctx.task);
+}
+
+int32_t gather_analyze_stats(AnalyzeExecutionAdapter &ctx, size_t index) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &param = ctx.params.at(index);
+  ObArenaAllocator allocator("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  param.allocator_ = &allocator;
+  const int64_t started = ObTimeUtility::current_time();
+  ObOptStatGatherStat gather_stat(ctx.task);
+  ObOptStatGatherStatList::instance().push(gather_stat);
+  ObOptStatGatherAudit audit(allocator);
+  ObOptStatRunningMonitor monitor(ctx.execution.get_allocator(), started, allocator.used(), gather_stat, audit);
+  OZ(monitor.add_monitor_info(ObOptStatRunningPhase::GATHER_PREPARE));
+  OZ(monitor.add_table_info(param));
+  OZ(ObDbmsStatsLockUnlock::check_stat_locked(ctx.execution, param));
+  OZ(ObOptStatMonitorManager::flush_database_monitoring_info(ctx.execution, false, true));
+  OZ(ObDbmsStatsExecutor::gather_table_stats(ctx.execution, param, monitor));
+  OZ(pl::ObDbmsStats::update_stat_cache(param));
+  if (ret == OB_SUCCESS || ret == OB_TIMEOUT) {
+    const int audit_code = monitor.flush_gather_audit();
+    if (audit_code != OB_SUCCESS) {
+      ret = audit_code;
+    }
+  }
+  monitor.set_monitor_result(ret, ObTimeUtility::current_time(), allocator.used());
+  ObOptStatGatherStatList::instance().remove(gather_stat);
+  ++ctx.task.completed_table_count_;
+  return ret;
+}
+
+void finish_analyze_gather(AnalyzeExecutionAdapter &ctx, size_t failed, int32_t code) noexcept
+{
+  ctx.task.task_end_time_ = ObTimeUtility::current_time();
+  ctx.task.ret_code_ = code;
+  ctx.task.failed_count_ = failed;
+}
+} // namespace command
+
+int AnalyzeTableExecutor::execute(ObExecContext &ctx, AnalyzeTableStmt &stmt)
+{
+  const auto *request = stmt.request();
+  command::AnalyzeExecutionAdapter adapter{ctx, stmt, {}, {}};
+  return request == nullptr ? OB_ERR_UNEXPECTED : request->execute_analyze(adapter);
+}
+} // namespace oceanbase::sql

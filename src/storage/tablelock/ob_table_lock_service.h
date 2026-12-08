@@ -27,10 +27,6 @@
 
 namespace oceanbase
 {
-namespace common
-{
-class ObMySQLProxy;
-}
 namespace share
 {
 namespace schema
@@ -198,7 +194,6 @@ public:
     ObOBJLockGarbageCollector();
     ~ObOBJLockGarbageCollector();
   public:
-    int init(common::ObMySQLProxy &sql_proxy);
     int start();
     void stop();
     void wait();
@@ -228,12 +223,10 @@ public:
     common::ObTimer timer_;
     TimerTask timer_task_;
     int64_t last_success_timestamp_;
-    common::ObMySQLProxy *sql_proxy_;
   };
 
   ObTableLockService()
-    : sql_proxy_(nullptr),
-      session_service_(nullptr),
+    : session_service_(nullptr),
       obj_lock_garbage_collector_(),
       is_inited_(false) {}
   ~ObTableLockService() {}
@@ -241,16 +234,11 @@ public:
   static int server_module_init(
       ObTableLockService* &lock_service,
       query::ObIDeadlockSessionService &session_service);
+  static int server_module_init(ObTableLockService *&lock_service);
   int start();
   void stop();
   void wait();
   void destroy();
-  query::ObIDeadlockSessionService &get_deadlock_session_service()
-  {
-    OB_ASSERT(nullptr != session_service_);
-    return *session_service_;
-  }
-
   // Generate an owner ID unique within the database runtime.
   // this owner id can be used to link OUT_TRANS_LOCK and OUT_TRANS_UNLOCK operation.
   // ---------------------------- interface for OUT_TRANS lock ------------------------------/
@@ -446,6 +434,7 @@ private:
                       const ObLockSet &lock_set);
   int batch_pre_check_lock_(ObTableLockCtx &ctx,
                             const ObLockSet &lock_set);
+  int init_(query::ObIDeadlockSessionService *session_service);
   // used by deadlock detector.
   int deal_with_deadlock_(ObTableLockCtx &ctx);
   int get_table_partition_level_(const ObTableID table_id, ObPartitionLevel &part_level);
@@ -457,7 +446,6 @@ private:
 private:
   static const int64_t DEFAULT_TIMEOUT_US = 1500L * 1000L * 1000L; // 1500s
 
-  common::ObMySQLProxy *sql_proxy_;
   query::ObIDeadlockSessionService *session_service_;
   ObOBJLockGarbageCollector obj_lock_garbage_collector_;
   bool is_inited_;

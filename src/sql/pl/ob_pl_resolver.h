@@ -18,7 +18,7 @@
 #define OCEANBASE_SRC_PL_OB_PL_RESOLVER_H_
 
 #include "ob_pl_stmt.h"
-#include "sql/syntax.h"
+#include "sql/pl/resolve_context.h"
 #include "sql/ob_spi.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "query/engine/expr/ob_item_type.h"
@@ -71,59 +71,6 @@ using sql::ObRawExpr;
 using sql::ObConstRawExpr;
 namespace pl
 {
-class ObPLPackageGuard;
-class ObPLResolveCtx : public ObPLINS
-{
-public:
-  ObPLResolveCtx(common::ObIAllocator &allocator,
-                 sql::ObSQLSessionInfo &session_info,
-                 share::schema::ObSchemaGetterGuard &schema_guard,
-                 ObPLPackageGuard &package_guard,
-                 common::ObMySQLProxy &sql_proxy,
-                 bool is_ps,
-                 bool is_check_mode = false,
-                 bool is_sql_scope_ = false,
-                 const ParamStore *param_list = NULL,
-                 sql::ExternalParams *extern_param_info = NULL,
-                 TgTimingEvent tg_timing_event = TgTimingEvent::TG_TIMING_EVENT_INVALID,
-                 bool need_add_pl_cache = true) :
-        allocator_(allocator),
-        session_info_(session_info),
-        schema_guard_(schema_guard),
-        package_guard_(package_guard),
-        sql_proxy_(sql_proxy),
-        params_(),
-        is_prepare_protocol_(is_ps),
-        is_check_mode_(is_check_mode),
-        is_sql_scope_(is_sql_scope_),
-        extern_param_info_(extern_param_info),
-        need_add_pl_cache_(need_add_pl_cache)
-  {
-    params_.param_list_ = param_list;
-    params_.tg_timing_event_ = tg_timing_event;
-  }
-  virtual ~ObPLResolveCtx() {
-  }
-
-  virtual int get_user_type(uint64_t type_id,
-                            const ObUserDefinedType *&user_type,
-                            ObIAllocator *allocator = NULL) const;
-
-  common::ObIAllocator &allocator_;
-  sql::ObSQLSessionInfo &session_info_;
-  share::schema::ObSchemaGetterGuard &schema_guard_;
-  ObPLPackageGuard &package_guard_;
-  common::ObMySQLProxy &sql_proxy_;
-  sql::ObResolverParams params_;
-  bool is_prepare_protocol_;
-  bool is_check_mode_;
-  bool is_sql_scope_; // Indicates whether the expression parsing request comes from a pure SQL statement
-  sql::ExternalParams *extern_param_info_;
-  bool need_add_pl_cache_; // indicate if this pl object need add into pl cache when re_compile
-  ObSEArray<const ObUserDefinedType *, 32> type_buffer_;
-  ObPLEnumSetCtx *enum_set_ctx_;
-};
-
 // Borrowed services; the SQL request or compilation unit owns all outputs.
 struct PLExprResolveContext
 {
@@ -255,6 +202,10 @@ public:
   int resolve(const peg::Node *parse_tree, ObPLFunctionAST &func_ast);
   int resolve_root(const sql::ParsedSql &syntax, ObPLFunctionAST &func_ast);
   int resolve_root(const peg::Node *parse_tree, ObPLFunctionAST &func_ast);
+
+  int compile_trigger_row_body(const peg::Node &body, const common::ObString &source,
+                               ObPLFunctionAST &routine_ast, TgTimingEvent event,
+                               bool writable_new, common::ObString &route_sql);
 
   int init(ObPLPackageAST &package_ast);
   int resolve(const sql::ParsedSql &syntax, ObPLPackageAST &package_ast);
@@ -587,7 +538,7 @@ private:
                               const common::ObIArray<share::schema::ObRoutineParam *> &param_list,
                               ObPLCallStmt *stmt,
                               ObPLFunctionAST &func);
-  int resolve_declare_cursor(const peg::Node *parse_tree, ObPLPackageAST &func);
+  int bind_package_cursor(const peg::Node &syntax, ObPLPackageAST &func);
   int resolve_declare_cursor(const peg::Node *parse_tree,
                              ObPLDeclareCursorStmt *stmt,
                              ObPLAstUnit &func);
@@ -605,7 +556,8 @@ private:
                            bool resolve_routine_def = false); // Whether currently in resolve routine define
   int resolve_routine_block(const peg::Node *parse_tree,
                             const ObPLRoutineInfo &routine_info,
-                            ObPLFunctionAST &routine_ast);
+                            ObPLFunctionAST &routine_ast,
+                            common::ObString *route_sql = nullptr);
   int resolve_routine_def(const peg::Node *parse_tree,
                           ObPLAstUnit &package_ast);
   int resolve_init_routine(const peg::Node *parse_tree, ObPLPackageAST &package_ast);
@@ -615,7 +567,6 @@ private:
   int build_raw_expr(const peg::Node *node, ObPLAstUnit &unit_ast, ObRawExpr *&expr,
                      const ObPLDataType *expected_type = NULL);
   int get_actually_pl_type(const ObPLDataType *&type);
-  static int set_cm_warn_on_fail(ObRawExpr *&expr);
   int check_access_external_state(ObRawExpr *&expr,
                                   bool &has_access_external_state);
   int analyze_expr_type(ObRawExpr *&expr,
@@ -692,13 +643,11 @@ private:
                     bool is_iterate_label);
   int resolve_cond_loop(const peg::Node *expr_node, const peg::Node *body_node, ObPLCondLoop *stmt, ObPLFunctionAST &func);
 
-  int resolve_cursor_def(const ObString &cursor_name,
-                          const peg::Node *sql_node,
-                          ObPLBlockNS &sql_ns,
-                          ObPLDataType &cursor_type,
-                          const ObIArray<int64_t> &formal_params,
-                          ObPLAstUnit &func,
-                          int64_t &cursor_index);
+  int prepare_cursor_declaration(const ObString &cursor_name,
+                                 const peg::Node &sql_node,
+                                 ObPLBlockNS &sql_ns,
+                                 ObPLAstUnit &func,
+                                 int64_t &cursor_index);
   int resolve_cparams_expr(rust::Slice<const peg::Node> arguments,
                            ObPLFunctionAST &func,
                            ObIArray<ObRawExpr*> &exprs);
@@ -706,7 +655,7 @@ private:
 
   int resolve_cparams(ObIArray<ObRawExpr*> &exprs,
                       const common::ObIArray<share::schema::ObIRoutineParam*> &params_list,
-                      ObPLStmt *stmt,
+                      ObPLCallStmt *stmt,
                       ObPLFunctionAST &func);
   int resolve_cparam_with_assign(ObRawExpr *expr,
                       const common::ObIArray<share::schema::ObIRoutineParam*> &params_list,
@@ -844,23 +793,6 @@ private:
 
   int resolve_question_mark_node(const peg::Node *into_node, ObRawExpr *&into_expr);
 
-  int check_cursor_formal_params(const ObIArray<int64_t>& formal_params,
-                                 ObPLCursor &cursor,
-                                 bool &legal);
-  int replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                   const ObIArray<int64_t> &dst_formal_exprs,
-                                   uint64_t src_package_id,
-                                   uint64_t dst_package_id,
-                                   ObIArray<ObRawExpr *> &sql_params);
-  int replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                   const ObIArray<int64_t> &dst_formal_exprs,
-                                   uint64_t src_package_id,
-                                   uint64_t dst_package_id,
-                                   ObRawExpr &expr);
-  int convert_cursor_actual_params(ObRawExpr *expr,
-                                   ObPLDataType pl_data_type,
-                                   ObPLFunctionAST &func,
-                                   int64_t &idx);
   int check_update_column(const ObPLBlockNS &ns, const ObIArray<ObObjAccessIdx>& access_idxs);
   static bool check_with_rowid(const ObString &routine_name,
                                bool is_for_trigger);

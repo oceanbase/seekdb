@@ -1,0 +1,29 @@
+CREATE TABLE binding_integer_meta (id INT PRIMARY KEY, s8 TINYINT, u8 TINYINT UNSIGNED, s16 SMALLINT, u16 SMALLINT UNSIGNED,
+    s24 MEDIUMINT, u24 MEDIUMINT UNSIGNED, s32 INT, u32 INT UNSIGNED, s64 BIGINT, u64 BIGINT UNSIGNED);
+INSERT INTO binding_integer_meta VALUES
+    (1,-128,255,-32768,65535,-8388608,16777215,-2147483648,4294967295,-9223372036854775808,18446744073709551615),
+    (2,127,0,32767,0,8388607,0,2147483647,0,9223372036854775807,0),
+    (3,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+SELECT * FROM binding_integer_meta ORDER BY id;
+SELECT id,CASE WHEN id=1 THEN s8 END AS s,CASE WHEN id=1 THEN u24 END AS u,
+       CASE WHEN id=1 THEN s64 ELSE u64 END AS mixed
+FROM binding_integer_meta ORDER BY id;
+SELECT id,v,v+0 AS n FROM
+    (SELECT id,CASE WHEN id=1 THEN s64 ELSE u64 END AS v FROM binding_integer_meta) q ORDER BY id;
+CREATE TABLE binding_integer_meta_copy AS SELECT
+    CASE WHEN id=1 THEN s8 END AS signed_tiny_case,
+    CASE WHEN id=1 THEN u24 END AS unsigned_medium_case,
+    CASE WHEN id=1 THEN s32 ELSE u32 END AS mixed_int_case,
+    CASE WHEN id=1 THEN s64 ELSE u64 END AS mixed_big_case,
+    CASE WHEN id=1 THEN NULL ELSE NULL END AS null_case
+FROM binding_integer_meta;
+SELECT column_name,column_type,is_nullable,numeric_precision,numeric_scale
+FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='binding_integer_meta_copy' ORDER BY ordinal_position;
+DROP TABLE binding_integer_meta_copy;
+PREPARE binding_integer_meta_ps FROM 'SELECT id,CASE WHEN id=1 THEN u64 ELSE ? END AS v FROM binding_integer_meta ORDER BY id';
+SET @binding_integer_value=-9223372036854775808;
+EXECUTE binding_integer_meta_ps USING @binding_integer_value;
+SET @binding_integer_value=NULL;
+EXECUTE binding_integer_meta_ps USING @binding_integer_value;
+DEALLOCATE PREPARE binding_integer_meta_ps;
+DROP TABLE binding_integer_meta;

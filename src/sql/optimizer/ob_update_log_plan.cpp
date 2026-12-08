@@ -16,9 +16,10 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/optimizer/ob_update_log_plan.h"
 #include "sql/optimizer/ob_log_update.h"
-#include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/dml/ob_del_upd_stmt.h"
 
 using namespace oceanbase;
 using namespace sql;
@@ -399,8 +400,7 @@ int ObUpdateLogPlan::prepare_table_dml_info_special(const ObDmlTableInfo& table_
   } else if (OB_FAIL(check_update_part_key(index_schema, table_dml_info))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < table_dml_info->ck_cst_exprs_.count(); ++i) {
-      if (OB_FAIL(ObDMLResolver::copy_schema_expr(optimizer_context_.get_expr_factory(),
-                                                  table_dml_info->ck_cst_exprs_.at(i),
+      if (OB_FAIL(CopySchemaExpr(optimizer_context_.get_expr_factory()).copy(table_dml_info->ck_cst_exprs_.at(i),
                                                   table_dml_info->ck_cst_exprs_.at(i)))) {
       } else if (OB_FAIL(ObTableAssignment::expand_expr(optimizer_context_.get_expr_factory(),
                                                         update_info.assignments_,

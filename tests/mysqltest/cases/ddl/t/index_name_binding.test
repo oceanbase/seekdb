@@ -1,0 +1,71 @@
+CREATE TABLE in_auto (a INT,b INT,c INT,KEY(a),KEY(a,b),KEY(a,c));
+SHOW CREATE TABLE in_auto;
+--error 1061
+CREATE TABLE in_fold (a INT,b INT,KEY ka(a),KEY KA(b));
+CREATE TABLE in_fold_suffix (a INT,b INT,c INT,KEY A(a),KEY a_2(b),KEY (a,c));
+SHOW CREATE TABLE in_fold_suffix;
+--error 1280
+CREATE TABLE in_reserved (a INT,KEY `PRIMARY`(a));
+--error 1280
+CREATE TABLE in_badspace (a INT,KEY `space `(a));
+CREATE TABLE in_func (a INT,b INT,KEY ((ABS(a))),KEY ((ABS(b))));
+SHOW CREATE TABLE in_func;
+CREATE TABLE in_alter (a INT,b INT,c INT,KEY a(a),KEY a_2(b));
+ALTER TABLE in_alter ADD KEY (a,c);
+ALTER TABLE in_alter ADD KEY `PRIMARY`(c);
+--error 1280
+ALTER TABLE in_alter ADD KEY `space `(c);
+--error 1061
+ALTER TABLE in_alter ADD KEY A(c);
+SHOW CREATE TABLE in_alter;
+--error 1280
+ALTER TABLE in_alter RENAME INDEX a_2 TO `space `;
+--error 1061
+ALTER TABLE in_alter RENAME INDEX a_2 TO `PRIMARY`;
+SHOW CREATE TABLE in_alter;
+CREATE TABLE in_standalone (a INT,b INT);
+CREATE INDEX `PRIMARY` ON in_standalone(a);
+--error 1280
+CREATE INDEX `space ` ON in_standalone(b);
+CREATE INDEX Ka ON in_standalone(a);
+--error 1061
+CREATE INDEX kA ON in_standalone(b);
+SHOW CREATE TABLE in_standalone;
+--error 1059
+CREATE TABLE in_suffix_long (`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` INT,b INT,KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(b),KEY(`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`));
+CREATE TABLE in_mb_ok (a INT,KEY `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`(a));
+SHOW CREATE TABLE in_mb_ok;
+--error 1059
+CREATE TABLE in_mb_over (a INT,KEY `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`(a));
+--error 1059
+CREATE INDEX `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键` ON in_standalone(b);
+--error 1059
+ALTER TABLE in_standalone RENAME INDEX Ka TO `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`;
+CREATE TABLE in_generated_primary (`PRIMARY` INT, KEY(`PRIMARY`));
+SHOW CREATE TABLE in_generated_primary;
+CREATE TABLE in_extra (a INT,b INT,c INT, KEY ka(a));
+INSERT INTO in_extra VALUES(1,11,111),(2,22,222);
+CREATE INDEX IF NOT EXISTS Ka ON in_extra(b);
+ALTER TABLE in_extra RENAME INDEX ka TO kb;
+SELECT a,b,c FROM in_extra FORCE INDEX(kb) WHERE a=1;
+ALTER TABLE in_extra ADD KEY(a,b), ADD KEY(a,c);
+SHOW CREATE TABLE in_extra;
+--error 1280
+CREATE INDEX `tab	` ON in_extra(c);
+CREATE INDEX `path./name` ON in_extra(c);
+--error 1059
+CREATE INDEX `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ` ON in_extra(c);
+CREATE TABLE in_alt_suffix_long (`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` INT,b INT,KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(b));
+ALTER TABLE in_alt_suffix_long ADD KEY(`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`);
+SHOW CREATE TABLE in_alt_suffix_long;
+CREATE TABLE in_4byte_standalone (c INT);
+--error 1061
+CREATE TABLE in_aux_conflict (id INT,name VARCHAR(20),FULLTEXT INDEX f101(name) WITH PARSER ngram,INDEX fts_doc_rowkey(id),INDEX fts_rowkey_doc(id),INDEX f101_fts_doc_word(name));
+CREATE TABLE in_accent (`café` INT,b INT,KEY cafe(b),KEY(`café`));
+SHOW CREATE TABLE in_accent;
+--error 1059
+CREATE TABLE in_4byte (a INT,KEY `😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀`(a));
+SELECT COUNT(*) AS failed_creates FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='in_4byte';
+--error 1059
+CREATE INDEX `😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀` ON in_4byte_standalone(c);
+DROP TABLE in_auto,in_fold_suffix,in_func,in_alter,in_standalone,in_mb_ok,in_generated_primary,in_extra,in_alt_suffix_long,in_4byte_standalone,in_accent;

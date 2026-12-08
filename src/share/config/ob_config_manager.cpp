@@ -116,6 +116,20 @@ int ObConfigManager::save_internal_state(const char *name, const char *value)
   return ret;
 }
 
+int ObConfigManager::save_server_role_state(const config::RoleStateRecord &state)
+{
+  int ret = OB_SUCCESS;
+  if (!store_ || !store_->is_inited()) {
+    ret = OB_NOT_INIT;
+  } else {
+    auto error = config::update_server_role_state(store_->handle(), state);
+    if (!error.ok) {
+      ret = report_error("save server role state", error);
+    }
+  }
+  return ret;
+}
+
 int ObConfigManager::update_checked(const char *name, const char *value, bool reset,
                                     const config::CheckCallback &callback)
 {

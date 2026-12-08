@@ -19,6 +19,9 @@
 
 #include "share/ob_rpc_struct.h"
 #include "share/config/ob_server_config.h"
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access { struct BootstrapVariableRow; }
 
 namespace oceanbase
 {
@@ -29,7 +32,11 @@ using ObAddrArray = ObSEArray<ObAddr, 3>;
 }
 namespace rootserver
 {
-class ObDDLService;
+int write_bootstrap_runtime_catalog(share::schema::ObMultiVersionSchemaService &schema_service,
+    share::schema::ObServerRuntimeSchema &runtime_schema,
+    const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables);
+
 struct ObSysStat
 {
   struct Item;
@@ -67,51 +74,28 @@ struct ObSysStat
 class ObRuntimeDDLService
 {
 public:
-  ObRuntimeDDLService() : inited_(false), stopped_(false), ddl_service_(NULL),
-  schema_service_(NULL) {}
+  ObRuntimeDDLService() : inited_(false), stopped_(false), schema_service_(NULL) {}
 
-  virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema);
+  virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
   void stop() { stopped_ = true; }
   void restart() { stopped_ = false; }
   bool is_stopped() { return stopped_; }
 
   int init(
-      ObDDLService &ddl_service,
-      common::ObMySQLProxy &sql_proxy,
       share::schema::ObMultiVersionSchemaService &schema_service);
 
-public:
-  static int replace_sys_stat(ObSysStat &sys_stat,
-      common::ObISQLClient &trans);
-
 private:
-  int insert_global_merge_info_(common::ObMySQLTransaction &trans);
-  int init_runtime_sys_stats_(common::ObMySQLTransaction &trans);
-
-private:
+  int write_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
+  int insert_global_merge_info_();
   int check_inner_stat();
-
-  int get_runtime_schema_guard_with_version_in_inner_table(share::schema::ObSchemaGetterGuard &schema_guard);
-
-  int publish_schema();
-
-  int init_system_variables(
-      const ObServerRuntimeSchema &runtime_schema,
-      ObSysVariableSchema &sys_variable_schema);
-  int update_mysql_runtime_sys_var(
-      const share::schema::ObServerRuntimeSchema &runtime_schema,
-      share::schema::ObSysParam *sys_params,
-      int64_t params_capacity);
-  int update_special_runtime_sys_var(
-      const share::schema::ObSysVariableSchema &sys_variable,
-      share::schema::ObSysParam *sys_params,
-      int64_t params_capacity);
 
 private:
   bool inited_;
   volatile bool stopped_;
-  ObDDLService *ddl_service_;
-  common::ObMySQLProxy *sql_proxy_;
   share::schema::ObMultiVersionSchemaService *schema_service_;
 };
 }

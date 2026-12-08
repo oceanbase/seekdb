@@ -1,0 +1,34 @@
+CREATE TABLE binder_temporal_literal (id INT PRIMARY KEY,d DATE,t TIME(6),ts DATETIME(6));
+INSERT INTO binder_temporal_literal VALUES
+(1,DATE '2024-02-29',TIME '12:34:56.987654',TIMESTAMP '2024-02-29 12:34:56.987654'),
+(2,NULL,NULL,NULL),(3,DATE '20240301',TIME '25:01:02',TIMESTAMP '20240301000000');
+SELECT id,d >= DATE '2024-02-29' AS leap_day,t < TIME '17:00:00' AS before_five,
+ts = TIMESTAMP '2024-03-01' AS midnight
+FROM binder_temporal_literal ORDER BY id;
+SELECT id FROM binder_temporal_literal
+WHERE t BETWEEN TIME '12:00:00' AND TIME '24:00:00.001' ORDER BY id;
+SELECT CAST(TIME '-2:03:04.12' AS CHAR) AS negative_time,
+CAST(TIME '128:03:04.10' AS BINARY) AS wide_time,
+CAST(TIMESTAMP '2024-02-29 23:12:30.1234567' AS CHAR) AS rounded;
+CREATE TABLE binder_temporal_literal_ctas AS
+SELECT DATE '2024-02-29' AS d,TIME '12:34:56.12' AS t,TIMESTAMP '2024-02-29 12:34:56.123456' AS ts;
+SELECT column_name,column_type,is_nullable,datetime_precision FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_temporal_literal_ctas' ORDER BY ordinal_position;
+DROP TABLE binder_temporal_literal_ctas;
+CREATE VIEW binder_temporal_literal_v AS
+SELECT id,TIME '12:34:56.12' AS t,TIMESTAMP '2024-02-29 12:34:56.123456' AS ts FROM binder_temporal_literal;
+SELECT * FROM binder_temporal_literal_v ORDER BY id;
+DROP VIEW binder_temporal_literal_v;
+--error 1525
+SELECT DATE '2026-02-29' AS invalid;
+--error 1525
+SELECT TIME '20:60:10' AS invalid;
+--error 1525
+SELECT TIMESTAMP '2026-02-29 23:12:30' AS invalid;
+--error 1525
+SELECT DATE 'bad' AS invalid,missing FROM binder_temporal_literal;
+--error 1054
+SELECT missing,DATE 'bad' AS invalid FROM binder_temporal_literal;
+UPDATE binder_temporal_literal SET d=DATE '2024-12-31',ts=TIMESTAMP '2024-12-31 01:02:03.123' WHERE id=1;
+SELECT id,d,t,ts FROM binder_temporal_literal ORDER BY id;
+DROP TABLE binder_temporal_literal;

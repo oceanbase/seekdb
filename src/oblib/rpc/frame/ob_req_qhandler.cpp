@@ -69,13 +69,7 @@ bool ObReqQHandler::handle_request(ObRequest *req)
     }
   }
 
-  // We just test processor is created correctly, but ignore the
-  // returning code before.
-  if (NULL == processor) {
-    if (NULL != req) {
-      on_translate_fail(req, ret);
-    }
-  } else {
+  if (NULL != processor) {
     req->set_trace_point(ObRequest::OB_REQUEST_QHANDLER_PROCESSOR_RUN);
     if (OB_FAIL(processor->run())) {
     }

@@ -23,7 +23,7 @@
 #include "lib/utility/serialization.h"
 #include "observer/change_stream/ob_change_stream_fetcher.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
-#include "share/ob_global_stat_proxy.h"
+#include "rust/table_access.h"
 #include "storage/tx/ob_tx_log.h"
 #include "storage/tx/ob_multi_data_source.h"
 #include "storage/memtable/ob_memtable_mutator.h"
@@ -40,12 +40,84 @@
 #include "logservice/ob_log_handler.h"
 #include "logservice/wal_adapter/env.h"
 #include "storage/tx/ob_ts_mgr.h"
-#include <algorithm>
+
+namespace oceanbase::table_access
+{
+int32_t ChangeStreamCatalog::runtime_version(int64_t &version) const noexcept
+{
+  return fetcher_.get_runtime_schema_version_(version);
+}
+
+int32_t ChangeStreamCatalog::current_state(ChangeStreamCatalogState &state) const noexcept
+{
+  share::ObCSAsyncSchemaState cached;
+  int ret = common::OB_SUCCESS;
+  if (OB_FAIL(fetcher_.get_async_schema_state(cached))) {
+    LOG_WARN("CSFetcher: fail to get current async schema state", KR(ret));
+  } else {
+    state = {cached.ready_schema_version_, cached.error_code_, fetcher_.running_mode_ == share::ObCSFetcher::IDLE};
+  }
+  return ret;
+}
+
+void ChangeStreamCatalog::publish_error(int32_t status) noexcept
+{
+  fetcher_.publish_schema_error_(status);
+}
+
+int32_t ChangeStreamCatalog::drain_idle(int64_t version) noexcept
+{
+  return fetcher_.drain_to_idle_(version);
+}
+
+void ChangeStreamCatalog::activate(int64_t version) noexcept
+{
+  fetcher_.running_mode_ = share::ObCSFetcher::ACTIVE;
+  fetcher_.current_schema_version_ = version;
+  fetcher_.pending_ready_schema_version_ = version;
+  LOG_INFO("CSFetcher: activating async-index consumption", K(version));
+}
+
+void ChangeStreamCatalog::publish_active(int64_t version) noexcept
+{
+  fetcher_.publish_schema_state_(version, true, false);
+  LOG_INFO("CSFetcher: active async schema is ready", K(version));
+}
+
+int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
+    bool &asynchronous) noexcept
+{
+  using share::ObVectorIndexType;
+  ObVectorIndexType type;
+  switch (family) {
+    case VectorIndexFamily::Hnsw: type = ObVectorIndexType::VIT_HNSW_INDEX; break;
+    case VectorIndexFamily::Ivf: type = ObVectorIndexType::VIT_IVF_INDEX; break;
+    case VectorIndexFamily::Spiv: type = ObVectorIndexType::VIT_SPIV_INDEX; break;
+    default: return common::OB_INVALID_ARGUMENT;
+  }
+  const common::ObString bytes(static_cast<int32_t>(parameters.size()), reinterpret_cast<const char *>(parameters.data()));
+  share::ObVectorIndexParam parsed;
+  const int ret = share::ObVectorIndexUtil::parser_params_from_string(bytes, type, parsed, false);
+  if (ret == common::OB_SUCCESS) {
+    asynchronous = parsed.sync_mode_async_;
+  }
+  return ret;
+}
+}  // namespace oceanbase::table_access
 
 namespace oceanbase
 {
 namespace share
 {
+
+static void copy_readiness_snapshot(const table_access::StreamReadinessSnapshot &snapshot,
+                                    ObCSAsyncSchemaState &state)
+{
+  state.ready_schema_version_ = snapshot.ready_version;
+  state.last_no_async_index_drained_schema_version_ = snapshot.drained_version;
+  state.has_async_index_ = snapshot.has_async;
+  state.error_code_ = snapshot.error;
+}
 
 ObCSFetcher::ObCSFetcher()
   : share::ObThreadPool(1),
@@ -64,7 +136,7 @@ ObCSFetcher::ObCSFetcher()
     total_tx_committed_(0),
     running_mode_(IDLE),
     pending_ready_schema_version_(0),
-    async_schema_state_(),
+    stream_readiness_(table_access::new_stream_readiness()),
     current_processing_tx_id_(),
     schema_publish_signal_(nullptr),
     observed_schema_publish_epoch_(0)
@@ -79,7 +151,7 @@ ObCSFetcher::~ObCSFetcher()
 int ObCSFetcher::init(
     ObCSDispatcher *dispatcher,
     wal::Env &wal_env,
-    schema::ObSchemaPublishSignal &schema_publish_signal,
+    schema::CatalogPublicationSignal &schema_publish_signal,
     lib::IRunWrapper *run_wrapper)
 {
   int ret = common::OB_SUCCESS;
@@ -92,8 +164,8 @@ int ObCSFetcher::init(
   } else if (FALSE_IT(ObThreadPool::set_run_wrapper(run_wrapper))) {
   } else if (OB_FAIL(ObThreadPool::init())) {
     LOG_WARN("CSFetcher: fail to init thread pool", KR(ret));
-  } else if (OB_FAIL(schema_state_cond_.init(ObWaitEventIds::THREAD_IDLING_COND_WAIT))) {
-    LOG_WARN("CSFetcher: fail to init schema_state_cond", KR(ret));
+  } else if (OB_FAIL(stream_readiness_->open())) {
+    LOG_WARN("CSFetcher: fail to initialize stream readiness", KR(ret));
   } else {
     dispatcher_ = dispatcher;
     wal_env_ = &wal_env;
@@ -116,10 +188,10 @@ int ObCSFetcher::init_consumption_position_()
   wal::LSN cached_min_dep_lsn;
   storage::ObLS *ls = nullptr;
   logservice::ObLogHandler *log_handler = nullptr;
-  if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObGlobalStatProxy::get_change_stream_min_dep_lsn(
-                 *GCTX.sql_proxy_, false, persisted_min_dep_lsn))) {
+  if (current_schema_version_ <= 0) {
+    ret = OB_SCHEMA_EAGAIN;
+    LOG_WARN("CSFetcher: active iterator requires a ready schema version", KR(ret), K(current_schema_version_));
+  } else if (OB_FAIL(table_access::load_change_stream_min_lsn(persisted_min_dep_lsn))) {
     LOG_WARN("CSFetcher: fail to load change_stream_min_dep_lsn", KR(ret));
   } else if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
     LOG_WARN("CSFetcher: fail to get log stream for consumption position", KR(ret));
@@ -179,58 +251,12 @@ int ObCSFetcher::init_consumption_position_()
       if (OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
         LOG_WARN("CSFetcher: fail to seek log iterator by restart boundary", KR(ret), K(start_lsn));
       } else {
+        // ACTIVE already has a version from the runtime catalog, including after WAL recycling.
         current_lsn_ = start_lsn;
         ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(start_lsn.val_));
         FLOG_INFO("CSFetcher: initialized consumption position",
                   K(start_lsn), K(base_lsn), K(end_lsn),
-                  K(persisted_min_dep_lsn), K(cached_min_dep_lsn));
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(GCTX.schema_service_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (current_schema_version_ > 0) {
-      // ACTIVE is entered only after an exact runtime schema version is ready.
-      // Keep that version even when CREATE DDL logs were already reclaimed.
-      LOG_INFO("CSFetcher: keep ready runtime schema version for iterator init",
-               K(current_schema_version_));
-    } else if (0 == start_lsn.val_) {
-      current_scn_.set_min();
-      LOG_INFO("CSFetcher: min_dep_lsn is 0, schema_version stays 0");
-    } else {
-      int64_t timestamp_us = 0;
-      const char *peek_buf = nullptr;
-      int64_t peek_buf_len = 0;
-      wal::LSN peek_lsn;
-      if (OB_FAIL(iter_.next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          current_scn_.set_min();
-          LOG_INFO("CSFetcher: no logs at min_dep_lsn, schema_version stays 0");
-        } else {
-        }
-      } else if (OB_FAIL(iter_.get_entry(peek_buf, peek_buf_len, current_scn_, peek_lsn))) {
-        LOG_WARN("CSFetcher: fail to get_entry for schema init", KR(ret));
-      } else {
-        timestamp_us = current_scn_.convert_to_ts(true /* ignore_invalid */);
-        if (timestamp_us <= 0) {
-          LOG_WARN("CSFetcher: scn convert_to_ts invalid, schema_version stays 0");
-        } else {
-          schema::ObRefreshSchemaStatus schema_status;
-          
-          
-          if (OB_FAIL(GCTX.schema_service_->get_schema_version_by_timestamp(
-                          schema_status, timestamp_us, current_schema_version_))) {
-            LOG_WARN("CSFetcher: get_schema_version_by_timestamp failed", KR(ret), K(timestamp_us));
-          } else if (current_schema_version_ <= 0 || !ObSchemaService::is_formal_version(current_schema_version_)) {
-            ret = OB_SCHEMA_EAGAIN;
-          } else {
-            LOG_INFO("CSFetcher: schema version initialized by SCN", K(current_schema_version_));
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
-        }
+                  K(persisted_min_dep_lsn), K(cached_min_dep_lsn), K(current_schema_version_));
       }
     }
   }
@@ -301,10 +327,7 @@ void ObCSFetcher::stop()
   if (OB_NOT_NULL(schema_publish_signal_)) {
     schema_publish_signal_->wake_waiters();
   }
-  {
-    ObThreadCondGuard guard(schema_state_cond_);
-    schema_state_cond_.broadcast();
-  }
+  stream_readiness_->wake();
 }
 
 void ObCSFetcher::wait()
@@ -327,7 +350,7 @@ void ObCSFetcher::destroy()
       }
     }
     tx_info_.destroy();
-    schema_state_cond_.destroy();
+    stream_readiness_->close();
     dispatcher_ = nullptr;
     wal_env_ = nullptr;
     schema_publish_signal_ = nullptr;
@@ -337,7 +360,6 @@ void ObCSFetcher::destroy()
     ATOMIC_STORE(&processed_end_lsn_, 0);
     current_scn_.reset();
     pending_ready_schema_version_ = 0;
-    async_schema_state_.reset();
     is_inited_ = false;
   }
 }
@@ -468,11 +490,13 @@ int ObCSFetcher::get_runtime_schema_version_(int64_t &schema_version) const
 int ObCSFetcher::get_async_schema_state(ObCSAsyncSchemaState &state)
 {
   int ret = OB_SUCCESS;
+  table_access::StreamReadinessSnapshot snapshot{};
   if (!is_inited_) {
     ret = OB_NOT_INIT;
+  } else if (OB_FAIL(stream_readiness_->snapshot(snapshot))) {
+    LOG_WARN("CSFetcher: fail to read stream readiness", KR(ret));
   } else {
-    ObThreadCondGuard guard(schema_state_cond_);
-    state = async_schema_state_;
+    copy_readiness_snapshot(snapshot, state);
   }
   return ret;
 }
@@ -494,23 +518,10 @@ int ObCSFetcher::wait_async_schema_ready(
     } else if (runtime_schema_version != schema_version) {
       ret = OB_EAGAIN;
     } else {
-      ObThreadCondGuard guard(schema_state_cond_);
-      state = async_schema_state_;
-      if (state.ready_schema_version_ == schema_version
-          && state.error_code_ == OB_SUCCESS) {
-        ready = true;
-      } else if (state.error_code_ != OB_SUCCESS) {
-        ret = state.error_code_;
-      } else {
-        const int64_t wait_us = std::min<int64_t>(
-            100 * 1000, abs_timeout_us - ObTimeUtility::current_time());
-        if (wait_us > 0) {
-          const int wait_ret = schema_state_cond_.wait_us(wait_us);
-          if (wait_ret != OB_SUCCESS && wait_ret != OB_TIMEOUT) {
-            ret = wait_ret;
-          }
-        }
-      }
+      table_access::StreamReadinessSnapshot snapshot{state.ready_schema_version_,
+          state.last_no_async_index_drained_schema_version_, state.has_async_index_, state.error_code_};
+      ret = stream_readiness_->wait_once(schema_version, abs_timeout_us, snapshot, ready);
+      copy_readiness_snapshot(snapshot, state);
     }
   }
   return ret;
@@ -518,11 +529,7 @@ int ObCSFetcher::wait_async_schema_ready(
 
 void ObCSFetcher::reset_async_schema_state()
 {
-  {
-    ObThreadCondGuard guard(schema_state_cond_);
-    async_schema_state_.reset();
-    schema_state_cond_.broadcast();
-  }
+  stream_readiness_->reset();
   if (OB_NOT_NULL(schema_publish_signal_)) {
     schema_publish_signal_->wake_waiters();
   }
@@ -533,22 +540,12 @@ void ObCSFetcher::publish_schema_state_(
     const bool has_async_index,
     const bool advance_drained_version)
 {
-  ObThreadCondGuard guard(schema_state_cond_);
-  async_schema_state_.ready_schema_version_ = schema_version;
-  async_schema_state_.has_async_index_ = has_async_index;
-  async_schema_state_.error_code_ = OB_SUCCESS;
-  if (advance_drained_version
-      && schema_version > async_schema_state_.last_no_async_index_drained_schema_version_) {
-    async_schema_state_.last_no_async_index_drained_schema_version_ = schema_version;
-  }
-  schema_state_cond_.broadcast();
+  stream_readiness_->publish_ready(schema_version, has_async_index, advance_drained_version);
 }
 
 void ObCSFetcher::publish_schema_error_(const int error_code)
 {
-  ObThreadCondGuard guard(schema_state_cond_);
-  async_schema_state_.error_code_ = error_code;
-  schema_state_cond_.broadcast();
+  stream_readiness_->publish_error(error_code);
 }
 
 // Check exactly schema_version.  A guard for another version is never accepted
@@ -687,7 +684,7 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     // Already prepared exactly this runtime schema version.
   } else {
     bool has_async = false;
-    if (OB_FAIL(check_has_async_index_tables_(runtime_schema_version, has_async))) {
+    if (OB_FAIL(table_access::read_async_vector_presence(runtime_schema_version, has_async))) {
       LOG_WARN("CSFetcher: fail to check async indexes for exact schema",
                KR(ret), K(runtime_schema_version));
       publish_schema_error_(ret);
@@ -710,6 +707,12 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     }
   }
   return ret;
+}
+
+int ObCSFetcher::refresh_catalog_(bool &iter_ready)
+{
+  table_access::ChangeStreamCatalog storage(*this);
+  return table_access::refresh_change_stream_catalog(storage, iter_ready);
 }
 
 transaction::ObTransID ObCSFetcher::get_current_processing_tx_id() const
@@ -749,21 +752,13 @@ void ObCSFetcher::try_update_min_dep_lsn_()
   if (OB_FAIL(get_min_dep_lsn(published_min_lsn))) {
     LOG_WARN("CSFetcher: published min_dep_lsn is not available", KR(ret), K(candidate_min_lsn));
   } else if (ACTIVE == running_mode_) {
-    if (OB_ISNULL(GCTX.sql_proxy_)) {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED,
-                   "CSFetcher: sql_proxy is null, skip persisting active min_dep_lsn",
-                   K(published_min_lsn));
+    int64_t affected = 0;
+    if (OB_FAIL(table_access::persist_minimum_lsn(static_cast<int64_t>(published_min_lsn.val_), affected))) {
+      LOG_WARN("CSFetcher: fail to persist active min_dep_lsn", KR(ret), K(published_min_lsn));
     } else {
-      int64_t affected = 0;
-      if (OB_FAIL(ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
-                      *GCTX.sql_proxy_, static_cast<int64_t>(published_min_lsn.val_), affected))) {
-        LOG_WARN("CSFetcher: fail to persist active min_dep_lsn",
-                 KR(ret), K(published_min_lsn));
-      } else {
-        LOG_INFO("CSFetcher: active min_dep_lsn refreshed",
-                 K(candidate_min_lsn), K(published_min_lsn), K(affected),
-                 K(current_lsn_), "inflight_tx_count", tx_info_.size());
-      }
+      LOG_INFO("CSFetcher: active min_dep_lsn refreshed",
+               K(candidate_min_lsn), K(published_min_lsn), K(affected),
+               K(current_lsn_), "inflight_tx_count", tx_info_.size());
     }
   } else {
     LOG_INFO("CSFetcher: idle min_dep_lsn refreshed in memory",
@@ -1020,7 +1015,7 @@ void ObCSFetcher::run1()
   // Failed LS creation and recovery can remove WAL before this readiness gate.
   // After it, runtime teardown keeps WAL alive until the fetcher has joined.
   while (!has_set_stop()) {
-    if (OB_ISNULL(GCTX.sql_proxy_) || GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0
+    if (GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0
         || OB_ISNULL(GCTX.schema_service_)) {
       usleep(CS_FETCHER_INIT_RETRY_SLEEP_US);
     } else {
@@ -1040,7 +1035,7 @@ void ObCSFetcher::run1()
     if ((!schema_state_initialized
          || REACH_TIME_INTERVAL(CS_FETCHER_SCHEMA_CHECK_INTERVAL_US))
         && OB_NOT_NULL(GCTX.schema_service_)) {
-      const int schema_ret = refresh_async_schema_state_(iter_ready);
+      const int schema_ret = refresh_catalog_(iter_ready);
       if (schema_ret == OB_SUCCESS) {
         schema_state_initialized = true;
       } else if (schema_ret != OB_IN_STOP_STATE) {

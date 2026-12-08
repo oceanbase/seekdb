@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 
+#include "rust/table_access.h"
 #include "share/ob_server_struct.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "observer/vector_index/ob_vector_index_async_task.h"
@@ -56,67 +57,39 @@ void ObVectorIndexHistoryTask::do_work()
 
 int ObVectorIndexHistoryTask::clear_history_task()
 {
-  int ret = OB_SUCCESS;
-
-  const int64_t batch_size = OB_VEC_INDEX_TASK_DEL_COUNT_PER_TASK; // 4096
-  int64_t affect_rows = 0;
-  ObMySQLTransaction trans;
-  if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_paused_) {
-    ret = OB_EAGAIN;
+  if (is_paused_) {
+    const int ret = OB_EAGAIN;
     FLOG_INFO("exit timer task once cuz leader switch", KR(ret));
-  } else if (OB_FAIL(trans.start(sql_proxy_))) {
-  } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::clear_history_expire_task_record(batch_size, trans, affect_rows))) {
-  } else {
+    return ret;
   }
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-      ret = OB_SUCC(ret) ? tmp_ret : ret;
-    }
-  }
-  return ret;
+  return table_access::expire_vector_task_history(ObTimeUtility::current_time());
 }
 
 
 // batch move all
 int ObVectorIndexHistoryTask::move_task_to_history_table()
 {
-  int ret = OB_SUCCESS;
-  int64_t batch_size = OB_VEC_INDEX_TASK_MOVE_BATCH_SIZE;
-  int64_t move_rows = batch_size;
-  if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    while (OB_SUCC(ret) && move_rows != 0) {
-      ObMySQLTransaction trans;
-      if (is_paused_) {
-        ret = OB_EAGAIN;
-        FLOG_INFO("exit timer task once cuz leader switch", K(ret));
-      } else if (OB_FAIL(trans.start(sql_proxy_))) {
-      } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::move_task_to_history_table(batch_size, trans, move_rows))) {
-      }
-      if (trans.is_started()) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-          LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-          ret = OB_SUCC(ret) ? tmp_ret : ret;
-        }
-      }
+  size_t moved = 0;
+  do {
+    if (is_paused_) {
+      const int ret = OB_EAGAIN;
+      FLOG_INFO("exit timer task once cuz leader switch", KR(ret));
+      return ret;
     }
-  }
-  return ret;
+    const int ret = table_access::archive_vector_task_batch(moved);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+  } while (moved != 0);
+  return OB_SUCCESS;
 }
 
-int ObVectorIndexHistoryTask::init(common::ObMySQLProxy &sql_proxy)
+int ObVectorIndexHistoryTask::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else {
-    sql_proxy_ = &sql_proxy;
     disable_timeout_check();
     is_inited_ = true;
   }
@@ -135,14 +108,14 @@ void ObVectorIndexHistoryTask::pause()
 
 // ---------------------------------- ObVecAsyncTaskScheduler -----------------------------------------//
 
-int ObVecAsyncTaskScheduler::init(ObMySQLProxy &sql_proxy)
+int ObVecAsyncTaskScheduler::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(timer_.init(
       "VecIdxManager", common::ObMemAttr("VecIdxManager")))) {
-  } else if (OB_FAIL(vec_history_task_.init(sql_proxy))) {
+  } else if (OB_FAIL(vec_history_task_.init())) {
   } else {
     is_inited_ = true;
 
@@ -212,7 +185,7 @@ int ObVecAsyncTaskExector::check_and_set_thread_pool()
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else {
     ObVecIndexAsyncTaskHandler &thread_pool_handle = vector_index_service_->get_vec_async_task_handle();
-    if (0 == index_mgr->get_complete_adapter_map().size()) { // no vector index exists, skip
+    if (0 == index_mgr->get_complete_adapter_count()) { // no vector index exists, skip
     } else {
       common::ObSpinLockGuard init_guard(thread_pool_handle.lock_);
       if (thread_pool_handle.is_inited()) { // no need to init twice
@@ -244,10 +217,17 @@ int ObVecAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
     const int64_t current_task_cnt = ObVecIndexAsyncTaskUtil::get_processing_task_cnt(task_opt);
 
     RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-    FOREACH_X(iter, index_mgr->get_complete_adapter_map(),
-        OB_SUCC(ret) && (task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT)) {
-      ObTabletID tablet_id = iter->first;
-      ObPluginVectorIndexAdaptor *adapter = iter->second;
+    ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+    for (int64_t i = 0;
+         OB_SUCC(ret) && i < adapter_snapshot.size()
+             && task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT;
+         ++i) {
+      ObTabletID tablet_id;
+      ObPluginVectorIndexAdapterGuard adapter_guard;
+      if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
       if (OB_ISNULL(adapter)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (adapter->is_need_async_optimal()) {
@@ -256,7 +236,7 @@ int ObVecAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
         bool inc_new_task = false;
         common::ObCurTraceId::TraceId new_trace_id;
 
-        char *task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObVecIndexAsyncTaskCtx)));
+        char *task_ctx_buf = static_cast<char *>(ob_malloc(sizeof(ObVecIndexAsyncTaskCtx), ObMemAttr("VecIdxATaskCtx")));
         ObVecIndexAsyncTaskCtx* task_ctx = nullptr;
         if (OB_ISNULL(task_ctx_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -278,14 +258,16 @@ int ObVecAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
           task_ctx->task_status_.trace_id_ = new_trace_id;
           task_ctx->task_status_.target_scn_.convert_from_ts(ObTimeUtility::current_time());
 
+          ObVecIndexAsyncTaskCtx *registered_task = task_ctx;
           if (OB_FAIL(task_opt.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-          } else if (inc_new_task && OB_FAIL(task_ctx_array.push_back(task_ctx))) {
+          } else if (inc_new_task && OB_FAIL(task_ctx_array.push_back(registered_task))) {
+            task_opt.del_task_ctx(tablet_id);
           }
         }
         if (OB_FAIL(ret) || !inc_new_task) {
           if (OB_NOT_NULL(task_ctx)) {
             task_ctx->~ObVecIndexAsyncTaskCtx();
-            allocator->free(task_ctx);
+            ob_free(task_ctx);
             task_ctx = nullptr;
           }
         }
@@ -368,41 +350,14 @@ int ObVecTaskManager::create_task()
 int ObVecTaskManager::check_task_status()
 {
   int ret = OB_SUCCESS;
-  ObMySQLProxy *sql_proxy = GCTX.sql_proxy_;
   ObSEArray<int64_t, 4> finished_task;
   ObSEArray<int64_t, 4> tmp_task;
-  if (OB_ISNULL(sql_proxy)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int i = 0; i < task_ids_.count() && OB_SUCC(ret); i++) {
-      ObSqlString sql;
-      ObVecIndexFieldArray filters;
-      ObVecIndexTaskStatusField field;
-      field.field_name_ = "task_id";
-      field.data_.uint_ = task_ids_.at(i);
-      if (OB_FAIL(filters.push_back(field))) {
-      } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::construct_read_task_sql(
-                     OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME, false, false,
-                     filters, *sql_proxy, sql))) {
-      } else {
-        SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-          ObVecIndexTaskStatus task_result;
-          sqlclient::ObMySQLResult* result = nullptr;
-          if (OB_FAIL(sql_proxy->read(res, sql.ptr()))) {
-          } else if (OB_ISNULL(result = res.get_result())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(result->next())) {
-            if (OB_ITER_END == ret) {
-              ret = OB_SUCCESS;
-            } else {
-            }
-          } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::extract_one_task_sql_result(
-                         result, task_result))) {
-          } else if (OB_FAIL(task_result.ret_code_)) {
-          } else if (OB_FAIL(finished_task.push_back(task_result.task_id_))) {
-          }
-        }
-      }
+  for (int64_t i = 0; OB_SUCC(ret) && i < task_ids_.count(); ++i) {
+    const auto id = task_ids_.at(i);
+    bool found = false;
+    if (OB_FAIL(ObVecIndexAsyncTaskUtil::find_finished_task(id, found))) {
+    } else if (found) {
+      ret = finished_task.push_back(id);
     }
   }
 

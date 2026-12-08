@@ -1,0 +1,52 @@
+[package]
+name = "seekdb-rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+default = ["native-network"]
+native-network = ["sql-nio/native-network"]
+native-http = ["dep:http-client"]
+
+[dependencies]
+table-access = { path = "../../catalog/table-access" }
+tmp-file = { path = "../../storage/tmp-file", features = ["cxx"] }
+wal = { path = "../../replication/wal" }
+mvt = { path = "../../libraries/mvt" }
+file-io = { path = "../../storage/file-io", features = ["cxx"] }
+storage-io = { path = "../../storage/storage-io", features = ["cxx"] }
+sql-nio = { path = "../sql-nio", default-features = false }
+logger = { path = "../../runtime/logger" }
+number-parser = { path = "../../libraries/number-parser" }
+config = { path = "../../runtime/config" }
+local = { path = "../../runtime/local" }
+in-process = { path = "../in-process" }
+fulltext = { path = "../../retrieval/fulltext", features = ["cxx"] }
+fulltext-analysis = { path = "../../retrieval/fulltext-analysis", features = ["cxx"] }
+micro-block = { path = "../../storage/micro-block" }
+fulltext-query = { path = "../../retrieval/fulltext-query" }
+sql-parser = { path = "../../sql/parser" }
+sql-command = { path = "../sql-command" }
+sql-scalar = { path = "../../sql/expr", features = ["cxx"] }
+pl-runtime = { path = "../../sql/pl-runtime" }
+sql-binding = { path = "../../sql/binding" }
+sql-session = { path = "../session" }
+regex-engine = { path = "../../libraries/regex-engine" }
+xml-parser = { path = "../../libraries/xml-parser" }
+compression = { path = "../../libraries/compression" }
+crypto = { path = "../../libraries/crypto" }
+spatial-covering = { path = "../../libraries/spatial-covering" }
+uuid-generator = { path = "../../libraries/uuid-generator" }
+json = { path = "../../libraries/json" }
+http-client = { path = "../../runtime/http-client", optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+standby-rpc = { path = "../../replication/standby-rpc" }
+math = { path = "../../libraries/math" }
+vector-kernels = { path = "../../libraries/vector-kernels" }
+vector-engine = { path = "../../retrieval/vector-engine" }
+path-utils = { path = "../../runtime/path-utils" }

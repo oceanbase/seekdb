@@ -20,7 +20,6 @@
 #include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/plan_cache/ob_pcv_set.h"
-#include "sql/plan_cache/ob_values_table_compression.h"
 
 using namespace oceanbase::share::schema;
 using namespace oceanbase::common;
@@ -134,7 +133,6 @@ ObPlanCacheValue::ObPlanCacheValue()
     last_plan_id_(OB_INVALID_ID),
     runtime_schema_version_(OB_INVALID_VERSION),
     sys_schema_version_(OB_INVALID_VERSION),
-    outline_state_(),
     sessid_(OB_INVALID_ID),
     sess_create_time_(0),
     contain_sys_name_table_(false),
@@ -147,7 +145,6 @@ ObPlanCacheValue::ObPlanCacheValue()
     switchover_epoch_(OB_INVALID_VERSION)
 {
   MEMSET(sql_id_, 0, sizeof(sql_id_));
-  MEMSET(format_sql_id_, 0, sizeof(format_sql_id_));
   not_param_index_.set_attr(ObMemAttr("NotParamIdex"));
   neg_param_index_.set_attr(ObMemAttr("NegParamIdex"));
   must_be_positive_idx_.set_attr(ObMemAttr("MustBePosiIdx"));
@@ -178,7 +175,6 @@ int ObPlanCacheValue::init(ObPCVSet *pcv_set, const ObILibCacheObject *cache_obj
   if (OB_SUCC(ret)) {
     switchover_epoch_ = share::server_switchover_epoch();
     pcv_set_ = pcv_set;
-    outline_state_ = plan->get_outline_state();
     sys_schema_version_ = plan->get_sys_schema_version();
     runtime_schema_version_ = plan->get_runtime_schema_version();
     sql_traits_ = pc_ctx.sql_traits_;
@@ -188,7 +184,6 @@ int ObPlanCacheValue::init(ObPCVSet *pcv_set, const ObILibCacheObject *cache_obj
     is_batch_execute_ = pc_ctx.sql_ctx_.is_batch_params_execute();
     has_dynamic_values_table_ = pc_ctx.exec_ctx_.has_dynamic_values_table();
     MEMCPY(sql_id_, pc_ctx.sql_ctx_.sql_id_, sizeof(pc_ctx.sql_ctx_.sql_id_));
-    MEMCPY(format_sql_id_, pc_ctx.sql_ctx_.format_sql_id_, sizeof(pc_ctx.sql_ctx_.format_sql_id_));
     if (OB_FAIL(not_param_index_.add_members2(pc_ctx.not_param_index_))) {
     } else if (OB_FAIL(neg_param_index_.add_members2(pc_ctx.neg_param_index_))) {
     } else if (OB_FAIL(param_charset_type_.assign(pc_ctx.param_charset_type_))) {
@@ -218,38 +213,6 @@ int ObPlanCacheValue::init(ObPCVSet *pcv_set, const ObILibCacheObject *cache_obj
         if (OB_SUCC(ret)) {
           lib::ob_sort(not_param_info_.begin(), not_param_info_.end(),
               [](NotParamInfo &l, NotParamInfo &r) { return (l.idx_  < r.idx_); });
-        }
-      }
-      //deep copy constructed sql
-      if (OB_SUCC(ret)) {
-        ObString outline_signature_str;
-        ObString outline_format_signature_str;
-        if (PC_PS_MODE == pc_ctx.mode_ || PC_PL_MODE == pc_ctx.mode_) {
-          outline_signature_str = pc_ctx.raw_sql_;
-          outline_format_signature_.reset();
-        } else {
-          outline_signature_str = pc_ctx.sql_ctx_.plan_key_.constructed_sql_;
-          outline_format_signature_str = pc_ctx.sql_ctx_.plan_key_.format_sql_;
-        }
-        int64_t size1 = outline_signature_str.get_serialize_size();
-        int64_t size2 = outline_format_signature_str.get_serialize_size();
-        if (0 == size1 || 0 == size2) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          char *buf1 = NULL;
-          char *buf2 = NULL;
-          int64_t pos_s1 = 0;
-          int64_t pos_s2 = 0;
-          if (OB_UNLIKELY(NULL == (buf1 = (char *)pc_alloc_->alloc(size1)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_UNLIKELY(NULL == (buf2 = (char *)pc_alloc_->alloc(size2)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_FAIL(outline_signature_str.serialize(buf1, size1, pos_s1))) {
-          } else if (OB_FAIL(outline_format_signature_str.serialize(buf2, size2, pos_s2))) {
-          } else {
-            outline_signature_.assign_ptr(buf1, static_cast<ObString::obstr_size_t>(pos_s1));
-            outline_format_signature_.assign_ptr(buf2, static_cast<ObString::obstr_size_t>(pos_s2));
-          }
         }
       }
       // Deep-copy the parameterized SQL retained by the cached plan.
@@ -381,10 +344,7 @@ int ObPlanCacheValue::choose_plan(ObPlanCacheCtx &pc_ctx,
   } else if (OB_UNLIKELY(switchover_epoch_ != new_switchover_epoch)) {
     ret = OB_OLD_SCHEMA_VERSION;
     switchover_epoch_ = new_switchover_epoch;
-  } else if (OB_FAIL(check_value_version_for_get(pc_ctx.sql_ctx_.schema_guard_,
-                                                 need_check_schema,
-                                                 schema_array,
-                                                 is_old_version))) {
+  } else if (need_check_schema && OB_FAIL(check_dep_schema_version(schema_array, is_old_version))) {
   } else if (true == is_old_version) {
     ret = OB_OLD_SCHEMA_VERSION;
   }
@@ -392,26 +352,9 @@ int ObPlanCacheValue::choose_plan(ObPlanCacheCtx &pc_ctx,
     //do nothing
   } else {
     ParamStore *params = pc_ctx.fp_result_.cache_params_;
-    //init param store
-    if (OB_LIKELY(pc_ctx.sql_ctx_.is_batch_params_execute())) {
-      if (OB_FAIL(resolve_multi_stmt_params(pc_ctx))) {
-        if (OB_BATCHED_MULTI_STMT_ROLLBACK != ret) {
-        }
-      }
-    } else if (OB_UNLIKELY(pc_ctx.exec_ctx_.has_dynamic_values_table())) {
-      if (OB_FAIL(ObValuesTableCompression::resolve_params_for_values_clause(pc_ctx, stmt_type_,
-                  not_param_info_, param_charset_type_, neg_param_index_, not_param_index_,
-                  must_be_positive_idx_, fmt_int_or_ch_decint_idx_, params))) {
-      }
-    } else if (OB_FAIL(resolver_params(pc_ctx,
-                                       stmt_type_,
-                                       param_charset_type_,
-                                       neg_param_index_,
-                                       not_param_index_,
-                                       must_be_positive_idx_,
-                                       fmt_int_or_ch_decint_idx_,
-                                       pc_ctx.fp_result_.raw_params_,
-                                       params))) {
+    if (!pc_ctx.fp_result_.raw_params_.empty() ||
+        (pc_ctx.sql_ctx_.is_batch_params_execute() && pc_ctx.ab_params_ == nullptr)) {
+      return OB_SQL_PC_NOT_EXIST;
     }
     if (OB_SUCC(ret)) {
       ObPhysicalPlanCtx *phy_ctx = pc_ctx.exec_ctx_.get_physical_plan_ctx();
@@ -475,342 +418,6 @@ int ObPlanCacheValue::choose_plan(ObPlanCacheCtx &pc_ctx,
   }
   return ret;
 }
-// Convert parameterized parameters of fast parser to ObObjParam, used for get plan
-int ObPlanCacheValue::resolver_params(ObPlanCacheCtx &pc_ctx,
-                                      const stmt::StmtType stmt_type,
-                                      const ObIArray<ObCharsetType> &param_charset_type,
-                                      const ObBitSet<> &neg_param_index,
-                                      const ObBitSet<> &not_param_index,
-                                      const ObBitSet<> &must_be_positive_idx,
-                                      const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                      ObIArray<ObPCParam *> &raw_params,
-                                      ParamStore *obj_params)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = pc_ctx.exec_ctx_.get_my_session();
-  ObPhysicalPlanCtx *phy_ctx = pc_ctx.exec_ctx_.get_physical_plan_ctx();
-  const int64_t raw_param_cnt = raw_params.count();
-  ObObjParam value;
-  bool enable_decimal_int = false;
-  bool enable_mysql_compatible_dates = false;
-  if (OB_ISNULL(session) || OB_ISNULL(phy_ctx)) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_PC_LOG(WARN, "invalid argument", K(ret), KP(session), KP(phy_ctx));
-  } else if (obj_params == NULL || PC_PS_MODE == pc_ctx.mode_ || PC_PL_MODE == pc_ctx.mode_) {
-    /* do nothing */
-  } else if (OB_UNLIKELY(raw_param_cnt != param_charset_type.count())) {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_PC_LOG(WARN, "raw_params and param_charset_type count is different", K(ret),
-               K(raw_param_cnt), K(param_charset_type.count()), K(pc_ctx.raw_sql_));
-  } else if (OB_FAIL(ObSQLUtils::check_enable_decimalint(session, enable_decimal_int))) {
-   } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(session, false,
-                          enable_mysql_compatible_dates))) {
-  } else {
-    ObCollationType collation_connection = static_cast<ObCollationType>(session->get_local_collation_connection());
-    (void)obj_params->reserve(raw_param_cnt);
-    for (int64_t i = 0; OB_SUCC(ret) && i < raw_param_cnt; i++) {
-      bool is_param = false;
-      if (OB_FAIL(ObResolverUtils::resolver_param(pc_ctx, *session, phy_ctx->get_param_store_for_update(), stmt_type,
-                  param_charset_type.at(i), neg_param_index, not_param_index, must_be_positive_idx,
-                  fmt_int_or_ch_decint_idx, raw_params.at(i), i, enable_mysql_compatible_dates,
-                  value, is_param, enable_decimal_int))) {
-      } else if (is_param && OB_FAIL(obj_params->push_back(value))) {
-        SQL_PC_LOG(WARN, "fail to push item to array", K(ret));
-      } else {/* do nothing */}
-    }
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::before_resolve_array_params(ObPlanCacheCtx &pc_ctx, int64_t query_num, int64_t param_num, ParamStore *&ab_params)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ab_params = static_cast<ParamStore *>(pc_ctx.allocator_.alloc(sizeof(ParamStore))))) {
-     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(ab_params = new(ab_params)ParamStore(ObWrapperAllocator(pc_ctx.allocator_)))) {
-   // do nothing
-  } else if (OB_FAIL(ObSQLUtils::create_multi_stmt_param_store(pc_ctx.allocator_,
-                                                               query_num,
-                                                               param_num,
-                                                               *ab_params))) {
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::resolve_multi_stmt_params(ObPlanCacheCtx &pc_ctx)
-{
-  int ret = OB_SUCCESS;
-  ParamStore *ab_params = NULL;
-  bool is_valid = true;
-  if (pc_ctx.sql_ctx_.is_do_insert_batch_opt()) {
-    int64_t query_num = pc_ctx.sql_ctx_.get_insert_batch_row_cnt();
-    int64_t param_num = pc_ctx.fp_result_.raw_params_.count() - not_param_info_.count();
-    if (!not_param_info_.empty() &&
-        OB_FAIL(check_insert_multi_values_param(pc_ctx, is_valid))) {
-    } else if (!is_valid) {
-      ret = OB_BATCHED_MULTI_STMT_ROLLBACK;
-    } else if (OB_FAIL(before_resolve_array_params(pc_ctx, query_num, param_num, ab_params))) {
-    } else if (OB_ISNULL(ab_params)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (resolve_insert_multi_values_param(pc_ctx,
-                                                 stmt_type_,
-                                                 param_charset_type_,
-                                                 neg_param_index_,
-                                                 not_param_index_,
-                                                 must_be_positive_idx_,
-                                                 fmt_int_or_ch_decint_idx_,
-                                                 param_num,
-                                                 *ab_params)) {
-
-    } else {
-      pc_ctx.ab_params_ = ab_params;
-    }
-  } else if (!pc_ctx.sql_ctx_.multi_stmt_item_.is_ab_batch_opt()) {
-    int64_t query_num = pc_ctx.multi_stmt_fp_results_.count();
-    int64_t param_num = pc_ctx.fp_result_.raw_params_.count() - not_param_info_.count();
-    // check whether all the values are the same
-    // 1、Create param_store pointer
-    if (!not_param_info_.empty() &&
-        OB_FAIL(check_multi_stmt_not_param_value(pc_ctx.multi_stmt_fp_results_,
-                                                 not_param_info_,
-                                                 is_valid))) {
-    } else if (!is_valid) {
-      ret = OB_BATCHED_MULTI_STMT_ROLLBACK;
-    } else if (OB_FAIL(before_resolve_array_params(pc_ctx, query_num, param_num, ab_params))) {
-    } else if (OB_ISNULL(ab_params)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_multi_stmt_param_type(pc_ctx,
-                                                   stmt_type_,
-                                                   param_charset_type_,
-                                                   neg_param_index_,
-                                                   not_param_index_,
-                                                   must_be_positive_idx_,
-                                                   fmt_int_or_ch_decint_idx_,
-                                                   *ab_params))) {
-    } else {
-      pc_ctx.ab_params_ = ab_params;
-    }
-  }
-
-  return ret;
-}
-
-int ObPlanCacheValue::resolve_insert_multi_values_param(ObPlanCacheCtx &pc_ctx,
-                                                        const stmt::StmtType stmt_type,
-                                                        const ObIArray<ObCharsetType> &param_charset_type,
-                                                        const ObBitSet<> &neg_param_index,
-                                                        const ObBitSet<> &not_param_index,
-                                                        const ObBitSet<> &must_be_positive_idx,
-                                                        const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                                        int64_t params_num,
-                                                        ParamStore &param_store)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc;
-  ObRawParams *raw_param_array = nullptr;
-  ParamStore temp_obj_params((ObWrapperAllocator(tmp_alloc)));
-  ParamStore first_obj_params((ObWrapperAllocator(tmp_alloc)));
-  int64_t query_num = pc_ctx.sql_ctx_.get_insert_batch_row_cnt();
-  for (int64_t i = 0; OB_SUCC(ret) && i < query_num; i++) {
-    raw_param_array = nullptr;
-    temp_obj_params.reuse();
-    if (OB_ISNULL(raw_param_array = pc_ctx.insert_batch_opt_info_.multi_raw_params_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(resolver_params(pc_ctx,
-                                       stmt_type,
-                                       param_charset_type,
-                                       neg_param_index,
-                                       not_param_index,
-                                       must_be_positive_idx,
-                                       fmt_int_or_ch_decint_idx,
-                                       *raw_param_array,
-                                       &temp_obj_params))) {
-    } else {
-    }
-
-    if (OB_SUCC(ret) && i == 0) {
-      if (OB_FAIL(first_obj_params.assign(temp_obj_params))) {
-      }
-      // set type and external type
-      for (int64_t j = 0; OB_SUCC(ret) && j < params_num; j++) {
-        ObSqlArrayObj *array_params = nullptr;
-        if (OB_UNLIKELY(!param_store.at(j).is_ext_sql_array())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(array_params = reinterpret_cast<ObSqlArrayObj*>(param_store.at(j).get_ext()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          array_params->element_.set_meta_type(temp_obj_params.at(j).get_meta());
-          array_params->element_.set_accuracy(temp_obj_params.at(j).get_accuracy());
-        }
-      } // end init accuracy
-    }
-
-    // copy data
-    for (int64_t j = 0; OB_SUCC(ret) && j < params_num; j++) {
-      ObSqlArrayObj *array_params = nullptr;
-      if (OB_UNLIKELY(!param_store.at(j).is_ext_sql_array())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(array_params =
-          reinterpret_cast<ObSqlArrayObj*>(param_store.at(j).get_ext()))
-          || OB_ISNULL(array_params->data_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        array_params->data_[i] = temp_obj_params.at(j);
-      }
-    } // end copy
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::check_multi_stmt_param_type(ObPlanCacheCtx &pc_ctx,
-                                                  stmt::StmtType stmt_type,
-                                                  const ObIArray<ObCharsetType> &param_charset_type,
-                                                  const ObBitSet<> &neg_param_index,
-                                                  const ObBitSet<> &not_param_index,
-                                                  const ObBitSet<> &must_be_positive_idx,
-                                                  const ObBitSet<> &fmt_int_or_ch_decint_idx,
-                                                  ParamStore &param_store)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc;
-  ParamStore temp_obj_params((ObWrapperAllocator(tmp_alloc)));
-  ParamStore first_obj_params((ObWrapperAllocator(tmp_alloc)));
-  int64_t query_num = pc_ctx.multi_stmt_fp_results_.count();
-  int64_t param_num = pc_ctx.fp_result_.raw_params_.count() - not_param_index.num_members();
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < query_num; i++) {
-    temp_obj_params.reuse();
-    if (OB_FAIL(resolver_params(pc_ctx,
-                                stmt_type,
-                                param_charset_type,
-                                neg_param_index,
-                                not_param_index,
-                                must_be_positive_idx,
-                                fmt_int_or_ch_decint_idx,
-                                pc_ctx.multi_stmt_fp_results_.at(i).raw_params_,
-                                &temp_obj_params))) {
-    } else if (i == 0) {
-      ret = first_obj_params.assign(temp_obj_params);
-      // set type and external type
-      for (int64_t j = 0; OB_SUCC(ret) && j < param_num; j++) {
-        ObSqlArrayObj *array_params = nullptr;
-        if (OB_UNLIKELY(!param_store.at(j).is_ext_sql_array())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(array_params = reinterpret_cast<ObSqlArrayObj*>(param_store.at(j).get_ext()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          array_params->element_.set_meta_type(temp_obj_params.at(j).get_meta());
-          array_params->element_.set_accuracy(temp_obj_params.at(j).get_accuracy());
-        }
-      }
-    }
-    // copy data
-    for (int64_t j = 0; OB_SUCC(ret) && j < param_num; j++) {
-      ObSqlArrayObj *array_params = nullptr;
-      if (OB_UNLIKELY(!param_store.at(j).is_ext_sql_array())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(array_params =
-          reinterpret_cast<ObSqlArrayObj*>(param_store.at(j).get_ext()))
-          || OB_ISNULL(array_params->data_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        array_params->data_[i] = temp_obj_params.at(j);
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::check_multi_stmt_not_param_value(
-                              const ObIArray<ObFastParserResult> &multi_stmt_fp_results,
-                              const ObIArray<NotParamInfo> &not_param_info,
-                              bool &is_same)
-{
-  int ret = OB_SUCCESS;
-  is_same = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_same && i < multi_stmt_fp_results.count(); i++) {
-    if (OB_FAIL(check_not_param_value(multi_stmt_fp_results.at(i),
-                                      not_param_info,
-                                      is_same))) {
-    } else { /*do nothing*/ }
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::check_insert_multi_values_param(ObPlanCacheCtx &pc_ctx, bool &is_same)
-{
-  int ret = OB_SUCCESS;
-  ObRawParams *raw_params = nullptr;
-  int64_t count = pc_ctx.insert_batch_opt_info_.multi_raw_params_.count();
-  for (int64_t i = 0; OB_SUCC(ret) && is_same && i < count; i++) {
-    if (OB_ISNULL(raw_params = pc_ctx.insert_batch_opt_info_.multi_raw_params_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_not_param_value(*raw_params,
-                                             pc_ctx.not_param_info_,
-                                             is_same))) {
-    } else { /*do nothing*/ }
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::check_not_param_value(const ObIArray<ObPCParam *> &raw_params,
-                                            const ObIArray<NotParamInfo> &not_param_info,
-                                            bool &is_same)
-{
-  int ret = OB_SUCCESS;
-  const LiteralToken *raw_param = NULL;
-  ObPCParam *pc_param = NULL;
-  is_same = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_same && i < not_param_info.count(); ++i) {
-    if (OB_FAIL(raw_params.at(not_param_info.at(i).idx_, pc_param))) {
-    } else if (OB_ISNULL(pc_param)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (NULL == (raw_param = pc_param->literal_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (0 != not_param_info.at(i).raw_text_.compare(
-        raw_param->source)) {
-      is_same = false;
-      LOG_TRACE("can't match not param info",
-                "raw value", raw_param->source,
-                "cached special value", not_param_info.at(i).raw_text_);
-    } else {
-      LOG_TRACE("match not param info success",
-                "raw value", raw_param->source,
-                "cached special value", not_param_info.at(i).raw_text_);
-    }
-  }
-  return ret;
-}
-
-int ObPlanCacheValue::check_not_param_value(const ObFastParserResult &fp_result,
-                                            const ObIArray<NotParamInfo> &not_param_info,
-                                            bool &is_same)
-{
-  int ret = OB_SUCCESS;
-  const LiteralToken *raw_param = NULL;
-  ObPCParam *pc_param = NULL;
-  is_same = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_same && i < not_param_info.count(); ++i) {
-    if (OB_FAIL(fp_result.raw_params_.at(not_param_info.at(i).idx_, pc_param))) {
-    } else if (OB_ISNULL(pc_param)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (NULL == (raw_param = pc_param->literal_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (0 != not_param_info.at(i).raw_text_.compare(
-        raw_param->source)) {
-      is_same = false;
-      LOG_TRACE("match not param info",
-                "raw value", raw_param->source,
-                "cached special value", not_param_info.at(i).raw_text_);
-    } else {
-      LOG_TRACE("match param info",
-                "raw value", raw_param->source,
-                "cached special value", not_param_info.at(i).raw_text_);
-    }
-  }
-  return ret;
-}
-
 int ObPlanCacheValue::get_one_group_params(int64_t pos, const ParamStore &src_params, ParamStore &dst_params)
 {
   int ret = OB_SUCCESS;
@@ -892,9 +499,7 @@ int ObPlanCacheValue::add_plan(ObPlanCacheObject &plan,
   bool is_multi_stmt_batch = pc_ctx.sql_ctx_.is_batch_params_execute();
   // Check the version of the view and table involved in this SQL cached in pcv,
   // If not the latest, in the plan cache layer this value will be deleted and the plan will be re-added
-  if (OB_FAIL(check_value_version_for_add(plan,
-                                          schema_array,
-                                          is_old_version))) {
+  if (OB_FAIL(check_dep_schema_version(schema_array, is_old_version))) {
   } else if (is_old_version) {
     ret = OB_OLD_SCHEMA_VERSION;
   }
@@ -990,14 +595,6 @@ void ObPlanCacheValue::reset()
       }
     }
 
-    if (NULL != outline_signature_.ptr()) {
-      pc_alloc_->free(outline_signature_.ptr());
-      outline_signature_.reset();
-    }
-    if (NULL != outline_format_signature_.ptr()) {
-      pc_alloc_->free(outline_format_signature_.ptr());
-      outline_format_signature_.reset();
-    }
     if (NULL != constructed_sql_.ptr()) {
       pc_alloc_->free(constructed_sql_.ptr());
       constructed_sql_.reset();
@@ -1013,7 +610,6 @@ void ObPlanCacheValue::reset()
 
   runtime_schema_version_ = OB_INVALID_VERSION;
   sys_schema_version_ = OB_INVALID_VERSION;
-  outline_state_.reset();
   sessid_ = OB_INVALID_ID;
   sess_create_time_ = 0;
   contain_sys_name_table_ = false;
@@ -1033,72 +629,6 @@ void ObPlanCacheValue::reset()
 }
 // Get all plan memory usage under this plan cache value
 
-int ObPlanCacheValue::check_value_version_for_add(const ObPlanCacheObject &cache_obj,
-                                                  const ObIArray<PCVSchemaObj> &schema_array,
-                                                  bool &result)
-{
-  int ret = OB_SUCCESS;
-  result = false;
-  if (OB_FAIL(check_value_version(true/*need_check_schema*/,
-                                  cache_obj.get_outline_state().outline_version_,
-                                  schema_array,
-                                  result))) {
-  } else {
-    // do nothing
-  }
-
-  return ret;
-}
-
-int ObPlanCacheValue::check_value_version_for_get(share::schema::ObSchemaGetterGuard *schema_guard,
-                                                  bool need_check_schema,
-                                                  const ObIArray<PCVSchemaObj> &schema_array,
-                                                  bool &result)
-{
-  int ret = OB_SUCCESS;
-  ObSchemaObjVersion local_outline_version;
-  result = false;
-  if (OB_ISNULL(schema_guard)) {
-    int ret = OB_INVALID_ARGUMENT;
-  } else if (need_check_schema
-             &&OB_FAIL(get_outline_version(*schema_guard,
-                                           local_outline_version))) {
-  } else if (OB_FAIL(check_value_version(need_check_schema,
-                                         local_outline_version,
-                                         schema_array,
-                                         result))) {
-  } else {
-    // do nothing
-  }
-  return ret;
-}
-// Check if the plan is expired logic:
-//1.If :schema changes:
-//    a. Determine if the outline version is expired
-//    b. judge if table version is expired
-//    c. Determine if view version is expired
-//  Otherwise: directly consider step 2
-//2.If :plan is generated by outline, then there is no need to concern whether merge_version changes
-//  Otherwise: judge if merge_version is expired.
-//3. Is the histogram statistics information of the table already expired
-int ObPlanCacheValue::check_value_version(bool need_check_schema,
-                                          const ObSchemaObjVersion &outline_version,
-                                          const ObIArray<PCVSchemaObj> &schema_array,
-                                          bool &is_old_version)
-{
-  int ret = OB_SUCCESS;
-  is_old_version = false;
-  if (need_check_schema) {
-    if (outline_version != outline_state_.outline_version_) {
-      is_old_version = true;
-    } else if (OB_FAIL(check_dep_schema_version(schema_array,
-                                                is_old_version))) {
-    } else {
-      // do nothing
-    }
-  }
-  return ret;
-}
 // Check if table schema version is expired, used when getting plan
 int ObPlanCacheValue::check_dep_schema_version(const ObIArray<PCVSchemaObj> &schema_array,
                                                bool &is_old_version)
@@ -1123,63 +653,6 @@ int ObPlanCacheValue::check_dep_schema_version(const ObIArray<PCVSchemaObj> &sch
     }
   }
 
-  return ret;
-}
-// Check if outline version is expired
-int ObPlanCacheValue::get_outline_version(ObSchemaGetterGuard &schema_guard,
-                                          ObSchemaObjVersion &local_outline_version)
-{
-  int ret = OB_SUCCESS;
-  const ObOutlineInfo *outline_info = NULL;
-  local_outline_version.reset();
-  uint64_t database_id = OB_INVALID_ID;
-  if (OB_ISNULL(pcv_set_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_INVALID_ID == (database_id = pcv_set_->get_key_db_id())
-             || ObLibCacheNameSpace::NS_PRCR == pcv_set_->get_key_namespace()
-             || ObLibCacheNameSpace::NS_SFC == pcv_set_->get_key_namespace()
-             || ObLibCacheNameSpace::NS_PKG == pcv_set_->get_key_namespace()
-             || ObLibCacheNameSpace::NS_ANON == pcv_set_->get_key_namespace()) {
-    //do nothing
-  } else {
-    const ObString &signature = outline_signature_;
-    const ObString &format_signature = outline_format_signature_;
-    // try normal
-    if (OB_FAIL(schema_guard.get_outline_info_with_signature(database_id,
-            signature,
-            false,
-            outline_info))) {
-    } else if (NULL == outline_info && 
-              OB_FAIL(schema_guard.get_outline_info_with_signature(database_id,
-                      format_signature,
-                      true,
-                      outline_info))) {
-        LOG_WARN("failed to get_outline_info", K(database_id), K(signature));
-    // try normal
-    } else if (NULL == outline_info && !ObString::make_string(sql_id_).empty() &&
-              OB_FAIL(schema_guard.get_outline_info_with_sql_id(database_id,
-                      ObString::make_string(sql_id_),
-                      false,
-                      outline_info))) {
-        LOG_WARN("failed to get_outline_info", K(database_id), K(signature));
-    // try format
-    } else if (NULL == outline_info && !ObString::make_string(format_sql_id_).empty() &&
-              OB_FAIL(schema_guard.get_outline_info_with_sql_id(database_id,
-                      ObString::make_string(format_sql_id_),
-                      true,
-                      outline_info))) {
-        LOG_WARN("failed to get_outline_info", K(database_id), K(signature));
-    }
-    if (OB_SUCC(ret)) {
-      if (NULL == outline_info) {
-        // do nothing
-      } else {
-        local_outline_version.object_id_ = outline_info->get_outline_id();
-        local_outline_version.version_ = outline_info->get_schema_version();
-        local_outline_version.object_type_ = DEPENDENCY_OUTLINE;
-      }
-    }
-  }
   return ret;
 }
 // 1. Through matching non-parameterizable constants
@@ -1239,8 +712,7 @@ int ObPlanCacheValue::match(ObPlanCacheCtx &pc_ctx,
       LOG_DEBUG("match", K(not_param_var_[i].idx_), K(not_param_var_[i].ps_param_), KPC(ps_param));
     }
   } else {
-    if (OB_FAIL(check_not_param_value(pc_ctx.fp_result_, not_param_info_, is_same))) {
-    }
+    is_same = not_param_info_.empty();
   }
 
   // check for temp tables and same table

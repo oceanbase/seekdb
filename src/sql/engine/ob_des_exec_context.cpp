@@ -66,12 +66,10 @@ int ObDesExecContext::create_my_session()
   } else if (NULL == session_mgr) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    uint32_t sid = ObSQLSessionInfo::INVALID_SESSID;
-    if (OB_FAIL(session_mgr->create_sessid(sid))) {
-    } else if (OB_FAIL(session_mgr->create_session(sid, my_session_))) {
+    if (OB_FAIL(session_mgr->create_session(my_session_))) {
       my_session_ = NULL;
     } else {
-      free_session_ctx_.sessid_ = sid;
+      free_session_ctx_.sessid_ = my_session_->get_server_sid();
     }
     if (OB_FAIL(ret)) {
       // Fall back to allocator-owned session state if the session manager is full.
@@ -82,9 +80,7 @@ int ObDesExecContext::create_my_session()
         LOG_ERROR("no more memory to create sql session info");
       } else {
         local_session = new (local_session) ObSQLSessionInfo();
-        uint32_t tmp_sid = 0;
-        if (OB_FAIL(session_mgr->create_sessid(tmp_sid))) {
-        } else if (OB_FAIL(local_session->init(tmp_sid, NULL))) {
+        if (OB_FAIL(local_session->init_with_connection_id())) {
           local_session->~ObSQLSessionInfo();
         } else {
           local_session->set_session_manager(session_mgr);

@@ -2747,6 +2747,10 @@ int64_t ObMemtable::dec_write_ref()
 int ObMemtable::try_report_dml_stat_(const int64_t table_id)
 {
   int ret = OB_SUCCESS;
+  auto *report = share::server_service<query::DmlStatReporter>();
+  if (nullptr == report) {
+    return ret;
+  }
   const int64_t current_ts = common::ObClockGenerator::getClock();
   reported_dml_stat_.table_id_ = table_id;  // record the table id for reporting residual dml stat
   if (current_ts - reported_dml_stat_.last_report_time_ > ObReportedDmlStat::REPORT_INTERVAL) {
@@ -2759,7 +2763,7 @@ int ObMemtable::try_report_dml_stat_(const int64_t table_id)
         const int64_t inserted_rows = current_insert_row_cnt - reported_dml_stat_.insert_row_count_;
         const int64_t updated_rows = current_update_row_cnt - reported_dml_stat_.update_row_count_;
         const int64_t deleted_rows = current_delete_row_cnt - reported_dml_stat_.delete_row_count_;
-        if (OB_FAIL(query::ObOptimizerStatService::report_dml_stat(
+        if (OB_FAIL(report(
                 table_id, get_tablet_id().id(),
                 inserted_rows, updated_rows, deleted_rows))) {
         } else {
@@ -2809,14 +2813,15 @@ bool ObMemtable::is_frozen_memtable()
 int ObMemtable::report_residual_dml_stat_()
 {
   int ret = OB_SUCCESS;
-  if (reported_dml_stat_.table_id_ != OB_INVALID_ID) {
+  auto *report = share::server_service<query::DmlStatReporter>();
+  if (nullptr != report && reported_dml_stat_.table_id_ != OB_INVALID_ID) {
     if (mt_stat_.insert_row_count_ > reported_dml_stat_.insert_row_count_ ||
         mt_stat_.update_row_count_ > reported_dml_stat_.update_row_count_ ||
         mt_stat_.delete_row_count_ > reported_dml_stat_.delete_row_count_) {
       const int64_t inserted_rows = mt_stat_.insert_row_count_ - reported_dml_stat_.insert_row_count_;
       const int64_t updated_rows = mt_stat_.update_row_count_ - reported_dml_stat_.update_row_count_;
       const int64_t deleted_rows = mt_stat_.delete_row_count_ - reported_dml_stat_.delete_row_count_;
-      if (OB_FAIL(query::ObOptimizerStatService::report_dml_stat(
+      if (OB_FAIL(report(
               reported_dml_stat_.table_id_, get_tablet_id().id(),
               inserted_rows, updated_rows, deleted_rows))) {
       } else {

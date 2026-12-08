@@ -1,0 +1,60 @@
+CREATE TABLE binding_interval (id INT PRIMARY KEY, happened DATETIME(6), amount INT);
+INSERT INTO binding_interval VALUES (1,'2026-01-01 00:00:00',10),(2,'2026-01-01 00:10:00',20),(3,'2026-01-02',30),(4,'2026-02-02',40),(5,'2026-02-02 00:15:00',50);
+SELECT id,
+SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 DAY PRECEDING) AS daily,
+SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 MONTH PRECEDING) AS monthly
+FROM binding_interval ORDER BY id;
+id	daily	monthly
+1	10	10
+2	30	30
+3	60	60
+4	40	70
+5	90	90
+SELECT id,COUNT(*) OVER (ORDER BY happened DESC RANGE BETWEEN INTERVAL '1-02' YEAR_MONTH PRECEDING AND INTERVAL 1 DAY FOLLOWING) AS c
+FROM binding_interval ORDER BY id;
+id	c
+1	5
+2	5
+3	5
+4	2
+5	2
+SELECT id,LAST_VALUE(amount) OVER (ORDER BY happened RANGE BETWEEN CURRENT ROW AND INTERVAL '0:15' HOUR_MINUTE FOLLOWING) AS a
+FROM binding_interval ORDER BY id;
+id	a
+1	20
+2	20
+3	30
+4	50
+5	50
+SELECT SUM(amount) OVER (RANGE INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+ERROR HY000: Window '<unnamed window>' with RANGE N PRECEDING/FOLLOWING frame requires exactly one ORDER BY expression of numeric or temporal type
+SELECT SUM(amount) OVER (ORDER BY happened ROWS INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+ERROR HY000: Window '<unnamed window>': INTERVAL can only be used with RANGE frames.
+SELECT SUM(amount) OVER (ORDER BY id RANGE INTERVAL 1 DAY PRECEDING) FROM binding_interval;
+ERROR HY000: Window '<unnamed window>' with RANGE frame has ORDER BY expression of numeric type. INTERVAL bound value not allowed.
+SELECT SUM(amount) OVER (ORDER BY happened RANGE 1 PRECEDING) FROM binding_interval;
+ERROR HY000: Window '<unnamed window>' with RANGE frame has ORDER BY expression of datetime type. Only INTERVAL bound value allowed.
+PREPARE binding_interval_ps FROM 'SELECT id,SUM(amount) OVER (ORDER BY happened RANGE INTERVAL ? DAY PRECEDING) AS n FROM binding_interval ORDER BY id';
+SET @binding_days=1;
+EXECUTE binding_interval_ps USING @binding_days;
+id	n
+1	10
+2	30
+3	60
+4	40
+5	90
+SET @binding_days=-1;
+EXECUTE binding_interval_ps USING @binding_days;
+ERROR HY000: frame start or end is negative or NULL or of non-integral type
+DEALLOCATE PREPARE binding_interval_ps;
+CREATE VIEW binding_interval_day AS
+SELECT id,SUM(amount) OVER (ORDER BY happened RANGE INTERVAL 1 DaY PRECEDING) AS n FROM binding_interval;
+SELECT id,n FROM binding_interval_day ORDER BY id;
+id	n
+1	10
+2	30
+3	60
+4	40
+5	90
+DROP VIEW binding_interval_day;
+DROP TABLE binding_interval;

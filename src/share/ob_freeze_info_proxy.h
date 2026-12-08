@@ -117,59 +117,21 @@ struct ObFreezeInfo
   OB_UNIS_VERSION(1);
 };
 
+// Standalone reads use a committed storage snapshot.
+int read_latest_freeze_info(ObFreezeInfo &info);
+int read_freeze_info_since(const SCN &lower, common::ObIArray<ObFreezeInfo> &rows);
+int read_frozen_scn_at_or_before(const SCN &upper, SCN &scn);
+
 class ObFreezeInfoProxy
 {
 public:
-  ObFreezeInfoProxy() {}
-  virtual ~ObFreezeInfoProxy() {}
-
-public:
-  int get_freeze_info(common::ObISQLClient &sql_proxy,
-                      const SCN &frozen_scn,
-                      ObFreezeInfo &frozen_status);
-
-  // not include initial_freeze_info
-  int get_all_freeze_info(common::ObISQLClient &sql_proxy,
-                          common::ObIArray<ObFreezeInfo> &frozen_statuses);
-
-  int get_freeze_info_larger_or_equal_than(
-      common::ObISQLClient &sql_proxy,
-      const SCN &frozen_scn,
-      common::ObIArray<ObFreezeInfo> &frozen_statuses);
-
-
-  // get the maximum frozen_scn which is smaller than or equal to the given @compaction_scn
-  int get_max_frozen_scn_smaller_or_equal_than(
-      common::ObISQLClient &sql_proxy,
-      const SCN &compaction_scn,
-      SCN &max_frozen_scn);
-
-  int set_freeze_info(common::ObISQLClient &sql_proxy,
-                      const ObFreezeInfo &frozen_status);
-
-  // This function will query __all_freeze_info by sql_proxy to get following info:
-  // 1. get min frozen_scn, as @min_frozen_scn
-  // 2. get all frozen status whose frozen_scn is larger than @frozen_scn
-
-  // batch delete freeze info:
-  // frozen_scn <= upper_frozen_scn && frozen_scn > 1
-  int batch_delete(common::ObISQLClient &sql_proxy,
-                   const SCN &upper_frozen_scn);
-
-  // for frozen_status whose frozen_scn is less than @frozen_scn, get the one with biggest frozen_scn
-
-
-  // get frozen_status of max frozen_scn
-  int get_max_freeze_info(common::ObISQLClient &sql_proxy,
-                          ObFreezeInfo &frozen_status);
-
-
+  int get_max_freeze_info(common::ObISQLClient &trans, ObFreezeInfo &info);
+  int get_all_freeze_info(common::ObISQLClient &trans, common::ObIArray<ObFreezeInfo> &rows);
+  int set_freeze_info(common::ObISQLClient &trans, const ObFreezeInfo &info);
+  int batch_delete(common::ObISQLClient &trans, const SCN &upper);
 
 private:
-  
-  int construct_frozen_status_(common::sqlclient::ObMySQLResult &result,
-                               ObFreezeInfo &frozen_status);
-private:
+  int construct_frozen_status_(common::sqlclient::ObMySQLResult &result, ObFreezeInfo &info);
 };
 
 } // end namespace share

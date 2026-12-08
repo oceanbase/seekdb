@@ -35,6 +35,10 @@ class ObTriggerInfo;
 
 namespace sql
 {
+namespace command
+{
+struct TriggerDefinitionAdapter;
+}
 class ObTriggerResolver : public ObStmtResolver
 {
 public:
@@ -55,27 +59,17 @@ public:
                              const ObString &db_name,
                              ObIArray<ObDependencyInfo> &dep_infos);
 private:
-  int resolve_create_trigger_stmt(const peg::Node &parse_node,
-                                  obcall::ObCreateTriggerArg &trigger_arg);
-  int resolve_drop_trigger_stmt(const peg::Node &parse_node,
-                                obcall::ObDropTriggerArg &trigger_arg);
-  int resolve_trigger_source(const peg::Node &parse_node,
-                             obcall::ObCreateTriggerArg &trigger_arg);
-  int resolve_simple_dml_trigger(const peg::Node &parse_node,
-                                 obcall::ObCreateTriggerArg &trigger_arg);
+  friend struct command::TriggerDefinitionAdapter;
   int resolve_trigger_body(const peg::Node &parse_node,
                            obcall::ObCreateTriggerArg &trigger_arg);
-  int resolve_sp_definer(const peg::Node *parse_node,
-                         obcall::ObCreateTriggerArg &trigger_arg);
+  int store_definer(const common::ObString &username, const common::ObString &host, bool explicitly_named,
+      share::schema::ObTriggerInfo &trigger);
   int resolve_schema_name(const peg::Node &parse_node,
                           common::ObString &database_name,
                           common::ObString &schema_name);
   int fill_package_info(share::schema::ObTriggerInfo &trigger_info);
 
   int resolve_base_object(obcall::ObCreateTriggerArg &trigger_arg, bool search_public_schema);
-  int resolve_order_clause(const peg::Node &definition, obcall::ObCreateTriggerArg &trigger_arg);
-  int get_drop_trigger_stmt_table_name(ObDropTriggerStmt *stmt);
-
 private:
   static const common::ObString REF_OLD;
   static const common::ObString REF_NEW;

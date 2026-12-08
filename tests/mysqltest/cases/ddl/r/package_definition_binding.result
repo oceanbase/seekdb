@@ -1,0 +1,47 @@
+CREATE PACKAGE command_package AUTHID CURRENT_USER
+FUNCTION bumped_value(a INT) RETURN INT;
+END command_package//
+CREATE PACKAGE BODY command_package
+FUNCTION bumped_value(a INT) RETURN INT
+BEGIN
+RETURN a + 1;
+END;
+END command_package//
+SELECT command_package.bumped_value(4) AS result;
+result
+5
+CREATE USER package_writer IDENTIFIED BY 'test_password';
+GRANT CREATE ROUTINE ON test.* TO package_writer;
+CREATE OR REPLACE PACKAGE BODY command_package
+FUNCTION bumped_value(a INT) RETURN INT
+BEGIN
+RETURN a + 2;
+END;
+END command_package//
+ERROR 42000: Access denied for user 'package_writer'@'%' to database 'test'
+DROP USER package_writer;
+CREATE OR REPLACE PACKAGE BODY command_package
+FUNCTION bumped_value(a INT) RETURN INT
+BEGIN
+RETURN a + 9;
+END;
+END wrong_label//
+ERROR 42000: no matching label: wrong_label
+SELECT command_package.bumped_value(4) AS result;
+result
+5
+DROP PACKAGE BODY command_package;
+DROP PACKAGE BODY command_package;
+ERROR 42000: PACKAGE BODY 'test.command_package' does not exist
+CREATE PACKAGE BODY command_package
+FUNCTION bumped_value(a INT) RETURN INT
+BEGIN
+RETURN a + 3;
+END;
+END command_package//
+SELECT command_package.bumped_value(4) AS result;
+result
+7
+DROP PACKAGE command_package;
+DROP PACKAGE command_package;
+ERROR 42000: PACKAGE 'test.command_package' does not exist

@@ -1,0 +1,47 @@
+CREATE DATABASE cache_target;
+CREATE TABLE cache_target.evict_marker (id INT PRIMARY KEY, value INT);
+INSERT INTO cache_target.evict_marker VALUES (1, 73);
+USE cache_target;
+SELECT value FROM evict_marker WHERE id = 1;
+value
+73
+SELECT COUNT(*) AS cached_before FROM oceanbase.__all_virtual_plan_stat
+WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%';
+cached_before
+1
+SELECT COUNT(*) AS cached_after FROM oceanbase.__all_virtual_plan_stat
+WHERE OBJECT_STATUS = 0 AND is_in_pc = true AND STATEMENT LIKE 'SELECT value FROM evict_marker%';
+cached_after
+0
+ALTER SYSTEM FLUSH PLAN CACHE NAMESPACE 'CRSR';
+ERROR 0A000: only support lib cache's cache evict by namespace, other type not supported
+ALTER SYSTEM FLUSH LIB CACHE NAMESPACE 'missing_namespace';
+ERROR HY000: Internal error
+ALTER SYSTEM FLUSH PS CACHE SQL_ID '1';
+ERROR 0A000: only support plan cache's fine-grained cache evict, other type not supported
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID '0123456789012345678901234567890123';
+ERROR HY000: Invalid argument
+ALTER SYSTEM FLUSH PLAN CACHE DATABASES 'cache_target';
+ERROR 0A000: flushing cache in database level at coarse flushing not supported
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES 'missing_database';
+ERROR 42000: Unknown database
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES 'test, cache_target ';
+ERROR 42000: Unknown database
+ALTER SYSTEM FLUSH PLAN CACHE SQL_ID 'missing' DATABASES ' test ,cache_target';
+ALTER SYSTEM FLUSH LIB CACHE NAMESPACE 'CRSR';
+ALTER SYSTEM FLUSH SQL PLAN GLOBAL;
+ALTER SYSTEM FLUSH PL CACHE SCHEMA_ID 0;
+ALTER SYSTEM FLUSH PL CACHE SQL_ID '' DATABASES 'cache_target';
+ALTER SYSTEM FLUSH PS CACHE;
+ALTER SYSTEM FLUSH KVCACHE CACHE = 'dict_cache';
+ALTER SYSTEM FLUSH DAG WARNINGS;
+SELECT value FROM evict_marker WHERE id = 1;
+value
+73
+USE test;
+CREATE USER cache_denied IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.* TO cache_denied;
+ALTER SYSTEM FLUSH PLAN CACHE;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+DROP USER cache_denied;
+DROP DATABASE cache_target;

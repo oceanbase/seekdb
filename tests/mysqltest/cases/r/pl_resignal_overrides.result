@@ -1,0 +1,28 @@
+CALL resignal_text();
+ERROR 45003: replacement message
+SHOW WARNINGS;
+Level	Code	Message
+Error	30023	replacement message
+CALL resignal_state();
+ERROR 02000: original message
+SHOW WARNINGS;
+Level	Code	Message
+Error	1643	original message
+CALL resignal_warning(@n);
+Warnings:
+Warning	30024	warning message
+SHOW WARNINGS;
+Level	Code	Message
+Warning	30024	warning message
+SELECT @n;
+@n
+2
+CALL resignal_warning_errno(@n);
+Warnings:
+Warning	30025	warning message
+SHOW WARNINGS;
+Level	Code	Message
+Warning	30025	warning message
+SELECT @n;
+@n
+2

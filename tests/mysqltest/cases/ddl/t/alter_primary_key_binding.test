@@ -1,0 +1,44 @@
+CREATE TABLE apk_with (a INT PRIMARY KEY,b INT NOT NULL);
+INSERT INTO apk_with VALUES(1,10),(2,20);
+--error 1068
+ALTER TABLE apk_with ADD PRIMARY KEY(b);
+--error 1235
+ALTER TABLE apk_with DROP PRIMARY KEY, ADD COLUMN c INT;
+ALTER TABLE apk_with DROP PRIMARY KEY, ADD PRIMARY KEY(b);
+SHOW CREATE TABLE apk_with;
+ALTER TABLE apk_with DROP PRIMARY KEY;
+SELECT a,b FROM apk_with ORDER BY b;
+CREATE TABLE apk_without (a INT NOT NULL,b INT);
+--error 1091
+ALTER TABLE apk_without DROP PRIMARY KEY;
+--error 1091
+ALTER TABLE apk_without DROP PRIMARY KEY,ADD PRIMARY KEY(a);
+--error 1176
+ALTER TABLE apk_without ADD PRIMARY KEY(absent);
+CREATE TABLE apk_heap (a INT PRIMARY KEY,b INT) ORGANIZATION HEAP;
+--error 1235
+ALTER TABLE apk_heap DROP PRIMARY KEY;
+CREATE TABLE apk_implied (a INT PRIMARY KEY,b INT) PARTITION BY KEY() PARTITIONS 2;
+--error 1488
+ALTER TABLE apk_implied DROP PRIMARY KEY;
+CREATE TABLE apk_default_json (a INT NOT NULL,j JSON);
+--error 3152
+ALTER TABLE apk_default_json ADD PRIMARY KEY(j);
+--error 1060
+ALTER TABLE apk_default_json ADD PRIMARY KEY(a,a);
+CREATE TABLE apk_vec_extra (id INT PRIMARY KEY, b INT NOT NULL, v VECTOR(3), VECTOR INDEX vi(v) WITH (distance=l2,type=hnsw,lib=vsag,extra_info_max_size=512));
+INSERT INTO apk_vec_extra VALUES (1, 10, '[1,2,3]');
+--error 1068
+ALTER TABLE apk_vec_extra ADD PRIMARY KEY (b);
+--error 1235
+ALTER TABLE apk_vec_extra DROP PRIMARY KEY, ADD PRIMARY KEY(absent);
+--error 1235
+ALTER TABLE apk_vec_extra DROP PRIMARY KEY, ADD PRIMARY KEY(b);
+SHOW CREATE TABLE apk_vec_extra;
+SELECT id, b, v FROM apk_vec_extra ORDER BY id;
+CREATE TABLE apk_vec_plain (id INT PRIMARY KEY, b INT NOT NULL, v VECTOR(3), VECTOR INDEX vi(v) WITH (distance=l2,type=hnsw,lib=vsag));
+INSERT INTO apk_vec_plain VALUES (1, 10, '[1,2,3]');
+ALTER TABLE apk_vec_plain DROP PRIMARY KEY, ADD PRIMARY KEY(b);
+SHOW CREATE TABLE apk_vec_plain;
+SELECT id, b, v FROM apk_vec_plain ORDER BY id;
+DROP TABLE apk_with,apk_without,apk_heap,apk_implied,apk_default_json,apk_vec_extra,apk_vec_plain;

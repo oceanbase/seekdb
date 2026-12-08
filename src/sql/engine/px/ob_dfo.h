@@ -1043,39 +1043,6 @@ struct ObPxInitSqcResponse
   bool sqc_order_gi_tasks_;
 };
 
-class ObPxWorkerEnvArgs
-{
-public :
-  typedef common::ObCurTraceId::TraceId TraceId;
-  ObPxWorkerEnvArgs () : trace_id_(), log_level_(OB_LOG_LEVEL_NONE),
-                          enqueue_timestamp_(-1), gctx_(nullptr){ }
-
-  virtual ~ObPxWorkerEnvArgs() { }
-
-  ObPxWorkerEnvArgs &operator = (const ObPxWorkerEnvArgs &other) {
-    trace_id_ = other.trace_id_;
-    log_level_ = other.log_level_;
-    enqueue_timestamp_ = other.enqueue_timestamp_;
-    gctx_ = other.gctx_;
-    return *this;
-  }
-
-  void set_trace_id(const TraceId& trace_id) { trace_id_ = trace_id; }
-  const TraceId& get_trace_id() const { return trace_id_; }
-  int8_t get_log_level() const { return log_level_; }
-  void set_log_level(const int8_t log_level) { log_level_ = log_level; }
-  void set_enqueue_timestamp(int64_t v) { enqueue_timestamp_ = v; }
-  int64_t get_enqueue_timestamp() const { return enqueue_timestamp_; }
-  void set_gctx(const share::ObGlobalContext *ctx) { gctx_ = ctx; }
-  const share::ObGlobalContext *get_gctx() { return gctx_; }
-
-private:
-  TraceId trace_id_;
-  uint8_t log_level_;
-  int64_t enqueue_timestamp_;
-  const share::ObGlobalContext *gctx_;
-};
-
 }
 }
 #endif /* __OCEANBASE_SQL_ENGINE_PX_DFO_H__ */

@@ -1,0 +1,42 @@
+CREATE TABLE lb_dup_one (a INT,b VARCHAR(8)) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,'a'),(1,'a')));
+ERROR HY000: Multiple definition of same constant in list partitioning
+CREATE TABLE lb_dup_groups (a INT,b VARCHAR(8) COLLATE utf8mb4_general_ci) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,'a')),PARTITION p1 VALUES IN((1,'A')));
+ERROR HY000: Multiple definition of same constant in list partitioning
+CREATE TABLE lb_null_pair (a INT,b VARCHAR(8)) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((NULL,'a')),PARTITION p1 VALUES IN((NULL,'a')));
+ERROR HY000: Multiple definition of same constant in list partitioning
+CREATE TABLE lb_allowed (a INT,b VARCHAR(8) COLLATE utf8mb4_bin) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,'a')),PARTITION p1 VALUES IN((1,'A'),(2,'a')));
+INSERT INTO lb_allowed VALUES(1,'a'),(1,'A'),(2,'a');
+ALTER TABLE lb_allowed ADD PARTITION (PARTITION p2 VALUES IN((1,'a')));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE lb_allowed ADD PARTITION (PARTITION p2 VALUES IN((3,'a'),(3,'a')));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE lb_allowed ADD PARTITION (PARTITION p2 VALUES IN((3,'a')));
+INSERT INTO lb_allowed VALUES(3,'a');
+SELECT a,b FROM lb_allowed PARTITION(p2);
+a	b
+3	a
+CREATE TABLE lb_default_first (v INT) PARTITION BY LIST(v) (PARTITION pd VALUES IN(DEFAULT),PARTITION p1 VALUES IN(1));
+ERROR 42000: DEFAULT partition must be last partition specified
+CREATE TABLE lb_default_twice (v INT) PARTITION BY LIST(v) (PARTITION pd VALUES IN(DEFAULT),PARTITION pe VALUES IN(DEFAULT));
+ERROR 42000: DEFAULT partition must be last partition specified
+CREATE TABLE lb_default (v INT) PARTITION BY LIST(v) (PARTITION p1 VALUES IN(1),PARTITION pd VALUES IN(DEFAULT));
+ALTER TABLE lb_default ADD PARTITION (PARTITION p2 VALUES IN(2));
+ERROR HY000: cannot add partition when DEFAULT partition exists
+INSERT INTO lb_default VALUES(1),(2),(3);
+SELECT v FROM lb_default PARTITION(pd) ORDER BY v;
+v
+2
+3
+CREATE TABLE lb_sub (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION s0 VALUES IN(1)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION s1 VALUES IN(1)));
+ALTER TABLE lb_sub MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION wrong_values VALUES IN(1));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE lb_sub MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION other_values VALUES IN(2));
+INSERT INTO lb_sub VALUES(1,1),(1,2),(11,1);
+SELECT a,b FROM lb_sub PARTITION(p0) ORDER BY b;
+a	b
+1	1
+1	2
+SELECT a,b FROM lb_sub PARTITION(p1);
+a	b
+11	1
+DROP TABLE lb_allowed,lb_default,lb_sub;

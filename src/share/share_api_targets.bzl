@@ -104,6 +104,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "cluster_metadata_persistence": struct(
         hdrs = [
+            "ob_core_table_cells.h",
             "ob_freeze_info_proxy.h",
             "ob_global_merge_table_operator.h",
             "ob_global_stat_proxy.h",
@@ -175,7 +176,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_ddl_checksum.h",
             "ob_ddl_error_message_table_operator.h",
             "ob_ddl_task_executor.h",
-            "truncate_info/ob_truncate_info_util.h",
         ],
         deps = [
             ":config",
@@ -431,7 +431,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "schema_entities": struct(
         hdrs = [
-            "schema/graph_schema.h",
             "schema/ob_col_desc.h",
             "schema/ob_column_schema.h",
             "schema/ob_constraint.h",
@@ -454,7 +453,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "schema_persistence": struct(
         hdrs = [
-            "schema/graph_sql_service.h",
             "schema/ob_ai_model_sql_service.h",
             "schema/ob_database_sql_service.h",
             "schema/ob_ddl_sql_service.h",
@@ -509,6 +507,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "schema_transaction_control": struct(
         hdrs = [
+            "schema/ddl_operation_version.h",
             "schema/ob_ddl_epoch.h",
         ],
         deps = [
@@ -523,6 +522,10 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "//src/oblib:oblib_foundation",
         ],
     ),
+    "core_table_row": struct(
+        hdrs = ["ob_core_table_row.h"],
+        deps = ["//src/oblib:oblib_foundation"],
+    ),
     "sql_persistence_support": struct(
         hdrs = [
             "ob_core_table_proxy.h",
@@ -531,6 +534,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_sql_client_decorator.h",
         ],
         deps = [
+            ":core_table_row",
             "//src/oblib:oblib_foundation",
         ],
     ),
@@ -563,7 +567,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "tablet/ob_tablet_read_mode.h",
             "tablet/ob_tablet_table_iterator.h",
             "tablet/ob_tablet_table_operator.h",
-            "tablet/ob_tablet_to_table_history_operator.h",
         ],
         deps = [
             ":compaction_runtime",

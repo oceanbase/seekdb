@@ -1,0 +1,19 @@
+CREATE TABLE optimize_binding_a (n INT PRIMARY KEY);
+CREATE TABLE optimize_binding_b (n INT PRIMARY KEY);
+INSERT INTO optimize_binding_a VALUES (1);
+INSERT INTO optimize_binding_b VALUES (2);
+OPTIMIZE TABLE optimize_binding_a, test.optimize_binding_a;
+ERROR 42000: Not unique table/alias: 'optimize_binding_a'
+CREATE USER optimize_binding_reader;
+GRANT SELECT ON test.* TO optimize_binding_reader;
+OPTIMIZE TABLE optimize_binding_a;
+ERROR 42000: INSERT command denied to user 'optimize_binding_reader'@'%' for table 'optimize_binding_a'
+OPTIMIZE TABLE test.optimize_binding_a, optimize_binding_b;
+SELECT n FROM optimize_binding_a;
+n
+1
+SELECT n FROM optimize_binding_b;
+n
+2
+DROP USER optimize_binding_reader;
+DROP TABLE optimize_binding_a, optimize_binding_b;

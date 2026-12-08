@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
-#include "sql/syntax.h"
+#include "sql/routine_display.h"
 #include "sql/engine/expr/ob_expr_mysql_proc_info.h"
 #include "sql/engine/expr/ob_expr_util.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -117,7 +117,7 @@ int ObExprMysqlProcInfo::get_param_list_info(const ObExpr &expr,
   sql::ObExecEnv exec_env;
   ObEvalCtx::TempAllocGuard alloc_guard(ctx);
   ObIAllocator &calc_alloc = alloc_guard.get_allocator();
-  sql::ParsedSql syntax;
+  pl::runtime::RoutineDisplayText text;
 
   OZ (get_routine_info(session, routine_id, routine_info));
   OZ (exec_env.init(routine_info->get_exec_env()));
@@ -125,13 +125,13 @@ int ObExprMysqlProcInfo::get_param_list_info(const ObExpr &expr,
   if (OB_FAIL(ret)) {
   } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
               || routine_info->get_routine_body().prefix_match_ci("function")) {
-    if (OB_FAIL(sql::ObParser(calc_alloc, exec_env.get_sql_mode()).parse_routine_definition(routine_info->get_routine_body(), syntax))) {
+    if (OB_FAIL(sql::read_catalog_routine(routine_info->get_routine_body(), exec_env.get_sql_mode(), text))) {
     }
   }
 
   if (OB_FAIL(ret)) {
-  } else if (nullptr != syntax.statement()) {
-    const ObString param_text = syntax.source(peg::routine_parameter_list(*syntax.statement()));
+  } else if (!text.body.empty()) {
+    const ObString param_text = sql::syntax_text(text.parameters);
     ObString value_str;
     if (OB_FAIL(ob_write_string(
                     calc_alloc,
@@ -176,20 +176,20 @@ int ObExprMysqlProcInfo::get_param_list_info(const ObExpr &expr,
   sql::ObExecEnv exec_env;
   ObEvalCtx::TempAllocGuard alloc_guard(ctx);
   ObIAllocator &calc_alloc = alloc_guard.get_allocator();
-  sql::ParsedSql syntax;
+  pl::runtime::RoutineDisplayText text;
 
   OZ (exec_env.init(exec_env_str));
 
   if (OB_FAIL(ret)) {
   } else if (routine_body.prefix_match_ci("procedure")
               || routine_body.prefix_match_ci("function")) {
-    if (OB_FAIL(sql::ObParser(calc_alloc, exec_env.get_sql_mode()).parse_routine_definition(routine_body, syntax))) {
+    if (OB_FAIL(sql::read_catalog_routine(routine_body, exec_env.get_sql_mode(), text))) {
     }
   }
 
   if (OB_FAIL(ret)) {
-  } else if (nullptr != syntax.statement()) {
-    const ObString param_text = syntax.source(peg::routine_parameter_list(*syntax.statement()));
+  } else if (!text.body.empty()) {
+    const ObString param_text = sql::syntax_text(text.parameters);
     ObString value_str;
     if (OB_FAIL(ob_write_string(
                     calc_alloc,
@@ -301,20 +301,24 @@ int ObExprMysqlProcInfo::get_returns_info(const ObExpr &expr,
   ObIAllocator &calc_alloc = alloc_guard.get_allocator();
   ObSEArray<common::ObString, 4> extended_type_info;
   uint64_t sub_type = static_cast<uint64_t>(common::ObGeoType::GEOTYPEMAX);
-  sql::ParsedSql syntax;
+  pl::runtime::RoutineDisplayText text;
   if (ob_is_geometry_tc(static_cast<ObObjType>(param_type)) ||
       ob_is_enumset_tc(static_cast<ObObjType>(param_type))) {
     sql::ObExecEnv exec_env;
     OZ (exec_env.init(exec_env_str));
-    OZ (sql::ObParser(calc_alloc, exec_env.get_sql_mode()).parse_routine_definition(routine_body, syntax));
+    OZ (sql::read_catalog_routine(routine_body, exec_env.get_sql_mode(), text));
     if (OB_SUCC(ret)) {
-      CK (syntax.statement()->kind() == peg::NodeKind::CreateFunction);
+      CK (text.is_function);
       if (OB_SUCC(ret)) {
-        const auto &return_type = peg::routine_return_type(*syntax.statement());
         if (ob_is_geometry_tc(static_cast<ObObjType>(param_type))) {
-          sub_type = static_cast<uint64_t>(ObResolverUtils::resolve_geometry_type(peg::type_syntax(return_type).geometry));
+          sub_type = text.geometry;
         } else {
-          OZ (ObResolverUtils::resolve_extended_type_info(return_type, calc_alloc, extended_type_info));
+          for (const auto &member : text.enum_members) {
+            if (OB_FAIL(ret)) break;
+            ObString value;
+            OZ (ob_write_string(calc_alloc, sql::syntax_text(member.value), value));
+            OZ (extended_type_info.push_back(value));
+          }
         }
       }
     }
@@ -356,7 +360,7 @@ int ObExprMysqlProcInfo::get_body_info(const ObExpr &expr,
   ObSQLSessionInfo *session = ctx.exec_ctx_.get_my_session();
   
   sql::ObExecEnv exec_env;
-  sql::ParsedSql syntax;
+  pl::runtime::RoutineDisplayText text;
   ObEvalCtx::TempAllocGuard alloc_guard(ctx);
   ObIAllocator &calc_alloc = alloc_guard.get_allocator();
 
@@ -366,13 +370,13 @@ int ObExprMysqlProcInfo::get_body_info(const ObExpr &expr,
   if (OB_FAIL(ret)) {
   } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
               || routine_info->get_routine_body().prefix_match_ci("function")) {
-    if (OB_FAIL(sql::ObParser(calc_alloc, exec_env.get_sql_mode()).parse_routine_definition(routine_info->get_routine_body(), syntax))) {
+    if (OB_FAIL(sql::read_catalog_routine(routine_info->get_routine_body(), exec_env.get_sql_mode(), text))) {
     }
   }
 
   if (OB_FAIL(ret)) {
-  } else if (nullptr != syntax.statement()) {
-    const ObString body_text = syntax.source(peg::routine_body(*syntax.statement()));
+  } else if (!text.body.empty()) {
+    const ObString body_text = sql::syntax_text(text.body);
     ObString value_str;
     OZ (ob_write_string(calc_alloc,
                         ObString(min(OB_MAX_VARCHAR_LENGTH, static_cast<int64_t>(body_text.length())), body_text.ptr()),
@@ -396,7 +400,7 @@ int ObExprMysqlProcInfo::get_body_info(const ObExpr &expr,
   ObSQLSessionInfo *session = ctx.exec_ctx_.get_my_session();
   
   sql::ObExecEnv exec_env;
-  sql::ParsedSql syntax;
+  pl::runtime::RoutineDisplayText text;
   ObEvalCtx::TempAllocGuard alloc_guard(ctx);
   ObIAllocator &calc_alloc = alloc_guard.get_allocator();
 
@@ -405,13 +409,13 @@ int ObExprMysqlProcInfo::get_body_info(const ObExpr &expr,
   if (OB_FAIL(ret)) {
   } else if (routine_body.prefix_match_ci("procedure")
               || routine_body.prefix_match_ci("function")) {
-    if (OB_FAIL(sql::ObParser(calc_alloc, exec_env.get_sql_mode()).parse_routine_definition(routine_body, syntax))) {
+    if (OB_FAIL(sql::read_catalog_routine(routine_body, exec_env.get_sql_mode(), text))) {
     }
   }
 
   if (OB_FAIL(ret)) {
-  } else if (nullptr != syntax.statement()) {
-    const ObString body_text = syntax.source(peg::routine_body(*syntax.statement()));
+  } else if (!text.body.empty()) {
+    const ObString body_text = sql::syntax_text(text.body);
     ObString value_str;
     OZ (ob_write_string(calc_alloc,
                         ObString(min(OB_MAX_VARCHAR_LENGTH, static_cast<int64_t>(body_text.length())), body_text.ptr()),

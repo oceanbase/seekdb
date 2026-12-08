@@ -1,0 +1,79 @@
+CREATE TABLE part_facts_pk (k INT PRIMARY KEY, v INT) PARTITION BY HASH(k) PARTITIONS 2;
+CREATE TABLE part_facts_missing (k INT PRIMARY KEY, v INT) PARTITION BY HASH(v) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+CREATE TABLE part_facts_sequence (k INT, v INT) PARTITION BY HASH(v) PARTITIONS 2;
+CREATE TABLE part_facts_generated (k INT PRIMARY KEY, g INT AS (k+1) STORED) PARTITION BY HASH(g) PARTITIONS 2;
+CREATE TABLE part_facts_generated_missing (k INT PRIMARY KEY, v INT, g INT AS (v+1) STORED) PARTITION BY HASH(g) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+CREATE TABLE part_facts_sub (k INT, v INT, PRIMARY KEY(k,v)) PARTITION BY RANGE(k) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+CREATE TABLE part_facts_sub_missing (k INT PRIMARY KEY, v INT) PARTITION BY RANGE(k) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+INSERT INTO part_facts_pk VALUES (1,10),(2,20);
+INSERT INTO part_facts_sequence VALUES (1,10),(1,20);
+INSERT INTO part_facts_generated(k) VALUES (1),(2);
+INSERT INTO part_facts_sub VALUES (1,10),(11,20);
+SELECT k,v FROM part_facts_pk ORDER BY k;
+k	v
+1	10
+2	20
+SELECT k,v FROM part_facts_sequence ORDER BY k,v;
+k	v
+1	10
+1	20
+SELECT k,g FROM part_facts_generated ORDER BY k;
+k	g
+1	2
+2	3
+SELECT k,v FROM part_facts_sub ORDER BY k;
+k	v
+1	10
+11	20
+SELECT table_name,partition_name,subpartition_name FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name LIKE 'part_facts_%' ORDER BY table_name,partition_ordinal_position,subpartition_ordinal_position;
+table_name	partition_name	subpartition_name
+part_facts_generated	p0	NULL
+part_facts_generated	p1	NULL
+part_facts_pk	p0	NULL
+part_facts_pk	p1	NULL
+part_facts_sequence	p0	NULL
+part_facts_sequence	p1	NULL
+part_facts_sub	p0	p0sp0
+part_facts_sub	p0	p0sp1
+part_facts_sub	p1	p1sp0
+part_facts_sub	p1	p1sp1
+DROP TABLE part_facts_pk,part_facts_sequence,part_facts_generated,part_facts_sub;
+CREATE TABLE part_empty_dep (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY KEY(g,v) PARTITIONS 2;
+CREATE TABLE part_empty_reverse (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY KEY(v,g) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+CREATE TABLE part_empty_sub (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY RANGE(g) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+CREATE TABLE part_alter_rewrite (k INT, v INT, PRIMARY KEY(k,v));
+INSERT INTO part_alter_rewrite VALUES (1,10),(2,20);
+ALTER TABLE part_alter_rewrite PARTITION BY HASH(v) PARTITIONS 2;
+ALTER TABLE part_alter_rewrite DROP PRIMARY KEY, ADD PRIMARY KEY(k);
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+ALTER TABLE part_alter_rewrite DROP PRIMARY KEY, ADD PRIMARY KEY(v,k);
+SELECT k,v FROM part_alter_rewrite ORDER BY k;
+k	v
+1	10
+2	20
+SHOW CREATE TABLE part_alter_rewrite;
+Table	Create Table
+part_alter_rewrite	CREATE TABLE `part_alter_rewrite` (
+  `k` int(11) NOT NULL,
+  `v` int(11) NOT NULL,
+  PRIMARY KEY (`v`, `k`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(v)
+(partition `p0`,
+partition `p1`)
+CREATE TABLE part_alter_bad (k INT PRIMARY KEY, v INT);
+ALTER TABLE part_alter_bad PARTITION BY HASH(v) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+SHOW CREATE TABLE part_alter_bad;
+Table	Create Table
+part_alter_bad	CREATE TABLE `part_alter_bad` (
+  `k` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`k`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE part_empty_dep,part_alter_rewrite,part_alter_bad;

@@ -30,51 +30,38 @@ using namespace transaction::tablelock;
 namespace sql
 {
 
-int ObLockTableExecutor::execute(ObExecContext &ctx,
-                                 ObLockTableStmt &stmt)
+namespace command
+{
+struct TableLockAdapter
+{
+  ObExecContext &execution;
+};
+
+int32_t apply_session_table_locks(TableLockAdapter &ctx, rust::Slice<const SessionTableLockTarget> targets) noexcept
 {
   int ret = OB_SUCCESS;
-  ret = execute_mysql_(ctx, stmt);
+  ObSEArray<data_plane::ObTableLockTarget, 2> locks;
+  for (const auto &target : targets) {
+    const auto mode = target.mode == SessionTableLockMode::Write ? EXCLUSIVE : SHARE;
+    OZ(locks.push_back(data_plane::ObTableLockTarget(target.table_id, mode)));
+  }
+  ObMySQLLockTableExecutor executor;
+  OZ(executor.execute(ctx.execution, locks));
   return ret;
 }
 
-int ObLockTableExecutor::execute_mysql_(ObExecContext &ctx,
-                                        ObLockTableStmt &stmt)
+int32_t release_session_table_locks(TableLockAdapter &ctx) noexcept
 {
-  int ret = OB_SUCCESS;
-  // only execute normally after enable lock_priority configuration, otherwise
-  // it will directly throw OB_SUCCESS, which is an empty implementation
-  if (config::enable_lock_priority()) {
-    switch(stmt.get_lock_stmt_type()) {
-    case ObLockTableStmt::MYSQL_LOCK_TABLE_STMT: {
-      ObMySQLLockTableExecutor executor;
-      ObSEArray<data_plane::ObTableLockTarget, 2> lock_targets;
-      const ObIArray<ObMySQLLockNode> &lock_nodes = stmt.get_mysql_lock_list();
-      for (int64_t i = 0; OB_SUCC(ret) && i < lock_nodes.count(); ++i) {
-        const ObMySQLLockNode &node = lock_nodes.at(i);
-        if (OB_UNLIKELY(!node.is_valid())) {
-          ret = OB_INVALID_ARGUMENT;
-        } else if (OB_FAIL(lock_targets.push_back(data_plane::ObTableLockTarget(
-                       node.table_item_->ref_id_,
-                       static_cast<ObTableLockMode>(node.lock_mode_))))) {
-        }
-      }
-      if (OB_SUCC(ret) && OB_FAIL(executor.execute(ctx, lock_targets))) {
-      }
-      break;
-    }
-    case ObLockTableStmt::MYSQL_UNLOCK_TABLE_STMT: {
-      ObMySQLUnlockTableExecutor executor;
-      if (OB_FAIL(executor.execute(ctx))) {
-      }
-      break;
-    }
-    default: {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    }
-  }
-  return ret;
+  ObMySQLUnlockTableExecutor executor;
+  return executor.execute(ctx.execution);
+}
+} // namespace command
+
+int ObLockTableExecutor::execute(ObExecContext &ctx, ObLockTableStmt &stmt)
+{
+  const auto *request = stmt.request();
+  command::TableLockAdapter adapter{ctx};
+  return request == nullptr ? OB_ERR_UNEXPECTED : request->execute_table_lock(config::enable_lock_priority(), adapter);
 }
 
 } // namespace sql

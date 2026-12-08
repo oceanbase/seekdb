@@ -1,0 +1,57 @@
+CREATE TABLE binding_string_cast (id INT PRIMARY KEY, s VARCHAR(20), b VARBINARY(20));
+INSERT INTO binding_string_cast VALUES (1,'abc',X'6162'),(2,'é猫🙂',X'0000'),(3,NULL,NULL);
+SELECT id,CAST(s AS CHAR(2)) AS c,CAST(s AS CHAR(4) CHARACTER SET utf8mb4) AS u,
+CAST(s AS CHAR(3.5)) AS f FROM binding_string_cast ORDER BY id;
+id	c	u	f
+1	ab	abc	abc
+2	é猫	é猫🙂	é猫🙂
+3	NULL	NULL	NULL
+SELECT id,HEX(CAST(s AS BINARY(5))) AS bytes FROM binding_string_cast ORDER BY id;
+id	bytes
+1	6162630000
+2	C3A9E78CAB
+3	NULL
+CREATE TABLE binding_string_ctas AS
+SELECT CAST(s AS CHAR(512)) AS v,CAST(s AS CHAR(513)) AS t,CAST(b AS BINARY(4)) AS b
+FROM binding_string_cast;
+SELECT column_name,column_type,is_nullable,character_maximum_length,collation_name
+FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='binding_string_ctas'
+ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length	collation_name
+v	varchar(512)	YES	512	utf8mb4_general_ci
+t	text	YES	65535	utf8mb4_general_ci
+b	varbinary(4)	YES	4	NULL
+DROP TABLE binding_string_ctas;
+CREATE VIEW binding_string_v AS SELECT id,CAST(s AS CHAR(4)) AS c,CAST(s AS BINARY(4)) AS b
+FROM binding_string_cast;
+SELECT id,c,HEX(b) AS bytes FROM binding_string_v ORDER BY id;
+id	c	bytes
+1	abc	61626300
+2	é猫🙂	C3A9E78C
+3	NULL	NULL
+DROP VIEW binding_string_v;
+PREPARE binding_string_ps FROM 'SELECT CAST(? AS CHAR(2)) AS c,CAST(? AS BINARY(5)) AS b';
+SET @cast_text='abc', @cast_binary=NULL;
+EXECUTE binding_string_ps USING @cast_text,@cast_binary;
+c	b
+ab	NULL
+SET @cast_text=NULL;
+EXECUTE binding_string_ps USING @cast_text,@cast_binary;
+c	b
+NULL	NULL
+DEALLOCATE PREPARE binding_string_ps;
+SELECT CAST('abc' AS CHAR(3) CHARACTER SET unknown_cs);
+ERROR 42000: Unknown character set
+SELECT CAST('abc' AS CHAR(4294967296));
+ERROR 42000: Display width out of range for column 'cast of char' (max = 4294967295)
+UPDATE binding_string_cast SET s=CAST(s AS CHAR(2)) WHERE id=1;
+ERROR 22007: Incorrect value
+UPDATE binding_string_cast SET s=CAST(s AS CHAR(4)),b=CAST(s AS BINARY(5)) WHERE id=1;
+INSERT INTO binding_string_cast VALUES (4,CAST('ab' AS CHAR(4)),CAST('ab' AS BINARY(4)));
+SELECT id,s,HEX(b) AS bytes FROM binding_string_cast ORDER BY id;
+id	s	bytes
+1	abc	6162630000
+2	é猫🙂	0000
+3	NULL	NULL
+4	ab	61620000
+DROP TABLE binding_string_cast;

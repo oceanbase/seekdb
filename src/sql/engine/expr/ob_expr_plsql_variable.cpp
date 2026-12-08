@@ -107,9 +107,7 @@ int ObExprPLSQLVariable::get_plsql_unit(common::ObObj &result,
   ObString plsql_unit;
   CK (OB_NOT_NULL(pl_context = session_info.get_pl_context()));
   CK (pl_context->is_top_stack());
-  CK (pl_context->get_exec_stack().count() > 0);
-  CK (OB_NOT_NULL(pl_state = pl_context
-    ->get_exec_stack().at(pl_context->get_exec_stack().count() - 1)));
+  CK (OB_NOT_NULL(pl_state = pl_context->get_current_state()));
   if (OB_FAIL(ret)) {
   } else if (0 == plsql_variable.case_compare("PLSQL_UNIT")) {
     if (pl_state->get_function().get_package_name().empty()) {

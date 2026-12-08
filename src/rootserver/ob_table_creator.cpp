@@ -16,8 +16,11 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ob_table_creator.h"
-#include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
-#include <algorithm>
+#include "rootserver/ob_tablet_catalog.h"
+#include "query/session/ob_inner_sql_connection_access.h"
+#include "storage/tx/ob_trans_service.h"
+#include "share/rc/ob_server_runtime.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -62,10 +65,61 @@ int ObTableCreator::init_with_fork_table_info(
 int ObTableCreator::execute()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(tablet_creator_.execute())) {
+  auto *conn = nullptr == trans_ ? nullptr : trans_->get_connection();
+  if (OB_ISNULL(conn)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type,
+          const char *data, int64_t size) {
+        return query::ObInnerSQLConnectionAccess::register_multi_data_source(conn, type, data, size);
+      }))) {
   } else if (tablet_infos_.count() > 0
-             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(trans_, tablet_infos_))) {
+             && OB_FAIL(tablet_catalog::publish_mappings(*trans_, tablet_infos_))) {
     LOG_ERROR("fail to batch update tablet info", KR(ret));
+  }
+  return ret;
+}
+
+int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<transaction::ObTransService>();
+  if (nullptr != trans_ || !tablet_infos_.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else {
+    ret = tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
+      return service->register_mds_into_tx(tx, type, data, size);
+    });
+  }
+  return ret;
+}
+
+int ObTableCreator::execute_native(table_access::EngineStatement &statement, int64_t schema_version)
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<transaction::ObTransService>();
+  if (trans_ != nullptr || service == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+  common::ObSEArray<table_access::TabletMapping, 4> mappings;
+  for (int64_t slot = 0; OB_SUCC(ret) && slot < tablet_infos_.count(); ++slot) {
+    const auto &item = tablet_infos_.at(slot);
+    ret = mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
+  }
+  const rust::Slice<const table_access::TabletMapping> rows(mappings.get_data(), mappings.count());
+  statement.mark_storage_written();
+  if (OB_FAIL(ret)) {
+  } else if (!mappings.empty() && OB_FAIL(table_access::append_tablet_mapping_history(statement, schema_version, rows))) {
+  } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
+        transaction::ObRegisterMdsFlag flag;
+        // The same transaction can write index rows after creating the tablet.
+        // Replay must receive the tablet definition before any of those row records.
+        flag.need_flush_redo_instantly_ = type == transaction::ObTxDataSourceType::CREATE_TABLET_NEW_MDS;
+        return service->register_mds_into_tx(statement.descriptor(), type, data, size, flag);
+      }))) {
+  } else if (!mappings.empty()) {
+    ret = table_access::upsert_tablet_mappings(statement, rows);
   }
   return ret;
 }
@@ -304,11 +358,11 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
         }
       }
     }
-    if (OB_SUCC(ret) && !is_sys_table(table_schema.get_table_id())) {
+    // Native execution writes mapping history using its own EngineStatement.
+    if (OB_SUCC(ret) && trans_ != nullptr && !is_sys_table(table_schema.get_table_id())) {
       int64_t start_time = ObTimeUtility::current_time();
       int64_t schema_version = table_schema.get_schema_version();
-      if (OB_FAIL(share::ObTabletToTableHistoryOperator::create_tablet_to_table_history(
-                         trans_, schema_version, pairs))) {
+      if (OB_FAIL(tablet_catalog::append_history(*trans_, schema_version, pairs))) {
       }
       int64_t end_time = ObTimeUtility::current_time();
       LOG_INFO("finish create_tablet_to_table_history", KR(ret),

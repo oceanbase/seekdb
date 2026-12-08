@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE
+#include "lib/worker.h"
 #include "rust/config.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/schema/ob_schema_struct.h"
@@ -49,21 +50,13 @@ int ObShareUtil::get_server_ip(
 int ObShareUtil::set_default_timeout_ctx(ObTimeoutCtx &ctx, const int64_t default_timeout)
 {
   int ret = OB_SUCCESS;
-  int64_t abs_timeout_ts = OB_INVALID_TIMESTAMP;
-  int64_t ctx_timeout_ts = ctx.get_abs_timeout();
-  int64_t worker_timeout_ts = THIS_WORKER.get_timeout_ts();
-  if (0 < ctx_timeout_ts) {
-    //ctx is already been set, use it
-    abs_timeout_ts = ctx_timeout_ts;
-  } else if (INT64_MAX == worker_timeout_ts) {
-    //if worker's timeout_ts not be set，set to default timeout
-    abs_timeout_ts = ObTimeUtility::current_time() + default_timeout;
-  } else if (0 < worker_timeout_ts) {
-    //use worker's timeout if only it is valid
-    abs_timeout_ts = worker_timeout_ts;
-  } else {
-    //worker's timeout_ts is invalid, set to default timeout
-    abs_timeout_ts = ObTimeUtility::current_time() + default_timeout;
+  int64_t abs_timeout_ts = ctx.get_abs_timeout();
+  if (abs_timeout_ts <= 0) {
+    // A thread without a request worker uses the storage operation default.
+    const int64_t worker_timeout_ts = lib::Worker::deadline_for_thread();
+    abs_timeout_ts = worker_timeout_ts > 0 && worker_timeout_ts < INT64_MAX
+        ? worker_timeout_ts
+        : ObTimeUtility::current_time() + default_timeout;
   }
   if (OB_FAIL(ctx.set_abs_timeout(abs_timeout_ts))) {
   } else if (ctx.is_timeouted()) {

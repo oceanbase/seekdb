@@ -1,0 +1,31 @@
+CREATE TABLE creation_binding_src (id INT PRIMARY KEY, v INT NOT NULL);
+INSERT INTO creation_binding_src VALUES (1, 3), (2, 3), (3, 5);
+CREATE TABLE creation_binding_schema (
+  id INT PRIMARY KEY,
+  value_col INT DEFAULT 11,
+  generated_col INT GENERATED ALWAYS AS (value_col * 2) STORED,
+  CONSTRAINT creation_positive CHECK (value_col > 0)
+);
+INSERT INTO creation_binding_schema (id) VALUES (1);
+SELECT * FROM creation_binding_schema;
+--error 3819
+INSERT INTO creation_binding_schema (id, value_col) VALUES (2, -1);
+CREATE TABLE creation_binding_select AS SELECT id, v FROM creation_binding_src;
+SELECT SUM(v) AS created_sum FROM creation_binding_select;
+CREATE TABLE IF NOT EXISTS creation_binding_select AS SELECT id, 99 AS v FROM creation_binding_src;
+SELECT SUM(v) AS retained_sum FROM creation_binding_select;
+--error 1062
+CREATE TABLE creation_binding_failed (v INT PRIMARY KEY) AS SELECT v FROM creation_binding_src;
+SELECT COUNT(*) AS visible_failed_table FROM information_schema.tables WHERE table_schema = 'test' AND table_name = 'creation_binding_failed';
+SELECT COUNT(*) AS remaining_staging_tables FROM oceanbase.__all_table WHERE LEFT(table_name, 7) = '__ctas_';
+CREATE TABLE creation_binding_ignore (v INT PRIMARY KEY) IGNORE AS SELECT v FROM creation_binding_src;
+SELECT COUNT(*) AS deduplicated_rows FROM creation_binding_ignore;
+CREATE USER creation_binding_read;
+GRANT SELECT ON test.* TO creation_binding_read;
+connect (unauthorized_create,localhost,creation_binding_read,,test,$MASTER_MYPORT);
+--error 1142
+CREATE TABLE creation_binding_denied AS SELECT v FROM creation_binding_src;
+disconnect unauthorized_create;
+connection default;
+DROP USER creation_binding_read;
+DROP TABLE creation_binding_schema, creation_binding_select, creation_binding_ignore, creation_binding_src;

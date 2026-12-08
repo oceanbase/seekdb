@@ -36,6 +36,12 @@
 #include "share/schema/ob_ai_model_mgr.h"
 #include "share/ob_server_status.h"
 
+namespace oceanbase::table_access {
+class CatalogDeltaStorage;
+class CatalogRefreshStorage;
+class JournalReplayStorage;
+}
+
 namespace oceanbase
 {
 namespace common
@@ -81,7 +87,6 @@ struct SchemaKey
     uint64_t routine_type_;
     uint64_t column_priv_id_;
     uint64_t ai_model_id_;
-    uint64_t graph_id_;
   };
   union {
     common::ObString table_name_;
@@ -197,7 +202,6 @@ struct SchemaKey
   {
     return ObColumnPrivIdKey(column_priv_id_);
   }
-  uint64_t get_graph_key() const { return graph_id_; }
   ObAiModelId get_ai_model_key() const
   {
     return ObAiModelId(ai_model_id_);
@@ -320,7 +324,6 @@ public:
   SCHEMA_KEY_FUNC(routine);
   SCHEMA_KEY_FUNC(trigger);
   SCHEMA_KEY_FUNC(ai_model);
-  SCHEMA_KEY_FUNC(graph);
   #undef SCHEMA_KEY_FUNC
 
   struct db_priv_hash_func
@@ -554,7 +557,6 @@ public:
   SCHEMA_KEYS_DEF(sys_variable, SysVariableKeys);
   SCHEMA_KEYS_DEF(mock_fk_parent_table, MockFKParentTableKeys);
   SCHEMA_KEYS_DEF(ai_model, AiModelKeys);
-  SCHEMA_KEYS_DEF(graph, GraphKeys);
   #undef SCHEMA_KEYS_DEF
   typedef common::hash::ObHashSet<SchemaKey, common::hash::NoPthreadDefendMode,
       db_priv_hash_func, db_priv_equal_to> DBPrivKeys;
@@ -630,8 +632,6 @@ public:
     // ai model
     AiModelKeys new_ai_model_keys_;
     AiModelKeys del_ai_model_keys_;
-    GraphKeys new_graph_keys_;
-    GraphKeys del_graph_keys_;
 
     int create(int64_t bucket_size);
 
@@ -658,7 +658,6 @@ public:
     common::ObArray<ObSimpleMockFKParentTableSchema> simple_mock_fk_parent_table_schemas_;
     common::ObArray<ObTableSchema *> non_sys_tables_;
     common::ObArray<ObAiModelSchema> simple_ai_model_schemas_;
-    common::ObArray<GraphSchema> simple_graph_schemas_;
     common::ObArenaAllocator allocator_;
   };
 
@@ -685,7 +684,6 @@ public:
 
   // public utils
   virtual int get_schema_version_in_inner_table(
-    common::ObISQLClient &sql_client,
     const share::schema::ObRefreshSchemaStatus &schema_status,
     int64_t &target_version);
 
@@ -697,6 +695,9 @@ public:
   int get_refresh_schema_info(ObRefreshSchemaInfo &schema_info);
 
 protected:
+  friend class table_access::CatalogDeltaStorage;
+  friend class table_access::CatalogRefreshStorage;
+  friend class table_access::JournalReplayStorage;
   bool check_inner_stat() const;
   int check_stop() const;
   virtual int fallback_schema_mgr(const ObRefreshSchemaStatus &schema_status,
@@ -715,10 +716,7 @@ protected:
 
 
   bool need_construct_aux_infos_(const ObTableSchema &table_schema);
-  int construct_aux_infos_(
-      common::ObISQLClient &sql_client,
-      const share::schema::ObRefreshSchemaStatus &schema_status,
-      ObTableSchema &table_schema);
+  int construct_aux_infos_(ObTableSchema &table_schema);
 private:
   virtual int destroy();
 
@@ -761,14 +759,13 @@ private:
   int refresh_increment_schema(const ObRefreshSchemaStatus &schema_status);
   int refresh_full_schema(const ObRefreshSchemaStatus &schema_status,
                          common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
-  int check_need_refresh_increment_sys_schema_(ObISQLClient &sql_client,
+  int check_need_refresh_increment_sys_schema_(
       const int64_t &local_schema_version,
       int64_t &core_schema_version,
       bool &core_schema_change,
       bool &sys_schema_change);
   int refresh_increment_core_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
       const int64_t &local_schema_version,
       const int64_t &core_schema_version);
   int refresh_increment_sys_schema_(
@@ -779,13 +776,15 @@ private:
       const int64_t &schema_version_in_inner_table);
   int refresh_increment_all_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
+      ObMySQLProxy &sql_client,
       const int64_t &core_schema_version,
       const int64_t &schema_version_in_inner_table,
       const int64_t &local_schema_version,
       ObSchemaMgr *&schema_mgr_for_cache);
+  int apply_catalog_log_window(const ObRefreshSchemaStatus &schema_status,
+      ObMySQLProxy &sql_client, int64_t from, int64_t through, ObSchemaMgr *&schema_mgr_for_cache);
   int refresh_runtime_full_schema(
-      common::ObISQLClient &sql_client,
+      common::ObMySQLProxy &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
       common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
@@ -818,7 +817,6 @@ private:
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(obj_mysql_priv);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(mock_fk_parent_table);
   GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(ai_model);
-  GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE(graph);
 #undef GET_INCREMENT_SCHEMA_KEY_FUNC_DECLARE
 
 
@@ -845,10 +843,14 @@ private:
   APPLY_SCHEMA_TO_CACHE(obj_mysql_priv, ObPrivMgr);
   APPLY_SCHEMA_TO_CACHE(mock_fk_parent_table, ObMockFKParentTableMgr);
   APPLY_SCHEMA_TO_CACHE(ai_model, ObSchemaMgr);
-  APPLY_SCHEMA_TO_CACHE(graph, ObSchemaMgr);
 #undef APPLY_SCHEMA_TO_CACHE
 
   // replay log
+  int replay_catalog_log(
+      const ObSchemaMgr &schema_mgr,
+      const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
+      AllSchemaKeys &schema_keys,
+      bool reverse);
   int replay_log(
       const ObSchemaMgr &schema_mgr,
       const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
@@ -857,7 +859,12 @@ private:
       const ObSchemaMgr &schema_mgr,
       const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
       AllSchemaKeys &schema_keys);
-  int update_schema_mgr(common::ObISQLClient &sql_client,
+  int apply_catalog_keys(common::ObMySQLProxy &sql_client,
+                         const ObRefreshSchemaStatus &schema_status,
+                         ObSchemaMgr &schema_mgr,
+                         int64_t schema_version,
+                         const AllSchemaKeys &keys);
+  int update_schema_mgr(common::ObMySQLProxy &sql_client,
                         const ObRefreshSchemaStatus &schema_status,
                         ObSchemaMgr &schema_mgr,
                         const int64_t schema_version,
@@ -865,14 +872,10 @@ private:
   int add_sys_variable_schemas_to_cache(
       const SysVariableKeys &sys_variable_keys,
       common::ObISQLClient &sql_client);
-  int fetch_increment_schemas(const AllSchemaKeys &all_keys,
-                              const int64_t schema_version,
-                              common::ObISQLClient &sql_client,
-                              AllSimpleIncrementSchema &simple_incre_schemas);
   int fetch_increment_schemas(const ObRefreshSchemaStatus &schema_status,
                               const AllSchemaKeys &all_keys,
                               const int64_t schema_version,
-                              common::ObISQLClient &sql_client,
+                              common::ObMySQLProxy &sql_client,
                               AllSimpleIncrementSchema &simple_incre_schemas);
   int apply_increment_schema_to_cache(const AllSchemaKeys &all_keys,
                                       const AllSimpleIncrementSchema &simple_incre_schemas,
@@ -883,7 +886,6 @@ private:
   int try_fetch_publish_core_schemas(const ObRefreshSchemaStatus &schema_status,
                                      const int64_t core_schema_version,
                                      const int64_t publish_version,
-                                     common::ObISQLClient &sql_client,
                                      bool &core_schema_change);
   int try_fetch_publish_sys_schemas(const ObRefreshSchemaStatus &schema_status,
                                     const int64_t schema_version,
@@ -892,20 +894,17 @@ private:
                                     bool &sys_schema_change,
                                     common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
 
-  int check_core_or_sys_schema_change(common::ObISQLClient &sql_client,
-                                      const ObRefreshSchemaStatus &schema_status,
+  int check_core_or_sys_schema_change(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t core_schema_version,
                                       const int64_t schema_version,
                                       bool &core_schema_change,
                                       bool &sys_schema_change);
   int check_core_schema_change_(
-      ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t core_schema_version,
       bool &core_schema_change);
 
-  virtual int check_sys_schema_change(common::ObISQLClient &sql_client,
-                                      const ObRefreshSchemaStatus &schema_status,
+  virtual int check_sys_schema_change(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t schema_version,
                                       const int64_t new_schema_version,
                                       bool &sys_schema_change);
@@ -926,7 +925,6 @@ protected:
   int add_runtime_schema_to_cache(common::ObISQLClient &sql_client,
                                  const int64_t schema_version);
   int add_sys_variable_schema_to_cache(
-      common::ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version);
   int convert_to_simple_schema(

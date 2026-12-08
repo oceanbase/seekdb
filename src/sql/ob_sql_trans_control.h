@@ -45,8 +45,6 @@ class ObPhysicalPlan;
 class ObPhyOperator;
 class ObStmt;
 class ObSQLSessionInfo;
-class ObIEndTransCallback;
-class ObEndTransAsyncCallback;
 class ObIDASTaskOp;
 
 class TransState
@@ -54,19 +52,15 @@ class TransState
 private:
   /* Two bits represent an action: the low bit indicates whether to execute, the high bit indicates whether it was successful */
   static const uint32_t START_TRANS_EXECUTED_BIT   = (1 << 0);
-  static const uint32_t END_TRANS_EXECUTED_BIT     = (1 << 2);
   static const uint32_t START_STMT_EXECUTED_BIT    = (1 << 4);
   static const uint32_t END_STMT_EXECUTED_BIT      = (1 << 6);
   static const uint32_t START_TRANS_SUCC_BIT       = (1 << 1);
-  static const uint32_t END_TRANS_SUCC_BIT         = (1 << 3);
   static const uint32_t START_STMT_SUCC_BIT        = (1 << 5);
   static const uint32_t END_STMT_SUCC_BIT          = (1 << 7);
   static const uint32_t START_TRANS_EXECUTED_SHIFT = 1;
-  static const uint32_t END_TRANS_EXECUTED_SHIFT   = 3;
   static const uint32_t START_STMT_EXECUTED_SHIFT  = 5;
   static const uint32_t END_STMT_EXECUTED_SHIFT    = 7;
   static const uint32_t START_TRANS_EXECUTED_MASK = (0xFFFFFFFF ^ (0x3 << 0));
-  static const uint32_t END_TRANS_EXECUTED_MASK   = (0xFFFFFFFF ^ (0x3 << 2));
   static const uint32_t START_STMT_EXECUTED_MASK  = (0xFFFFFFFF ^ (0x3 << 4));
   static const uint32_t END_STMT_EXECUTED_MASK    = (0xFFFFFFFF ^ (0x3 << 6));
 public:
@@ -74,8 +68,6 @@ public:
   ~TransState() {}
   void set_start_trans_executed(bool is_succ)
   { state_ = ((state_ | START_TRANS_EXECUTED_BIT) | (is_succ << START_TRANS_EXECUTED_SHIFT)); }
-  void set_end_trans_executed(bool is_succ)
-  { state_ = ((state_ | END_TRANS_EXECUTED_BIT) | (is_succ << END_TRANS_EXECUTED_SHIFT)); }
   void set_start_stmt_executed(bool is_succ)
   { state_ = ((state_ | START_STMT_EXECUTED_BIT) | (is_succ << START_STMT_EXECUTED_SHIFT)); }
   void set_end_stmt_executed(bool is_succ)
@@ -85,23 +77,17 @@ public:
   { state_ = (state_ & START_TRANS_EXECUTED_MASK); }
   void clear_start_stmt_executed()
   { state_ = (state_ & START_STMT_EXECUTED_MASK); }
-  void clear_end_trans_executed()
-  { state_ = (state_ & END_TRANS_EXECUTED_MASK); }
   void clear_end_stmt_executed()
   { state_ = (state_ & END_STMT_EXECUTED_MASK); }
 
   bool is_start_trans_executed() const
   { return state_ & START_TRANS_EXECUTED_BIT; }
-  bool is_end_trans_executed() const
-  { return state_ & END_TRANS_EXECUTED_BIT; }
   bool is_start_stmt_executed() const
   { return state_ & START_STMT_EXECUTED_BIT; }
   bool is_end_stmt_executed() const
   { return state_ & END_STMT_EXECUTED_BIT; }
   bool is_start_trans_success() const
   { return state_ & START_TRANS_SUCC_BIT; }
-  bool is_end_trans_success() const
-  { return state_ & END_TRANS_SUCC_BIT; }
   bool is_start_stmt_success() const
   { return state_ & START_STMT_SUCC_BIT; }
   bool is_end_stmt_success() const
@@ -138,29 +124,24 @@ public:
   static int explicit_end_trans(ObExecContext &exec_ctx, const bool is_rollback, const ObString hint = ObString());
   static int implicit_end_trans(ObExecContext &exec_ctx,
                                 const bool is_rollback,
-                                ObEndTransAsyncCallback *callback = NULL,
                                 bool reset_trans_variable = true);
   static int implicit_end_trans_if_active(ObSQLSessionInfo &session, ObExecContext &ctx,
-                                          bool is_rollback, bool can_async = false);
+                                          bool is_rollback);
   static int end_trans(ObSQLSessionInfo *session,
                        bool &need_disconnect,
-                       TransState &trans_state,
                        const bool is_rollback,
                        const bool is_explicit,
-                       ObEndTransAsyncCallback *callback = NULL,
                        bool reset_trans_variable = true,
                        const ObString hint = ObString());
   static int end_trans_before_cmd_execute(ObSQLSessionInfo &session,
                                           bool &need_disconnect,
-                                          TransState &trans_state,
                                           const int cmd_type);
   static int rollback_trans(ObSQLSessionInfo *session,
                             bool &need_disconnect);
   static int do_end_trans_(ObSQLSessionInfo *session,
                            const bool is_rollback,
                            const bool is_explicit,
-                           const int64_t expire_ts,
-                           ObEndTransAsyncCallback *callback);
+                           const int64_t expire_ts);
   static int start_stmt(ObExecContext &ctx);
   static int get_read_snapshot(ObSQLSessionInfo *session,
                                ObPhysicalPlanCtx *plan_ctx,
@@ -214,7 +195,6 @@ private:
                                          int64_t &trans_timeout_ts);
   static int64_t get_stmt_expire_ts(const ObPhysicalPlanCtx *plan_ctx,
                                            const ObSQLSessionInfo &session);
-  static int inc_session_ref(const ObSQLSessionInfo *session);
   static int acquire_tx_if_need_(data_plane::ObITransactionService *txs, ObSQLSessionInfo &session);
 public:
   /*

@@ -21,7 +21,6 @@
 #include "ob_dtl_utils.h"
 
 using namespace oceanbase::common;
-using namespace oceanbase::omt;
 using namespace oceanbase::sql;
 using namespace oceanbase::sql::dtl;
 

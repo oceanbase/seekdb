@@ -27,64 +27,11 @@ namespace sql
 class ObExecContext;
 class ObAdminZoneStmt;
 
-#define DEF_SIMPLE_EXECUTOR(name)                          \
-  class name##Executor                                     \
-  {                                                        \
-  public:                                                  \
-    name##Executor() {}                                    \
-    virtual ~name##Executor() {}                           \
-    int execute(ObExecContext &ctx, name##Stmt &stmt);     \
-  private:                                                 \
-    DISALLOW_COPY_AND_ASSIGN(name##Executor);              \
-  }
-
-DEF_SIMPLE_EXECUTOR(ObFreeze);
-
-DEF_SIMPLE_EXECUTOR(ObFlushCache);
-
-DEF_SIMPLE_EXECUTOR(ObFlushKVCache);
-
-DEF_SIMPLE_EXECUTOR(ObFlushIlogCache);
-
-DEF_SIMPLE_EXECUTOR(ObFlushDagWarnings);
-
-
-DEF_SIMPLE_EXECUTOR(ObAdminMerge);
-
-
-
-
-DEF_SIMPLE_EXECUTOR(ObRefreshIOCalibraiton);
-
-DEF_SIMPLE_EXECUTOR(ObSwitchRole);
-
-DEF_SIMPLE_EXECUTOR(ObSetConfig);
-
-DEF_SIMPLE_EXECUTOR(ObClearMergeError);
-
-DEF_SIMPLE_EXECUTOR(ObSetTP);
-
-DEF_SIMPLE_EXECUTOR(ObResetConfig);
-
-class ObCancelTaskExecutor
+class RustManagementExecutor
 {
 public:
-  ObCancelTaskExecutor()
-  {
-  }
-  virtual ~ObCancelTaskExecutor()
-  {
-  }
-  int execute(ObExecContext &ctx, ObCancelTaskStmt &stmt);
-
-private:
-  int parse_task_id(const common::ObString &task_id_str, share::ObTaskId &task_id);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCancelTaskExecutor);
+  int execute(ObExecContext &ctx, RustManagementStmt &stmt);
 };
-
-
-#undef DEF_SIMPLE_EXECUTOR
 
 } // end namespace sql
 } // end namespace oceanbase

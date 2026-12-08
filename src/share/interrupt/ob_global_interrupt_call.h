@@ -282,10 +282,6 @@ private:
   ObGlobalInterruptManager() : map_(), is_inited_(false) {};
   ObGlobalInterruptManager(const ObGlobalInterruptManager &) {};
 
-private:
-  static ObGlobalInterruptManager *instance_;
-
-private:
   MAP map_;
   bool is_inited_;
 };

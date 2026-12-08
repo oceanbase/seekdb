@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_datum_rowkey_vector.h"
 #include "ob_imicro_block_reader.h"
+#include "storage/access/ob_index_position.h"
 
 namespace oceanbase
 {
@@ -486,6 +487,38 @@ int ObRowkeyVector::locate_range(
     int64_t &end_idx) const
 {
   int ret = OB_SUCCESS;
+  if (range.has_native_index_order()) {
+    ObStorageDatum datums[4];
+    if (col_cnt_ > ARRAYSIZEOF(datums)) {
+      return OB_NOT_SUPPORTED;
+    }
+    struct VectorView
+    {
+      const ObRowkeyVector &vector;
+      ObDatumRowkey key;
+      int64_t loaded;
+    };
+    VectorView view{*this, ObDatumRowkey(datums, col_cnt_), -1};
+    const auto read = [](void *context, const int64_t position, const int64_t slot, ObStorageDatum &out) {
+      auto &view = *static_cast<VectorView *>(context);
+      int ret = OB_SUCCESS;
+      if (view.loaded != position) {
+        if (OB_FAIL(view.vector.get_rowkey(position, view.key))) {
+        } else {
+          view.loaded = position;
+        }
+      }
+      if (OB_FAIL(ret)) {
+      } else if (slot < 0 || slot >= view.key.get_datum_cnt()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        out = view.key.get_datum(slot);
+      }
+      return ret;
+    };
+    return storage::seek_datum_index_page(&view, read, range, row_cnt_, is_left_border,
+        is_right_border, true, begin_idx, end_idx);
+  }
   if (!is_left_border || range.get_start_key().is_min_rowkey()) {
     begin_idx = 0;
   } else if (OB_FAIL(locate_key(0, row_cnt_, range.get_start_key(), datum_utils, begin_idx))) {

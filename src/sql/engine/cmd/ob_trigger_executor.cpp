@@ -30,98 +30,7 @@ using namespace share::schema;
 
 namespace sql
 {
-int ObCreateTriggerExecutor::execute(ObExecContext &ctx, ObCreateTriggerStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObCreateTriggerArg &arg = stmt.get_trigger_arg();
-  
-  ObString first_stmt;
-  obcall::ObCreateTriggerRes res;
-  OZ (stmt.get_first_stmt(first_stmt));
-  arg.ddl_stmt_str_ = first_stmt;
-  OV (OB_NOT_NULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx)), OB_NOT_INIT);
-  OZ (share::local_ddl_serial_call(
-      [&]{ return ctx.root_command_service().create_trigger_with_res(arg, res); }),
-      GCTX.self_addr());
-  // Here needs to refresh schema, otherwise may not get the latest trigger_info
-  OZ (ObSPIService::force_refresh_schema());
-  CK (OB_NOT_NULL(ctx.get_sql_ctx()));
-  CK (OB_NOT_NULL(ctx.get_sql_ctx()->schema_guard_));
-  CK (OB_NOT_NULL(ctx.get_my_session()));
-  CK (OB_NOT_NULL(ctx.get_sql_proxy()));
-  CK (OB_NOT_NULL(ctx.get_sql_exec_ctx().schema_service_));
-  OZ (ctx.get_sql_exec_ctx().schema_service_->
-      get_runtime_schema_guard(*ctx.get_sql_ctx()->schema_guard_));
-  OZ (analyze_dependencies(*ctx.get_sql_ctx()->schema_guard_,
-                           ctx.get_my_session(),
-                           *ctx.get_plan_cache(),
-                           ctx.get_pl_sql_runtime(),
-                           ctx.get_pl_engine(),
-                           ctx.get_sql_proxy(),
-                           ctx.get_allocator(),
-                           arg));
-  OZ (ctx.get_sql_ctx()->schema_guard_->reset());
-  if (OB_SUCC(ret)) {
-    arg.ddl_stmt_str_.reset();
-    arg.based_schema_object_infos_.reset();
-    OZ (arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.trigger_info_.get_base_object_id(),
-                                                  arg.trigger_info_.is_dml_type() ? TABLE_SCHEMA : USER_SCHEMA,
-                                                  res.table_schema_version_)));
-    OZ (arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.trigger_info_.get_trigger_id(),
-                                                                          TRIGGER_SCHEMA,
-                                                                          res.trigger_schema_version_)));
-    OZ (share::local_ddl_serial_call(
-        [&]{ return ctx.root_command_service().create_trigger_with_res(arg, res); }),
-        GCTX.self_addr());
-    if (OB_ERR_PARALLEL_DDL_CONFLICT == ret) {
-      ret = OB_SUCCESS;
-    }
-  }
-  if(arg.with_if_not_exist_ && ret == OB_ERR_TRIGGER_ALREADY_EXIST) {
-    const ObString &trigger_name = arg.trigger_info_.get_trigger_name();
-    LOG_USER_WARN(OB_ERR_TRIGGER_ALREADY_EXIST, trigger_name.length(), trigger_name.ptr());
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-int ObDropTriggerExecutor::execute(ObExecContext &ctx, ObDropTriggerStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObDropTriggerArg &arg = stmt.get_trigger_arg();
-  ObString first_stmt;
-  OZ (stmt.get_first_stmt(first_stmt));
-  arg.ddl_stmt_str_ = first_stmt;
-  OV (OB_NOT_NULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx)), OB_NOT_INIT);
-  OZ (share::local_ddl_serial_call(
-      [&]{ return ctx.root_command_service().drop_trigger(arg); }),
-      GCTX.self_addr());
-  return ret;
-}
-
-int ObAlterTriggerExecutor::execute(ObExecContext &ctx, ObAlterTriggerStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObAlterTriggerArg &arg = stmt.get_trigger_arg();
-  ObString first_stmt;
-  OZ (stmt.get_first_stmt(first_stmt));
-  if (OB_SUCC(ret)) {
-    arg.ddl_stmt_str_ = first_stmt;
-    OV (OB_NOT_NULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx)), OB_NOT_INIT);
-    if (OB_FAIL(ret)) {
-    } else {
-      OZ (share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().alter_trigger(arg); }),
-          GCTX.self_addr());
-    }
-  }
-  return ret;
-}
-
-int ObCreateTriggerExecutor::analyze_dependencies(ObSchemaGetterGuard &schema_guard,
+static int analyze_dependencies(ObSchemaGetterGuard &schema_guard,
                                                   ObSQLSessionInfo *session_info,
                                                   ObPlanCache &plan_cache,
                                                   ObIPLSqlRuntime *pl_sql_runtime,
@@ -160,6 +69,106 @@ int ObCreateTriggerExecutor::analyze_dependencies(ObSchemaGetterGuard &schema_gu
   }
   return ret;
 }
+
+namespace command
+{
+struct TriggerApplyAdapter
+{
+  ObExecContext &execution;
+  ObCreateTriggerArg *physical;
+  ObString ddl;
+};
+
+static TriggerPublishResult trigger_publication(int ret, const obcall::ObCreateTriggerRes &versions)
+{
+  const auto status = ret == OB_SUCCESS ? TriggerPublishStatus::Applied
+      : ret == OB_ERR_TRIGGER_ALREADY_EXIST ? TriggerPublishStatus::AlreadyExists
+      : ret == OB_ERR_PARALLEL_DDL_CONFLICT ? TriggerPublishStatus::ConcurrentChange
+      : TriggerPublishStatus::Failed;
+  return {status, ret, versions.table_schema_version_, versions.trigger_schema_version_};
+}
+
+TriggerPublishResult publish_trigger(TriggerApplyAdapter &ctx) noexcept
+{
+  obcall::ObCreateTriggerRes versions;
+  ctx.physical->ddl_stmt_str_ = ctx.ddl;
+  const int ret = share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().create_trigger_with_res(*ctx.physical, versions);
+  });
+  return trigger_publication(ret, versions);
+}
+
+TriggerPublishResult analyze_trigger_dependencies(TriggerApplyAdapter &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &execution = ctx.execution;
+  OZ (ObSPIService::force_refresh_schema());
+  CK (OB_NOT_NULL(execution.get_sql_ctx()));
+  CK (OB_NOT_NULL(execution.get_sql_ctx()->schema_guard_));
+  CK (OB_NOT_NULL(execution.get_my_session()));
+  CK (OB_NOT_NULL(execution.get_sql_proxy()));
+  CK (OB_NOT_NULL(execution.get_sql_exec_ctx().schema_service_));
+  OZ (execution.get_sql_exec_ctx().schema_service_->get_runtime_schema_guard(
+      *execution.get_sql_ctx()->schema_guard_));
+  OZ (analyze_dependencies(*execution.get_sql_ctx()->schema_guard_, execution.get_my_session(),
+      *execution.get_plan_cache(), execution.get_pl_sql_runtime(), execution.get_pl_engine(),
+      execution.get_sql_proxy(), execution.get_allocator(), *ctx.physical));
+  OZ (execution.get_sql_ctx()->schema_guard_->reset());
+  return trigger_publication(ret, {});
+}
+
+TriggerPublishResult publish_trigger_dependencies(TriggerApplyAdapter &ctx,
+    int64_t table_version, int64_t trigger_version) noexcept
+{
+  int ret = OB_SUCCESS;
+  obcall::ObCreateTriggerRes result;
+  auto &arg = *ctx.physical;
+  arg.ddl_stmt_str_.reset();
+  arg.based_schema_object_infos_.reset();
+  OZ (arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.trigger_info_.get_base_object_id(),
+      arg.trigger_info_.is_dml_type() ? TABLE_SCHEMA : USER_SCHEMA, table_version)));
+  OZ (arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.trigger_info_.get_trigger_id(),
+      TRIGGER_SCHEMA, trigger_version)));
+  OZ (share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().create_trigger_with_res(arg, result);
+  }));
+  return trigger_publication(ret, result);
+}
+
+int32_t drop_bound_trigger(const TriggerApplyAdapter &ctx, rust::Slice<const uint8_t> database,
+    rust::Slice<const uint8_t> name, bool if_exists) noexcept
+{
+  ObDropTriggerArg arg;
+  arg.trigger_database_ = syntax_text(database);
+  arg.trigger_name_ = syntax_text(name);
+  arg.if_exist_ = if_exists;
+  arg.ddl_stmt_str_ = ctx.ddl;
+  return share::local_ddl_serial_call([&] {
+    return ctx.execution.root_command_service().drop_trigger(arg);
+  });
+}
+} // namespace command
+
+int TriggerMutationExecutor::execute(ObExecContext &ctx, TriggerMutationStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  auto *physical = stmt.get_stmt_type() == stmt::T_CREATE_TRIGGER
+      ? &static_cast<TriggerCreateStmt &>(stmt).physical() : nullptr;
+  command::TriggerApplyAdapter adapter{ctx, physical, {}};
+  if (OB_ISNULL(stmt.request())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(stmt.get_first_stmt(adapter.ddl))) {
+  } else {
+    const auto result = stmt.request()->execute_trigger(adapter);
+    ret = result.code;
+    if (result.already_exists && physical != nullptr) {
+      const auto &name = physical->trigger_info_.get_trigger_name();
+      LOG_USER_WARN(OB_ERR_TRIGGER_ALREADY_EXIST, name.length(), name.ptr());
+    }
+  }
+  return ret;
+}
+
 
 } // namespace sql
 } // namespace oceanbase

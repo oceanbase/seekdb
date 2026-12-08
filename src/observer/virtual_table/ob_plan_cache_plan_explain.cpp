@@ -19,7 +19,7 @@
 #include "ob_plan_cache_plan_explain.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/ob_server_utils.h"
-#include "sql/ob_sql.h"
+#include "sql/plan_cache/ob_plan_cache.h"
 #include "sql/engine/table/ob_table_scan_op.h"
 using namespace oceanbase;
 using namespace oceanbase::observer;

@@ -110,7 +110,6 @@ _SQL_RUNTIME_NON_SHARE_DEPS = [
 ]
 
 _SQL_SEMANTIC_HEADER_PREFIXES = [
-    "engine/prepare/",
     "optimizer/",
     "resolver/prepare/",
 ]
@@ -143,7 +142,6 @@ cc_library(
         "//rust:compression_headers",
         "//rust:config_headers",
         "//src/sql/optimizer:optimizer_public_headers",
-        "//rust:sql_parser_headers",
         "//src/sql/resolver/prepare:resolver_prepare_public_headers",
     ],
     implementation_deps = [
@@ -189,7 +187,6 @@ cc_library(
         ":sql_retrieval_composition_headers",
         ":sql_runtime_interface",
         "//rust:config_headers",
-        "//src/sql/engine/prepare:engine_prepare_internal_headers",
         "//src/sql/optimizer:optimizer_internal_headers",
         "//src/sql/resolver/prepare:resolver_prepare_internal_headers",
     ],
@@ -220,11 +217,15 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//rust:json",
     "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
-    "//rust:sql_parser_headers",
+    "//rust:sql_command_headers",
+    "//rust:fulltext_query_headers",
+    "//rust:sql_scalar_headers",
+    "//rust:pl_runtime_headers",
+    "//rust:sql_binding_headers",
+    "//rust:native_sql_headers",
     ":_textual_sql_map_inputs",
     ":sql_runtime_interface",
     ":sql_runtime_internal_headers",
-    "//src/sql/engine/prepare:engine_prepare",
     "//src/sql/optimizer:optimizer",
     "//src/sql/resolver/prepare:resolver_prepare",
 ] + _SQL_RUNTIME_NON_SHARE_DEPS
@@ -394,6 +395,32 @@ grouped_unity_cc_library(
     tags = ["manual"],
     # Observer's composition root names this archive directly in the final
     # ordered link; it remains unavailable to every other module.
+    visibility = ["//src/observer:__pkg__"],
+)
+
+cc_library(
+    name = "native_engine_access",
+    srcs = ["native_catalog.cpp", "native_transaction.cpp"],
+    implementation_deps = [
+        "//rust:native_sql_headers",
+        "//rust:table_access_headers",
+        "//src/data_plane:data_plane_api_interface",
+        "//src/data_plane:datum_row_interface",
+        "//src/data_plane:table_param_interface",
+        "//src/data_plane:tx_desc_access_interface",
+        "//src/data_plane:tx_read_snapshot_interface",
+        "//src/data_plane:write_flag_interface",
+        "//src/oblib:oblib_common",
+        "//src/oblib:oblib_foundation",
+        "//src/share:_generated_inner_table_headers",
+        "//src/share:cluster_metadata_persistence",
+        "//src/share:runtime_context",
+        "//src/share:schema_model_interface",
+        "//src/share:schema_registry",
+        "//src/share:system_variable_metadata",
+    ],
+    copts = MODULE_CXX_COPTS,
+    tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
 )
 

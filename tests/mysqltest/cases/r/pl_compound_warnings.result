@@ -1,0 +1,16 @@
+CALL condition_warn(@v);
+SELECT @v;
+@v
+111
+CALL condition_error(@v);
+SELECT @v;
+@v
+101
+CALL condition_reset(@v);
+SELECT @v;
+@v
+110
+CALL do_twice(@v);
+SELECT @v;
+@v
+11

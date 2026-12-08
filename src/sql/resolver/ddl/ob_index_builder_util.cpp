@@ -16,11 +16,12 @@
 
 #define USING_LOG_PREFIX SHARE
 #include "ob_index_builder_util.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
+#include "sql/ddl_schema_utils.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/session/ob_local_session_var.h"
 namespace oceanbase
@@ -38,26 +39,100 @@ bool ObIndexBuilderUtil::is_do_create_dense_vec_index(const ObIndexType index_ty
   return share::schema::is_vec_index(index_type) && !share::schema::is_built_in_vec_spiv_index(index_type);
 }
 
+static sql::command::IndexGeneratedColumnFacts read_index_generated_column_facts(const ObColumnSchemaV2 &column)
+{
+  return {
+      column.is_generated_column(),
+      column.is_virtual_generated_column(),
+      column.is_stored_generated_column(),
+      column.is_fulltext_column(),
+      column.is_vec_index_column(),
+      column.is_spatial_generated_column(),
+      column.is_multivalue_generated_column(),
+      column.is_multivalue_generated_array_column(),
+  };
+}
+
+static void apply_index_column_default_cleanup(
+    ObColumnSchemaV2 &column, sql::command::IndexColumnDefaultCleanup cleanup)
+{
+  using Cleanup = sql::command::IndexColumnDefaultCleanup;
+  switch (cleanup) {
+    case Cleanup::Preserve:
+      return;
+    case Cleanup::ClearVirtual:
+      column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+      break;
+    case Cleanup::ClearStored:
+      column.del_column_flag(STORED_GENERATED_COLUMN_FLAG);
+      break;
+    case Cleanup::ClearValue:
+      break;
+  }
+  ObObj value;
+  value.set_null();
+  column.set_cur_default_value(value, column.is_default_expr_v2_column());
+  column.set_orig_default_value(value);
+}
+
 void ObIndexBuilderUtil::del_column_flags_and_default_value(ObColumnSchemaV2 &column)
 {
-  if ((column.is_generated_column() && 
-       !column.is_fulltext_column() &&
-       !column.is_vec_index_column() &&
-       !column.is_spatial_generated_column() && 
-       !column.is_multivalue_generated_column() &&
-       !column.is_multivalue_generated_array_column() &&
-       !column.is_vec_index_column())) {
-    if (column.is_virtual_generated_column()) {
-      column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-    } else if (column.is_stored_generated_column()) {
-      column.del_column_flag(STORED_GENERATED_COLUMN_FLAG);
-    }
-    ObObj obj;
-    obj.set_null();
-    column.set_cur_default_value(obj, column.is_default_expr_v2_column());
-    column.set_orig_default_value(obj);
+  apply_index_column_default_cleanup(column,
+      sql::command::choose_index_column_default_cleanup(read_index_generated_column_facts(column)));
+}
+
+static int normalize_index_column_default(ObColumnSchemaV2 &column)
+{
+  int ret = OB_SUCCESS;
+  ObObj value;
+  if (OB_FAIL(column.set_orig_default_value(value))) {
+  } else if (OB_FAIL(column.set_cur_default_value(value, column.is_default_expr_v2_column()))) {
   }
-  return;
+  return ret;
+}
+
+static int apply_physical_index_column_plan(
+    ObColumnSchemaV2 &column, const ObColumnSchemaV2 &source, ObOrderType order_type,
+    const sql::command::IndexColumnWritePlan &plan)
+{
+  int ret = OB_SUCCESS;
+  column.set_table_id(OB_INVALID_ID);
+  column.set_autoincrement(false);
+  column.set_tbl_part_key_pos(0);
+  column.set_prev_column_id(UINT64_MAX);
+  column.set_next_column_id(UINT64_MAX);
+  if (plan.set_hidden) {
+    column.set_is_hidden(true);
+  }
+
+  apply_index_column_default_cleanup(column, plan.cleanup);
+  column.set_rowkey_position(plan.rowkey_position);
+  column.set_index_position(plan.index_position);
+  if (plan.set_order) {
+    column.set_order_in_rowkey(order_type);
+  }
+  if (plan.mark_storing) {
+    column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
+  }
+  if (plan.copy_spatial_id) {
+    column.set_geo_col_id(source.get_geo_col_id());
+  }
+  if (plan.normalize_auxiliary) {
+    column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+    if (plan.set_word_length) {
+      column.set_data_length(plan.word_length);
+    }
+    column.set_is_hidden(false);
+    ret = normalize_index_column_default(column);
+  }
+  if (plan.normalize_vector) {
+    column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+    column.set_is_hidden(false);
+    if (OB_SUCC(ret)) {
+      ret = normalize_index_column_default(column);
+    }
+  }
+  return ret;
 }
 
 int ObIndexBuilderUtil::add_column(
@@ -70,90 +145,55 @@ int ObIndexBuilderUtil::add_column(
     const bool is_hidden,
     const bool is_specified_storing_col)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == data_column) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_INVALID_INDEX != row_desc.get_idx(
-        data_column->get_table_id(), data_column->get_column_id())) {
-    if (is_index) {
-      ret = OB_ERR_COLUMN_DUPLICATE;
-      const ObString &column_name = data_column->get_column_name_str();
-      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, column_name.length(), column_name.ptr());
-    } else if (is_specified_storing_col) {
-      // is stroing column, and is also user specified.
-      ObColumnSchemaV2 *store_column_schema = table_schema.get_column_schema(data_column->get_column_id());
-      if (OB_ISNULL(store_column_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        store_column_schema->add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
-      }
+  using Action = sql::command::IndexColumnWriteAction;
+  const bool registered = data_column != nullptr
+      && OB_INVALID_INDEX != row_desc.get_idx(data_column->get_table_id(), data_column->get_column_id());
+  const auto action = sql::command::choose_index_column_write(
+      data_column != nullptr, registered, is_index, is_specified_storing_col);
+  switch (action) {
+    case Action::InvalidColumn:
+      return OB_INVALID_ARGUMENT;
+    case Action::DuplicateKey: {
+      const ObString &name = data_column->get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
     }
-  } else if (OB_FAIL(row_desc.add_column_desc(
-          data_column->get_table_id(), data_column->get_column_id()))) {
+    case Action::MarkStoring: {
+      auto *column = table_schema.get_column_schema(data_column->get_column_id());
+      if (column == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      column->add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
+      return OB_SUCCESS;
+    }
+    case Action::KeepExisting:
+      return OB_SUCCESS;
+    case Action::Insert:
+      break;
+  }
+
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(row_desc.add_column_desc(data_column->get_table_id(), data_column->get_column_id()))) {
   } else {
     ObColumnSchemaV2 column;
     if (OB_FAIL(column.assign(*data_column))) {
     } else {
-      column.set_table_id(OB_INVALID_ID);
-      column.set_autoincrement(false);
-      column.set_tbl_part_key_pos(0);
-      column.set_prev_column_id(UINT64_MAX);
-      column.set_next_column_id(UINT64_MAX);
-      if (is_hidden) {
-        column.set_is_hidden(is_hidden);
-      }
-
-      // Generated column of index table's value is generated by data table. Default value
-      // (generated column expression) is not needed, and it introduce failure on global index
-      // partition target lookup (refer columns not exist in index table).
-      // Fulltext column's default value is needed, because we need to set GENERATED_CTXCAT_CASCADE_FLAG
-      // spatial column's default value is needed, because we need to set SPATIAL_INDEX_GENERATED_COLUMN_FLAG
-      // flag by parsing the default value.
-      del_column_flags_and_default_value(column);
-      if (is_rowkey) {
-        column.set_rowkey_position(row_desc.get_column_num());
-        column.set_order_in_rowkey(order_type);
-      } else {
-        column.set_rowkey_position(0);
-      }
-
-      if (is_index) {
-        column.set_index_position(row_desc.get_column_num());
-        column.set_order_in_rowkey(order_type);
-      } else {
-        column.set_index_position(0);
-      }
-      // user specified storing column.
-      if (is_specified_storing_col) {
-        column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
-      }
-      //index column are not auto increment
-      column.set_autoincrement(false);
-
-      if (column.is_spatial_generated_column()) {
-        column.set_geo_col_id(data_column->get_geo_col_id());
-      }
-      if (table_schema.is_fts_index() || (table_schema.is_multivalue_index()) || (table_schema.is_vec_spiv_index())) {
-        ObObj default_value;
-        column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-        if (column.is_word_segment_column()) {
-          const int64_t data_length = MIN(column.get_data_length(), MIN(OB_MAX_ROW_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH));
-          column.set_data_length(data_length);
-        }
-        column.set_is_hidden(false);
-        if (FAILEDx(column.set_orig_default_value(default_value))) {
-        } else if (OB_FAIL(column.set_cur_default_value(default_value, column.is_default_expr_v2_column()))) {
-        }
-      }
-      if (column.is_vec_index_column()) {
-        ObObj default_value;
-        column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-        column.set_is_hidden(false);
-        if (FAILEDx(column.set_orig_default_value(default_value))) {
-        } else if (OB_FAIL(column.set_cur_default_value(default_value, column.is_default_expr_v2_column()))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
+      // The write plan owns scalar attributes only. The clone remains local until add_column.
+      const auto plan = sql::command::plan_physical_index_column_write({
+          read_index_generated_column_facts(column),
+          is_index,
+          is_rowkey,
+          is_hidden,
+          is_specified_storing_col,
+          row_desc.get_column_num(),
+          table_schema.is_fts_index(),
+          table_schema.is_multivalue_index(),
+          table_schema.is_vec_spiv_index(),
+          column.is_word_segment_column(),
+          column.get_data_length(),
+          MIN(OB_MAX_ROW_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH),
+      });
+      if (OB_FAIL(apply_physical_index_column_plan(column, *data_column, order_type, plan))) {
       } else if (OB_FAIL(table_schema.add_column(column))) {
       }
     }
@@ -181,511 +221,590 @@ int ObIndexBuilderUtil::set_shadow_column_info(
   } 
   return ret; 
 }
-int ObIndexBuilderUtil::add_shadow_pks(
-    const ObTableSchema &data_schema,
-    ObRowDesc &row_desc,
-    ObTableSchema &schema,
-    bool check_data_schema /*=true*/)
+}  // namespace share
+
+namespace sql::command
+{
+struct IndexShadowWriter
+{
+  const ObTableSchema &data_schema;
+  ObRowDesc &row_desc;
+  ObTableSchema &schema;
+  ObSEArray<uint64_t, 2> column_ids;
+  ObSEArray<uint64_t, 5> dependencies;
+  ObColumnSchemaV2 draft;
+  // Borrowed from the guarded base schema for the current synchronous Rust step.
+  const ObColumnSchemaV2 *source = nullptr;
+  char shadow_name[OB_MAX_COLUMN_NAME_BUF_LENGTH]{};
+};
+
+IndexShadowSourceCount load_index_shadow_source(IndexShadowWriter &ctx, IndexShadowSource source) noexcept
 {
   int ret = OB_SUCCESS;
-  if (check_data_schema && !data_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const bool is_index_column = false;
-    const bool is_rowkey = true;
-    const ObColumnSchemaV2 *const_data_column = NULL;
-    ObColumnSchemaV2 data_column;
-    const ObRowkeyInfo &rowkey_info = data_schema.get_rowkey_info();
-    const ObPartitionKeyInfo &partition_keys = data_schema.get_partition_key_info();
-    const ObPartitionKeyInfo &subpartition_keys = data_schema.get_subpartition_key_info();
-    char shadow_pk_name[OB_MAX_COLUMN_NAME_BUF_LENGTH];
-    ObSEArray<uint64_t, 2> column_ids;
-    if (data_schema.is_table_without_pk() && schema.is_global_unique_index_table()) {
-      if (partition_keys.is_valid() && OB_FAIL(partition_keys.get_column_ids(column_ids))) {
-      } else if (subpartition_keys.is_valid() && OB_FAIL(subpartition_keys.get_column_ids(column_ids))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(rowkey_info.get_column_ids(column_ids))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-        uint64_t column_id = column_ids.at(i);
-        int n = snprintf(shadow_pk_name, OB_MAX_COLUMN_NAME_BUF_LENGTH, "shadow_pk_%" PRId64, i);
-        if (n < 0 || n > OB_MAX_COLUMN_NAME_LENGTH) {
-          ret = OB_BUF_NOT_ENOUGH;
-          LOG_ERROR("failed to generate shadow_pk_name", K(i), K(n),
-              "buffer size", OB_MAX_COLUMN_NAME_BUF_LENGTH, K(ret));
-        } else if (NULL == (const_data_column = (data_schema.get_column_schema(column_id)))) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-        } else if (const_data_column->is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else {
-          if (OB_FAIL(data_column.assign(*const_data_column))) {
-          } else if (OB_FAIL(set_shadow_column_info(shadow_pk_name, common::OB_MIN_SHADOW_COLUMN_ID + const_data_column->get_column_id(), data_column))) {
-          } else {
-            // primary key(uk2, uk1)
-            if (data_column.get_column_id() > schema.get_max_used_column_id()) {
-              schema.set_max_used_column_id(data_column.get_column_id());
-            }
+  switch (source) {
+    case IndexShadowSource::Partition:
+      ret = ctx.data_schema.get_partition_key_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::Subpartition:
+      ret = ctx.data_schema.get_subpartition_key_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::BaseRowkey:
+      ret = ctx.data_schema.get_rowkey_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::Dependencies:
+      ctx.dependencies.reset();
+      ret = ctx.draft.get_cascaded_column_ids(ctx.dependencies);
+      return {ret, static_cast<size_t>(ctx.dependencies.count())};
+  }
+  return {ret, static_cast<size_t>(ctx.column_ids.count())};
+}
 
-            if (OB_FAIL(add_column(&data_column, is_index_column, is_rowkey,
-                data_column.get_order_in_rowkey(), row_desc, schema, 
-                false /* is_hidden */, false /* is_specified_storing_col */))) {
-            }
-          }
-        }
-      }
-    }
+int32_t prepare_index_shadow_name(IndexShadowWriter &ctx, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  const int length = snprintf(ctx.shadow_name, sizeof(ctx.shadow_name), "shadow_pk_%zu", slot);
+  if (length < 0 || length > OB_MAX_COLUMN_NAME_LENGTH) {
+    ret = OB_BUF_NOT_ENOUGH;
+    LOG_ERROR("failed to generate shadow_pk_name", K(slot), K(length),
+              "buffer size", sizeof(ctx.shadow_name), K(ret));
   }
   return ret;
 }
 
+IndexShadowColumn read_index_shadow_column(IndexShadowWriter &ctx, size_t slot, bool dependency) noexcept
+{
+  const uint64_t id = dependency ? ctx.dependencies.at(slot) : ctx.column_ids.at(slot);
+  ctx.source = ctx.data_schema.get_column_schema(id);
+  IndexShadowColumn result{};
+  if (ctx.source != nullptr) {
+    const auto type = ctx.source->get_data_type();
+    result.found = true;
+    result.id = ctx.source->get_column_id();
+    result.forbid_lob = ctx.source->is_key_forbid_lob();
+    result.extension = ob_is_extend(type);
+    result.json = ob_is_json_tc(type);
+    result.generated = ctx.source->is_generated_column();
+  }
+  return result;
+}
+
+int32_t clone_index_shadow_column(IndexShadowWriter &ctx) noexcept
+{
+  return ctx.draft.assign(*ctx.source);
+}
+
+int32_t set_index_shadow_attributes(IndexShadowWriter &ctx, uint64_t id) noexcept
+{
+  return share::ObIndexBuilderUtil::set_shadow_column_info(ctx.shadow_name, id, ctx.draft);
+}
+
+uint64_t index_shadow_max_column_id(const IndexShadowWriter &ctx) noexcept
+{
+  return ctx.schema.get_max_used_column_id();
+}
+
+void set_index_shadow_max_column_id(IndexShadowWriter &ctx, uint64_t id) noexcept
+{
+  ctx.schema.set_max_used_column_id(id);
+}
+
+bool index_shadow_column_is_registered(const IndexShadowWriter &ctx) noexcept
+{
+  return OB_INVALID_INDEX != ctx.row_desc.get_idx(ctx.source->get_table_id(), ctx.source->get_column_id());
+}
+
+int32_t append_index_shadow_column(IndexShadowWriter &ctx, bool draft, bool rowkey) noexcept
+{
+  const auto &column = draft ? ctx.draft : *ctx.source;
+  return share::ObIndexBuilderUtil::add_column(&column, false, rowkey,
+      column.get_order_in_rowkey(), ctx.row_desc, ctx.schema, false, false);
+}
+
+int32_t index_shadow_error_code(IndexShadowError error) noexcept
+{
+  switch (error) {
+    case IndexShadowError::InvalidDataSchema: return OB_INVALID_ARGUMENT;
+    case IndexShadowError::Unexpected: return OB_ERR_UNEXPECTED;
+    case IndexShadowError::MissingColumn: return OB_ERR_BAD_FIELD_ERROR;
+    case IndexShadowError::WrongColumn: return OB_ERR_WRONG_KEY_COLUMN;
+    case IndexShadowError::Json: return OB_ERR_JSON_USED_AS_KEY;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static IndexShadowLayout index_shadow_layout(const IndexShadowWriter &ctx, bool check_data_schema)
+{
+  return {
+      check_data_schema,
+      !check_data_schema || ctx.data_schema.is_valid(),
+      ctx.data_schema.is_table_without_pk(),
+      ctx.schema.is_global_unique_index_table(),
+      ctx.schema.is_unique_index(),
+      ctx.data_schema.get_partition_key_info().is_valid(),
+      ctx.data_schema.get_subpartition_key_info().is_valid(),
+      common::OB_MIN_SHADOW_COLUMN_ID,
+  };
+}
+}  // namespace sql::command
+
+namespace share
+{
+int ObIndexBuilderUtil::add_shadow_pks(
+    const ObTableSchema &data_schema,
+    ObRowDesc &row_desc,
+    ObTableSchema &schema,
+    bool check_data_schema)
+{
+  sql::command::IndexShadowWriter writer{data_schema, row_desc, schema, {}, {}, {}, nullptr, {}};
+  return sql::command::assemble_unique_index_shadow_keys(
+      writer, sql::command::index_shadow_layout(writer, check_data_schema));
+}
+
 int ObIndexBuilderUtil::add_shadow_partition_keys(
-  const ObTableSchema &data_schema,
-  ObRowDesc &row_desc,
-  ObTableSchema &schema)
+    const ObTableSchema &data_schema,
+    ObRowDesc &row_desc,
+    ObTableSchema &schema)
+{
+  sql::command::IndexShadowWriter writer{data_schema, row_desc, schema, {}, {}, {}, nullptr, {}};
+  return sql::command::assemble_heap_index_partition_keys(
+      writer, sql::command::index_shadow_layout(writer, false));
+}
+}  // namespace share
+
+namespace sql::command
+{
+struct IndexTableColumnWriter
+{
+  const ObCreateIndexArg &arg;
+  const ObTableSchema &data_schema;
+  ObTableSchema &index_schema;
+  ObRowDesc &row_desc;
+  bool check_data_schema;
+  // Only the synchronous append for the current Rust slot uses this catalog pointer.
+  const ObColumnSchemaV2 *column = nullptr;
+  ObString column_name;
+  ObOrderType order = ObOrderType::DESC;
+
+  int finalize(IndexColumnFinalize step);
+};
+
+PhysicalIndexColumn read_physical_index_column(IndexTableColumnWriter &ctx, IndexColumnRole role, size_t slot) noexcept
 {
   int ret = OB_SUCCESS;
-  if (!data_schema.is_table_without_pk()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const bool is_index_column = false;
-    const bool is_rowkey = !schema.is_unique_index();
-    const ObPartitionKeyInfo &partition_keys = data_schema.get_partition_key_info();
-    const ObPartitionKeyInfo &subpartition_keys = data_schema.get_subpartition_key_info();
-    const ObColumnSchemaV2 *const_data_column = NULL;
-    ObColumnSchemaV2 data_column;
-    ObSEArray<uint64_t, 2> column_ids;
-    if (data_schema.is_table_without_pk()) {
-      if (partition_keys.is_valid() && OB_FAIL(partition_keys.get_column_ids(column_ids))) {
-      } else if (subpartition_keys.is_valid() && OB_FAIL(subpartition_keys.get_column_ids(column_ids))) {
-      }
+  ctx.column = nullptr;
+  ctx.column_name.reset();
+  ctx.order = ObOrderType::DESC;
+  switch (role) {
+    case IndexColumnRole::Key: {
+      const auto &key = ctx.arg.index_columns_.at(slot);
+      ctx.column_name = key.column_name_;
+      ctx.order = key.order_type_;
+      break;
     }
-    if (OB_SUCC(ret)) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-        uint64_t column_id = column_ids.at(i);
-        if (NULL == (const_data_column = (data_schema.get_column_schema(column_id)))) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-        } else if (const_data_column->is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else if (ob_is_extend(const_data_column->get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else if (ob_is_json_tc(const_data_column->get_data_type())) {
-          ret = OB_ERR_JSON_USED_AS_KEY;
-        } else {
-          if (OB_FAIL(data_column.assign(*const_data_column))) {
-          } else if (data_column.get_column_id() > schema.get_max_used_column_id()) {
-            schema.set_max_used_column_id(data_column.get_column_id());
-          }
+    case IndexColumnRole::BaseRowkey: {
+      uint64_t id = OB_INVALID_ID;
+      if (OB_FAIL(ctx.data_schema.get_rowkey_info().get_column_id(slot, id))) {
+      } else if (nullptr != (ctx.column = ctx.data_schema.get_column_schema(id))) {
+        ctx.order = ctx.column->get_order_in_rowkey();
+      }
+      break;
+    }
+    case IndexColumnRole::Storing:
+      ctx.column_name = ctx.arg.store_columns_.at(slot);
+      break;
+    case IndexColumnRole::HiddenStoring:
+      ctx.column_name = ctx.arg.hidden_store_columns_.at(slot);
+      break;
+  }
 
-          if (FAILEDx(add_column(&data_column, is_index_column, is_rowkey,
-              data_column.get_order_in_rowkey(), row_desc, schema, 
-              false /* is_hidden */, false /* is_specified_storing_col */))) {
-          } else if (data_column.is_generated_column()) {
-            ObSEArray<uint64_t, 5> cascaded_columns;
-            if (OB_FAIL(data_column.get_cascaded_column_ids(cascaded_columns))) {
-            }
-            // need to add cascaded columns in global index table for the partition key
-            for (int64_t i = 0; OB_SUCC(ret) && i < cascaded_columns.count(); ++i) {
-              uint64_t column_id = cascaded_columns.at(i);
-              const ObColumnSchemaV2 *cascaded_col_schema = data_schema.get_column_schema(column_id);
-              if (OB_ISNULL(cascaded_col_schema)) {
+  if (OB_SUCC(ret) && role != IndexColumnRole::BaseRowkey) {
+    ctx.column = ctx.data_schema.get_column_schema(ctx.column_name);
+  }
+  PhysicalIndexColumn result{};
+  result.code = ret;
+  if (ctx.column != nullptr) {
+    const auto type = ctx.column->get_data_type();
+    result.found = true;
+    result.forbid_lob = ctx.column->is_key_forbid_lob();
+    result.functional = ctx.column->is_func_idx_column();
+    result.extension = ob_is_extend(type);
+    result.json = ob_is_json_tc(type);
+    result.collection = ob_is_collection_sql_type(type);
+    result.geometry = ob_is_geometry_tc(type);
+  }
+  return result;
+}
+
+int32_t append_physical_index_column(IndexTableColumnWriter &ctx, IndexColumnRole role, bool rowkey) noexcept
+{
+  return share::ObIndexBuilderUtil::add_column(ctx.column, role == IndexColumnRole::Key, rowkey,
+      ctx.order, ctx.row_desc, ctx.index_schema, role == IndexColumnRole::HiddenStoring, role == IndexColumnRole::Storing);
+}
+
+int IndexTableColumnWriter::finalize(IndexColumnFinalize step)
+{
+  switch (step) {
+    case IndexColumnFinalize::RecordKeyCounts:
+      index_schema.set_index_column_num(row_desc.get_column_num());
+      index_schema.set_rowkey_column_num(row_desc.get_column_num());
+      return OB_SUCCESS;
+    case IndexColumnFinalize::AppendShadowPrimaryKeys:
+      return share::ObIndexBuilderUtil::add_shadow_pks(data_schema, row_desc, index_schema, check_data_schema);
+    case IndexColumnFinalize::RecordRowkeyCount:
+      index_schema.set_rowkey_column_num(row_desc.get_column_num());
+      return OB_SUCCESS;
+    case IndexColumnFinalize::AppendHeapPartitionKeys:
+      return share::ObIndexBuilderUtil::add_shadow_partition_keys(data_schema, row_desc, index_schema);
+    case IndexColumnFinalize::SortById:
+      return index_schema.sort_column_array_by_column_id();
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int32_t finalize_physical_index_columns(IndexTableColumnWriter &ctx, IndexColumnFinalize step) noexcept
+{
+  return ctx.finalize(step);
+}
+
+int32_t report_physical_index_column_error(const IndexTableColumnWriter &ctx, IndexColumnRole role,
+    IndexColumnDiagnostic diagnostic) noexcept
+{
+  const auto &name = ctx.column_name;
+  switch (diagnostic) {
+    case IndexColumnDiagnostic::MissingKey:
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    case IndexColumnDiagnostic::MissingColumn:
+      return OB_ERR_BAD_FIELD_ERROR;
+    case IndexColumnDiagnostic::WrongColumn:
+      if (role != IndexColumnRole::BaseRowkey) {
+        LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      }
+      return OB_ERR_WRONG_KEY_COLUMN;
+    case IndexColumnDiagnostic::FunctionalLob:
+      return OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
+    case IndexColumnDiagnostic::FunctionalJson:
+      return OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
+    case IndexColumnDiagnostic::Json:
+      if (role != IndexColumnRole::BaseRowkey) {
+        LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, name.length(), name.ptr());
+      }
+      return OB_ERR_JSON_USED_AS_KEY;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+}  // namespace sql::command
+
+namespace share
+{
+int ObIndexBuilderUtil::set_index_table_columns(
+    const ObCreateIndexArg &arg,
+    const ObTableSchema &data_schema,
+    ObTableSchema &index_schema,
+    bool check_data_schema)
+{
+  using namespace sql::command;
+  const auto type = arg.index_type_;
+  const auto route = choose_index_column_route({
+      check_data_schema,
+      data_schema.is_valid(),
+      is_vec_index(type),
+      is_fts_index(type) || is_multivalue_index(type),
+      is_doc_rowkey_aux(type),
+      is_rowkey_doc_aux(type),
+      is_fts_index_aux(type) || is_fts_doc_word_aux(type),
+      is_multivalue_index(type),
+  });
+  switch (route) {
+    case IndexColumnRoute::InvalidDataSchema:
+      return OB_INVALID_ARGUMENT;
+    case IndexColumnRoute::InvalidAuxiliary:
+      return OB_ERR_UNEXPECTED;
+    case IndexColumnRoute::Vector:
+      return ObVecIndexBuilderUtil::set_vec_aux_table_columns(arg, data_schema, index_schema);
+    case IndexColumnRoute::DocRowkey:
+      return ObFtsIndexBuilderUtil::set_fts_doc_rowkey_table_columns(arg, data_schema, index_schema);
+    case IndexColumnRoute::RowkeyDoc:
+      return ObFtsIndexBuilderUtil::set_fts_rowkey_doc_table_columns(arg, data_schema, index_schema);
+    case IndexColumnRoute::Fulltext:
+      return ObFtsIndexBuilderUtil::set_fts_index_table_columns(arg, data_schema, index_schema);
+    case IndexColumnRoute::Multivalue:
+      return ObMulValueIndexBuilderUtil::set_multivalue_index_table_columns(arg, data_schema, index_schema);
+    case IndexColumnRoute::Ordinary: {
+      int ret = OB_SUCCESS;
+      HEAP_VAR(ObRowDesc, row_desc) {
+        IndexTableColumnWriter writer{arg, data_schema, index_schema, row_desc, check_data_schema, nullptr, {}, ObOrderType::DESC};
+        ret = assemble_ordinary_index_columns(writer, {
+            index_schema.is_unique_index(),
+            data_schema.is_table_without_pk(),
+            index_schema.is_global_index_table(),
+            static_cast<size_t>(arg.index_columns_.count()),
+            static_cast<size_t>(data_schema.get_rowkey_info().get_size()),
+            static_cast<size_t>(arg.store_columns_.count()),
+            static_cast<size_t>(arg.hidden_store_columns_.count()),
+        });
+      }
+      return ret;
+    }
+  }
+  return OB_ERR_UNEXPECTED;
+}
+}  // namespace share
+
+namespace sql::command
+{
+struct IndexKeyStorageWriter
+{
+  ObCreateIndexArg &arg;
+  ObTableSchema &data_schema;
+  ObIAllocator &allocator;
+  ObIArray<ObColumnSchemaV2 *> &generated_columns;
+  ObSEArray<ObColumnSchemaV2 *, 2> spatial_columns;
+
+  int apply(IndexKeyStorageWrite step);
+};
+
+int IndexKeyStorageWriter::apply(IndexKeyStorageWrite step)
+{
+  switch (step) {
+    case IndexKeyStorageWrite::BuildSpatial:
+      return share::ObIndexBuilderUtil::adjust_spatial_args(arg, data_schema, allocator, spatial_columns);
+    case IndexKeyStorageWrite::CheckVector:
+      return share::ObVecIndexBuilderUtil::check_vec_index_allowed(arg.index_type_, data_schema);
+    case IndexKeyStorageWrite::BuildVector:
+      return share::ObVecIndexBuilderUtil::adjust_vec_args(arg, data_schema, allocator, generated_columns);
+    case IndexKeyStorageWrite::BuildFulltext:
+      return share::ObFtsIndexBuilderUtil::adjust_fts_args(arg, data_schema, allocator, generated_columns);
+    case IndexKeyStorageWrite::BuildMultivalue:
+      return share::ObMulValueIndexBuilderUtil::adjust_mulvalue_index_args(
+          arg, data_schema, allocator, generated_columns, true);
+    case IndexKeyStorageWrite::BuildOrdinary:
+      return share::ObIndexBuilderUtil::adjust_ordinary_index_column_args(
+          arg, data_schema, allocator, generated_columns);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+uint64_t index_key_max_column_id(const IndexKeyStorageWriter &ctx) noexcept
+{
+  return ctx.data_schema.get_max_used_column_id();
+}
+
+SpatialIndexColumnIds spatial_index_column_ids(const IndexKeyStorageWriter &ctx) noexcept
+{
+  return {ctx.spatial_columns.at(0)->get_column_id(), ctx.spatial_columns.at(1)->get_column_id()};
+}
+
+int32_t remember_spatial_index_column(IndexKeyStorageWriter &ctx, size_t slot) noexcept
+{
+  return ctx.generated_columns.push_back(ctx.spatial_columns.at(slot));
+}
+
+int32_t write_index_key_storage(IndexKeyStorageWriter &ctx, IndexKeyStorageWrite step) noexcept
+{
+  return ctx.apply(step);
+}
+
+struct OrdinaryIndexKeyWriter
+{
+  ObCreateIndexArg &arg;
+  ObTableSchema &data_schema;
+  ObIAllocator &allocator;
+  ObIArray<ObColumnSchemaV2 *> &generated_columns;
+  ObArray<ObColumnSortItem> new_sort_items;
+  ObColumnSortItem new_sort_item;
+  ObColumnSchemaV2 *gen_col = nullptr;
+  int64_t initial_column_count = 0;
+
+  int materialize_prefix();
+  int require_named_column() const;
+  int materialize_expression();
+  int append_key();
+};
+
+static int validate_expression(const ObRawExpr &expr)
+{
+  const auto type = expr.get_result_type().get_type();
+  const auto status = validate_ordinary_index_expression({
+      expr.is_column_ref_expr(), ob_is_geometry(type), ob_is_json_tc(type),
+      ob_is_collection_sql_type(type), ob_is_text_tc(type),
+  });
+  switch (status) {
+    case OrdinaryIndexExpressionStatus::Ok: return OB_SUCCESS;
+    case OrdinaryIndexExpressionStatus::Field: return OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
+    case OrdinaryIndexExpressionStatus::Geometry: return OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
+    case OrdinaryIndexExpressionStatus::Json: return OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
+    case OrdinaryIndexExpressionStatus::Lob: return OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int OrdinaryIndexKeyWriter::materialize_prefix()
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(share::ObIndexBuilderUtil::generate_prefix_column(new_sort_item, arg.sql_mode_, data_schema, gen_col))) {
+  } else {
+    new_sort_item.column_name_ = gen_col->get_column_name_str();
+    new_sort_item.prefix_len_ = 0;
+  }
+  return ret;
+}
+
+int OrdinaryIndexKeyWriter::require_named_column() const
+{
+  int ret = OB_SUCCESS;
+  const auto &name = new_sort_item.column_name_;
+  if (OB_ISNULL(data_schema.get_column_schema(name))) {
+    ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+  }
+  return ret;
+}
+
+int OrdinaryIndexKeyWriter::materialize_expression()
+{
+  int ret = OB_SUCCESS;
+  const ObString &index_expr_def = new_sort_item.column_name_;
+  ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
+  ObRawExprFactory expr_factory(allocator);
+  SMART_VAR(sql::ObSQLSessionInfo, session) {
+    SMART_VARS_2((sql::ObExecContext, exec_ctx, allocator), (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
+      const ObServerRuntimeSchema *runtime_schema = NULL;
+      ObSchemaGetterGuard guard;
+      ObSchemaChecker schema_checker;
+      ObRawExpr *expr = NULL;
+      LinkExecCtxGuard link_guard(session, exec_ctx);
+      ObObj sql_mode_obj;
+      exec_ctx.set_my_session(&session);
+      exec_ctx.set_is_ps_prepare_stage(false);
+      exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
+      sql_mode_obj.set_uint64(arg.sql_mode_);
+      if (OB_FAIL(session.init(0 /*default session id*/, &allocator))) {
+      } else if (OB_FAIL(session.set_default_database(arg.database_name_))) {
+      } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
+      } else if (OB_FAIL(schema_checker.init(guard))) {
+      } else if (OB_FAIL(guard.get_server_runtime_info(runtime_schema))) {
+      } else if (OB_FAIL(session.init_runtime(runtime_schema->get_runtime_name_str()))) {
+      } else if (OB_FAIL(session.load_all_sys_vars(guard))) {
+      } else if (OB_FAIL(session.load_default_configs_in_pc())) {
+      } else if (OB_FAIL(ObLocalSessionVarHelper::update_session_vars_with_local(arg.local_session_var_, session))) {
+      } else if (OB_FAIL(session.update_sys_variable(share::SYS_VAR_SQL_MODE, sql_mode_obj))) {
+      } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(&arg,
+                                                    index_expr_def,
+                                                    expr_factory,
+                                                    session,
+                                                    data_schema,
+                                                    expr,
+                                                    &schema_checker,
+                                                    ObResolverUtils::CHECK_FOR_FUNCTION_INDEX,
+                                                    NULL))) {
+      } else if (OB_FAIL(validate_expression(*expr))) {
+      } else {
+        if (OB_ISNULL(GCTX.schema_service_)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
+        } else if (OB_FAIL(share::ObIndexBuilderUtil::generate_ordinary_generated_column(
+            *expr, session, data_schema, gen_col, &guard))) {
+        } else if (OB_FAIL(ObRawExprUtils::check_generated_column_expr_str(
+            gen_col->get_cur_default_value().get_string(), session, data_schema))) {
+        } else {
+          new_sort_item.column_name_ = gen_col->get_column_name_str();
+          new_sort_item.is_func_index_ = false;
+        }
+        if (OB_SUCC(ret)) {
+          ObSEArray<ObRawExpr*, 4> dep_columns;
+          if (OB_FAIL(ObRawExprUtils::extract_column_exprs(expr, dep_columns))) {
+          } else {
+            for (int64_t j = 0; OB_SUCC(ret) && j < dep_columns.count(); ++j) {
+              const ObRawExpr *dep_column = dep_columns.at(j);
+              if (OB_ISNULL(dep_column)) {
                 ret = OB_ERR_UNEXPECTED;
-              } else if (OB_INVALID_INDEX == row_desc.get_idx(
-                        cascaded_col_schema->get_table_id(), cascaded_col_schema->get_column_id())) {
-                if (cascaded_col_schema->get_column_id() > schema.get_max_used_column_id()) {
-                    schema.set_max_used_column_id(cascaded_col_schema->get_column_id());
-                }
-                if (OB_FAIL(add_column(cascaded_col_schema, is_index_column, is_rowkey,
-                    cascaded_col_schema->get_order_in_rowkey(), row_desc, schema,
-                    false /* is_hidden */, false /* is_specified_storing_col */))) {
-                }
+              } else if (!dep_column->is_column_ref_expr()) {
+                ret = OB_ERR_UNEXPECTED;
+              } else if (dep_column->is_auto_increment()) {
+                ret = OB_ERR_FUNCTIONAL_INDEX_REF_AUTO_INCREMENT;
+                LOG_USER_ERROR(OB_ERR_FUNCTIONAL_INDEX_REF_AUTO_INCREMENT, arg.index_name_.length(), arg.index_name_.ptr());
               }
             }
           }
         }
       }
+      exec_ctx.set_physical_plan_ctx(NULL);
     }
   }
   return ret;
 }
 
-int ObIndexBuilderUtil::set_index_table_columns(
-    const ObCreateIndexArg &arg,
-    const ObTableSchema &data_schema,
-    ObTableSchema &index_schema,
-    bool check_data_schema /*=true*/)
+int OrdinaryIndexKeyWriter::append_key()
 {
   int ret = OB_SUCCESS;
-  bool use_mysql_errno = true; //use mysql errno for functional index
-  if (check_data_schema && !data_schema.is_valid()) {
-    // some items in arg may be invalid, don't check arg
-    ret = OB_INVALID_ARGUMENT;
-  } else if (data_schema.is_valid()) {
-    use_mysql_errno = true;
-  }
-  // no matter what index col of data table is, columns of 4 aux fts table is fixed
-  if (OB_FAIL(ret)) {
-  } else if (is_vec_index(arg.index_type_)) {
-    if (OB_FAIL(ObVecIndexBuilderUtil::set_vec_aux_table_columns(arg, data_schema, index_schema))) {
-    }
-  } else if (is_fts_index(arg.index_type_) ||
-             is_multivalue_index(arg.index_type_)) {
-    if (is_doc_rowkey_aux(arg.index_type_)) {
-      if (OB_FAIL(ObFtsIndexBuilderUtil::set_fts_doc_rowkey_table_columns(arg,
-                                                                          data_schema,
-                                                                          index_schema))) {
-      }
-    } else if (is_rowkey_doc_aux(arg.index_type_)) {
-      if (OB_FAIL(ObFtsIndexBuilderUtil::set_fts_rowkey_doc_table_columns(arg,
-                                                                          data_schema,
-                                                                          index_schema))) {
-      }
-    } else if (is_fts_index_aux(arg.index_type_)) {
-      if (OB_FAIL(ObFtsIndexBuilderUtil::set_fts_index_table_columns(arg,
-                                                                     data_schema,
-                                                                     index_schema))) {
-      }
-    } else if (is_fts_doc_word_aux(arg.index_type_)) {
-      if (OB_FAIL(ObFtsIndexBuilderUtil::set_fts_index_table_columns(arg,
-                                                                     data_schema,
-                                                                     index_schema))) {
-      }
-    } else if (is_multivalue_index(arg.index_type_)) {
-      if (OB_FAIL(ObMulValueIndexBuilderUtil::set_multivalue_index_table_columns(arg,
-                                                                                 data_schema, 
-                                                                                 index_schema))) {
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  } else { // not fts index
-    HEAP_VAR(ObRowDesc, row_desc) {
-      bool is_index_column = false;
-      // index columns
-      // attention: must add index column first
-      for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_columns_.count(); ++i) {
-        const ObColumnSchemaV2 *data_column = NULL;
-        const bool is_rowkey = true;
-        is_index_column = true;
-        const ObColumnSortItem &sort_item = arg.index_columns_.at(i);
-        if (NULL == (data_column = data_schema.get_column_schema(sort_item.column_name_))) {
-          ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-          LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS,
-                         sort_item.column_name_.length(),
-                         sort_item.column_name_.ptr());
-        } else if (data_column->is_key_forbid_lob()) {
-          if (use_mysql_errno && data_column->is_func_idx_column()) {
-            ret = OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
-          } else {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-          }
-        } else if (ob_is_extend(data_column->get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        } else if (ob_is_json_tc(data_column->get_data_type())) {
-          if (use_mysql_errno && data_column->is_func_idx_column()) {
-            ret = OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
-          } else {
-            ret = OB_ERR_JSON_USED_AS_KEY;
-            LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-          }
-        } else if (OB_FAIL(add_column(data_column, is_index_column, is_rowkey,
-            arg.index_columns_.at(i).order_type_, row_desc, index_schema,
-            false /* is_hidden */, false /* is_specified_storing_col */))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        index_schema.set_index_column_num(row_desc.get_column_num());
-        index_schema.set_rowkey_column_num(row_desc.get_column_num());
-      }
-
-      // - if not unique index, add data table's rowkey to index table's rowkey
-      // - if unique index, add data schema's rowkey to redundant storing columns
-      // For unique index, another hidden column would append to rowkey, which
-      // before data schema's rowkey.
-
-      // add hidden ghost_pk columns for unique index
-      const bool is_unique = index_schema.is_unique_index();
-      if (OB_SUCC(ret) && is_unique) {
-        if (OB_FAIL(add_shadow_pks(data_schema, row_desc, index_schema, check_data_schema))) {
-        }
-      }
-
-      if (OB_SUCC(ret)) {
-        is_index_column = false;
-        const ObColumnSchemaV2 *data_column = NULL;
-        const ObRowkeyInfo &rowkey_info = data_schema.get_rowkey_info();
-        for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_info.get_size(); ++i) {
-          uint64_t column_id = OB_INVALID_ID;
-          const bool is_rowkey = !index_schema.is_unique_index();
-          if (OB_FAIL(rowkey_info.get_column_id(i, column_id))) {
-          } else if (NULL == (data_column = data_schema.get_column_schema(column_id))) {
-            ret = OB_ERR_BAD_FIELD_ERROR;
-          } else if (data_column->is_key_forbid_lob()) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-          } else if (ob_is_extend(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-          } else if (ob_is_json_tc(data_column->get_data_type())) {
-            ret = OB_ERR_JSON_USED_AS_KEY;
-          } else if (OB_FAIL(add_column(data_column, is_index_column, is_rowkey,
-              data_column->get_order_in_rowkey(), row_desc, index_schema,
-              false /* is_hidden */, false /* is_specified_storing_col */))) {
-          }
-        }
-      }
-
-      // if not unique index, update rowkey_column_num
-      if (OB_SUCCESS == ret && !index_schema.is_unique_index()) {
-        index_schema.set_rowkey_column_num(row_desc.get_column_num());
-      }
-
-      // if data table is a heap table, add partition keys to index table
-      if (OB_SUCC(ret) && data_schema.is_table_without_pk() && index_schema.is_global_index_table()) {
-        if (OB_FAIL(add_shadow_partition_keys(data_schema, row_desc, index_schema))) {
-        }
-      }
-
-      // add redundant storing columns
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < arg.store_columns_.count(); ++i) {
-          const ObColumnSchemaV2 *data_column = NULL;
-          const bool is_rowkey = false;
-          const bool is_specified_storing_col = true;
-          // is_rowkey is false, order_in_rowkey will not be used
-          const ObOrderType order_in_rowkey = ObOrderType::DESC;
-          if (NULL == (data_column = data_schema.get_column_schema(arg.store_columns_.at(i)))) {
-            ret = OB_ERR_BAD_FIELD_ERROR;
-          } else if (data_column->is_key_forbid_lob()) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.store_columns_.at(i).length(), arg.store_columns_.at(i).ptr());
-          } else if (ob_is_extend(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.store_columns_.at(i).length(), arg.store_columns_.at(i).ptr());
-          } else if (ob_is_json_tc(data_column->get_data_type())) {
-            ret = OB_ERR_JSON_USED_AS_KEY;
-            LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, arg.store_columns_.at(i).length(), arg.store_columns_.at(i).ptr());
-          } else if (ob_is_collection_sql_type(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.store_columns_.at(i).length(), arg.store_columns_.at(i).ptr());
-          } else if (ob_is_geometry_tc(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.store_columns_.at(i).length(), arg.store_columns_.at(i).ptr());
-          } else if (OB_FAIL(add_column(data_column, is_index_column, is_rowkey,
-              order_in_rowkey, row_desc, index_schema, false /* is_hidden */, is_specified_storing_col))) {
-          }
-        }
-      }
-
-      // add redundant hidden storing columns
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < arg.hidden_store_columns_.count(); ++i) {
-          const ObColumnSchemaV2 *data_column = NULL;
-          const bool is_rowkey = false;
-          // is_rowkey is false, order_in_rowkey will not be used
-          const ObOrderType order_in_rowkey = ObOrderType::DESC;
-          if (OB_ISNULL(data_column = data_schema.get_column_schema(arg.hidden_store_columns_.at(i)))) {
-            ret = OB_ERR_BAD_FIELD_ERROR;
-          } else if (data_column->is_key_forbid_lob()) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.hidden_store_columns_.at(i).length(),
-                                                    arg.hidden_store_columns_.at(i).ptr());
-          } else if (ob_is_extend(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.hidden_store_columns_.at(i).length(),
-                                                    arg.hidden_store_columns_.at(i).ptr());
-          } else if (ob_is_json_tc(data_column->get_data_type())) {
-            ret = OB_ERR_JSON_USED_AS_KEY;
-            LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, arg.hidden_store_columns_.at(i).length(),
-                                                    arg.hidden_store_columns_.at(i).ptr());
-          } else if (ob_is_collection_sql_type(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.hidden_store_columns_.at(i).length(),
-                                                    arg.hidden_store_columns_.at(i).ptr());
-          } else if (ob_is_geometry_tc(data_column->get_data_type())) {
-            ret = OB_ERR_WRONG_KEY_COLUMN;
-            LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, arg.hidden_store_columns_.at(i).length(),
-                                                    arg.hidden_store_columns_.at(i).ptr());
-          } else if (OB_FAIL(add_column(data_column, is_index_column, is_rowkey,
-                                        order_in_rowkey, row_desc, index_schema, 
-                                        true /* is_hidden */, false /* is_specified_storing_col */))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(index_schema.sort_column_array_by_column_id())) {
-        }
-      }
-    }
+  const ObString name = new_sort_item.column_name_;
+  if (OB_FAIL(ob_write_string(allocator, name, new_sort_item.column_name_))) {
+  } else if (OB_FAIL(new_sort_items.push_back(new_sort_item))) {
   }
   return ret;
 }
 
+OrdinaryIndexKey begin_ordinary_index_key(OrdinaryIndexKeyWriter &ctx, size_t slot) noexcept
+{
+  ctx.initial_column_count = ctx.data_schema.get_column_count();
+  ctx.new_sort_item = ctx.arg.index_columns_.at(slot);
+  ctx.gen_col = nullptr;
+  return {ctx.new_sort_item.prefix_len_, ctx.new_sort_item.is_func_index_, ctx.initial_column_count};
+}
+
+int64_t ordinary_index_schema_column_count(const OrdinaryIndexKeyWriter &ctx) noexcept
+{
+  return ctx.data_schema.get_column_count();
+}
+
+int32_t write_ordinary_index_key(OrdinaryIndexKeyWriter &ctx, OrdinaryIndexKeyWrite step) noexcept
+{
+  switch (step) {
+    case OrdinaryIndexKeyWrite::Prefix: return ctx.materialize_prefix();
+    case OrdinaryIndexKeyWrite::Named: return ctx.require_named_column();
+    case OrdinaryIndexKeyWrite::Expression: return ctx.materialize_expression();
+    case OrdinaryIndexKeyWrite::Append: return ctx.append_key();
+    case OrdinaryIndexKeyWrite::RememberGenerated: {
+      const auto *gen_col = ctx.gen_col;
+      const int64_t old_cnt = ctx.initial_column_count;
+      LOG_INFO("column info", KPC(gen_col), K(old_cnt), K(ctx.data_schema.get_column_count()));
+      return ctx.generated_columns.push_back(ctx.gen_col);
+    }
+    case OrdinaryIndexKeyWrite::Publish:
+      ctx.arg.index_columns_.reset();
+      return ctx.arg.index_columns_.assign(ctx.new_sort_items);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+}  // namespace sql::command
+
+namespace share
+{
 int ObIndexBuilderUtil::adjust_expr_index_args(
     ObCreateIndexArg &arg,
     ObTableSchema &data_schema,
     ObIAllocator &allocator,
     ObIArray<ObColumnSchemaV2*> &gen_columns)
 {
-  int ret = OB_SUCCESS;
-  if (ObSimpleTableSchemaV2::is_spatial_index(arg.index_type_)) {
-    ObSEArray<ObColumnSchemaV2*, 2>  spatial_cols;
-    const uint64_t old_max_column_id = data_schema.get_max_used_column_id();
-    if (OB_FAIL(adjust_spatial_args(arg, data_schema, allocator, spatial_cols))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < spatial_cols.count(); ++i) {
-        if (spatial_cols.at(i)->get_column_id() > old_max_column_id
-            && OB_FAIL(gen_columns.push_back(spatial_cols.at(i)))) {
-        }
-      }
-    }
-  } else if (ObIndexBuilderUtil::is_do_create_dense_vec_index(arg.index_type_) || is_vec_spiv_index_aux(arg.index_type_)) {
-    if (OB_FAIL(ObVecIndexBuilderUtil::check_vec_index_allowed(arg.index_type_, data_schema))) {
-    } else if (OB_FAIL(ObVecIndexBuilderUtil::adjust_vec_args(arg, data_schema, allocator, gen_columns))) {
-    }
-  } else if (is_fts_index(arg.index_type_)) {
-    if (OB_FAIL(ObFtsIndexBuilderUtil::adjust_fts_args(arg, data_schema, allocator, gen_columns))) {
-    }
-  } else if (is_multivalue_index(arg.index_type_)) {
-    if (OB_FAIL(ObMulValueIndexBuilderUtil::adjust_mulvalue_index_args(arg, data_schema, allocator, gen_columns, true))) {
-    }
-  } else if (OB_FAIL(adjust_ordinary_index_column_args(arg, data_schema, allocator, gen_columns))) {
-  }
-  return ret;
+  const auto type = arg.index_type_;
+  sql::command::IndexKeyStorageWriter writer{arg, data_schema, allocator, gen_columns, {}};
+  return sql::command::materialize_index_key_storage(writer, {
+      ObSimpleTableSchemaV2::is_spatial_index(type),
+      is_do_create_dense_vec_index(type) || is_vec_spiv_index_aux(type),
+      is_fts_index(type),
+      is_multivalue_index(type),
+  });
 }
 
 int ObIndexBuilderUtil::adjust_ordinary_index_column_args(
     ObCreateIndexArg &arg,
     ObTableSchema &data_schema,
     ObIAllocator &allocator,
-    ObIArray<ObColumnSchemaV2*> &gen_columns)
+    ObIArray<ObColumnSchemaV2 *> &gen_columns)
 {
-  int ret = OB_SUCCESS;
-  ObIArray<ObColumnSortItem> &sort_items = arg.index_columns_;
-  ObArray<ObColumnSortItem> new_sort_items;
-  for (int64_t i = 0; OB_SUCC(ret) && i < sort_items.count(); ++i) {
-    int64_t old_cnt = data_schema.get_column_count();
-    ObColumnSortItem new_sort_item = sort_items.at(i);
-    ObColumnSchemaV2 *gen_col = NULL;
-    if (new_sort_item.prefix_len_ > 0) {
-      //handle prefix column index
-      if (OB_FAIL(generate_prefix_column(new_sort_item, arg.sql_mode_, data_schema, gen_col))) {
-      } else {
-        new_sort_item.column_name_ = gen_col->get_column_name_str();
-        new_sort_item.prefix_len_ = 0;
-      }
-    } else if (!new_sort_item.is_func_index_) {
-      //In the case of non-function index, take this path.
-      const ObColumnSchemaV2 *col_schema = data_schema.get_column_schema(new_sort_item.column_name_);
-      if (OB_ISNULL(col_schema)) {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS,
-                       new_sort_item.column_name_.length(),
-                       new_sort_item.column_name_.ptr());
-      }
-    } else {
-      //parse ordinary index expr as the real expr(maybe column expression)
-      const ObString &index_expr_def = new_sort_item.column_name_;
-      ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
-      ObRawExprFactory expr_factory(allocator);
-      SMART_VAR(sql::ObSQLSessionInfo, session) {
-        SMART_VARS_2((sql::ObExecContext, exec_ctx, allocator), (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
-          const ObServerRuntimeSchema *runtime_schema = NULL;
-          ObSchemaGetterGuard guard;
-          ObSchemaChecker schema_checker;
-          ObRawExpr *expr = NULL;
-          LinkExecCtxGuard link_guard(session, exec_ctx);
-          ObObj sql_mode_obj;
-          exec_ctx.set_my_session(&session);
-          exec_ctx.set_is_ps_prepare_stage(false);
-          exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
-          sql_mode_obj.set_uint64(arg.sql_mode_);
-          if (OB_FAIL(session.init(0 /*default session id*/, &allocator))) {
-          } else if (OB_FAIL(session.set_default_database(arg.database_name_))) {
-          } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
-          } else if (OB_FAIL(schema_checker.init(guard))) {
-          } else if (OB_FAIL(guard.get_server_runtime_info(runtime_schema))) {
-          } else if (OB_FAIL(session.init_runtime(runtime_schema->get_runtime_name_str()))) {
-          } else if (OB_FAIL(session.load_all_sys_vars(guard))) {
-          } else if (OB_FAIL(session.load_default_configs_in_pc())) {
-          } else if (OB_FAIL(ObLocalSessionVarHelper::update_session_vars_with_local(arg.local_session_var_, session))) {
-          } else if (OB_FAIL(session.update_sys_variable(share::SYS_VAR_SQL_MODE, sql_mode_obj))) {
-          } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(&arg,
-                                                        index_expr_def,
-                                                        expr_factory,
-                                                        session,
-                                                        data_schema,
-                                                        expr,
-                                                        &schema_checker,
-                                                        ObResolverUtils::CHECK_FOR_FUNCTION_INDEX,
-                                                        NULL))) {
-          } else if (!expr->is_column_ref_expr()) {
-            //real index expr, so generate hidden generated column in data table schema
-            if (ob_is_geometry(expr->get_result_type().get_type())) {
-              ret = OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
-            } else if (ob_is_json_tc(expr->get_result_type().get_type())) {
-              ret = OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
-            } else if (ob_is_collection_sql_type(expr->get_result_type().get_type())) {
-              ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
-            } else if (ob_is_text_tc(expr->get_result_type().get_type())) {
-              ret = OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
-            }
-            if (OB_FAIL(ret)) {
-            } else if (OB_ISNULL(GCTX.schema_service_)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
-            } else if (OB_FAIL(generate_ordinary_generated_column(
-                *expr, session, data_schema, gen_col, &guard))) {
-            } else if (OB_FAIL(ObRawExprUtils::check_generated_column_expr_str(
-                gen_col->get_cur_default_value().get_string(), session, data_schema))) {
-            } else {
-              new_sort_item.column_name_ = gen_col->get_column_name_str();
-              new_sort_item.is_func_index_ = false;
-            }
-            if (OB_SUCC(ret)) {
-              ObSEArray<ObRawExpr*, 4> dep_columns;
-              if (OB_FAIL(ObRawExprUtils::extract_column_exprs(expr, dep_columns))) {
-              } else {
-                for (int64_t j = 0; OB_SUCC(ret) && j < dep_columns.count(); ++j) {
-                  const ObRawExpr *dep_column = dep_columns.at(j);
-                  if (OB_ISNULL(dep_column)) {
-                    ret = OB_ERR_UNEXPECTED;
-                  } else if (!dep_column->is_column_ref_expr()) {
-                    ret = OB_ERR_UNEXPECTED;
-                  } else if (dep_column->is_auto_increment()) {
-                    ret = OB_ERR_FUNCTIONAL_INDEX_REF_AUTO_INCREMENT;
-                    LOG_USER_ERROR(OB_ERR_FUNCTIONAL_INDEX_REF_AUTO_INCREMENT, arg.index_name_.length(), arg.index_name_.ptr());
-                  }
-                }
-              }
-            }
-          } else {
-            ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
-          }
-          exec_ctx.set_physical_plan_ctx(NULL);
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      ObString tmp_name = new_sort_item.column_name_;
-      //Keep the memory lifetime of column_name consistent with index_arg
-      if (OB_FAIL(ob_write_string(allocator, tmp_name, new_sort_item.column_name_))) {
-      } else if (OB_FAIL(new_sort_items.push_back(new_sort_item))) {
-      } else if (data_schema.get_column_count() > old_cnt) {
-        //A new generated column has been created, and the new generated column needs to be saved
-        LOG_INFO("column info", KPC(gen_col), K(old_cnt), K(data_schema.get_column_count()));
-        if (OB_FAIL(gen_columns.push_back(gen_col))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    sort_items.reset();
-    if (OB_FAIL(sort_items.assign(new_sort_items))) {
-    }
-  }
-  return ret;
+  sql::command::OrdinaryIndexKeyWriter writer{arg, data_schema, allocator, gen_columns, {}, {}, nullptr, 0};
+  return sql::command::materialize_ordinary_index_keys(writer, arg.index_columns_.count());
 }
 
 int ObIndexBuilderUtil::generate_ordinary_generated_column(
@@ -815,10 +934,10 @@ int ObIndexBuilderUtil::generate_prefix_column(
     if (OB_ISNULL(old_column = data_schema.get_column_schema(sort_item.column_name_))) {
       ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
       LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-    } else if (old_column->is_generated_column()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "prefix index on generated column");
-    } else if (OB_FAIL(sql::ObDDLResolver::check_prefix_key(sort_item.prefix_len_, *old_column))) {
+    } else if (OB_FAIL(sql::DdlSchemaUtils::report_index_key_error(
+        command::index_prefix_column(sort_item.prefix_len_, old_column->get_data_length(),
+            old_column->get_data_type_class() == ObStringTC, old_column->get_data_type_class() == ObTextTC,
+            old_column->is_generated_column()), old_column->get_column_name_str()))) {
     } else if (OB_FAIL(databuff_printf(col_name_buf, OB_MAX_COLUMN_NAMES_LENGTH, name_pos, "__substr%d_%" PRId64 "",
                                        sort_item.prefix_len_, old_column->get_column_id()))) {
     } else if ((prefix_col = data_schema.get_column_schema(ObString(name_pos, col_name_buf))) != NULL) {

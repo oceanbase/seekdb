@@ -102,8 +102,6 @@ enum ObLogBaseType
   //for tenant clone
   CLONE_SCHEDULER_LOG_BASE_TYPE = 42,
 
-  // for DBMS_SCHEDULER
-  DBMS_SCHEDULER_LOG_BASE_TYPE = 45,
 
   // for shared storage pre warm
   SHARED_STORAGE_PRE_WARM_LOG_BASE_TYPE = 46,
@@ -111,8 +109,6 @@ enum ObLogBaseType
   // for vector index
   VEC_INDEX_LOG_BASE_TYPE = 48,
 
-  // for DBMS_SCHEDULER GC
-  DBMS_SCHEDULER_GC_LOG_BASE_TYPE = 50,
 
   // for new DDL scheduler
   SYS_DDL_SCHEDULER_LOG_BASE_TYPE = 52,
@@ -192,8 +188,6 @@ int log_base_type_to_string(const ObLogBaseType log_type,
     strncpy(str ,"COMMON_LS_SERVICE", str_len);
   } else if (log_type == LS_BLOCK_TX_SERVICE_LOG_BASE_TYPE) {
     strncpy(str ,"BLOCK_TX_SERVICE", str_len);
-  } else if (log_type == DBMS_SCHEDULER_LOG_BASE_TYPE) {
-    strncpy(str ,"DBMS_SCHEDULER", str_len);
   } else if (log_type == TTL_LOG_BASE_TYPE) {
     strncpy(str ,"TTL_SERVICE", str_len);
   } else if (log_type == SNAPSHOT_SCHEDULER_LOG_BASE_TYPE) {
@@ -204,10 +198,6 @@ int log_base_type_to_string(const ObLogBaseType log_type,
     strncpy(str ,"SHARED_STORAGE_PRE_WARM_LOG_BASE_TYPE", str_len);
   } else if (log_type == VEC_INDEX_LOG_BASE_TYPE) {
     strncpy(str ,"VEC_INDEX_SERVICE", str_len);
-  } else if (log_type == DBMS_SCHEDULER_LOG_BASE_TYPE) {
-    strncpy(str ,"DBMS_SCHEDULER", str_len);
-  } else if (log_type == DBMS_SCHEDULER_GC_LOG_BASE_TYPE) {
-    strncpy(str ,"DBMS_SCHEDULER_GC", str_len);
   } else if (log_type == SYS_DDL_SCHEDULER_LOG_BASE_TYPE) {
     strncpy(str ,"SYS_DDL_SCHEDULER", str_len);
   } else if (log_type == DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE) {

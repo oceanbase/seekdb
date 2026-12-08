@@ -9,7 +9,8 @@ def _platform_label(platform):
 def rust_modules(modules, generated_headers = []):
     """Paths in each module are relative to its crate directory.
 
-    features configures the CXX generator; the crate declares its Rust features.
+    features and platform_cfgs configure the CXX generator.
+    The crate declares its Rust features and cfgs independently.
     Each module exposes headers and a library with the Rust archive.
     exclude_platforms disables that library and omits its bridge from the final link.
     """
@@ -20,7 +21,7 @@ def rust_modules(modules, generated_headers = []):
     )
     native.alias(
         name = "archive",
-        actual = "//rust/seekdb-rust:archive",
+        actual = "//rust/service/seekdb-rust:archive",
         visibility = ["//visibility:public"],
     )
     cxx_generate(name = "_cxx_header", header = "cxx.h")
@@ -32,18 +33,18 @@ def rust_modules(modules, generated_headers = []):
 
     headers = ["cxx.h"] + generated_headers
     bridges = []
-    for crate, module in modules.items():
-        name = crate.replace("-", "_")
-        crate_dir = module.get("crate_dir", crate)
+    for interface, module in modules.items():
+        package = module["package"]
+        name = interface.replace("-", "_")
         cxx_bridge(
             name = name,
-            src = "//rust/" + crate_dir + ":" + module["bridge"],
-            hdrs = ["//rust/" + crate_dir + ":" + header for header in module.get("headers", [])],
+            src = package + ":" + module["bridge"],
+            hdrs = [package + ":" + header for header in module.get("headers", [])],
             deps = module.get("deps", []),
             cfgs = select({
                 platform: ['feature="%s"' % feature for feature in features]
                 for platform, features in module.get("features", {"//conditions:default": []}).items()
-            }),
+            }) + select(module.get("platform_cfgs", {"//conditions:default": []})),
         )
         headers.append(name + ".h")
         excluded = module.get("exclude_platforms", [])

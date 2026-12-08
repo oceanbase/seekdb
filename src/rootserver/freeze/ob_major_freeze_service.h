@@ -24,6 +24,10 @@
 
 namespace oceanbase
 {
+namespace share
+{
+class ObTabletRuntimeInfo;
+}
 namespace rootserver
 {
 class ObLocalMajorFreeze;

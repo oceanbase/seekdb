@@ -1,0 +1,39 @@
+Warnings:
+Warning	5002	Resolve error
+ERROR 42000: Incorrect column specifier for column 'local_value'
+CALL fp_copy(1, 0.3333333333333, -1.234567890123, -1.0, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=1;
+@s	@d	@order_flag	single_value	double_value
+0.333333	-1.234567890123	-1	0.333333	-1.234567890123
+CALL fp_copy(2, NULL, -0.125, -0.125, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=2;
+@s	@d	@order_flag	single_value	double_value
+NULL	-0.125	NULL	NULL	-0.125
+CALL fp_copy(3, 0.125, 1.25, 1.0, @s, @d, @order_flag);
+SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=3;
+@s	@d	@order_flag	single_value	double_value
+0.125	1.25	1	0.125	1.25
+SELECT fp_promoted(1E40) AS wide;
+wide
+1e40
+SELECT fp_single(1E40);
+ERROR 22003: Out of range value for column
+SELECT fp_mixed(9007199254740992,9007199254740993,1E20) AS mixed;
+mixed
+10
+SELECT fp_quantized(1.125) AS tie, fp_quantized(999.990001) AS boundary;
+tie	boundary
+1.1200000047683716	999.989990234375
+SELECT fp_scaled_compare(0.1,0.2,0.3) AS matches_scale;
+matches_scale
+111
+SELECT fp_late_scale();
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'local_value').
+SELECT fp_real_integer(2.5E0) AS nearest_even, fp_real_integer(9223372036854775808E0) AS limit_value;
+nearest_even	limit_value
+2	9223372036854775807
+SELECT fp_real_decimal(1.005E0) AS cents, fp_real_wide(1234567890123456.25E0) AS decimal_tie;
+cents	decimal_tie
+1.01	1234567890123456.20000
+SELECT fp_real_decimal(1E126);
+ERROR 22003: Result value was out of range when casting varchar to number

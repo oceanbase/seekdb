@@ -21,12 +21,14 @@
 #include "query/vector/ob_vector_index_util.h"
 #include "lib/lock/ob_recursive_mutex.h"
 #include "query/vector/ob_vector_index_adaptor.h"
+#include "rust/vector_engine.h"
+#include <optional>
+#include <utility>
 
 namespace oceanbase
 {
 namespace share
 {
-class ObIvfMemContext;
 using ObIvfCacheMgrKey = ObTabletID;
 
 enum IvfCacheType {
@@ -106,68 +108,14 @@ public:
   IvfCacheType type_;
 };
 
-class ObIvfICache
+class ObIvfCentCache
 {
 public:
   friend class ObIvfCacheMgr;
-
-  explicit ObIvfICache(ObIAllocator &allocator)
-      : is_inited_(false),
-        self_allocator_(allocator),
-        key_(IvfCacheType::IVF_CACHE_MAX),
-        sub_mem_ctx_(nullptr),
-        rwlock_(),
-        status_(IvfCacheStatus::IVF_CACHE_IDLE)
+  ObIvfCentCache()
+      : rwlock_(), cache_()
   {}
-  virtual ~ObIvfICache();
-  virtual void reset();
-  virtual void reuse();
-  ObIAllocator &get_self_allocator() { return self_allocator_; }
-
-  int64_t get_actual_memory_used();
-  int64_t get_memory_hold();
-  virtual int64_t get_expect_memory_used(const IvfCacheKey &key, const ObVectorIndexParam &param) = 0;
-  RWLock &get_lock() { return rwlock_; }
-  OB_INLINE bool is_writing() { return ATOMIC_LOAD(&status_) == IvfCacheStatus::IVF_CACHE_WRITING; }
-  OB_INLINE bool set_writing_if_idle()
-  {
-    return ATOMIC_BCAS(&status_, IvfCacheStatus::IVF_CACHE_IDLE, IvfCacheStatus::IVF_CACHE_WRITING);
-  }
-  OB_INLINE void set_completed() { ATOMIC_STORE(&status_, IvfCacheStatus::IVF_CACHE_COMPLETED); }
-  OB_INLINE bool is_completed()
-  {
-    return ATOMIC_LOAD(&status_) == IvfCacheStatus::IVF_CACHE_COMPLETED;
-  }
-  OB_INLINE bool is_idle() { return ATOMIC_LOAD(&status_) == IvfCacheStatus::IVF_CACHE_IDLE; }
-  OB_INLINE void set_idle() { ATOMIC_STORE(&status_, IvfCacheStatus::IVF_CACHE_IDLE); }
-
-  VIRTUAL_TO_STRING_KV(K(is_inited_), K(key_), K(status_));
-
-protected:
-  typedef RWLock::RLockGuard RLockGuard;
-  typedef RWLock::WLockGuard WLockGuard;
-
-  int inner_init(ObIvfMemContext *parent_mem_ctx, uint64_t* all_vsag_use_mem);
-  virtual int init(ObIvfMemContext *parent_mem_ctx, const IvfCacheKey &key,
-                   const ObVectorIndexParam &param, uint64_t* all_vsag_use_mem) = 0;
-
-  bool is_inited_;
-  ObIAllocator &self_allocator_;  // allocator for alloc ObIvfICache self
-  
-  IvfCacheKey key_;
-  ObIvfMemContext *sub_mem_ctx_;
-  RWLock rwlock_;
-  IvfCacheStatus status_;  // atomic
-};
-
-class ObIvfCentCache : public ObIvfICache
-{
-public:
-  friend class ObIvfCacheMgr;
-  explicit ObIvfCentCache(ObIAllocator &allocator)
-      : ObIvfICache(allocator), centroids_(nullptr), center_prefix_(0), cent_vec_dim_(0), nlist_(0), capacity_(0), count_(0)
-  {}
-  virtual ~ObIvfCentCache();
+  ~ObIvfCentCache() = default;
   // NOTE(liyao): attention! read_centroid and write_centroid are not thread-safe
   //              if need deep copy, allocator should not be null
   int read_centroid(int64_t centroid_idx, float *&centroid_vec, bool deep_copy = false,
@@ -177,49 +125,70 @@ public:
   int write_centroid(const int64_t center_idx, const float *centroid, const int64_t length);
   int write_pq_centroid(int64_t m_idx, const int64_t center_idx, const float *centroid,
                         const int64_t length);
-  OB_INLINE int64_t get_capacity() { return capacity_; }
-  OB_INLINE int64_t get_count() { return count_; }
-  OB_INLINE bool is_full_cache() { return count_ == capacity_; }
-  OB_INLINE float* get_centroids() { return centroids_; }
-  void reuse() override;
-  int64_t get_expect_memory_used(const IvfCacheKey &key, const ObVectorIndexParam &param) override;
+  OB_INLINE int64_t get_capacity() { return cache_.has_value() ? (**cache_).capacity() : 0; }
+  OB_INLINE int64_t get_count() { return cache_.has_value() ? (**cache_).count() : 0; }
+  OB_INLINE bool is_full_cache() { return cache_.has_value() && (**cache_).is_full(); }
+  float *get_centroids();
+  int64_t get_actual_memory_used();
+  int64_t get_memory_hold() { return get_actual_memory_used(); }
+  int64_t vector_dim() const;
+  int64_t lists() const;
+  void reuse();
+  RWLock &get_lock() { return rwlock_; }
+  OB_INLINE bool is_writing() { return cache_status() == IvfCacheStatus::IVF_CACHE_WRITING; }
+  OB_INLINE bool set_writing_if_idle()
+  {
+    return cache_.has_value() && (**cache_).set_writing_if_idle();
+  }
+  OB_INLINE void set_completed()
+  {
+    if (cache_.has_value()) { (**cache_).set_completed(); }
+  }
+  OB_INLINE bool is_completed() { return cache_status() == IvfCacheStatus::IVF_CACHE_COMPLETED; }
+  OB_INLINE bool is_idle() { return cache_status() == IvfCacheStatus::IVF_CACHE_IDLE; }
+  OB_INLINE void set_idle()
+  {
+    if (cache_.has_value()) { (**cache_).set_idle(); }
+  }
   int write_centroid_with_real_idx(const int64_t real_idx, const float *centroid,
                                    const int64_t length);
 
-  OB_INLINE void set_center_prefix(uint64_t center_prefix) { center_prefix_ = center_prefix; }
-  OB_INLINE uint64_t get_center_prefix() const { return center_prefix_; }
-  OB_INLINE ObCenterId get_center_id(int64_t center_idx) const { return ObCenterId(center_prefix_, center_idx); }
+  OB_INLINE void set_center_prefix(uint64_t center_prefix)
+  {
+    if (cache_.has_value()) { (**cache_).set_center_prefix(center_prefix); }
+  }
+  OB_INLINE uint64_t get_center_prefix() const
+  {
+    return cache_.has_value() ? (**cache_).center_prefix() : 0;
+  }
+  OB_INLINE ObCenterId get_center_id(int64_t center_idx) const { return ObCenterId(get_center_prefix(), center_idx); }
 
-  TO_STRING_KV(K(centroids_), K(cent_vec_dim_), K(capacity_), K(nlist_), K(center_prefix_));
+  TO_STRING_EMPTY();
 
 protected:
+  typedef RWLock::RLockGuard RLockGuard;
+  typedef RWLock::WLockGuard WLockGuard;
+
   int inner_read_centroid(int64_t centroid_idx, float *&centroid_vec, bool deep_copy = false,
                           ObIAllocator *allocator = nullptr);
-  int init(ObIvfMemContext *parent_mem_ctx, const IvfCacheKey &key,
-           const ObVectorIndexParam &param, uint64_t* all_vsag_use_mem) override;
-  // NOTE(liyao): to avoid ObIArray using sizeof(float*) * capacity_ extra memory,
-  //              we use float* to save centroids_
-  float *centroids_;
-  uint64_t center_prefix_; // prefix of center_id, now, it is tablet_id
-  int cent_vec_dim_; // dim for flat, dim/m for pq
-  int nlist_; // 0 for flat
-  int32_t capacity_;
-  int32_t count_; // maybe not enough vector for nlist
+  int init(const IvfCacheKey &key, const ObVectorIndexParam &param,
+           uint64_t *resource_group, int64_t memory_limit);
+
+private:
+  IvfCacheStatus cache_status() const;
+
+  RWLock rwlock_;
+  std::optional<rust::Box<vector_engine::IvfCacheHandle>> cache_;
 };
 
-using ObIvfCacheMap = common::hash::ObHashMap<IvfCacheKey, ObIvfICache *>;
+using ObIvfCacheMap = common::hash::ObHashMap<IvfCacheKey, ObIvfCentCache *>;
 
 class ObIvfCacheMgr
 {
 public:
-  explicit ObIvfCacheMgr(ObIAllocator &allocator)
-      : ref_cnt_(0),
-        mem_ctx_(nullptr),
-        cache_objs_(),
-        is_reach_limit_(false),
-        reach_limit_cnt_(0),
+  ObIvfCacheMgr()
+      : cache_objs_(),
         is_inited_(false),
-        self_allocator_(allocator),
         cache_mgr_key_(ObTabletID::INVALID_TABLET_ID),
         vec_param_(),
         table_id_(OB_INVALID_ID),
@@ -229,10 +198,6 @@ public:
   void reset();
   int init(lib::MemoryContext &parent_mem_ctx, const ObVectorIndexParam &vec_index_param,
            const ObIvfCacheMgrKey &key, int64_t dim, int64_t table_id, uint64_t* all_vsag_use_mem);
-  void inc_ref();
-  bool dec_ref_and_check_release();
-  // only used to alloc/free ObIvfCacheMgr self
-  ObIAllocator &get_self_allocator() { return self_allocator_; }
   int64_t get_actual_memory_used();
   int64_t get_memory_hold();
   template<typename CacheType>
@@ -240,29 +205,22 @@ public:
 
   int get_centroid_cache_size(const IvfCacheKey &);
   int write_pq_centroid_cache(const IvfCacheKey &key, float *centroid_vec, int64_t length);
-  int check_memory_limit(int64_t base);
-  int fill_cache_info(ObVectorIndexInfo &info);
+  int fill_cache_info(ObVectorIndexInfo &info, int64_t ref_cnt);
   
   OB_INLINE ObIvfCacheMgrKey get_cache_mgr_key() const { return cache_mgr_key_; }
   OB_INLINE int64_t get_table_id() const { return table_id_; }
 
-  TO_STRING_KV(K(ref_cnt_), K(is_inited_), K(is_reach_limit_), K(reach_limit_cnt_),
-               K(cache_mgr_key_), K(vec_param_), K(table_id_));
+  TO_STRING_KV(K(is_inited_), K(cache_mgr_key_), K(vec_param_), K(table_id_));
 
 private:
   static const int64_t DEFAULT_IVF_CACHE_HASH_SIZE = 10;
 
-  int create_cache_obj(const IvfCacheKey &key, ObIvfICache *&cache_obj);
-  void release_cache_obj(ObIvfICache *&cache_obj);
+  int create_cache_obj(const IvfCacheKey &key, ObIvfCentCache *&cache_obj);
+  void release_cache_obj(ObIvfCentCache *&cache_obj);
 
-  int64_t ref_cnt_;
-  ObIvfMemContext *mem_ctx_;
   ObIvfCacheMap cache_objs_;
-  bool is_reach_limit_;
-  int reach_limit_cnt_;  // check memory every reach_limit_cnt_ % 10 after is_reach_limit_ = true
   bool is_inited_;
-  ObIAllocator &self_allocator_;  // allocator for alloc ObIvfCacheMgr self
-  
+
   ObIvfCacheMgrKey cache_mgr_key_;  // equal to index tablet id currently
   ObVectorIndexParam vec_param_;
   int64_t table_id_;
@@ -272,23 +230,43 @@ private:
 class ObIvfCacheMgrGuard
 {
 public:
-  ObIvfCacheMgrGuard(ObIvfCacheMgr *cache_mgr = nullptr) : cache_mgr_(cache_mgr) {}
-  ~ObIvfCacheMgrGuard();
+  ObIvfCacheMgrGuard() = default;
+  ObIvfCacheMgrGuard(ObIvfCacheMgrGuard &&other) noexcept
+      : cache_lease_(std::move(other.cache_lease_)), cache_mgr_(other.cache_mgr_)
+  {
+    other.cache_lease_.reset();
+    other.cache_mgr_ = nullptr;
+  }
+  ObIvfCacheMgrGuard &operator=(ObIvfCacheMgrGuard &&other) noexcept
+  {
+    if (this != &other) {
+      cache_lease_ = std::move(other.cache_lease_);
+      cache_mgr_ = other.cache_mgr_;
+      other.cache_lease_.reset();
+      other.cache_mgr_ = nullptr;
+    }
+    return *this;
+  }
+  ObIvfCacheMgrGuard(const ObIvfCacheMgrGuard &) = delete;
+  ObIvfCacheMgrGuard &operator=(const ObIvfCacheMgrGuard &) = delete;
+  ~ObIvfCacheMgrGuard() = default;
 
   bool is_valid() { return cache_mgr_ != nullptr; }
   ObIvfCacheMgr *get_ivf_cache_mgr() { return cache_mgr_; }
-  int set_cache_mgr(ObIvfCacheMgr *cache_mgr);
+  int64_t ref_count() const;
+  int set_lease(rust::Box<vector_engine::VectorIvfCacheLease> lease);
   TO_STRING_KV(KPC_(cache_mgr));
 
 private:
-  ObIvfCacheMgr *cache_mgr_;
+  std::optional<rust::Box<vector_engine::VectorIvfCacheLease>> cache_lease_;
+  ObIvfCacheMgr *cache_mgr_ = nullptr;
 };
 
 template<typename CacheType>
 int ObIvfCacheMgr::get_or_create_cache_node(const IvfCacheKey &key, CacheType *&cache)
 {
   int ret = OB_SUCCESS;
-  ObIvfICache *icache = nullptr;
+  ObIvfCentCache *icache = nullptr;
   if (OB_FAIL(cache_objs_.get_refactored(key, icache))) {
     if (ret == OB_HASH_NOT_EXIST) {
       ret = OB_SUCCESS;

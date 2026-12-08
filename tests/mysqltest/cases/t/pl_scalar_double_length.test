@@ -1,0 +1,23 @@
+--disable_query_log
+SET NAMES utf8mb4;
+DELIMITER //;
+CREATE PROCEDURE scalar_double_length(IN v BIGINT, IN u BIGINT UNSIGNED, IN f FLOAT,
+  IN val VARCHAR(20), IN bytes VARBINARY(20),
+  OUT signed_root DOUBLE, OUT unsigned_root DOUBLE, OUT float_root DOUBLE, OUT chars INT, OUT octets INT)
+BEGIN
+  SET signed_root=SQRT(v);
+  SET unsigned_root=SQRT(u);
+  SET float_root=SQRT(f);
+  SET chars=CHARACTER_LENGTH(val);
+  SET octets=CHAR_LENGTH(bytes);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL scalar_double_length(81,18446744073709551615,2.25,'雪😀z',X'E99BAA',@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+CALL scalar_double_length(-9,0,-1,'',X'',@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+CALL scalar_double_length(NULL,NULL,NULL,NULL,NULL,@s,@u,@f,@c,@b);
+SELECT @s,@u,@f,@c,@b;
+--disable_query_log
+DROP PROCEDURE scalar_double_length;

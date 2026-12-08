@@ -18,6 +18,7 @@
 
 #include "sql/engine/expr/ob_expr_export_set.h"
 #include "sql/engine/ob_exec_context.h"
+#include "rust/sql_binding.h"
 using namespace oceanbase::common;
 namespace oceanbase {
 namespace sql {
@@ -40,16 +41,10 @@ int ObExprExportSet::calc_result_typeN(ObExprResType& type, ObExprResType* types
   } else if (OB_ISNULL(types_array) || OB_ISNULL(type_ctx.get_session())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    // deduce length
-    // Maximum occurrences of on and of in result
-    const uint64_t MAX_BIT_NUM = 64;
-    // Maximum occurrences of sep in result
-    const uint64_t MAX_SEP_NUM = 63;
-    const int64_t on_len = types_array[1].get_length();
-    const int64_t off_len = types_array[2].get_length();
-    int64_t sep_len = 1;
+    const ObLength on_len = types_array[1].get_length();
+    const ObLength off_len = types_array[2].get_length();
+    ObLength sep_len = 1;
     int64_t str_num = 2;
-    const uint64_t max_len = std::max(on_len, off_len);
     // when bits exceed uint_max or int_min, ob is not compatible to mysql.
     types_array[0].set_calc_type(common::ObIntType);
     types_array[1].set_calc_type(common::ObVarcharType);
@@ -62,9 +57,7 @@ int ObExprExportSet::calc_result_typeN(ObExprResType& type, ObExprResType* types
         types_array[4].set_calc_type(common::ObIntType);
       }
     }
-    common::ObLength len = static_cast<common::ObLength>(MAX_BIT_NUM * max_len +
-        MAX_SEP_NUM * sep_len);
-    type.set_length(len);
+    type.set_length(binding::export_set_width(on_len, off_len, sep_len));
     type.set_varchar();
     // set collation_type for string type
     OZ(ObExprOperator::aggregate_charsets_for_string_result_with_comparison(

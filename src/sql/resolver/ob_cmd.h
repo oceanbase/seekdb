@@ -17,15 +17,23 @@
 #ifndef OCEANBASE_SQL_RESOLVER_OB_CMD_
 #define OCEANBASE_SQL_RESOLVER_OB_CMD_
 
+#include <stdint.h>
+
 namespace oceanbase
 {
 namespace sql
 {
 
+namespace command
+{
+enum class DispatchRoute : uint8_t;
+}
+
 class ObICmd
 {
 public:
   virtual int get_cmd_type() const = 0;
+  virtual command::DispatchRoute dispatch_route() const { return {}; }
   virtual bool cause_implicit_commit() const { return false; }
 };
 

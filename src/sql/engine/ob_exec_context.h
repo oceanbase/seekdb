@@ -88,7 +88,6 @@ class ObPL;
 class ObPLExecState;
 struct ExecCtxBak;
 struct ObPLCtx;
-struct ObPLExecRecursionCtx;
 class ObPLPackageGuard;
 class LinkPLStackGuard;
 } // namespace pl
@@ -113,13 +112,17 @@ class ObPxSqcHandler;
 class ObOpSpec;
 class ObOperator;
 class ObOpInput;
-class ObSql;
 class ObPlanCache;
 class ObPsCache;
 class ObIVirtualTableFactoryProvider;
 class ObIPLSqlRuntime;
-class ObIPreparedStatementRuntime;
-class ObISqlExecutionIdProvider;
+class ObISqlExecutionIdProvider
+{
+public:
+  virtual ~ObISqlExecutionIdProvider() = default;
+  virtual int64_t get_execution_id() = 0;
+  virtual int64_t get_px_sequence_id() = 0;
+};
 struct ObEvalCtx;
 struct ColumnContent;
 typedef common::ObFixedArray<ColumnContent, common::ObIAllocator> ColContentFixedArray;
@@ -230,7 +233,6 @@ public:
         plan_cache_access_service_(nullptr),
         pl_sql_runtime_(nullptr),
         pl_engine_(nullptr),
-        prepared_statement_runtime_(nullptr),
         sql_execution_id_provider_(nullptr),
         query_runtime_environment_(nullptr),
         root_command_service_(nullptr),
@@ -248,7 +250,6 @@ public:
     query::ObIPlanCacheAccessService *plan_cache_access_service_;
     ObIPLSqlRuntime *pl_sql_runtime_;
     pl::ObPL *pl_engine_;
-    ObIPreparedStatementRuntime *prepared_statement_runtime_;
     ObISqlExecutionIdProvider *sql_execution_id_provider_;
     query::ObIQueryRuntimeEnvironment *query_runtime_environment_;
     query::ObIRootCommandService *root_command_service_;
@@ -354,14 +355,6 @@ public:
     return pl_sql_runtime_;
   }
   void set_pl_engine(pl::ObPL *pl_engine) { pl_engine_ = pl_engine; }
-  void set_prepared_statement_runtime(ObIPreparedStatementRuntime *runtime)
-  {
-    prepared_statement_runtime_ = runtime;
-  }
-  ObIPreparedStatementRuntime *get_prepared_statement_runtime() const
-  {
-    return prepared_statement_runtime_;
-  }
   void set_sql_execution_id_provider(ObISqlExecutionIdProvider *provider)
   {
     sql_execution_id_provider_ = provider;
@@ -533,8 +526,6 @@ public:
 
   bool is_reusable_interm_result() const { return reusable_interm_result_; }
   void set_reusable_interm_result(const bool reusable) { reusable_interm_result_ = reusable; }
-  void set_end_trans_async(bool is_async) {is_async_end_trans_ = is_async;}
-  bool is_end_trans_async() {return is_async_end_trans_;}
   inline TransState &get_trans_state() {return trans_state_;}
   inline const TransState &get_trans_state() const {return trans_state_;}
   int add_temp_table_interm_result_ids(uint64_t temp_table_id,
@@ -791,7 +782,6 @@ protected:
   query::ObIPlanCacheAccessService *plan_cache_access_service_;
   ObIPLSqlRuntime *pl_sql_runtime_;
   pl::ObPL *pl_engine_;
-  ObIPreparedStatementRuntime *prepared_statement_runtime_;
   ObISqlExecutionIdProvider *sql_execution_id_provider_;
   query::ObIQueryRuntimeEnvironment *query_runtime_environment_;
   query::ObIRootCommandService *root_command_service_;
@@ -820,7 +810,6 @@ protected:
   // execution is completed.
   bool reusable_interm_result_;
   // end_trans when to use asynchronous end trans
-  bool is_async_end_trans_;
   /*
    * Used to record whether the transaction statement has been executed, then determine if the corresponding end statement needs to be executed
    */

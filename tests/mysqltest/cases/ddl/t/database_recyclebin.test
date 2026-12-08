@@ -1,0 +1,51 @@
+CREATE USER recycle_plain;
+connect (plain,$OBMYSQL_MS0,recycle_plain,,information_schema,$OBMYSQL_PORT);
+--error 1227
+FLASHBACK DATABASE recycle_src TO BEFORE DROP;
+--error 1227
+PURGE DATABASE recycle_src;
+disconnect plain;
+
+connection default;
+DROP USER recycle_plain;
+SET SESSION recyclebin = ON;
+CREATE DATABASE recycle_src;
+CREATE TABLE recycle_src.saved (id INT PRIMARY KEY);
+INSERT INTO recycle_src.saved VALUES (42);
+DROP DATABASE recycle_src;
+let $saved = query_get_value(SELECT object_name FROM oceanbase.__all_recyclebin WHERE original_name = 'recycle_src' AND type = 4, object_name, 1);
+CREATE DATABASE recycle_target;
+--disable_query_log
+--error 1007
+eval FLASHBACK DATABASE $saved TO BEFORE DROP RENAME TO recycle_target;
+--enable_query_log
+SET SESSION recyclebin = OFF;
+DROP DATABASE recycle_target;
+SET SESSION recyclebin = ON;
+--disable_query_log
+eval FLASHBACK DATABASE $saved TO BEFORE DROP RENAME TO recycle_target;
+--enable_query_log
+SELECT id FROM recycle_target.saved;
+DROP DATABASE recycle_target;
+let $dropped = query_get_value(SELECT object_name FROM oceanbase.__all_recyclebin WHERE original_name = 'recycle_target' AND type = 4, object_name, 1);
+--disable_query_log
+eval PURGE DATABASE $dropped;
+--error 5270
+eval FLASHBACK DATABASE $dropped TO BEFORE DROP;
+--enable_query_log
+--error 5270
+PURGE DATABASE recycle_src;
+SELECT COUNT(*) FROM oceanbase.__all_recyclebin WHERE original_name = 'recycle_target' AND type = 4;
+SET SESSION recyclebin = OFF;
+CREATE TABLE recycle_tx_observation (id INT PRIMARY KEY);
+START TRANSACTION;
+INSERT INTO recycle_tx_observation VALUES (17);
+--error 5270
+PURGE DATABASE recycle_src;
+ROLLBACK;
+SELECT id FROM recycle_tx_observation;
+DROP TABLE recycle_tx_observation;
+--error 1059
+PURGE DATABASE nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;
+--error 1059
+FLASHBACK DATABASE recycle_src TO BEFORE DROP RENAME TO nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;

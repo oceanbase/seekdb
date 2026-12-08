@@ -1,0 +1,24 @@
+CREATE TABLE binding_case (id INT PRIMARY KEY, n INT, d DECIMAL(6,2), label VARCHAR(12));
+INSERT INTO binding_case VALUES (1,NULL,NULL,'zero'),(2,10,10.55,'ten'),(3,20,20.75,'score'),(4,30,30.75,NULL);
+SELECT id,CASE WHEN n IS NULL THEN 0 WHEN n>=20 THEN n ELSE 1 END AS v
+FROM binding_case ORDER BY id;
+SELECT id,v,v+1 AS v2 FROM
+  (SELECT id,CASE n WHEN 10 THEN d WHEN 20 THEN 2.55 ELSE 0 END AS v FROM binding_case) q ORDER BY id;
+SELECT id,CASE WHEN n>=20 THEN label ELSE 'a' END AS v FROM binding_case ORDER BY id;
+SELECT id FROM binding_case WHERE (CASE WHEN d IS NULL THEN 0 ELSE n END)>=20 ORDER BY id;
+SELECT id,CASE WHEN id THEN 0 ELSE 1/0 END AS v FROM binding_case ORDER BY id;
+SELECT id,CASE WHEN n>=20 THEN d END AS v FROM binding_case ORDER BY id;
+--error 1054
+SELECT CASE WHEN n>unknown_cond THEN unknown_result ELSE unknown_fallback END FROM binding_case;
+PREPARE binding_case_ps FROM 'SELECT id,CASE WHEN n>=? THEN n ELSE ? END AS v FROM binding_case ORDER BY id';
+SET @binding_min=15,@binding_else=4;
+EXECUTE binding_case_ps USING @binding_min,@binding_else;
+SET @binding_else=NULL;
+EXECUTE binding_case_ps USING @binding_min,@binding_else;
+DEALLOCATE PREPARE binding_case_ps;
+UPDATE binding_case SET n=CASE WHEN id=1 THEN 11 ELSE n+1 END WHERE id<3;
+INSERT INTO binding_case VALUES (5,CASE WHEN 1=1 THEN 9 ELSE 0 END,0,'new');
+INSERT INTO binding_case SET id=6,n=CASE WHEN 2>1 THEN 19 ELSE NULL END;
+INSERT INTO binding_case VALUES (2,100,0,'new') ON DUPLICATE KEY UPDATE n=CASE WHEN VALUES(n)>n THEN VALUES(n) ELSE n END;
+SELECT id,n FROM binding_case ORDER BY id;
+DROP TABLE binding_case;

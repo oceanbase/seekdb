@@ -17,17 +17,8 @@
 #ifndef OCEANBASE_SHARE_OB_GLOBAL_MERGE_TABLE_OPERATOR_
 #define OCEANBASE_SHARE_OB_GLOBAL_MERGE_TABLE_OPERATOR_
 
-#include "lib/container/ob_iarray.h"
-#include "share/inner_table/local_table_schema.h"
-#include "common/mysqlclient/ob_isql_client.h"
-#include "common/mysqlclient/ob_mysql_transaction.h"
-
 namespace oceanbase
 {
-namespace common
-{
-class ObMySQLTransaction;
-}
 namespace share
 {
 
@@ -42,16 +33,10 @@ class ObGlobalMergeTableOperator
 public:
   // Initialize local storage (called once at startup)
   static int init(LocalStore &store);
-  static int load_global_merge_info(common::ObISQLClient &sql_client,
-                                    share::ObGlobalMergeInfo &info,
-                                    const bool print_sql = false);
-  static int insert_global_merge_info(common::ObISQLClient &sql_client,
-                                      const share::ObGlobalMergeInfo &info);
+  static int load_global_merge_info(ObGlobalMergeInfo &info);
+  static int insert_global_merge_info(const share::ObGlobalMergeInfo &info);
   // According to each filed's <need_update_> to decide whether need to be updated
-  static int update_partial_global_merge_info(common::ObISQLClient &sql_client,
-                                              const share::ObGlobalMergeInfo &info);
-
-private:
+  static int update_partial_global_merge_info(const ObGlobalMergeInfo &info);
 
 private:
   static ObMergeInfoTableStorage storage_;

@@ -16,6 +16,7 @@
 
 #include "observer/virtual_table/ob_all_virtual_session_info.h"
 #include "observer/ob_server.h"
+#include "sql/session/ob_sql_session_info.h"
 
 using namespace oceanbase::common;
 namespace oceanbase
@@ -48,7 +49,7 @@ int ObAllVirtualSessionInfo::inner_get_next_row(ObNewRow *&row)
 }
 
 bool ObAllVirtualSessionInfo::FillScanner::operator()(
-              sql::ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info)
+              sql::ObSQLSessionMgr::Key key, sql::ObSQLSessionInfo *sess_info)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(NULL == scanner_
@@ -77,7 +78,7 @@ bool ObAllVirtualSessionInfo::FillScanner::operator()(
     uint64_t cell_idx = 0;
     char peer_buf[common::OB_IP_PORT_STR_BUFF];
     char sql_id[common::OB_MAX_SQL_ID_LENGTH + 1];
-    ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
+    sql::ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
       const int64_t col_count = output_column_ids_.count();
       ObCharsetType default_charset = ObCharset::get_default_charset();
       ObCollationType default_collation = ObCharset::get_default_collation(default_charset);

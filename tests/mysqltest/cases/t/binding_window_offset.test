@@ -1,0 +1,31 @@
+CREATE TABLE binding_offset (id INT PRIMARY KEY, grp INT, val DECIMAL(6,2));
+INSERT INTO binding_offset VALUES (1,1,2.50),(2,1,2.50),(3,1,NULL),(4,2,4.50),(5,2,3.50),(6,NULL,6.50);
+SELECT id,LEAD(val) OVER (PARTITION BY grp ORDER BY id) AS n,
+       LAG(val,1) OVER (PARTITION BY grp ORDER BY id) AS p
+FROM binding_offset ORDER BY id;
+SELECT id,LEAD(val,2) IGNORE NULLS OVER (ORDER BY id) AS n,
+       LAG(val) RESPECT NULLS OVER (ORDER BY id) AS p
+FROM binding_offset ORDER BY id;
+SELECT id,LEAD(val,1,0) OVER w AS n,LAG(val,1,15.50) OVER w AS p
+FROM binding_offset WINDOW w AS (ORDER BY id ROWS 2 PRECEDING) ORDER BY id;
+SELECT id,n FROM (SELECT id,LAG(id,2,1.50) OVER (ORDER BY id) AS n FROM binding_offset) d ORDER BY id;
+CREATE TABLE binding_offset_copy AS
+  SELECT id,LEAD(val,1,0) OVER (ORDER BY id) AS n FROM binding_offset;
+SELECT column_name AS name,column_type AS type,is_nullable AS is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='binding_offset_copy' ORDER BY ordinal_position;
+SELECT * FROM binding_offset_copy ORDER BY id;
+DROP TABLE binding_offset_copy;
+--error 5674
+SELECT id,LEAD(val,-1) OVER (ORDER BY id) FROM binding_offset ORDER BY id;
+--error 5674
+SELECT id,LAG(val,NULL) OVER (ORDER BY id) FROM binding_offset ORDER BY id;
+--error 1582
+SELECT id,LEAD() OVER (ORDER BY id) FROM binding_offset;
+--error 1583
+SELECT id,LAG(DISTINCT val) OVER (ORDER BY id) FROM binding_offset;
+PREPARE binding_offset_ps FROM 'SELECT id,LEAD(val,?,?) OVER (ORDER BY id) AS n FROM binding_offset ORDER BY id';
+SET @binding_position=2,@binding_default=0;
+EXECUTE binding_offset_ps USING @binding_position,@binding_default;
+SET @binding_position=1,@binding_default=NULL;
+EXECUTE binding_offset_ps USING @binding_position,@binding_default;
+DEALLOCATE PREPARE binding_offset_ps;
+DROP TABLE binding_offset;

@@ -23,6 +23,7 @@
 #include "common/ob_timeout_ctx.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_max_id_fetcher.h"
+#include "share/ob_core_table_cells.h"
 #include "share/schema/ob_schema_service.h"
 #include "share/schema/ob_database_sql_service.h"
 #include "share/schema/ob_table_sql_service.h"
@@ -33,8 +34,8 @@
 #include "share/schema/ob_trigger_sql_service.h"
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_ai_model_sql_service.h"
-#include "share/schema/graph_sql_service.h"
 #include "lib/string/ob_string.h"
+#include "rust/cxx.h"
 
 namespace oceanbase
 {
@@ -43,6 +44,12 @@ namespace common
 class ObSqlString;
 class ObMySQLTransaction;
 class ObMySQLProxy;
+}
+namespace table_access
+{
+struct BootstrapVariableRow;
+struct CatalogObjectRecord;
+struct CatalogRevisionClock;
 }
 namespace share
 {
@@ -63,22 +70,8 @@ class ObMockFKParentTableSchema;
 
 class ObSchemaServiceSQLImpl : public ObSchemaService
 {
-private:
-  static bool cmp_table_id(const ObTableSchema *a, const ObTableSchema *b)
-  {
-    return a->get_table_id() < b->get_table_id();
-  }
 public:
   const static int64_t MAX_IN_QUERY_PER_TIME = 100L; //FIXME@xiyu:change from 1000 to 100 for debugging
-  const static int64_t MAX_BATCH_PART_NUM = 5000;
-
-  struct TableTrunc {
-    TableTrunc() : table_id_(OB_INVALID_ID), truncate_version_(OB_INVALID_VERSION) {}
-    TableTrunc(uint64_t table_id, int64_t truncate_version) : table_id_(table_id), truncate_version_(truncate_version) {}
-    uint64_t table_id_;
-    int64_t truncate_version_;
-    TO_STRING_KV(K_(table_id), K_(truncate_version));
-  };
 
   ObSchemaServiceSQLImpl(
       ObIMaxIdCache *max_id_cache,
@@ -87,6 +80,9 @@ public:
   virtual ~ObSchemaServiceSQLImpl();
   virtual int init(common::ObMySQLProxy *sql_proxy,
                    const share::schema::ObServerSchemaService *schema_service);
+  static int build_startup_variable_schema(
+      rust::Slice<const table_access::BootstrapVariableRow> rows,
+      ObSysVariableSchema &schema);
 
 #define GET_DDL_SQL_SERVICE_FUNC(SCHEMA_TYPE, SCHEMA)            \
   Ob##SCHEMA_TYPE##SqlService &get_##SCHEMA##_sql_service() {    \
@@ -101,8 +97,6 @@ public:
   GET_DDL_SQL_SERVICE_FUNC(Trigger, trigger)
   GET_DDL_SQL_SERVICE_FUNC(SysVariable, sys_variable)
   GET_DDL_SQL_SERVICE_FUNC(AiModel, ai_model)
-  // The legacy macro prepends Ob; new GraphSqlService follows the unprefixed type naming rule.
-  GraphSqlService &get_graph_sql_service() override { return graph_service_; }
 
   /* sequence_id related */
   virtual int init_sequence_id_by_sys_leader_epoch(const int64_t sys_leader_epoch);
@@ -121,9 +115,7 @@ public:
   virtual ObClusterSchemaStatus get_cluster_schema_status() const override
   { return ATOMIC_LOAD(&cluster_schema_status_); }
   // get schemas of core tables, need get from kv table
-  int get_core_table_schemas(common::ObISQLClient &sql_client,
-                             const ObRefreshSchemaStatus &schema_status,
-                             common::ObArray<ObTableSchema> &core_schemas);
+  int get_core_table_schemas(int64_t version, common::ObArray<ObTableSchema> &tables) override;
   int get_core_table_schema(const ObRefreshSchemaStatus &schema_status,
                             const uint64_t table_id,
                             const int64_t schema_version,
@@ -143,7 +135,7 @@ public:
   virtual int get_table_schema(const ObRefreshSchemaStatus &schema_status,
                                const uint64_t table_id,
                                const int64_t schema_version,
-                               common::ObISQLClient &sql_client,
+                               common::ObMySQLProxy &sql_client,
                                common::ObIAllocator &allocator,
                                ObTableSchema *&table_schema);
   virtual int get_batch_table_schema(const ObRefreshSchemaStatus &schema_status,
@@ -156,13 +148,11 @@ public:
   /**
    * for refresh full schema
    */
-  virtual int get_sys_variable(common::ObISQLClient &client,
-                               const ObRefreshSchemaStatus &schema_status,
+  virtual int get_sys_variable(const ObRefreshSchemaStatus &schema_status,
                                const int64_t schema_version,
                                ObSimpleSysVariableSchema &schema);
   #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
-    virtual int get_all_##SCHEMA##s(common::ObISQLClient &sql_client, \
-                                    common::ObIAllocator &allocator,  \
+    virtual int get_all_##SCHEMA##s(common::ObIAllocator &allocator,  \
                                     const ObRefreshSchemaStatus &schema_status, \
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE *> &schema_array);
@@ -171,54 +161,13 @@ public:
                                     const ObRefreshSchemaStatus &schema_status, \
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE> &schema_array);
-  GET_ALL_SCHEMA_FUNC_DECLARE(user, ObSimpleUserSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_ALL_SCHEMA_FUNC_DECLARE(db_priv, ObDBPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(table_priv, ObTablePriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(package, ObSimplePackageSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(sys_priv, ObSysPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(obj_priv, ObObjPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(graph, GraphSchema);
-
-  // Get incremental schema operations between (base_version, new_schema_version].
-  virtual int get_increment_schema_operations(const ObRefreshSchemaStatus &schema_status,
-                                              const int64_t base_version,
-                                              const int64_t new_schema_version,
-                                              common::ObISQLClient &sql_client,
-                                              SchemaOperationSetWithAlloc &schema_operations);
-
-  virtual int check_sys_schema_change(
-              common::ObISQLClient &sql_client,
-              const ObRefreshSchemaStatus &schema_status,
-              const common::ObIArray<uint64_t> &sys_table_ids,
-              const int64_t schema_version,
-              const int64_t new_schema_version,
-              bool &sys_schema_change);
-
 
   //get table schema of a single table
   virtual int get_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
                                                 const uint64_t table_id,
                                                 common::ObISQLClient &sql_client,
                                                 ObTableSchema &table_schema);
-  virtual int get_db_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                             const uint64_t &database_id,
-                                             ObIArray<ObDatabaseSchema> &database_schema,
-                                             ObISQLClient &sql_client);
-  virtual int get_full_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                                     const int64_t &table_id,
-                                                     ObTableSchema &table_schema,
-                                                     ObArenaAllocator &allocator,
-                                                     ObMySQLTransaction &trans);
   // get mock fk parent table schema of a single mock fk parent table
   virtual int get_mock_fk_parent_table_schema_from_inner_table(
       const ObRefreshSchemaStatus &schema_status,
@@ -254,7 +203,6 @@ public:
 
 #define GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
     virtual int get_batch_##SCHEMA##s(const ObRefreshSchemaStatus &schema_status,\
-                                      common::ObISQLClient &client,     \
                                       common::ObIAllocator &allocator,  \
                                       const int64_t schema_version,     \
                                       common::ObArray<SchemaKey> &schema_keys, \
@@ -265,26 +213,10 @@ public:
                                       const int64_t schema_version,     \
                                       common::ObArray<SchemaKey> &schema_keys, \
                                       common::ObIArray<SCHEMA_TYPE> &schema_array);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(db_priv, ObDBPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(table_priv, ObTablePriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(package, ObSimplePackageSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_variable, ObSimpleSysVariableSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
 
   //get table schema of a table id list by schema version
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(graph, GraphSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
 
   //batch will split big query into batch query, each time MAX_IN_QUERY_PER_TIME
   //get_batch_xxx_schema will call fetch_all_xxx_schema
@@ -304,52 +236,27 @@ public:
   virtual int get_batch_users(const ObRefreshSchemaStatus &schema_status,
                               const int64_t schema_version,
                               common::ObArray<uint64_t> &user_ids,
-                              common::ObISQLClient &sql_client,
+                              common::ObMySQLProxy &sql_client,
                               common::ObArray<ObUserInfo> &user_info_array);
 
   virtual int get_runtime_schemas(common::ObISQLClient &client,
                                 const int64_t schema_version,
                                 common::ObIArray<ObServerRuntimeSchema> &schema_array);
 
+  int append_ddl_operations(common::ObISQLClient &client,
+      const common::ObIArray<ObSchemaOperation> &operations) override;
+  int write_mock_fk_parent_catalog(common::ObISQLClient &client,
+      const ObMockFKParentTableSchema &parent, bool create) override;
+
 #define FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)     \
-    int fetch_##SCHEMA##s(common::ObISQLClient &client,     \
-                          common::ObIAllocator &allocator,  \
+    int fetch_##SCHEMA##s(common::ObIAllocator &allocator,  \
                           const ObRefreshSchemaStatus &schema_status,\
                           const int64_t schema_version,     \
                           common::ObIArray<SCHEMA_TYPE *> &schema_array, \
                           const SchemaKey *schema_keys = NULL,         \
                           const int64_t schema_key_size = 0);
-#define FETCH_SCHEMAS_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)   \
-    int fetch_##SCHEMA##s(common::ObISQLClient &client,     \
-                          const ObRefreshSchemaStatus &schema_status,\
-                          const int64_t schema_version,     \
-                          common::ObIArray<SCHEMA_TYPE> &schema_array, \
-                          const SchemaKey *schema_keys = NULL,         \
-                          const int64_t schema_key_size = 0);
-  FETCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  FETCH_SCHEMAS_FUNC_DECLARE(db_priv, ObDBPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(table_priv, ObTablePriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(package, ObSimplePackageSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
 
-  FETCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(graph, GraphSchema);
-
-  int fetch_mock_fk_parent_table_column_info(
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      common::ObISQLClient &sql_client,
-      ObMockFKParentTableSchema &mock_fk_parent_table);
 
   int fetch_runtime_schemas(common::ObISQLClient &client,
                     const int64_t schema_version,
@@ -374,12 +281,10 @@ public:
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(package, ObPackageInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(trigger, ObTriggerInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(routine_param, ObRoutineInfo);
-  FETCH_FULL_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
-  FETCH_FULL_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObMockFKParentTableSchema);
 
   int fetch_all_user_info(const ObRefreshSchemaStatus &schema_status,
                           const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
+                          common::ObMySQLProxy &sql_client,
                           common::ObArray<ObUserInfo> &user_array,
                           const uint64_t *user_keys = NULL,
                           const int64_t users_size = 0);
@@ -393,23 +298,8 @@ public:
       const uint64_t *user_keys /* = NULL */,
       const int64_t users_size /* = 0 */);
 
-  virtual int get_core_version(common::ObISQLClient &sql_client,
-                               const ObRefreshSchemaStatus &schema_status,
-                               int64_t &core_schema_version);
-  virtual int get_core_and_sys_version(common::ObISQLClient &sql_client,
-                               int64_t &core_schema_version,
-                               int64_t &sys_schema_version);
-  virtual int get_normal_schema_version(common::ObISQLClient &sql_client,
-                                        const ObRefreshSchemaStatus &schema_status,
-                                        int64_t &normal_schema_version);
-  virtual int get_baseline_schema_version(
-              common::ObISQLClient &sql_client,
-              const ObRefreshSchemaStatus &schema_status,
-              int64_t &baseline_schema_version);
-
-  virtual int fetch_schema_version(const ObRefreshSchemaStatus &schema_status,
-                                   common::ObISQLClient &sql_client,
-                                   int64_t &schema_version);
+  virtual int get_core_version(int64_t &core_schema_version);
+  virtual int get_core_and_sys_version(int64_t &core_schema_version, int64_t &sys_schema_version);
 
   virtual void set_refreshed_schema_version(const int64_t schema_version);
   virtual int gen_new_schema_version(const int64_t refreshed_schema_version,
@@ -453,107 +343,41 @@ public:
       const ObDatabaseSchema &database,
       ObRecycleObject &recycle_object);
 
-  virtual int fetch_aux_tables(const ObRefreshSchemaStatus &schema_status,
-      const uint64_t table_id,
-      const int64_t schema_version,
-      common::ObISQLClient &sql_client,
-      common::ObIArray<ObAuxTableMetaInfo> &aux_tables);
+  int fetch_aux_tables(uint64_t table_id, int64_t schema_version,
+      common::ObIArray<ObAuxTableMetaInfo> &aux_tables) override;
   virtual int construct_schema_version_history(
       const ObRefreshSchemaStatus &schema_status,
-      common::ObISQLClient &sql_client,
       const int64_t snapshot_version,
       const VersionHisKey &version_his_key,
       VersionHisVal &version_his_val);
 
-
-  virtual int get_schema_version_by_timestamp(
-      common::ObISQLClient &sql_client,
-      const ObRefreshSchemaStatus &schema_status,
-      int64_t timestamp,
-      int64_t &schema_version);
   static int sort_table_partition_info_v2(ObTableSchema &table_schema);
 
   // Get latest schema version from inner table for each table_id.
   // The count of table_schema_versions may be less than the count of table_ids
   // when table is deleted and the schema history is recycled.
   virtual int get_table_latest_schema_versions(
-      common::ObISQLClient &sql_client,
       const common::ObIArray<uint64_t> &table_ids,
       common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
 
 private:
   int get_core_table_schemas_at_version(common::ObISQLClient &sql_client,
-                                        const ObRefreshSchemaStatus &schema_status,
                                         const int64_t schema_version,
                                         common::ObArray<ObTableSchema> &core_schemas);
   bool check_inner_stat();
+  int read_ddl_object(common::ObISQLClient &sql_client, uint64_t table_id, ObTableSchema &table_schema);
+  int materialize_catalog_object(uint64_t table_id, bool dependency,
+      table_access::CatalogObjectRecord &catalog, ObTableSchema &table);
   int fetch_new_schema_id_(const share::ObMaxIdType max_id_type,
       uint64_t &new_schema_id);
 
-  int get_core_table_priorities(common::ObISQLClient &sql_client,
-                                const ObRefreshSchemaStatus &schema_status,
-                                const int64_t schema_version,
-                                common::ObArray<ObTableSchema> &core_schemas);
-  int get_core_table_columns(common::ObISQLClient &sql_client,
-                             const ObRefreshSchemaStatus &schema_status,
-                             const int64_t schema_version,
-                             common::ObArray<ObTableSchema> &core_schemas);
+  int load_core_table_schemas(const CoreTableScan &scan, int64_t version, common::ObArray<ObTableSchema> &tables);
 
   // get schemas of sys tables and user tables, read from schema related core tables
-  int get_not_core_table_schemas(const ObRefreshSchemaStatus &schema_status,
-              const int64_t schema_version,
-              const common::ObArray<uint64_t> &table_ids,
-              common::ObISQLClient &sql_client,
-              common::ObIAllocator &allocator,
-              common::ObArray<ObTableSchema *> &not_core_schemas);
-
-  template <typename T>
-  int fetch_all_table_info(const ObRefreshSchemaStatus &schema_status,
-                           const int64_t schema_version,
-                           common::ObISQLClient &sql_client,
-                           common::ObIAllocator &allocator,
-                           common::ObIArray<T> &table_schema_array,
-                           const uint64_t *table_ids = NULL,
-                           const int64_t table_ids_size = 0);
-  int fetch_all_column_info(const ObRefreshSchemaStatus &schema_status,
-                            const int64_t schema_version,
-                            common::ObISQLClient &sql_client,
-                            common::ObArray<ObTableSchema *> &table_schema_array,
-                            const uint64_t *table_ids = NULL,
-                            const int64_t table_ids_size = 0);
-  int fetch_all_constraint_info_ignore_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                                   const int64_t schema_version,
-                                                   common::ObISQLClient &sql_client,
-                                                   common::ObArray<ObTableSchema *> &table_schema_array,
-                                                   const uint64_t *table_ids = NULL,
-                                                   const int64_t table_ids_size = 0);
-  int fetch_all_constraint_info(const ObRefreshSchemaStatus &schema_status,
-                                const int64_t schema_version,
-                            common::ObISQLClient &sql_client,
-                            common::ObArray<ObTableSchema *> &table_schema_array,
-                            const uint64_t *table_ids = NULL,
-                            const int64_t table_ids_size = 0);
-
-  template<typename T>
-  int gen_batch_fetch_array(
-      common::ObArray<T *> &table_schema_array,
-      const uint64_t *table_ids /* = NULL */,
-      const int64_t table_ids_size /*= 0 */,
-      common::ObIArray<TableTrunc> &part_tables,
-      common::ObIArray<TableTrunc> &subpart_tables,
-      common::ObIArray<uint64_t> &def_subpart_tables,
-      common::ObIArray<int64_t> &part_idxs,
-      common::ObIArray<int64_t> &def_subpart_idxs,
-      common::ObIArray<int64_t> &subpart_idxs);
-
-  template<typename T>
-  int fetch_all_partition_info(const ObRefreshSchemaStatus &schema_status,
-                               const int64_t schema_version,
-                               common::ObISQLClient &sql_client,
-                               common::ObArray<T *> &table_schema_array,
-                               const uint64_t *table_ids /* = NULL */,
-                               const int64_t table_ids_size /*= 0 */);
+  int get_not_core_table_schemas(const int64_t schema_version,
+      const common::ObArray<uint64_t> &table_ids, common::ObIAllocator &allocator,
+      common::ObArray<ObTableSchema *> &not_core_schemas);
 
   int fetch_runtime_info(const int64_t schema_version,
                             common::ObISQLClient &client,
@@ -562,139 +386,29 @@ private:
                             const int64_t unused_ids_size = 0);
 
   int get_sys_variable_schema(
-      common::ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
       share::schema::ObSysVariableSchema &sys_variable_schema);
 
-  template<typename T>
-  int retrieve_schema_version(T &result, int64_t &schema_version);
   // retrieve core table and sys table don't read history table, set check_deleted to false
   // to filter is_deleted column
 
   int sql_append_pure_ids(const ObRefreshSchemaStatus &schema_status,
-                          const TableTrunc *ids,
-                          const int64_t ids_size,
-                          common::ObSqlString &sql);
-  int sql_append_pure_ids(const ObRefreshSchemaStatus &schema_status,
                           const uint64_t *ids,
                           const int64_t ids_size,
                           common::ObSqlString &sql);
-  int sql_append_ids_and_truncate_version(const ObRefreshSchemaStatus &schema_status,
-                                          const TableTrunc *ids,
-                                          const int64_t ids_size,
-                                          const int64_t schema_version,
-                                          common::ObSqlString &sql);
-
   //-------------------------- for new schema_cache ------------------------------
 
-  int get_not_core_table_schema(const ObRefreshSchemaStatus &schema_status,
-                                const uint64_t table_id,
+  int get_not_core_table_schema(const uint64_t table_id,
                                 const int64_t schema_version,
-                                common::ObISQLClient &sql_client,
                                 common::ObIAllocator &allocator,
                                 ObTableSchema *&table_schema);
-
-  int fetch_table_info(const ObRefreshSchemaStatus &schema_status,
-                       const uint64_t table_id,
-                       const int64_t schema_version,
-                       common::ObISQLClient &sql_client,
-                       common::ObIAllocator &allocator,
-                       ObTableSchema *&table_schema);
-  int fetch_column_info(const ObRefreshSchemaStatus &schema_status,
-                        const uint64_t table_id,
-                        const int64_t schema_version,
-                        common::ObISQLClient &sql_client,
-                        ObTableSchema *&table_schema);
-  int fetch_constraint_info(const ObRefreshSchemaStatus &schema_status,
-                        const uint64_t table_id,
-                        const int64_t schema_version,
-                        common::ObISQLClient &sql_client,
-                        ObTableSchema *&table_schema);
-  int fetch_constraint_column_info(const ObRefreshSchemaStatus &schema_status,
-                                   const uint64_t table_id,
-                                   const int64_t schema_version,
-                                   common::ObISQLClient &sql_client,
-                                   ObConstraint *&cst);
-  template<typename T>
-  int fetch_all_part_info(const ObRefreshSchemaStatus &schema_status,
-                          const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
-                          common::ObArray<T *> &range_part_tables,
-                          const TableTrunc *table_ids /* = NULL */,
-                          const int64_t table_ids_size /*= 0 */);
-  template<typename T>
-  int fetch_all_def_subpart_info(const ObRefreshSchemaStatus &schema_status,
-                                 const int64_t schema_version,
-                                 common::ObISQLClient &sql_client,
-                                 common::ObArray<T *> &range_subpart_tables,
-                                 const uint64_t *table_ids /* = NULL */,
-                                 const int64_t table_ids_size /*= 0 */);
-
-  template<typename T>
-  int fetch_all_subpart_info(const ObRefreshSchemaStatus &schema_status,
-                             const int64_t schema_version,
-                             common::ObISQLClient &sql_client,
-                             common::ObArray<T *> &range_subpart_tables,
-                             const TableTrunc *table_ids /* = NULL */,
-                             const int64_t table_ids_size /*= 0 */);
-
-  int fetch_partition_info(const ObRefreshSchemaStatus &schema_status,
-                           const uint64_t table_id,
-                           const int64_t schema_version,
-                           common::ObISQLClient &sql_client,
-                           ObTableSchema *&table_schema);
-
-  template<typename TABLE_SCHEMA>
-  int fetch_foreign_key_info(const ObRefreshSchemaStatus &schema_status,
-                             const uint64_t table_id,
-                             const int64_t schema_version,
-                             common::ObISQLClient &sql_client,
-                             TABLE_SCHEMA &table_schema);
-  int fetch_foreign_key_column_info(const ObRefreshSchemaStatus &schema_status,
-                                    const int64_t schema_version,
-                                    common::ObISQLClient &sql_client,
-                                    ObForeignKeyInfo &foreign_key_info);
-
-  int fetch_foreign_key_array_for_simple_table_schemas(const ObRefreshSchemaStatus &schema_status,
-                                                       const int64_t schema_version,
-                                                       common::ObISQLClient &sql_client,
-                                                       common::ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-                                                       const uint64_t *table_ids,
-                                                       const int64_t table_ids_size);
-
-  int fetch_constraint_array_for_simple_table_schemas(const ObRefreshSchemaStatus &schema_status,
-                                                      const int64_t schema_version,
-                                                      common::ObISQLClient &sql_client,
-                                                      common::ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-                                                      const uint64_t *table_ids,
-                                                      const int64_t table_ids_size);
-  template <typename T>
-  int fetch_trigger_list(const ObRefreshSchemaStatus &schema_status,
-                         const uint64_t table_id,
-                         const int64_t schema_version,
-                         common::ObISQLClient &sql_client,
-                         T &schema);
 
   // whether we can see the expected version or not
   // @return OB_SCHEMA_EAGAIN when not readable
   virtual int can_read_schema_version(const ObRefreshSchemaStatus &schema_status, int64_t expected_version) override;
 
 
-
-  template<typename SCHEMA>
-  int fetch_part_info(const ObRefreshSchemaStatus &schema_status,
-                      const uint64_t schema_id,
-                      const int64_t schema_version,
-                      common::ObISQLClient &sql_client,
-                      SCHEMA *&schema);
-
-  template<typename SCHEMA>
-  int fetch_sub_part_info(const ObRefreshSchemaStatus &schema_status,
-                          const uint64_t schema_id,
-                          const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
-                          SCHEMA *&schema);
 
   template<typename SCHEMA>
   int sort_tables_partition_info(const common::ObIArray<SCHEMA *> &table_schema_array);
@@ -706,47 +420,12 @@ private:
 
   template<typename SCHEMA>
   int try_mock_partition_array(SCHEMA &table_schema);
-  int fetch_sys_variable(
-      common::ObISQLClient &client,
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      ObSimpleSysVariableSchema &sys_variable);
-
-  int fetch_sys_variable_version(
-      common::ObISQLClient &sql_client,
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      int64_t &fetch_schema_version);
-
-  int get_system_variable(const ObRefreshSchemaStatus &schema_status,
-                                 common::ObIAllocator &cal_buf,
-                                 common::ObISQLClient &sql_client,
-                                 int64_t schema_version,
-                                 common::ObString &var_name,
-                                 common::ObObj &var_value);
-
   int gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
       int64_t &schema_version);
 
 
 
-  int fetch_table_latest_schema_versions_(
-      common::ObISQLClient &sql_client,
-      const common::ObIArray<uint64_t> &table_ids,
-      const int64_t start_idx,
-      const int64_t end_idx,
-      common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
-
-  int set_refresh_full_schema_timeout_ctx_(
-      ObISQLClient &sql_client,
-      const char* tname,
-      ObTimeoutCtx &ctx);
-
-  int calc_refresh_full_schema_timeout_ctx_(
-      ObISQLClient &sql_client,
-      const char* tname,
-      int64_t &timeout,
-      int64_t &row_cnt);
+  int set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &ctx);
 
   int construct_runtime_schema_(
       ObIArray<ObServerRuntimeSchema> &runtime_schema_array);
@@ -774,7 +453,7 @@ private:
   // to avoid the effect of machine time changed by admin, refreshed
   // schema version must be updated  after local schema refreshed
   int64_t refreshed_schema_version_;
-  int64_t gen_schema_version_;
+  rust::Box<table_access::CatalogRevisionClock> revision_clock_;
   bool is_inited_;
   common::SpinRWLock rw_lock_;
   
@@ -782,7 +461,6 @@ private:
 
   ObSysVariableSqlService sys_variable_service_;
   ObAiModelSqlService ai_model_service_;
-  GraphSqlService graph_service_;
 
   ObClusterSchemaStatus cluster_schema_status_;
   const ObServerSchemaService *schema_service_;

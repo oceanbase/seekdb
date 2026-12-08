@@ -200,6 +200,7 @@ public:
       ObLockWaitMgr *&lock_wait_mgr,
       query::ObIDeadlockSessionService &session_service,
       data_plane::ObILockWaitService &repost_service);
+  static int server_module_init(ObLockWaitMgr *&lock_wait_mgr);
   int init(
       query::ObIDeadlockSessionService &session_service,
       data_plane::ObILockWaitService &repost_service);
@@ -325,6 +326,8 @@ private:
   }
 
 private:
+  int init_(query::ObIDeadlockSessionService *session_service,
+            data_plane::ObILockWaitService *repost_service);
   bool is_inited_;
   query::ObIDeadlockSessionService *session_service_;
   data_plane::ObILockWaitService *repost_service_;

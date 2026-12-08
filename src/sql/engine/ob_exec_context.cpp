@@ -178,7 +178,6 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
     plan_cache_access_service_(nullptr),
     pl_sql_runtime_(nullptr),
     pl_engine_(nullptr),
-    prepared_statement_runtime_(nullptr),
     sql_execution_id_provider_(nullptr),
     query_runtime_environment_(nullptr),
     root_command_service_(nullptr),
@@ -199,7 +198,6 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
     package_guard_(NULL),
     pl_expr_allocator_(NULL),
     reusable_interm_result_(false),
-    is_async_end_trans_(false),
     gi_task_map_(nullptr),
     output_row_(NULL),
     field_columns_(NULL),
@@ -260,7 +258,6 @@ ObExecContext::RuntimeServices ObExecContext::get_runtime_services() const
   services.plan_cache_access_service_ = plan_cache_access_service_;
   services.pl_sql_runtime_ = pl_sql_runtime_;
   services.pl_engine_ = pl_engine_;
-  services.prepared_statement_runtime_ = prepared_statement_runtime_;
   services.sql_execution_id_provider_ = sql_execution_id_provider_;
   services.query_runtime_environment_ = query_runtime_environment_;
   services.root_command_service_ = root_command_service_;
@@ -281,7 +278,6 @@ void ObExecContext::set_runtime_services(const RuntimeServices &services)
   plan_cache_access_service_ = services.plan_cache_access_service_;
   pl_sql_runtime_ = services.pl_sql_runtime_;
   pl_engine_ = services.pl_engine_;
-  prepared_statement_runtime_ = services.prepared_statement_runtime_;
   sql_execution_id_provider_ = services.sql_execution_id_provider_;
   query_runtime_environment_ = services.query_runtime_environment_;
   root_command_service_ = services.root_command_service_;

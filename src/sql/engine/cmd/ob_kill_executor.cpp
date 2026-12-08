@@ -15,62 +15,186 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include <optional>
 #include "sql/resolver/cmd/ob_kill_stmt.h"
-#include "sql/engine/cmd/ob_kill_session_arg.h"
 #include "sql/engine/cmd/ob_kill_executor.h"
-#include "share/ob_server_struct.h"
+#include "share/schema/ob_schema_getter_guard.h"
+#include "sql/code_generator/ob_column_index_provider.h"
+#include "sql/engine/ob_exec_context.h"
+#include "sql/engine/ob_physical_plan.h"
+#include "sql/session/ob_sql_session_mgr.h"
+
 namespace oceanbase
 {
 using namespace common;
 namespace sql
 {
+namespace command
+{
+struct SessionKillAdapter
+{
+  ObExecContext &ctx;
+  ObRawExpr *target_expression;
+  ObSQLSessionMgr &manager;
+  std::optional<ObSessionGetterGuard> guard;
+  ObSQLSessionInfo *target = nullptr;
+  uint32_t session_id = 0;
+
+  int evaluate_id();
+};
+
+KillSessionId evaluate_session_kill_id(SessionKillAdapter &ctx) noexcept
+{
+  const int ret = ctx.evaluate_id();
+  return {ret, ctx.session_id};
+}
+
+KillSessionActor read_session_kill_actor(SessionKillAdapter &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  KillSessionActor fact{};
+  auto *session = ctx.ctx.get_my_session();
+  auto *sql_context = ctx.ctx.get_sql_ctx();
+  share::schema::ObSessionPrivInfo actor;
+  share::schema::ObStmtNeedPrivs required(ctx.ctx.get_allocator());
+  share::schema::ObNeedPriv privilege;
+  privilege.priv_level_ = share::schema::OB_PRIV_USER_LEVEL;
+  privilege.priv_set_ = OB_PRIV_SUPER;
+  if (OB_ISNULL(session) || OB_ISNULL(sql_context) || OB_ISNULL(sql_context->schema_guard_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    auto &schema = *sql_context->schema_guard_;
+    OZ(schema.get_session_priv_info(session->get_priv_user_id(), ObString(), actor));
+    OZ(required.need_privs_.init(1));
+    OZ(required.need_privs_.push_back(privilege));
+    if (OB_SUCC(ret)) {
+      const int status = schema.check_priv(actor, session->get_enable_role_array(), required);
+      if (OB_SUCCESS == status || OB_ERR_NO_PRIVILEGE == status) {
+        fact.super_privilege = OB_SUCCESS == status;
+        fact.login_user = session->get_user_id();
+        fact.identified = fact.login_user != OB_INVALID_ID;
+      } else {
+        ret = status;
+      }
+    }
+  }
+  fact.code = ret;
+  return fact;
+}
+
+KillSessionTarget pin_session_kill_target(SessionKillAdapter &ctx, uint32_t id) noexcept
+{
+  int ret = OB_SUCCESS;
+  KillSessionTarget fact{};
+  ctx.guard.emplace(ctx.manager, id);
+  if (OB_FAIL(ctx.guard->get_session(ctx.target))) {
+  } else if (OB_ISNULL(ctx.target)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    fact.owner = ctx.target->get_user_id();
+    fact.identified = fact.owner != OB_INVALID_ID;
+    fact.internal = ctx.target->is_real_inner_session();
+  }
+  fact.code = ret == OB_ENTRY_NOT_EXIST ? OB_UNKNOWN_CONNECTION : ret;
+  return fact;
+}
+
+int32_t terminate_bound_session(SessionKillAdapter &ctx, SessionTerminationMode mode) noexcept
+{
+  const int result = mode == SessionTerminationMode::Query
+      ? ctx.manager.kill_query(*ctx.target)
+      : ctx.manager.kill_session(*ctx.target);
+  return result == OB_ENTRY_NOT_EXIST ? OB_UNKNOWN_CONNECTION : result;
+}
+
+int SessionKillAdapter::evaluate_id()
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *my_session = ctx.get_my_session();
+  ObPhysicalPlanCtx *plan_ctx = ctx.get_physical_plan_ctx();
+  if (OB_ISNULL(my_session) || OB_ISNULL(plan_ctx) || OB_ISNULL(ctx.get_sql_ctx())
+      || OB_ISNULL(ctx.get_sql_ctx()->schema_guard_)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  HEAP_VAR(ObPhysicalPlan, phy_plan) {
+    ObPhysicalPlanCtx phy_plan_ctx(ctx.get_allocator());
+    ObExecContext *exec_ctx = NULL;//because ObExecContext is bigger than 10K, can't use it as local variable
+    ObExprCtx expr_ctx;
+    ObNewRow tmp_row;
+    RowDesc row_desc;
+    ObObj value_obj;
+    ObRawExpr *value_expr = NULL;
+    void *tmp_ptr = NULL;
+    {
+      ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC,
+                                 OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObSqlExpression sql_expr(allocator, 0);
+      const int64_t cur_time = plan_ctx->has_cur_time() ?
+          plan_ctx->get_cur_time().get_timestamp() : ObTimeUtility::current_time();
+      phy_plan_ctx.set_cur_time(cur_time, *my_session);
+
+      if (OB_UNLIKELY(NULL == (tmp_ptr = allocator.alloc(sizeof(ObExecContext))))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+        LOG_ERROR("fail to alloc ObExecContext", K(ret));
+      } else {
+        exec_ctx = new (tmp_ptr) ObExecContext(allocator);
+        phy_plan_ctx.set_phy_plan(&phy_plan);
+        expr_ctx.phy_plan_ctx_ = &phy_plan_ctx;
+        expr_ctx.my_session_ = my_session;
+        expr_ctx.exec_ctx_ = exec_ctx;
+        expr_ctx.calc_buf_ = &allocator;
+        ObTempExpr *temp_expr = NULL;
+        if (OB_ISNULL(value_expr = target_expression)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (OB_FAIL(ObStaticEngineExprCG::gen_expr_with_row_desc(value_expr,
+             row_desc, ctx.get_allocator(), ctx.get_my_session(),
+             ctx.get_sql_ctx()->schema_guard_, temp_expr))) {
+        } else if (OB_ISNULL(temp_expr)) {
+          ret = OB_INVALID_ARGUMENT;
+        } else if (OB_FAIL(temp_expr->eval(ctx, tmp_row, value_obj))) {
+        } else {
+          const ObObj *res_obj = NULL;
+          EXPR_DEFINE_CAST_CTX(expr_ctx, CM_WARN_ON_FAIL);
+          EXPR_CAST_OBJ_V2(ObIntType, value_obj, res_obj);
+          ret = OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD == ret ? OB_SUCCESS : ret;
+          if (OB_FAIL(ret)) {
+          } else if (OB_ISNULL(res_obj)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            session_id = static_cast<uint32_t>(res_obj->get_int());
+          }
+        }
+      }
+    }
+  } else {
+    ret = phy_planret;
+  }
+  return ret;
+}
+} // namespace command
 
 int ObKillExecutor::execute(ObExecContext &ctx, ObKillStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObKillSessionArg arg;
-  ObSQLSessionMgr *session_mgr = ctx.get_session_mgr();
-  if (OB_ISNULL(session_mgr)) {
+  uint32_t id = 0;
+  auto *manager = ctx.get_session_mgr();
+  const auto *request = stmt.request();
+  if (OB_ISNULL(manager)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(arg.init(ctx, stmt))) {
-  } else if (OB_FAIL(kill_session(arg, *session_mgr))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_UNKNOWN_CONNECTION;
-    } else {
-    }
-  }
-
-  if (OB_UNKNOWN_CONNECTION == ret) {
-    LOG_USER_ERROR(OB_UNKNOWN_CONNECTION, static_cast<uint64_t>(arg.sess_id_));
-  } else if (OB_ERR_KILL_DENIED == ret) {
-    LOG_USER_ERROR(OB_ERR_KILL_DENIED, static_cast<uint64_t>(arg.sess_id_));
-  }
-  return ret;
-}
-
-//If you are in system tenant, you can kill all threads and statements in any tenant.
-//If you have the SUPER privilege, you can kill all threads and statements at your Tenant.
-//Otherwise, you can kill only your own threads and statements.
-int ObKillSession::kill_session(const ObKillSessionArg &arg, ObSQLSessionMgr &sess_mgr)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *sess_info = NULL;
-  uint32_t sess_id = arg.sess_id_;
-  ObSessionGetterGuard guard(sess_mgr, sess_id);
-  if (OB_FAIL(guard.get_session(sess_info))) {
-  } else if (OB_ISNULL(sess_info)) {
+  } else if (OB_ISNULL(request)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (sess_info->is_real_inner_session()) {
-    ret = OB_ERR_KILL_DENIED;
-  } else if (OB_FAIL(arg.check_auth_for_kill(1UL, sess_info->get_user_id()))) {
-    ret = OB_ERR_KILL_DENIED;
-  } else if (arg.is_query_) {
-    if (OB_FAIL(sess_mgr.kill_query(*sess_info))) {
-    }
-  } else if (OB_FAIL(sess_mgr.kill_session(*sess_info))) {
+  } else {
+    command::SessionKillAdapter adapter{ctx, stmt.target(), *manager};
+    const auto result = request->execute_session_kill(adapter);
+    ret = result.denied ? OB_ERR_KILL_DENIED : result.code;
+    id = adapter.session_id;
+  }
+  if (OB_UNKNOWN_CONNECTION == ret) {
+    LOG_USER_ERROR(OB_UNKNOWN_CONNECTION, static_cast<uint64_t>(id));
+  } else if (OB_ERR_KILL_DENIED == ret) {
+    LOG_USER_ERROR(OB_ERR_KILL_DENIED, static_cast<uint64_t>(id));
   }
   return ret;
 }
-
-}// sql
-}// oceanbase
+} // namespace sql
+} // namespace oceanbase

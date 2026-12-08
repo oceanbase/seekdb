@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "ob_priv_sql_service.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include <inttypes.h>
 
 #include <stddef.h>
@@ -991,10 +992,8 @@ int ObPrivSqlService::gen_routine_priv_dml(
   return ret;
 }
 
-int ObPrivSqlService::gen_db_priv_dml(
-    const ObOriginalDBKey &db_priv_key,
-    const ObPrivSet &priv_set,
-    ObDMLSqlSplicer &dml)
+template <typename Fields>
+static int write_db_priv_fields(const ObOriginalDBKey &db_priv_key, ObPrivSet priv_set, Fields &dml)
 {
   int ret = OB_SUCCESS;
   ObPrivSet priv_others = 0;
@@ -1023,6 +1022,18 @@ int ObPrivSqlService::gen_db_priv_dml(
   }
 
   return ret;
+}
+
+int ObPrivSqlService::gen_db_priv_dml(const ObOriginalDBKey &key, const ObPrivSet &privileges,
+    ObDMLSqlSplicer &dml)
+{
+  return write_db_priv_fields(key, privileges, dml);
+}
+
+int ObPrivSqlService::gen_bootstrap_db_priv_fields(const ObOriginalDBKey &key, ObPrivSet privileges,
+    BootstrapCatalogFields &fields)
+{
+  return key.is_valid() ? write_db_priv_fields(key, privileges, fields) : OB_INVALID_ARGUMENT;
 }
 
 /* construct DML for __all_sysauth */

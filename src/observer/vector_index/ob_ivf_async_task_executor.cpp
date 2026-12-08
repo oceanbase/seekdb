@@ -45,11 +45,10 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::is_cache_mgr_deprecated(ObIvfCacheM
   return ret;
 }
 
-int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
+int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObTabletID tablet_id,
+                                                        ObIvfCacheMgr *cache_mgr)
 {
   int ret = OB_SUCCESS;
-  ObTabletID tablet_id = entry.first;
-  ObIvfCacheMgr *cache_mgr = entry.second;
   bool is_deprecated = false;
   if (OB_ISNULL(cache_mgr)) {
     ret = OB_ERR_UNEXPECTED;
@@ -62,7 +61,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
     common::ObCurTraceId::TraceId new_trace_id;
     bool inc_new_task = false;
 
-    if (OB_ISNULL(task_ctx = OB_NEWx(ObVecIndexAsyncTaskCtx, allocator))) {
+    if (OB_ISNULL(task_ctx = OB_NEW(ObVecIndexAsyncTaskCtx, "VecIdxATaskCtx"))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_task_id(new_task_id))) {
     } else if (tablet_id != cache_mgr->get_cache_mgr_key()) {
@@ -86,15 +85,17 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
       task_ctx->task_status_.status_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE;
       task_ctx->task_status_.trace_id_ = new_trace_id;
       task_ctx->task_status_.target_scn_.convert_from_ts(ObTimeUtility::current_time());
+      ObVecIndexAsyncTaskCtx *registered_task = task_ctx;
       if (OB_FAIL(task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(task_ctx))) {
+      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(registered_task))) {
+        task_opt_.del_task_ctx(tablet_id);
       }
     }
     // release memory when fail
     if (OB_FAIL(ret) || !inc_new_task) {
       if (OB_NOT_NULL(task_ctx)) {
         task_ctx->~ObVecIndexAsyncTaskCtx();
-        allocator->free(task_ctx);  // arena need free
+        ob_free(task_ctx);
         task_ctx = nullptr;
       }
     }
@@ -144,6 +145,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
 
   for (int i = 0; OB_SUCC(ret) && i < table_info.count(); ++i) {
     ObVecIndexAsyncTaskCtx *task_ctx = nullptr;
+    ObVecIndexAsyncTaskCtx *registered_task = nullptr;
     int64_t new_task_id = OB_INVALID_ID;
     int64_t index_table_id = table_info.centroid_table_id_;
     common::ObCurTraceId::TraceId new_trace_id;
@@ -158,7 +160,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
     } else if (OB_FAIL(is_cache_writable(table_info, i, is_writable))) {
     } else if (!is_writable) {
       // do nothing
-    } else if (OB_ISNULL(task_ctx = OB_NEWx(ObVecIndexAsyncTaskCtx, allocator))) {
+    } else if (OB_ISNULL(task_ctx = OB_NEW(ObVecIndexAsyncTaskCtx, "VecIdxATaskCtx"))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_task_id(new_task_id))) {
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_trace_id(
@@ -182,16 +184,17 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(table_info.copy_ith_tablet(i, *copied_aux_table))) {
       } else if (FALSE_IT(task_ctx->extra_data_ = static_cast<void *>(copied_aux_table))) {
-      } else if (OB_FAIL(
-                     task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(task_ctx))) {
+      } else if (FALSE_IT(registered_task = task_ctx)) {
+      } else if (OB_FAIL(task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
+      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(registered_task))) {
+        task_opt_.del_task_ctx(tablet_id);
       }
     }
     // release memory when fail
     if (OB_FAIL(ret)) {
       if (OB_NOT_NULL(task_ctx)) {
         task_ctx->~ObVecIndexAsyncTaskCtx();
-        allocator->free(task_ctx);  // arena need free
+        ob_free(task_ctx);
         task_ctx = nullptr;
       }
     }
@@ -413,12 +416,14 @@ int ObIvfAsyncTaskExector::load_cleanup_task(uint64_t &task_trace_base_num)
   int ret = OB_SUCCESS;
   ObPluginVectorIndexMgr *index_mgr = nullptr;
   ObSchemaGetterGuard schema_guard;
+  ObSEArray<obcall::ObTabletPair, 16> cache_tablet_ids;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else if (OB_ISNULL(ls_)) {
     ret = OB_ERR_NULL_VALUE;
-  } else if (0 == index_mgr->get_ivf_cache_mgr_map().size()) {
+  } else if (OB_FAIL(index_mgr->get_cache_tablet_ids(cache_tablet_ids))) {
+  } else if (cache_tablet_ids.empty()) {
     // No cache remains to reclaim.
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
                  schema_guard))) {
@@ -426,8 +431,19 @@ int ObIvfAsyncTaskExector::load_cleanup_task(uint64_t &task_trace_base_num)
     ObVecIndexTaskCtxArray task_status_array;
     LoadTaskCallback load_task_func(
         index_mgr->get_async_task_opt(), *ls_, task_status_array, schema_guard, task_trace_base_num);
-    if (OB_FAIL(index_mgr->get_ivf_cache_mgr_map().foreach_refactored(load_task_func))) {
-    } else if (OB_FAIL(insert_new_task(task_status_array))) {
+    for (const obcall::ObTabletPair &pair : cache_tablet_ids) {
+      ObIvfCacheMgrGuard cache_mgr_guard;
+      if (OB_FAIL(index_mgr->get_ivf_cache_mgr_guard(pair.tablet_id_, cache_mgr_guard))) {
+        if (ret == OB_HASH_NOT_EXIST) {
+          ret = OB_SUCCESS;
+        } else {
+          break;
+        }
+      } else if (OB_FAIL(load_task_func(pair.tablet_id_, cache_mgr_guard.get_ivf_cache_mgr()))) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret) && OB_FAIL(insert_new_task(task_status_array))) {
     }
     if (OB_FAIL(ret) && !task_status_array.empty()) {
       int tmp_ret = OB_SUCCESS;

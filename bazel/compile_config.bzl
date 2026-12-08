@@ -1,6 +1,8 @@
 """Shared settings for the seekdb Bazel build."""
 
 VERSION = "1.4.1.0"
+DEFAULT_LOG_FILE_SIZE_MB = 256
+RPM_LOG_FILE_SIZE_MB = 16
 
 X86_SIMD_COPTS = [
     "-mtune=core-avx2",
@@ -113,8 +115,20 @@ def sanity_linkopts():
 
 def logging_defines():
     return select({
-        "//bazel:rpm_logging_enabled": ["DEFAULT_LOG_FILE_SIZE_MB=16", "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_DBA_WARN"],
-        "//conditions:default": ["DEFAULT_LOG_FILE_SIZE_MB=256", "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_ERROR"],
+        "//bazel:rpm_logging_enabled": [
+            "DEFAULT_LOG_FILE_SIZE_MB=%d" % RPM_LOG_FILE_SIZE_MB,
+            "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_DBA_WARN",
+        ],
+        "//conditions:default": [
+            "DEFAULT_LOG_FILE_SIZE_MB=%d" % DEFAULT_LOG_FILE_SIZE_MB,
+            "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_ERROR",
+        ],
+    })
+
+def startup_logging_env(env):
+    return select({
+        "//bazel:rpm_logging_enabled": dict(env, STARTUP_LOG_FILE_SIZE_MB = str(RPM_LOG_FILE_SIZE_MB)),
+        "//conditions:default": dict(env, STARTUP_LOG_FILE_SIZE_MB = str(DEFAULT_LOG_FILE_SIZE_MB)),
     })
 
 def debug_info_copts():

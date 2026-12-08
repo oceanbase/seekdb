@@ -19,7 +19,8 @@
 #include "lib/utility/ob_serialization_helper.h"
 #include "storage/access/ob_table_param.h"
 #include "storage/access/ob_table_read_info.h"
-#include "query/resolver/ob_raw_expr_traits.h"
+#include "share/schema/ob_column_schema.h"
+#include "share/schema/ob_table_schema.h"
 
 namespace oceanbase
 {
@@ -761,9 +762,7 @@ int ObTableParam::deserialize_columns(const char *buf, const int64_t data_len,
 int ObTableParam::construct_columns_and_projector(
     const ObTableSchema &table_schema,
     const common::ObIArray<uint64_t> & output_column_ids,
-    const common::ObIArray<uint64_t> *tsc_out_cols,
-    const bool force_mysql_mode,
-    const sql::ObStoragePushdownFlag &pd_pushdown_flag)
+    const common::ObIArray<uint64_t> *projected_columns)
 {
   int ret = OB_SUCCESS;
   static const int64_t COMMON_COLUMN_NUM = 16;
@@ -928,13 +927,13 @@ int ObTableParam::construct_columns_and_projector(
 
   // table scan output columns mask
   if (OB_SUCC(ret)) {
-    if (NULL != tsc_out_cols) {
+    if (nullptr != projected_columns) {
       int32_t output_count = 0;
       for(int32_t i = 0; OB_SUCC(ret) && i < output_column_ids.count(); i++) {
         bool found = false;
         uint64_t column_id = output_column_ids.at(i);
-        for(int32_t j = 0; !found && j < tsc_out_cols->count(); j++) {
-          found = tsc_out_cols->at(j) == column_id;
+        for (int32_t j = 0; !found && j < projected_columns->count(); j++) {
+          found = projected_columns->at(j) == column_id;
         }
         if (found) {
           output_count++;
@@ -996,11 +995,45 @@ int ObTableParam::construct_pad_projector(
   return ret;
 }
 
+int ObTableParam::init_full_row_projection(uint64_t table_id, int64_t rowkey_count,
+    const ObIArray<ObColumnParam *> &columns, const ObIArray<ObColExtend> &extensions)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObColDesc, 8> descriptors;
+  ObSEArray<int32_t, 8> output;
+  ObSEArray<bool, 8> mask;
+  if (OB_ISNULL(main_read_info_)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+    const auto *column = columns.at(i);
+    if (OB_ISNULL(column)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ObColDesc desc;
+      desc.col_id_ = static_cast<uint32_t>(column->get_column_id());
+      desc.col_type_ = column->get_meta_type();
+      desc.col_order_ = column->get_column_order();
+      if (OB_FAIL(descriptors.push_back(desc))) {
+      } else if (OB_FAIL(output.push_back(i))) {
+      } else if (OB_FAIL(mask.push_back(true))) {
+      }
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(main_read_info_->init(allocator_, columns.count(), rowkey_count,
+      descriptors, nullptr, &columns, &extensions, false))) {
+  } else if (OB_FAIL(output_projector_.assign(output))) {
+  } else if (OB_FAIL(output_sel_mask_.assign(mask))) {
+  } else {
+    table_id_ = table_id;
+  }
+  return ret;
+}
+
 int ObTableParam::convert(const ObTableSchema &table_schema,
                           const ObIArray<uint64_t> &access_column_ids,
-                          const sql::ObStoragePushdownFlag &pd_pushdown_flag,
-                          const common::ObIArray<uint64_t> *tsc_out_cols,
-                          const bool force_mysql_mode)
+                          const common::ObIArray<uint64_t> *projected_columns)
 {
   int ret = OB_SUCCESS;
     // if mocked rowid index is used
@@ -1008,7 +1041,7 @@ int ObTableParam::convert(const ObTableSchema &table_schema,
   table_id_ = table_schema.get_table_id();
   const common::ObIArray<ObColumnParam *> *cols_param = nullptr;
 
-  if (OB_FAIL(construct_columns_and_projector(table_schema, access_column_ids, tsc_out_cols, force_mysql_mode, pd_pushdown_flag))) {
+  if (OB_FAIL(construct_columns_and_projector(table_schema, access_column_ids, projected_columns))) {
   } else if (OB_ISNULL(cols_param = main_read_info_->get_columns())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(construct_pad_projector(*cols_param, output_projector_, pad_col_projector_))) {
@@ -1027,8 +1060,7 @@ int ObTableParam::convert(const ObTableSchema &table_schema,
 int ObTableParam::convert_group_by(const ObTableSchema &table_schema,
                                    const ObIArray<uint64_t> &output_column_ids,
                                    const common::ObIArray<uint64_t> &aggregate_column_ids,
-                                   const common::ObIArray<uint64_t> &group_by_column_ids,
-                                   const sql::ObStoragePushdownFlag &pd_pushdown_flag)
+                                   const common::ObIArray<uint64_t> &group_by_column_ids)
 {
   int ret = OB_SUCCESS;
   if ((!aggregate_column_ids.empty() || !group_by_column_ids.empty())

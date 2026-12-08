@@ -18,7 +18,6 @@
 #define SRC_PL_OB_PL_PACKAGE_H_
 
 #include "sql/pl/ob_pl_package_state.h"
-#include "sql/pl/ob_pl_resolver.h"
 #include "sql/pl/ob_pl_stmt.h"
 #include "sql/pl/ob_pl_package_guard.h"
 #include "sql/plan_cache/ob_cache_object_factory.h"
@@ -136,10 +135,6 @@ public:
     return routine_table_.empty()?NULL:routine_table_.at(ObPLRoutineTable::INIT_ROUTINE_IDX);
   }
   int deep_copy(const ObPLPackage &package, common::ObIAllocator &alloc);
-  int instantiate_package_state(const ObPLResolveCtx &resolve_ctx,
-                                ObExecContext &exec_ctx,
-                                ObPLPackageState &package_state);
-  int execute_init_routine(ObIAllocator &allocator, ObExecContext &exec_ctx);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObPLPackage);
 

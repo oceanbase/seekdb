@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_create_index_stmt.h"
 
 namespace oceanbase
@@ -22,6 +23,11 @@ namespace oceanbase
 using namespace oceanbase::common;
 namespace sql
 {
+command::DispatchRoute ObCreateIndexStmt::dispatch_route() const
+{
+  return command::DispatchRoute::CreateIndex;
+}
+
 ObCreateIndexStmt::ObCreateIndexStmt(ObIAllocator *name_pool)
     : ObPartitionedStmt(name_pool, stmt::T_CREATE_INDEX), create_index_arg_() ,table_id_(OB_INVALID_ID)
 {
@@ -34,6 +40,16 @@ ObCreateIndexStmt::ObCreateIndexStmt()
 
 ObCreateIndexStmt::~ObCreateIndexStmt()
 {
+}
+
+void ObCreateIndexStmt::set_create_index_binding(rust::Box<command::CreateIndexBinding> binding)
+{
+  create_index_binding_.emplace(std::move(binding));
+}
+
+const command::CreateIndexBinding *ObCreateIndexStmt::get_create_index_binding() const
+{
+  return create_index_binding_ ? &**create_index_binding_ : nullptr;
 }
 
 ObCreateIndexArg &ObCreateIndexStmt::get_create_index_arg()

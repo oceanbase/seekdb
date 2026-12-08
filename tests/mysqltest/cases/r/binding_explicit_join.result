@@ -1,0 +1,57 @@
+CREATE TABLE join_left (id INT PRIMARY KEY, score INT NOT NULL);
+CREATE TABLE join_right (id INT PRIMARY KEY, grade INT NOT NULL);
+CREATE TABLE join_third (id INT PRIMARY KEY, label VARCHAR(8));
+INSERT INTO join_left VALUES (1, 11), (2, 22);
+INSERT INTO join_right VALUES (2, 22), (3, 33);
+INSERT INTO join_third VALUES (1, 'one'), (2, 'two');
+SELECT l.id, r.grade FROM join_left l JOIN join_right r ON l.id = r.id AND l.score = r.grade;
+id	grade
+2	22
+SELECT l.id, r.grade FROM join_left l STRAIGHT_JOIN join_right r ON l.score < r.grade
+WHERE l.id = r.id;
+id	grade
+SELECT * FROM join_left l LEFT JOIN join_right r ON l.id = r.id;
+id	score	id	grade
+1	11	NULL	NULL
+2	22	2	22
+SELECT * FROM join_left l RIGHT JOIN join_right r ON l.id = r.id;
+id	score	id	grade
+2	22	2	22
+NULL	NULL	3	33
+SELECT l.id, r.id FROM join_left l FULL JOIN join_right r ON l.id = r.id;
+id	id
+1	NULL
+2	2
+NULL	3
+SELECT l.id, r.id FROM join_left l CROSS JOIN join_right r;
+id	id
+1	2
+1	3
+2	2
+2	3
+SELECT l.id, r.grade, t.label FROM (join_left l LEFT JOIN join_right r ON l.id = r.id)
+JOIN join_third t ON t.id = l.id;
+id	grade	label
+1	NULL	one
+2	22	two
+SELECT l.id FROM join_left l LEFT JOIN join_right r ON l.id = r.id
+WHERE r.id IS NULL;
+id
+1
+SELECT l.id FROM join_left l, join_right r JOIN join_third t ON l.id = t.id;
+ERROR 42S22: Unknown column 'l.id' in 'on clause'
+SELECT l.id FROM join_left l JOIN join_right r ON id IS NULL;
+ERROR 23000: Column 'id' in on clause is ambiguous
+SELECT l.id FROM join_left l JOIN join_right r ON missing.id = r.id, missing_table;
+ERROR 42S22: Unknown column 'missing.id' in 'on clause'
+CREATE TABLE join_target (id INT PRIMARY KEY);
+INSERT INTO join_target VALUES (2);
+INSERT INTO join_target SELECT l.id FROM join_left l JOIN join_right r ON l.id = r.id
+ON DUPLICATE KEY UPDATE id = join_target.id + r.grade;
+SELECT * FROM join_target;
+id
+24
+DELETE FROM join_right WHERE id <> grade AND id IS NOT NULL;
+SELECT * FROM join_right;
+id	grade
+DROP TABLE join_left, join_right, join_third, join_target;

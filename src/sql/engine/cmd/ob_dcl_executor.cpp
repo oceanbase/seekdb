@@ -18,352 +18,252 @@
 #include "sql/engine/cmd/ob_dcl_executor.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
-
 #include "lib/encrypt/ob_encrypted_helper.h"
-#include "sql/engine/ob_exec_context.h"
-#include "sql/resolver/dcl/ob_grant_stmt.h"
-#include "sql/resolver/dcl/ob_revoke_stmt.h"
 #include "sql/engine/cmd/ob_user_cmd_executor.h"
+#include "sql/engine/ob_exec_context.h"
+#include "sql/resolver/dcl/access_privilege_stmt.h"
+#include "sql/sql_text.h"
 #include "share/ob_debug_sync.h"
 
-namespace oceanbase
+namespace oceanbase::sql
 {
 using namespace common;
+using namespace obcall;
 using namespace share::schema;
-namespace sql
-{
 
-int ObGrantExecutor::execute(ObExecContext &ctx, ObGrantStmt &stmt)
+int PrivilegeChangeExecutor::execute(ObExecContext &ctx, PrivilegeChangeStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-  ObSQLSessionInfo *session_info = NULL;
-  
-  const ObStrings &users = stmt.get_users();
-  ObIAllocator &allocator = ctx.get_allocator();
-  obcall::ObGrantArg &arg = static_cast<obcall::ObGrantArg &>(stmt.get_ddl_arg());
-  const bool is_role = arg.roles_.count() > 0;
-  ObSchemaGetterGuard schema_guard;
-  const ObUserInfo *user_info = NULL;
+  const auto *request = stmt.request();
+  if (OB_ISNULL(GET_SQL_EXECUTOR_CTX(ctx))) {
+    ret = OB_NOT_INIT;
+  } else if (OB_ISNULL(request)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = request->execute_privilege_change(ctx, sql_bytes(stmt.get_ddl_arg().ddl_stmt_str_));
+  }
+  return ret;
+}
 
-  if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
+namespace command
+{
+static ObPrivSet object_privilege_mask(peg::Privilege privilege, AccessScope scope)
+{
+  switch (privilege) {
+    case peg::Privilege::Alter: return OB_PRIV_ALTER;
+    case peg::Privilege::Create: return OB_PRIV_CREATE;
+    case peg::Privilege::CreateUser: return OB_PRIV_CREATE_USER;
+    case peg::Privilege::Delete: return OB_PRIV_DELETE;
+    case peg::Privilege::Drop: return OB_PRIV_DROP;
+    case peg::Privilege::GrantOption: return OB_PRIV_GRANT;
+    case peg::Privilege::Insert: return OB_PRIV_INSERT;
+    case peg::Privilege::Update: return OB_PRIV_UPDATE;
+    case peg::Privilege::Select: return OB_PRIV_SELECT;
+    case peg::Privilege::Index: return OB_PRIV_INDEX;
+    case peg::Privilege::CreateView: return OB_PRIV_CREATE_VIEW;
+    case peg::Privilege::ShowView: return OB_PRIV_SHOW_VIEW;
+    case peg::Privilege::ShowDatabases: return OB_PRIV_SHOW_DB;
+    case peg::Privilege::Super: return OB_PRIV_SUPER;
+    case peg::Privilege::Process: return OB_PRIV_PROCESS;
+    case peg::Privilege::File: return OB_PRIV_FILE;
+    case peg::Privilege::ReplicationSlave: return OB_PRIV_REPL_SLAVE;
+    case peg::Privilege::ReplicationClient: return OB_PRIV_REPL_CLIENT;
+    case peg::Privilege::AlterSystem: return OB_PRIV_ALTER_SYSTEM;
+    case peg::Privilege::Execute: return OB_PRIV_EXECUTE;
+    case peg::Privilege::AlterRoutine: return OB_PRIV_ALTER_ROUTINE;
+    case peg::Privilege::CreateRoutine: return OB_PRIV_CREATE_ROUTINE;
+    case peg::Privilege::Shutdown: return OB_PRIV_SHUTDOWN;
+    case peg::Privilege::Reload: return OB_PRIV_RELOAD;
+    case peg::Privilege::LockTables: return OB_PRIV_LOCK_TABLE;
+    case peg::Privilege::References: return OB_PRIV_REFERENCES;
+    case peg::Privilege::CreateRole: return OB_PRIV_CREATE_ROLE;
+    case peg::Privilege::DropRole: return OB_PRIV_DROP_ROLE;
+    case peg::Privilege::Trigger: return OB_PRIV_TRIGGER;
+    case peg::Privilege::Read: return OB_PRIV_READ;
+    case peg::Privilege::Write: return OB_PRIV_WRITE;
+    case peg::Privilege::CreateAiModel: return OB_PRIV_CREATE_AI_MODEL;
+    case peg::Privilege::AlterAiModel: return OB_PRIV_ALTER_AI_MODEL;
+    case peg::Privilege::DropAiModel: return OB_PRIV_DROP_AI_MODEL;
+    case peg::Privilege::AccessAiModel: return OB_PRIV_ACCESS_AI_MODEL;
+    case peg::Privilege::Usage: return OB_PRIV_SET_EMPTY;
+    case peg::Privilege::All:
+      switch (scope) {
+        case AccessScope::Global: return OB_PRIV_ALL;
+        case AccessScope::Database: return OB_PRIV_DB_ACC;
+        case AccessScope::Table: return OB_PRIV_TABLE_ACC;
+        case AccessScope::Routine: return OB_PRIV_ROUTINE_ACC;
+      }
+      break;
+  }
+  return OB_PRIV_SET_EMPTY;
+}
+
+AccessActorFact read_access_actor(const ObExecContext &ctx) noexcept
+{
+  int ret = OB_SUCCESS;
+  AccessActorFact result{};
+  const ObSQLSessionInfo *session = ctx.get_my_session();
+  if (OB_ISNULL(session)) {
     ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (OB_ISNULL(session_info = ctx.get_my_session())) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("Get my session error");
   } else if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_NOT_INIT;
-  } else if (!is_role) {
-    ObString user_name;
-    ObString host_name;
-    ObString pwd;
-    ObString need_enc;
-    //i += 4, each with user_name, pwd, need_enc
-    if (OB_UNLIKELY(users.count() <= 0) || OB_UNLIKELY(0 != users.count() % 4)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < users.count(); i += 4) {
-      if (OB_FAIL(users.get_string(i, user_name))) {
-      } else if (OB_FAIL(users.get_string(i + 1, host_name))) {
-      } else if (OB_FAIL(users.get_string(i + 2, pwd))) {
-      } else if (OB_FAIL(users.get_string(i + 3, need_enc))) {
-      } else {
-        if (OB_FAIL(arg.users_passwd_.push_back(user_name))) {
-        } else if (OB_FAIL(arg.hosts_.push_back(host_name))) {
-        } else if (ObString::make_string("YES") == need_enc) {
-          ObString pwd_enc;
-          if (pwd.length() > 0) {
-            char *enc_buf = NULL;
-            if (NULL == (enc_buf = static_cast<char *>(allocator.alloc(ENC_BUF_LEN)))) {
-              ret = OB_ALLOCATE_MEMORY_FAILED;
-              LOG_ERROR("Failed to allocate memory", K(ret), K(ENC_BUF_LEN));
-            } else if (OB_FAIL(ObCreateUserExecutor::encrypt_passwd(pwd, 
-                                                                    pwd_enc, 
-                                                                    enc_buf, 
-                                                                    ENC_BUF_LEN))) {
-            } else { }//do nothing
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(arg.users_passwd_.push_back(pwd_enc))) {
-          } else { }//do nothing
-        } else {
-          if (OB_FAIL(arg.users_passwd_.push_back(pwd))) {
-          }
-        }
-      }
-    }
-  }
-  if (OB_FAIL(ret)) {
-    // do nothing.
-  } else if (OB_ISNULL(stmt.get_query_ctx())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    
-    arg.db_ = stmt.get_database_name();
-    arg.table_ = stmt.get_table_name();
-    arg.priv_set_ = stmt.get_priv_set();
-    arg.priv_level_ = stmt.get_grant_level();
-    arg.need_create_user_ = stmt.get_need_create_user();
-    arg.has_create_user_priv_ = session_info->get_user_priv_set() & OB_PRIV_CREATE_USER;
-    arg.ddl_stmt_str_ = stmt.get_query_ctx()->get_sql_stmt();
-    arg.option_ = stmt.get_option();
-    arg.object_type_ = stmt.get_object_type();
-    arg.object_id_ = stmt.get_object_id();
-    arg.grantor_id_ = stmt.get_grantor_id();
-    arg.is_inner_ = session_info->is_inner();
-    arg.based_schema_object_infos_.reset();
-    if (OB_FAIL(append(arg.column_names_priv_, stmt.get_column_privs()))
-        || OB_FAIL(append(arg.ins_col_ids_, stmt.get_ins_col_ids()))
-        || OB_FAIL(append(arg.upd_col_ids_, stmt.get_upd_col_ids()))
-        || OB_FAIL(append(arg.ref_col_ids_, stmt.get_ref_col_ids()))) {
-    } else if (arg.object_type_ == ObObjectType::TABLE
-                && arg.column_names_priv_.count() > 0) {
-      if (arg.object_id_ == OB_INVALID_ID) {
-        // No schema dependency can be recorded without an object id.
-      } else if (stmt.get_table_schema_version() != 0 
-                  && OB_FAIL(arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.object_id_,
-                                                                            TABLE_SCHEMA,
-                                                                            stmt.get_table_schema_version())))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_user_info(session_info->get_priv_user_id(),
-                                                  user_info))) {
-    } else if (OB_ISNULL(user_info)) {
-      // ignore ret
-    } else if (OB_FAIL(ob_write_string(allocator, user_info->get_user_name_str(), arg.grantor_))) {
-    } else if (OB_FAIL(ob_write_string(allocator, user_info->get_host_name_str(), arg.grantor_host_))) {
-    }
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(schema_guard.reset())) {
-      LOG_WARN("failed to reset schema guard", K(tmp_ret));
-      if (OB_SUCC(ret)) {
-        ret = tmp_ret;
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(share::local_ddl_serial_call(
-        [&]{ return ctx.root_command_service().grant(arg); }))) {
-    }
-  }
-  return ret;
-}
-
-int ObRevokeExecutor::execute(ObExecContext &ctx, ObRevokeStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExecutorCtx *task_exec_ctx = NULL;
-
-  if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("get task executor context failed");
-  } else if (stmt.get_has_warning()) {
-    //do nothing
-  } else {
-    switch (stmt.get_grant_level()) {
-      case OB_PRIV_USER_LEVEL: {
-        if (OB_FAIL(revoke_user(stmt, ctx))) {
-        }
-        break;
-      }
-      case OB_PRIV_DB_LEVEL: {
-        if (OB_FAIL(revoke_db(stmt, ctx))) {
-        }
-        break;
-      }
-      case OB_PRIV_TABLE_LEVEL: {
-        if (OB_FAIL(revoke_table(stmt, ctx))) {
-        }
-        break;
-      }
-      case OB_PRIV_ROUTINE_LEVEL: {
-        if (OB_FAIL(revoke_routine(stmt, ctx))) {
-        }
-        break;
-      }
-      default: {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("Resolver may be error, invalid grant_level",
-                   "grant_level", ob_priv_level_str(stmt.get_grant_level()), K(ret));
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRevokeExecutor::revoke_user(ObRevokeStmt &stmt, ObExecContext &ctx)
-{
-  int ret = OB_SUCCESS;
-  obcall::ObRevokeUserArg &arg = static_cast<obcall::ObRevokeUserArg &>(stmt.get_ddl_arg());
-  
-  const ObIArray<uint64_t> &user_ids = stmt.get_users();
-  const bool is_role = arg.role_ids_.count() > 0;
-  if (is_role) {
-    for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); ++i) {
-      arg.user_id_ = user_ids.at(i);
-      if (OB_FAIL(share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().revoke_user(arg); }))) {
-      }
-    }
-  } else if (0 == user_ids.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    arg.revoke_all_ = stmt.get_revoke_all();
-    arg.priv_set_ = stmt.get_priv_set();
-    for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); i++) {
-      arg.user_id_ = user_ids.at(i);
-      if (OB_FAIL(share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().revoke_user(arg); }))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRevokeExecutor::revoke_db(ObRevokeStmt &stmt, ObExecContext &ctx)
-{
-  int ret = OB_SUCCESS;
-  obcall::ObRevokeDBArg &arg = static_cast<obcall::ObRevokeDBArg &>(stmt.get_ddl_arg());
-  
-  arg.priv_set_ = stmt.get_priv_set();
-  arg.db_ = stmt.get_database_name();
-  const ObIArray<uint64_t> &user_ids = stmt.get_users();
-  if (0 == user_ids.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); i++) {
-      arg.user_id_ = user_ids.at(i);
-      if (OB_FAIL(share::local_ddl_serial_call(
-          [&]{ return ctx.root_command_service().revoke_database(arg); }))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRevokeExecutor::revoke_table(ObRevokeStmt &stmt,
-                                   ObExecContext &ctx)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session_info = NULL;
-  ObSchemaGetterGuard schema_guard;
-  const ObUserInfo *user_info = NULL;
-  if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(session_info = ctx.get_my_session())) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("Get my session error");
   } else {
-    obcall::ObRevokeTableArg &arg = static_cast<obcall::ObRevokeTableArg &>(stmt.get_ddl_arg());
-    
-    arg.priv_set_ = stmt.get_priv_set();
-    arg.db_ = stmt.get_database_name();
-    arg.table_ = stmt.get_table_name();
-    arg.obj_id_ = stmt.get_object_id();
-    arg.obj_type_ = static_cast<uint64_t>(stmt.get_object_type());
-    arg.grantor_id_ = stmt.get_grantor_id();
-    arg.revoke_all_ora_ = stmt.get_revoke_all_ora();
-    arg.based_schema_object_infos_.reset();
-    if (OB_FAIL(append(arg.column_names_priv_, stmt.get_column_privs()))) {
-    } else if (stmt.get_object_type() == ObObjectType::TABLE
-            && (arg.column_names_priv_.count() > 0)) {
-      if (arg.obj_id_ == OB_INVALID_ID) {
-        // No schema dependency can be recorded without an object id.
-      } else if (stmt.get_table_schema_version()!= 0 &&
-                OB_FAIL(arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(arg.obj_id_,
-                                                                            TABLE_SCHEMA,
-                                                                            stmt.get_table_schema_version())))) {
+    ObSchemaGetterGuard guard;
+    const ObUserInfo *actor = nullptr;
+    OZ(GCTX.schema_service_->get_runtime_schema_guard(guard));
+    OZ(guard.get_user_info(session->get_priv_user_id(), actor));
+    if (OB_SUCC(ret) && actor != nullptr) {
+      for (const auto byte : sql_bytes(actor->get_user_name_str())) {
+        result.name.push_back(byte);
       }
-    } else {
-      //todo: pl routine and others
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_user_info(session_info->get_priv_user_id(),
-                                                  user_info))) {
-    } else if (OB_ISNULL(user_info)) {
-      // ignore ret
-    } else if (OB_FAIL(ob_write_string(ctx.get_allocator(), user_info->get_user_name_str(), arg.grantor_))) {
-    } else if (OB_FAIL(ob_write_string(ctx.get_allocator(), user_info->get_host_name_str(), arg.grantor_host_))) {
-    }
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(schema_guard.reset())) {
-      LOG_WARN("failed to reset schema guard", K(tmp_ret));
-      if (OB_SUCC(ret)) {
-        ret = tmp_ret;
+      for (const auto byte : sql_bytes(actor->get_host_name_str())) {
+        result.host.push_back(byte);
       }
     }
-    const ObIArray<uint64_t> &user_ids = stmt.get_users();
-    if (OB_FAIL(ret)) {
-    } else if (0 == user_ids.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); i++) {
-        arg.user_id_ = user_ids.at(i);
-        DEBUG_SYNC(BEFORE_REVOKE_TABLE);
-        if (OB_FAIL(share::local_ddl_serial_call(
-            [&]{ return ctx.root_command_service().revoke_table(arg); }))) {
-        }
-      }
+    const int reset_code = guard.reset();
+    if (OB_SUCC(ret)) {
+      ret = reset_code;
     }
   }
-  return ret;
+  result.code = ret;
+  return result;
 }
 
-int ObRevokeExecutor::revoke_routine(ObRevokeStmt &stmt,
-                                     ObExecContext &ctx)
+int64_t encode_access_privilege(peg::Privilege privilege, AccessScope scope) noexcept
+{
+  return object_privilege_mask(privilege, scope);
+}
+
+static int append_privilege_columns(
+    ObIArray<std::pair<ObString, ObPrivType>> &columns, rust::Slice<const AccessColumnInput> input)
 {
   int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session_info = NULL;
-  ObSchemaGetterGuard schema_guard;
-  const ObUserInfo *user_info = NULL;
-  if (OB_ISNULL(session_info = ctx.get_my_session())) {
+  for (const auto &entry : input) {
+    if (OB_FAIL(columns.push_back(std::make_pair(syntax_text(entry.name), entry.mask)))) {
+      break;
+    }
+  }
+  return ret;
+}
+
+int32_t apply_object_grant(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
+    rust::Slice<const AccessColumnInput> columns, rust::Slice<const NewUserInput> members,
+    bool auto_create, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObGrantArg request;
+  ObArenaAllocator allocator;
+  const auto *session = ctx.get_my_session();
+  if (OB_ISNULL(session) || OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_NOT_INIT;
-    LOG_WARN("Get my session error");
+  } else if (members.empty()) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    obcall::ObRevokeRoutineArg &arg = static_cast<obcall::ObRevokeRoutineArg &>(stmt.get_ddl_arg());
-    
-    arg.priv_set_ = stmt.get_priv_set();
-    arg.db_ = stmt.get_database_name();
-    arg.routine_ = stmt.get_table_name();
-    arg.obj_id_ = stmt.get_object_id();
-    arg.obj_type_ = static_cast<uint64_t>(stmt.get_object_type());
-    arg.grantor_id_ = stmt.get_grantor_id();
-    arg.revoke_all_ora_ = stmt.get_revoke_all_ora();
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_user_info(session_info->get_priv_user_id(),
-                                                  user_info))) {
-    } else if (OB_ISNULL(user_info)) {
-      // ignore ret
-    } else if (OB_FAIL(ob_write_string(ctx.get_allocator(), user_info->get_user_name_str(), arg.grantor_))) {
-    } else if (OB_FAIL(ob_write_string(ctx.get_allocator(), user_info->get_host_name_str(), arg.grantor_host_))) {
-    }
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(schema_guard.reset())) {
-      LOG_WARN("failed to reset schema guard", K(tmp_ret));
-      if (OB_SUCC(ret)) {
-        ret = tmp_ret;
+    request.priv_level_ = access_privilege_level(target.scope);
+    request.object_type_ = access_privilege_object(target.kind);
+    request.object_id_ = target.id;
+    request.priv_set_ = mask;
+    request.db_ = syntax_text(target.database);
+    request.table_ = syntax_text(target.name);
+    request.ddl_stmt_str_ = syntax_text(ddl_sql);
+    request.need_create_user_ = auto_create;
+    request.has_create_user_priv_ = session->get_user_priv_set() & OB_PRIV_CREATE_USER;
+    request.is_inner_ = session->is_inner();
+
+    for (const auto &member : members) {
+      if (OB_FAIL(ret)) {
+        break;
       }
-    }
-    const ObIArray<uint64_t> &user_ids = stmt.get_users();
-    if (OB_FAIL(ret)) {
-    } else if (0 == user_ids.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      for (int i = 0; OB_SUCC(ret) && i < user_ids.count(); i++) {
-        arg.user_id_ = user_ids.at(i);
-        if (OB_FAIL(share::local_ddl_serial_call(
-            [&]{ return ctx.root_command_service().revoke_routine(arg); }))) {
+      ObString password = syntax_text(member.password);
+      OZ(request.users_passwd_.push_back(syntax_text(member.account.name)));
+      OZ(request.hosts_.push_back(syntax_text(member.account.host)));
+      if (OB_SUCC(ret) && member.encrypt && !password.empty()) {
+        char *buffer = static_cast<char *>(allocator.alloc(ENC_BUF_LEN));
+        if (OB_ISNULL(buffer)) {
+          ret = OB_ALLOCATE_MEMORY_FAILED;
+        } else {
+          ObString encrypted;
+          OZ(account_security::encrypt_passwd(password, encrypted, buffer, ENC_BUF_LEN));
+          password = encrypted;
         }
+      }
+      OZ(request.users_passwd_.push_back(password));
+    }
+    OZ(append_privilege_columns(request.column_names_priv_, columns));
+    if (OB_SUCC(ret)) {
+      const auto actor = read_access_actor(ctx);
+      if (actor.code != OB_SUCCESS) {
+        ret = actor.code;
+      } else {
+        request.grantor_ = syntax_text(rust::Slice<const uint8_t>(actor.name.data(), actor.name.size()));
+        request.grantor_host_ = syntax_text(rust::Slice<const uint8_t>(actor.host.data(), actor.host.size()));
+        OZ(share::local_ddl_serial_call([&] { return ctx.root_command_service().grant(request); }));
       }
     }
   }
   return ret;
 }
 
-}// ns sql
-}// ns oceanbase
+int32_t apply_global_revoke(const ObExecContext &ctx, int64_t mask, bool all, uint64_t member,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  ObRevokeUserArg request;
+  request.priv_set_ = mask;
+  request.revoke_all_ = all;
+  request.user_id_ = member;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+  return share::local_ddl_serial_call([&] { return ctx.root_command_service().revoke_user(request); });
+}
+
+int32_t apply_database_revoke(const ObExecContext &ctx, rust::Slice<const uint8_t> db, int64_t mask,
+    uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  ObRevokeDBArg request;
+  request.db_ = syntax_text(db);
+  request.priv_set_ = mask;
+  request.user_id_ = member;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+  return share::local_ddl_serial_call([&] { return ctx.root_command_service().revoke_database(request); });
+}
+
+template <typename Request>
+static void initialize_object_revoke(Request &request, AccessTargetInput target, int64_t mask,
+    AccessActorInput actor, uint64_t member, rust::Slice<const uint8_t> ddl_sql)
+{
+  request.db_ = syntax_text(target.database);
+  request.priv_set_ = mask;
+  request.obj_id_ = target.id;
+  request.obj_type_ = static_cast<uint64_t>(access_privilege_object(target.kind));
+  request.grantor_id_ = 0;
+  request.grantor_ = syntax_text(actor.name);
+  request.grantor_host_ = syntax_text(actor.host);
+  request.user_id_ = member;
+  request.ddl_stmt_str_ = syntax_text(ddl_sql);
+}
+
+int32_t apply_table_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
+    rust::Slice<const AccessColumnInput> columns, AccessActorInput actor, uint64_t member,
+    rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObRevokeTableArg request;
+  initialize_object_revoke(request, target, mask, actor, member, ddl_sql);
+  request.table_ = syntax_text(target.name);
+  if (OB_FAIL(append_privilege_columns(request.column_names_priv_, columns))) {
+  } else {
+    DEBUG_SYNC(BEFORE_REVOKE_TABLE);
+    ret = share::local_ddl_serial_call([&] { return ctx.root_command_service().revoke_table(request); });
+  }
+  return ret;
+}
+
+int32_t apply_routine_revoke(const ObExecContext &ctx, AccessTargetInput target, int64_t mask,
+    AccessActorInput actor, uint64_t member, rust::Slice<const uint8_t> ddl_sql) noexcept
+{
+  ObRevokeRoutineArg request;
+  initialize_object_revoke(request, target, mask, actor, member, ddl_sql);
+  request.routine_ = syntax_text(target.name);
+  return share::local_ddl_serial_call([&] { return ctx.root_command_service().revoke_routine(request); });
+}
+} // namespace command
+} // namespace oceanbase::sql

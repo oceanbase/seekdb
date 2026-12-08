@@ -34,6 +34,14 @@ namespace oceanbase
 namespace blocksstable
 {
 
+enum class LocalIndexOrder : uint8_t
+{
+  Legacy,
+  Signed,
+  Binary,
+  Utf8mb4GeneralCi,
+};
+
 // Stable data-plane value representation shared by query and storage.
 // Storage-specific comparison/schema helpers remain in the Storage module.
 struct ObStorageDatum : public common::ObDatum

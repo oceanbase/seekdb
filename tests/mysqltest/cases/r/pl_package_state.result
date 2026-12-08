@@ -1,0 +1,48 @@
+SELECT pl_counter.current_count() AS count;
+count
+10
+CALL pl_counter.add_to_count(5,@total);
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+15	15
+SELECT pl_counter.current_count() AS count;
+count
+10
+CALL pl_counter.add_to_count(20,@total);
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+30	30
+SELECT @total,pl_counter.current_count() AS count;
+@total	count
+15	15
+CALL pl_counter.call_with_package_var(@still_total);
+SELECT @still_total,pl_counter.current_count() AS count;
+@still_total	count
+15	15
+CALL pl_scalar_scope.adjust(7.250,@adjusted);
+SELECT @adjusted;
+@adjusted
+7.375
+CALL pl_scalar_scope.store_shadow(42);
+SELECT pl_scalar_scope.read_shadow() AS stored_private, @@session.sort_buffer_size=@original_sort_buffer_size AS same_session;
+stored_private	same_session
+42	1
+SET @package_amount = NULL;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS stored_value;
+stored_value
+7.250
+SET @package_amount = 999999999, @stored = 71;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+ERROR 22003: Out of range value for column
+SELECT @stored AS output_value, pl_scalar_scope.read_projection() AS stored_value;
+output_value	stored_value
+71	7.250
+CALL pl_scalar_scope.read_table_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+projected	scaled
+40	40000
+CALL pl_scalar_scope.read_local_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+projected	scaled
+22	21500

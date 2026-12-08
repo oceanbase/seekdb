@@ -17,10 +17,10 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_operator.h"
+#include "rootserver/ob_ddl_service.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
 #include "rootserver/ob_dependency_ddl_helper.h"
-#include "lib/encrypt/ob_encrypted_helper.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 #include "rootserver/ob_ddl_sql_generator.h"
@@ -33,9 +33,7 @@
 #include "share/schema/ob_routine_sql_service.h"
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_table_sql_service.h"
-#include "share/schema/graph_sql_service.h"
 #include "share/schema/ob_user_sql_service.h"
-#include "sql/optimizer/stat/ob_dbms_stats_maintenance_window.h"
 #include "pl/pl_cache/ob_pl_cache_mgr.h"
 #include "share/schema/ob_dependency_info.h"  // relocated-definition owner
 #include "share/schema/ob_multi_version_schema_service.h"  // relocated-definition owner
@@ -101,19 +99,6 @@ ObDDLOperator::ObDDLOperator(
 
 ObDDLOperator::~ObDDLOperator()
 {
-}
-
-int ObDDLOperator::initialize_runtime_schema(ObServerRuntimeSchema &runtime_schema)
-{
-  int ret = OB_SUCCESS;
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    runtime_schema.set_schema_version(new_schema_version);
-    runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
-  }
-  LOG_INFO("initialize runtime schema", K(ret), K(runtime_schema));
-  return ret;
 }
 
 int ObDDLOperator::replace_sys_variable(ObSysVariableSchema &sys_variable_schema,
@@ -197,29 +182,6 @@ int ObDDLOperator::alter_database(ObDatabaseSchema &new_database_schema,
   return ret;
 }
 
-namespace
-{
-int drop_graphs_with_database(ObMultiVersionSchemaService &schemas, uint64_t database_id,
-                              ObMySQLTransaction &transaction)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<GraphSchema, 4> graphs;
-  ObSchemaService *backend = schemas.get_schema_service();
-  if (backend == nullptr) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(GraphSqlService::load_database_graphs(database_id, transaction, graphs))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < graphs.count(); ++i) {
-      int64_t version = OB_INVALID_VERSION;
-      if (OB_FAIL(schemas.gen_new_schema_version(version))) {
-      } else if (OB_FAIL(backend->get_graph_sql_service().drop_graph(graphs.at(i), version, ObString(), transaction))) {
-      }
-    }
-  }
-  return ret;
-}
-}
-
 int ObDDLOperator::drop_database(const ObDatabaseSchema &db_schema,
                                  ObMySQLTransaction &trans,
                                  const ObString *ddl_stmt_str/*=NULL*/)
@@ -234,7 +196,6 @@ int ObDDLOperator::drop_database(const ObDatabaseSchema &db_schema,
     LOG_ERROR("schama service_impl and schema manage must not null",
         "schema_service_impl", OB_P(schema_service_impl), K(ret));
   }
-  if (OB_SUCC(ret)) { ret = drop_graphs_with_database(schema_service_, database_id, trans); }
   //drop tables in recyclebin
   if (OB_SUCC(ret)) {
     if (OB_FAIL(purge_table_of_database(db_schema, trans))) {
@@ -481,7 +442,6 @@ int ObDDLOperator::drop_database_to_recyclebin(const ObDatabaseSchema &database_
   if (OB_ISNULL(schema_service_impl)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("schema_service_impl must not null", K(ret));
-  } else if (OB_FAIL(drop_graphs_with_database(schema_service_, database_id, trans))) {
   } else {
     ObSqlString new_db_name;
     ObRecycleObject recycle_object;
@@ -600,12 +560,6 @@ int ObDDLOperator::create_table(ObTableSchema &table_schema,
     }
   }
 
-  if (OB_SUCC(ret) && (table_schema.is_vec_delta_buffer_type() ||
-      table_schema.is_hybrid_vec_index_log_type()) &&
-      OB_FAIL(ObVectorIndexUtil::add_dbms_vector_jobs(trans,
-                                                      table_schema.get_table_id(),
-                                                      table_schema.get_exec_env()))) {
-  }
   return ret;
 }
 
@@ -1402,16 +1356,9 @@ int ObDDLOperator::alter_table_drop_foreign_key(const ObTableSchema &table_schem
     LOG_ERROR("schema_service_impl must not null", K(ret));
   } else if (FALSE_IT(table_sql_service = &schema_service_impl->get_table_sql_service())) {
   } else {
-    const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema.get_foreign_key_infos();
-    const ObForeignKeyInfo *foreign_key_info = NULL;
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-      if (0 == foreign_key_name.case_compare(foreign_key_infos.at(i).foreign_key_name_)
-          && table_schema.get_table_id() == foreign_key_infos.at(i).child_table_id_) {
-        foreign_key_info = &foreign_key_infos.at(i);
-        break;
-      }
-    }
-    if (OB_SUCC(ret) && OB_ISNULL(foreign_key_info)) {
+    bool mock = false;
+    const auto *foreign_key_info = ObDDLService::select_foreign_key_to_drop(table_schema, foreign_key_name, mock);
+    if (foreign_key_info == nullptr) {
       ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
       LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, foreign_key_name.length(), foreign_key_name.ptr());
     }
@@ -1419,7 +1366,7 @@ int ObDDLOperator::alter_table_drop_foreign_key(const ObTableSchema &table_schem
     } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
     } else if (OB_FAIL(table_sql_service->drop_foreign_key(
                        new_schema_version, trans, table_schema, foreign_key_info, parent_table_in_offline_ddl_white_list))) {
-    } else if (nullptr != foreign_key_info && foreign_key_info->is_parent_table_mock_) {
+    } else if (mock) {
       parent_table_mock_foreign_key_info = foreign_key_info;
     }
   }
@@ -2688,13 +2635,6 @@ int ObDDLOperator::drop_table(
     }
   }
 
-  if (OB_SUCC(ret)) {
-    const uint64_t table_id = table_schema.get_table_id();
-    if ((table_schema.is_vec_delta_buffer_type() || table_schema.is_hybrid_vec_index_log_type()) &&
-               OB_FAIL(ObVectorIndexUtil::remove_dbms_vector_jobs(trans, table_schema.get_table_id()))) {
-    }
-  }
-
   return ret;
 }
 
@@ -3224,286 +3164,6 @@ int ObDDLOperator::fetch_expire_recycle_objects(const int64_t expire_time,
                                                           sql_proxy_,
                                                           recycle_objs))) {
   }
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_schemas(
-    const ObServerRuntimeSchema &runtime_schema,
-    const ObSysVariableSchema &sys_variable,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-
-  if (OB_FAIL(init_runtime_databases(runtime_schema, trans))) {
-  } else if (OB_FAIL(init_runtime_optimizer_stats_info(sys_variable, trans))) {
-  } else if (OB_FAIL(init_runtime_users(trans))) {
-  } else if (OB_FAIL(init_freeze_info(trans))) {
-  } else if (OB_FAIL(init_srs(trans))) {
-  }
-
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_database(const ObServerRuntimeSchema &runtime_schema,
-                                        const ObString &db_name,
-                                        const uint64_t pure_db_id,
-                                        const ObString &db_comment,
-                                        ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  int64_t start = ObTimeUtility::current_time();
-
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  if (db_name.empty() || OB_INVALID_ID == pure_db_id || db_comment.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-    RS_LOG(WARN, "invalid argument", K(db_name), K(pure_db_id), K(db_comment), K(ret));
-  } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    ObSchemaService *schema_service = schema_service_.get_schema_service();
-    ObDatabaseSchema db_schema;
-
-    db_schema.set_database_id(pure_db_id);
-    db_schema.set_database_name(db_name);
-    db_schema.set_comment(db_comment);
-    db_schema.set_schema_version(new_schema_version);
-    if (db_name == OB_RECYCLEBIN_SCHEMA_NAME
-        || db_name == OB_PUBLIC_SCHEMA_NAME) {
-      db_schema.set_read_only(true);
-    }
-
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_SYS;
-      RS_LOG(ERROR, "schema_service must not null");
-    } else if (OB_FAIL(ObSchema::set_charset_and_collation_options(runtime_schema.get_charset_type(),
-                                                                   runtime_schema.get_collation_type(),
-                                                                   db_schema))) {
-    } else if (OB_FAIL(schema_service->get_database_sql_service().insert_database(db_schema, trans))) {
-    }
-  }
-
-  // init database priv
-  if (OB_SUCC(ret)) {
-
-    ObOriginalDBKey db_key;
-    db_key.user_id_ = OB_SYS_USER_ID;
-    db_key.db_ = db_name;
-
-    ObSchemaService *schema_service = schema_service_.get_schema_service();
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_SYS;
-      RS_LOG(ERROR, "schema_service must not null");
-    } else {
-      ObSqlString ddl_stmt_str;
-      ObString ddl_sql;
-      ObNeedPriv need_priv;
-      need_priv.db_ = db_name;
-      need_priv.priv_set_ = OB_PRIV_DB_ACC;//is collect?
-      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
-      if (OB_FAIL(ObDDLSqlGenerator::gen_db_priv_sql(ObAccountArg(OB_SYS_USER_NAME,
-                                                     OB_SYS_HOST_NAME),
-                                                     need_priv,
-                                                     true, /*is_grant*/
-                                                     ddl_stmt_str))) {
-      } else if (FALSE_IT(ddl_sql = ddl_stmt_str.string())) {
-      } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service->get_priv_sql_service().grant_database(
-          db_key, OB_PRIV_DB_ACC, new_schema_version, &ddl_sql, trans))) {
-      }
-    }
-  }
-  LOG_INFO("init runtime database", K(ret),
-           "database_name", db_name,
-           "cost", ObTimeUtility::current_time() - start);
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_databases(const ObServerRuntimeSchema &runtime_schema,
-                                         ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  ObString oceanbase_schema(OB_SYS_DATABASE_NAME);
-  ObString mysql_schema(OB_MYSQL_SCHEMA_NAME);
-  ObString information_schema(OB_INFORMATION_SCHEMA_NAME);
-  ObString recyclebin_schema(OB_RECYCLEBIN_SCHEMA_NAME);
-  ObString public_schema(OB_PUBLIC_SCHEMA_NAME);
-  ObString test_schema(OB_TEST_SCHEMA_NAME);
-  if (OB_FAIL(init_runtime_database(runtime_schema, oceanbase_schema,
-                                   OB_SYS_DATABASE_ID, "system database",
-                                   trans))) {
-  } else if (OB_FAIL(init_runtime_database(runtime_schema, recyclebin_schema,
-                                          OB_RECYCLEBIN_SCHEMA_ID, "recyclebin schema",
-                                          trans))) {
-  } else if (OB_FAIL(init_runtime_database(runtime_schema, public_schema,
-                                          OB_PUBLIC_SCHEMA_ID, "public schema",
-                                          trans))) {
-  } else {
-    if (OB_FAIL(init_runtime_database(runtime_schema, mysql_schema,
-                                     OB_MYSQL_SCHEMA_ID, "MySql schema",
-                                     trans))) {
-    } else if (OB_FAIL(init_runtime_database(runtime_schema, information_schema,
-                                            OB_INFORMATION_SCHEMA_ID, "information_schema",
-                                            trans))) {
-    } else if (OB_FAIL(init_runtime_database(runtime_schema, test_schema,
-                                            OB_INITIAL_TEST_DATABASE_ID, "test schema",
-                                            trans))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_optimizer_stats_info(const ObSysVariableSchema &sys_variable,
-                                                    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString prefs_sql;
-
-  int64_t expected_affected_rows1 = 0;
-  int64_t affected_rows1 = 0;
-  if (OB_FAIL(ObDbmsStatsPreferences::gen_init_global_prefs_sql(prefs_sql,
-                                                                false,
-                                                                &expected_affected_rows1))) {
-  } else if (OB_FAIL(ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(
-                                                                        sys_variable,
-                                                                        trans))) {
-  } else if (OB_UNLIKELY(prefs_sql.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-    RS_LOG(WARN, "get unexpected empty", K(ret), K(prefs_sql));
-  } else if (OB_FAIL(trans.write(prefs_sql.ptr(), affected_rows1))) {
-  } else if (OB_UNLIKELY(affected_rows1 != expected_affected_rows1)) {
-    ret = OB_ERR_UNEXPECTED;
-    RS_LOG(WARN, "get unexpected affected_rows", K(ret), K(affected_rows1), K(expected_affected_rows1));
-  } else {/*do nothing*/}
-  return ret;
-}
-
-/*
- * The following system permissions are not granted to dba and need to be extracted from the complete set of permissions
------------------------------------------
-EXEMPT ACCESS POLICY
-EXEMPT IDENTITY POLICY
-EXEMPT REDACTION POLICY
-INHERIT ANY PRIVILEGES
-KEEP DATE TIME
-KEEP SYSGUID
-PURGE DBA_RECYCLEBIN
-SYSDBA
-SYSOPER
-TRANSLATE ANY SQL
-UNLIMITED TABLESPACE
-------------------------------------------
-resource role, pre define sys priv;
-RESOURCE CREATE TABLE                             NO  YES YES
-RESOURCE CREATE OPERATOR                          NO  YES YES
-RESOURCE CREATE TRIGGER                           NO  YES YES
-RESOURCE CREATE INDEXTYPE                         NO  YES YES
-RESOURCE CREATE PROCEDURE                         NO  YES YES*/
-
-int ObDDLOperator::init_runtime_user(const ObString &user_name,
-                                    const ObString &pwd_raw,
-                                    const uint64_t pure_user_id,
-                                    const ObString &user_comment,
-                                    ObMySQLTransaction &trans,
-                                    const bool set_locked,
-                                    const bool is_user)
-{
-  int ret = OB_SUCCESS;
-  ObString pwd_enc;
-  char enc_buf[ENC_BUF_LEN] = {0};
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  ObSchemaService *schema_service = schema_service_.get_schema_service();
-  ObUserInfo user;
-
-  pwd_enc.assign_ptr(enc_buf, ENC_BUF_LEN);
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_SYS;
-    LOG_ERROR("schema_service must not null");
-  } else if (pwd_raw.length() > 0
-             && OB_FAIL(ObEncryptedHelper::encrypt_passwd_to_stage2(pwd_raw, pwd_enc))) {
-    LOG_WARN("Encrypt password failed", K(ret), K(pwd_raw));
-  } else if (OB_FAIL(user.set_user_name(user_name))) {
-  } else if (OB_FAIL(user.set_host(OB_SYS_HOST_NAME))) {
-  } else if (OB_FAIL(user.set_passwd(pwd_enc))) {
-  } else if (OB_FAIL(user.set_info(user_comment))) {
-  } else {
-    user.set_is_locked(set_locked);
-    user.set_user_id(pure_user_id);
-    if (is_user) {
-      user.set_priv_set(OB_PRIV_ALL | OB_PRIV_GRANT);
-    }
-    user.set_schema_version(OB_CORE_SCHEMA_VERSION);
-    user.set_type((is_user) ? OB_USER : OB_ROLE);
-  }
-  if (OB_SUCC(ret)) {
-    ObSqlString ddl_stmt_str;
-    ObString ddl_sql;
-    if (OB_FAIL(ObDDLSqlGenerator::gen_create_user_sql(ObAccountArg(user.get_user_name_str(),
-                                                       user.get_host_name_str(),
-                                                       user.is_role()),
-                                                       user.get_passwd_str(),
-                                                       ddl_stmt_str))) {
-    } else if (FALSE_IT(ddl_sql = ddl_stmt_str.string())) {
-    } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-    } else if (OB_FAIL(schema_service->get_user_sql_service().create_user(
-                       user, new_schema_version, &ddl_sql, trans))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_users(ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  ObString sys_user_name(OB_SYS_USER_NAME);
-  if (OB_FAIL(init_runtime_user(sys_user_name, ObString(""), OB_SYS_USER_ID,
-      "system administrator", trans))) {
-  }
-  return ret;
-}
-
-int ObDDLOperator::init_freeze_info(ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  int64_t start = ObTimeUtility::current_time();
-  ObFreezeInfoProxy freeze_info_proxy{};
-  ObFreezeInfo frozen_status;
-  frozen_status.set_initial_value(DATA_CURRENT_VERSION);
-  // init freeze_info in __all_freeze_info
-  if (OB_FAIL(freeze_info_proxy.set_freeze_info(trans, frozen_status))) {
-  }
-
-  LOG_INFO("init freeze info", K(ret),
-           "cost", ObTimeUtility::current_time() - start);
-  return ret;
-}
-
-int ObDDLOperator::init_srs(ObMySQLTransaction &trans)
-{
-  // todo : import srs_id 0 in srs mgr init
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  int64_t start = ObTimeUtility::current_time();
-  int64_t expected_rows = 1;
-  if (OB_FAIL(sql.assign_fmt("INSERT INTO %s "
-      "(SRS_VERSION, SRS_ID, SRS_NAME, ORGANIZATION, ORGANIZATION_COORDSYS_ID, DEFINITION, minX, maxX, minY, maxY, proj4text, DESCRIPTION) VALUES"
-      R"((1, 0, '', NULL, NULL, '', -2147483648,2147483647,-2147483648,2147483647,'', NULL))",
-      OB_ALL_SPATIAL_REFERENCE_SYSTEMS_TNAME))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    int64_t affected_rows = 0;
-    if (OB_FAIL(trans.write(sql.ptr(), affected_rows))) {
-    } else if (expected_rows != affected_rows) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpected affected_rows", K(expected_rows), K(affected_rows));
-    }
-  }
-
-  LOG_INFO("init spatial reference systems", K(ret),
-           "cost", ObTimeUtility::current_time() - start);
   return ret;
 }
 
@@ -5339,7 +4999,6 @@ int ObDDLOperator::drop_inner_generated_domain_extra_column(
   int ret = OB_SUCCESS;
 
   const ObColumnSchemaV2 *budy_col = NULL;
-  bool is_match = false;
   int64_t new_schema_version = OB_INVALID_VERSION;
 
   if (OB_ISNULL(ori_data_schema)) {
@@ -5349,8 +5008,7 @@ int ObDDLOperator::drop_inner_generated_domain_extra_column(
     ret = OB_ERR_UNEXPECTED;
   } else if (!ObMulValueIndexBuilderUtil::is_multivalue_array_column(*budy_col)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObMulValueIndexBuilderUtil::is_matched_budy_column(ori_column_schema, *budy_col, is_match))) {
-  } else if (!is_match) {
+  } else if (!ObMulValueIndexBuilderUtil::matches_multivalue_array_column(ori_column_schema, *budy_col)) {
     ret = OB_ERR_COLUMN_NOT_FOUND;
   // delete budy column
   } else if (OB_FAIL(update_prev_id_for_delete_column(*ori_data_schema, new_data_table_schema, *budy_col, trans))) {

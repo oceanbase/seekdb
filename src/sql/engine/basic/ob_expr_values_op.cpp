@@ -36,6 +36,7 @@ OB_DEF_SERIALIZE_SIZE(ObExprValuesSpec)
   OB_UNIS_ADD_LEN(ins_values_batch_opt_);
   OB_UNIS_ADD_LEN(column_names_);
   OB_UNIS_ADD_LEN(array_group_idx_);
+  OB_UNIS_ADD_LEN(bound_decimal_columns_);
   return len;
 }
 
@@ -49,6 +50,7 @@ OB_DEF_SERIALIZE(ObExprValuesSpec)
   OB_UNIS_ENCODE(ins_values_batch_opt_);
   OB_UNIS_ENCODE(column_names_);
   OB_UNIS_ENCODE(array_group_idx_);
+  OB_UNIS_ENCODE(bound_decimal_columns_);
   return ret;
 }
 
@@ -62,6 +64,7 @@ OB_DEF_DESERIALIZE(ObExprValuesSpec)
   OB_UNIS_DECODE(ins_values_batch_opt_);
   OB_UNIS_DECODE(column_names_);
   OB_UNIS_DECODE(array_group_idx_);
+  OB_UNIS_DECODE(bound_decimal_columns_);
   return ret;
 }
 
@@ -381,8 +384,11 @@ OB_INLINE int ObExprValuesOp::calc_next_row()
           ObUserLoggingCtx::Guard logging_ctx_guard(*eval_ctx_.exec_ctx_.get_user_logging_ctx());
           eval_ctx_.exec_ctx_.set_cur_rownum(row_num);
           eval_ctx_.exec_ctx_.set_cur_column_name(&column_name);
+          const bool bound_decimal = col_idx < my_spec.bound_decimal_columns_.count()
+              && my_spec.bound_decimal_columns_.at(col_idx);
+          const ObCastMode column_mode = bound_decimal ? cm_ | CM_BOUND_DECIMAL_ASSIGNMENT : cm_;
           if (OB_FAIL(datum_caster_.to_type(dst_expr->datum_meta_, real_src_expr,
-                                            cm_, datum, 0, dst_expr->obj_meta_.get_subschema_id(),
+                                            column_mode, datum, 0, dst_expr->obj_meta_.get_subschema_id(),
                                             dst_expr->max_length_))) {
             if (dst_expr->obj_meta_.is_geometry()) {
               ret = OB_ERR_CANT_CREATE_GEOMETRY_OBJECT;

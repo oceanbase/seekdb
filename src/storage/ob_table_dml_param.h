@@ -44,6 +44,8 @@ public:
   virtual ~ObTableSchemaParam();
   void reset();
   int convert(const ObTableSchema *schema);
+  int init_bound_table(uint64_t table_id, int64_t table_version, const storage::ObITableReadInfo &read_info,
+      bool local_index);
   OB_INLINE bool is_valid() const { return common::OB_INVALID_ID != table_id_; }
   OB_INLINE bool is_global_index_table() const
   {
@@ -213,6 +215,11 @@ public:
   int convert(const ObTableSchema *table_schema,
               const int64_t runtime_schema_version,
               const common::ObIArray<uint64_t> &column_ids);
+  int init_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids,
+      bool local_index);
+  bool requires_current_schema() const { return requires_current_schema_; }
+  int64_t get_runtime_schema_version() const { return runtime_schema_version_; }
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const ObTableSchema *index_schema);
   bool has_table_schema() const { return data_table_ != nullptr; }
@@ -237,6 +244,7 @@ private:
 private:
   common::ObIAllocator &allocator_;
   int64_t runtime_schema_version_;
+  bool requires_current_schema_ = false;
   ObTableSchemaParam *data_table_;
 
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement

@@ -37,6 +37,15 @@ class ObTableSchema;
 namespace query
 {
 
+// Optional observer of physical DML counts, installed before workers start
+// and removed after they stop.
+using DmlStatReporter = int(
+    uint64_t table_id,
+    int64_t tablet_id,
+    int64_t inserted_rows,
+    int64_t updated_rows,
+    int64_t deleted_rows);
+
 struct ObOptimizerTabletSize
 {
   TO_STRING_KV(K_(tablet_id), K_(size));

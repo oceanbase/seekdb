@@ -1,0 +1,24 @@
+CREATE TABLE binding_lock (id INT PRIMARY KEY);
+INSERT INTO binding_lock VALUES (1),(2),(3);
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 9223372036854.775807;
+--error 1210
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 9223372036854.775808;
+--error 1210
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 0.0000001;
+--error 1054
+SELECT missing FROM binding_lock FOR UPDATE WAIT 0.0000001;
+START TRANSACTION;
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE;
+connect (binding_other,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+SELECT id FROM binding_lock ORDER BY id FOR UPDATE SKIP LOCKED;
+--error 1205
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE NOWAIT;
+--error 1205
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 0.010;
+connection default;
+COMMIT;
+connection binding_other;
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE NOWAIT;
+disconnect binding_other;
+connection default;
+DROP TABLE binding_lock;

@@ -1,0 +1,42 @@
+--disable_query_log
+SET @saved_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+CREATE TABLE observed_session (id BIGINT PRIMARY KEY, value_seen BIGINT);
+DELIMITER //;
+CREATE FUNCTION session_increment(n BIGINT) RETURNS BIGINT
+BEGIN
+  RETURN n + 1;
+END//
+CREATE FUNCTION session_warning(n BIGINT) RETURNS BIGINT
+BEGIN
+  SIGNAL SQLSTATE '01000' SET MYSQL_ERRNO = 33007, MESSAGE_TEXT = 'session assignment warning';
+  RETURN n + 1;
+END//
+CREATE PROCEDURE update_session(IN n BIGINT)
+BEGIN
+  SET @session_value = session_increment(n) + COALESCE(@session_value, 0);
+  INSERT INTO observed_session VALUES (n, @session_value);
+END//
+CREATE PROCEDURE update_warning(IN n BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 33007 SET @value_in_handler = @session_value;
+  SET @session_value = session_warning(n);
+END//
+DELIMITER ;//
+--enable_query_log
+SET @session_value = 10;
+CALL update_session(5);
+CALL update_session(6);
+SELECT @session_value;
+SELECT * FROM observed_session ORDER BY id;
+SET @value_in_handler = NULL;
+CALL update_warning(8);
+SELECT @value_in_handler, @session_value;
+--disable_query_log
+DROP PROCEDURE update_session;
+DROP PROCEDURE update_warning;
+DROP FUNCTION session_warning;
+DROP FUNCTION session_increment;
+DROP TABLE observed_session;
+SET GLOBAL log_bin_trust_function_creators = @saved_creators;
+--enable_query_log

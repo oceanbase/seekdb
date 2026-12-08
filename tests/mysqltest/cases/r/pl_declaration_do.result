@@ -1,0 +1,16 @@
+CALL execute_values(99, @total);
+SELECT @total;
+@total
+214
+SELECT * FROM events ORDER BY id, argument;
+id	argument
+43	129
+43	129
+44	132
+45	135
+99	42
+DO (SELECT argument FROM events WHERE id = 99);
+CALL evaluate_queries(13, @observed, @caught);
+SELECT @observed, @caught;
+@observed	@caught
+13	1

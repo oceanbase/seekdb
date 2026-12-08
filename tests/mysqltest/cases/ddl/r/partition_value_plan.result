@@ -1,0 +1,64 @@
+CREATE TABLE value_range (a INT, b INT, PRIMARY KEY(a,b)) PARTITION BY RANGE COLUMNS(a,b) (PARTITION before_limit VALUES LESS THAN ((10), MAXVALUE), PARTITION remaining VALUES LESS THAN (MAXVALUE, MAXVALUE));
+INSERT INTO value_range VALUES (9,1),(10,7),(11,1);
+SELECT * FROM value_range PARTITION(before_limit) ORDER BY a,b;
+a	b
+9	1
+10	7
+SELECT * FROM value_range PARTITION(remaining) ORDER BY a,b;
+a	b
+11	1
+CREATE TABLE value_range_width (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (NULL) ENGINE=MyISAM);
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE value_range_rule (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (1,NULL));
+ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
+CREATE TABLE value_range_nested (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN ((1,2),3));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+CREATE TABLE value_range_first_error (a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION bad VALUES LESS THAN (absent,NULL));
+ERROR 42S22: Unknown column 'absent' in 'partition function'
+CREATE TABLE value_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION flat VALUES IN (1,2), PARTITION grouped VALUES IN ((3,4),(5,6)), PARTITION other_values VALUES IN (DEFAULT));
+INSERT INTO value_list VALUES (1,2),(3,4),(5,6),(7,8);
+SELECT * FROM value_list PARTITION(flat);
+a	b
+1	2
+SELECT * FROM value_list PARTITION(grouped) ORDER BY a,b;
+a	b
+3	4
+5	6
+SELECT * FROM value_list PARTITION(other_values);
+a	b
+7	8
+CREATE TABLE value_list_bad_width (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((1,2),(3,4,5)));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE value_list_bad_shape (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((1,2),3));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE value_list_first_error (a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION bad VALUES IN ((absent,2),3));
+ERROR 42S22: Unknown column 'absent' in 'partition function'
+CREATE TABLE value_list_null (a INT) PARTITION BY LIST(a) (PARTITION part_null VALUES IN (NULL), PARTITION part_one VALUES IN ((1)));
+ALTER TABLE value_list_null ADD PARTITION (PARTITION part_more VALUES IN ((2),(3)));
+INSERT INTO value_list_null VALUES (NULL),(1),(2),(3);
+SELECT a FROM value_list_null PARTITION(part_null);
+a
+NULL
+SELECT a FROM value_list_null PARTITION(part_more) ORDER BY a;
+a
+2
+3
+CREATE TABLE value_subpartition (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION first_part VALUES LESS THAN (10) (SUBPARTITION first_value VALUES IN (1)));
+ALTER TABLE value_subpartition MODIFY PARTITION first_part ADD SUBPARTITION (SUBPARTITION other_value VALUES IN (2));
+INSERT INTO value_subpartition VALUES (1,1),(1,2);
+SELECT a,b FROM value_subpartition PARTITION(first_part) ORDER BY a,b;
+a	b
+1	1
+1	2
+SHOW CREATE TABLE value_subpartition;
+Table	Create Table
+value_subpartition	CREATE TABLE `value_subpartition` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `first_part` values less than (10) (
+subpartition `first_value` values in (1),
+subpartition `other_value` values in (2)))
+DROP TABLE IF EXISTS value_range,value_list,value_list_null,value_subpartition;

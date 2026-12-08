@@ -1,0 +1,1348 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::ast::{
+    AliasForm, IndexHintKind, InsertSource,
+    JoinCondition, JoinKind, ParallelPolicy, SampleMethod, SampleScope, SetOperator,
+};
+pub use crate::ast::{NullPlacement, SortDirection};
+use crate::node::{Kind, Node};
+
+#[derive(Clone, Copy)]
+pub struct Query<'a>(&'a Node);
+
+pub enum LockClause<'a> {
+    Wait,
+    NoWait,
+    SkipLocked,
+    Duration(&'a str),
+}
+
+pub struct SortKey<'a> {
+    pub expression: &'a Node,
+    pub direction: SortDirection,
+    pub nulls: NullPlacement,
+}
+
+pub struct Grouping<'a>(&'a Node);
+
+impl<'a> Grouping<'a> {
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        grouping_keys(self.0).iter().map(sort_key)
+    }
+
+    pub fn rollup(&self) -> bool {
+        grouping_with_rollup(self.0)
+    }
+}
+
+pub struct Limit<'a> {
+    pub count: &'a Node,
+    pub offset: Option<&'a Node>,
+}
+
+pub struct Delete<'a> {
+    syntax: &'a Node,
+}
+
+#[derive(Clone, Copy)]
+pub struct Projection<'a>(&'a Node);
+
+#[derive(Clone, Copy)]
+pub struct JsonTable<'a> {
+    pub syntax: &'a Node,
+    pub document: &'a Node,
+    pub path: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
+#[derive(Clone, Copy)]
+pub struct NamedTable<'a> {
+    pub database: Option<&'a Node>,
+    pub name: &'a Node,
+    pub alias: Option<&'a Node>,
+    pub index_hints: &'a [Node],
+    pub sampling: Option<&'a Node>,
+    pub snapshot: Option<&'a Node>,
+    pub partitions: &'a [Node],
+}
+
+pub struct SamplingClause<'a> {
+    pub method: SampleMethod,
+    pub scope: SampleScope,
+    pub percent: &'a Node,
+    pub seed: Option<&'a Node>,
+}
+
+pub struct DerivedTable<'a> {
+    pub query: &'a Node,
+    pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
+    pub snapshot: Option<&'a Node>,
+    pub lateral: bool,
+}
+
+pub struct UnnestTable<'a> {
+    pub arguments: &'a [Node],
+    pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
+}
+
+pub struct GeneratorTable<'a> {
+    pub argument: &'a Node,
+    pub alias: Option<&'a Node>,
+    pub name: &'a [u8],
+}
+
+pub struct HybridSearchTable<'a> {
+    pub source: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
+#[derive(Clone, Copy)]
+pub struct WithClause<'a>(Option<&'a Node>);
+
+impl<'a> WithClause<'a> {
+    pub fn definitions(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
+        self.0.map_or(&[][..], |with| with.children.as_slice()).iter().map(|cte| CommonTable {
+            name: cte_name(cte),
+            columns: cte_columns(cte),
+            query: cte_query(cte),
+        })
+    }
+
+    pub fn is_recursive(self) -> bool {
+        self.0.is_some_and(|with| with.value != 0)
+    }
+}
+
+pub struct CommonTable<'a> {
+    pub name: &'a Node,
+    pub columns: &'a [Node],
+    pub query: &'a Node,
+}
+
+pub struct SetQuery<'a> {
+    pub operator: SetOperator,
+    pub operands: &'a [Node],
+}
+
+#[derive(Clone, Copy)]
+pub struct RelationName<'a> {
+    pub database: Option<&'a Node>,
+    pub name: &'a Node,
+}
+
+impl<'a> RelationName<'a> {
+    fn from_node(relation: &'a Node) -> Self {
+        Self {
+            database: relation_has_database(relation).then(|| relation_database(relation)),
+            name: relation_name(relation),
+        }
+    }
+}
+
+pub struct JoinedTable<'a> {
+    pub kind: JoinKind,
+    pub left: &'a Node,
+    pub right: &'a Node,
+    pub constraint: JoinConstraint<'a>,
+}
+
+pub enum JoinConstraint<'a> {
+    None,
+    On(&'a Node),
+    Using(&'a [Node]),
+    Natural,
+}
+
+impl Node {
+    pub fn optimizer_parameter(&self) -> Option<(&[u8], &Node)> {
+        if self.kind != Kind::OptParam {
+            return None;
+        }
+        Some((hint_parameter_name(self).literal()?.text, hint_parameter_value(self)))
+    }
+
+    pub fn table_relation(&self) -> Option<RelationName<'_>> {
+        let source = self.children.first()?;
+        (self.kind == Kind::Table && source.kind == Kind::Relation)
+            .then(|| RelationName::from_node(source))
+    }
+
+    pub fn as_query(&self) -> Option<Query<'_>> {
+        (self.kind == Kind::Select).then_some(Query(self))
+    }
+
+    /// The SELECT in a plain EXPLAIN, without format or output modifiers.
+    pub fn explained_select(&self) -> Option<&Node> {
+        match (self.kind, self.children.as_slice()) {
+            (Kind::Explain, [query]) if query.kind == Kind::Select => Some(query),
+            _ => None,
+        }
+    }
+
+    pub fn with_clause(&self) -> WithClause<'_> {
+        WithClause(child(self, Kind::WithClause))
+    }
+
+    pub fn as_delete(&self) -> Option<Delete<'_>> {
+        if self.kind != Kind::Delete
+            || !self.children.iter().all(|node| {
+                matches!(
+                    node.kind,
+                    Kind::WithClause | Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
+                )
+            })
+        {
+            return None;
+        }
+        Some(Delete { syntax: self })
+    }
+
+    pub fn as_update(&self) -> Option<Update<'_>> {
+        if self.kind != Kind::Update
+            || !self.children.iter().all(|node| matches!(node.kind,
+                Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
+        {
+            return None;
+        }
+        Some(Update { syntax: self })
+    }
+
+    pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
+        if self.kind != Kind::Insert
+            || !self.children.iter().all(|child| {
+                matches!(
+                    child.kind,
+                    Kind::InsertTarget
+                        | Kind::InsertColumns
+                        | Kind::InsertRows
+                        | Kind::InsertQuery
+                        | Kind::InsertAliasedRows
+                        | Kind::InsertAssignments
+                        | Kind::Replace
+                        | Kind::Ignore
+                        | Kind::DuplicateKeyAssignments
+                )
+            })
+        {
+            return None;
+        }
+        let table = insert_target(self).as_named_query_table()?;
+        if !table.index_hints.is_empty() || table.sampling.is_some() || table.snapshot.is_some() {
+            return None;
+        }
+        table.alias.is_none().then(|| (table, insert_columns(self)))
+    }
+
+    pub fn insert_value_rows(&self) -> Option<impl ExactSizeIterator<Item = &[Node]>> {
+        let rows = child(self, Kind::InsertRows)?;
+        Some(rows.children.iter().map(row_elements))
+    }
+
+    pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
+        if !self.children.iter().all(|child| {
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
+        }) {
+            return None;
+        }
+        let (table, columns) = self.simple_insert_target()?;
+        table.partitions.is_empty().then_some((table, columns))
+    }
+
+    pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
+        let assignments = child(self, Kind::InsertAssignments)?;
+        Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn insert_source_kind(&self) -> InsertSource {
+        insert_source(self)
+    }
+
+    pub fn insert_select(&self) -> Option<&Node> {
+        let source = child(self, Kind::InsertQuery)?;
+        source.children.first()
+    }
+
+    pub fn insert_duplicate_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
+        let assignments = child(self, Kind::DuplicateKeyAssignments)?;
+        Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn insert_values_alias(&self) -> Option<DerivedTable<'_>> {
+        let source = child(self, Kind::InsertAliasedRows)?;
+        let [table] = query_sources(&source.children[0]) else {
+            return None;
+        };
+        table.as_derived_table()
+    }
+
+    pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
+        self.as_named_query_table()
+            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none()
+                && table.snapshot.is_none() && table.partitions.is_empty())
+    }
+
+    pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
+        if self.kind != Kind::Table {
+            return None;
+        }
+        let [relation, attributes @ ..] = self.children.as_slice() else {
+            return None;
+        };
+        if relation.kind != Kind::Relation
+            || !attributes.iter().all(|node| matches!(node.kind,
+                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
+        {
+            return None;
+        }
+        Some(NamedTable {
+            database: relation_has_database(relation).then(|| relation_database(relation)),
+            name: relation_name(relation),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            index_hints: table_index_hints(self),
+            sampling: child(self, Kind::Sample),
+            snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
+            partitions: table_partitions(self),
+        })
+    }
+
+    pub fn as_values_rows(&self) -> Option<&[Node]> {
+        let [source] = self.children.as_slice() else { return None };
+        (self.kind == Kind::Table && source.kind == Kind::Values).then(|| values_rows(source))
+    }
+
+    pub fn as_generator_table(&self) -> Option<GeneratorTable<'_>> {
+        use crate::expression::{aggregate_quantifier, call_arguments, call_name, call_qualifiers, is_call_expression};
+
+        if self.kind != Kind::TableCollection {
+            return None;
+        }
+        let call = collection_table_expression(self).unparenthesized();
+        if call.kind != Kind::Function || !is_call_expression(call) || !call_qualifiers(call).is_empty()
+            || !call_name(call).eq_ignore_ascii_case("generator")
+            || aggregate_quantifier(call) != crate::AggregateQuantifier::Default
+        {
+            return None;
+        }
+        let [argument] = call_arguments(call) else { return None };
+        Some(GeneratorTable {
+            argument,
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            name: call_name(call).as_bytes(),
+        })
+    }
+
+    pub fn as_json_table(&self) -> Option<JsonTable<'_>> {
+        (self.kind == Kind::JsonTable).then(|| JsonTable {
+            syntax: self,
+            document: crate::expression::json_document(self),
+            path: crate::expression::json_path(self),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
+
+    pub fn as_hybrid_search_table(&self) -> Option<HybridSearchTable<'_>> {
+        let source = child(self, Kind::HybridSearchTable)?;
+        Some(HybridSearchTable {
+            source,
+            alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
+
+    pub fn as_unnest_table(&self) -> Option<UnnestTable<'_>> {
+        (self.kind == Kind::UnnestTable).then(|| UnnestTable {
+            arguments: unnest_arguments(self),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
+        })
+    }
+
+    pub fn as_derived_table(&self) -> Option<DerivedTable<'_>> {
+        if self.kind != Kind::Table {
+            return None;
+        }
+        let [query, attributes @ ..] = self.children.as_slice() else {
+            return None;
+        };
+        if query.kind != Kind::Select
+            || !attributes.iter().all(|node| {
+                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable | Kind::Snapshot | Kind::Lateral)
+            })
+        {
+            return None;
+        }
+        Some(DerivedTable {
+            query,
+            alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
+            snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
+            lateral: table_lateral(self),
+        })
+    }
+
+    pub fn as_joined_table(&self) -> Option<JoinedTable<'_>> {
+        if self.kind != Kind::JoinedTable {
+            return None;
+        }
+        Some(JoinedTable {
+            kind: join_kind(self),
+            left: join_left(self),
+            right: join_right(self),
+            constraint: match join_condition(self) {
+                JoinCondition::None => JoinConstraint::None,
+                JoinCondition::On => JoinConstraint::On(join_predicate(self)),
+                JoinCondition::Using => JoinConstraint::Using(join_columns(self)),
+                JoinCondition::Natural => JoinConstraint::Natural,
+            },
+        })
+    }
+
+    pub fn has_lateral_source(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if table_lateral(node) {
+                return true;
+            }
+            if node.kind == Kind::JoinedTable {
+                pending.push(join_right(node));
+                pending.push(join_left(node));
+            }
+        }
+        false
+    }
+}
+
+pub struct Update<'a> {
+    syntax: &'a Node,
+}
+
+impl<'a> Update<'a> {
+    pub fn has_only_source_assignments_filter(&self) -> bool {
+        self.syntax.children.iter().all(|node| matches!(
+            node.kind, Kind::FromList | Kind::AssignList | Kind::Where
+        ))
+    }
+
+    pub fn sources(&self) -> &'a [Node] {
+        query_sources(self.syntax)
+    }
+
+    pub fn assignments(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
+        query_assignments(self.syntax).iter().map(assignment_pair)
+    }
+
+    pub fn filter(&self) -> Option<&'a Node> {
+        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
+    }
+
+    pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.syntax)
+    }
+
+    pub fn limit(&self) -> Option<Limit<'a>> {
+        limit_parts(self.syntax)
+    }
+}
+
+impl<'a> Delete<'a> {
+    pub fn sources(&self) -> &'a [Node] {
+        query_sources(self.syntax)
+    }
+
+    pub fn targets(&self) -> impl ExactSizeIterator<Item = RelationName<'a>> {
+        delete_targets(self.syntax).iter().map(RelationName::from_node)
+    }
+
+    pub fn filter(&self) -> Option<&'a Node> {
+        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
+    }
+
+    pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.syntax)
+    }
+
+    pub fn limit(&self) -> Option<Limit<'a>> {
+        limit_parts(self.syntax)
+    }
+}
+
+impl<'a> Query<'a> {
+    pub fn has_only_projection_source_filter(self) -> bool {
+        self.0.children.iter().all(|node| matches!(
+            node.kind, Kind::ProjectList | Kind::FromList | Kind::Where
+        ))
+    }
+
+    pub fn has_only_projection_source_filter_limit(self) -> bool {
+        self.0.children.iter().all(|node| matches!(
+            node.kind, Kind::ProjectList | Kind::FromList | Kind::Where | Kind::Limit | Kind::CommaLimit | Kind::Hints
+        ))
+    }
+
+    pub fn has_only_binding_clauses(self, allow_into: bool) -> bool {
+        self.0.children.iter().all(|node| {
+            matches!(
+                node.kind,
+                Kind::ProjectList
+                    | Kind::SelectOptions
+                    | Kind::FromList
+                    | Kind::Where
+                    | Kind::GroupBy
+                    | Kind::Having
+                    | Kind::Order
+                    | Kind::Approximate
+                    | Kind::VectorParameters
+                    | Kind::Limit
+                    | Kind::CommaLimit
+                    | Kind::WithClause
+                    | Kind::QueryLock
+                    | Kind::NamedWindows
+                    | Kind::Hints
+                    | Kind::Union
+                    | Kind::UnionAll
+                    | Kind::Intersect
+                    | Kind::Except
+            ) || (allow_into && matches!(node.kind,
+                Kind::IntoVariables | Kind::TrailingIntoVariables | Kind::IntoOutfile
+                    | Kind::TrailingIntoOutfile | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile))
+        })
+    }
+
+    pub fn into_variables(self) -> Option<&'a [Node]> {
+        let target = into(self.0)?;
+        matches!(target.kind, Kind::IntoVariables | Kind::TrailingIntoVariables)
+            .then(|| list(target, Kind::IntoVariableList))
+    }
+
+    pub fn options(self) -> &'a [Node] {
+        query_options(self.0)
+    }
+
+    pub fn hints(self) -> &'a [Node] {
+        query_hints(self.0)
+    }
+
+    pub fn named_windows(self) -> &'a [Node] {
+        query_windows(self.0)
+    }
+
+    pub fn lock(self) -> Option<LockClause<'a>> {
+        let lock = &child(self.0, Kind::QueryLock)?.children[0];
+        Some(match lock.kind {
+            Kind::SkipLocked => LockClause::SkipLocked,
+            _ if lock.value == u64::MAX && lock.text.is_empty() => LockClause::Wait,
+            _ if lock.start == lock.end => LockClause::NoWait,
+            _ => LockClause::Duration(lock.text.as_str()),
+        })
+    }
+
+    pub fn has_into(self) -> bool {
+        into(self.0).is_some()
+    }
+
+    pub fn into_file(self) -> Option<(crate::IntoKind, crate::FileOutputDefinition<'a>)> {
+        let kind = crate::select_into::query_into_kind(self.0);
+        matches!(kind, crate::IntoKind::Outfile | crate::IntoKind::Dumpfile)
+            .then(|| (kind, crate::select_into::file_output_definition(self.0)))
+    }
+
+    pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {
+        query_projection(self.0).iter().map(Projection)
+    }
+
+    pub fn sources(self) -> &'a [Node] {
+        query_sources(self.0)
+    }
+
+    pub fn filter(self) -> Option<&'a Node> {
+        query_has_filter(self.0).then(|| query_filter(self.0))
+    }
+
+    pub fn grouping(self) -> Option<Grouping<'a>> {
+        query_has_grouping(self.0).then(|| Grouping(query_grouping(self.0)))
+    }
+
+    pub fn having(self) -> Option<&'a Node> {
+        query_has_having(self.0).then(|| query_having(self.0))
+    }
+
+    pub fn order(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
+        sort_keys(self.0)
+    }
+
+    pub fn limit(self) -> Option<Limit<'a>> {
+        limit_parts(self.0)
+    }
+
+    pub fn is_approximate(self) -> bool {
+        query_approximate(self.0)
+    }
+
+    pub fn vector_parameters(self) -> impl ExactSizeIterator<Item = (&'a str, &'a Node)> {
+        query_vector_parameters(self.0)
+            .iter()
+            .map(|parameter| (vector_parameter_name(parameter), vector_parameter_value(parameter)))
+    }
+
+    pub fn with_clause(self) -> WithClause<'a> {
+        self.0.with_clause()
+    }
+
+    pub fn relations(self) -> impl Iterator<Item = RelationName<'a>> {
+        let mut references = new_relation_references(self.0);
+        std::iter::from_fn(move || {
+            references.advance_relation()
+                .then(|| RelationName::from_node(references.relation_reference()))
+        })
+    }
+
+    pub fn contains_with_clause(self) -> bool {
+        let mut pending = vec![self.0];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::WithClause {
+                return true;
+            }
+            pending.extend(&node.children);
+        }
+        false
+    }
+
+    pub fn set_query(self) -> Option<SetQuery<'a>> {
+        let operator = query_set_operator(self.0);
+        (operator != SetOperator::None).then(|| SetQuery {
+            operator,
+            operands: query_set_operands(self.0),
+        })
+    }
+
+    pub fn is_literal_query(self, effects: Option<&crate::ParameterEffects>) -> bool {
+        let ([projection] | [Node { kind: Kind::SelectOptions, .. }, projection]) =
+            self.0.children.as_slice()
+        else {
+            return false;
+        };
+        projection.kind == Kind::ProjectList && self.projections().all(|item| {
+            let expression = item.expression();
+            crate::expression::is_literal(expression)
+                || effects.is_some_and(|effects| effects.binding(expression).is_some())
+        })
+    }
+}
+
+fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
+    query_order(query).iter().map(sort_key)
+}
+
+pub(crate) fn sort_key(sort: &Node) -> SortKey<'_> {
+    SortKey {
+        expression: sort_expression(sort),
+        direction: sort_direction(sort),
+        nulls: sort_null_placement(sort),
+    }
+}
+
+fn limit_parts(query: &Node) -> Option<Limit<'_>> {
+    query_has_limit(query).then(|| {
+        let limit = query_limit(query);
+        Limit {
+            count: limit_count(limit),
+            offset: limit_has_offset(limit).then(|| limit_offset(limit)),
+        }
+    })
+}
+
+impl<'a> Projection<'a> {
+    pub(crate) fn new(node: &'a Node) -> Self {
+        Self(node)
+    }
+
+    pub fn node(self) -> &'a Node {
+        self.0
+    }
+
+    pub fn expression(self) -> &'a Node {
+        projection_expression(self.0)
+    }
+
+    pub fn alias(self) -> Option<&'a Node> {
+        (projection_alias_form(self.0) != AliasForm::Absent).then(|| projection_alias(self.0))
+    }
+}
+
+pub(crate) struct RelationReferences<'a> {
+    pending: Vec<&'a Node>,
+    current: Option<&'a Node>,
+}
+
+fn new_relation_references(query: &Node) -> RelationReferences<'_> {
+    RelationReferences {
+        pending: vec![query],
+        current: None,
+    }
+}
+
+impl<'a> RelationReferences<'a> {
+    pub(crate) fn advance_relation(&mut self) -> bool {
+        while let Some(node) = self.pending.pop() {
+            self.pending.extend(node.children.iter().rev());
+            if node.kind == Kind::Relation {
+                self.current = Some(node);
+                return true;
+            }
+        }
+        self.current = None;
+        false
+    }
+
+    pub(crate) fn relation_reference(&self) -> &'a Node {
+        self.current.unwrap()
+    }
+}
+
+pub(crate) fn child(node: &Node, kind: Kind) -> Option<&Node> {
+    node.children.iter().find(|child| child.kind == kind)
+}
+
+pub(crate) fn list(node: &Node, kind: Kind) -> &[Node] {
+    child(node, kind).map_or(&[], |child| child.children.as_slice())
+}
+
+fn required(node: &Node, kind: Kind) -> &Node {
+    child(node, kind).unwrap()
+}
+
+pub(crate) fn explain_statement(explain: &Node) -> &Node {
+    explain.children.last().unwrap()
+}
+pub(crate) fn explain_has_statement_id(explain: &Node) -> bool {
+    child(explain, Kind::ExplainStatementId).is_some()
+}
+pub(crate) fn explain_statement_id(explain: &Node) -> &Node {
+    &required(explain, Kind::ExplainStatementId).children[0]
+}
+pub fn identifier_is_quoted(identifier: &Node) -> bool {
+    identifier.value != 0
+}
+
+pub(crate) fn query_options(query: &Node) -> &[Node] {
+    list(query, Kind::SelectOptions)
+}
+pub(crate) fn query_projection(query: &Node) -> &[Node] {
+    list(query, Kind::ProjectList)
+}
+pub(crate) fn query_sources(query: &Node) -> &[Node] {
+    list(query, Kind::FromList)
+}
+pub(crate) fn query_has_filter(query: &Node) -> bool {
+    child(query, Kind::Where).is_some()
+}
+pub(crate) fn query_filter(query: &Node) -> &Node {
+    &required(query, Kind::Where).children[0]
+}
+pub(crate) fn query_has_grouping(query: &Node) -> bool {
+    child(query, Kind::GroupBy).is_some()
+}
+pub(crate) fn query_grouping(query: &Node) -> &Node {
+    required(query, Kind::GroupBy)
+}
+pub(crate) fn query_has_having(query: &Node) -> bool {
+    child(query, Kind::Having).is_some()
+}
+pub(crate) fn query_having(query: &Node) -> &Node {
+    &required(query, Kind::Having).children[0]
+}
+pub(crate) fn query_windows(query: &Node) -> &[Node] {
+    list(query, Kind::NamedWindows)
+}
+pub(crate) fn query_order(query: &Node) -> &[Node] {
+    list(query, Kind::Order)
+}
+fn limit(query: &Node) -> Option<&Node> {
+    query
+        .children
+        .iter()
+        .find(|child| matches!(child.kind, Kind::Limit | Kind::CommaLimit))
+}
+pub(crate) fn query_has_limit(query: &Node) -> bool {
+    limit(query).is_some()
+}
+pub(crate) fn query_limit(query: &Node) -> &Node {
+    limit(query).unwrap()
+}
+pub(crate) fn query_has_lock(query: &Node) -> bool {
+    child(query, Kind::QueryLock).is_some()
+}
+pub(crate) fn query_lock(query: &Node) -> &Node {
+    &required(query, Kind::QueryLock).children[0]
+}
+pub(crate) fn query_hints(query: &Node) -> &[Node] {
+    list(query, Kind::Hints)
+}
+pub(crate) fn query_ctes(query: &Node) -> &[Node] {
+    list(query, Kind::WithClause)
+}
+fn set(query: &Node) -> Option<&Node> {
+    query.children.iter().find(|child| {
+        matches!(
+            child.kind,
+            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::Except
+        )
+    })
+}
+pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
+    match set(query).map(|set| set.kind) {
+        None => SetOperator::None,
+        Some(Kind::Union) => SetOperator::Union,
+        Some(Kind::UnionAll) => SetOperator::UnionAll,
+        Some(Kind::Intersect) => SetOperator::Intersect,
+        Some(Kind::Except) => SetOperator::Except,
+        _ => unreachable!(),
+    }
+}
+pub(crate) fn query_set_operands(query: &Node) -> &[Node] {
+    set(query).map_or(&[], |set| set.children.as_slice())
+}
+pub(crate) fn into(query: &Node) -> Option<&Node> {
+    query.children.iter().find(|child| {
+        matches!(
+            child.kind,
+            Kind::IntoVariables | Kind::TrailingIntoVariables
+                | Kind::IntoOutfile | Kind::TrailingIntoOutfile
+                | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile
+        )
+    })
+}
+pub(crate) fn query_into_variables(query: &Node) -> &[Node] {
+    into(query).map_or(&[], |into| list(into, Kind::IntoVariableList))
+}
+pub(crate) fn query_approximate(query: &Node) -> bool {
+    child(query, Kind::Approximate).is_some()
+}
+pub(crate) fn query_vector_parameters(query: &Node) -> &[Node] {
+    list(query, Kind::VectorParameters)
+}
+pub(crate) fn vector_parameter_name(parameter: &Node) -> &str {
+    parameter.children[0].text.as_str()
+}
+pub(crate) fn vector_parameter_value(parameter: &Node) -> &Node {
+    &parameter.children[1]
+}
+pub(crate) fn query_assignments(query: &Node) -> &[Node] {
+    list(query, Kind::AssignList)
+}
+pub(crate) fn delete_targets(query: &Node) -> &[Node] {
+    list(query, Kind::DeleteTargets)
+}
+
+pub(crate) fn projection_expression(projection: &Node) -> &Node {
+    let expression = &projection.children[0];
+    if matches!(expression.kind, Kind::Alias | Kind::StringAlias) {
+        &expression.children[0]
+    } else {
+        expression
+    }
+}
+pub(crate) fn projection_alias_form(projection: &Node) -> AliasForm {
+    match projection.children[0].kind {
+        Kind::Alias => AliasForm::Identifier,
+        Kind::StringAlias => AliasForm::String,
+        _ => AliasForm::Absent,
+    }
+}
+pub(crate) fn projection_alias(projection: &Node) -> &Node {
+    &projection.children[0].children[1]
+}
+pub(crate) fn grouping_keys(grouping: &Node) -> &[Node] {
+    list(grouping, Kind::SortList)
+}
+pub(crate) fn grouping_with_rollup(grouping: &Node) -> bool {
+    child(grouping, Kind::Rollup).is_some()
+}
+pub(crate) fn sort_expression(sort: &Node) -> &Node {
+    &sort.children[0]
+}
+pub(crate) fn sort_direction(sort: &Node) -> SortDirection {
+    match sort.children.get(1).map(|direction| direction.kind) {
+        Some(Kind::Asc) => SortDirection::Ascending,
+        Some(Kind::Desc) => SortDirection::Descending,
+        _ => SortDirection::Unspecified,
+    }
+}
+pub(crate) fn sort_null_placement(sort: &Node) -> NullPlacement {
+    match sort.value {
+        1 => NullPlacement::First,
+        2 => NullPlacement::Last,
+        _ => NullPlacement::Default,
+    }
+}
+pub(crate) fn limit_count(limit: &Node) -> &Node {
+    &limit.children[usize::from(limit.kind == Kind::CommaLimit)]
+}
+pub(crate) fn limit_has_offset(limit: &Node) -> bool {
+    limit.children.len() == 2
+}
+pub(crate) fn limit_offset(limit: &Node) -> &Node {
+    &limit.children[usize::from(limit.kind == Kind::Limit)]
+}
+pub(crate) fn cte_name(cte: &Node) -> &Node {
+    required(cte, Kind::Ident)
+}
+pub(crate) fn cte_columns(cte: &Node) -> &[Node] {
+    list(cte, Kind::ColumnList)
+}
+pub(crate) fn cte_query(cte: &Node) -> &Node {
+    required(cte, Kind::Select)
+}
+pub fn assignment_target(assignment: &Node) -> &Node {
+    &assignment.children[0]
+}
+pub fn assignment_value(assignment: &Node) -> &Node {
+    &assignment.children[1]
+}
+
+fn assignment_pair(assignment: &Node) -> (&Node, &Node) {
+    (assignment_target(assignment), assignment_value(assignment))
+}
+pub(crate) fn insert_target(insert: &Node) -> &Node {
+    &required(insert, Kind::InsertTarget).children[0]
+}
+pub(crate) fn insert_columns(insert: &Node) -> &[Node] {
+    list(insert, Kind::InsertColumns)
+}
+pub(crate) fn insert_source(insert: &Node) -> InsertSource {
+    if child(insert, Kind::InsertRows).is_some() {
+        InsertSource::Rows
+    } else if child(insert, Kind::InsertQuery).is_some() {
+        InsertSource::Query
+    } else if child(insert, Kind::InsertAliasedRows).is_some() {
+        InsertSource::AliasedRows
+    } else {
+        InsertSource::Assignments
+    }
+}
+pub(crate) fn insert_query(insert: &Node) -> &Node {
+    &child(insert, Kind::InsertQuery)
+        .unwrap_or_else(|| required(insert, Kind::InsertAliasedRows)).children[0]
+}
+pub(crate) fn insert_rows(insert: &Node) -> &[Node] {
+    list(insert, Kind::InsertRows)
+}
+pub(crate) fn insert_assignments(insert: &Node) -> &[Node] {
+    list(insert, Kind::InsertAssignments)
+}
+pub(crate) fn insert_on_duplicate(insert: &Node) -> &[Node] {
+    list(insert, Kind::DuplicateKeyAssignments)
+}
+pub fn row_elements(row: &Node) -> &[Node] {
+    &row.children
+}
+
+pub fn name_parts(name: &Node) -> &[Node] {
+    if name.kind == Kind::Ident {
+        return std::slice::from_ref(name);
+    }
+    let name = child(name, Kind::CallName).unwrap_or(name);
+    let first = name
+        .children
+        .iter()
+        .position(|part| part.kind == Kind::Ident)
+        .unwrap_or(name.children.len());
+    let count = name.children[first..]
+        .iter()
+        .take_while(|part| part.kind == Kind::Ident)
+        .count();
+    &name.children[first..first + count]
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TriggerRow {
+    Old,
+    New,
+}
+
+pub fn trigger_field_reference(node: &Node) -> Option<(TriggerRow, &[u8])> {
+    if node.kind != Kind::Column || name_is_wildcard(node) {
+        return None;
+    }
+    let [row, name] = name_parts(node) else { return None };
+    let row = row.as_text();
+    let row = if row.eq_ignore_ascii_case(b"old") {
+        TriggerRow::Old
+    } else if row.eq_ignore_ascii_case(b"new") {
+        TriggerRow::New
+    } else {
+        return None;
+    };
+    Some((row, name.as_text()))
+}
+
+pub fn trigger_field_references(root: &Node) -> Vec<(&Node, TriggerRow, &[u8])> {
+    let mut pending = vec![root];
+    let mut fields = Vec::new();
+    while let Some(node) = pending.pop() {
+        if let Some((row, name)) = trigger_field_reference(node) {
+            fields.push((node, row, name));
+        }
+        pending.extend(node.children.iter().rev());
+    }
+    fields
+}
+pub fn name_is_wildcard(name: &Node) -> bool {
+    name.is_wildcard()
+}
+pub(crate) fn relation_has_database(relation: &Node) -> bool {
+    name_parts(relation).len() == 2
+}
+pub(crate) fn relation_database(relation: &Node) -> &Node {
+    &name_parts(relation)[0]
+}
+pub(crate) fn relation_name(relation: &Node) -> &Node {
+    name_parts(relation).last().unwrap()
+}
+pub(crate) fn table_source(table: &Node) -> &Node {
+    &table.children[0]
+}
+fn table_alias_node(table: &Node) -> Option<&Node> {
+    child(table, Kind::TableAlias)
+}
+pub(crate) fn table_has_alias(table: &Node) -> bool {
+    table_alias_node(table).is_some()
+}
+pub(crate) fn table_alias(table: &Node) -> &Node {
+    &table_alias_node(table).unwrap().children[0]
+}
+
+pub(crate) fn query_qualifier_names(query: &Node) -> Vec<&Node> {
+    let mut tables: Vec<_> = query_sources(query).iter().rev().collect();
+    let mut names = Vec::new();
+    while let Some(table) = tables.pop() {
+        if table_has_alias(table) {
+            names.push(table_alias(table));
+        } else if table.kind == Kind::JoinedTable {
+            tables.extend([join_right(table), join_left(table)]);
+        } else if table.kind == Kind::Table && table_source(table).kind == Kind::Relation {
+            names.push(relation_name(table_source(table)));
+        }
+    }
+    names
+}
+pub(crate) fn table_columns(table: &Node) -> &[Node] {
+    list(table, Kind::DerivedColumns)
+}
+pub(crate) fn table_lateral(table: &Node) -> bool {
+    child(table, Kind::Lateral).is_some()
+}
+pub(crate) fn table_parenthesized(table: &Node) -> bool {
+    child(table, Kind::ParenthesizedTable).is_some()
+}
+pub(crate) fn table_partitions(table: &Node) -> &[Node] {
+    child(table, Kind::UsePartition).map_or(&[], |partition| list(partition, Kind::Names))
+}
+pub(crate) fn table_index_hints(table: &Node) -> &[Node] {
+    list(table, Kind::TableIndexHints)
+}
+pub(crate) fn table_has_sample(table: &Node) -> bool {
+    child(table, Kind::Sample).is_some()
+}
+pub(crate) fn table_sample(table: &Node) -> &Node {
+    required(table, Kind::Sample)
+}
+pub(crate) fn table_has_snapshot(table: &Node) -> bool {
+    child(table, Kind::Snapshot).is_some()
+}
+pub(crate) fn table_snapshot(table: &Node) -> &Node {
+    &required(table, Kind::Snapshot).children[0]
+}
+pub fn sampling_clause(sample: &Node) -> SamplingClause<'_> {
+    let method = match sample.children[0].value {
+        1 => SampleMethod::Row,
+        2 => SampleMethod::Block,
+        3 => SampleMethod::Hybrid,
+        _ => unreachable!(),
+    };
+    let scope = match sample.children[3].kind {
+        Kind::All => SampleScope::All,
+        Kind::SampleBase => SampleScope::Base,
+        Kind::SampleIncremental => SampleScope::Incremental,
+        _ => unreachable!(),
+    };
+    let seed = &sample.children[2];
+    SamplingClause {
+        method,
+        scope,
+        percent: &sample.children[1],
+        seed: (seed.kind != Kind::Missing).then_some(seed),
+    }
+}
+pub fn index_hint_kind(hint: &Node) -> IndexHintKind {
+    match hint.children[0].kind {
+        Kind::Use => IndexHintKind::Use,
+        Kind::Force => IndexHintKind::Force,
+        Kind::Ignore => IndexHintKind::Ignore,
+        _ => unreachable!(),
+    }
+}
+pub fn index_hint_names(hint: &Node) -> &[Node] {
+    list(hint, Kind::Names)
+}
+pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, condition: Node) -> Result<Node, &'static str> {
+    let mut children = vec![Node::new(kind, vec![]), left, right];
+    if condition.kind != Kind::Missing {
+        children.push(condition);
+    }
+    Node::new(Kind::JoinedTable, children).expression(0, 0)
+}
+
+pub(crate) fn associate_join(kind: Kind, left: Node, mut right: Node, condition: Node) -> Result<Node, &'static str> {
+    if matches!(kind, Kind::InnerJoin | Kind::StraightJoin)
+        && condition.kind == Kind::Missing
+        && right.kind == Kind::JoinedTable
+        && !table_parenthesized(&right)
+    {
+        let right_left = std::mem::replace(&mut right.children[1], Node::missing());
+        right.children[1] = associate_join(kind, left, right_left, condition)?;
+        Node::new(Kind::JoinedTable, right.into_children()).expression(0, 0)
+    } else {
+        joined_table(kind, left, right, condition)
+    }
+}
+
+pub(crate) fn join_kind(join: &Node) -> JoinKind {
+    match join.children[0].kind {
+        Kind::InnerJoin => JoinKind::Inner,
+        Kind::StraightJoin => JoinKind::Straight,
+        Kind::LeftJoin => JoinKind::Left,
+        Kind::RightJoin => JoinKind::Right,
+        Kind::FullJoin => JoinKind::Full,
+        _ => unreachable!(),
+    }
+}
+pub(crate) fn join_left(join: &Node) -> &Node {
+    &join.children[1]
+}
+pub(crate) fn join_right(join: &Node) -> &Node {
+    &join.children[2]
+}
+pub(crate) fn join_condition(join: &Node) -> JoinCondition {
+    if child(join, Kind::JoinOn).is_some() {
+        JoinCondition::On
+    } else if child(join, Kind::ColumnList).is_some() {
+        JoinCondition::Using
+    } else if child(join, Kind::NaturalJoin).is_some() {
+        JoinCondition::Natural
+    } else {
+        JoinCondition::None
+    }
+}
+pub(crate) fn join_predicate(join: &Node) -> &Node {
+    &required(join, Kind::JoinOn).children[0]
+}
+pub(crate) fn join_columns(join: &Node) -> &[Node] {
+    list(join, Kind::ColumnList)
+}
+pub(crate) fn values_rows(values: &Node) -> &[Node] {
+    list(values, Kind::ValuesRows)
+}
+pub(crate) fn unnest_arguments(table: &Node) -> &[Node] {
+    list(table, Kind::ExprList)
+}
+pub(crate) fn collection_table_expression(table: &Node) -> &Node {
+    &table.children[0]
+}
+
+fn query_block(hint: &Node) -> Option<&Node> {
+    if matches!(
+        hint.kind,
+        Kind::QbName
+            | Kind::Leading
+            | Kind::Ordered
+            | Kind::PqDistribute
+            | Kind::PqDistributeWindow
+            | Kind::JoinFilter
+            | Kind::NoJoinFilter
+            | Kind::PartJoinFilter
+            | Kind::NoPartJoinFilter
+            | Kind::PqMap
+            | Kind::PqSet
+            | Kind::PqSubquery
+            | Kind::PqGroupBy
+            | Kind::PqDistinct
+            | Kind::TableParallel
+            | Kind::TableDynamicSampling
+            | Kind::FullScan
+            | Kind::UseDas
+            | Kind::NoUseDas
+            | Kind::IndexScan
+            | Kind::NoIndex
+            | Kind::IndexAsc
+            | Kind::IndexDesc
+            | Kind::UnionMerge
+            | Kind::UseNl
+            | Kind::NoUseNl
+            | Kind::UseNlMaterialization
+            | Kind::NoUseNlMaterialization
+            | Kind::UseHash
+            | Kind::NoUseHash
+            | Kind::UseMerge
+            | Kind::NoUseMerge
+            | Kind::UseConcat
+            | Kind::NoExpand
+            | Kind::MergeView
+            | Kind::NoMergeView
+            | Kind::SemiToInner
+            | Kind::EliminateJoin
+            | Kind::NoEliminateJoin
+            | Kind::LeftToAnti
+            | Kind::NoLeftToAnti
+            | Kind::PlaceGroupBy
+            | Kind::NoPlaceGroupBy
+            | Kind::WindowMagic
+            | Kind::NoWindowMagic
+            | Kind::Materialize
+            | Kind::CoalesceSubqueries
+            | Kind::CountToExists
+            | Kind::NoCountToExists
+    ) || hint.children.len() == 1
+    {
+        hint.children
+            .first()
+            .filter(|node| node.kind == Kind::Ident)
+    } else {
+        None
+    }
+}
+pub fn hint_query_block(hint: &Node) -> &Node {
+    query_block(hint).unwrap()
+}
+
+pub struct AccessPathHint<'sql> {
+    pub kind: Kind,
+    pub query_block: Option<&'sql [u8]>,
+    pub table_query_block: Option<&'sql [u8]>,
+    pub database: Option<&'sql [u8]>,
+    pub table: &'sql [u8],
+    pub index: Option<(&'sql [u8], i64)>,
+}
+
+pub fn access_path_hint(hint: &Node) -> Option<AccessPathHint<'_>> {
+    let index = match hint.kind {
+        Kind::FullScan | Kind::UseDas | Kind::NoUseDas => None,
+        Kind::IndexScan | Kind::NoIndex | Kind::IndexAsc | Kind::IndexDesc => Some((
+            hint_index_name(hint).as_text(),
+            if hint_has_index_prefix(hint) { hint_index_prefix(hint).value as i64 } else { -1 },
+        )),
+        _ => return None,
+    };
+    let table = &hint_tables(hint)[0];
+    let relation = hint_table_relation(table);
+    Some(AccessPathHint {
+        kind: hint.kind,
+        query_block: query_block(hint).map(Node::as_text),
+        table_query_block: hint_table_has_query_block(table).then(|| hint_table_query_block(table).as_text()),
+        database: relation_has_database(relation).then(|| relation_database(relation).as_text()),
+        table: relation_name(relation).as_text(),
+        index,
+    })
+}
+
+pub(crate) fn hint_tables(hint: &Node) -> &[Node] {
+    if matches!(hint.kind, Kind::HintTables | Kind::JoinHintTables) {
+        return &hint.children;
+    }
+    if let Some(tables) = child(hint, Kind::JoinHintTables) {
+        return &tables.children;
+    }
+    if let Some(table) = hint
+        .children
+        .iter()
+        .find(|node| matches!(node.kind, Kind::HintRelation | Kind::HintTables))
+    {
+        return std::slice::from_ref(table);
+    }
+    &[]
+}
+pub(crate) fn hint_table_relation(table: &Node) -> &Node {
+    &table.children[0]
+}
+pub(crate) fn hint_table_has_query_block(table: &Node) -> bool {
+    table.children[1].kind != Kind::Missing
+}
+pub(crate) fn hint_table_query_block(table: &Node) -> &Node {
+    &table.children[1]
+}
+impl Node {
+    pub fn explicit_parallel_hint_degree(&self) -> Option<i64> {
+        (self.kind == Kind::Parallel && hint_parallel_policy(self) == ParallelPolicy::Explicit)
+            .then(|| hint_parallel_degree(self).value as i64)
+    }
+}
+
+pub(crate) fn hint_parallel_policy(hint: &Node) -> ParallelPolicy {
+    match hint.value {
+        0 => ParallelPolicy::Explicit,
+        1 => ParallelPolicy::Manual,
+        2 => ParallelPolicy::Automatic,
+        _ => unreachable!(),
+    }
+}
+pub(crate) fn hint_parallel_degree(hint: &Node) -> &Node {
+    hint.children.last().unwrap()
+}
+pub fn hint_timeout(hint: &Node) -> &Node {
+    &hint.children[0]
+}
+pub(crate) fn hint_log_level(hint: &Node) -> &[u8] {
+    hint.children[0].text.as_bytes()
+}
+pub(crate) fn hint_load_batch_size(hint: &Node) -> &Node {
+    &hint.children[0]
+}
+pub(crate) fn hint_index_name(hint: &Node) -> &Node {
+    &hint.children[2]
+}
+pub(crate) fn hint_has_index_prefix(hint: &Node) -> bool {
+    hint.children[3].kind != Kind::Missing
+}
+pub(crate) fn hint_index_prefix(hint: &Node) -> &Node {
+    &hint.children[3]
+}
+pub(crate) fn hint_parameter_name(hint: &Node) -> &Node {
+    &hint.children[0]
+}
+pub(crate) fn hint_parameter_value(hint: &Node) -> &Node {
+    &hint.children[1]
+}
+impl Node {
+    pub fn index_vector_parameters(&self) -> impl Iterator<Item = crate::VectorIndexParameter<'_>> {
+        self.children.iter().map(|parameter| {
+            let value = vector_parameter_value(parameter);
+            crate::VectorIndexParameter {
+                name: vector_parameter_name(parameter),
+                text: value.as_text(),
+                integer: value.as_literal().map_or(0, |literal| literal.integer as i64),
+                number: value.kind == Kind::Number,
+            }
+        })
+    }
+}
+
+pub(crate) fn hybrid_search_table(table: &Node) -> &Node {
+    &table.children[0]
+}
+
+pub(crate) fn hybrid_search_parameters(table: &Node) -> &Node {
+    &table.children[1]
+}

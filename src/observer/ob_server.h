@@ -17,6 +17,8 @@
 #ifndef _OCEABASE_OBSERVER_OB_SERVER_H_
 #define _OCEABASE_OBSERVER_OB_SERVER_H_
 
+#include <functional>
+
 #ifndef _WIN32
 #include <sys/statvfs.h>
 #endif
@@ -30,13 +32,11 @@
 
 #include "share/tablet/ob_tablet_table_operator.h"
 #include "share/storage/local_store.h"
-#include "sql/ob_sql.h"
 #include "sql/das/ob_data_access_service.h"
 #include "sql/engine/px/ob_ddl_slice_store.h"
-#include "sql/session/ob_user_resource_mgr.h"
+#include "sql/session/ob_sql_session_mgr.h"
 #include "data_plane/ob_i_memory_pressure_service.h"
 
-#include "pl/ob_pl.h"
 
 
 #include "rootserver/ob_local_management_service.h"
@@ -45,7 +45,6 @@
 
 
 #include "observer/omt/ob_server_runtime_controller.h"
-#include "observer/omt/ob_worker_processor.h"
 #include "data_plane/memtable/ob_lock_wait_service.h"
 #include "query/ai/ob_ai_endpoint_resolver.h"
 #include "query/ai/ob_ai_endpoint_admin.h"
@@ -56,14 +55,11 @@
 #include "query/virtual_table/ob_virtual_table_factory_provider.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_publish_signal.h"
+#include "share/ob_schema_status_proxy.h"
 
-#include "observer/virtual_table/ob_virtual_data_access_service.h"
 
-#include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
-#include "observer/ob_server_duty_task.h"
-#include "observer/ob_srv_network_frame.h"
 #include "observer/ob_service.h"
 #include "observer/ob_server_reload_config.h"
 #include "storage/meta_store/ob_startup_accel_task_handler.h"
@@ -74,6 +70,7 @@
 #include "logservice/ob_server_log_block_mgr.h"
 #include "rust/storage_io.h"
 
+namespace oceanbase::table_access { struct BootstrapVariableRow; }
 
 
 namespace oceanbase
@@ -99,19 +96,15 @@ class ObTimezoneMgr;
 }
 namespace sql
 {
-class ObSqlMemoryManager;
 class ObPlanCache;
 class ObPsCache;
 namespace dtl
 {
 class ObDfc;
-class ObDTLIntermResultManager;
 }
 }
 namespace query
 {
-class ObIActiveSnapshotService;
-class ObISchedulerService;
 class ObIVectorIndexService;
 }
 namespace data_plane
@@ -129,7 +122,6 @@ namespace rootserver
 class ObMaxIdCacheAdapter;
 class ObPrimaryMajorFreezeService;
 class ObRestoreMajorFreezeService;
-class ObDBMSSchedService;
 class ObDDLServiceLauncher;
 class ObDDLScheduler;
 class ObIRootserverLocalRuntime;
@@ -191,7 +183,6 @@ class ObUniqueIDService;
 class ObTxLoopWorker;
 namespace tablelock
 {
-class ObIInnerConnectionLockRuntime;
 class ObTableLockService;
 }
 }
@@ -248,38 +239,16 @@ public:
   static ObServer &get_instance();
 
 public:
-  int init(const ObServerOptions &opts);
   const storage_io::ServiceHandle &io_service() const { return *io_service_; }
-  int configure_io(int64_t server_memory_bytes, int64_t callback_threads);
   int validate_io_threads();
-  void destroy();
+  void destroy(bool manage_logger = true);
 
-  // Start OceanBase server, this function is blocked after invoking
-  // until the server itself stops it.
-  int start();
-  int wait();
-  void prepare_stop();
-  void set_stop();
   bool is_stopped();
   int wait_until_refreshed(
       int64_t abs_timeout_us) override;
   int get_min_dep_lsn(wal::LSN &min_dep_lsn) override;
 
 public:
-  //Refer to ObPurgeCompletedMonitorInfoTask
-  class ObCTASCleanUpTask: public common::ObTimerTask
-  {
-  public:
-    ObCTASCleanUpTask();
-    virtual ~ObCTASCleanUpTask() {}
-    int init(ObServer *observer, common::ObTimer &timer);
-    virtual void runTimerTask() override;
-  private:
-    const static int64_t CLEANUP_INTERVAL = 60L * 1000L * 1000L;//60s
-    ObServer *obs_;
-    bool is_inited_;
-  };
-
   class ObRefreshCpuFreqTimeTask: public common::ObTimerTask
   {
   public:
@@ -293,51 +262,25 @@ public:
     bool is_inited_;
   };
 
-  class ObCTASCleanUp
-  {
-  public:
-    explicit ObCTASCleanUp(ObServer *obs, bool drop_flag): obs_(obs), session_id_(0),
-              schema_version_(0), drop_flag_(drop_flag), cleanup_rule_type_(0) {}
-    virtual ~ObCTASCleanUp(){}
-    bool operator()(sql::ObSQLSessionMgr::Key key, sql::ObSQLSessionInfo *sess_info);
-    inline void set_session_id(uint64_t  session_id) {session_id_ = session_id; }
-    inline uint64_t get_session_id() { return session_id_; }
-    inline void set_schema_version(int64_t  schema_version) {schema_version_ = schema_version; }
-    inline int64_t get_schema_version() { return schema_version_; }
-    inline void set_drop_flag(bool drop_flag) { drop_flag_ = drop_flag; }
-    inline bool get_drop_flag() { return drop_flag_; }
-    inline void set_cleanup_type(int type) { cleanup_rule_type_ = type; }
-    inline int get_cleanup_type() { return cleanup_rule_type_; }
-    enum CLEANUP_RULE
-    {
-      CTAS_RULE,          //Query cleanup rules for table creation
-      TEMP_TAB_RULE       //Cleanup rules for temporary tables
-    };
-  private:
-    ObServer *obs_;
-    uint64_t session_id_;      //Determine whether the sesion_id of the table schema needs to be dropped
-    int64_t schema_version_;  //Determine whether the version number of the table schema that needs to be dropped
-    bool drop_flag_;           //Do you need a drop table
-    int cleanup_rule_type_;    //According to the temporary table rules or query table building rules
-    DISALLOW_COPY_AND_ASSIGN(ObCTASCleanUp);
-  };
   share::schema::ObMultiVersionSchemaService &get_schema_service() { return schema_service_; }
   uint64_t get_cpu_frequency_khz() { return cpu_frequency_; }
   int64_t get_network_speed() const { return ethernet_speed_; }
   const common::ObAddr &get_self() const { return self_addr_; }
   const ObGlobalContext &get_gctx() const { return gctx_; }
   ObGlobalContext &get_gctx() { return gctx_; }
-  ObSrvNetworkFrame& get_net_frame() { return net_frame_; }
 
   int reload_config();
   bool is_log_dir_empty() const { return is_log_dir_empty_; }
   sql::ObSQLSessionMgr &get_sql_session_mgr() { return session_mgr_; }
-  sql::ObSql &get_sql_engine() { return sql_engine_; }
   common::ObMySQLProxy &get_mysql_proxy() { return sql_proxy_; }
   int64_t get_start_time() const { return start_time_; }
 private:
-  int stop();
-  int wait_no_client();
+  friend class storage_io::EngineRuntime;
+  friend class storage_io::PrimaryCatalogBootstrap;
+  friend class storage_io::StartupCatalog;
+  friend class storage_io::RuntimeConfiguration;
+  void set_stop();
+  int stop(bool manage_logger = true);
 
 private:
   ObServer();
@@ -350,49 +293,52 @@ private:
   int init_config_module();
   int init_tz_info_mgr();
   int init_pre_setting();
-  int init_network();
-  int init_interrupt();
-  int init_fts();
+  void prepare_storage_resources();
+  int configure_storage(const ObServerOptions &opts, bool &need_initialize);
+  int configure_storage(const ObServerOptions &opts, bool &need_initialize,
+      const std::function<int()> &configure_instance);
+  int prepare_storage_configuration(const ObServerOptions &opts,
+      const std::function<int()> &configure_instance,
+      const std::function<int()> &start_logger = {});
+  int initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
+      rust::Slice<const table_access::BootstrapVariableRow> variables,
+      rust::Fn<void()> prepare_log_output,
+      const storage_io::SchemaRefreshRequests &schema_requests,
+      const storage_io::StandbyLogPoll &standby_log_poll);
+  int recover_storage();
+  int prepare_storage_recovery();
+  int start_storage_replay();
+  int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
+  int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap);
   int init_server_runtime();
-  int init_sql_proxy();
   int init_io();
   int start_block_file(int64_t reserved_size);
-  int init_schema();
+  int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables,
+      const storage_io::SchemaRefreshRequests &schema_requests);
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
   int init_global_kvcache();
-  int init_ob_service(bool need_bootstrap);
+  int init_ob_service(bool need_bootstrap, const storage_io::SchemaRefreshRequests &schema_requests,
+      const storage_io::StandbyLogPoll &standby_log_poll);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
-  int init_sql_runner();
-  int init_pl();
+  int init_storage_index_hooks();
   int init_global_context();
-  int parse_role(const ObServerOptions &opts);
+  int parse_role(const common::ObString &role);
   int init_px_target_mgr();
   int init_storage();
   int init_tx_data_cache();
-  int init_loaddata_global_stat();
   int init_bandwidth_throttle();
   int refresh_cpu_frequency();
-  int clean_up_invalid_tables();
-  int init_ctas_clean_up_task(); //Regularly clean up the residuals related to querying and building tables and temporary tables
-  int init_redef_heart_beat_task();
-  int init_ddl_heart_beat_task_container();
   int init_refresh_cpu_frequency();
   int set_running_mode();
   int initialize_server_runtime();
-  int wait_for_server_runtime();
-  int check_if_schema_ready();
-  int check_if_timezone_usable();
   int parse_mode();
 
-public:
-public:
-  volatile bool need_ctas_cleanup_; //true: ObCTASCleanUpTask should traverse all table schemas to find the one need be dropped
 private:
   class StandbyHostAdapter;
 
-  ObSignalHandle signal_handle_;
   // gctx, aka global context, stores pointers to objects or services
   // which should share with all, or in part, of classes using in
   // observer. The whole pointers stored in gctx wouldn't be changed
@@ -404,15 +350,9 @@ private:
   common::ObAddr self_addr_;
   bool stop_;
   bool need_bootstrap_;
+  bool rust_manages_catalog_lifecycle_ = false;
   volatile bool has_stopped_;
   bool has_destroy_;
-  bool in_process_ = false;
-  int clients_fd_ = -1;
-#ifdef _WIN32
-  HANDLE clients_h_ = INVALID_HANDLE_VALUE;
-#endif
-  // The network framework in OceanBase is all defined at ObServerNetworkFrame.
-  ObSrvNetworkFrame net_frame_;
 
 
   common::ObMySQLProxy sql_proxy_;
@@ -428,15 +368,10 @@ private:
   // The Oceanbase schema relating to.
   share::schema::ObSchemaServiceSQLImpl *schema_service_sql_impl_;
   share::schema::ObMultiVersionSchemaService &schema_service_;
-  share::schema::ObSchemaPublishSignal schema_publish_signal_;
+  share::schema::CatalogPublicationSignal schema_publish_signal_;
   ObSchemaRefreshSchedulerAdapter *schema_refresh_scheduler_;
   rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 
-  // The SQL Engine
-  sql::ObSql sql_engine_;
-
-  // The PL Engine
-  pl::ObPL pl_engine_;
 
   // Shared process-local persistent store
   share::LocalStore local_store_;
@@ -465,25 +400,17 @@ private:
 
   omt::ObServerRuntimeController server_runtime_controller_;
 
-  // virtual table related
-  ObVirtualDataAccessService vt_data_service_;
   // Weakly Consistent Read Service
   //observer start time
   int64_t start_time_;
   int64_t warm_up_start_time_;
   common::ObMysqlRandom scramble_rand_;
   common::ObTimer server_gtimer_;
-  common::ObTimer sql_mem_timer_;
-  common::ObTimer ctas_clean_up_timer_;
-  ObSqlMemoryTimerTask sql_mem_task_;
-  ObCTASCleanUpTask ctas_clean_up_task_;     // repeat & no retry
-  ObRedefTableHeartBeatTask redef_table_heart_beat_task_;
   ObRefreshCpuFreqTimeTask refresh_cpu_frequency_task_;
   blocksstable::ObStorageEnv storage_env_;
   share::ObSchemaStatusProxy schema_status_proxy_;
 
   bool is_log_dir_empty_;
-  sql::ObConnectResourceMgr conn_res_mgr_;
   ObDiskUsageReportTask disk_usage_report_task_;
 
   logservice::ObServerLogBlockMgr log_block_mgr_;
@@ -525,7 +452,8 @@ public:
   void reset_current_wait() override;
   int repost_lock_wait_request(void *request) override
   {
-    return net_frame_.get_deliver().repost(request);
+    UNUSED(request);
+    return common::OB_INVALID_ARGUMENT;
   }
   int get_or_insert_schedule_info(
       int64_t task_id,
@@ -548,13 +476,6 @@ public:
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
   transaction::ObTransIDService * trans_id_service() { return mods_trans_id_service_; }
   transaction::ObUniqueIDService * unique_id_service() { return mods_unique_id_service_; }
-  sql::ObPsCache * ps_cache() { return mods_ps_cache_; }
-  sql::ObPlanCache * plan_cache() { return mods_plan_cache_; }
-  sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
-  omt::ObPxPools * px_pools() { return mods_px_pools_; }
-  sql::ObSqlMemoryManager * sql_memory_manager() { return mods_sql_memory_manager_; }
-  sql::dtl::ObDTLIntermResultManager * dtl_interm_result_manager() { return mods_dtl_interm_result_manager_; }
-  sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
   storage::checkpoint::ObCheckPointService * check_point_service() { return mods_check_point_service_; }
@@ -600,15 +521,11 @@ public:
   {
     return server_runtime_controller_.has_runtime();
   }
-  void request_ctas_cleanup() override;
   int check_current_tenant_available() const override;
   int get_current_tenant_cpu(double &min_cpu, double &max_cpu) const override;
   int get_current_tenant_min_worker_count(int64_t &worker_count) const override;
   int get_current_worker_unit_min_cpu(double &min_cpu) const override;
   int64_t current_query_start_time() const override;
-  int submit_px_task(
-      int64_t group_id,
-      const std::function<void(bool)> &task) const override;
   int create_virtual_table_factory(
       common::ObIAllocator &allocator,
       sql::ObIVirtualTableIteratorFactory *&factory) override;
@@ -635,14 +552,6 @@ public:
   void release_ddl_execution() override;
   concurrency_control::ObMultiVersionGarbageCollector * multi_version_garbage_collector() { return mods_multi_version_garbage_collector_; }
   storage::ObEmptyReadBucket * empty_read_bucket() { return mods_empty_read_bucket_; }
-  transaction::tablelock::ObIInnerConnectionLockRuntime *
-      inner_connection_lock_runtime();
-  rootserver::ObDBMSSchedService * dbms_sched_service() { return mods_dbms_sched_service_; }
-  query::ObISchedulerService * scheduler_service();
-  query::ObIActiveSnapshotService * active_snapshot_service()
-  {
-    return &session_mgr_;
-  }
   query::ObIChangeStreamService * change_stream_service()
   {
     return this;
@@ -710,13 +619,6 @@ private:
   transaction::ObTimestampAccess * mods_timestamp_access_ = nullptr;
   transaction::ObTransIDService * mods_trans_id_service_ = nullptr;
   transaction::ObUniqueIDService * mods_unique_id_service_ = nullptr;
-  sql::ObPsCache * mods_ps_cache_ = nullptr;
-  sql::ObPlanCache * mods_plan_cache_ = nullptr;
-  sql::dtl::ObDfc * mods_dfc_ = nullptr;
-  omt::ObPxPools * mods_px_pools_ = nullptr;
-  sql::ObSqlMemoryManager * mods_sql_memory_manager_ = nullptr;
-  sql::dtl::ObDTLIntermResultManager * mods_dtl_interm_result_manager_ = nullptr;
-  sql::ObDataAccessService * mods_data_access_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;
   storage::checkpoint::ObCheckPointService * mods_check_point_service_ = nullptr;
@@ -731,7 +633,6 @@ private:
   storage::ObAccessService * mods_access_service_ = nullptr;
   concurrency_control::ObMultiVersionGarbageCollector * mods_multi_version_garbage_collector_ = nullptr;
   storage::ObEmptyReadBucket * mods_empty_read_bucket_ = nullptr;
-  rootserver::ObDBMSSchedService * mods_dbms_sched_service_ = nullptr;
   oceanbase::common::ObOptStatMonitorManager * mods_opt_stat_monitor_manager_ = nullptr;
   omt::ObSrsService * mods_srs_service_ = nullptr;
   ObInternalTableRefreshAdapter internal_table_refresh_adapter_;

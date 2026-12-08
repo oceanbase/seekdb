@@ -24,7 +24,6 @@ namespace oceanbase
 namespace rootserver
 {
 class ObPrimaryMajorFreezeService;
-class ObDBMSSchedService;
 class ObDDLScheduler;
 class ObDDLServiceLauncher;
 }
@@ -41,9 +40,8 @@ public:
 
   int init(
       rootserver::ObPrimaryMajorFreezeService &primary_major_freeze_service,
-      rootserver::ObDBMSSchedService &dbms_sched_service,
-      rootserver::ObDDLScheduler &ddl_scheduler,
-      rootserver::ObDDLServiceLauncher &ddl_service_launcher,
+      rootserver::ObDDLScheduler *ddl_scheduler,
+      rootserver::ObDDLServiceLauncher *ddl_service_launcher,
       share::ObPluginVectorIndexService &vector_index_service);
 
   int resolve_log_handler(
@@ -58,7 +56,6 @@ public:
 
 private:
   rootserver::ObPrimaryMajorFreezeService *primary_major_freeze_service_;
-  rootserver::ObDBMSSchedService *dbms_sched_service_;
   rootserver::ObDDLScheduler *ddl_scheduler_;
   rootserver::ObDDLServiceLauncher *ddl_service_launcher_;
   share::ObPluginVectorIndexService *vector_index_service_;

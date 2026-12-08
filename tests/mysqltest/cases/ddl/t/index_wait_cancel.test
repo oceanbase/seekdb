@@ -1,0 +1,24 @@
+CREATE TABLE wait_index_table (id INT PRIMARY KEY, k INT);
+INSERT INTO wait_index_table VALUES (1, 10);
+ALTER SYSTEM SET debug_sync_timeout = '30s';
+connect (builder,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+let $builder = query_get_value(SELECT CONNECTION_ID() AS id, id, 1);
+connection default;
+SET ob_global_debug_sync = 'CREATE_INDEX_WAIT_TRANS_END SIGNAL index_waiting WAIT_FOR index_release EXECUTE 1';
+connection builder;
+--send CREATE INDEX wait_index_k ON wait_index_table(k)
+connection default;
+SET ob_global_debug_sync = 'now WAIT_FOR index_waiting';
+--disable_query_log
+eval KILL QUERY $builder;
+--enable_query_log
+connection builder;
+--error 1317
+--reap
+connection default;
+SET ob_global_debug_sync = 'now SIGNAL index_release';
+SET ob_global_debug_sync = 'RESET';
+disconnect builder;
+SELECT id, k FROM wait_index_table;
+DROP TABLE wait_index_table;
+ALTER SYSTEM SET debug_sync_timeout = 0;

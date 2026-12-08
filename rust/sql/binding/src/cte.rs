@@ -1,0 +1,465 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::scalar::ExpressionScope;
+use std::{cell::RefCell, collections::HashSet};
+
+use sql_parser::{
+    JoinKind, Node, SetOperator,
+    query::{CommonTable, Query, WithClause},
+};
+
+use crate::{
+    BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
+    OutputTarget, QueryContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
+    namespace::{QueryScope, defer_host_group_checks},
+    output::{bind_target, variable_projection_type},
+    set::finish_set,
+    sources::query_output_column,
+    table_name_matches,
+    tail::{TailInput, TailScope},
+    types::{ColumnType, ScalarType},
+};
+
+pub struct BoundCommonTable<'sql> {
+    pub name: &'sql [u8],
+    pub query: BoundQuery<'sql>,
+    pub column_aliases: Vec<&'sql [u8]>,
+    pub(crate) columns: Vec<Column>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CommonTableRef {
+    pub levels: usize,
+    pub index: usize,
+}
+
+pub(crate) struct CteScope<'scope, 'sql> {
+    entries: CteEntries<'scope, 'sql>,
+    parent: Option<&'scope CteScope<'scope, 'sql>>,
+}
+
+enum CteEntries<'scope, 'sql> {
+    Definitions(&'scope [BoundCommonTable<'sql>]),
+    WorkingTable(&'sql [u8], &'scope [Column]),
+}
+
+pub(crate) enum CteReference {
+    Definition(CommonTableRef),
+    WorkingTable,
+}
+
+impl<'scope, 'sql> CteScope<'scope, 'sql> {
+    pub(crate) fn definitions(
+        definitions: &'scope [BoundCommonTable<'sql>],
+        parent: Option<&'scope Self>,
+    ) -> Self {
+        Self {
+            entries: CteEntries::Definitions(definitions),
+            parent,
+        }
+    }
+}
+
+impl CteScope<'_, '_> {
+    pub(crate) fn find(
+        &self,
+        name: &[u8],
+        context: QueryContext<'_>,
+    ) -> Option<(CteReference, &[Column])> {
+        let mut scope = Some(self);
+        let mut levels = 0;
+        while let Some(current) = scope {
+            match current.entries {
+                CteEntries::Definitions(definitions) => {
+                    if let Some((index, definition)) = definitions
+                        .iter()
+                        .enumerate()
+                        .find(|(_, definition)| table_name_matches(name, definition.name, context))
+                    {
+                        return Some((
+                            CteReference::Definition(CommonTableRef { levels, index }),
+                            &definition.columns,
+                        ));
+                    }
+                    levels += 1;
+                }
+                CteEntries::WorkingTable(working_name, columns)
+                    if table_name_matches(name, working_name, context) =>
+                {
+                    return Some((CteReference::WorkingTable, columns));
+                }
+                CteEntries::WorkingTable(..) => {}
+            }
+            scope = current.parent;
+        }
+        None
+    }
+}
+
+pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
+    clause: WithClause<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
+    let tables = clause.definitions();
+    let mut definitions: Vec<BoundCommonTable<'sql>> = Vec::with_capacity(tables.len());
+    for table in tables {
+        let name = table.name.as_text();
+        if !crate::supported_identifier(name) {
+            return Ok(None);
+        }
+        if definitions
+            .iter()
+            .any(|definition| table_name_matches(name, definition.name, context))
+        {
+            return Err(BindError::DuplicateTable(name.to_vec()));
+        }
+        let visible = CteScope::definitions(&definitions, frame.ctes);
+        let ctes = if definitions.is_empty() {
+            frame.ctes
+        } else {
+            Some(&visible)
+        };
+        let column_aliases: Vec<_> = table.columns.iter().map(Node::as_text).collect();
+        let Some(syntax) = table.query.as_query() else {
+            return Ok(None);
+        };
+        let output = if context.allow_into && syntax.has_into() {
+            let Some(output) = bind_target(table.query, context) else {
+                return Ok(None);
+            };
+            output
+        } else {
+            None
+        };
+        let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
+            let subqueries = RefCell::new(Vec::new());
+            let fulltext = std::cell::Cell::default();
+            let frame = QueryScope {
+                depth: frame.depth + 1,
+                ctes,
+                subqueries: &subqueries,
+                fulltext: &fulltext,
+                ..frame
+            };
+            bind_recursive_table(table, &column_aliases, frame, context, catalog, output)?
+        } else {
+            bind_query_with_output(
+                table.query,
+                frame.original_sql,
+                context,
+                catalog,
+                frame.depth + 1,
+                frame.deferred_child_checks,
+                frame.parent,
+                ctes,
+                frame.view,
+                QueryUse::Select,
+                None,
+                output,
+            )?
+        };
+        let Some(query) = query else {
+            return Ok(None);
+        };
+        defer_host_group_checks(&query, frame.deferred_child_checks);
+        if let Some(error) = query.output_target.as_ref().and_then(OutputTarget::variable_error) {
+            return Err(error);
+        }
+        if matches!(query.output_target, Some(OutputTarget::File(_))) {
+            // File destination validation can precede diagnostics in the outer query.
+            frame.deferred_child_checks.set(true);
+        }
+        if has_variable_projection_casts(&query)
+            && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
+        {
+            return Ok(None);
+        }
+        let Some(columns) = table_columns(&query, &column_aliases, context)? else {
+            return Ok(None);
+        };
+        definitions.push(BoundCommonTable {
+            name,
+            query,
+            column_aliases,
+            columns,
+        });
+    }
+    Ok(Some(definitions))
+}
+
+fn has_variable_projection_casts(query: &BoundQuery<'_>) -> bool {
+    matches!(query.output_target, Some(OutputTarget::Variables(_)))
+        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
+}
+
+fn table_columns<E>(
+    query: &BoundQuery<'_>,
+    aliases: &[&[u8]],
+    context: QueryContext<'_>,
+) -> Result<Option<Vec<Column>>, BindError<E>> {
+    let mut names = HashSet::with_capacity(aliases.len());
+    for alias in aliases {
+        if !crate::supported_identifier(alias) || alias.len() > 128 {
+            return Ok(None);
+        }
+        if !names.insert(alias.to_vec()) {
+            return Err(BindError::DuplicateDerivedColumn(alias.to_vec()));
+        }
+    }
+    if !aliases.is_empty() && aliases.len() != query.projection.len() {
+        return Err(BindError::CommonTableColumnCount);
+    }
+    let rollup = query
+        .grouping
+        .as_ref()
+        .is_some_and(|grouping| grouping.rollup);
+    let output_names = query.projection.iter().enumerate().map(|(index, output)| {
+        aliases.get(index).copied().unwrap_or(&output.display_name)
+    });
+    let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
+    let mut columns = Vec::with_capacity(query.projection.len());
+    let casts_into_variables = has_variable_projection_casts(query);
+    for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
+        if std::str::from_utf8(name).is_err() {
+            return Ok(None);
+        }
+        if aliases.is_empty() && !implicit_names.insert(name) {
+            return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
+        }
+        let mut column = query_output_column(output, index, name, rollup);
+        if casts_into_variables {
+            column.ty = variable_projection_type(column.ty, context.connection_collation);
+        }
+        columns.push(column);
+    }
+    Ok(Some(columns))
+}
+
+fn self_references(query: Query<'_>, name: &[u8], context: QueryContext<'_>) -> usize {
+    query
+        .relations()
+        .filter(|relation| {
+            relation.database.is_none()
+                && table_name_matches(relation.name.as_text(), name, context)
+        })
+        .count()
+}
+
+fn working_table_sources(
+    query: Query<'_>,
+    name: &[u8],
+    context: QueryContext<'_>,
+) -> (usize, bool) {
+    let mut pending: Vec<_> = query
+        .sources()
+        .iter()
+        .map(|source| (source, false))
+        .collect();
+    let mut count = 0;
+    let mut illegal_join = false;
+    while let Some((source, null_side)) = pending.pop() {
+        if let Some(join) = source.as_joined_table() {
+            pending.push((
+                join.left,
+                matches!(join.kind, JoinKind::Right | JoinKind::Full),
+            ));
+            pending.push((
+                join.right,
+                matches!(join.kind, JoinKind::Left | JoinKind::Full),
+            ));
+        } else if source.table_relation().is_some_and(|table| {
+            table.database.is_none() && table_name_matches(table.name.as_text(), name, context)
+        }) {
+            count += 1;
+            illegal_join |= null_side;
+        }
+    }
+    (count, illegal_join)
+}
+
+fn bind_recursive_table<'sql, C: BindingCatalog>(
+    table: CommonTable<'sql>,
+    aliases: &[&[u8]],
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+    output: Option<OutputTarget<'sql>>,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let syntax = table.query.as_query().expect("CTE query");
+    if !syntax.has_only_binding_clauses(output.is_some()) || syntax.contains_with_clause() {
+        return Ok(None);
+    }
+    let name = table.name.as_text();
+    let Some(set) = syntax.set_query() else {
+        return if working_table_sources(syntax, name, context).0 == 0 {
+            // A nested set may have its own anchor. Preserve the nested reference diagnostic.
+            Ok(None)
+        } else {
+            Err(BindError::RecursiveCteRequiresUnion)
+        };
+    };
+    let [anchor, step] = set.operands else {
+        return Ok(None);
+    };
+    let anchor_syntax = anchor.as_query().expect("set operand");
+    let step_syntax = step.as_query().expect("set operand");
+    if self_references(anchor_syntax, name, context) > 0 {
+        return Err(if anchor_syntax.set_query().is_some() {
+            BindError::RecursiveCteMultipleBranches
+        } else {
+            BindError::RecursiveCteRequiresAnchor
+        });
+    }
+    let Some(anchor) = bind_query_block(
+        anchor,
+        frame.original_sql,
+        context,
+        catalog,
+        frame.depth + 1,
+        frame.deferred_child_checks,
+        frame.parent,
+        frame.ctes,
+        frame.view,
+        QueryUse::Select,
+    )?
+    else {
+        return Ok(None);
+    };
+    defer_host_group_checks(&anchor, frame.deferred_child_checks);
+    let Some(mut working_columns) = table_columns(&anchor, aliases, context)? else {
+        return Ok(None);
+    };
+    let mut names = crate::sources::OutputNames::new(aliases.iter().copied(), context);
+    for alias in aliases {
+        if !names.insert(alias) {
+            return Err(BindError::DuplicateDerivedColumn(alias.to_vec()));
+        }
+    }
+    for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
+        if crate::set::is_null_output(&output.expression) {
+            column.ty = ColumnType {
+                scalar: ScalarType::Varchar,
+                nullable: true,
+                precision: -1,
+                scale: -1,
+                length: 0,
+                length_in_characters: false,
+                collation: 63,
+            };
+        } else if column.ty.scalar == ScalarType::Untyped {
+            return Ok(None);
+        }
+        column.ty.nullable = true;
+    }
+    let (direct, illegal_join) = working_table_sources(step_syntax, name, context);
+    if direct != self_references(step_syntax, name, context) {
+        if direct == 0 && step_syntax.sources().is_empty() {
+            return Ok(None);
+        }
+        return Err(BindError::RecursiveCteNestedReference);
+    }
+    if direct == 0 || step_syntax.set_query().is_some() {
+        return Ok(None);
+    }
+    if illegal_join {
+        return Err(BindError::RecursiveCteJoin);
+    }
+    let working = CteScope {
+        entries: CteEntries::WorkingTable(name, &working_columns),
+        parent: frame.ctes,
+    };
+    let Some(step) = bind_query_block(
+        step,
+        frame.original_sql,
+        context,
+        catalog,
+        frame.depth + 1,
+        frame.deferred_child_checks,
+        frame.parent,
+        Some(&working),
+        frame.view,
+        QueryUse::Select,
+    )?
+    else {
+        return Ok(None);
+    };
+    if set.operator != SetOperator::UnionAll {
+        return Err(BindError::RecursiveCteDistinct);
+    }
+    if direct != 1 {
+        return Err(BindError::RecursiveCteOneReference);
+    }
+    let scope = crate::namespace::Namespace::from_tables(&[]);
+    if step.options.distinct
+        || step.grouping.is_some()
+        || !step.having.is_empty()
+        || !step.order.is_empty()
+        || step.limit.is_some()
+        || syntax.limit().is_some()
+        || step
+            .projection
+            .iter()
+            .any(|column| column.expression.has_aggregate(&scope)
+                || column.expression.has_window(&scope))
+    {
+        return Err(BindError::RecursiveCteInvalidBranch);
+    }
+    if working_columns.len() != step.projection.len() {
+        return Err(BindError::SetColumnCount);
+    }
+    if let Some(error) = output.as_ref().and_then(OutputTarget::variable_error) {
+        return Err(error);
+    }
+    if matches!(output, Some(OutputTarget::File(_))) {
+        frame.deferred_child_checks.set(true);
+    }
+    let Some(tail) = TailInput::read(syntax.order(), syntax.limit(), context, TailScope::Select)
+    else {
+        return Ok(None);
+    };
+    let projection = working_columns
+        .into_iter()
+        .zip(&anchor.projection)
+        .enumerate()
+        .map(|(index, (column, output))| OutputColumn {
+            expression: Expression::OutputColumn {
+                index,
+                ty: Some(column.ty),
+            },
+            source_name: output.source_name.clone(),
+            display_name: output.display_name.clone(),
+            from_star: false,
+            explicit_alias: output.explicit_alias,
+            parameter_template: None,
+        })
+        .collect();
+    finish_set(
+        BoundSet {
+            operator: set.operator,
+            input: SetInput::Recursive(Box::new([anchor, step])),
+        },
+        projection,
+        Vec::new(),
+        tail,
+        frame,
+        context,
+        catalog,
+    ).map(|bound| bound.map(|mut bound| {
+        bound.output_target = output;
+        bound
+    }))
+}

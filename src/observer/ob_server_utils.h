@@ -48,14 +48,10 @@ public:
   static int get_data_disk_info_in_config(int64_t& data_disk_size,
                                           int64_t& data_disk_percentage);
 
-  static int cal_all_part_disk_size(const int64_t suggested_data_disk_size,
-                                    const int64_t suggested_log_disk_size,
-                                    const int64_t suggested_data_disk_percentage,
-                                    const int64_t suggested_log_disk_percentage,
-                                    int64_t& data_disk_size,
-                                    int64_t& log_disk_size,
-                                    int64_t& data_disk_percentage,
-                                    int64_t& log_disk_percentage);
+  static int calculate_startup_disk_sizes(int64_t& data_disk_size,
+                                         int64_t& log_disk_size,
+                                         int64_t& data_disk_percentage,
+                                         int64_t& log_disk_percentage);
 
   // Build info for syslog files which is logged when new file created.
   // The following infors are included:
@@ -66,25 +62,6 @@ public:
   static const char *build_syslog_file_info();
 
 private:
-  static int decide_disk_size(const int64_t total_space,
-                              const int64_t available_space,
-                              const int64_t suggested_disk_size,
-                              const int64_t suggested_disk_percentage,
-                              const int64_t default_disk_percentage,
-                              const char* dir,
-                              int64_t& disk_size,
-                              int64_t& disk_percentage);
-  static int decide_disk_size(const int64_t disk_total_size,
-                              const int64_t suggested_disk_size,
-                              const int64_t suggested_disk_percentage,
-                              const int64_t default_disk_percentage,
-                              int64_t& disk_size,
-                              int64_t& disk_percentage);
-  static int calculate_disk_layout_defaults(int64_t &data_disk_total_size,
-                                            int64_t &data_disk_percentage,
-                                            int64_t &log_disk_total_size,
-                                            int64_t &log_disk_percentage,
-                                            bool &same_filesystem);
   DISALLOW_COPY_AND_ASSIGN(ObServerUtils);
 };
 } // namespace observer

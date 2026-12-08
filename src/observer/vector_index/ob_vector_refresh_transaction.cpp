@@ -19,7 +19,7 @@
 #include "rust/config.h"
 #include "data_plane/vector/ob_vector_refresh_transaction.h"
 
-#include "observer/ob_inner_sql_connection.h"
+#include "query/session/ob_inner_sql_connection_access.h"
 #include "query/session/ob_session_access.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_share_util.h"
@@ -31,7 +31,6 @@ namespace data_plane
 {
 using namespace common;
 using namespace common::sqlclient;
-using namespace observer;
 using namespace sql;
 using namespace transaction::tablelock;
 
@@ -115,7 +114,7 @@ int ObVectorRefreshTransaction::connect_(ObSQLSessionInfo *session_info,
     ret = OB_INVALID_ARGUMENT;
   } else {
     if (OB_FAIL(
-            ObInnerSQLConnection::
+            query::ObInnerSQLConnectionAccess::
                 create_spi_connection_with_external_session(
                     session_info, conn_))) {
     } else if (!conn_.is_valid()) {
@@ -207,13 +206,12 @@ int ObVectorRefreshTransaction::lock_domain_table(
 {
   int ret = OB_SUCCESS;
   ObTableLockOwnerID owner_id;
-  ObInnerSQLConnection *connection = nullptr;
+  ObISQLConnection *connection = nullptr;
   if (OB_UNLIKELY(!in_transaction_ || OB_INVALID_ID == domain_table_id)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(owner_id.convert_from_value(
                  ObLockOwnerType::DEFAULT_OWNER_TYPE, get_tid_cache()))) {
-  } else if (OB_ISNULL(connection = static_cast<ObInnerSQLConnection *>(
-                           get_connection()))) {
+  } else if (OB_ISNULL(connection = get_connection())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObLockObjRequest lock_arg;

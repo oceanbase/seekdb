@@ -208,7 +208,11 @@ int ObPlanSet::match_param_info(const ObParamInfo &param_info,
   // insert into t values (:0)
   // two sql have the same key `insert into t values (?)`
   // but they have complete different plans
-  if (param_info.flag_.need_to_check_type_ || need_match_all_params_) {
+  if (ob_is_enumset_inner_tc(param.get_param_meta().get_type()) || ob_is_enumset_inner_tc(param_info.type_)) {
+    // The resolver builds the ENUM/SET expression using the current
+    // parameter's labels, including a placeholder label for typed NULL.
+    is_same = false;
+  } else if (param_info.flag_.need_to_check_type_ || need_match_all_params_) {
     if (param.get_param_meta().get_type() != param.get_type()) {
       LOG_TRACE("differ in match param info",
                 K(param.get_param_meta().get_type()),
@@ -219,8 +223,6 @@ int ObPlanSet::match_param_info(const ObParamInfo &param_info,
         && !(param.get_param_meta().is_ext() || param.is_collection_sql_type())) {
       is_same = false;
     } else if (param.get_param_meta().get_type() != param_info.type_) {
-      is_same = false;
-    } else if (ob_is_enumset_inner_tc(param.get_param_meta().get_type())) { // since enunset_inner type param will mock expr use current param, can not resue plan
       is_same = false;
     } else if (param.is_collection_sql_type()) {
       if (param_info.is_typed_null_value_) {

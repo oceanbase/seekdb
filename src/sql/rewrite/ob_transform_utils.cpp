@@ -16,12 +16,13 @@
 
 #define USING_LOG_PREFIX SQL_REWRITE
 
+#include "sql/rewrite/ob_stmt_comparer.h"
 #include "ob_transform_utils.h"
 #include <inttypes.h>
-#include "sql/resolver/expr/ob_raw_expr_resolver_impl.h"
+#include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/rewrite/ob_equal_analysis.h"
 #include "sql/optimizer/ob_optimizer_util.h"
-#include "sql/resolver/dml/ob_select_resolver.h"
+#include "sql/resolver/dml/ob_select_stmt.h"
 #include "sql/resolver/dml/ob_delete_stmt.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/rewrite/ob_transform_pre_process.h"
@@ -14245,7 +14246,7 @@ int ObTransformUtils::check_stmt_strict_deterministic(const ObSelectStmt *stmt,
       order_exprs.reuse();
       if (OB_ISNULL(win_expr)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (!ObRawExprResolverImpl::should_not_contain_window_clause(win_expr->get_func_type()) &&
+      } else if (!ObWinFunRawExpr::should_not_contain_window_clause(win_expr->get_func_type()) &&
                   win_expr->upper_.type_ != BOUND_UNBOUNDED &&
                   win_expr->lower_.type_ != BOUND_UNBOUNDED) {
         // 1.Window functions that satisfy should_not_contain_window_clause judgement 

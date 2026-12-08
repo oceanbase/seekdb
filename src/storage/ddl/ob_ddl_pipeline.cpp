@@ -28,6 +28,7 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "query/engine/expr/ob_expr_lob_utils.h"
 #include "query/engine/expr/ob_array_expr_utils.h"
+#include "data_plane/vector/ob_vector_common_util.h"
 
 using namespace oceanbase::storage;
 using namespace oceanbase::common;
@@ -230,14 +231,10 @@ int ObVectorIndexTabletContext::init_ivf_center_index(const ObDDLTableSchema &dd
     }
   }
   if (OB_SUCC(ret)) {
-    ObIvfFlatBuildHelper *helper = nullptr;
     if (center_id_col_idx_ == -1 || center_vector_col_idx_ == -1) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(create_ivf_build_helper(ObIndexType::INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL, vec_idx_param_))) {
-    } else {
-      helper = static_cast<ObIvfFlatBuildHelper *>(helper_);
-      if (OB_FAIL(helper->init_kmeans_ctx(vec_dim_))) {
-      }
+    } else if (OB_FAIL(helper_->init_ctx(vec_dim_))) {
     }
   }
   return ret;
@@ -256,12 +253,8 @@ int ObVectorIndexTabletContext::init_ivf_sq8_meta_index(const ObDDLTableSchema &
     }
   }
   if (OB_SUCC(ret)) {
-    ObIvfSq8BuildHelper *helper = nullptr;
     if (OB_FAIL(create_ivf_build_helper(ObIndexType::INDEX_TYPE_VEC_IVFSQ8_META_LOCAL, vec_idx_param_))) {
-    } else {
-      helper = static_cast<ObIvfSq8BuildHelper *>(helper_);
-      if (OB_FAIL(helper->init_ctx(vec_dim_))) {
-      }
+    } else if (OB_FAIL(helper_->init_ctx(vec_dim_))) {
     }
   }
   return ret;
@@ -280,14 +273,10 @@ int ObVectorIndexTabletContext::init_ivf_pq_center_index(const ObDDLTableSchema 
     }
   }
   if (OB_SUCC(ret)) {
-    ObIvfPqBuildHelper *helper = nullptr;
     if (pq_center_id_col_idx_ == -1 || pq_center_vector_col_idx_ == -1) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(create_ivf_build_helper(ObIndexType::INDEX_TYPE_VEC_IVFPQ_PQ_CENTROID_LOCAL, vec_idx_param_))) {
-    } else {
-      helper = static_cast<ObIvfPqBuildHelper *>(helper_);
-      if (OB_FAIL(helper->init_ctx(vec_dim_))) {
-      }
+    } else if (OB_FAIL(helper_->init_ctx(vec_dim_))) {
     }
   }
   return ret;
@@ -326,36 +315,24 @@ int ObVectorIndexTabletContext::create_ivf_build_helper(
   int ret = OB_SUCCESS;
   ObIvfBuildHelper *tmp_ivf_build_helper = nullptr;
   void *helper_buff = nullptr;
-  if (INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator_.alloc(sizeof(ObIvfFlatBuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfFlatBuildHelper(&allocator_);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
-  } else if (INDEX_TYPE_VEC_IVFSQ8_META_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator_.alloc(sizeof(ObIvfSq8BuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfSq8BuildHelper(&allocator_);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
-  } else if (INDEX_TYPE_VEC_IVFPQ_PQ_CENTROID_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator_.alloc(sizeof(ObIvfPqBuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfPqBuildHelper(&allocator_);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
+  if (OB_ISNULL(helper_buff = allocator_.alloc(sizeof(ObIvfBuildHelper)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    ret = OB_NOT_SUPPORTED;
+    tmp_ivf_build_helper = new(helper_buff)ObIvfBuildHelper(&allocator_);
+    if (OB_FAIL(tmp_ivf_build_helper->init(
+            type, vec_index_param, memory_context_, all_vsag_use_mem_))) {
+    }
   }
 
   if (OB_SUCC(ret)) {
-    helper_ = tmp_ivf_build_helper;
+    if (OB_FAIL(helper_lease_.set_lease(
+            vector_engine::new_vector_build_helper_lease(
+                reinterpret_cast<uintptr_t>(tmp_ivf_build_helper))))) {
+    } else {
+      helper_ = tmp_ivf_build_helper;
+      tmp_ivf_build_helper = nullptr;
+      helper_buff = nullptr;
+    }
   }
 
   if (OB_FAIL(ret) && OB_NOT_NULL(tmp_ivf_build_helper)) {
@@ -387,17 +364,8 @@ int ObVectorIndexTabletContext::build_extra_column_idxs(const int32_t chunk_col_
 
 void ObVectorIndexTabletContext::destroy_ivf_build_helper()
 {
-  int ret = OB_SUCCESS;
-  if (nullptr != helper_) {
-    ObIAllocator *allocator = helper_->get_allocator();
-    if (OB_ISNULL(allocator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      helper_->~ObIvfBuildHelper();
-      allocator->free(helper_);
-    }
-    helper_ = nullptr;
-  }
+  helper_ = nullptr;
+  helper_lease_ = ObIvfBuildHelperGuard();
 }
 
 int ObHNSWIndexRowIterator::init(
@@ -589,7 +557,7 @@ int ObIVFCenterRowIterator::init(
     index_type_ = context.index_type_;
     center_id_col_idx_ = context.center_id_col_idx_;
     center_vector_col_idx_ = context.center_vector_col_idx_;
-    helper_ = static_cast<ObIvfFlatBuildHelper *>(context.helper_);
+    helper_ = context.helper_;
     vec_dim_ = context.vec_dim_;
     is_inited_ = true;
   }
@@ -600,16 +568,13 @@ int ObIVFCenterRowIterator::get_next_row(
     blocksstable::ObDatumRow *&datum_row)
 {
   int ret = OB_SUCCESS;
-  ObSingleKmeansExecutor *executor = nullptr;
   const int64_t extra_rowkey_cnt = storage::ObMultiVersionRowkeyHelpper::get_extra_rowkey_col_cnt();
   const int64_t request_cnt = column_cnt_;
-  ObIvfFlatBuildHelper *helper = helper_;
+  ObIvfBuildHelper *helper = helper_;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ensure_row_buffer())) {
-  } else if (cur_row_pos_ >= executor->get_centers_count()) {
+  } else if (cur_row_pos_ >= helper->get_centers_count()) {
     ret = OB_ITER_END;
   } else if (has_invalid_vector_columns(center_id_col_idx_, center_vector_col_idx_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -617,9 +582,9 @@ int ObIVFCenterRowIterator::get_next_row(
     ObString vec_res;
     ObString cid_str;
     float *center_vector = nullptr;
-    int64_t dim = executor->get_centers_dim();
+    int64_t dim = helper->get_centers_dim();
     row_allocator_.reuse();
-    if (OB_FAIL(executor->get_center(cur_row_pos_, center_vector))) {
+    if (OB_FAIL(helper->get_center(cur_row_pos_, center_vector))) {
     } else if (OB_FAIL(prepare_vector_datums(center_vector, dim, vec_res, cid_str))) {
     } else if (OB_FAIL(encode_center_row_id(vec_res, cid_str))) {
     } else {
@@ -648,7 +613,7 @@ int ObIVFSq8MetaRowIterator::init(ObVectorIndexTabletContext &context)
     meta_id_col_idx_ = context.meta_id_col_idx_;
     meta_vector_col_idx_ = context.meta_vector_col_idx_;
     vec_dim_ = context.vec_dim_;
-    helper_ = static_cast<ObIvfSq8BuildHelper *>(context.helper_);
+    helper_ = context.helper_;
     is_inited_ = true;
   }
   return ret;
@@ -658,7 +623,7 @@ int ObIVFSq8MetaRowIterator::get_next_row(
     blocksstable::ObDatumRow *&datum_row)
 {
   int ret = OB_SUCCESS;
-  ObIvfSq8BuildHelper *helper = helper_;
+  ObIvfBuildHelper *helper = helper_;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(ensure_row_buffer())) {
@@ -694,7 +659,7 @@ int ObIVFPqRowIterator::init(
     pq_center_vector_col_idx_ = context.pq_center_vector_col_idx_;
     pq_center_id_col_idx_ = context.pq_center_id_col_idx_;
     vec_dim_ = context.vec_dim_;
-    helper_ = static_cast<ObIvfPqBuildHelper *>(context.helper_);
+    helper_ = context.helper_;
     is_inited_ = true;
   }
   return ret;
@@ -704,12 +669,9 @@ int ObIVFPqRowIterator::get_next_row(
     blocksstable::ObDatumRow *&datum_row)
 {
   int ret = OB_SUCCESS;
-  ObMultiKmeansExecutor *executor = nullptr;
-  ObIvfPqBuildHelper *helper = helper_;
-  if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ensure_row_buffer())) {
-  } else if (cur_row_pos_ >= executor->get_total_centers_count()) {
+  ObIvfBuildHelper *helper = helper_;
+  if (OB_FAIL(ensure_row_buffer())) {
+  } else if (cur_row_pos_ >= helper->get_total_centers_count()) {
     ret = OB_ITER_END;
   } else if (has_invalid_vector_columns(pq_center_id_col_idx_, pq_center_vector_col_idx_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -717,12 +679,12 @@ int ObIVFPqRowIterator::get_next_row(
     ObString vec_res;
     ObString pq_cid_str;
     float *center_vector = nullptr;
-    int64_t dim = executor->get_centers_dim();
-    int64_t center_count_per_kmeans = executor->get_centers_count_per_kmeans();
+    int64_t dim = helper->get_centers_dim();
+    int64_t center_count_per_kmeans = helper->get_centers_count_per_kmeans();
     row_allocator_.reuse();
     if (center_count_per_kmeans == 0) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->get_center(cur_row_pos_, center_vector))) {
+    } else if (OB_FAIL(helper->get_center(cur_row_pos_, center_vector))) {
     } else if (OB_FAIL(prepare_vector_datums(center_vector, dim, vec_res, pq_cid_str))) {
     } else {
       // row_i = pq_centers[m_id - 1][center_id - 1] since m_id and center_id start from 1
@@ -1238,27 +1200,10 @@ int IvfIndexBuildOperator::execute(
   return ret;
 }
 
-template <typename Helper, typename Executor>
-static int get_ivf_kmeans_executor(ObIvfBuildHelper *base_helper, Executor *&executor)
-{
-  int ret = OB_SUCCESS;
-  Helper *helper = nullptr;
-  if (OB_FAIL(get_spec_ivf_helper(base_helper, helper))) {
-  } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-template <typename Helper>
 static int append_ivf_sample_vector(ObIvfBuildHelper *helper, ObString &vector_data)
 {
-  int ret = OB_SUCCESS;
-  ObKmeansExecutor *executor = nullptr;
-  if (OB_FAIL(get_ivf_kmeans_executor<Helper>(helper, executor))) {
-  } else if (OB_FAIL(executor->append_sample_vector(reinterpret_cast<float *>(vector_data.ptr())))) {
-  }
-  return ret;
+  return OB_ISNULL(helper) ? OB_INVALID_ARGUMENT : helper->append_sample_vector(
+      reinterpret_cast<float *>(vector_data.ptr()), vector_data.length() / sizeof(float));
 }
 
 int ObIVFCenterAppendBufferOperator::init(const ObTabletID &tablet_id)
@@ -1268,15 +1213,15 @@ int ObIVFCenterAppendBufferOperator::init(const ObTabletID &tablet_id)
 
 int ObIVFCenterAppendBufferOperator::append_vector(ObString &vector_data)
 {
-  return append_ivf_sample_vector<ObIvfFlatBuildHelper>(helper_, vector_data);
+  return append_ivf_sample_vector(helper_, vector_data);
 }
 
 int ObIVFCenterIndexBuildOperator::build_index()
 {
   int ret = OB_SUCCESS;
-  ObSingleKmeansExecutor *executor = nullptr;
-  if (OB_FAIL(get_ivf_kmeans_executor<ObIvfFlatBuildHelper>(helper_, executor))) {
-  } else if (!executor->is_empty() && OB_FAIL(executor->build())) {
+  if (OB_ISNULL(helper_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!helper_->is_empty() && OB_FAIL(helper_->build())) {
   }
   return ret;
 }
@@ -1289,20 +1234,15 @@ int ObIVFSq8MetaAppendBufferOperator::init(const ObTabletID &tablet_id)
 int ObIVFSq8MetaAppendBufferOperator::append_vector(ObString &vector_data)
 {
   int ret = OB_SUCCESS;
-  ObIvfSq8BuildHelper *helper = nullptr;
-  if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
-  } else if (OB_FAIL(helper->update(reinterpret_cast<float *>(vector_data.ptr()),
-                                    vector_data.length() / sizeof(float)))) {
-  }
-  return ret;
+  return append_ivf_sample_vector(helper_, vector_data);
 }
 
 int ObIVFSq8MetaIndexBuildOperator::build_index()
 {
   int ret = OB_SUCCESS;
-  ObIvfSq8BuildHelper *helper = nullptr;
-  if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
-  } else if (OB_FAIL(helper->build())) {
+  if (OB_ISNULL(helper_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(helper_->build())) {
   }
   return ret;
 }
@@ -1314,15 +1254,15 @@ int ObIVFPqAppendBufferOperator::init(const ObTabletID &tablet_id)
 
 int ObIVFPqAppendBufferOperator::append_vector(ObString &vector_data)
 {
-  return append_ivf_sample_vector<ObIvfPqBuildHelper>(helper_, vector_data);
+  return append_ivf_sample_vector(helper_, vector_data);
 }
 
 int ObIVFPqIndexBuildOperator::build_index()
 {
   int ret = OB_SUCCESS;
-  ObMultiKmeansExecutor *executor = nullptr;
-  if (OB_FAIL(get_ivf_kmeans_executor<ObIvfPqBuildHelper>(helper_, executor))) {
-  } else if (!executor->is_empty() && OB_FAIL(executor->build(nullptr /* insert_monitor */))) {
+  if (OB_ISNULL(helper_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!helper_->is_empty() && OB_FAIL(helper_->build())) {
   }
   return ret;
 }

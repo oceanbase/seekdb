@@ -27,6 +27,8 @@ namespace oceanbase
 {
 namespace share
 {
+int read_snapshot_gc_scn(SCN &scn);
+
 struct ObGlobalStatItem : public common::ObDLinkBase<ObGlobalStatItem>
 {
   typedef common::ObDList<ObGlobalStatItem> ItemList;
@@ -50,62 +52,21 @@ public:
   void set_sql_client(common::ObISQLClient &client) { core_table_.set_sql_client(client); }
   bool is_valid() const { return core_table_.is_valid(); }
 
-  virtual int set_init_value(const int64_t core_schema_version,
-                             const int64_t sys_schema_version,
-                             const int64_t baseline_schema_version,
-                             const SCN &snapshot_gc_scn,
-                             const int64_t gc_schema_version,
-                             const int64_t ddl_epoch);
-
   virtual int set_core_schema_version(const int64_t core_schema_version);
   virtual int set_sys_schema_version(const int64_t sys_schema_version);
-  virtual int set_normal_schema_version(const int64_t normal_schema_version);
-  virtual int get_core_schema_version(int64_t &core_schema_version);
-  virtual int get_sys_schema_version(int64_t &sys_schema_version);
-  virtual int get_normal_schema_version(int64_t &normal_schema_version);
-  virtual int get_core_and_sys_schema_version(int64_t &core_schema_version,
-      int64_t &sys_schema_version);
-  virtual int set_baseline_schema_version(const int64_t baseline_schema_version);
-
-  virtual int get_baseline_schema_version(int64_t &baseline_schema_version);
-
   static int select_snapshot_gc_scn_for_update_nowait(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
   static int select_snapshot_gc_scn_for_update(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
-  static int get_snapshot_gc_scn(common::ObISQLClient &sql_client,
-                                 share::SCN &snapshot_gc_scn);
-  static int update_snapshot_gc_scn(common::ObISQLClient &sql_client,
-                                    const SCN &snapshot_gc_scn,
-                                    int64_t &affected_rows);
-  int get_snapshot_gc_scn(share::SCN &snapshot_gc_scn);
-  //interface of standby
-  int set_snapshot_gc_scn(const int64_t snapshot_gc_scn);
-
   int set_ddl_epoch(const int64_t ddl_epoch, bool is_incremental = true);
 
   static int select_ddl_epoch_for_update(common::ObISQLClient &sql_client,
                                                int64_t &ddl_epoch);
-  // for change stream async index
-  static int advance_change_stream_applied_scn(common::ObISQLClient &sql_client,
-                                               const SCN &applied_scn,
-                                               int64_t &affected_rows);
-  static int get_change_stream_applied_scn(common::ObISQLClient &sql_client,
-                                           const bool for_update,
-                                           SCN &applied_scn);
-  // Change Stream: min LSN that change stream still depends on, for log recycling and restart.
-  static int advance_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
-                                               const int64_t min_dep_lsn,
-                                               int64_t &affected_rows);
-  static int get_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
-                                           const bool for_update,
-                                           int64_t &min_dep_lsn);
 private:
   static int inner_get_snapshot_gc_scn_(common::ObISQLClient &sql_client,
                                         SCN &snapshot_gc_scn,
                                         const char *for_update_str);
   int update(const ObGlobalStatItem::ItemList &list, const bool is_incremental = false);
-  int get(ObGlobalStatItem::ItemList &list, bool for_update = false);
 
 private:
   static const char* OB_ALL_GC_SCHEMA_VERSION_TNAME;

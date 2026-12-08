@@ -18,18 +18,17 @@
 
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "ob_raw_expr_util.h"
-#include "sql/syntax.h"
+#include "rust/sql_command.h"
+#include "sql/sql_text.h"
+#include "sql/resolver/expr/schema_partition_expr.h"
+#include "sql/pl/resolve_context.h"
 #include "lib/json/ob_json_print_utils.h"
 #include "sql/engine/expr/ob_expr_to_type.h"
 #include "sql/engine/expr/ob_expr_type_to_str.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
-#include "sql/pl/ob_pl_resolver.h"
 #include "sql/optimizer/ob_optimizer_util.h"
-#include "sql/resolver/dml/ob_select_resolver.h"
-#include "sql/resolver/dml/ob_inlist_resolver.h"
 #include "sql/session/ob_local_session_var.h"
 #include "common/enumset/ob_enum_set_meta.h"
-#include "src/sql/resolver/dml/ob_inlist_resolver.h"
 
 namespace oceanbase
 {
@@ -723,324 +722,6 @@ int ObRawExprUtils::resolve_udf_param_types(const ObIRoutineInfo* func_info,
   return ret;
 }
 
-int ObRawExprUtils::resolve_udf_param_exprs(const ObIRoutineInfo* func_info,
-                                            pl::ObPLBlockNS &secondary_namespace_,
-                                            ObSchemaChecker &schema_checker,
-                                            sql::ObSQLSessionInfo &session_info,
-                                            ObIAllocator &allocator,
-                                            bool is_prepare_protocol,
-                                            sql::ObRawExprFactory &expr_factory,
-                                            common::ObMySQLProxy &sql_proxy,
-                                            ExternalParams *extern_param_info,
-                                            ObUDFInfo &udf_info,
-                                            pl::ObPLEnumSetCtx &enum_set_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObResolverParams params;
-  params.secondary_namespace_ = &(secondary_namespace_);
-  params.schema_checker_ = &(schema_checker);
-  params.session_info_ = &(session_info);
-  params.allocator_ = &(allocator);
-  params.is_prepare_protocol_ = is_prepare_protocol;
-  params.expr_factory_ = &(expr_factory);
-  params.sql_proxy_ = &(sql_proxy);
-  if (OB_NOT_NULL(extern_param_info)) {
-    params.external_param_info_.assign(*extern_param_info);
-  }
-  if (OB_FAIL(resolve_udf_param_exprs(params, func_info, udf_info, enum_set_ctx))) {
-  }
-  return ret;
-}
-
-/*!
- * Parse the parameter list of UDF (mainly handling parameters with default values, as well as parameters specified by name):
- * Parameters specified by name must be at the end of the parameter list
- * E.g.: func(1, 2, x=>3, y=>4); valid
- *       func(1, x=>3, 2); invalid (cannot determine the position of 2)
- * When reaching this function, parameters specified by name in the parameter list have already been added to the udf's raw expr
- * Therefore, this function mainly handles parameters specified by name
- * If there are still missing parameters after processing all parameters, it attempts to use default values; if no default values are available, it reports an error
- */
-int ObRawExprUtils::resolve_udf_param_exprs(ObResolverParams &params,
-                                            const ObIRoutineInfo *func_info,
-                                            ObUDFInfo &udf_info,
-                                            pl::ObPLEnumSetCtx &enum_set_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObRawExpr*> param_exprs;
-  ObArray<ObString> param_names;
-  ObUDFRawExpr *udf_raw_expr = udf_info.ref_expr_;
-  // Specify parameters by name and uniformly record them in param_names_ and param_exprs, so they must be equal here
-  if (udf_info.param_names_.count() != udf_info.param_exprs_.count()) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_LOG(WARN, "names array not equal to exprs array count",
-             K(ret), K(udf_info.param_names_.count()), K(udf_info.param_exprs_.count()));
-  } else if ((udf_info.udf_param_num_ + udf_info.param_names_.count()) > func_info->get_param_count()) {
-    ret = OB_ERR_SP_WRONG_ARG_NUM;
-    LOG_USER_ERROR(OB_ERR_SP_WRONG_ARG_NUM, "FUNCTION", udf_info.udf_name_.ptr(),
-                   static_cast<uint32_t>(func_info->get_param_count()),
-                   static_cast<uint32_t>(udf_info.udf_param_num_ + udf_info.param_names_.count()));
-    SQL_LOG(WARN, "params count mismatch",
-             K(ret), K(udf_info.udf_name_), K(func_info->get_param_count()), K(udf_info));
-  } else if (OB_FAIL(udf_raw_expr->extend_param_exprs(func_info->get_param_count()))) {
-  } else {
-    // process the remaining parameters, default values or parameters specified by name
-    // Step 1: First initialize an empty parameter list
-    int64_t count = func_info->get_param_count() - udf_info.udf_param_num_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < udf_info.udf_param_num_; ++i) {
-      ObString empty;
-      OZ (udf_raw_expr->add_param_name(empty));
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-      if (OB_FAIL(param_exprs.push_back(NULL))) {
-      } else if (OB_FAIL(param_names.push_back(ObString()))) {
-      }
-    }
-    // Step 2: Add the parameter specified by name to the parameter list
-    for (int64_t i = 0; OB_SUCC(ret) && i < udf_info.param_names_.count(); ++i) {
-      const ObString &name = udf_info.param_names_.at(i);
-      int64_t position = -1;
-      if (OB_FAIL(func_info->find_param_by_name(name, position))) {
-      } else if (position < udf_info.udf_param_num_) {
-        ret = OB_ERR_SP_DUP_VAR;
-        SQL_LOG(WARN, "parameter dup", K(ret), K(name), K(position), K(i), K(udf_info));
-      } else {
-        // Note: The number of parameters not specified by name should be subtracted when adding to the parameter list
-        param_exprs.at(position - udf_info.udf_param_num_) = udf_info.param_exprs_.at(i);
-        param_names.at(position - udf_info.udf_param_num_) = name;
-      }
-    }
-    // Step 3: Handle missing parameters
-    for (int64_t i = 0; OB_SUCC(ret) && i < param_exprs.count(); ++i) {
-      if (OB_ISNULL(param_exprs.at(i))) {
-        ParsedSql default_owner;
-        ObRawExpr *default_expr = NULL;
-        ObConstRawExpr *const_default_expr = NULL;
-        ObString default_val;
-        ObIRoutineParam *routine_param = NULL;
-
-        if (OB_FAIL(func_info->get_routine_param(i + udf_info.udf_param_num_, routine_param))) {
-        } else if (FALSE_IT(default_val = routine_param->get_default_value())) {
-        } else if (OB_FAIL(ObSQLUtils::convert_sql_text_from_schema_for_resolve(
-                      *(params.allocator_), params.session_info_->get_dtc_params(), default_val))) {
-        } else if (OB_UNLIKELY(default_val.empty())) {
-          ret = OB_ERR_SP_WRONG_ARG_NUM;
-          LOG_USER_ERROR(OB_ERR_SP_WRONG_ARG_NUM, "FUNCTION", udf_info.udf_name_.ptr(),
-                         static_cast<uint32_t>(func_info->get_param_count()),
-                         static_cast<uint32_t>(udf_info.udf_param_num_ + udf_info.param_names_.count()));
-          SQL_LOG(WARN, "param count mismatch", K(ret), K(i), K(default_val));
-        } else if (OB_FAIL(ObRawExprUtils::parse_default_expr_from_str(
-            default_val,
-            *(params.allocator_), default_owner))) {
-        } else if (OB_ISNULL(default_owner.statement())
-                   || OB_ISNULL(params.allocator_)
-                   || OB_ISNULL(params.expr_factory_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_LOG(WARN, "parameter is null",
-                  K(ret), K(i), K(default_val), K(udf_info), KP(default_owner.statement()),
-                  K(params.allocator_), K(params.expr_factory_), K(params.secondary_namespace_));
-        } else if (OB_FAIL(ObRawExprUtils::build_const_int_expr(
-                            *(params.expr_factory_), ObNullType, 0, const_default_expr))) {
-        } else {
-          ObObjMeta null_meta;
-          null_meta.set_null();
-          OX (default_expr = const_default_expr);
-          CK (OB_NOT_NULL(default_expr));
-          OX (const_default_expr->set_meta_type(null_meta));
-          OX (const_default_expr->set_expr_obj_meta(null_meta));
-          OX (param_exprs.at(i) = default_expr);
-          // rewrite param type, for do not cast default value
-          CK(udf_raw_expr->get_param_count() < udf_raw_expr->get_params_type().count());
-          OX (udf_raw_expr->get_params_type().at(
-            udf_raw_expr->get_param_count()).set_meta(null_meta));
-        }
-      }
-      OZ (udf_raw_expr->add_param_expr(param_exprs.at(i)));
-      OZ (udf_raw_expr->add_param_name(param_names.at(i)));
-    }
-    OV ((udf_info.udf_param_num_ + param_exprs.count()) == udf_raw_expr->get_param_count(),
-      OB_ERR_UNEXPECTED, K(udf_info.udf_param_num_), K(param_exprs.count()), K(udf_raw_expr->get_param_count()));
-  }
-  if (OB_SUCC(ret)
-      && (func_info->get_param_count() != udf_info.udf_param_num_ + param_exprs.count())) {
-    ret = OB_ERR_SP_WRONG_ARG_NUM;
-    LOG_USER_ERROR(OB_ERR_SP_WRONG_ARG_NUM, "FUNCTION", udf_info.udf_name_.ptr(),
-                   static_cast<uint32_t>(func_info->get_param_count()),
-                   static_cast<uint32_t>(udf_info.udf_param_num_ + udf_info.param_names_.count()));
-    SQL_LOG(WARN, "params count mismatch",
-             K(ret), K(udf_info.udf_name_),
-             K(func_info->get_param_count()), K(udf_info));
-  }
-  // Step 4: Process function's OUT parameters
-  for (int64_t i = 0; OB_SUCC(ret) && i < func_info->get_param_count(); ++i) {
-    ObIRoutineParam* iparam = NULL;
-    pl::ObPLRoutineParamMode mode = pl::ObPLRoutineParamMode::PL_PARAM_INVALID;
-    OZ (func_info->get_routine_param(i, iparam));
-    CK (OB_NOT_NULL(iparam));
-    OX (mode = static_cast<pl::ObPLRoutineParamMode>(iparam->get_mode()));
-    if (OB_SUCC(ret)) {
-      bool need_wrap = false;
-      OZ (ObRawExprUtils::need_wrap_to_string(udf_raw_expr->get_param_expr(i)->get_result_type(),
-                                              pl::get_pl_data_type(*iparam).get_obj_type(),
-                                              true,
-                                              need_wrap,
-                                              false));
-      if (OB_SUCC(ret) && need_wrap) {
-        ObSysFunRawExpr *out_expr = NULL;
-        OZ (ObRawExprUtils::create_type_to_str_expr(*(params.expr_factory_),
-                                                    udf_raw_expr->get_param_expr(i),
-                                                    out_expr,
-                                                    params.session_info_,
-                                                    true));
-        CK (OB_NOT_NULL(out_expr));
-        OZ (udf_raw_expr->replace_param_expr(i, out_expr));
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (pl::ObPLRoutineParamMode::PL_PARAM_OUT == mode
-          || pl::ObPLRoutineParamMode::PL_PARAM_INOUT == mode) {
-        ObRawExpr* iexpr = udf_raw_expr->get_param_expr(i);
-        CK (OB_NOT_NULL(iexpr));
-        OZ (iexpr->formalize(params.session_info_));
-        if (OB_SUCC(ret)) { // udf output parameter, change param type to output type.
-          const ObRawExprResType &result_type = iexpr->get_result_type();
-          if (OB_SUCC(ret) && result_type.is_valid() && !result_type.is_null()) {
-            CK (udf_raw_expr->get_params_type().count() > i);
-            OX (udf_raw_expr->get_params_type().at(i) = result_type);
-          }
-        }
-        if (OB_SUCC(ret)) {
-          bool is_anonymos_const_var = false;
-          if (T_QUESTIONMARK == iexpr->get_expr_type() && nullptr != params.secondary_namespace_) {
-            ObConstRawExpr *c_expr = static_cast<ObConstRawExpr*>(iexpr);
-            const pl::ObPLVar* var = NULL;
-            const pl::ObPLSymbolTable* symbol_table = params.secondary_namespace_->get_symbol_table();
-            if (!params.is_prepare_protocol_ &&
-                OB_NOT_NULL(symbol_table) &&
-                OB_NOT_NULL(var = symbol_table->get_symbol(c_expr->get_value().get_unknown())) &&
-                0 == var->get_name().case_compare(pl::ObPLResolver::ANONYMOUS_ARG)) {
-              OX (is_anonymos_const_var = true);
-            }
-          }
-          if (T_QUESTIONMARK == iexpr->get_expr_type() && !is_anonymos_const_var) {
-            // If UDF appears in the DML statement of PL, the ObjAccessRawExpr here has been replaced with QuestionMark
-            // We need to find the original ObjAccessRawExpr, and set the fow_write attribute
-            ObConstRawExpr *c_expr = static_cast<ObConstRawExpr*>(iexpr);
-            ExternalParams& extern_params = params.external_param_info_;
-            for (int i = 0; OB_SUCC(ret) && i < extern_params.count(); ++i) {
-              if (extern_params.at(i).element<1>()->same_as(*c_expr)) {
-                ObRawExpr *rawexpr = extern_params.at(i).element<0>();
-                if (T_OBJ_ACCESS_REF == rawexpr->get_expr_type()) {
-                  OZ (pl::ObPLResolver::set_write_property(
-                    rawexpr, *(params.expr_factory_), params.session_info_, params.schema_checker_->get_schema_guard(), true));
-                }
-                break;
-              }
-            }
-          }
-#define GET_CONST_EXPR_VALUE(expr, val)                                         \
-do {                                                                            \
-  const ObConstRawExpr *c_expr = static_cast<const ObConstRawExpr*>(expr);      \
-  CK (OB_NOT_NULL(c_expr));                                                     \
-  CK (c_expr->get_value().is_uint64()                                           \
-      || c_expr->get_value().is_int()                                           \
-      || c_expr->get_value().is_unknown());                                     \
-  OX (val = c_expr->get_value().is_uint64() ? c_expr->get_value().get_uint64()  \
-        : c_expr->get_value().is_int() ? c_expr->get_value().get_int()          \
-        : c_expr->get_value().get_unknown());                                   \
-} while (0)
-          if (OB_FAIL(ret)) {
-          } else if (T_QUESTIONMARK != iexpr->get_expr_type()
-                     && T_OBJ_ACCESS_REF != iexpr->get_expr_type()
-                     && T_OP_GET_PACKAGE_VAR != iexpr->get_expr_type()
-                     && T_OP_GET_SUBPROGRAM_VAR != iexpr->get_expr_type()) {
-            ret = OB_ER_SP_NOT_VAR_ARG;
-          } else if (T_QUESTIONMARK == iexpr->get_expr_type() && is_anonymos_const_var) {
-            ret = OB_ER_SP_NOT_VAR_ARG;
-          } else if (T_OBJ_ACCESS_REF == iexpr->get_expr_type()) {
-            ObObjAccessRawExpr* obj = static_cast<ObObjAccessRawExpr*>(iexpr);
-            uint64_t pkg_id = OB_INVALID_ID;
-            uint64_t var_id = OB_INVALID_ID;
-            OZ (pl::ObPLResolver::set_write_property(
-                iexpr, *(params.expr_factory_), params.session_info_, params.schema_checker_->get_schema_guard(), true));
-            if (obj->get_access_idxs().count() > 0 &&
-                OB_NOT_NULL(obj->get_access_idxs().at(0).get_sysfunc_) &&
-                T_OP_GET_PACKAGE_VAR == obj->get_access_idxs().at(0).get_sysfunc_->get_expr_type()) {
-              const ObSysFunRawExpr *f_expr = static_cast<const ObSysFunRawExpr *>(obj->get_access_idxs().at(0).get_sysfunc_);
-              CK (OB_NOT_NULL(f_expr) && f_expr->get_param_count() >= 2);
-              GET_CONST_EXPR_VALUE(f_expr->get_param_expr(0), pkg_id);
-              GET_CONST_EXPR_VALUE(f_expr->get_param_expr(1), var_id);
-            }
-            OZ (udf_raw_expr->add_param_desc(
-                ObUDFParamDesc(pl::ObPLRoutineParamMode::PL_PARAM_OUT == mode ? ObUDFParamDesc::OBJ_ACCESS_OUT : ObUDFParamDesc::OBJ_ACCESS_INOUT,
-                              var_id, OB_INVALID_ID, pkg_id)));
-          } else if (T_QUESTIONMARK == iexpr->get_expr_type()) {
-            ObConstRawExpr *c_expr = static_cast<ObConstRawExpr*>(iexpr);
-            pl::ObPLDataType param_type;
-            CK (OB_NOT_NULL(c_expr));
-            CK (c_expr->get_value().is_unknown());
-            OZ (udf_raw_expr->add_param_desc(
-              ObUDFParamDesc(ObUDFParamDesc::LOCAL_OUT, c_expr->get_value().get_unknown())));
-            if (OB_FAIL(ret) || !pl::ObPLResolver::is_question_mark_value(iexpr, params.secondary_namespace_)) {
-              // do nothing ...
-            } else {
-              if (iparam->is_schema_routine_param()) {
-                ObRoutineParam *param = static_cast<ObRoutineParam*>(iparam);
-                CK (OB_NOT_NULL(param));
-                CK (OB_NOT_NULL(params.schema_checker_));
-                CK (OB_NOT_NULL(params.schema_checker_->get_schema_guard()));
-                CK (OB_NOT_NULL(params.session_info_));
-                CK (OB_NOT_NULL(params.allocator_));
-                CK (OB_NOT_NULL(params.sql_proxy_));
-                OX (param_type.set_enum_set_ctx(&enum_set_ctx));
-                OZ (pl::ObPLDataType::transform_from_iparam(param,
-                                                          *(params.schema_checker_->get_schema_guard()),
-                                                          *(params.session_info_),
-                                                          *(params.allocator_),
-                                                          *(params.sql_proxy_),
-                                                          param_type));
-              } else {
-                param_type = pl::get_pl_data_type(*iparam);
-              }
-              OZ (pl::ObPLResolver::set_question_mark_type( iexpr, 
-                                                            params.secondary_namespace_, 
-                                                            &param_type,
-                                                            *(params.session_info_)));
-            }
-          } else if (T_OP_GET_PACKAGE_VAR == iexpr->get_expr_type()) {
-            const ObSysFunRawExpr *f_expr = static_cast<const ObSysFunRawExpr *>(iexpr);
-            uint64_t pkg_id = OB_INVALID_ID;
-            uint64_t var_id = OB_INVALID_ID;
-            CK (OB_NOT_NULL(f_expr) && f_expr->get_param_count() >= 2);
-            GET_CONST_EXPR_VALUE(f_expr->get_param_expr(0), pkg_id);
-            GET_CONST_EXPR_VALUE(f_expr->get_param_expr(1), var_id);
-            OZ (udf_raw_expr->add_param_desc(
-              ObUDFParamDesc(ObUDFParamDesc::PACKAGE_VAR_OUT, var_id, OB_INVALID_ID, pkg_id)));
-          } else if (T_OP_GET_SUBPROGRAM_VAR == iexpr->get_expr_type()) {
-            const ObSysFunRawExpr *f_expr = static_cast<const ObSysFunRawExpr *>(iexpr);
-            uint64_t pkg_id = OB_INVALID_ID;
-            uint64_t sub_id = OB_INVALID_ID;
-            uint64_t var_id = OB_INVALID_ID;
-            CK (OB_NOT_NULL(f_expr) && f_expr->get_param_count() >= 3);
-            GET_CONST_EXPR_VALUE(f_expr->get_param_expr(0), pkg_id);
-            GET_CONST_EXPR_VALUE(f_expr->get_param_expr(1), sub_id);
-            GET_CONST_EXPR_VALUE(f_expr->get_param_expr(2), var_id);
-            OZ (udf_raw_expr->add_param_desc(
-              ObUDFParamDesc(ObUDFParamDesc::SUBPROGRAM_VAR_OUT, var_id, sub_id, pkg_id)));
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-#undef GET_CONST_EXPR_VALUE
-      } else {
-        OZ (udf_raw_expr->add_param_desc(ObUDFParamDesc()));
-      }
-    }
-  }
-  OV (udf_raw_expr->get_params_desc().count() == udf_raw_expr->get_param_count(), OB_ERR_UNEXPECTED, KPC(udf_raw_expr));
-  return ret;
-}
-
 int ObRawExprUtils::rebuild_expr_params(ObUDFInfo &udf_info,
                                         ObRawExprFactory *expr_factory,
                                         ObIArray<ObRawExpr*> &expr_params)
@@ -1109,30 +790,6 @@ int ObRawExprUtils::function_alias(ObRawExprFactory &expr_factory, ObSysFunRawEx
   return ret;
 }
 
-int ObRawExprUtils::parse_default_expr_from_str(const ObString &expr_str, ObIAllocator &allocator, ParsedSql &owner)
-{
-  ObParser parser(allocator, SMO_DEFAULT);
-  return parser.parse_pl_expression(expr_str, owner);
-}
-
-int ObRawExprUtils::parse_expr_node_from_str(const ObString &expr_str,
-                                             ObIAllocator &allocator,
-                                             ParsedSql &owner,
-                                             const ObSQLMode &sql_mode)
-{
-  const ObSQLMode inner_sql_mode = SMO_DEFAULT | (sql_mode & SMO_NO_BACKSLASH_ESCAPES);
-  ObParser parser(allocator, inner_sql_mode);
-  return parser.parse_expression(expr_str, owner);
-}
-
-int ObRawExprUtils::parse_bool_expr_node_from_str(const ObString &expr_str,
-                                                  ObIAllocator &allocator,
-                                                  ParsedSql &owner)
-{
-  ObParser parser(allocator, SMO_DEFAULT);
-  return parser.parse_expression(expr_str, owner);
-}
-
 int ObRawExprUtils::build_generated_column_expr(const ObString &expr_str,
                                                 ObRawExprFactory &expr_factory,
                                                 const ObSQLSessionInfo &session_info,
@@ -1176,92 +833,86 @@ int ObRawExprUtils::build_generated_column_expr(const ObString &expr_str,
                                                   check_status,
                                                 const bool need_check_simple_column)
 {
-  int ret = OB_SUCCESS;
-  ParsedSql owner;
-
-  if (OB_FAIL(parse_expr_node_from_str(expr_str,
-      expr_factory.get_allocator(), owner, def_sql_mode))) {
-  } else if (OB_ISNULL(owner.statement())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(build_generated_column_expr(expr_factory, session_info, *owner.statement(), owner.source(),
-                                                 expr, columns, table_schema,
-                                                 dml_resolver,
-                                                 schema_checker, check_status,
-                                                 need_check_simple_column,
-                                                 true,
-                                                 def_cs_type))) {
+  int ret = build_schema_column_expr(expr_factory, const_cast<ObSQLSessionInfo &>(session_info), expr_str,
+                                     SchemaColumnUse::Generated, expr, columns);
+  if (OB_SUCC(ret)) {
+    ret = check_deterministic(expr, check_status);
   }
   return ret;
 }
 
-/**
- * @brief Used to determine whether a function or pseudocolumn is deterministic.
- * Any function specified in a generated column, function-based index, or CHECK
- * constraint must return a repeatable value. Considering that the expression
- * may be nested, traverse each child individually to find any function or
- * pseudocolumn that might be non-deterministic.
- * @param expr expression
- * @param allocator used to allocate memory for ObList
- * @return
- */
-int ObRawExprUtils::check_deterministic(const ObRawExpr *expr,
-                                        ObIAllocator &allocator,
-                                        const ObResolverUtils::PureFunctionCheckStatus check_status)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(expr));
-  CK (expr->get_param_count() >= 0);
-  ObList<const ObRawExpr *, ObIAllocator> expr_queue(allocator);
-  OZ (expr_queue.push_back(expr));
-  const ObRawExpr *cur_expr = NULL;
-  while (OB_SUCC(ret) && expr_queue.size() > 0) {
-    OZ (expr_queue.pop_front(cur_expr));
-    CK (OB_NOT_NULL(cur_expr));
-    OZ (check_deterministic_single(cur_expr, check_status));
-    for (int i = 0; OB_SUCC(ret) && i < cur_expr->get_param_count(); ++i) {
-      OZ (expr_queue.push_back(cur_expr->get_param_expr(i)));
-    }
-  }
-  return ret;
+int64_t read_ddl_expression_arity(const ObRawExpr &expr) noexcept
+{
+  return expr.get_param_count();
 }
 
-/**
- * @brief Check if a single expr is pure, and return different error codes based on the type of expr
- * @param expr The expression to be checked
- * @return
- */
-int ObRawExprUtils::check_deterministic_single(const ObRawExpr *expr,
-                                               const ObResolverUtils::PureFunctionCheckStatus
-                                                check_status)
+const ObRawExpr *read_ddl_expression_child(const ObRawExpr &expr, size_t slot) noexcept
 {
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(expr));
-  if (OB_SUCC(ret) && ObResolverUtils::DISABLE_CHECK != check_status) {
-    if (expr->is_sys_func_expr()) {
-      bool is_non_pure_func = false;
-      if (OB_FAIL(expr->is_non_pure_sys_func_expr(is_non_pure_func))) {
-      } else if (OB_UNLIKELY(is_non_pure_func)) {
-        if (ObResolverUtils::CHECK_FOR_GENERATED_COLUMN == check_status) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-        } else if (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-        } else if (ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT == check_status) {
-          ret = OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
-        }
-      }
-    } else {
-      if (expr->is_pseudo_column_expr()) {
-        // do nothing
-      } else if (expr->is_udf_expr()) {
-        ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-      }
-      // need to change err code if check_status is CHECK_FOR_CHECK_CONSTRAINT
-      if (OB_FAIL(ret) && ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT == check_status) {
-        ret = OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
-      }
-    }
+  const int64_t count = expr.get_param_count();
+  return count > 0 && slot < static_cast<size_t>(count) ? expr.get_param_expr(slot) : nullptr;
+}
+
+DdlExpressionFunction classify_ddl_expression_function(const ObRawExpr &expr) noexcept
+{
+  if (expr.is_sys_func_expr()) {
+    return DdlExpressionFunction::System;
   }
-  return ret;
+  return !expr.is_pseudo_column_expr() && expr.is_udf_expr() ? DdlExpressionFunction::User
+                                                           : DdlExpressionFunction::Other;
+}
+
+DdlExpressionPurity read_ddl_system_function_purity(const ObRawExpr &expr) noexcept
+{
+  bool impure = false;
+  const int code = expr.is_non_pure_sys_func_expr(impure);
+  return {code, impure};
+}
+static DdlDeterminismContext ddl_determinism_context(
+    ObResolverUtils::PureFunctionCheckStatus check_status)
+{
+  switch (check_status) {
+    case ObResolverUtils::DISABLE_CHECK:
+      return DdlDeterminismContext::Disabled;
+    case ObResolverUtils::CHECK_FOR_GENERATED_COLUMN:
+      return DdlDeterminismContext::GeneratedColumn;
+    case ObResolverUtils::CHECK_FOR_FUNCTION_INDEX:
+      return DdlDeterminismContext::FunctionIndex;
+    case ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT:
+      return DdlDeterminismContext::CheckConstraint;
+  }
+  return DdlDeterminismContext::Invalid;
+}
+
+static int ddl_determinism_status(const DdlDeterminismResult &result)
+{
+  switch (result.status) {
+    case DdlDeterminismStatus::Allowed:
+      return OB_SUCCESS;
+    case DdlDeterminismStatus::ServiceError:
+      return result.code;
+    case DdlDeterminismStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case DdlDeterminismStatus::GeneratedColumn:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    case DdlDeterminismStatus::FunctionIndex:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
+    case DdlDeterminismStatus::CheckConstraint:
+      return OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
+    case DdlDeterminismStatus::InvalidExpression:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
+int ObRawExprUtils::check_deterministic(
+    const ObRawExpr *expr, ObResolverUtils::PureFunctionCheckStatus check_status)
+{
+  using namespace command;
+  return expr == nullptr ? OB_ERR_UNEXPECTED : ddl_determinism_status(
+      check_ddl_expression_determinism(*expr, ddl_determinism_context(check_status)));
 }
 
 /**
@@ -1276,6 +927,125 @@ int ObRawExprUtils::check_deterministic_single(const ObRawExpr *expr,
  * @param resolved_cols Default null. Only use in 'alter table'. Columns which have been resolved in alter table.
  * @return ret
  */
+
+
+namespace command
+{
+struct ResolvedGeneratedExpression
+{
+  ObRawExpr *&expression;
+  const ObSQLSessionInfo &session;
+  const ObTableSchema &table;
+  const ObIArray<ObQualifiedName> &references;
+  ObIArray<ObColumnSchemaV2 *> *resolved_columns;
+  const ObColumnSchemaV2 *selected = nullptr;
+};
+
+ResolvedGeneratedReference read_resolved_generated_reference(
+    const ResolvedGeneratedExpression &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  return {reference.is_pl_udf(), !reference.database_name_.empty(),
+      reference.tbl_name_.empty()
+          || ObCharset::case_insensitive_equal(reference.tbl_name_, binder.table.get_table_name_str())};
+}
+
+ResolvedGeneratedColumn lookup_resolved_generated_column(
+    ResolvedGeneratedExpression &binder, size_t slot, GeneratedReferenceLookup source) noexcept
+{
+  const auto &column_name = binder.references.at(slot).col_name_;
+  if (source == GeneratedReferenceLookup::Table) {
+    binder.selected = binder.table.get_column_schema(column_name);
+  } else {
+    binder.selected = binder.resolved_columns == nullptr
+        ? nullptr : ObResolverUtils::get_column_schema_from_array(*binder.resolved_columns, column_name);
+  }
+  return {binder.selected != nullptr, binder.selected != nullptr && binder.selected->is_generated_column()};
+}
+
+int32_t bind_resolved_generated_column(ResolvedGeneratedExpression &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  if (binder.selected == nullptr || reference.ref_expr_ == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const int code = ObRawExprUtils::init_column_expr(*binder.selected, &binder.session, *reference.ref_expr_);
+  if (code == OB_SUCCESS) {
+    reference.ref_expr_->set_ref_id(binder.table.get_table_id(), binder.selected->get_column_id());
+  }
+  return code;
+}
+
+int32_t formalize_resolved_generated_expression(ResolvedGeneratedExpression &binder) noexcept
+{
+  return binder.expression->formalize(&binder.session, true);
+}
+
+int32_t erase_resolved_generated_casts(ResolvedGeneratedExpression &binder) noexcept
+{
+  return ObRawExprUtils::erase_operand_implicit_cast(binder.expression, binder.expression);
+}
+
+ResolvedGeneratedPrecision read_resolved_generated_precision(const ResolvedGeneratedExpression &binder) noexcept
+{
+  const auto &type = binder.expression->get_result_type();
+  return {type.is_decimal_int(), type.get_precision()};
+}
+
+void cap_resolved_generated_precision(ResolvedGeneratedExpression &binder, uint8_t precision) noexcept
+{
+  LOG_INFO("truncate precision for generated decimal expression", K(precision), K(*binder.expression));
+  ObAccuracy accuracy = binder.expression->get_accuracy();
+  accuracy.set_precision(precision);
+  binder.expression->set_accuracy(accuracy);
+}
+
+GeneratedPurityResult validate_resolved_generated_functions(ResolvedGeneratedExpression &binder) noexcept
+{
+  const int code = ObRawExprUtils::check_is_valid_generated_col(binder.expression);
+  return code == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION
+      ? GeneratedPurityResult{OB_SUCCESS, false}
+      : GeneratedPurityResult{code, code == OB_SUCCESS};
+}
+
+int resolved_generated_status(
+    const ResolvedGeneratedExpression &binder, ResolvedGeneratedResult result)
+{
+  switch (result.status) {
+    case ResolvedGeneratedStatus::Bound:
+      return OB_SUCCESS;
+    case ResolvedGeneratedStatus::ServiceError:
+      return result.code;
+    case ResolvedGeneratedStatus::UserFunction:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "using udf as generated column");
+      return OB_NOT_SUPPORTED;
+    case ResolvedGeneratedStatus::DatabaseQualifier: {
+      const auto &reference = binder.references.at(result.slot);
+      LOG_WARN_RET(OB_ERR_UNEXPECTED, "invalid generated column name", K(reference));
+      return OB_ERR_UNEXPECTED;
+    }
+    case ResolvedGeneratedStatus::TableQualifier: {
+      const auto &name = binder.references.at(result.slot).tbl_name_;
+      LOG_USER_ERROR(OB_ERR_BAD_TABLE, name.length(), name.ptr());
+      return OB_ERR_BAD_TABLE;
+    }
+    case ResolvedGeneratedStatus::MissingColumn: {
+      const auto &name = binder.references.at(result.slot).col_name_;
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    }
+    case ResolvedGeneratedStatus::GeneratedColumn:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Generated column in column expression");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case ResolvedGeneratedStatus::DisallowedGeneratedFunction:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    case ResolvedGeneratedStatus::DisallowedIndexedFunction:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
 int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *arg,
                                                 const ObString &expr_str,
                                                 ObRawExprFactory &expr_factory,
@@ -1288,378 +1058,19 @@ int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *
                                                 ObIArray<share::schema::ObColumnSchemaV2*> *resolved_cols)
 {
   int ret = OB_SUCCESS;
-  ParsedSql owner;
-  if (OB_FAIL(parse_expr_node_from_str(expr_str,
-      expr_factory.get_allocator(), owner))) {
-  } else if (OB_ISNULL(owner.statement())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = build_generated_column_expr(arg, *owner.statement(), owner.source(), expr_factory,
-        session_info, table_schema, expr, schema_checker, check_status, resolved_cols);
-  }
-  return ret;
-}
-
-int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *arg,
-                                                const peg::Node &node,
-                                                const ObString &syntax_source,
-                                                ObRawExprFactory &expr_factory,
-                                                const ObSQLSessionInfo &session_info,
-                                                const ObTableSchema &table_schema,
-                                                ObRawExpr *&expr,
-                                                const ObSchemaChecker *schema_checker,
-                                                const ObResolverUtils::PureFunctionCheckStatus check_status,
-                                                ObIArray<share::schema::ObColumnSchemaV2*> *resolved_cols)
-{
-  int ret = OB_SUCCESS;
   ObSEArray<ObQualifiedName, 2> columns;
-  ObSEArray<ObRawExpr *, 6> real_exprs;
-  const ObColumnSchemaV2 *col_schema = NULL;
-  if (OB_FAIL(build_generated_column_expr(expr_factory, session_info, node, syntax_source,
-      expr, columns, &table_schema, NULL, schema_checker, check_status))) {
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-    const ObQualifiedName &q_name = columns.at(i);
-    if (q_name.is_pl_udf()) {
-      OZ (resolve_gen_column_udf_expr(expr,
-                                      const_cast<ObQualifiedName &>(q_name),
-                                      expr_factory,
-                                      session_info,
-                                      const_cast<ObSchemaChecker *>(schema_checker),
-                                      columns,
-                                      real_exprs,
-                                      NULL));
-      OZ (real_exprs.push_back(expr), q_name);
-    } else {
-      if (OB_UNLIKELY(!q_name.database_name_.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("invalid generated column name", K(q_name));
-      } else if (!q_name.tbl_name_.empty()
-          && !ObCharset::case_insensitive_equal(q_name.tbl_name_, table_schema.get_table_name_str())) {
-        ret = OB_ERR_BAD_TABLE;
-        LOG_USER_ERROR(OB_ERR_BAD_TABLE, q_name.tbl_name_.length(), q_name.tbl_name_.ptr());
-      } else if (OB_ISNULL(col_schema = table_schema.get_column_schema(q_name.col_name_))) {
-        if (OB_NOT_NULL(resolved_cols)) {
-          col_schema = ObResolverUtils::get_column_schema_from_array(*resolved_cols, q_name.col_name_);
-        }
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-          LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, q_name.col_name_.length(), q_name.col_name_.ptr());
-        }
-      }
-      if (OB_FAIL(ret)) {
-        //do nothing
-      } else if (OB_UNLIKELY(col_schema->is_generated_column())) {
-        ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                       "Generated column in column expression");
-      } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*col_schema,
-                                                          &session_info,
-                                                          *q_name.ref_expr_))) {
-      } else {
-        q_name.ref_expr_->set_ref_id(table_schema.get_table_id(), col_schema->get_column_id());
-        OZ (real_exprs.push_back(q_name.ref_expr_), q_name);
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(expr->formalize(&session_info, true))) {
-    }
-  }
-  // Rewrite the expression generated above
-  if (OB_SUCC(ret) && NULL != arg) {
-    if (OB_FAIL(ObRawExprUtils::erase_operand_implicit_cast(expr, expr))) {
-    }
-    // Only formalize once when necessary
-    if (OB_SUCC(ret)) {
-      OZ (expr->formalize(&session_info, true));
-    }
-  }
-  if (OB_SUCC(ret)
-      && expr->get_result_type().is_decimal_int()
-      && expr->get_result_type().get_precision() > OB_MAX_DECIMAL_PRECISION) {
-    // maximum stored precision is 65, need truncating
-    LOG_INFO("truncate precision to `OB_MAX_DECIMAL_PRECISION` for deicmal_int", K(*expr));
-    ObAccuracy res_acc = expr->get_accuracy();
-    res_acc.set_precision(OB_MAX_DECIMAL_PRECISION);
-    expr->set_accuracy(res_acc);
-  }
-  if (OB_SUCC(ret) &&
-      (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status ||
-        ObResolverUtils::CHECK_FOR_GENERATED_COLUMN == check_status)) {
-    if (OB_FAIL(check_is_valid_generated_col(expr, expr_factory.get_allocator()))) {
-      if (OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION == ret
-                && ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status) {
-        ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-      } else {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObRawExprUtils::build_check_constraint_expr(ObRawExprFactory &expr_factory,
-                                                const ObSQLSessionInfo &session_info,
-                                                const peg::Node &node,
-                                                const ObString &syntax_source,
-                                                ObRawExpr *&expr,
-                                                common::ObIArray<ObQualifiedName> &columns)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObVarInfo> sys_vars;
-  ObArray<ObAggFunRawExpr*> aggr_exprs;
-  ObArray<ObWinFunRawExpr*> win_exprs;
-  ObArray<ObSubQueryInfo> sub_query_info;
-  ObArray<ObUDFInfo> udf_info;
-  ObArray<ObOpRawExpr*> op_exprs;
-
-  if (OB_FAIL(build_raw_expr(expr_factory,
-                             session_info,
-                             node,
-                             syntax_source,
-                             expr,
-                             columns,
-                             sys_vars,
-                             aggr_exprs,
-                             win_exprs,
-                             sub_query_info,
-                             udf_info,
-                             op_exprs))) {
-  } else if (OB_UNLIKELY(udf_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in check constraint");
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_SUB_QUERY))) {
-    ret = OB_ERR_CHECK_CONSTRAINT_FUNCTION_IS_NOT_ALLOWED;
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_AGG))) {
-    ret = OB_ERR_GROUP_FUNC_NOT_ALLOWED;
-  } else if (expr->has_flag(CNT_PSEUDO_COLUMN)) {
-    ret = OB_ERR_CBY_PSEUDO_COLUMN_NOT_ALLOWED;
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_WINDOW_FUNC))) {
-    ret = OB_ERR_INVALID_WINDOW_FUNC_USE;
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_UNLIKELY(sys_vars.count() > 0)) {
-      ret = OB_ERR_CHECK_CONSTRAINT_VARIABLES;
-    } else {
-      ObResolverUtils::PureFunctionCheckStatus check_status = ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT;
-      if (OB_FAIL(check_deterministic(expr, expr_factory.get_allocator(), check_status))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObRawExprUtils::build_generated_column_expr(ObRawExprFactory &expr_factory,
-                                                const ObSQLSessionInfo &session_info,
-                                                const peg::Node &node,
-                                                const ObString &syntax_source,
-                                                ObRawExpr *&expr,
-                                                ObIArray<ObQualifiedName> &columns,
-                                                const ObTableSchema *new_table_schema,
-                                                ObDMLResolver *dml_resolver,
-                                                const ObSchemaChecker *schema_checker,
-                                                const ObResolverUtils::PureFunctionCheckStatus
-                                                  check_status,
-                                                const bool need_check_simple_column,
-                                                bool use_def_collation,
-                                                ObCollationType def_collation)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObVarInfo> sys_vars;
-  ObArray<ObAggFunRawExpr*> aggr_exprs;
-  ObArray<ObWinFunRawExpr*> win_exprs;
-  ObArray<ObSubQueryInfo> sub_query_info;
-  ObArray<ObUDFInfo> udf_info;
-  ObArray<ObOpRawExpr*> op_exprs;
-
-  if (OB_FAIL(build_raw_expr(expr_factory,
-                             session_info,
-                             const_cast<ObSchemaChecker*>(schema_checker),
-                             NULL,
-                             T_NONE_SCOPE,
-                             NULL,
-                             NULL,
-                             NULL,
-                             node,
-                             syntax_source,
-                             expr,
-                             columns,
-                             sys_vars,
-                             aggr_exprs,
-                             win_exprs,
-                             sub_query_info,
-                             udf_info,
-                             op_exprs,
-                             false,
-                             TgTimingEvent::TG_TIMING_EVENT_INVALID,
-                             use_def_collation,
-                             def_collation))) {
-  } else if (OB_UNLIKELY(sys_vars.count() > 0)) {
-    //todo:yuming:mysql ERROR 3102 (HY000): Expression of generated column 'column' contains a disallowed function.
-    //mysql error code: ER_GENERATED_COLUMN_FUNCTION_IS_NOT_ALLOWED
-    //format: Expression of generated column '%s' contains a disallowed function
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use variables in generated column");
-  } else if (OB_UNLIKELY(sub_query_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use subquery in generated column");
-  } else if (OB_UNLIKELY(aggr_exprs.count() > 0)) {
-    ret = OB_ERR_INVALID_GROUP_FUNC_USE;
-    LOG_USER_ERROR(OB_ERR_INVALID_GROUP_FUNC_USE);
-  } else if (OB_UNLIKELY(win_exprs.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use window function in generated column");
-  } else if (OB_UNLIKELY(udf_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in generated column");
+  if (OB_FAIL(build_generated_column_expr(expr_str, expr_factory, session_info,
+      expr, columns, &table_schema, nullptr, schema_checker, check_status))) {
   } else {
-    /* deal with default function */
-    ObSEArray<std::pair<ObRawExpr*, ObRawExpr*>, 1> ref_sys_exprs;
-    ObSEArray<ObQualifiedName, 1> real_columns;
-    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-      const ObQualifiedName &q_name = columns.at(i);
-      if (q_name.ref_expr_ != NULL) {
-        q_name.ref_expr_->set_database_name(q_name.database_name_);
-        //q_name.ref_expr_->set_table_id(table_id);
-        q_name.ref_expr_->set_column_name(q_name.col_name_);
-      }
-    }
+    using namespace command;
+    const auto purity = check_status == ObResolverUtils::CHECK_FOR_FUNCTION_INDEX
+        ? GeneratedPurity::FunctionalIndex
+        : check_status == ObResolverUtils::CHECK_FOR_GENERATED_COLUMN
+            ? GeneratedPurity::GeneratedColumn : GeneratedPurity::Unchecked;
+    ResolvedGeneratedExpression binder{expr, session_info, table_schema, columns, resolved_cols};
+    ret = resolved_generated_status(binder, bind_resolved_generated_expression(
+        binder, columns.count(), arg != nullptr, purity));
   }
-  // check whether the expression is deterministic recursively
-  if (OB_SUCC(ret) && ObResolverUtils::DISABLE_CHECK != check_status) {
-    OZ (check_deterministic(expr, expr_factory.get_allocator(), check_status));
-  }
-  if (OB_SUCC(ret) && (OB_NOT_NULL(new_table_schema))) {
-    bool has_default = false;
-    OZ (sql::ObDMLResolver::resolve_special_expr_static(
-                            new_table_schema,
-                            session_info,
-                            expr_factory,
-                            expr,
-                            has_default,
-                            check_status));
-    if (OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION == ret
-        && (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status)) {
-      ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-      LOG_WARN("only pure sys function can be indexed");
-    }
-  }
-  return ret;
-}
-
-
-int ObRawExprUtils::build_raw_expr(ObRawExprFactory &expr_factory,
-                                   const ObSQLSessionInfo &session_info,
-                                   const peg::Node &node,
-                                                const ObString &syntax_source,
-                                   ObRawExpr *&expr,
-                                   ObIArray<ObQualifiedName> &columns,
-                                   ObIArray<ObVarInfo> &sys_vars,
-                                   ObIArray<ObAggFunRawExpr*> &aggr_exprs,
-                                   ObIArray<ObWinFunRawExpr*> &win_exprs,
-                                   ObIArray<ObSubQueryInfo> &sub_query_info,
-                                   ObIArray<ObUDFInfo> &udf_info,
-                                   common::ObIArray<ObOpRawExpr*> &op_exprs,
-                                   bool is_prepare_protocol/*= false*/)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(build_raw_expr(expr_factory,
-                             session_info,
-                             NULL,
-                             NULL,
-                             T_NONE_SCOPE,
-                             NULL,
-                             NULL,
-                             NULL,
-                             node,
-                             syntax_source,
-                             expr,
-                             columns,
-                             sys_vars,
-                             aggr_exprs,
-                             win_exprs,
-                             sub_query_info,
-                             udf_info,
-                             op_exprs,
-                             is_prepare_protocol))) {
-  }
-  return ret;
-}
-
-int ObRawExprUtils::build_raw_expr(ObRawExprFactory &expr_factory,
-                                   const ObSQLSessionInfo &session_info,
-                                   ObSchemaChecker *schema_checker,
-                                   pl::ObPLBlockNS *ns,
-                                   ObStmtScope current_scope,
-                                   ObStmt *stmt,
-                                   const ParamStore *param_list,
-                                   ExternalParams *external_param_info,
-                                   const peg::Node &node,
-                                                const ObString &syntax_source,
-                                   ObRawExpr *&expr,
-                                   ObIArray<ObQualifiedName> &columns,
-                                   ObIArray<ObVarInfo> &sys_vars,
-                                   ObIArray<ObAggFunRawExpr*> &aggr_exprs,
-                                   ObIArray<ObWinFunRawExpr*> &win_exprs,
-                                   ObIArray<ObSubQueryInfo> &sub_query_info,
-                                   ObIArray<ObUDFInfo> &udf_info,
-                                   ObIArray<ObOpRawExpr*> &op_exprs,
-                                   bool is_prepare_protocol/*= false*/,
-                                   TgTimingEvent tg_timing_event,
-                                   bool use_def_collation,
-                                   ObCollationType def_collation)
-{
-  int ret = OB_SUCCESS;
-  ObCollationType collation_connection = CS_TYPE_INVALID;
-  ObCharsetType character_set_connection = CHARSET_INVALID;
-  if (OB_FAIL(session_info.get_collation_connection(collation_connection))) {
-  } else if (OB_FAIL(session_info.get_character_set_connection(character_set_connection))) {
-  } else {
-    ObExprResolveContext ctx(expr_factory, session_info.get_timezone_info(), OB_NAME_CASE_INVALID);
-    if (use_def_collation) {
-      ctx.dest_collation_ = def_collation;
-    } else {
-      ctx.dest_collation_ = collation_connection;
-    }
-    ctx.connection_charset_ = character_set_connection;
-    ctx.syntax_source_ = syntax_source;
-    ctx.param_list_ = param_list;
-    ctx.is_extract_param_type_ = !is_prepare_protocol; //when prepare do not extract
-    ctx.external_param_info_ = external_param_info;
-    ctx.current_scope_ = current_scope;
-    ctx.stmt_ = stmt;
-    ctx.schema_checker_ = schema_checker;
-    ctx.session_info_ = &session_info;
-    ctx.secondary_namespace_ = ns;
-    ctx.tg_timing_event_ = tg_timing_event;
-    ObSEArray<ObUserVarIdentRawExpr*, 1> user_var_exprs;
-    ObArray<ObInListInfo> inlist_infos;
-    ObSEArray<ObMatchFunRawExpr*, 1> match_exprs;
-    ObRawExprResolverImpl expr_resolver(ctx);
-    if (OB_FAIL(session_info.get_name_case_mode(ctx.case_mode_))) {
-    } else if (OB_FAIL(expr_resolver.resolve(node, expr, columns, sys_vars,
-                                             sub_query_info, aggr_exprs, win_exprs,
-                                             udf_info, op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
-    } else { /*do nothing*/ }
-  }
-  return ret;
-}
-
-int ObRawExprUtils::resolve_gen_column_udf_expr(ObRawExpr *&udf_expr,
-                                                ObQualifiedName &q_name, // udf q_name
-                                                ObRawExprFactory &expr_factory,
-                                                const ObSQLSessionInfo &session_info,
-                                                ObSchemaChecker *schema_checker,
-                                                ObIArray<ObQualifiedName> &columns, // all columns after raw expr resolver
-                                                ObIArray<ObRawExpr*> &real_exprs, // all resolved exprs before this one
-                                                ObDMLStmt *stmt
-                                                )
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  LOG_USER_ERROR(OB_NOT_SUPPORTED, "using udf as generated column");
   return ret;
 }
 
@@ -3213,7 +2624,8 @@ int ObRawExprUtils::build_column_conv_expr(ObRawExprFactory &expr_factory,
                                            const ObSQLSessionInfo *session_info,
                                            bool is_generated_column,
                                            const ObLocalSessionVar *local_vars,
-                                           int64_t local_var_id)
+                                           int64_t local_var_id,
+                                           uint64_t assignment_mode)
 {
   int ret = OB_SUCCESS;
   ObString column_conv_info;
@@ -3280,7 +2692,7 @@ int ObRawExprUtils::build_column_conv_expr(ObRawExprFactory &expr_factory,
                                               type_infos,
                                               expr, false, is_generated_column,
                                               local_vars,
-                                              local_var_id))) {
+                                              local_var_id, assignment_mode))) {
     }
   }
   return ret;
@@ -3298,7 +2710,8 @@ int ObRawExprUtils::build_column_conv_expr(const ObSQLSessionInfo *session_info,
                                            bool is_in_pl,
                                            bool is_generated_column,
                                            const ObLocalSessionVar *local_vars,
-                                           int64_t local_var_id)
+                                           int64_t local_var_id,
+                                           uint64_t assignment_mode)
 {
   int ret = OB_SUCCESS;
   ObObjType dest_type = type;
@@ -3402,7 +2815,7 @@ int ObRawExprUtils::build_column_conv_expr(const ObSQLSessionInfo *session_info,
       }
     }
     if (OB_SUCC(ret)) {
-      f_expr->set_cast_mode(def_cast_mode);
+      f_expr->set_cast_mode(def_cast_mode | assignment_mode);
       f_expr->set_func_name(ObString::make_string(N_COLUMN_CONV));
       f_expr->set_data_type(dest_type);
       f_expr->set_expr_type(T_FUN_COLUMN_CONV);
@@ -3486,6 +2899,17 @@ int ObRawExprUtils::build_const_number_expr(ObRawExprFactory &expr_factory,
     expr = c_expr;
   }
   return ret;
+}
+
+int ObRawExprUtils::build_zero_date_expr(ObRawExprFactory &factory, ObObjType type, ObConstRawExpr *&expr)
+{
+  switch (type) {
+    case ObDateType: return build_const_date_expr(factory, ObTimeConverter::ZERO_DATE, expr);
+    case ObDateTimeType: return build_const_datetime_expr(factory, ObTimeConverter::ZERO_DATETIME, expr);
+    case ObMySQLDateType: return build_const_mysql_date_expr(factory, ObTimeConverter::MYSQL_ZERO_DATE, expr);
+    case ObMySQLDateTimeType: return build_const_mysql_datetime_expr(factory, ObTimeConverter::MYSQL_ZERO_DATETIME, expr);
+    default: return OB_INVALID_ARGUMENT;
+  }
 }
 
 int ObRawExprUtils::build_const_datetime_expr(ObRawExprFactory &expr_factory,
@@ -6073,6 +5497,24 @@ int ObRawExprUtils::build_inner_row_cmp_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 // This function will only be called in pl, it will set the invocation mode of ObRawExpr, used to distinguish whether it is called in pl or sql
+int ObRawExprUtils::set_control_cast_warnings(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  CK (OB_NOT_NULL(expr));
+  for (int64_t i = 0; OB_SUCC(ret) && i < expr->get_param_count(); ++i) {
+    OZ (SMART_CALL(set_control_cast_warnings(expr->get_param_expr(i))));
+  }
+  if (OB_SUCC(ret)) {
+    if (T_FUN_SYS_CAST == expr->get_expr_type()) {
+      expr->set_cast_mode(expr->get_cast_mode() | CM_WARN_ON_FAIL);
+    } else if (T_FUN_SUBQUERY == expr->get_expr_type()) {
+      ObPlQueryRefRawExpr *subquery_expr = static_cast<ObPlQueryRefRawExpr *>(expr);
+      subquery_expr->set_ignore_fail();
+    }
+  }
+  return ret;
+}
+
 int ObRawExprUtils::set_call_in_pl(ObRawExpr *&raw_expr)
 {
   int ret = OB_SUCCESS;
@@ -6112,39 +5554,7 @@ int ObRawExprUtils::get_real_expr_without_generated_column(
   return ret;
 }
 
-bool ObRawExprUtils::is_new_old_column_ref(const peg::Node &node)
-{
-  if (node.kind() != peg::NodeKind::Column || peg::name_is_wildcard(node)) return false;
-  const auto parts = peg::name_parts(node);
-  if (parts.size() != 2) return false;
-  const auto qualifier = parts[0].text();
-  return qualifier.size() >= 3
-      && (0 == STRNCASECMP(syntax_text(qualifier).ptr(), "NEW", 3) || 0 == STRNCASECMP(syntax_text(qualifier).ptr(), "OLD", 3));
-}
 
-int ObRawExprUtils::resolve_trigger_column_name(const peg::Node &node,
-                                                const TgTimingEvent timing,
-                                                ObIAllocator &allocator,
-                                                ObQualifiedName &name)
-{
-  int ret = OB_SUCCESS;
-  const auto parts = peg::name_parts(node);
-  const bool new_row = 0 == STRNCASECMP(syntax_text(parts[0].text()).ptr(), "NEW", 3);
-  if (new_row && (timing == TgTimingEvent::TG_BEFORE_DELETE || timing == TgTimingEvent::TG_AFTER_DELETE)) {
-    ret = OB_ERR_TRIGGER_NO_SUCH_ROW;
-    LOG_USER_ERROR(OB_ERR_TRIGGER_NO_SUCH_ROW, "NEW", "DELETE");
-  } else if (!new_row && (timing == TgTimingEvent::TG_BEFORE_INSERT || timing == TgTimingEvent::TG_AFTER_INSERT)) {
-    ret = OB_ERR_TRIGGER_NO_SUCH_ROW;
-    LOG_USER_ERROR(OB_ERR_TRIGGER_NO_SUCH_ROW, "OLD", "INSERT");
-  }
-  for (const auto &part : parts) {
-    ObString text;
-    const auto part_text = part.text();
-    OZ(ob_write_string(allocator, syntax_text(part_text), text));
-    OZ(name.access_idents_.push_back(ObObjAccessIdent(text, OB_INVALID_INDEX)));
-  }
-  return ret;
-}
 
 const ObRawExpr *ObRawExprUtils::skip_implicit_cast(const ObRawExpr *e)
 {
@@ -6350,36 +5760,57 @@ bool ObRawExprUtils::decimal_int_need_cast(const ObPrecision src_p, const ObScal
   return bret;
 }
 
-int ObRawExprUtils::check_is_valid_generated_col(ObRawExpr *expr, ObIAllocator &allocator) {
-  int ret = OB_SUCCESS;
-  ObList<ObRawExpr *, ObIAllocator> expr_queue(allocator);
-  ObRawExpr *cur_expr = NULL;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(expr_queue.push_back(expr))) {
-  } else {
-    while (OB_SUCC(ret) && expr_queue.size() > 0) {
-      if (OB_FAIL(expr_queue.pop_front(cur_expr))) {
-      } else if (cur_expr->is_sys_func_expr()) {
-        ObSysFunRawExpr *sys_expr = static_cast<ObSysFunRawExpr *>(cur_expr);
-        const ObExprOperator *op = sys_expr->get_op();
-        bool is_valid = false;
-        if (OB_ISNULL(op)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(op->is_valid_for_generated_column(sys_expr, sys_expr->get_param_exprs(), is_valid))) {
-        } else if (!is_valid) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-        }
-      }
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < cur_expr->get_param_count(); ++i) {
-          if (OB_FAIL(expr_queue.push_back(cur_expr->get_param_expr(i)))) {
-          }
-        }
-      }
-    }
+namespace command
+{
+struct GeneratedOperatorTreeReader
+{
+  ObRawExpr *root;
+};
+
+ObRawExpr *generated_operator_root(const GeneratedOperatorTreeReader &reader) noexcept
+{
+  return reader.root;
+}
+
+ObRawExpr *read_generated_operator_child(ObRawExpr *expr, size_t slot) noexcept
+{
+  const int64_t count = expr->get_param_count();
+  return count > 0 && slot < static_cast<size_t>(count) ? expr->get_param_expr(slot) : nullptr;
+}
+
+GeneratedPurityResult read_generated_operator_policy(ObRawExpr *expr) noexcept
+{
+  if (!expr->is_sys_func_expr()) {
+    return {OB_ERR_UNEXPECTED, false};
   }
-  return ret;
+  auto *function = static_cast<ObSysFunRawExpr *>(expr);
+  const auto *op = function->get_op();
+  if (op == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  bool allowed = false;
+  const int code = op->is_valid_for_generated_column(function, function->get_param_exprs(), allowed);
+  return {code, allowed};
+}
+} // namespace command
+
+int ObRawExprUtils::check_is_valid_generated_col(ObRawExpr *expr)
+{
+  using namespace command;
+  GeneratedOperatorTreeReader reader{expr};
+  const auto result = check_generated_expression_operators(reader);
+  switch (result.status) {
+    case DdlDeterminismStatus::Allowed:
+      return OB_SUCCESS;
+    case DdlDeterminismStatus::ServiceError:
+      return result.code;
+    case DdlDeterminismStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case DdlDeterminismStatus::GeneratedColumn:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
 }
 
 bool ObRawExprUtils::is_column_ref_skip_implicit_cast(const ObRawExpr *expr)
@@ -6410,6 +5841,27 @@ int ObRawExprUtils::extract_match_against_filters(const ObIArray<ObRawExpr *> &f
       if (OB_FAIL(add_var_to_array_no_dup(match_filters, expr))) {
       }
     } else if (OB_FAIL(add_var_to_array_no_dup(other_filters, expr))) {
+    }
+  }
+  return ret;
+}
+
+int ObRawExprUtils::build_match_score(ObRawExprFactory &factory,
+                                      const ObIArray<ObMatchFunRawExpr *> *matches, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  if (matches == nullptr || matches->empty()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The position of score() is");
+  } else if (!matches->at(0)->is_es_match()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The score with match agaisnt is");
+  } else {
+    expr = matches->at(0);
+    for (int64_t i = 1; OB_SUCC(ret) && i < matches->count(); ++i) {
+      ObOpRawExpr *sum = nullptr;
+      OZ(build_add_expr(factory, matches->at(i), expr, sum));
+      OX(expr = sum);
     }
   }
   return ret;

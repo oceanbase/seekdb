@@ -1,0 +1,102 @@
+CREATE TABLE seed_floor (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=12.9;
+INSERT INTO seed_floor VALUES (),();
+SELECT id FROM seed_floor ORDER BY id;
+id
+12
+13
+ALTER TABLE seed_floor AUTO_INCREMENT=34.9;
+INSERT INTO seed_floor VALUES ();
+SELECT id FROM seed_floor ORDER BY id;
+id
+12
+13
+34
+CREATE TABLE seed_fraction_only (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=.5;
+ERROR HY000: Incorrect integer value
+CREATE TABLE seed_trailing_dot (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=23.;
+SHOW CREATE TABLE seed_trailing_dot;
+Table	Create Table
+seed_trailing_dot	CREATE TABLE `seed_trailing_dot` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 23 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE seed_limit (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=18446744073709551615;
+SHOW CREATE TABLE seed_limit;
+Table	Create Table
+seed_limit	CREATE TABLE `seed_limit` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 18446744073709551615 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE seed_overflow (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=18446744073709551616;
+SHOW CREATE TABLE seed_overflow;
+Table	Create Table
+seed_overflow	CREATE TABLE `seed_overflow` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 18446744073709551615 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE seed_floor AUTO_INCREMENT=.5;
+ERROR HY000: Incorrect integer value
+CREATE TABLE seed_zero (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=0;
+SHOW CREATE TABLE seed_zero;
+Table	Create Table
+seed_zero	CREATE TABLE `seed_zero` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE seed_negative (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY) AUTO_INCREMENT=-1;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '-1' at line 1
+DROP TABLE IF EXISTS seed_floor,seed_fraction_only,seed_trailing_dot,seed_limit,seed_overflow,seed_zero,seed_negative;
+Warnings:
+Note	1051	Unknown table 'test.seed_fraction_only'
+Note	1051	Unknown table 'test.seed_negative'
+CREATE TABLE chunk_inline (id INT PRIMARY KEY, doc JSON CHUNK '16KB');
+CREATE TABLE chunk_options (id INT PRIMARY KEY, doc JSON) JSON(doc) STORE AS (CHUNK '1K' CHUNK 7);
+SHOW CREATE TABLE chunk_inline;
+Table	Create Table
+chunk_inline	CREATE TABLE `chunk_inline` (
+  `id` int(11) NOT NULL,
+  `doc` json DEFAULT NULL CHUNK '16KB',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SHOW CREATE TABLE chunk_options;
+Table	Create Table
+chunk_options	CREATE TABLE `chunk_options` (
+  `id` int(11) NOT NULL,
+  `doc` json DEFAULT NULL CHUNK '7KB',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO chunk_inline VALUES (1, JSON_OBJECT('k', 2));
+SELECT JSON_EXTRACT(doc, '$.k') FROM chunk_inline;
+JSON_EXTRACT(doc, '$.k')
+2
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON CHUNK 0);
+ERROR HY000: Incorrect arguments to invalid CHUNK LOB storage option value
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON CHUNK 257);
+ERROR HY000: Incorrect arguments to invalid CHUNK LOB storage option value
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON CHUNK '16MiB');
+ERROR HY000: Invalid argument
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON CHUNK '');
+ERROR HY000: Invalid argument
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON CHUNK 18446744073709551616);
+ERROR HY000: CHUNK requires an unsigned integer
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc INT CHUNK 16);
+ERROR 0A000: chunk size column attribute only supported for json, others not supported
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc INT) JSON(doc) STORE AS (CHUNK 16);
+ERROR HY000: Invalid argument
+CREATE TABLE chunk_bad (id INT PRIMARY KEY, doc JSON) JSON(missing) STORE AS (CHUNK 16);
+ERROR HY000: Invalid argument
+ALTER TABLE chunk_inline ADD COLUMN new_doc JSON CHUNK '8k';
+ALTER TABLE chunk_inline ADD COLUMN another_doc JSON, JSON(another_doc) STORE AS (CHUNK 16);
+ALTER TABLE chunk_inline MODIFY COLUMN doc JSON CHUNK '32kb';
+ALTER TABLE chunk_inline JSON(doc) STORE AS (CHUNK 16);
+ERROR HY000: Invalid argument
+SHOW CREATE TABLE chunk_inline;
+Table	Create Table
+chunk_inline	CREATE TABLE `chunk_inline` (
+  `id` int(11) NOT NULL,
+  `doc` json DEFAULT NULL CHUNK '32KB',
+  `new_doc` json DEFAULT NULL CHUNK '8KB',
+  `another_doc` json DEFAULT NULL CHUNK '16KB',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE chunk_inline, chunk_options;

@@ -34,46 +34,6 @@ namespace share
 OB_SERIALIZE_MEMBER(ObFreezeInfo, frozen_scn_,
                     schema_version_, data_version_);
 
-int ObFreezeInfoProxy::get_freeze_info(
-    ObISQLClient &sql_proxy,
-    const SCN &frozen_scn,
-    ObFreezeInfo &frozen_status)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!frozen_scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = nullptr;
-      if (frozen_scn == SCN::min_scn()) {
-        if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s ORDER BY frozen_scn DESC LIMIT 1",
-            OB_ALL_FREEZE_INFO_TNAME))) {
-        }
-      } else {
-        if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn = %" PRIu64 "",
-            OB_ALL_FREEZE_INFO_TNAME, frozen_scn.get_val_for_inner_table_field()))) {
-        }
-      }
-
-      int tmp_ret = OB_SUCCESS;
-      if (FAILEDx(sql_proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-      } else if (OB_FAIL(construct_frozen_status_(*result, frozen_status))) {
-      } else if (OB_ITER_END != (tmp_ret = result->next())) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("get more row than one", KR(ret), KR(tmp_ret));
-      } else if (!frozen_status.is_valid()) {
-        ret = OB_ENTRY_NOT_EXIST;
-        LOG_ERROR("fail to find freeze info", KR(ret), K(frozen_scn));
-      }
-    }
-  }
-  return ret;
-}
-
 int ObFreezeInfoProxy::get_all_freeze_info(
     ObISQLClient &sql_proxy,
     ObIArray<ObFreezeInfo> &frozen_statuses)
@@ -104,73 +64,6 @@ int ObFreezeInfoProxy::get_all_freeze_info(
       }
     }
   }
-  return ret;
-}
-
-int ObFreezeInfoProxy::get_freeze_info_larger_or_equal_than(
-    ObISQLClient &sql_proxy,
-    const SCN &frozen_scn,
-    ObIArray<ObFreezeInfo> &frozen_statuses)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = nullptr;
-    const uint64_t frozen_scn_val = frozen_scn.get_val_for_inner_table_field();
-    if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn >= %" PRIu64 " ORDER BY frozen_scn",
-        OB_ALL_FREEZE_INFO_TNAME, frozen_scn_val))) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      while (OB_SUCC(ret)) {
-        ObFreezeInfo frozen_status;
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END != ret) {
-          }
-        } else if (OB_FAIL(construct_frozen_status_(*result, frozen_status))) {
-        } else if (OB_UNLIKELY(!frozen_status.is_valid())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(frozen_statuses.push_back(frozen_status))) {
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-  LOG_INFO("finish load_freeze_info", KR(ret), K(sql));
-  return ret;
-}
-
-
-int ObFreezeInfoProxy::get_max_frozen_scn_smaller_or_equal_than(
-    ObISQLClient &sql_proxy,
-    const SCN &compaction_scn,
-    SCN &max_frozen_scn)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  if (OB_UNLIKELY(!compaction_scn.is_valid() || (compaction_scn < SCN::base_scn()))) {
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = nullptr;
-      const uint64_t compaction_scn_val = compaction_scn.get_val_for_inner_table_field();
-      if (OB_FAIL(sql.assign_fmt("SELECT MAX(frozen_scn) as value FROM %s WHERE frozen_scn <= %" PRIu64 "",
-          OB_ALL_FREEZE_INFO_TNAME, compaction_scn_val))) {
-      } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-      } else {
-        uint64_t max_frozen_scn_val = UINT64_MAX;
-        EXTRACT_UINT_FIELD_MYSQL(*result, "value", max_frozen_scn_val, uint64_t);
-        if (FAILEDx(max_frozen_scn.convert_for_inner_table_field(max_frozen_scn_val))) {
-        }
-      }
-    }
-  }
-  LOG_INFO("finish to get freeze_info", KR(ret), K(sql));
   return ret;
 }
 

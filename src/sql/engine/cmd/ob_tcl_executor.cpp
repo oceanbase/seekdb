@@ -75,7 +75,7 @@ int ObCreateSavePointExecutor::execute(ObExecContext &ctx,
       ac = true;
     }
     // sync commit trans, it should fast because of tx is clean
-    if (ac && OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, false, NULL))) {
+    if (ac && OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, false))) {
       // overwrite ret
       LOG_WARN("auto commit transaction fail", K(ret), KPC(session));
     }

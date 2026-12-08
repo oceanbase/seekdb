@@ -16,17 +16,20 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include <inttypes.h>
 #include "ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_publish_signal.h"
 #include "share/rc/ob_context.h"  // CREATE_WITH_TEMP_ENTITY_P/RESOURCE_OWNER(previously hidden behind a transitive include)
+#include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"  // previously hidden behind the ob_server.h include chain,make the dependency explicit
 #include "share/ob_rpc_struct.h"
 #include "share/ob_share_util.h"
 #include "share/config/ob_server_config.h"
 #include "lib/atomic/atomic128.h"  // types::uint128_t/LOAD128/CAS128, previously hidden behind the ob_service.h include chain, make the dependency explicit
 #include "lib/stat/ob_diagnostic_info_guard.h"  // ObASHSetInnerSqlWaitGuard, previously hidden behind the same include chain, make the dependency explicit
+#include "lib/statistic_event/ob_stat_event.h"
 #ifdef __APPLE__
 #include <unistd.h> // For useconds_t on macOS
 #endif
@@ -41,6 +44,47 @@ namespace share
 {
 namespace schema
 {
+CatalogPublicationSignal::CatalogPublicationSignal() noexcept
+    : state_(table_access::new_publication_epoch())
+{}
+
+CatalogPublicationSignal::~CatalogPublicationSignal() = default;
+
+int CatalogPublicationSignal::init() noexcept
+{
+  return state_->open();
+}
+
+void CatalogPublicationSignal::destroy() noexcept
+{
+  state_->close();
+}
+
+bool CatalogPublicationSignal::is_inited() const noexcept
+{
+  return state_->is_open();
+}
+
+int64_t CatalogPublicationSignal::current_epoch() const noexcept
+{
+  return state_->current();
+}
+
+void CatalogPublicationSignal::notify_schema_published() noexcept
+{
+  state_->advance();
+}
+
+void CatalogPublicationSignal::wake_waiters() noexcept
+{
+  state_->advance();
+}
+
+int CatalogPublicationSignal::wait_after(int64_t &observed_epoch, uint64_t timeout_ms) noexcept
+{
+  return state_->wait_after(observed_epoch, timeout_ms);
+}
+
 // Defined in observer/omt/ob_server_runtime_controller.cpp from the schema-slot configuration.
 int64_t get_max_schema_slot_num_for_add_schema(const int64_t default_val);
 
@@ -396,10 +440,23 @@ int ObMultiVersionSchemaService::get_schema(const ObSchemaMgr *mgr,
 
       // 2. Query inner table
       if (OB_SUCC(ret) && !not_exist && !has_hit) {
+        const ObSimpleTableSchemaV2 *published_table = nullptr;
+        // The pinned manager loaded this table version from the local catalog.
+        // An independent global-stat lookup cannot validate it more precisely.
+        const bool version_in_snapshot = TABLE_SCHEMA == schema_type
+            && nullptr != mgr
+            && schema_status == ObRefreshSchemaStatus()
+            && ObSchemaService::is_formal_version(mgr->get_schema_version())
+            && schema_version > 0 && schema_version <= mgr->get_schema_version()
+            && OB_SUCCESS == mgr->get_table_schema(schema_id, published_table)
+            && nullptr != published_table
+            && USER_TABLE == published_table->get_table_type()
+            && schema_version == published_table->get_schema_version();
         if (OB_FAIL(schema_fetcher_.fetch_schema(schema_type,
                                                  schema_status,
                                                  schema_id,
                                                  schema_version,
+                                                 version_in_snapshot,
                                                  allocator,
                                                  tmp_schema))) {
         } else if (OB_ISNULL(tmp_schema)) {
@@ -415,8 +472,7 @@ int ObMultiVersionSchemaService::get_schema(const ObSchemaMgr *mgr,
             if (OB_FAIL(ObSysTableChecker::fill_sys_index_infos(*table_schema))) {
             }
           } else if (is_lazy) {
-            if (OB_FAIL(construct_aux_infos_(
-                *sql_proxy_, schema_status, *table_schema))) {
+            if (OB_FAIL(construct_aux_infos_(*table_schema))) {
             }
           } else {
             if (OB_FAIL(add_aux_schema_from_mgr(*mgr, *table_schema, USER_INDEX))) {
@@ -645,22 +701,10 @@ int ObMultiVersionSchemaService::get_runtime_schema_guard_with_version_in_inner_
   int ret = OB_SUCCESS;
   int64_t version_in_inner_table = OB_INVALID_VERSION;
   ObRefreshSchemaStatus schema_status;
-  common::ObMySQLProxy *sql_proxy = get_sql_proxy();
-  if (OB_ISNULL(sql_proxy)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  if (OB_FAIL(ret)) {
-  } else {
-    
-    if (OB_FAIL(get_schema_version_in_inner_table(*sql_proxy, schema_status, version_in_inner_table))) {
-    } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
-      if (OB_SCHEMA_EAGAIN == ret) {
-        int t_ret = OB_SUCCESS;
-        if (OB_SUCCESS != (t_ret = refresh_and_add_schema())) {
-        } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
-        }
-      } else {
-      }
+  if (OB_FAIL(get_schema_version_in_inner_table(schema_status, version_in_inner_table))) {
+  } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
+    if (ret == OB_SCHEMA_EAGAIN && OB_SUCCESS == refresh_and_add_schema()) {
+      ret = get_runtime_schema_guard(schema_guard, version_in_inner_table);
     }
   }
   return ret;
@@ -971,7 +1015,8 @@ int ObMultiVersionSchemaService::init(
     const int64_t init_version_count,
     ObSchemaService &schema_backend,
     ObISchemaRefreshScheduler &schema_refresh_scheduler,
-    ObSchemaPublishSignal &schema_publish_signal)
+    CatalogPublicationSignal &schema_publish_signal,
+    const ObSysVariableSchema &startup_variables)
 {
   int ret = OB_SUCCESS;
 
@@ -990,7 +1035,7 @@ int ObMultiVersionSchemaService::init(
     // init sys schema struct
     init_version_cnt_ = init_version_count;
     if (OB_FAIL(init_multi_version_schema_struct())) {
-    } else if (OB_FAIL(init_system_runtime_user_schema())) {
+    } else if (OB_FAIL(init_system_runtime_user_schema(startup_variables))) {
     } else if (OB_FAIL(init_original_schema())) {
     }
   }
@@ -1011,43 +1056,26 @@ bool ObMultiVersionSchemaService::check_inner_stat() const
 }
 
 // Seed the runtime, user, and system-variable schemas used during bootstrap.
-int ObMultiVersionSchemaService::init_system_runtime_user_schema()
+int ObMultiVersionSchemaService::init_system_runtime_user_schema(
+    const ObSysVariableSchema &startup_variables)
 {
   int ret = OB_SUCCESS;
-
   ObServerRuntimeSchema runtime_schema;
-  SMART_VAR(ObSysVariableSchema, sys_variable) {
-    HEAP_VAR(ObUserInfo, sys_user) {
+  HEAP_VAR(ObUserInfo, sys_user) {
+    runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
+    sys_user.set_user_id(OB_SYS_USER_ID);
+    sys_user.set_priv_set(OB_PRIV_ALL | OB_PRIV_GRANT | OB_PRIV_BOOTSTRAP);
+    sys_user.set_schema_version(OB_CORE_SCHEMA_VERSION);
 
-
-      runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
-
-      
-      sys_user.set_user_id(OB_SYS_USER_ID);
-      sys_user.set_priv_set(OB_PRIV_ALL | OB_PRIV_GRANT | OB_PRIV_BOOTSTRAP);
-      sys_user.set_schema_version(OB_CORE_SCHEMA_VERSION);
-
-      
-      sys_variable.set_schema_version(OB_CORE_SCHEMA_VERSION);
-      sys_variable.set_name_case_mode(OB_LOWERCASE_AND_INSENSITIVE);
-
-      if (OB_FAIL(sys_variable.load_default_system_variable())) {
-      } else if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
-      } else if (OB_FAIL(sys_user.set_user_name(OB_SYS_USER_NAME))){
-      } else if (OB_FAIL(sys_user.set_host(OB_SYS_HOST_NAME))){
-      } else if (OB_FAIL(schema_cache_.put_schema(SERVER_RUNTIME_SCHEMA,
-                                                  1UL,
-                                                  runtime_schema.get_schema_version(),
-                                                  runtime_schema))) {
-      } else if (OB_FAIL(schema_cache_.put_schema(USER_SCHEMA,
-                                                  sys_user.get_user_id(),
-                                                  sys_user.get_schema_version(),
-                                                  sys_user))) {
-      } else if (OB_FAIL(schema_cache_.put_schema(SYS_VARIABLE_SCHEMA,
-                                                  1UL,
-                                                  sys_variable.get_schema_version(),
-                                                  sys_variable))) {
-      } else {}
+    if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
+    } else if (OB_FAIL(sys_user.set_user_name(OB_SYS_USER_NAME))) {
+    } else if (OB_FAIL(sys_user.set_host(OB_SYS_HOST_NAME))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(SERVER_RUNTIME_SCHEMA, 1UL,
+                                                runtime_schema.get_schema_version(), runtime_schema))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(USER_SCHEMA, sys_user.get_user_id(),
+                                                sys_user.get_schema_version(), sys_user))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(SYS_VARIABLE_SCHEMA, 1UL,
+                                                startup_variables.get_schema_version(), startup_variables))) {
     }
   }
 
@@ -1466,7 +1494,7 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
         // and it needs to be judged in the schema_refresh_mutex_lock
         // 
         int64_t baseline_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(get_baseline_schema_version(true/*auto_update*/, baseline_schema_version))) {
+        if (OB_FAIL(resolve_runtime_baseline(baseline_schema_version))) {
         } else if (baseline_schema_version < 0) {
           // still in bootstrap phase, refresh schema is not allowed
           ret = OB_OP_NOT_ALLOW;
@@ -1494,22 +1522,28 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
   return ret;
 }
 
-// Return the latest completed DDL transaction boundary at or before timestamp
-// for current change-stream readers.
-int ObMultiVersionSchemaService::get_schema_version_by_timestamp(
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t timestamp,
-    int64_t &schema_version)
+int ObMultiVersionSchemaService::publish_local_schema_refresh(
+    bool increment_sequence, int64_t &refreshed_version)
 {
   int ret = OB_SUCCESS;
-  if (timestamp <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(sql_proxy_) || OB_ISNULL(schema_service_)) {
+  int64_t version = OB_INVALID_VERSION;
+  ObSchemaService *service = get_schema_service();
+  ObRefreshSchemaInfo info;
+  bool ready = false;
+  if (OB_FAIL(get_runtime_refreshed_schema_version(version))) {
+  } else if (OB_ISNULL(service)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_schema_version_by_timestamp(
-                     *sql_proxy_, schema_status, timestamp, schema_version))) {
+  } else if (increment_sequence && OB_FAIL(service->inc_sequence_id())) {
+  } else {
+    info.set_schema_version(version);
+    info.set_sequence_id(service->get_sequence_id());
+    if (OB_FAIL(service->set_refresh_schema_info(info))) {
+    } else if (OB_FAIL(check_runtime_schema_ready(ready))) {
+    } else if (ready && OB_FAIL(set_last_refreshed_schema_info(info))) {
+    } else {
+      refreshed_version = version;
+    }
   }
-  LOG_INFO("[REFRESH_SCHEMA] get_schema_version_by_timestamp", K(ret), K(timestamp), K(schema_version));
   return ret;
 }
 
@@ -1519,53 +1553,15 @@ int ObMultiVersionSchemaService::refresh_runtime_schema(
   FLOG_INFO("[REFRESH_SCHEMA] start to refresh and add runtime schema");
   const int64_t start = ObTimeUtility::current_time();
   int ret = OB_SUCCESS;
-  bool refresh_full_schema = false;
+  int64_t baseline = OB_INVALID_VERSION;
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_ISNULL(sql_proxy_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolve_runtime_baseline(baseline))) {
   } else {
-    int64_t new_published_schema_version = OB_INVALID_VERSION;
-    ObRefreshSchemaStatus refresh_schema_status;
-    ObISQLClient &sql_client = *sql_proxy_;
-
-    // Read refresh_schema_status from the inner table.
-    refresh_schema_status.reset();
-
-    refresh_schema_status.snapshot_timestamp_ = OB_INVALID_TIMESTAMP;
-    refresh_schema_status.readable_schema_version_ = OB_INVALID_VERSION;
-
-    if (OB_SUCC(ret)) {
-      bool need_refresh = true;
-      int64_t baseline_schema_version = OB_INVALID_VERSION;
-      if (OB_FAIL(get_baseline_schema_version(true/*auto_update*/, baseline_schema_version))) {
-      } else if (FALSE_IT(refresh_full_schema = refresh_full_schema_)) {
-      } else if (!refresh_full_schema) {
-        if (OB_FAIL(get_schema_version_in_inner_table(
-            sql_client, refresh_schema_status, new_published_schema_version))) {
-        } else {
-          ObSchemaStore* schema_store = &schema_store_;
-          {
-            // The inner-table version is the version published by local DDL.
-            if (schema_store->get_refreshed_version() >= new_published_schema_version) {
-              need_refresh = false;
-            }
-          }
-        }
-      }
-
-      if (OB_SUCC(ret) && need_refresh) {
-        if (OB_FAIL(refresh_schema(refresh_schema_status, table_schemas))) {
-        }
-      }
-      int tmp_ret = OB_SUCCESS;
-      if (OB_INVALID_SCHEMA_VERSION != new_published_schema_version) {
-        if (OB_SUCCESS != (tmp_ret = set_published_schema_version(new_published_schema_version))) {
-          LOG_WARN("fail to set published schema version", KR(tmp_ret), K(new_published_schema_version));
-          ret = OB_SUCC(ret) ? tmp_ret : ret;
-        }
-      }
-    }
+    table_access::CatalogRefreshStorage storage(*this, table_schemas);
+    ret = table_access::refresh_runtime_catalog(storage);
   }
   FLOG_INFO("[REFRESH_SCHEMA] end refresh runtime schema", KR(ret),
             "cost", ObTimeUtility::current_time() - start);
@@ -2208,6 +2204,16 @@ int ObMultiVersionSchemaService::update_baseline_schema_version(
   return ret;
 }
 
+int ObMultiVersionSchemaService::resolve_runtime_baseline(int64_t &version)
+{
+  const int ret = table_access::resolve_catalog_baseline(schema_store_.get_baseline_schema_version(), version);
+  if (ret == OB_SUCCESS) {
+    schema_store_.update_baseline_schema_version(version);
+    version = schema_store_.get_baseline_schema_version();
+  }
+  return ret;
+}
+
 int ObMultiVersionSchemaService::get_baseline_schema_version(
     bool auto_update,
     int64_t &baseline_schema_version)
@@ -2218,15 +2224,13 @@ int ObMultiVersionSchemaService::get_baseline_schema_version(
   } else {
     baseline_schema_version = schema_store_.get_baseline_schema_version();
     if (OB_INVALID_VERSION == baseline_schema_version && auto_update) {
-      ObISQLClient &sql_client = *sql_proxy_;
       ObRefreshSchemaStatus schema_status;
       ObSchemaStatusProxy *schema_status_proxy = get_schema_status_proxy();
       if (OB_ISNULL(schema_status_proxy)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(schema_status_proxy->get_refresh_schema_status(schema_status))) {
       }
-      if (FAILEDx(schema_service_->get_baseline_schema_version(
-                  sql_client, schema_status, baseline_schema_version))) {
+      if (FAILEDx(read_baseline_schema_version(baseline_schema_version))) {
       } else if (baseline_schema_version < OB_INVALID_VERSION) {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("unexpected baseline schema version",
@@ -2671,3 +2675,157 @@ int ObMultiVersionSchemaService::batch_fetch_tablet_to_table_history_(const ObIA
 }//end of namespace schema
 }//end of namespace share
 }//end of namespace oceanbase
+
+namespace oceanbase::table_access
+{
+using namespace common;
+using namespace share;
+using namespace share::schema;
+
+namespace
+{
+void record_catalog_refresh(int64_t start)
+{
+  EVENT_INC(REFRESH_SCHEMA_COUNT);
+  EVENT_ADD(REFRESH_SCHEMA_TIME, ObTimeUtility::current_time() - start);
+}
+}
+
+bool CatalogRefreshStorage::needs_full_rebuild() const noexcept
+{
+  return schema_.refresh_full_schema_;
+}
+
+int32_t CatalogRefreshStorage::read_target_version(int64_t &version) const noexcept
+{
+  return read_ddl_log_version(version);
+}
+
+int64_t CatalogRefreshStorage::refreshed_version() const noexcept
+{
+  return schema_.schema_store_.get_refreshed_version();
+}
+
+int32_t CatalogRefreshStorage::check_cache() const noexcept
+{
+  if (!schema_.ObServerSchemaService::check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  return ATOMIC_LOAD(&schema_.schema_mgr_for_cache_) == nullptr ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+}
+
+int32_t CatalogRefreshStorage::apply_full() noexcept
+{
+  const int64_t start = ObTimeUtility::current_time();
+  int ret = check_cache();
+  if (ret == OB_SUCCESS) {
+    ret = schema_.refresh_full_schema(ObRefreshSchemaStatus{}, definitions_);
+    if (ret == OB_SUCCESS) {
+      schema_.refresh_full_schema_ = false;
+      schema_.refresh_full_schema_present_ = true;
+      record_catalog_refresh(start);
+    }
+  }
+  return ret;
+}
+
+int32_t CatalogRefreshStorage::begin_incremental(CatalogIncrementalState &state) const noexcept
+{
+  int ret = check_cache();
+  if (ret == OB_SUCCESS) {
+    ret = read_cache_version(state.local_version);
+  }
+  if (ret == OB_SUCCESS) {
+    state.bootstrap_floor = OB_CORE_SCHEMA_VERSION + 1;
+    ret = ObShareUtil::get_abs_timeout(ObServerSchemaService::MAX_FETCH_SCHEMA_TIMEOUT_US, state.deadline);
+  }
+  return ret;
+}
+
+int32_t CatalogRefreshStorage::check_refresh_running() const noexcept
+{
+  return schema_.check_stop();
+}
+
+int64_t CatalogRefreshStorage::refresh_clock_micros() const noexcept
+{
+  return ObTimeUtility::current_time();
+}
+
+int32_t CatalogRefreshStorage::read_catalog_versions(int64_t &core, int64_t &system) const noexcept
+{
+  auto *service = schema_.schema_service_;
+  return service == nullptr ? OB_ERR_UNEXPECTED : service->get_core_and_sys_version(core, system);
+}
+
+int32_t CatalogRefreshStorage::read_core_version(int64_t &core) const noexcept
+{
+  if (!schema_.ObServerSchemaService::check_inner_stat()) {
+    return OB_INNER_STAT_ERROR;
+  }
+  return schema_.schema_service_->get_core_version(core);
+}
+
+int32_t CatalogRefreshStorage::read_system_changes(int64_t from, int64_t through, bool &changed) const noexcept
+{
+  return schema_.check_sys_schema_change(ObRefreshSchemaStatus{}, from, through, changed);
+}
+
+int32_t CatalogRefreshStorage::apply_core_version(int64_t version) noexcept
+{
+  int64_t temporary_version = OB_INVALID_VERSION;
+  const int status = ObSchemaService::gen_core_temp_version(version, temporary_version);
+  bool changed = false;
+  return status == OB_SUCCESS ? schema_.try_fetch_publish_core_schemas(
+      ObRefreshSchemaStatus{}, version, temporary_version, changed) : status;
+}
+
+int32_t CatalogRefreshStorage::apply_system_version(int64_t version) noexcept
+{
+  int64_t temporary_version = OB_INVALID_VERSION;
+  const int status = ObSchemaService::gen_sys_temp_version(version, temporary_version);
+  bool changed = false;
+  return status == OB_SUCCESS ? schema_.try_fetch_publish_sys_schemas(
+      ObRefreshSchemaStatus{}, version, temporary_version, *schema_.sql_proxy_, changed, nullptr) : status;
+}
+
+int32_t CatalogRefreshStorage::apply_catalog_delta(int64_t from, int64_t through) noexcept
+{
+  ObSchemaMgr *cache = nullptr;
+  return schema_.apply_catalog_log_window(ObRefreshSchemaStatus{}, *schema_.sql_proxy_, from, through, cache);
+}
+
+int32_t CatalogRefreshStorage::read_cache_version(int64_t &version) const noexcept
+{
+  const auto *cache = ATOMIC_LOAD(&schema_.schema_mgr_for_cache_);
+  if (cache == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  version = cache->get_schema_version();
+  return OB_SUCCESS;
+}
+
+void CatalogRefreshStorage::restore_cache_version(int64_t version) noexcept
+{
+  auto *cache = ATOMIC_LOAD(&schema_.schema_mgr_for_cache_);
+  if (cache != nullptr) {
+    cache->set_schema_version(version);
+  } else {
+    LOG_ERROR_RET(OB_ERR_UNEXPECTED, "schema cache missing after incremental refresh failure", K(version));
+  }
+}
+
+void CatalogRefreshStorage::record_incremental_success(int64_t started_at) noexcept
+{
+  record_catalog_refresh(started_at);
+}
+
+int32_t CatalogRefreshStorage::publish_version(int64_t version) noexcept
+{
+  const int ret = schema_.set_published_schema_version(version);
+  if (ret != OB_SUCCESS) {
+    LOG_WARN("fail to set published schema version", KR(ret), K(version));
+  }
+  return ret;
+}
+} // namespace oceanbase::table_access

@@ -21,14 +21,12 @@
 #include "engine/ob_physical_plan.h"
 #include "sql/engine/expr/ob_sql_expression.h"
 #include "sql/engine/expr/ob_expr_operator.h"
-#include "sql/engine/expr/ob_expr_uuid.h"
 #include "sql/engine/expr/ob_expr_res_type_map.h"
 #include "sql/engine/expr/ob_expr_extra_info_factory.h"
 #include "sql/plan_cache/ob_plan_cache_value.h"
 #include "sql/plan_cache/ob_plan_set.h"
 #include "sql/plan_cache/ob_lib_cache_register.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
-#include "sql/ob_end_trans_callback.h"
 #include "sql/plan_cache/ob_cache_object_factory.h"
 #include "lib/alloc/ob_malloc_allocator.h"
 #include "share/object/ob_obj_cast.h"
@@ -37,23 +35,13 @@ namespace oceanbase
 {
 namespace sql
 {
-//inline void register_phy_operator_classes()
-//{
-//  ObRootTransmit *root_trans = new (std::nothrow) ObRootTransmit();
-//  delete root_trans;
-//}
-
 inline int init_sql_factories()
 {
   //**Note**, do not delete this line of log, the log is for initializing ObLog's thread-local
   //variable LogBufferMgr, to avoid new operation on this thread-local variable in jit malloc hook,
   //which leads to a circular call between malloc hook and log module.
   SQL_LOG(INFO, "init sql factories");
-  int ret = common::OB_SUCCESS;
-  ObExprOperatorFactory::register_expr_operators();
-  ObExprExtraInfoFactory::register_expr_extra_infos();
   ObLibCacheRegister::register_cache_objs();
-  //register_phy_operator_classes();
   return OB_SUCCESS;
 }
 
@@ -61,18 +49,11 @@ inline int init_sql_expr_static_var()
 {
   int ret = common::OB_SUCCESS;
   static ObArenaAllocator allocator("init_sql");
-  if (OB_FAIL(ObExprUuid::init())) {
-  } else if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
-  } else if (OB_FAIL(MOD_RESULT_TYPE_MAP.init())) {
+  if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
   } else if (OB_FAIL(ObCharset::init_charset())) {
   } else if (OB_FAIL(wide::ObDecimalIntConstValue::init_const_values(allocator))) {
   }
   return ret;
-}
-
-inline int init_sql_executor_singletons()
-{
-  return common::OB_SUCCESS;
 }
 
 inline void print_sql_stat()

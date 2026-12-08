@@ -19,6 +19,9 @@
 
 #include "lib/atomic/ob_atomic.h"
 #include "lib/lock/ob_thread_cond.h"
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access { struct PublicationEpoch; }
 
 namespace oceanbase
 {
@@ -117,6 +120,23 @@ private:
   bool is_inited_;
 
   DISALLOW_COPY_AND_ASSIGN(ObSchemaPublishSignal);
+};
+
+class CatalogPublicationSignal final
+{
+public:
+  CatalogPublicationSignal() noexcept;
+  ~CatalogPublicationSignal();
+  int init() noexcept;
+  void destroy() noexcept;
+  bool is_inited() const noexcept;
+  int64_t current_epoch() const noexcept;
+  void notify_schema_published() noexcept;
+  void wake_waiters() noexcept;
+  int wait_after(int64_t &observed_epoch, uint64_t timeout_ms) noexcept;
+
+private:
+  rust::Box<table_access::PublicationEpoch> state_;
 };
 
 } // namespace schema

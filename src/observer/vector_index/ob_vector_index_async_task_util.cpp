@@ -18,6 +18,7 @@
 #include <inttypes.h>
 
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include "ob_vector_index_async_task_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_vector_index_async_task.h"
@@ -25,6 +26,7 @@
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_hybrid_vector_refresh_task.h"
 #include "storage/access/ob_table_scan_iterator.h"
+#include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "storage/tx_storage/ob_access_service.h"
 #include "storage/ob_value_row_iterator.h"
 #include "storage/ddl/ob_direct_load_struct.h"
@@ -36,7 +38,6 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/ob_value_row_iterator.h"
 #include "observer/vector_index/ob_ivf_async_task.h"
-#include "share/config/ob_config_helper.h"
 #include "sql/das/ob_das_dml_vec_iter.h"
 
 namespace oceanbase
@@ -56,15 +57,6 @@ ObVecIndexAsyncTaskCtx::~ObVecIndexAsyncTaskCtx()
   allocator_.reset();
 }
 
-int ObAsyncTaskMapFunc::operator()(const hash::HashMapPair<common::ObTabletID, ObVecIndexAsyncTaskCtx*> &entry)
-{
-  int ret = OB_SUCCESS;
-  ObVecIndexAsyncTaskCtx* task_ctx(entry.second);
-  if (OB_FAIL(array_.push_back(task_ctx))) {
-  }
-  return ret;
-}
-
 ObVecIndexAsyncTaskOption::~ObVecIndexAsyncTaskOption()
 {
   destroy();
@@ -72,40 +64,27 @@ ObVecIndexAsyncTaskOption::~ObVecIndexAsyncTaskOption()
 
 int ObVecIndexAsyncTaskOption::init(const int64_t capacity)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(task_ctx_map_.create(capacity, mem_attr_.label_, mem_attr_.label_))) {
-  }
-  return ret;
+  UNUSED(capacity);
+  return OB_SUCCESS;
 }
 
 void ObVecIndexAsyncTaskOption::destroy()
 {
-  int ret = OB_SUCCESS;
-  FOREACH(iter, task_ctx_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObVecIndexAsyncTaskCtx *&task_ctx = iter->second;
-    if (OB_NOT_NULL(task_ctx)) {
-      allocator_.free(task_ctx);
-      task_ctx = nullptr;
-    }
-  }
-  task_ctx_map_.destroy();
+  runtime_.clear_async_tasks();
   allocator_.reset();
 }
 
-int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *task, bool &inc_new_task)
+int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id,
+                                            ObVecIndexAsyncTaskCtx *&task,
+                                            bool &inc_new_task)
 {
   int ret = OB_SUCCESS;
   inc_new_task = false;
   if (OB_ISNULL(task) || !tablet_id.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_ctx_map_.set_refactored(tablet_id, task))) {
-    if (OB_HASH_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
   } else {
-    inc_new_task = true;
+    inc_new_task = runtime_.add_async_task(tablet_id.id(), reinterpret_cast<size_t>(task));
+    task = nullptr;
   }
   return ret;
 }
@@ -113,28 +92,15 @@ int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsy
 int ObVecIndexAsyncTaskOption::del_task_ctx(ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(task_ctx_map_.erase_refactored(tablet_id))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  }
+  runtime_.remove_async_task(tablet_id.id());
   return ret;
 }
 
 int ObVecIndexAsyncTaskOption::is_task_ctx_exist(ObTabletID &tablet_id, bool &is_exist)
 {
   int ret = OB_SUCCESS;
-  ObVecIndexAsyncTaskCtx *tmp_ctx = nullptr;
   is_exist = false;
-  if (OB_FAIL(task_ctx_map_.get_refactored(tablet_id, tmp_ctx))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else {
-    is_exist = true;
-  }
+  is_exist = runtime_.contains_async_task(tablet_id.id());
   return ret;
 }
 
@@ -154,19 +120,38 @@ int ObVecIndexAsyncTaskUtil::check_task_is_cancel(ObVecIndexAsyncTaskCtx *task_c
 int ObVecIndexAsyncTaskUtil::insert_new_task(ObVecIndexTaskCtxArray &task_ctx_array)
 {
   int ret = OB_SUCCESS;
-  if (task_ctx_array.count() <= 0) {  // skip empty array
-  } else {
-    ObMySQLTransaction trans;
-    if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::batch_insert_vec_task(
-      OB_ALL_VECTOR_INDEX_TASK_TNAME, trans, task_ctx_array))) {
-    }
-    if (trans.is_started()) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-        LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-        ret = OB_SUCC(ret) ? tmp_ret : ret;
+  if (!task_ctx_array.empty()) {
+    ObArenaAllocator allocator("VecTaskRows");
+    ObSEArray<table_access::VectorTaskRecord, 10> rows;
+    for (int64_t i = 0; OB_SUCC(ret) && i < task_ctx_array.count(); ++i) {
+      const auto *ctx = task_ctx_array.at(i);
+      if (OB_ISNULL(ctx)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        const auto &task = ctx->task_status_;
+        char trace_buffer[OB_MAX_TRACE_ID_BUFFER_SIZE] = {};
+        const int64_t trace_length = task.trace_id_.to_string(trace_buffer, sizeof(trace_buffer));
+        ObString trace;
+        if (OB_FAIL(ob_write_string(allocator, ObString(trace_length, trace_buffer), trace))) {
+        } else {
+          table_access::VectorTaskRecord row{};
+          row.table_id = static_cast<int64_t>(task.table_id_);
+          row.tablet_id = static_cast<int64_t>(task.tablet_id_.id());
+          row.task_id = task.task_id_;
+          row.task_type = task.task_type_;
+          row.trigger_type = task.trigger_type_;
+          row.status = task.status_;
+          row.target_scn = static_cast<int64_t>(task.target_scn_.get_val_for_sql());
+          row.ret_code = task.ret_code_;
+          row.trace = rust::Slice<const uint8_t>(
+              reinterpret_cast<const uint8_t *>(trace.ptr()), trace.length());
+          ret = rows.push_back(row);
+        }
       }
+    }
+    if (OB_SUCC(ret)) {
+      ret = table_access::insert_vector_tasks(
+          rust::Slice<const table_access::VectorTaskRecord>(rows.get_data(), rows.count()));
     }
   }
   return ret;
@@ -179,13 +164,12 @@ int ObVecIndexAsyncTaskUtil::in_active_time(
     bool& is_active_time)
 {
   int ret = OB_SUCCESS;
-  is_active_time = false;
-  ObDutyDuration duration;
-
-  rust::String duty_time = config::vector_index_optimize_duty_time();
-  if (OB_FAIL(ObDutyDurationUtil::parse(duty_time.c_str(), duration))) {
-  } else if (ObDutyDurationUtil::current_in_duration(duration)) {
-    is_active_time = true;
+  const auto window = config::vector_task_window();
+  is_active_time = window == config::VectorTaskWindow::Active;
+  if (window == config::VectorTaskWindow::Invalid) {
+    ret = OB_INVALID_CONFIG;
+  } else if (window == config::VectorTaskWindow::ClockUnavailable) {
+    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }
@@ -205,8 +189,10 @@ int64_t ObVecIndexAsyncTaskUtil::get_processing_task_cnt(ObVecIndexAsyncTaskOpti
 {
   int ret = OB_SUCCESS;
   int64_t processing_task_cnt = 0;
-  FOREACH_X(iter, task_opt.get_async_task_map(), OB_SUCC(ret)) {
-    ObVecIndexAsyncTaskCtx *task_ctx = iter->second;
+  auto tasks = task_opt.get_async_task_snapshot();
+  for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+    auto lease = tasks->get(index);
+    auto *task_ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
     if (OB_NOT_NULL(task_ctx)) {
       if (task_ctx->in_thread_pool_) {
         processing_task_cnt++;
@@ -250,53 +236,6 @@ int ObVecIndexAsyncTaskUtil::get_table_ids(ObIArray<uint64_t> &table_id_array)
     LOG_INFO("runtime schema is not ready, retry later", KR(ret));
   } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_ids_in_runtime(table_id_array))) {
-  }
-  return ret;
-}
-
-int ObVecIndexAsyncTaskUtil::clear_history_expire_task_record(const int64_t batch_size,
-    common::ObMySQLTransaction& proxy,
-    int64_t &clear_rows)
-{
-  int ret = OB_SUCCESS;
-  const int64_t now = ObTimeUtility::current_time();
-  int64_t delete_timestamp = now - ObVectorIndexHistoryTask::OB_VEC_INDEX_TASK_HISTORY_SAVE_TIME_US;
-  clear_rows = 0;
-  ObSqlString sql;
-
-  if (OB_FAIL(sql.assign_fmt("DELETE FROM %s WHERE gmt_modified < usec_to_time(%" PRId64 ") LIMIT %" PRId64 " ",
-                              share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME,
-                              delete_timestamp,
-                              batch_size))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), clear_rows))) {
-  } else {
-  }
-  return ret;
-}
-
-// move finish task to history table no matter task is succ or failed
-int ObVecIndexAsyncTaskUtil::move_task_to_history_table(
-    const int64_t batch_size,
-    common::ObMySQLTransaction& proxy,
-    int64_t &move_rows)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  int64_t insert_rows = 0;
-  int64_t delete_rows = 0;
-
-  if (OB_FAIL(sql.assign_fmt("REPLACE INTO %s SELECT * FROM %s WHERE status = 3 ORDER BY gmt_create LIMIT %" PRId64 "",
-              share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME,
-              share::OB_ALL_VECTOR_INDEX_TASK_TNAME,
-              batch_size))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), insert_rows))) {
-  } else if (OB_FAIL(sql.assign_fmt("DELETE FROM %s"
-          " WHERE status = 3 AND gmt_modified <= (SELECT gmt_modified FROM %s ORDER BY gmt_modified desc LIMIT 1)",
-          share::OB_ALL_VECTOR_INDEX_TASK_TNAME,
-          share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), delete_rows))) {
-  } else {
-    move_rows = delete_rows;
   }
   return ret;
 }
@@ -434,175 +373,83 @@ int ObVecIndexAsyncTaskUtil::update_vec_task(
 }
 
 
-int ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(
-    const char* tname,
-    const bool for_update /*false*/,
-    const ObVecIndexFieldArray &filters,
-    ObLS *ls, /* null means get all global tasks */
-    common::ObISQLClient &proxy,
-    ObVecIndexAsyncTaskOption &async_task_opt)
+namespace
 {
-  int ret = OB_SUCCESS;
-  const bool is_read_global_task = OB_ISNULL(ls);
-  ObSqlString sql;
-
-  if (OB_FAIL(construct_read_task_sql(tname, for_update, is_read_global_task, filters, proxy, sql))) {
-  } else {
-    ObIAllocator *allocator = async_task_opt.get_allocator();
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sqlclient::ObMySQLResult* result = nullptr;
-      if (OB_FAIL(proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        while (OB_SUCC(ret)) {
-          if (OB_FAIL(result->next())) {
-          } else {
-            ObVecIndexTaskStatus task_result;
-            if (OB_FAIL(extract_one_task_sql_result(result, task_result))) {
-            } else {
-              ObTabletHandle unused_tablet_handle;
-              ObTabletID tablet_id(task_result.tablet_id_);
-              bool inc_new_task = false;
-              bool need_resumed = true;
-              if (is_read_global_task) { // global tasks are not filtered by LS tablet ownership
-              } else if (OB_FAIL(ls->get_tablet_svr()->get_tablet(tablet_id, unused_tablet_handle))) {
-                need_resumed = false;
-                if (OB_TABLET_NOT_EXIST != ret) {
-                } else {
-                  ret = OB_SUCCESS; // continue
-                }
-              }
-
-              if (OB_FAIL(ret)) {
-              } else if (task_result.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_INDEX_IVF_LOAD || 
-                         task_result.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_INDEX_IVF_CLEAN) {
-                need_resumed = false;
-              }
-
-              LOG_INFO("resume task", K(ret), K(need_resumed), K(is_read_global_task), K(task_result));
-              if (OB_FAIL(ret) || !need_resumed) {  // skip
-              } else if (task_result.status_ != ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_FINISH) { // resume not finish task
-                ObVecIndexAsyncTaskCtx *task_ctx = nullptr;
-                char *task_ctx_buf = nullptr;
-                if (task_result.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING) {
-                  task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObHybridVectorRefreshTaskCtx)));
-                } else {
-                  task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObVecIndexAsyncTaskCtx)));
-                }
-                if (OB_ISNULL(task_ctx_buf)) {
-                  ret = OB_ALLOCATE_MEMORY_FAILED;
-                } else if (task_result.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING && OB_FALSE_IT(task_ctx = new(task_ctx_buf) ObHybridVectorRefreshTaskCtx())) {
-                } else if (task_result.task_type_ != ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING && OB_FALSE_IT(task_ctx = new(task_ctx_buf) ObVecIndexAsyncTaskCtx())) {
-                } else if (OB_FALSE_IT(task_ctx->task_status_ = task_result)) {
-                } else if (OB_FALSE_IT(task_ctx->task_status_.status_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE)) {
-                } else if (OB_FAIL(async_task_opt.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-                } else if (inc_new_task) {
-                  LOG_INFO("resume task succ", KPC(task_ctx));
-                }
-                // free on failed
-                if (OB_FAIL(ret) || !inc_new_task) {
-                  if (OB_NOT_NULL(task_ctx)) {
-                    task_ctx->~ObVecIndexAsyncTaskCtx();
-                    allocator->free(task_ctx);
-                    task_ctx = nullptr;
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-      }
-    }
+int decode_vector_task(const table_access::VectorTaskRecord &row, ObVecIndexTaskStatus &task)
+{
+  task.table_id_ = row.table_id;
+  task.tablet_id_ = row.tablet_id;
+  task.task_id_ = row.task_id;
+  task.task_type_ = row.task_type;
+  task.trigger_type_ = row.trigger_type;
+  task.status_ = row.status;
+  task.target_scn_.convert_for_sql(row.target_scn);
+  task.ret_code_ = row.ret_code;
+  char trace[OB_MAX_TRACE_ID_BUFFER_SIZE] = {};
+  if (row.trace.size() >= sizeof(trace)) {
+    return OB_SIZE_OVERFLOW;
   }
-
-  return ret;
+  if (!row.trace.empty()) {
+    MEMCPY(trace, row.trace.data(), row.trace.size());
+  }
+  return task.trace_id_.parse_from_buf(trace);
 }
 
-int ObVecIndexAsyncTaskUtil::construct_read_task_sql(const char *tname,
-    const bool for_update /* select for update*/,
-    const bool is_read_global_task,
-    const ObVecIndexFieldArray &filters,
-    common::ObISQLClient& proxy,
-    ObSqlString &sql)
+int restore_vector_task(ObLS *ls, ObVecIndexAsyncTaskOption &tasks, const table_access::VectorTaskRecord &row)
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s", tname))) {
+  ObVecIndexTaskStatus task;
+  int ret = decode_vector_task(row, task);
+  if (ret != OB_SUCCESS) {
+    return ret;
   }
-  for (size_t i = 0; OB_SUCC(ret) && i < filters.count(); ++i) {
-    const ObVecIndexTaskStatusField &field = filters.at(i);
-    if (OB_FAIL(sql.append_fmt("%s%s = ",
-                               0 == i ? " WHERE " : " AND ",
-                               field.field_name_.ptr()))) {
-    } else if (field.type_ == ObVecIndexTaskStatusField::INT_TYPE) {
-      if (OB_FAIL(sql.append_fmt("%" PRId64 "", field.data_.int_))) {
-      }
-    } else if (field.type_ == ObVecIndexTaskStatusField::UINT_TYPE) {
-      if (OB_FAIL(sql.append_fmt("%" PRId64 "", field.data_.uint_))) {
-      }
-    } else if (field.type_ == ObVecIndexTaskStatusField::STRING_TYPE) {
-      if (OB_FAIL(sql.append_fmt("%s", field.data_.str_.ptr()))) {
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
+  ObTabletHandle tablet;
+  if (ls != nullptr) {
+    ret = ls->get_tablet_svr()->get_tablet(task.tablet_id_, tablet);
+    if (ret != OB_SUCCESS) {
+      return ret == OB_TABLET_NOT_EXIST ? OB_SUCCESS : ret;
     }
   }
-  if (OB_SUCC(ret)) {
-    // 1. Global async task: tablet_id == -1;
-    // 2. LS async task: tablet_id != -1;
-    const char *predicate_prefix = filters.empty() ? " WHERE " : " AND ";
-    if (is_read_global_task) {
-      if (OB_FAIL(sql.append_fmt("%stablet_id == -1 ", predicate_prefix))) {
-      }
-    } else {
-      if (OB_FAIL(sql.append_fmt("%stablet_id != -1 ", predicate_prefix))) {
-      }
-    }
+  if (task.task_type_ == OB_VECTOR_ASYNC_INDEX_IVF_LOAD || task.task_type_ == OB_VECTOR_ASYNC_INDEX_IVF_CLEAN ||
+      task.status_ == OB_VECTOR_ASYNC_TASK_FINISH) {
+    return OB_SUCCESS;
   }
-  if (OB_SUCC(ret) && for_update) {
-    if (OB_FAIL(sql.append_fmt(" for update"))) {
-    }
+  const bool hybrid = task.task_type_ == OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING;
+  // The Rust registry releases every consumed context with ob_free, even
+  // when it rejects a duplicate tablet key.
+  ObVecIndexAsyncTaskCtx *ctx = hybrid
+      ? OB_NEW(ObHybridVectorRefreshTaskCtx, "VecIdxATaskCtx")
+      : OB_NEW(ObVecIndexAsyncTaskCtx, "VecIdxATaskCtx");
+  if (ctx == nullptr) {
+    return OB_ALLOCATE_MEMORY_FAILED;
   }
-
+  ctx->ls_ = ls;
+  ctx->task_status_ = task;
+  ctx->task_status_.status_ = OB_VECTOR_ASYNC_TASK_PREPARE;
+  bool inserted = false;
+  ret = tasks.add_task_ctx(task.tablet_id_, ctx, inserted);
+  if (ctx != nullptr) {
+    ctx->~ObVecIndexAsyncTaskCtx();
+    ob_free(ctx);
+  } else if (inserted) {
+    LOG_INFO("resume task succ", K(task));
+  }
   return ret;
 }
+} // namespace
 
-int ObVecIndexAsyncTaskUtil::extract_one_task_sql_result(
-    sqlclient::ObMySQLResult* result, ObVecIndexTaskStatus &task)
+int ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(bool startup, ObLS *ls, ObVecIndexAsyncTaskOption &tasks)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(result)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t target_scn = 0;
-    
-    EXTRACT_INT_FIELD_MYSQL(*result, "table_id", task.table_id_, uint64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "tablet_id", task.tablet_id_, uint64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "task_id", task.task_id_, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "task_type", task.task_type_, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "trigger_type", task.trigger_type_, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "status", task.status_, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "target_scn", target_scn, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(*result, "ret_code", task.ret_code_, int64_t);
-    task.target_scn_.convert_for_sql(target_scn);
-    if (OB_SUCC(ret)) {
-      int64_t real_length = 0;
-      char trace_id_buf[OB_MAX_TRACE_ID_BUFFER_SIZE] = {'\0'};
-      common::ObCurTraceId::TraceId trace_id;
-      EXTRACT_STRBUF_FIELD_MYSQL(*result, "trace_id", trace_id_buf, sizeof(trace_id_buf), real_length);
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(trace_id.parse_from_buf(trace_id_buf))) {
-        } else {
-          task.trace_id_.set(trace_id.get());
-        }
-      }
-    }
-  }
-  return ret;
+  table_access::VectorTaskSink sink([&](const auto &row) { return restore_vector_task(ls, tasks, row); });
+  return table_access::resume_vector_tasks(ls == nullptr, startup, sink);
+}
+
+int ObVecIndexAsyncTaskUtil::find_finished_task(int64_t task_id, bool &found)
+{
+  table_access::VectorTaskSink sink([](const auto &row) {
+    ObVecIndexTaskStatus task;
+    return decode_vector_task(row, task);
+  });
+  return table_access::find_vector_task_history(task_id, sink, found);
 }
 
 int ObVecIndexAsyncTaskUtil::add_sys_task(ObVecIndexAsyncTaskCtx *task)
@@ -746,94 +593,54 @@ void ObVecIndexAsyncTaskHandler::destroy()
   LOG_INFO("vector index async task handler finish to destroy");
 }
 
-int ObVecIndexAsyncTaskHandler::push_task(
-    ObVecIndexAsyncTaskCtx *ctx,
-    ObIAllocator *allocator)
+int ObVecIndexAsyncTaskHandler::push_task(rust::Box<vector_engine::VectorAsyncTaskLease> lease)
 {
   int ret = OB_SUCCESS;
-  LOG_INFO("push back async task to thread pool", K(allocator), K(ctx->task_status_.tablet_id_), K(ctx->task_status_.task_id_));
+  auto *ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
+  ObVecIndexIAsyncTask *work = nullptr;
+  ObHybridVectorRefreshTask *hybrid = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_ISNULL(ctx) || OB_ISNULL(allocator))) {
+  } else if (OB_ISNULL(ctx)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (ctx->task_status_.status_ != ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE) {   // skip not PREPARE status task
-  } else if (ctx->task_status_.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_INDEX_OPTINAL) {
-    ObVecIndexAsyncTask *async_task = nullptr;
-    if (OB_ISNULL(async_task = static_cast<ObVecIndexAsyncTask *>(allocator->alloc(sizeof(ObVecIndexAsyncTask))))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(async_task = new (async_task) ObVecIndexAsyncTask())) {
-    } else if (OB_FAIL(async_task->init(ctx->task_status_.task_type_, ctx))) {
-    } else if (OB_FAIL(common::ObSimpleThreadPool::push(async_task))) {
-    } else {
-      // !!!! inc async task ref cnt;
-    }
-    // free memory
-    if (OB_FAIL(ret) && OB_NOT_NULL(async_task)) {
-      async_task->~ObVecIndexAsyncTask();
-      allocator->free(async_task);  // arena need free? no
-      async_task = nullptr;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_NOT_NULL(async_task)) {
-      update_processing_task_count(true);
-    }
-  } else if (ctx->task_status_.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING) {
-    ObHybridVectorRefreshTask *task = nullptr;
-    if (OB_ISNULL(task = static_cast<ObHybridVectorRefreshTask *>(allocator->alloc(sizeof(ObHybridVectorRefreshTask))))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(task = new (task) ObHybridVectorRefreshTask())) {
-    } else if (OB_FAIL(task->init(ctx->task_status_.task_type_, ctx))) {
-    } else if (OB_FAIL(common::ObSimpleThreadPool::push(task))) {
-    }
-    // free memory
-    if (OB_FAIL(ret) && OB_NOT_NULL(task)) {
-      task->~ObHybridVectorRefreshTask();
-      allocator->free(task);  // arena need free? no
-      task = nullptr;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_NOT_NULL(task) && 
-        (task->current_status() == ObHybridVectorRefreshTaskStatus::TASK_PREPARE || task->current_status() == ObHybridVectorRefreshTaskStatus::TASK_FINISH)) {
-      task->reset_status();
-      update_processing_task_count(true);
-    }
-  } else if (ctx->task_status_.task_type_ == OB_VECTOR_ASYNC_INDEX_IVF_LOAD
-          || ctx->task_status_.task_type_ == OB_VECTOR_ASYNC_INDEX_IVF_CLEAN) {
-    ObIvfAsyncTask *ivf_task = nullptr;
-    if (OB_ISNULL(ivf_task = OB_NEWx(ObIvfAsyncTask, allocator))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(ivf_task->init(ctx->task_status_.task_type_, ctx))) {
-    } else if (OB_FAIL(common::ObSimpleThreadPool::push(ivf_task))) {
-    } else {
-      // !!!! inc async task ref cnt;
-    }
-    // free memory
-    if (OB_FAIL(ret) && OB_NOT_NULL(ivf_task)) {
-      ivf_task->~ObIvfAsyncTask();
-      allocator->free(ivf_task);  // arena need free? no
-      ivf_task = nullptr;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_NOT_NULL(ivf_task)) {
-      update_processing_task_count(true);
-    }
+  } else if (ctx->task_status_.status_ != OB_VECTOR_ASYNC_TASK_PREPARE) {
+    // Only prepare-state tasks can enter the worker queue.
   } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObVecIndexAsyncTaskHandler::get_allocator(ObIAllocator *&allocator)
-{
-  int ret = OB_SUCCESS;
-  ObPluginVectorIndexService *vector_index_service = ::oceanbase::share::server_service<::oceanbase::share::ObPluginVectorIndexService>();
-  ObPluginVectorIndexMgr *vec_idx_mgr = nullptr;
-  if (OB_ISNULL(vector_index_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vec_idx_mgr = &vector_index_service->get_index_mgr();
-    ObVecIndexAsyncTaskOption &task_opt = vec_idx_mgr->get_async_task_opt();
-    allocator = task_opt.get_allocator();
+    const auto type = ctx->task_status_.task_type_;
+    switch (type) {
+      case OB_VECTOR_ASYNC_INDEX_OPTINAL:
+        work = OB_NEW(ObVecIndexAsyncTask, "VecIdxWork");
+        break;
+      case OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING:
+        hybrid = OB_NEW(ObHybridVectorRefreshTask, "VecIdxWork");
+        work = hybrid;
+        break;
+      case OB_VECTOR_ASYNC_INDEX_IVF_LOAD:
+      case OB_VECTOR_ASYNC_INDEX_IVF_CLEAN:
+        work = OB_NEW(ObIvfAsyncTask, "VecIdxWork");
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(work)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(work->init(type, std::move(lease)))) {
+    } else if (OB_FAIL(common::ObSimpleThreadPool::push(work))) {
+    } else if (hybrid == nullptr ||
+               hybrid->current_status() == ObHybridVectorRefreshTaskStatus::TASK_PREPARE ||
+               hybrid->current_status() == ObHybridVectorRefreshTaskStatus::TASK_FINISH) {
+      // The submitter holds the context lock until this publication completes.
+      if (hybrid != nullptr) {
+        hybrid->reset_status();
+      }
+      update_processing_task_count(true);
+    }
+    if (OB_FAIL(ret) && OB_NOT_NULL(work)) {
+      work->~ObVecIndexIAsyncTask();
+      ob_free(work);
+    }
   }
   return ret;
 }
@@ -877,47 +684,19 @@ void ObVecIndexAsyncTaskHandler::handle(void *task)
       && (async_task->get_task_type() != ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING || async_task->all_finished())) {
     update_processing_task_count(false);
   }
-  // free memory
   if (OB_NOT_NULL(async_task)) {
-    int tmp_ret = OB_SUCCESS;
-    ObIAllocator *allocator = nullptr;
     async_task->~ObVecIndexIAsyncTask();
-    if (OB_TMP_FAIL(get_allocator(allocator))) {
-    } else if (OB_ISNULL(allocator)) {
-      tmp_ret = OB_ERR_UNEXPECTED;
-    } else {
-      allocator->free(async_task);
-    }
+    ob_free(async_task);
   }
 }
 
 void ObVecIndexAsyncTaskHandler::handle_drop(void *task)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(task)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // thread has set stop.
-    ObVecIndexAsyncTask *async_task = nullptr;
-    async_task = static_cast<ObVecIndexAsyncTask *>(task);
-    LOG_INFO("finish ObVecIndexAsyncTaskHandler::handle_drop", KPC(async_task));
-    if (OB_NOT_NULL(async_task)) {
-      update_processing_task_count(false);
-    }
-    if (OB_NOT_NULL(async_task)) {
-      int tmp_ret = OB_SUCCESS;
-      ObIAllocator *allocator = nullptr;
-      async_task->~ObVecIndexAsyncTask();
-      if (OB_TMP_FAIL(get_allocator(allocator))) {
-      } else if (OB_ISNULL(allocator)) {
-        tmp_ret = OB_ERR_UNEXPECTED;
-      } else {
-        allocator->free(async_task);
-      }
-    }
-    // !!!!! desc async task ref cnt
+  auto *work = static_cast<ObVecIndexIAsyncTask *>(task);
+  if (OB_NOT_NULL(work)) {
+    update_processing_task_count(false);
+    work->~ObVecIndexIAsyncTask();
+    ob_free(work);
   }
 }
 
@@ -940,9 +719,10 @@ void ObVecIndexAsyncTaskHandler::update_processing_task_count(const bool is_inc)
 /**************************** ObVecIndexIAsyncTask ******************************/
 int ObVecIndexIAsyncTask::init(
   const int task_type,
-  ObVecIndexAsyncTaskCtx *ctx)
+  rust::Box<vector_engine::VectorAsyncTaskLease> lease)
 {
   int ret = OB_SUCCESS;
+  auto *ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
   ObPluginVectorIndexService *vector_index_service = ::oceanbase::share::server_service<::oceanbase::share::ObPluginVectorIndexService>();
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
@@ -952,8 +732,8 @@ int ObVecIndexIAsyncTask::init(
   } else if (OB_ISNULL(ctx)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
+    lease_.emplace(std::move(lease));
     ctx_ = ctx;
-    
     task_type_ = task_type;
     is_inited_ = true;
   }
@@ -1077,31 +857,49 @@ int ObVecIndexAsyncTask::do_work()
 bool ObVecIndexAsyncTask::check_task_satisfied_memory_limited(ObPluginVectorIndexAdaptor &adaptor)
 {
   int ret = OB_SUCCESS;
-  bool check_result = true;
-  const int64_t snapshot_table_id = adaptor.get_snapshot_table_id();
+  bool available = false;
+  int64_t held_bytes = 0;
+  int64_t estimated_bytes = 0;
+  int64_t limit_bytes = 0;
+  const uint64_t snapshot_table_id = adaptor.get_snapshot_table_id();
 
   if (snapshot_table_id != OB_INVALID_ID) {
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *index_schema = nullptr;
-
-    int64_t current_incr_count = 0;
-    int64_t current_snapshot_count = 0;
-    int64_t estimate_row_count = 0;
-    // inc
-    // tips: When there are many delete operations in inc data, the estimated final result may deviate significantly from the actual result.
-    if (OB_FAIL(adaptor.get_inc_index_row_cnt(current_incr_count))) {
-    } else if (OB_FAIL(adaptor.get_snap_index_row_cnt(current_snapshot_count))) {
-    } else if (OB_FALSE_IT(estimate_row_count = current_incr_count + current_snapshot_count)) {
+    int64_t incremental_rows = 0;
+    int64_t snapshot_rows = 0;
+    if (OB_FAIL(adaptor.get_inc_index_row_cnt(incremental_rows))) {
+    } else if (OB_FAIL(adaptor.get_snap_index_row_cnt(snapshot_rows))) {
     } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_table_schema( snapshot_table_id, index_schema))) {
+    } else if (OB_FAIL(schema_guard.get_table_schema(snapshot_table_id, index_schema))) {
     } else if (OB_ISNULL(index_schema)) {
       ret = OB_TABLE_NOT_EXIST;
-    } else if (!ObVectorIndexUtil::check_vector_index_memory(schema_guard, *index_schema, estimate_row_count)) {
-      check_result = false;
-      LOG_INFO("current vsag memory maybe is not satisfy to execute async task", K(ret), K(snapshot_table_id));
+    } else {
+      SERVER_MODULE_SCOPE {
+        auto *service = server_service<ObPluginVectorIndexService>();
+        auto *shared_mem = server_service<ObSharedMemAllocMgr>();
+        if (OB_ISNULL(service) || OB_ISNULL(shared_mem)) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          held_bytes = shared_mem->vector_allocator().hold();
+          if (OB_FAIL(ObPluginVectorIndexHelper::get_vector_memory_limit_size(limit_bytes))) {
+          } else if (OB_FAIL(ObVectorIndexUtil::estimate_vector_memory_used(
+              schema_guard, *index_schema, incremental_rows + snapshot_rows, estimated_bytes))) {
+          } else {
+            available = true;
+          }
+        }
+      }
     }
   }
-  return check_result;
+
+  const bool allowed = table_access::vector_task_memory_allows(
+      available, held_bytes, estimated_bytes, limit_bytes);
+  if (!allowed || OB_FAIL(ret)) {
+    LOG_INFO("vector task memory admission", KR(ret), K(allowed), K(snapshot_table_id),
+             K(held_bytes), K(estimated_bytes), K(limit_bytes));
+  }
+  return allowed;
 }
 
 int ObVecIndexAsyncTask::process_data_for_index(ObPluginVectorIndexAdaptor &adaptor)

@@ -1,0 +1,62 @@
+SET @default_saved_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+CREATE TABLE bound_default (
+id INT PRIMARY KEY,
+signed_min BIGINT DEFAULT -9223372036854775808,
+unsigned_max BIGINT UNSIGNED DEFAULT +18446744073709551615,
+large_negative DECIMAL(24,2) DEFAULT -9223372036854775809,
+decimal_value DECIMAL(8,3) DEFAULT -12.345,
+scientific DOUBLE DEFAULT -1.25e2,
+bits VARBINARY(4) DEFAULT b'100000001',
+bytes VARBINARY(4) DEFAULT X'4100',
+text_value VARCHAR(8) DEFAULT '猫',
+bool_value BOOLEAN DEFAULT TRUE,
+nullable INT DEFAULT NULL,
+date_value DATE DEFAULT DATE '2024-02-29',
+time_value TIME(3) DEFAULT TIME '12:34:56.125',
+timestamp_value DATETIME(3) DEFAULT TIMESTAMP '2024-02-29 12:34:56.125',
+runtime_timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+expr_value INT DEFAULT (CASE WHEN ABS(-2) IN (1,2) THEN 7 ELSE 9 END)
+);
+INSERT INTO bound_default(id) VALUES (1);
+SELECT id,signed_min,unsigned_max,large_negative,decimal_value,scientific,HEX(bits),HEX(bytes),
+text_value,bool_value,nullable,date_value,time_value,timestamp_value,expr_value
+FROM bound_default;
+id	signed_min	unsigned_max	large_negative	decimal_value	scientific	HEX(bits)	HEX(bytes)	text_value	bool_value	nullable	date_value	time_value	timestamp_value	expr_value
+1	-9223372036854775808	18446744073709551615	-9223372036854775809.00	-12.345	-125	0101	4100	猫	1	NULL	2024-02-29	12:34:56.125	2024-02-29 12:34:56.125	7
+SHOW COLUMNS FROM bound_default LIKE 'runtime_timestamp';
+Field	Type	Null	Key	Default	Extra
+runtime_timestamp	datetime(3)	YES		CURRENT_TIMESTAMP(3)
+ALTER TABLE bound_default ALTER COLUMN expr_value SET DEFAULT (ABS(-8) + 1);
+ALTER TABLE bound_default ALTER COLUMN large_negative SET DEFAULT (-(9223372036854775808));
+ALTER TABLE bound_default ALTER COLUMN date_value SET DEFAULT DATE '2000-02-29';
+ALTER TABLE bound_default ALTER COLUMN bool_value DROP DEFAULT;
+INSERT INTO bound_default(id) VALUES (2);
+SELECT id,large_negative,date_value,expr_value,bool_value FROM bound_default ORDER BY id;
+id	large_negative	date_value	expr_value	bool_value
+1	-9223372036854775809.00	2024-02-29	7	1
+2	-9223372036854775808.00	2000-02-29	9	NULL
+CREATE TABLE default_bad_column (x INT, v INT DEFAULT (abs(x)));
+ERROR 0A000: Column reference in default value expression not supported
+CREATE TABLE default_bad_cast (v INT DEFAULT (CAST(1 AS SIGNED)));
+ERROR S1004: Illegal type
+CREATE TABLE default_bad_cast_inner (x INT, v INT DEFAULT (CAST(x AS SIGNED)));
+ERROR 0A000: Column reference in default value expression not supported
+CREATE TABLE default_query_in (v INT DEFAULT (1 IN (SELECT 1)));
+ERROR S1004: Illegal type
+CREATE TABLE default_query_in_child (x INT, v INT DEFAULT (x IN (SELECT 1)));
+ERROR S1004: Illegal type
+CREATE TABLE default_bad_sign (v INT DEFAULT (-TRUE));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+CREATE TABLE default_bad_date (v DATE DEFAULT DATE '2023-02-29');
+ERROR HY000: Incorrect DATE value: '2023-02-29'
+ALTER TABLE bound_default ALTER COLUMN date_value SET DEFAULT DATE '2023-02-29';
+ERROR HY000: Incorrect DATE value: '2023-02-29'
+CREATE TABLE default_float_overflow (v DOUBLE DEFAULT 1e999);
+ERROR 22003: Out of range value for column
+CREATE TABLE default_bad_precision (v DATETIME(3) DEFAULT CURRENT_TIMESTAMP(2));
+ERROR 42000: Invalid default value for 'v'
+CREATE TABLE default_bad_json (v JSON DEFAULT ('[]'));
+ERROR 42000: BLOB, TEXT, GEOMETRY or JSON column 'v' can't have a default value
+DROP TABLE bound_default;
+SET sql_mode = @default_saved_mode;

@@ -1,0 +1,26 @@
+CREATE TABLE elem_row_size (a INT, v0 VARCHAR(65535), v1 VARCHAR(65535), v2 VARCHAR(65535), v3 VARCHAR(65535), v4 VARCHAR(65535), v5 VARCHAR(65535), v6 VARCHAR(65535)) DEFAULT CHARSET utf8mb4;
+ERROR 42000: Row size too large
+CREATE TABLE elem_row_default_error_first (a DECIMAL(5,7), v0 VARCHAR(65535), v1 VARCHAR(65535), v2 VARCHAR(65535), v3 VARCHAR(65535), v4 VARCHAR(65535), v5 VARCHAR(65535), v6 VARCHAR(65535)) DEFAULT CHARSET utf8mb4;
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'a').
+CREATE TABLE elem_invisible_pk_order (a INT INVISIBLE PRIMARY KEY, PRIMARY KEY(a));
+ERROR HY000: table must have at least one column that is not invisible
+CREATE TABLE elem_meta (id INT PRIMARY KEY AUTO_INCREMENT, seq INT UNIQUE, tag VARCHAR(10));
+INSERT INTO elem_meta(seq, tag) VALUES (5, 'five');
+SELECT id, seq, tag FROM elem_meta;
+id	seq	tag
+1	5	five
+SELECT column_name,NULLIF(column_key,'') AS column_key,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='elem_meta' ORDER BY ordinal_position;
+column_name	column_key	extra
+id	PRI	auto_increment
+seq	UNI	NULL
+tag	NULL	NULL
+DROP TABLE IF EXISTS elem_meta;
+CREATE TABLE elem_ctas_indexes (a INT DEFAULT 5 UNIQUE, KEY projected_idx(b)) AS SELECT 7 AS b;
+SELECT a,b FROM elem_ctas_indexes;
+a	b
+5	7
+SELECT index_name,column_name,non_unique FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='elem_ctas_indexes' ORDER BY index_name,seq_in_index;
+index_name	column_name	non_unique
+a	a	0
+projected_idx	b	1
+DROP TABLE elem_ctas_indexes;

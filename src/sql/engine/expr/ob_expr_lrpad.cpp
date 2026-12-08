@@ -17,6 +17,8 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_expr_lrpad.h"
+
+#include "rust/sql_binding.h"
 #include "sql/engine/ob_exec_context.h"
 
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -53,7 +55,6 @@ int ObExprBaseLRpad::calc_type_length_mysql(const ObExprResType result_type,
   int64_t int_len = 0;
   int64_t repeat_count = 0;
   int64_t prefix_size = 0;
-  int64_t text_len = 0;
 
   ObString str_text;
   ObString str_pad;
@@ -70,24 +71,33 @@ int ObExprBaseLRpad::calc_type_length_mysql(const ObExprResType result_type,
     if (!ob_is_string_type(text.get_type())) {
       result_size = int_len;
     } else if (OB_FAIL(text.get_string(str_text))) {
-    } else if (FALSE_IT(text_len = ObCharset::strlen_char(
-                result_type.get_collation_type(),
-                const_cast<const char *>(str_text.ptr()),
-                str_text.length()))) {
-    } else if (text_len >= int_len) {
-      // only substr needed
-      result_size = ObCharset::charpos(result_type.get_collation_type(), str_text.ptr(), str_text.length(), int_len);
     } else {
-      if (!ob_is_string_type(pad_text.get_type())) {
-        result_size = int_len;
-      } else if (OB_FAIL(pad_text.get_string(str_pad))) {
-      } else if (str_pad.length() == 0) {
-        result_size = int_len;
-      } else if (OB_FAIL(get_padding_info_mysql(
-                result_type.get_collation_type(), str_text, int_len, str_pad,
-                max_result_size, repeat_count, prefix_size, result_size))) {
+      const ObCollationType collation = result_type.get_collation_type();
+      const bool binary = collation == CS_TYPE_BINARY;
+      int64_t bound_width = -1;
+      if (int_len >= 0 && max_result_size > 0 && (binary || ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4)
+          && ob_is_string_tc(text.get_type()) && ob_is_string_tc(pad_text.get_type())
+          && OB_SUCCESS == pad_text.get_string(str_pad)) {
+        const rust::Slice<const uint8_t> source_bytes(reinterpret_cast<const uint8_t *>(str_text.ptr()), str_text.length());
+        const rust::Slice<const uint8_t> padding_bytes(reinterpret_cast<const uint8_t *>(str_pad.ptr()), str_pad.length());
+        bound_width = binding::decoded_padding_width(source_bytes, padding_bytes, int_len, max_result_size, binary);
+      }
+      if (bound_width >= 0) {
+        result_size = bound_width;
       } else {
-        result_size = str_text.length() + str_pad.length() * repeat_count + prefix_size;
+        const int64_t text_len = ObCharset::strlen_char(collation, str_text.ptr(), str_text.length());
+        if (text_len >= int_len) {
+          result_size = ObCharset::charpos(collation, str_text.ptr(), str_text.length(), int_len);
+        } else if (!ob_is_string_type(pad_text.get_type())) {
+          result_size = int_len;
+        } else if (OB_FAIL(pad_text.get_string(str_pad))) {
+        } else if (str_pad.length() == 0) {
+          result_size = int_len;
+        } else if (OB_FAIL(get_padding_info_mysql(collation, str_text, int_len, str_pad,
+                                                 max_result_size, repeat_count, prefix_size, result_size))) {
+        } else {
+          result_size = str_text.length() + str_pad.length() * repeat_count + prefix_size;
+        }
       }
     }
   }

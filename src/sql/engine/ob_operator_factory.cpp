@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include <array>
+#include <utility>
 #include "share/datum/ob_datum_util.h"
 
 #include "ob_operator_factory.h"
@@ -71,7 +73,6 @@
 #include "sql/optimizer/ob_log_temp_table_transformation.h"
 #include "sql/optimizer/ob_log_stat_collector.h"
 #include "sql/optimizer/ob_log_expand.h"
-#include "sql/optimizer/graph_feedback_loop_log_op.h"
 #include "sql/engine/aggregate/ob_merge_distinct_op.h"
 #include "sql/engine/aggregate/ob_hash_distinct_op.h"
 #include "sql/engine/basic/ob_topk_op.h"
@@ -82,7 +83,6 @@
 #include "sql/engine/set/ob_hash_except_op.h"
 #include "sql/engine/set/ob_merge_union_op.h"
 #include "sql/engine/recursive_cte/ob_recursive_union_all_op.h"
-#include "sql/engine/graph/graph_feedback_loop_op.h"
 #include "sql/engine/set/ob_merge_intersect_op.h"
 #include "sql/engine/set/ob_merge_except_op.h"
 #include "sql/engine/basic/ob_expr_values_op.h"
@@ -302,37 +302,58 @@ struct GenSpecHelper
   }
 };
 
-// define && init alloc function array
-static ObOperatorFactory::AllocFun G_ALLOC_FUNCTION_ARRAY[PHY_END];
-static_assert(PHY_END == ARRAYSIZEOF(G_ALLOC_FUNCTION_ARRAY),
-              "alloc function array is too small");
-
-ObOperatorFactory::AllocFun *ObOperatorFactory::G_ALL_ALLOC_FUNS_ = G_ALLOC_FUNCTION_ARRAY;
-
-static bool G_VECTORIZED_OP_ARRAY[PHY_END];
-bool *ObOperatorFactory::G_VECTORIZED_OP_ARRAY_ = G_VECTORIZED_OP_ARRAY;
-
 template <int N>
-struct InitAllocFunc
+constexpr ObOperatorFactory::AllocFun alloc_functions()
 {
-  static void init_array()
-  {
-    static constexpr int registered = op_reg::ObOpTypeTraits<N>::registered_;
-    static constexpr int has_input = op_reg::ObOpTypeTraits<N>::has_input_;
-    G_ALLOC_FUNCTION_ARRAY[N] = ObOperatorFactory::AllocFun {
-          (registered ? &AllocSpecHelper<N * registered>::alloc : NULL),
-          (registered ? &AllocOpHelper<N * registered>::alloc : NULL),
-          (has_input ? &AllocInputHelper<N * has_input>::alloc : NULL),
-          (registered ? &GenSpecHelper<N * registered>::generate : NULL)
-    };
+  constexpr int registered = op_reg::ObOpTypeTraits<N>::registered_;
+  constexpr int has_input = op_reg::ObOpTypeTraits<N>::has_input_;
+  return {
+    registered ? &AllocSpecHelper<N * registered>::alloc : nullptr,
+    registered ? &AllocOpHelper<N * registered>::alloc : nullptr,
+    has_input ? &AllocInputHelper<N * has_input>::alloc : nullptr,
+    registered ? &GenSpecHelper<N * registered>::generate : nullptr,
+  };
+}
 
-    G_VECTORIZED_OP_ARRAY[N] = op_reg::ObOpTypeTraits<N>::vectorized_;
-  }
+template <int... N>
+constexpr auto make_alloc_functions(std::integer_sequence<int, N...>)
+{
+  return std::array<ObOperatorFactory::AllocFun, sizeof...(N)>{alloc_functions<N>()...};
+}
+
+struct OperatorFlags
+{
+  bool registered;
+  bool has_input;
+  bool vectorized;
 };
 
+template <int... N>
+constexpr auto make_operator_flags(std::integer_sequence<int, N...>)
+{
+  return std::array<OperatorFlags, sizeof...(N)>{OperatorFlags{bool(op_reg::ObOpTypeTraits<N>::registered_),
+                                  bool(op_reg::ObOpTypeTraits<N>::has_input_),
+                                  bool(op_reg::ObOpTypeTraits<N>::vectorized_)}...};
+}
 
+static constexpr auto operator_types = std::make_integer_sequence<int, PHY_END>{};
+static constexpr auto G_ALLOC_FUNCTION_ARRAY = make_alloc_functions(operator_types);
+static constexpr auto G_OPERATOR_FLAGS = make_operator_flags(operator_types);
 
-bool G_ALLOC_FUNC_SET = common::ObArrayConstIniter<PHY_END, InitAllocFunc>::init();
+bool ObOperatorFactory::is_registered(ObPhyOperatorType type)
+{
+  return type >= 0 && type < PHY_END && G_OPERATOR_FLAGS[type].registered;
+}
+
+bool ObOperatorFactory::has_op_input(ObPhyOperatorType type)
+{
+  return type >= 0 && type < PHY_END && G_OPERATOR_FLAGS[type].has_input;
+}
+
+bool ObOperatorFactory::is_vectorized(ObPhyOperatorType type)
+{
+  return type >= 0 && type < PHY_END && G_OPERATOR_FLAGS[type].vectorized;
+}
 
 int ObOperatorFactory::alloc_op_spec(ObIAllocator &alloc, const ObPhyOperatorType type,
                                      const int64_t child_cnt, ObOpSpec *&spec)

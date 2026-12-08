@@ -1,0 +1,37 @@
+CREATE TABLE using_left (id INT PRIMARY KEY, score INT, hidden_id INT INVISIBLE DEFAULT 1);
+CREATE TABLE using_right (id INT PRIMARY KEY, grade INT, hidden_id INT INVISIBLE DEFAULT 0);
+CREATE TABLE using_labels (id INT PRIMARY KEY, label VARCHAR(8));
+INSERT INTO using_left VALUES (1, 11), (2, 22);
+INSERT INTO using_right VALUES (2, 22), (3, 33);
+INSERT INTO using_labels VALUES (1, 'one'), (2, 'two');
+
+--sorted_result
+SELECT * FROM using_left l LEFT JOIN using_right r USING (id);
+--sorted_result
+SELECT * FROM using_left l RIGHT JOIN using_right r USING (id, ID);
+--sorted_result
+SELECT * FROM using_left l NATURAL LEFT JOIN using_right r;
+--sorted_result
+SELECT id FROM using_left l FULL JOIN using_right r USING (id) WHERE id IS NOT NULL;
+--sorted_result
+SELECT * FROM (using_left l FULL JOIN using_right r USING (id))
+  LEFT JOIN using_labels t USING (id);
+--sorted_result
+SELECT * FROM using_left l FULL JOIN using_right r USING (id),
+  using_right x LEFT JOIN using_labels t USING (id);
+--error 5619
+SELECT l.id FROM using_left l FULL JOIN using_right r USING (id);
+--error 5619
+SELECT r.* FROM using_left l FULL JOIN using_right r USING (id);
+--error 1054
+SELECT * FROM using_left l JOIN using_right r USING (unknown_key);
+--error 1052
+SELECT * FROM (using_left l JOIN using_right r ON l.id = r.id)
+  JOIN using_labels t USING (id);
+
+CREATE TABLE using_target (id INT PRIMARY KEY);
+INSERT INTO using_target VALUES (2);
+INSERT INTO using_target SELECT id FROM using_left l JOIN using_right r USING (id)
+  ON DUPLICATE KEY UPDATE id = using_target.id + r.grade;
+SELECT * FROM using_target;
+DROP TABLE using_left, using_right, using_labels, using_target;

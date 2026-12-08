@@ -16,11 +16,33 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_del_upd_stmt.h"
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/optimizer/ob_optimizer_util.h"
 using namespace oceanbase;
 using namespace sql;
 using namespace oceanbase::common;
+
+int ObTableAssignment::expand_expr(ObRawExprFactory &expr_factory,
+                                   const ObIArray<ObAssignment> &assigns,
+                                   ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObRawExprCopier copier(expr_factory);
+  for (int64_t i = 0; OB_SUCC(ret) && i < assigns.count(); ++i) {
+    if (OB_FAIL(copier.add_replaced_expr(assigns.at(i).column_expr_,
+                                         assigns.at(i).expr_))) {
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ObRawExpr *new_expr = NULL;
+    if (OB_FAIL(copier.copy_on_replace(expr, new_expr))) {
+    } else {
+      expr = new_expr;
+    }
+  }
+  return ret;
+}
 
 int ObAssignment::deep_copy(ObIRawExprCopier &expr_copier,
                             const ObAssignment &other)
@@ -185,14 +207,17 @@ int ObInsertTableInfo::iterate_stmt_expr(ObStmtExprVisitor &visitor)
       }
     }
   }
-  // !value_from_select() && !subquery_exprs_.empty()
+  // IN expressions need preprocessing before their operand casts can be added.
   for (int64_t i = 0; OB_SUCC(ret) && i < values_vector_.count(); ++i) {
-    if (OB_ISNULL(values_vector_.at(i))) {
+    ObRawExpr *&value = values_vector_.at(i);
+    if (OB_ISNULL(value)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if ((values_vector_.at(i)->has_flag(CNT_SUB_QUERY) ||
-                values_vector_.at(i)->has_flag(CNT_ONETIME) ||
-                values_vector_.at(i)->has_flag(CNT_PL_UDF)) &&
-               OB_FAIL(visitor.visit(values_vector_.at(i), SCOPE_INSERT_VECTOR))) {
+    } else if ((value->has_flag(CNT_SUB_QUERY) ||
+                value->has_flag(CNT_ONETIME) ||
+                value->has_flag(CNT_PL_UDF) ||
+                value->has_flag(IS_IN) ||
+                value->has_flag(CNT_IN)) &&
+               OB_FAIL(visitor.visit(value, SCOPE_INSERT_VECTOR))) {
     } else { /*do nothing*/ }
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < assignments_.count(); ++i) {

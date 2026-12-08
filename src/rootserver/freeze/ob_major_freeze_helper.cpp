@@ -61,7 +61,7 @@ int ObMajorFreezeHelper::tablet_major_freeze(const ObTabletMajorFreezeParam &par
   } else {
     LOG_INFO("tablet major freeze", K(ret), K(param));
     const int64_t start_time = ObTimeUtility::fast_current_time();
-    ret = ex_rpc::sync_call([&]() -> int {
+    const auto schedule_merge = [&]() -> int {
       int ret = OB_SUCCESS;
       SERVER_MODULE_SCOPE {
         if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::compaction::ObTabletScheduler>()->user_request_schedule_medium_merge(
@@ -69,7 +69,8 @@ int ObMajorFreezeHelper::tablet_major_freeze(const ObTabletMajorFreezeParam &par
         }
       }
       return ret;
-    });
+    };
+    ret = schedule_merge();
     const int64_t cost_time = ObTimeUtility::current_time() - start_time;
     LOG_INFO("tablet major freeze finished", KR(ret), K(param), K(cost_time));
   }
@@ -181,34 +182,14 @@ int ObMajorFreezeHelper::do_admin_merge(const AdminMergeType admin_type)
   return ret;
 }
 
-int ObMajorFreezeHelper::get_frozen_status(
-    const SCN &frozen_scn,
-    ObFreezeInfo &frozen_status)
-{
-  return get_frozen_status(frozen_scn, frozen_status, GCTX.sql_proxy_);
-}
-
-int ObMajorFreezeHelper::get_frozen_status(
-    const SCN &frozen_scn,
-    ObFreezeInfo &frozen_status,
-    ObISQLClient *proxy)
-{
-  int ret = OB_SUCCESS;
-  ObFreezeInfoProxy freeze_info_proxy;
-  if (OB_ISNULL(proxy)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(freeze_info_proxy.get_freeze_info(*proxy, frozen_scn, frozen_status))) {
-    if (OB_ITER_END != ret && OB_TABLE_NOT_EXIST != ret) {
-    }
-  }
-  return ret;
-}
-
 int ObMajorFreezeHelper::get_frozen_scn(SCN &frozen_scn, ObISQLClient *proxy)
 {
   int ret = OB_SUCCESS;
   ObFreezeInfo frozen_status;
-  if (OB_FAIL(get_frozen_status(SCN::min_scn(), frozen_status, proxy))) {
+  ObFreezeInfoProxy freeze_info_proxy;
+  if (OB_ISNULL(proxy)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(freeze_info_proxy.get_max_freeze_info(*proxy, frozen_status))) {
   } else {
     frozen_scn = frozen_status.frozen_scn_;
   }
@@ -219,9 +200,7 @@ int ObMajorFreezeHelper::get_frozen_scn(SCN &frozen_scn)
 {
   int ret = OB_SUCCESS;
   ObFreezeInfo frozen_status;
-  if (OB_FAIL(get_frozen_status(SCN::min_scn(), frozen_status))) {
-    if (OB_ITER_END != ret && OB_TABLE_NOT_EXIST != ret) {
-    }
+  if (OB_FAIL(read_latest_freeze_info(frozen_status))) {
   } else {
     frozen_scn = frozen_status.frozen_scn_;
   }

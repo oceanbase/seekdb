@@ -1,0 +1,120 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE pl_counter_bump(INOUT value INT)
+BEGIN
+  SET value=value+1;
+END//
+CREATE PACKAGE pl_counter
+  PROCEDURE add_to_count(IN amount INT, OUT result INT);
+  PROCEDURE call_with_package_var(OUT result INT);
+  FUNCTION current_count() RETURN INT;
+END//
+CREATE PACKAGE BODY pl_counter
+  DECLARE value INT DEFAULT 7;
+  PROCEDURE add_to_count(IN amount INT, OUT result INT)
+  BEGIN
+    SET value=value+amount;
+    SET result=value;
+  END;
+  FUNCTION current_count() RETURN INT
+  BEGIN
+    RETURN value;
+  END;
+  PROCEDURE call_with_package_var(OUT result INT)
+  BEGIN
+    CALL pl_counter_bump(value);
+    SET result=value;
+  END;
+  SET value=value+3;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT pl_counter.current_count() AS count;
+CALL pl_counter.add_to_count(5,@total);
+SELECT @total,pl_counter.current_count() AS count;
+--disable_query_log
+connect (other,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection other;
+--enable_query_log
+SELECT pl_counter.current_count() AS count;
+CALL pl_counter.add_to_count(20,@total);
+SELECT @total,pl_counter.current_count() AS count;
+--disable_query_log
+disconnect other;
+connection default;
+--enable_query_log
+SELECT @total,pl_counter.current_count() AS count;
+CALL pl_counter.call_with_package_var(@still_total);
+SELECT @still_total,pl_counter.current_count() AS count;
+--disable_query_log
+DROP PACKAGE pl_counter;
+DROP PROCEDURE pl_counter_bump;
+
+CREATE TABLE pl_package_projection_rows (id INT PRIMARY KEY, projected DECIMAL(8,3));
+INSERT INTO pl_package_projection_rows VALUES (1, 20.000);
+DELIMITER //;
+CREATE PACKAGE pl_scalar_scope
+  PROCEDURE adjust(IN amount DECIMAL(8,3), OUT adjusted DECIMAL(8,3));
+  PROCEDURE store_shadow(IN incoming BIGINT);
+  FUNCTION read_shadow() RETURN BIGINT;
+  PROCEDURE store_projection(IN fallback_value DECIMAL(8,3), OUT stored_value DECIMAL(8,3));
+  FUNCTION read_projection() RETURN DECIMAL(8,3);
+  PROCEDURE read_table_projection(OUT observed DECIMAL(8,3));
+  PROCEDURE read_local_projection(OUT observed DECIMAL(8,3));
+END//
+CREATE PACKAGE BODY pl_scalar_scope
+  DECLARE sort_buffer_size BIGINT DEFAULT 7;
+  DECLARE projected DECIMAL(8,3) DEFAULT 12.500;
+  PROCEDURE adjust(IN amount DECIMAL(8,3), OUT adjusted DECIMAL(8,3))
+  BEGIN
+    DECLARE delta DECIMAL(8,3) DEFAULT 0.125;
+    SET adjusted=amount+delta;
+  END;
+  PROCEDURE store_shadow(IN incoming BIGINT)
+  BEGIN
+    SET sort_buffer_size=incoming;
+  END;
+  FUNCTION read_shadow() RETURN BIGINT
+  BEGIN
+    RETURN sort_buffer_size;
+  END;
+  PROCEDURE store_projection(IN fallback_value DECIMAL(8,3), OUT stored_value DECIMAL(8,3))
+  BEGIN
+    SET projected = COALESCE(@package_amount, fallback_value);
+    SET stored_value = projected;
+  END;
+  FUNCTION read_projection() RETURN DECIMAL(8,3)
+  BEGIN
+    RETURN projected;
+  END;
+  PROCEDURE read_table_projection(OUT observed DECIMAL(8,3))
+  BEGIN
+    SELECT projected + p.projected INTO observed FROM pl_package_projection_rows p WHERE p.id = 1;
+  END;
+  PROCEDURE read_local_projection(OUT observed DECIMAL(8,3))
+  BEGIN
+    DECLARE projected DECIMAL(8,3) DEFAULT 1.500;
+    SELECT projected + p.projected INTO observed FROM pl_package_projection_rows p WHERE p.id = 1;
+  END;
+END//
+DELIMITER ;//
+SET @original_sort_buffer_size=@@session.sort_buffer_size;
+--enable_query_log
+CALL pl_scalar_scope.adjust(7.250,@adjusted);
+SELECT @adjusted;
+CALL pl_scalar_scope.store_shadow(42);
+SELECT pl_scalar_scope.read_shadow() AS stored_private, @@session.sort_buffer_size=@original_sort_buffer_size AS same_session;
+SET @package_amount = NULL;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS stored_value;
+SET @package_amount = 999999999, @stored = 71;
+--error 1264
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS output_value, pl_scalar_scope.read_projection() AS stored_value;
+CALL pl_scalar_scope.read_table_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+CALL pl_scalar_scope.read_local_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+--disable_query_log
+DROP PACKAGE pl_scalar_scope;
+DROP TABLE pl_package_projection_rows;

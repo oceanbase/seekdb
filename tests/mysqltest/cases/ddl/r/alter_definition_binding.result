@@ -1,0 +1,26 @@
+CREATE TABLE alter_definition_parent (id INT PRIMARY KEY);
+CREATE TABLE alter_definition_example (id INT PRIMARY KEY, obsolete INT, KEY obsolete_idx(obsolete));
+INSERT INTO alter_definition_example VALUES (1, 10);
+ALTER TABLE alter_definition_example ADD COLUMN score INT DEFAULT 5, DROP COLUMN obsolete;
+SELECT id, score FROM alter_definition_example;
+id	score
+1	5
+ALTER TABLE alter_definition_example ADD COLUMN extra INT, ADD CONSTRAINT alter_definition_ck CHECK (score > 0);
+ALTER TABLE alter_definition_example ADD COLUMN extra INT, ADD CONSTRAINT alter_definition_fk FOREIGN KEY (id) REFERENCES alter_definition_parent (id);
+INSERT INTO alter_definition_parent VALUES (1);
+ALTER TABLE alter_definition_example ADD CONSTRAINT alter_definition_fk FOREIGN KEY (id) REFERENCES alter_definition_parent (id);
+ALTER TABLE alter_definition_example DROP CONSTRAINT alter_definition_fk;
+INSERT INTO alter_definition_example VALUES (2, 20);
+SELECT id, score FROM alter_definition_example ORDER BY id;
+id	score
+1	5
+2	20
+CREATE TABLE alter_definition_visibility (shown INT, hidden INT INVISIBLE);
+ALTER TABLE alter_definition_visibility DROP COLUMN shown;
+INSERT INTO alter_definition_visibility VALUES (3);
+SELECT shown, hidden FROM alter_definition_visibility;
+shown	hidden
+3	NULL
+CREATE TABLE alter_definition_partition (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (10));
+ALTER TABLE alter_definition_partition MODIFY COLUMN id BIGINT, EXCHANGE PARTITION p0 WITH TABLE alter_definition_parent WITHOUT VALIDATION;
+DROP TABLE alter_definition_example, alter_definition_parent, alter_definition_visibility, alter_definition_partition;

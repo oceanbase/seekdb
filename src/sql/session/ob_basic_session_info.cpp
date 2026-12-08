@@ -30,7 +30,6 @@
 #include "share/ob_version_parser.h"
 #include "sql/pl/ob_pl_package_state.h"
 #include "sql/pl/ob_pl_server_cursor.h"
-#include "rpc/obmysql/ob_sql_sock_session.h"
 #include "sql/engine/expr/ob_expr_regexp_context.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "share/ob_server_struct.h"
@@ -1128,9 +1127,7 @@ int ObBasicSessionInfo::change_value_for_special_sys_var(const ObSysVarClassType
       || (SYS_VAR_VERSION == sys_var_id && 0 == ori_val.val_len_)) { //version not changed by user
     if (OB_FAIL(share::ObSysVarMeta::calc_sys_var_store_idx(sys_var_id, sys_var_store_idx))) {
     } else if (SYS_VAR_VERSION == sys_var_id && 0 == ori_val.val_len_) {
-      new_val.set_varchar(ObSpecialSysVarValues::version_);
-      new_val.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      new_val.set_collation_level(CS_LEVEL_SYSCONST);
+      new_val = ObSysVariables::get_base_value(sys_var_store_idx);
     } else {
       new_val = ObSysVariables::get_default_value(sys_var_store_idx);
     }
@@ -4950,21 +4947,6 @@ int ObExecEnv::store(ObBasicSessionInfo &session)
   }
   return ret;
 }
-observer::ObSMConnection *ObBasicSessionInfo::get_sm_connection()
-{
-  observer::ObSMConnection *conn = nullptr;
-  rpc::ObSqlSockDesc &sock_desc = thread_data_.sock_desc_;
-  if (OB_ISNULL(sock_desc.sock_desc_)) {
-    LOG_ERROR_RET(OB_ERR_UNEXPECTED, "sql nio sock_desc is null");
-  } else {
-    conn = &sock_desc.sock_desc_->conn_;
-  }
-  return conn;
-}
-
-
-
-
 bool ObBasicSessionInfo::has_active_autocommit_trans(transaction::ObTransID & trans_id)
 {
   bool ac = false;

@@ -1,0 +1,87 @@
+CREATE TABLE ix_options (id INT PRIMARY KEY, a INT, b VARCHAR(20),
+KEY inline_a (a) LOCAL STORING (b) INVISIBLE COMMENT 'inline option');
+SHOW CREATE TABLE ix_options;
+Table	Create Table
+ix_options	CREATE TABLE `ix_options` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` varchar(20) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `inline_a` (`a`) STORING (`b`) BLOCK_SIZE 16384 LOCAL COMMENT 'inline option' /*!80000 INVISIBLE */
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE INDEX ix_b ON ix_options(b) GLOBAL STORING (a) COMMENT 'standalone option';
+ALTER TABLE ix_options ADD INDEX ix_id_b (id,b) LOCAL STORING (a);
+ALTER TABLE ix_options ALTER INDEX inline_a VISIBLE;
+SHOW CREATE TABLE ix_options;
+Table	Create Table
+ix_options	CREATE TABLE `ix_options` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` varchar(20) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `inline_a` (`a`) STORING (`b`) BLOCK_SIZE 16384 LOCAL COMMENT 'inline option',
+  KEY `ix_b` (`b`) STORING (`a`) BLOCK_SIZE 16384 GLOBAL COMMENT 'standalone option',
+  KEY `ix_id_b` (`id`, `b`) STORING (`a`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT index_name, seq_in_index, column_name, is_visible, index_comment
+FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_options' ORDER BY index_name, seq_in_index;
+index_name	seq_in_index	column_name	is_visible	index_comment
+inline_a	1	a	YES	inline option
+ix_b	1	b	YES	standalone option
+ix_id_b	1	id	YES
+ix_id_b	2	b	YES
+PRIMARY	1	id	YES
+CREATE INDEX ix_duplicate ON ix_options(a) STORING (b,b);
+ERROR 42S21: Duplicate column name 'b'
+CREATE INDEX ix_unknown ON ix_options(a) STORING (missing);
+ERROR 42S22: Unknown column
+CREATE INDEX ix_hash ON ix_options(a) USING HASH;
+CREATE INDEX ix_block_first ON ix_options(a) BLOCK_SIZE=1023 STORING (b,b);
+ERROR HY000: Invalid block size, block size should between 1024 and 1048576
+CREATE INDEX ix_storing_first ON ix_options(a) STORING (b,b) BLOCK_SIZE=1023;
+ERROR 42S21: Duplicate column name 'b'
+CREATE FULLTEXT INDEX ix_bad_token ON ix_options(b) WITH PARSER ngram PARSER_PROPERTIES (ngram_token_size=0);
+ERROR HY000: Incorrect arguments to the ngram_token_size must be in [1, 10]
+CREATE FULLTEXT INDEX ix_text ON ix_options(b) WITH PARSER ngram PARSER_PROPERTIES (ngram_token_size=2);
+SHOW CREATE TABLE ix_options;
+Table	Create Table
+ix_options	CREATE TABLE `ix_options` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` varchar(20) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `inline_a` (`a`) STORING (`b`) BLOCK_SIZE 16384 LOCAL COMMENT 'inline option',
+  KEY `ix_b` (`b`) STORING (`a`) BLOCK_SIZE 16384 GLOBAL COMMENT 'standalone option',
+  KEY `ix_id_b` (`id`, `b`) STORING (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_hash` (`a`) BLOCK_SIZE 16384 LOCAL,
+  FULLTEXT KEY `ix_text` (`b`) WITH PARSER ngram PARSER_PROPERTIES=(ngram_token_size=2) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO ix_options VALUES (1,2,'abc def');
+SELECT id,b FROM ix_options WHERE a=2;
+id	b
+1	abc def
+SELECT id FROM ix_options WHERE MATCH(b) AGAINST('abc' IN NATURAL LANGUAGE MODE);
+id
+1
+DROP TABLE ix_options;
+CREATE TABLE ix_vectors (id INT PRIMARY KEY, embedding VECTOR(3));
+CREATE VECTOR INDEX ix_vector_missing ON ix_vectors(embedding);
+ERROR 0A000: vector index params not set is not supported
+CREATE VECTOR INDEX ix_vector_distance ON ix_vectors(embedding) WITH (distance=UnknownDistance, type=HNSW);
+ERROR 0A000: this type of vector index distance algorithm is not supported
+CREATE VECTOR INDEX ix_vector_duplicate ON ix_vectors(embedding) WITH (distance=L2, distance=L2, type=HNSW);
+ERROR 0A000: duplicate param is not supported
+CREATE VECTOR INDEX ix_vector ON ix_vectors(embedding) WITH (distance=L2, type=HNSW, m=16);
+SHOW CREATE TABLE ix_vectors;
+Table	Create Table
+ix_vectors	CREATE TABLE `ix_vectors` (
+  `id` int(11) NOT NULL,
+  `embedding` VECTOR(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR KEY `ix_vector` (`embedding`) WITH (DISTANCE=L2, TYPE=HNSW, M=16, LIB=VSAG, EF_CONSTRUCTION=200, EF_SEARCH=64) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO ix_vectors VALUES (1, '[1,2,3]');
+SELECT id FROM ix_vectors ORDER BY l2_distance(embedding, '[1,2,3]') LIMIT 1;
+id
+1
+DROP TABLE ix_vectors;

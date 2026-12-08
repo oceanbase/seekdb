@@ -36,13 +36,12 @@ namespace storage
 {
 
 ObDiskUsageReportTask::ObDiskUsageReportTask()
-    : is_inited_(false),
-      sql_proxy_(NULL)
+    : is_inited_(false)
 {
   // do nothing
 }
 
-int ObDiskUsageReportTask::init(ObMySQLProxy &sql_proxy)
+int ObDiskUsageReportTask::init()
 {
   int ret = OB_SUCCESS;
   lib::ObMemAttr mem_attr("DiskReport");
@@ -52,7 +51,6 @@ int ObDiskUsageReportTask::init(ObMySQLProxy &sql_proxy)
   } else if (OB_FAIL(result_map_.create(
       static_cast<int64_t>(ObDiskReportFileType::TYPE_MAX) * 5, lib::ObMemAttr("OB_DISK_REP")))) {
   } else {
-    sql_proxy_ = &sql_proxy;
     is_inited_ = true;
     STORAGE_LOG(INFO, "ObDistUsageReportTask init successful", K(ret));
   }

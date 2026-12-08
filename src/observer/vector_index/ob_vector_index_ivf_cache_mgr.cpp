@@ -19,7 +19,6 @@
 #include "query/vector/ob_vector_index_cache.h"
 #include <inttypes.h>
 #include "query/vector/ob_vector_query_result.h"
-#include "storage/allocator/ob_vector_allocator.h"
 
 namespace oceanbase
 {
@@ -27,68 +26,55 @@ using namespace sql;
 using namespace common;
 namespace share
 {
-
-int64_t ObIvfICache::get_actual_memory_used()
+namespace
 {
-  return sub_mem_ctx_->used();
-}
 
-int64_t ObIvfICache::get_memory_hold()
+int from_rust_status(const vector_engine::Status status)
 {
-  return nullptr == sub_mem_ctx_ ? 0 : sub_mem_ctx_->hold();
-}
-
-/////////////////////////////////////
-// implement of ObIvfCacheMgrGuard //
-/////////////////////////////////////
-
-ObIvfCacheMgrGuard::~ObIvfCacheMgrGuard()
-{
-  if (is_valid()) {
-    if (cache_mgr_->dec_ref_and_check_release()) {
-      ObIAllocator &allocator = cache_mgr_->get_self_allocator();
-      LOG_INFO("ivf cache mgr released", KPC(cache_mgr_), K(lbt()));
-      cache_mgr_->~ObIvfCacheMgr();
-      allocator.free(cache_mgr_);
-    }
-    cache_mgr_ = nullptr;
+  switch (status.code) {
+    case vector_engine::Code::Ok: return OB_SUCCESS;
+    case vector_engine::Code::InvalidConfiguration:
+    case vector_engine::Code::DimensionMismatch:
+    case vector_engine::Code::EmptySamples: return OB_INVALID_ARGUMENT;
+    case vector_engine::Code::OutOfMemory: return OB_ALLOCATE_MEMORY_FAILED;
+    case vector_engine::Code::Cancelled: return OB_CANCELED;
+    case vector_engine::Code::NotBuilt: return OB_NOT_INIT;
+    case vector_engine::Code::InvalidState:
+    case vector_engine::Code::IndexOutOfBounds: return OB_ERR_UNEXPECTED;
   }
+  return OB_ERR_UNEXPECTED;
 }
 
-int ObIvfCacheMgrGuard::set_cache_mgr(ObIvfCacheMgr *cache_mgr)
+} // namespace
+
+int64_t ObIvfCacheMgrGuard::ref_count() const
+{
+  return cache_lease_.has_value()
+             ? static_cast<int64_t>((**cache_lease_).cache_strong_count())
+             : 0;
+}
+
+int ObIvfCacheMgrGuard::set_lease(rust::Box<vector_engine::VectorIvfCacheLease> lease)
 {
   int ret = OB_SUCCESS;
-  if (is_valid()) {
+  ObIvfCacheMgr *cache_mgr =
+      reinterpret_cast<ObIvfCacheMgr *>(lease->cache_manager());
+  if (is_valid() || OB_ISNULL(cache_mgr)) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("vector index cache_mgr guard can only set once", KPC(cache_mgr_), KPC(cache_mgr));
+    LOG_WARN("invalid vector index cache manager lease", KPC(cache_mgr), KPC(cache_mgr_));
   } else {
+    cache_lease_.emplace(std::move(lease));
     cache_mgr_ = cache_mgr;
-    cache_mgr_->inc_ref();
   }
   return ret;
 }
 
-/////////////////////////////////
-// implement of ObIvfCacheMgr //
-////////////////////////////////
-
 void ObIvfCacheMgr::reset()
 {
-  ref_cnt_ = 0;
-  is_reach_limit_ = false;
-  reach_limit_cnt_ = 0;
   is_inited_ = false;
-  
   cache_mgr_key_.reset();
   vec_param_.reset();
-  ObIAllocator &allocator = get_self_allocator();
-
   FOREACH(iter, cache_objs_) { release_cache_obj(iter->second); }
-  if (OB_NOT_NULL(mem_ctx_)) {
-    mem_ctx_->~ObIvfMemContext();
-    allocator.free(mem_ctx_);
-    mem_ctx_ = nullptr;
-  }
 }
 
 ObIvfCacheMgr::~ObIvfCacheMgr()
@@ -102,12 +88,9 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
 {
   int ret = OB_SUCCESS;
   ObMemAttr attr("IvfCacheCtx");
+  UNUSED(parent_mem_ctx);
   if (!key.is_valid() || dim <= 0 || OB_ISNULL(all_vsag_use_mem)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(mem_ctx_ = OB_NEWx(ObIvfMemContext, &get_self_allocator(), all_vsag_use_mem))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(mem_ctx_->init(parent_mem_ctx, all_vsag_use_mem))) {
-    reset();
   } else if (OB_FAIL(cache_objs_.create(DEFAULT_IVF_CACHE_HASH_SIZE, attr, attr))) {
     reset();
   } else {
@@ -121,156 +104,65 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
   return ret;
 }
 
-void ObIvfCacheMgr::inc_ref()
-{
-  ATOMIC_INC(&ref_cnt_);
-}
-
-bool ObIvfCacheMgr::dec_ref_and_check_release()
-{
-  int64_t ref_count = ATOMIC_SAF(&ref_cnt_, 1);
-  // LOG_INFO("dec ref count", K(ref_count), KP(this), KPC(this), K(lbt()));
-  return (ref_count == 0);
-}
-
-int ObIvfCacheMgr::check_memory_limit(int64_t base)
-{
-  int ret = OB_SUCCESS;
-  int64_t memory_limit_size = 0;
-  int64_t curr_used = ATOMIC_LOAD(all_vsag_use_mem_);
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(mem_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!is_reach_limit_) {
-    if (OB_FAIL(
-            ObPluginVectorIndexHelper::get_vector_memory_limit_size(memory_limit_size))) {
-    } else if (curr_used + base > memory_limit_size) {
-      is_reach_limit_ = true;
-    }
-  } else if (reach_limit_cnt_ >= 10) {
-    // check is memory limit changed
-    reach_limit_cnt_ = 0;
-    if (OB_FAIL(
-            ObPluginVectorIndexHelper::get_vector_memory_limit_size(memory_limit_size))) {
-    } else if (curr_used + base < memory_limit_size) {
-      is_reach_limit_ = false;
-    }
-  } else {
-    ++reach_limit_cnt_;
-  }
-  if (OB_SUCC(ret) && is_reach_limit_) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  }
-  return ret;
-}
-
-void ObIvfCacheMgr::release_cache_obj(ObIvfICache *&cache_obj)
+void ObIvfCacheMgr::release_cache_obj(ObIvfCentCache *&cache_obj)
 {
   if (OB_NOT_NULL(cache_obj)) {
-    cache_obj->~ObIvfICache();
-    if (OB_NOT_NULL(mem_ctx_)) {
-      mem_ctx_->Deallocate(cache_obj);
-    }
-    cache_obj = nullptr;
+    OB_DELETE(ObIvfCentCache, "IvfCentCache", cache_obj);
   }
 }
 
-int ObIvfCacheMgr::create_cache_obj(const IvfCacheKey &key, ObIvfICache *&cache_obj)
+int ObIvfCacheMgr::create_cache_obj(const IvfCacheKey &key, ObIvfCentCache *&cache_obj)
 {
   int ret = OB_SUCCESS;
-  switch (key.type_) {
-  case IvfCacheType::IVF_PQ_CENTROID_CACHE:
-  case IvfCacheType::IVF_CENTROID_CACHE:
-  case IvfCacheType::IVF_PQ_PRECOMPUTE_TABLE_CACHE: {
-    ObIvfCentCache *tmp_cent_cache = nullptr;
-    void *tmp_buf = nullptr;
-    if (OB_ISNULL(tmp_buf = mem_ctx_->Allocate(sizeof(ObIvfCentCache)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_cent_cache = new(tmp_buf) ObIvfCentCache(get_self_allocator());
-      cache_obj = tmp_cent_cache;
-    }
-    break;
-  }
-  default: {
+  int64_t memory_limit = 0;
+  if (!key.is_centroid_cache() && !key.is_pq_precompute_table()) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(cache_obj = OB_NEW(ObIvfCentCache, "IvfCentCache"))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(ObPluginVectorIndexHelper::get_vector_memory_limit_size(memory_limit))) {
+  } else if (OB_FAIL(cache_obj->init(key, vec_param_, all_vsag_use_mem_, memory_limit))) {
   }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_memory_limit(cache_obj->get_expect_memory_used(key, vec_param_)))) {
-  } else if (OB_FAIL(cache_obj->init(mem_ctx_, key, vec_param_, all_vsag_use_mem_))) {
-  } else if (OB_FAIL(check_memory_limit(0))) {
-  }
-  
   if (OB_FAIL(ret) && OB_NOT_NULL(cache_obj)) {
     release_cache_obj(cache_obj);
   }
-
   return ret;
 }
 
-int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info){
+int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info, int64_t ref_cnt)
+{
   int ret = OB_SUCCESS;
+  int64_t pos = 0;
   info.rowkey_vid_tablet_id_ = cache_mgr_key_.id();
   info.rowkey_vid_table_id_ = table_id_;
-  ObVectorIndexParam *param;
-  int64_t pos = 0;
-  if (OB_FAIL(databuff_printf(
-          info.statistics_, sizeof(info.statistics_), pos, "actual_memory_used=%" PRId64 ";", get_actual_memory_used()))) {
-  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "ref_cnt=%" PRId64 ";", ref_cnt_))) {
-  } else if (OB_FAIL(databuff_printf(
-                 info.statistics_, sizeof(info.statistics_), pos, "is_reach_limit=%d;", is_reach_limit_))) {
-  } else if (OB_FAIL(databuff_printf(
-                 info.statistics_, sizeof(info.statistics_), pos, "reach_limit_cnt=%d;", reach_limit_cnt_))) {
-  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "is_inited=%d;", is_inited_))) {
-  } else {
-    ObCStringHelper helper;
-    if (OB_FAIL(databuff_printf(
-                   info.statistics_, sizeof(info.statistics_), pos, "index_param=%s;", helper.convert(vec_param_)))) {
+  ObCStringHelper helper;
+  if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                              "actual_memory_used=%" PRId64 ";", get_actual_memory_used()))) {
+  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                     "ref_cnt=%" PRId64 ";", ref_cnt))) {
+  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                     "is_inited=%d;", is_inited_))) {
+  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                     "index_param=%s;", helper.convert(vec_param_)))) {
+  } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "["))) {
+  }
+  FOREACH_X(iter, cache_objs_, OB_SUCC(ret))
+  {
+    const IvfCacheType cache_type = iter->first.type_;
+    ObIvfCentCache *cache = iter->second;
+    if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                "{cache_type=%d;", cache_type))) {
+    } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                       "capacity=%" PRId64 ";", cache->get_capacity()))) {
+    } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                       "cent_vec_dim=%" PRId64 ";", cache->vector_dim()))) {
+    } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                       "count=%" PRId64 ";", cache->get_count()))) {
+    } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
+                                       "nlist=%" PRId64 ";} ", cache->lists()))) {
     }
   }
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else {
-    if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "["))) {
-    }
-    FOREACH_X(iter, cache_objs_, OB_SUCC(ret))
-    {
-      IvfCacheType cache_type = iter->first.type_;
-      if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "{cache_type=%d;", cache_type))) {
-      }
-      switch (cache_type) {
-        case IvfCacheType::IVF_CENTROID_CACHE: 
-        case IvfCacheType::IVF_PQ_PRECOMPUTE_TABLE_CACHE:
-        case IvfCacheType::IVF_PQ_CENTROID_CACHE:
-        {
-          ObIvfCentCache *cache = dynamic_cast<ObIvfCentCache*>(iter->second);
-          if (OB_FAIL(databuff_printf(info.statistics_,
-                  sizeof(info.statistics_), pos,
-                  "capacity=%" PRId64 ";", cache->get_capacity()))) {
-          } else if (OB_FAIL(databuff_printf(info.statistics_,
-                  sizeof(info.statistics_), pos,
-                  "cent_vec_dim=%d;", cache->cent_vec_dim_))) {
-          } else if (OB_FAIL(databuff_printf(info.statistics_,
-                  sizeof(info.statistics_), pos,
-                  "count=%d;", cache->count_))) {
-          } else if (OB_FAIL(databuff_printf(info.statistics_,
-                  sizeof(info.statistics_), pos,
-                  "nlist=%d;} ", cache->nlist_))) {
-          }
-          break;
-        }
-        case IvfCacheType::IVF_CACHE_MAX:
-        default:
-          ret = OB_NOT_SUPPORTED;
-          LOG_WARN("not supported cache for __all_virtual_vector_index_info", K(cache_type));
-          break;
-      }
-    }
-    if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "]"))) {
-    }
+  if (OB_SUCC(ret)) {
+    ret = databuff_printf(info.statistics_, sizeof(info.statistics_), pos, "]");
   }
   return ret;
 }
@@ -278,252 +170,195 @@ int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info){
 int64_t ObIvfCacheMgr::get_actual_memory_used()
 {
   int64_t used = 0;
-  FOREACH(iter, cache_objs_)
-  {
-    ObIvfICache *cache = dynamic_cast<ObIvfICache *>(iter->second);
-    used += cache->get_actual_memory_used();
-  }
-  used += mem_ctx_->used();
+  FOREACH(iter, cache_objs_) { used += iter->second->get_actual_memory_used(); }
   return used;
 }
 
 int64_t ObIvfCacheMgr::get_memory_hold()
 {
   int64_t hold = 0;
-  FOREACH(iter, cache_objs_)
-  {
-    ObIvfICache *cache = dynamic_cast<ObIvfICache *>(iter->second);
-    hold += cache->get_memory_hold();
-  }
-  hold += (mem_ctx_ == nullptr ? 0 : mem_ctx_->hold());
+  FOREACH(iter, cache_objs_) { hold += iter->second->get_memory_hold(); }
   return hold;
 }
 
-///////////////////////////////
-// implement of ObIvfICache //
-//////////////////////////////
-
-void ObIvfICache::reset()
-{
-  is_inited_ = false;
-  key_ = IvfCacheType::IVF_CACHE_MAX;
-  status_ = IvfCacheStatus::IVF_CACHE_IDLE;
-  ObIAllocator &allocator = get_self_allocator();
-  if (OB_NOT_NULL(sub_mem_ctx_)) {
-    sub_mem_ctx_->~ObIvfMemContext();
-    allocator.free(sub_mem_ctx_);
-    sub_mem_ctx_ = nullptr;
-  }
-}
-
-void ObIvfICache::reuse()
-{
-  status_ = IvfCacheStatus::IVF_CACHE_IDLE;
-}
-
-ObIvfICache::~ObIvfICache()
-{
-  ObIvfICache::reset();
-}
-
-int ObIvfICache::inner_init(ObIvfMemContext *parent_mem_ctx, uint64_t* all_vsag_use_mem)
+int ObIvfCentCache::init(const IvfCacheKey &key, const ObVectorIndexParam &param,
+                         uint64_t *resource_group, int64_t memory_limit)
 {
   int ret = OB_SUCCESS;
-
-  if (OB_ISNULL(sub_mem_ctx_ = OB_NEWx(ObIvfMemContext, &get_self_allocator(), all_vsag_use_mem))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(sub_mem_ctx_->init(parent_mem_ctx->get_mem_context(), all_vsag_use_mem))) {
-    reset();
+  vector_engine::BridgeCacheKind kind = vector_engine::BridgeCacheKind::Centroid;
+  if (cache_.has_value()) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(resource_group) || param.dim_ <= 0 || param.nlist_ <= 0
+             || (key.type_ != IvfCacheType::IVF_CENTROID_CACHE
+                 && (param.m_ <= 0 || param.nbits_ < 0))) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    switch (key.type_) {
+      case IvfCacheType::IVF_CENTROID_CACHE:
+        kind = vector_engine::BridgeCacheKind::Centroid;
+        break;
+      case IvfCacheType::IVF_PQ_CENTROID_CACHE:
+        kind = vector_engine::BridgeCacheKind::PqCentroid;
+        break;
+      case IvfCacheType::IVF_PQ_PRECOMPUTE_TABLE_CACHE:
+        kind = vector_engine::BridgeCacheKind::PqPrecomputeTable;
+        break;
+      default:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+    }
+  }
+  if (OB_SUCC(ret)) {
+    vector_engine::Status status{};
+    const vector_engine::IvfCacheConfig config = {
+      reinterpret_cast<uintptr_t>(resource_group),
+      memory_limit > 0 ? static_cast<uint64_t>(memory_limit) : 0,
+      sizeof(ObIvfCentCache),
+      kind,
+      static_cast<size_t>(param.nlist_),
+      static_cast<size_t>(param.dim_),
+      static_cast<size_t>(param.m_),
+      static_cast<uint32_t>(param.nbits_)
+    };
+    auto cache = vector_engine::new_ivf_cache(config, status);
+    if (OB_FAIL(from_rust_status(status))) {
+      LOG_WARN("failed to create Rust IVF cache", K(ret), K(key), K(param));
+    } else {
+      cache_.emplace(std::move(cache));
+    }
   }
   return ret;
 }
 
-/////////////////////////////////
-// implement of ObIvfCentCache //
-////////////////////////////////
+IvfCacheStatus ObIvfCentCache::cache_status() const
+{
+  if (!cache_.has_value()) {
+    return IvfCacheStatus::IVF_CACHE_IDLE;
+  }
+  switch ((**cache_).cache_status()) {
+    case 1: return IvfCacheStatus::IVF_CACHE_WRITING;
+    case 2: return IvfCacheStatus::IVF_CACHE_COMPLETED;
+    default: return IvfCacheStatus::IVF_CACHE_IDLE;
+  }
+}
+
+int64_t ObIvfCentCache::vector_dim() const
+{
+  return cache_.has_value() ? (**cache_).vector_dim() : 0;
+}
+
+int64_t ObIvfCentCache::lists() const
+{
+  return cache_.has_value() ? (**cache_).lists() : 0;
+}
+
+float *ObIvfCentCache::get_centroids()
+{
+  if (!cache_.has_value()) {
+    return nullptr;
+  }
+  const auto values = (**cache_).values();
+  return values.empty() ? nullptr : const_cast<float *>(values.data());
+}
+
+int64_t ObIvfCentCache::get_actual_memory_used()
+{
+  return cache_.has_value() ? (**cache_).memory_used() : 0;
+}
 
 void ObIvfCentCache::reuse()
 {
-  MEMSET(centroids_, 0, sizeof(float) * capacity_ * cent_vec_dim_);
-  count_ = 0;
-  center_prefix_ = 0;
-  ObIvfICache::reuse();
-}
-
-ObIvfCentCache::~ObIvfCentCache()
-{
-  if (OB_NOT_NULL(centroids_) && OB_NOT_NULL(sub_mem_ctx_)) {
-    sub_mem_ctx_->Deallocate(centroids_);
-    centroids_ = nullptr;
+  if (cache_.has_value()) {
+    (**cache_).reuse();
   }
-  cent_vec_dim_ = 0;
-  capacity_ = 0;
-  count_ = 0;
-}
-
-int ObIvfCentCache::init(ObIvfMemContext *parent_mem_ctx, const IvfCacheKey &key,
-                         const ObVectorIndexParam &param, uint64_t* all_vsag_use_mem)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIvfICache::inner_init(parent_mem_ctx, all_vsag_use_mem))) {
-  } else {
-    center_prefix_ = 0;
-    switch (key.type_) {
-      case IvfCacheType::IVF_CENTROID_CACHE: {
-        if (OB_ISNULL(centroids_ = static_cast<float *>(
-                          sub_mem_ctx_->Allocate(sizeof(float) * param.nlist_ * param.dim_)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          MEMSET(centroids_, 0, sizeof(float) * param.nlist_ * param.dim_);
-          capacity_ = param.nlist_;
-          cent_vec_dim_ = param.dim_;
-          nlist_ = param.nlist_;
-          count_ = 0;
-        }
-        break;
-      }
-      case IvfCacheType::IVF_PQ_CENTROID_CACHE: {
-        int64_t pqnlist = 1ULL << param.nbits_;
-        if (OB_ISNULL(centroids_ = static_cast<float *>(
-                          sub_mem_ctx_->Allocate(sizeof(float) * pqnlist * param.dim_)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          MEMSET(centroids_, 0, sizeof(float) * pqnlist * param.dim_);
-          capacity_ = pqnlist * param.m_;
-          cent_vec_dim_ = param.dim_ / param.m_;
-          nlist_ = pqnlist;
-          count_ = 0;
-        }
-        break;
-      }
-      case IvfCacheType::IVF_PQ_PRECOMPUTE_TABLE_CACHE: {
-        int64_t ksub = 1ULL << param.nbits_;
-        if (OB_ISNULL(centroids_ = static_cast<float *>(
-                          sub_mem_ctx_->Allocate(sizeof(float) * param.nlist_ * param.m_ * ksub)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          MEMSET(centroids_, 0, sizeof(float) * param.nlist_ * param.m_ * ksub);
-          capacity_ = param.nlist_ * param.m_ * ksub;
-          cent_vec_dim_ = 1; // just a float distance
-          nlist_ = 1;
-          count_ = 0;
-        }
-        break;
-      }
-      default: {
-        ret = OB_INVALID_ARGUMENT;
-        break;
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    key_ = key;
-    is_inited_ = true;
-  }
-
-  return ret;
 }
 
 int ObIvfCentCache::write_centroid_with_real_idx(const int64_t real_idx, const float *centroid,
                                                  const int64_t length)
 {
   int ret = OB_SUCCESS;
-  if ((length != cent_vec_dim_ * sizeof(float)) || OB_ISNULL(centroid)) {
+  if (!cache_.has_value()) {
+    ret = OB_NOT_INIT;
+  } else if (real_idx < 0 || OB_ISNULL(centroid) || length < 0 || length % sizeof(float) != 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (real_idx >= capacity_) {
-    ret = OB_ERR_UNEXPECTED;
   } else {
-    MEMCPY(centroids_ + real_idx * cent_vec_dim_, centroid, cent_vec_dim_ * sizeof(float));
-    count_++;
+    const rust::Slice<const float> values(centroid, length / sizeof(float));
+    ret = from_rust_status((**cache_).write(real_idx, values));
   }
   return ret;
 }
 
 int ObIvfCentCache::write_pq_centroid(int64_t m_idx, const int64_t center_idx,
-
                                       const float *centroid, const int64_t length)
 {
-  return write_centroid_with_real_idx((m_idx - 1) * nlist_ + (center_idx - 1), centroid, length);
+  int ret = OB_SUCCESS;
+  const int64_t nlist = lists();
+  if (m_idx <= 0 || center_idx <= 0 || nlist <= 0
+      || m_idx - 1 > (INT64_MAX - (center_idx - 1)) / nlist) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = write_centroid_with_real_idx((m_idx - 1) * nlist + center_idx - 1, centroid, length);
+  }
+  return ret;
 }
 
 int ObIvfCentCache::write_centroid(const int64_t center_idx, const float *centroid,
                                    const int64_t length)
 {
-  return write_centroid_with_real_idx(center_idx - 1, centroid, length);
+  return center_idx <= 0 ? OB_INVALID_ARGUMENT
+                         : write_centroid_with_real_idx(center_idx - 1, centroid, length);
 }
 
 int ObIvfCentCache::inner_read_centroid(int64_t centroid_idx, float *&centroid_vec,
-                                        bool deep_copy /* = false*/,
-                                        ObIAllocator *allocator /* = nullptr*/)
+                                        bool deep_copy, ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
-  if (!is_completed()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (centroid_idx >= get_capacity()) {
+  if (!cache_.has_value()) {
+    ret = OB_NOT_INIT;
+  } else if (centroid_idx < 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(centroids_ + centroid_idx)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (deep_copy) {
-    if (OB_ISNULL(allocator)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (OB_ISNULL(centroid_vec = static_cast<float *>(allocator->alloc(cent_vec_dim_)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMCPY(
-          centroid_vec, centroids_ + centroid_idx * cent_vec_dim_, cent_vec_dim_ * sizeof(float));
-    }
   } else {
-    centroid_vec = centroids_ + centroid_idx * cent_vec_dim_;
+    const auto values = (**cache_).centroid(centroid_idx);
+    if (values.empty()) {
+      ret = is_completed() ? OB_INVALID_ARGUMENT : OB_ERR_UNEXPECTED;
+    } else if (deep_copy) {
+      const int64_t bytes = values.size() * sizeof(float);
+      if (OB_ISNULL(allocator)) {
+        ret = OB_ERR_NULL_VALUE;
+      } else if (OB_ISNULL(centroid_vec = static_cast<float *>(allocator->alloc(bytes)))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(centroid_vec, values.data(), bytes);
+      }
+    } else {
+      centroid_vec = const_cast<float *>(values.data());
+    }
   }
   return ret;
 }
 
 int ObIvfCentCache::read_pq_centroid(int64_t m_idx, int64_t centroid_idx, float *&centroid_vec,
-                                     bool deep_copy /* = false*/,
-                                     ObIAllocator *allocator /* = nullptr*/)
+                                     bool deep_copy, ObIAllocator *allocator)
 {
-  return inner_read_centroid(
-      (m_idx - 1) * nlist_ + (centroid_idx - 1), centroid_vec, deep_copy, allocator);
+  int ret = OB_SUCCESS;
+  const int64_t nlist = lists();
+  if (m_idx <= 0 || centroid_idx <= 0 || nlist <= 0
+      || m_idx - 1 > (INT64_MAX - (centroid_idx - 1)) / nlist) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = inner_read_centroid((m_idx - 1) * nlist + centroid_idx - 1,
+                              centroid_vec, deep_copy, allocator);
+  }
+  return ret;
 }
 
 int ObIvfCentCache::read_centroid(int64_t centroid_idx, float *&centroid_vec,
-                                  bool deep_copy /* = false*/,
-                                  ObIAllocator *allocator /* = nullptr*/)
+                                  bool deep_copy, ObIAllocator *allocator)
 {
-  return inner_read_centroid(centroid_idx - 1, centroid_vec, deep_copy, allocator);
+  return centroid_idx <= 0 ? OB_INVALID_ARGUMENT
+                           : inner_read_centroid(centroid_idx - 1, centroid_vec, deep_copy, allocator);
 }
 
-int64_t ObIvfCentCache::get_expect_memory_used(
-    const IvfCacheKey &key,
-    const ObVectorIndexParam &param)
-{
-  int64_t usage = 0;
-  switch (key.type_) {
-    case IvfCacheType::IVF_CENTROID_CACHE: {
-      usage = sizeof(float) * param.nlist_ * param.dim_;
-      break;
-    }
-    case IvfCacheType::IVF_PQ_CENTROID_CACHE: {
-      int64_t pqnlist = 1ULL << param.nbits_;
-      usage = sizeof(float) * pqnlist * param.dim_;
-      break;
-    }
-    case IvfCacheType::IVF_PQ_PRECOMPUTE_TABLE_CACHE: {
-      int64_t ksub = 1ULL << param.nbits_;
-      usage = sizeof(float) * param.nlist_ * param.m_ * ksub;
-      break;
-    }
-    default: {
-      break;
-    }
-  }
-  return usage;
-}
-
-///////////////////////
-// ObIvfAuxTableInfo //
-///////////////////////
 bool ObIvfAuxTableInfo::is_valid() const
 {
   bool is_valid = false;
@@ -573,5 +408,5 @@ int ObIvfAuxTableInfo::copy_ith_tablet(int64_t idx, ObIvfAuxTableInfo &dst) cons
   return ret;
 }
 
-}  // namespace share
-}  // namespace oceanbase
+} // namespace share
+} // namespace oceanbase

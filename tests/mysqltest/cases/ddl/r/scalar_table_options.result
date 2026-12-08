@@ -1,0 +1,81 @@
+CREATE TABLE scalar_options (id INT PRIMARY KEY AUTO_INCREMENT, v INT, doc LONGTEXT)
+BLOCK_SIZE=32768 TABLET_SIZE=4194304 PCTFREE=20 PARALLEL=4
+PROGRESSIVE_MERGE_NUM=1 AUTO_INCREMENT_CACHE_SIZE=17 LOB_INROW_THRESHOLD=3000
+SEMISTRUCT_ENCODING_TYPE='' MICRO_INDEX_CLUSTERED=FALSE;
+SHOW CREATE TABLE scalar_options;
+Table	Create Table
+scalar_options	CREATE TABLE `scalar_options` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `v` int(11) DEFAULT NULL,
+  `doc` longtext DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 AUTO_INCREMENT_CACHE_SIZE = 17 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 32768 TABLET_SIZE = 4194304 PCTFREE = 20 PARALLEL 4 PROGRESSIVE_MERGE_NUM = 1 LOB_INROW_THRESHOLD=3000
+CREATE INDEX scalar_index ON scalar_options(v) BLOCK_SIZE=8192 PARALLEL=2;
+SHOW CREATE TABLE scalar_options;
+Table	Create Table
+scalar_options	CREATE TABLE `scalar_options` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `v` int(11) DEFAULT NULL,
+  `doc` longtext DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `scalar_index` (`v`) BLOCK_SIZE 8192 LOCAL
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 AUTO_INCREMENT_CACHE_SIZE = 17 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 32768 TABLET_SIZE = 4194304 PCTFREE = 20 PARALLEL 4 PROGRESSIVE_MERGE_NUM = 1 LOB_INROW_THRESHOLD=3000
+ALTER TABLE scalar_options BLOCK_SIZE=16384, TABLET_SIZE=2097152, PCTFREE=49,
+PARALLEL=1, PROGRESSIVE_MERGE_NUM=100, AUTO_INCREMENT_CACHE_SIZE=23,
+LOB_INROW_THRESHOLD=786432, SEMISTRUCT_ENCODING_TYPE='';
+SHOW CREATE TABLE scalar_options;
+Table	Create Table
+scalar_options	CREATE TABLE `scalar_options` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `v` int(11) DEFAULT NULL,
+  `doc` longtext DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `scalar_index` (`v`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 AUTO_INCREMENT_CACHE_SIZE = 23 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 2097152 PCTFREE = 49 PROGRESSIVE_MERGE_NUM = 100 LOB_INROW_THRESHOLD=786432
+ALTER TABLE scalar_options AUTO_INCREMENT_CACHE_SIZE=23;
+ALTER TABLE scalar_options READ ONLY;
+INSERT INTO scalar_options(v, doc) VALUES (5, 'a');
+ALTER TABLE scalar_options READ WRITE;
+INSERT INTO scalar_options(v, doc) VALUES (5, 'b');
+SELECT id, v, doc FROM scalar_options ORDER BY id;
+id	v	doc
+1	5	a
+2	5	b
+CREATE TABLE scalar_bad (v INT) PARALLEL=0;
+ERROR HY000: Incorrect arguments to positive parallel degree
+CREATE TABLE scalar_bad (v INT) BLOCK_SIZE=1023;
+ERROR HY000: Invalid block size, block size should between 1024 and 1048576
+CREATE TABLE scalar_bad (v INT) BLOCK_SIZE=1048577;
+ERROR HY000: Invalid block size, block size should between 1024 and 1048576
+CREATE TABLE scalar_bad (v INT) TABLET_SIZE=2097153;
+ERROR HY000: Invalid config
+CREATE TABLE scalar_bad (v INT) PCTFREE=50;
+ERROR HY000: Invalid config
+CREATE TABLE scalar_bad (v INT) AUTO_INCREMENT_CACHE_SIZE=100000001;
+ERROR HY000: Incorrect arguments to table auto_increment_cache_size
+CREATE TABLE scalar_bad (v INT) AUTO_INCREMENT_CACHE_SIZE=1.5;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '1.5' at line 1
+CREATE TABLE scalar_bad (v INT) PROGRESSIVE_MERGE_NUM=101;
+ERROR HY000: Incorrect arguments to progressive_merge_num
+CREATE TABLE scalar_bad (v INT) PROGRESSIVE_MERGE_NUM=1.5;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '1.5' at line 1
+CREATE TABLE scalar_bad (v TEXT) LOB_INROW_THRESHOLD=786433;
+ERROR HY000: Incorrect arguments to lob inrow threshold, should be [0, 786432]
+CREATE TABLE scalar_bad (v INT) SEMISTRUCT_ENCODING_TYPE='none';
+ERROR HY000: Incorrect arguments to semistruct encoding type, should be none or encoding
+CREATE TABLE scalar_bad (v INT) SEMISTRUCT_ENCODING_TYPE='EnCoDiNg';
+ERROR 0A000: semistruct encoding is not supported not supported
+ALTER TABLE scalar_options MICRO_INDEX_CLUSTERED=FALSE;
+ERROR 0A000: micro_index_clustered outside CREATE TABLE not supported
+ALTER TABLE scalar_options ORGANIZATION HEAP;
+ERROR 0A000: organization in the alter table statement not supported
+CREATE TABLE scalar_edge (id INT PRIMARY KEY AUTO_INCREMENT)
+BLOCK_SIZE=1024 TABLET_SIZE=0 PCTFREE=0 PARALLEL=1
+PROGRESSIVE_MERGE_NUM=0 AUTO_INCREMENT_CACHE_SIZE=100000000 LOB_INROW_THRESHOLD=0;
+SHOW CREATE TABLE scalar_edge;
+Table	Create Table
+scalar_edge	CREATE TABLE `scalar_edge` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 1 AUTO_INCREMENT_CACHE_SIZE = 100000000 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 1024 TABLET_SIZE = 0 PCTFREE = 0 LOB_INROW_THRESHOLD=0
+DROP TABLE scalar_edge, scalar_options;

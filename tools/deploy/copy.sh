@@ -6,9 +6,8 @@ if (( $# > 1 )); then
   echo "Usage: $0 [Bazel artifact directory]" >&2
   exit 64
 fi
-mkdir -p "bin${VER:-}" lib tools etc debug admin
+mkdir -p "bin${VER:-}" lib tools etc debug
 install -m 0755 "$artifacts/src/observer/seekdb" "bin${VER:-}/seekdb"
-install -m 0644 "$artifacts"/src/share/inner_table/sys_package/bazel_generated/syspack_release/*.sql admin/
 install -m 0644 "$source_dir/tools/default_srs_data_mysql.sql" etc/
 obshell="$source_dir/deps/prebuilt/native/bin/obshell"
 if [[ -f "$obshell" && "$(uname -s)" == "Linux" ]]; then

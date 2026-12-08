@@ -114,7 +114,6 @@ private:
   // If a sql select * (select 1, 1, 3 from dual) comes in, it hits the plan, but the subquery has ambiguous columns
   // plan cache should reject hitting the plan, and let sql go through hard parsing, throw duplicate column name error
   int set_raw_param_info_if_needed(ObPlanCacheObject *cache_obj);
-  int check_raw_param_for_dup_col(ObPlanCacheCtx &pc_ctx, bool &contain_dup_col);
 private:
   bool is_inited_;
   uint64_t key_db_id_;

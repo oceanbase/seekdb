@@ -31,6 +31,8 @@
 #include "query/engine/px/ob_px_tablet_range.h"
 #include "storage/blocksstable/ob_datum_range.h"
 
+namespace oceanbase::table_access { struct DdlTaskRecord; }
+
 namespace oceanbase
 {
 namespace rootserver
@@ -42,6 +44,9 @@ class ObLocalManagementService;
 static constexpr int64_t DEFAULT_EXECUTION_ID = 1;
 
 struct ObDDLTaskRecord;
+// The decoded strings borrow the Rust record until the caller copies or dispatches it.
+int decode_ddl_recovery_record(const table_access::DdlTaskRecord &row, ObDDLTaskRecord &record);
+
 struct ObDDLTaskKey final
 {
 public:
@@ -369,8 +374,7 @@ public:
       common::ObMySQLProxy &proxy,
       common::ObIAllocator &allocator,
       ObDDLTaskRecord &record);
-  static int get_all_ddl_task_record(
-      common::ObMySQLProxy &proxy,
+  static int get_ddl_recovery_records(
       common::ObIAllocator &allocator,
       common::ObIArray<ObDDLTaskRecord> &records);
   static int get_ddl_task_record_by_table_id(const uint64_t table_id,

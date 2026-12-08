@@ -21,6 +21,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
+#include "rust/storage_io.h"
 
 namespace oceanbase
 {
@@ -150,3 +151,45 @@ static int do_mds_table_freeze_(const ObMemstoreFreezeArg &arg)
 
 } // storage
 } // oceanbase
+
+namespace oceanbase::storage_io
+{
+int32_t freeze_compaction_memstores() noexcept
+{
+  auto *freezer = share::server_service<storage::ObMemstoreFreezer>();
+  if (freezer == nullptr) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  if (freezer->exist_ls_freezing()) {
+    return common::OB_SUCCESS;
+  }
+  const int ret = freezer->freeze_all(storage::ObFreezeSourceFlag::USER_MINOR_FREEZE);
+  return ret == common::OB_ENTRY_EXIST ? common::OB_SUCCESS : ret;
+}
+
+void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept
+{
+  storage::ObMemstoreFreezeArg arg;
+  switch (kind) {
+    case MemstoreFreezeKind::Major: arg.freeze_type_ = storage::MAJOR_FREEZE; break;
+    case MemstoreFreezeKind::TransactionData: arg.freeze_type_ = storage::TX_DATA_TABLE_FREEZE; break;
+    case MemstoreFreezeKind::MultiDataSource: arg.freeze_type_ = storage::MDS_TABLE_FREEZE; break;
+    default: return;
+  }
+  arg.try_frozen_scn_ = proposed_scn;
+  SERVER_MODULE_SCOPE {
+    const int ret = storage::dispatch_freeze(arg);
+    if (ret != common::OB_SUCCESS) {
+      LOG_WARN("memstore freeze failed", KR(ret), K(arg));
+    }
+  }
+}
+
+void run_local_freeze(uint64_t generation, bool log_stream) noexcept
+{
+  auto *service = share::server_service<storage::ObLSService>();
+  if (service != nullptr) {
+    service->run_registered_freeze(generation, log_stream);
+  }
+}
+}

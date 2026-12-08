@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TABLE diag_rows (id BIGINT PRIMARY KEY);
+DELIMITER //;
+CREATE PROCEDURE diag_current(IN id_in BIGINT)
+BEGIN
+  INSERT INTO diag_rows VALUES (id_in);
+  GET CURRENT DIAGNOSTICS @rows_inserted = ROW_COUNT, @conditions_before = NUMBER;
+  DROP TABLE IF EXISTS diag_missing_table;
+  GET CURRENT DIAGNOSTICS @conditions_after = NUMBER;
+  GET CURRENT DIAGNOSTICS CONDITION 1 @warning_errno = MYSQL_ERRNO, @warning_state = RETURNED_SQLSTATE;
+END//
+DELIMITER ;//
+--enable_query_log
+--disable_warnings
+CALL diag_current(7);
+--enable_warnings
+SELECT @rows_inserted, @conditions_before, @conditions_after, @warning_errno, @warning_state;
+SELECT id FROM diag_rows;
+--disable_query_log
+DROP PROCEDURE diag_current;
+DROP TABLE diag_rows;
+--enable_query_log

@@ -1,0 +1,36 @@
+--disable_query_log
+SET @old_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+CREATE TABLE native_documents (id BIGINT PRIMARY KEY, doc JSON, shape GEOMETRY);
+DELIMITER //;
+CREATE PROCEDURE doc_copy(IN id_in BIGINT, IN doc_in JSON, IN shape_in GEOMETRY,
+    OUT doc_out JSON, OUT shape_out GEOMETRY, OUT null_doc BIGINT)
+BEGIN
+  DECLARE local_doc JSON;
+  DECLARE local_shape GEOMETRY;
+  SET local_doc = doc_in, local_shape = shape_in;
+  SET null_doc = local_doc IS NULL;
+  INSERT INTO native_documents VALUES (id_in, local_doc, local_shape);
+  SELECT doc, shape INTO local_doc, local_shape FROM native_documents WHERE id = id_in;
+  SET doc_out = local_doc, shape_out = local_shape;
+END//
+CREATE FUNCTION doc_identity(doc_in JSON) RETURNS JSON DETERMINISTIC
+BEGIN
+  RETURN doc_in;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL doc_copy(1, JSON_OBJECT('values', JSON_ARRAY(NULL, 18446744073709551615, true)),
+    ST_GEOMFROMTEXT('POINT(123 45)'), @doc, @shape, @null_doc);
+SELECT @doc, ST_ASTEXT(@shape), ST_SRID(@shape), @null_doc;
+CALL doc_copy(2, CAST('null' AS JSON), ST_GEOMFROMTEXT('LINESTRING(1 2,3 4)'), @doc, @shape, @null_doc);
+SELECT JSON_TYPE(@doc), ST_ASTEXT(@shape), ST_SRID(@shape), @null_doc;
+CALL doc_copy(3, NULL, NULL, @doc, @shape, @null_doc);
+SELECT @doc, ST_ASTEXT(@shape), @null_doc;
+SELECT doc_identity(JSON_OBJECT('copied', 'value')) AS doc;
+--disable_query_log
+DROP FUNCTION doc_identity;
+DROP PROCEDURE doc_copy;
+DROP TABLE native_documents;
+SET GLOBAL log_bin_trust_function_creators = @old_creators;
+--enable_query_log

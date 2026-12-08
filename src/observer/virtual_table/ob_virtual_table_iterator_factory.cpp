@@ -38,7 +38,6 @@
 #include "observer/virtual_table/ob_information_parameters_table.h"
 #include "observer/virtual_table/ob_information_session_variables_table.h"
 #include "observer/virtual_table/ob_information_global_status_table.h"
-#include "observer/virtual_table/ob_information_session_status_table.h"
 #include "observer/virtual_table/ob_information_kvcache_table.h"
 #include "observer/virtual_table/ob_mysql_user_table.h"
 #include "observer/virtual_table/ob_mysql_db_table.h"
@@ -119,7 +118,6 @@
 #include "observer/virtual_table/ob_show_create_trigger.h"
 #include "observer/virtual_table/ob_all_virtual_px_target_monitor.h"
 #include "observer/virtual_table/ob_all_virtual_load_data_stat.h"
-#include "observer/virtual_table/ob_all_virtual_dtl_interm_result_monitor.h"
 #include "observer/virtual_table/ob_all_virtual_log_stat.h"
 #include "observer/virtual_table/ob_all_virtual_apply_stat.h"
 #include "observer/virtual_table/ob_all_virtual_replay_stat.h"
@@ -144,7 +142,6 @@
 #include "observer/virtual_table/ob_all_virtual_sys_variable_default_value.h"
 #include "observer/virtual_table/ob_all_virtual_session_ps_info.h"
 #include "observer/virtual_table/ob_information_schema_enable_roles_table.h"
-#include "observer/virtual_table/ob_all_virtual_scheduler_running_job.h"
 #include "observer/virtual_table/ob_all_virtual_dml_stats.h"
 #include "observer/virtual_table/ob_all_virtual_sql_stat.h"
 #include "observer/virtual_table/ob_all_virtual_vector_index_info.h"
@@ -321,7 +318,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
       } else if (OB_ISNULL(params.op_)
                  || OB_ISNULL(params.op_->get_eval_ctx().exec_ctx_.get_my_session())
                  || OB_ISNULL(index_schema)
-                 || OB_ISNULL(get_observer_sql_engine())
                  || OB_ISNULL(GCTX.schema_service_)
                  || OB_ISNULL(GCTX.sql_proxy_)) {
         ret = OB_ERR_UNEXPECTED;
@@ -330,7 +326,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                    K(ret),
                    KP(params.op_),
                    KP(index_schema),
-                   KP(get_observer_sql_engine()),
                    KP(GCTX.schema_service_),
                    KP(GCTX.sql_proxy_));
       } else if (is_extended_sys_view_table(pure_tid)
@@ -801,16 +796,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
               global_status->set_cur_session(session);
               global_status->set_global_ctx(&GCTX);
               vt_iter = static_cast<ObVirtualTableIterator *>(global_status);
-            }
-            break;
-          }
-          case OB_SESSION_STATUS_TID: {
-            ObInfoSchemaSessionStatusTable *session_status = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObInfoSchemaSessionStatusTable, session_status))) {
-            } else {
-              session_status->set_cur_session(session);
-              session_status->set_global_ctx(&GCTX);
-              vt_iter = static_cast<ObVirtualTableIterator *>(session_status);
             }
             break;
           }
@@ -1412,11 +1397,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             break;
           }
           case OB_ALL_VIRTUAL_DTL_INTERM_RESULT_MONITOR_TID: {
-            ObAllDtlIntermResultMonitor *dtl_interm_result_monitor = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllDtlIntermResultMonitor, dtl_interm_result_monitor))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(dtl_interm_result_monitor);
-            }
+            ret = OB_NOT_SUPPORTED;
             break;
           }
           case OB_ALL_VIRTUAL_DML_STATS_TID: {
@@ -1506,15 +1487,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             ObInfoSchemaEnableRolesTable *enable_roles = NULL;
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaEnableRolesTable, enable_roles))) {
               vt_iter = static_cast<ObVirtualTableIterator *>(enable_roles);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_SCHEDULER_RUNNING_JOB_TID:
-          {
-            ObAllVirtualSchedulerRunningJob *running_job = NULL;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualSchedulerRunningJob, running_job))) {
-              running_job->sesession_pool(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>());
-              vt_iter = static_cast<ObVirtualTableIterator *>(running_job);
             }
             break;
           }

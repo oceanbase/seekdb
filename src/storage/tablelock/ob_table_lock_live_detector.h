@@ -40,22 +40,6 @@ namespace transaction
 {
 namespace tablelock
 {
-class ObTableLockDetectFuncList
-{
-  static const int64_t RETRY_RPC_TIMES = 10;
-  static const int64_t RPC_INTERVAL_TIME_US = 100L * 1000L;       // 100ms
-  static const int64_t DEFAULT_TIMEOUT_US = 10L * 1000L * 1000L;  // 10s
-
-public:
-  static int detect_session_alive(const uint32_t session_id, bool &is_alive);
-  static int do_session_alive_detect(common::ObISQLClient &sql_client);
-
-private:
-  static int get_owner_id_list_from_table_(common::ObISQLClient &sql_client,
-                                           ObIAllocator &allocator,
-                                           ObArray<ObTableLockOwnerID *> &owner_ids);
-};
-
 class ObTableLockDetector
 {
   static const int64_t DETECT_INFO_COLUMN_SIZE = 8;
@@ -95,9 +79,6 @@ public:
                                                  const ObTableLockTaskType &task_type,
                                                  const ObLockRequest &lock_req,
                                                  int64_t &cnt);
-  static int do_detect_and_clear(common::ObISQLClient &sql_client);
-  static int remove_lock_by_owner_id(const ObTableLockOwnerID &owner_id);
-  static int remove_expired_lock_id(common::ObISQLClient &sql_client);
 
   static int check_lock_id_exist_in_inner_table(share::ObILockMetadataSession &session_io,
                                                 const uint64_t &obj_id,
@@ -192,7 +173,6 @@ private:
 public:
   static const char *detect_columns[DETECT_INFO_COLUMN_SIZE];
   // detect session alive
-  static ObTableLockDetectFunc<common::ObISQLClient &> func1;
 };
 }  // namespace tablelock
 }  // namespace transaction

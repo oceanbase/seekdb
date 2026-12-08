@@ -60,14 +60,40 @@ int StandbyModule::prepare_storage_replay()
   return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_storage_replay();
 }
 
-int StandbyModule::prepare_service_start(const bool need_bootstrap)
+bool StandbyModule::supports_standby() const noexcept
 {
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap);
+  return available_in_build();
 }
 
-int StandbyModule::wait_metadata_ready()
+bool StandbyModule::available_in_build() noexcept
 {
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->wait_metadata_ready();
+  return Impl::supports_standby();
+}
+
+int StandbyModule::apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->apply_storage_replay(role, resume_promotion);
+}
+
+int StandbyModule::activate_storage_role()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->activate_storage_role();
+}
+
+int StandbyModule::restore_standby_catalog()
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->restore_standby_catalog();
+}
+
+int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
+{
+  return prepare_service_start(need_bootstrap, bootstrap_primary, {});
+}
+
+int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+    const std::function<int()> &report_bootstrap)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap, bootstrap_primary, report_bootstrap);
 }
 
 int StandbyModule::reload_config(const bool rpc_service_enabled)
@@ -78,6 +104,11 @@ int StandbyModule::reload_config(const bool rpc_service_enabled)
 int StandbyModule::start_listener()
 {
   return nullptr == impl_ ? OB_NOT_INIT : impl_->start_listener();
+}
+
+int StandbyModule::start_listener(bool enabled)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->start_listener(enabled);
 }
 
 } // namespace standby

@@ -1,0 +1,35 @@
+SET @saved_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE TABLE binding_decimal (id INT PRIMARY KEY, a DECIMAL(5,2), b DECIMAL(20,8));
+INSERT INTO binding_decimal(a,id,b) VALUES(1.235,1,123456789.123456785);
+SHOW WARNINGS;
+INSERT INTO binding_decimal(id,a,b) VALUES(2,1.230,NULL);
+SHOW WARNINGS;
+--error 1264
+INSERT INTO binding_decimal(id,a) VALUES(3,999.995);
+SHOW WARNINGS;
+--error 1264
+INSERT INTO binding_decimal(id,a) VALUES(3,1.239),(4,-999.995);
+SHOW WARNINGS;
+PREPARE binding_decimal_ps FROM 'INSERT INTO binding_decimal(id,a) VALUES(?,?)';
+SET @row_id = 5, @input = '2.345';
+EXECUTE binding_decimal_ps USING @row_id,@input;
+SHOW WARNINGS;
+SET @row_id = 6, @input = '999.995';
+--error 1264
+EXECUTE binding_decimal_ps USING @row_id,@input;
+SHOW WARNINGS;
+SET sql_mode = '';
+EXECUTE binding_decimal_ps USING @row_id,@input;
+SHOW WARNINGS;
+SET @row_id = 7, @input = NULL;
+EXECUTE binding_decimal_ps USING @row_id,@input;
+SHOW WARNINGS;
+INSERT INTO binding_decimal(id,a,b) VALUES(8,-999.995,-123456789.123456785);
+SHOW WARNINGS;
+INSERT INTO binding_decimal(id,a) VALUES(9,1000.00);
+SHOW WARNINGS;
+SELECT id,a,b FROM binding_decimal ORDER BY id;
+DEALLOCATE PREPARE binding_decimal_ps;
+DROP TABLE binding_decimal;
+SET sql_mode = @saved_sql_mode;

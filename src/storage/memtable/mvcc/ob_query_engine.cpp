@@ -33,7 +33,7 @@ STATIC_ASSERT(sizeof(ObQueryEngine::Iterator<keybtree::BtreeIterator<ObStoreRowk
 // Iterator storage in ob_keybtree.h is sized with sizeof, not the native ABI.
 STATIC_ASSERT(sizeof(keybtree::Iterator<ObStoreRowkeyWrapper, ObMvccRow *>) <= 368, "Iterator size exceeded");
 #elif !defined(_WIN32)
-STATIC_ASSERT(sizeof(keybtree::Iterator<ObStoreRowkeyWrapper, ObMvccRow *>) == 368, "Iterator size changed");
+STATIC_ASSERT(sizeof(keybtree::Iterator<ObStoreRowkeyWrapper, ObMvccRow *>) <= 384, "Iterator size exceeded");
 #endif
 
 void ObQueryEngine::check_cleanout(bool &is_all_cleanout,
@@ -215,7 +215,8 @@ int ObQueryEngine::scan(const ObMemtableKey *start_key,
                         const bool start_exclude,
                         const ObMemtableKey *end_key,
                         const bool end_exclude,
-                        ObIQueryEngineIterator *&ret_iter)
+                        ObIQueryEngineIterator *&ret_iter,
+                        const blocksstable::ObDatumRange *native_index_range)
 {
   int ret = OB_SUCCESS;
   Iterator<BtreeIterator> *iter = nullptr;
@@ -235,12 +236,12 @@ int ObQueryEngine::scan(const ObMemtableKey *start_key,
     }
   }
   if (OB_SUCC(ret)) {
-    ObStoreRowkeyWrapper scan_start_key_wrapper(start_key->get_rowkey());
-    ObStoreRowkeyWrapper scan_end_key_wrapper(end_key->get_rowkey());
+    ObStoreRowkeyWrapper scan_start_key_wrapper(nullptr != native_index_range ? nullptr : start_key->get_rowkey());
+    ObStoreRowkeyWrapper scan_end_key_wrapper(nullptr != native_index_range ? nullptr : end_key->get_rowkey());
     iter->reset();
     if (OB_FAIL(keybtree_.set_key_range(iter->get_read_handle(),
                                         scan_start_key_wrapper, start_exclude,
-                                        scan_end_key_wrapper, end_exclude))) {
+                                        scan_end_key_wrapper, end_exclude, native_index_range))) {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "set key range to btree scan handle fail", KR(ret));
     }

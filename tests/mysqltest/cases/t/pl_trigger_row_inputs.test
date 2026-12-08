@@ -1,0 +1,80 @@
+--disable_query_log
+CREATE TABLE trigger_source (id BIGINT PRIMARY KEY, counter BIGINT);
+CREATE TABLE trigger_audit (id BIGINT PRIMARY KEY, derived_value BIGINT);
+DELIMITER //;
+CREATE TRIGGER audit_rows AFTER INSERT ON trigger_source FOR EACH ROW
+BEGIN
+  DECLARE computed BIGINT DEFAULT 0;
+  WHILE computed < NEW.id DO
+    SET computed = computed + 1;
+  END WHILE;
+  IF computed >= 10 THEN
+    SET computed = computed * 2;
+  END IF;
+  INSERT INTO trigger_audit VALUES (NEW.id, computed);
+END//
+CREATE TRIGGER update_counter BEFORE UPDATE ON trigger_source FOR EACH ROW
+BEGIN
+  IF NEW.id >= 10 THEN
+    SET NEW.counter = OLD.counter + NEW.counter;
+    SET NEW.counter = NEW.counter + 1;
+  END IF;
+END//
+DELIMITER ;//
+--enable_query_log
+START TRANSACTION;
+INSERT INTO trigger_source VALUES (3, NULL), (12, 5);
+SELECT id, derived_value FROM trigger_audit ORDER BY id;
+UPDATE trigger_source SET counter = 7;
+SELECT id, counter FROM trigger_source ORDER BY id;
+ROLLBACK;
+SELECT COUNT(*) FROM trigger_audit;
+SELECT COUNT(*) FROM trigger_source;
+--disable_query_log
+DROP TRIGGER audit_rows;
+DROP TRIGGER update_counter;
+DROP TABLE trigger_source, trigger_audit;
+
+CREATE TABLE trigger_call_items(id INT PRIMARY KEY, amount DECIMAL(8,3), other DECIMAL(8,3),
+                                small_value TINYINT, observed DECIMAL(8,3), errno INT);
+INSERT INTO trigger_call_items VALUES
+  (1,1.000,0.000,2,0.000,0), (2,NULL,0.000,2,0.000,0),
+  (3,1.000,3.000,2,0.000,0), (4,1.000,0.000,2,0.000,0);
+DELIMITER //;
+CREATE PROCEDURE update_columns(INOUT x DECIMAL(8,3), OUT y DECIMAL(8,3))
+BEGIN
+  SET x=x+0.125;
+  SET y=x+1;
+END//
+CREATE PROCEDURE partial_outputs(OUT x DECIMAL(8,3), OUT y BIGINT, OUT z DECIMAL(8,3))
+BEGIN
+  SET x=41.125;
+  SET y=500;
+  SET z=99.000;
+END//
+CREATE TRIGGER source_field_call BEFORE UPDATE ON trigger_call_items FOR EACH ROW
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1264
+  BEGIN
+    SET NEW.observed=NEW.amount;
+    SET NEW.errno=1264;
+  END;
+  IF NEW.id=3 THEN
+    CALL partial_outputs(NEW.amount,NEW.small_value,NEW.other);
+  ELSEIF NEW.id=4 THEN
+    CALL update_columns(NEW.amount,NEW.amount);
+  ELSE
+    CALL update_columns(NEW.amount,NEW.other);
+  END IF;
+END//
+DELIMITER ;//
+--enable_query_log
+UPDATE trigger_call_items SET amount=7.250 WHERE id IN (1,4);
+UPDATE trigger_call_items SET amount=NULL WHERE id=2;
+UPDATE trigger_call_items SET amount=8.000 WHERE id=3;
+SELECT * FROM trigger_call_items ORDER BY id;
+--disable_query_log
+DROP TABLE trigger_call_items;
+DROP PROCEDURE update_columns;
+DROP PROCEDURE partial_outputs;
+--enable_query_log

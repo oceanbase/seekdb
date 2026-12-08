@@ -1,0 +1,16 @@
+CREATE DATABASE command_read_access READ ONLY READ WRITE;
+SELECT `read_only` FROM oceanbase.__all_database
+WHERE database_name = 'command_read_access' AND in_recyclebin = 0;
+read_only
+0
+ALTER DATABASE command_read_access READ ONLY;
+SELECT `read_only` FROM oceanbase.__all_database
+WHERE database_name = 'command_read_access' AND in_recyclebin = 0;
+read_only
+1
+ALTER DATABASE command_read_access READ ONLY READ WRITE;
+SELECT `read_only` FROM oceanbase.__all_database
+WHERE database_name = 'command_read_access' AND in_recyclebin = 0;
+read_only
+0
+DROP DATABASE command_read_access;

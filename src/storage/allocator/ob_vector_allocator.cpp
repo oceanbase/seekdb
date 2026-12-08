@@ -21,6 +21,7 @@
 #include "lib/literals/ob_literals.h"  // _ms literal(free within lib)
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "rust/vector_engine.h"
 
 
 namespace oceanbase {
@@ -39,7 +40,14 @@ int64_t ObVectorAllocator::get_rb_mem_used()
 
 int64_t ObVectorAllocator::used()
 {
-  return ATOMIC_LOAD(&all_used_mem_) + get_rb_mem_used();
+  return get_vector_memory_used(&all_used_mem_) + get_rb_mem_used();
+}
+
+uint64_t get_vector_memory_used(const uint64_t *resource_group)
+{
+  return OB_ISNULL(resource_group)
+      ? 0
+      : vector_engine::vector_memory_used(reinterpret_cast<uintptr_t>(resource_group));
 }
 
 void *ObVectorAllocator::alloc(const int64_t size, const ObMemAttr &attr)
@@ -67,10 +75,15 @@ void *ObVectorMemContext::allocate_accounted(const Size size, uint64_t *used_mem
     int64_t actual_size = MEM_PTR_HEAD_SIZE + size;
     void *ptr = ObVectorMemContext::alloc(actual_size);
     if (OB_NOT_NULL(ptr)) {
-      ATOMIC_AAF(used_mem, actual_size);
-
-      *(int64_t*)ptr = actual_size;
-      ret_ptr = (char*)ptr + MEM_PTR_HEAD_SIZE;
+      const int64_t memory_limit = GMEMCONF.get_vector_memory_limit();
+      const uint64_t budget_limit = memory_limit > 0 ? static_cast<uint64_t>(memory_limit) : 0;
+      if (!vector_engine::reserve_vector_memory(
+              reinterpret_cast<uintptr_t>(used_mem), budget_limit, actual_size)) {
+        ObVectorMemContext::free(ptr);
+      } else {
+        *(int64_t*)ptr = actual_size;
+        ret_ptr = (char*)ptr + MEM_PTR_HEAD_SIZE;
+      }
     }
   }
 
@@ -79,11 +92,15 @@ void *ObVectorMemContext::allocate_accounted(const Size size, uint64_t *used_mem
 
 void ObVectorMemContext::deallocate_accounted(void *p, uint64_t *used_mem)
 {
+  int ret = OB_SUCCESS;
   if (OB_NOT_NULL(p)) {
     void *size_ptr = (char*)p - MEM_PTR_HEAD_SIZE;
     int64_t size = *(int64_t *)size_ptr;
 
-    ATOMIC_SAF(used_mem, size);
+    if (!vector_engine::release_vector_memory(reinterpret_cast<uintptr_t>(used_mem), size)) {
+      ret = OB_ERR_UNEXPECTED;
+      OB_LOG(ERROR, "failed to release vector memory reservation", K(size), KP(used_mem));
+    }
     ObVectorMemContext::free((char*)p - MEM_PTR_HEAD_SIZE);
   }
 }

@@ -1,0 +1,101 @@
+CREATE TABLE dpk_index (a INT,b INT,v VARCHAR(12),PRIMARY KEY(b,a)) ORGANIZATION INDEX;
+INSERT INTO dpk_index VALUES(1,2,'before'),(2,1,'after');
+SELECT a,b,v FROM dpk_index ORDER BY b,a;
+a	b	v
+2	1	after
+1	2	before
+SHOW CREATE TABLE dpk_index;
+Table	Create Table
+dpk_index	CREATE TABLE `dpk_index` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` varchar(12) DEFAULT NULL,
+  PRIMARY KEY (`b`, `a`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE dpk_heap (a INT,b INT,v VARCHAR(12),PRIMARY KEY(b,a)) ORGANIZATION HEAP;
+INSERT INTO dpk_heap VALUES(1,2,'before'),(2,1,'after');
+SELECT a,b,v FROM dpk_heap ORDER BY b,a;
+a	b	v
+2	1	after
+1	2	before
+SHOW CREATE TABLE dpk_heap;
+Table	Create Table
+dpk_heap	CREATE TABLE `dpk_heap` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` varchar(12) DEFAULT NULL,
+  PRIMARY KEY (`b`, `a`)
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE dpk_dup (a INT,b INT,PRIMARY KEY(a,a)) ORGANIZATION INDEX;
+ERROR 42S21: Duplicate column name 'a'
+CREATE TABLE dpk_heap_dup (a INT,b INT,PRIMARY KEY(a,a)) ORGANIZATION HEAP;
+ERROR 42S21: Duplicate column name 'a'
+CREATE TABLE dpk_missing (a INT,PRIMARY KEY(missing)) ORGANIZATION INDEX;
+ERROR 42000: Key column 'missing' doesn't exist in table
+CREATE TABLE dpk_heap_missing (a INT,PRIMARY KEY(missing)) ORGANIZATION HEAP;
+ERROR 42000: Key column 'missing' doesn't exist in table
+CREATE TABLE dpk_null (a INT NULL,PRIMARY KEY(a)) ORGANIZATION INDEX;
+ERROR 42000: All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+CREATE TABLE dpk_heap_null (a INT NULL,PRIMARY KEY(a)) ORGANIZATION HEAP;
+ERROR 42000: All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+CREATE TABLE dpk_default_null (a INT DEFAULT NULL,PRIMARY KEY(a)) ORGANIZATION INDEX;
+ERROR 42000: All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead
+CREATE TABLE dpk_json (j JSON,PRIMARY KEY(j)) ORGANIZATION INDEX;
+ERROR 42000: JSON column 'j' cannot be used in key specification.
+CREATE TABLE dpk_heap_json (j JSON,PRIMARY KEY(j)) ORGANIZATION HEAP;
+ERROR 42000: JSON column 'j' cannot be used in key specification.
+CREATE TABLE dpk_geometry (g GEOMETRY NOT NULL,PRIMARY KEY(g)) ORGANIZATION INDEX;
+ERROR HY000: Spatial indexes can't be primary or unique indexes.
+CREATE TABLE dpk_text (t TEXT,PRIMARY KEY(t)) ORGANIZATION INDEX;
+ERROR 42000: The used storage engine can't index column 't'
+CREATE TABLE dpk_array (a ARRAY(INT),PRIMARY KEY(a)) ORGANIZATION INDEX;
+ERROR 42000: The used storage engine can't index column 'a'
+CREATE TABLE dpk_generated (k INT,g INT AS (k+1) STORED,PRIMARY KEY(g)) ORGANIZATION INDEX;
+ERROR HY000: 'Defining a generated column as primary key' is not supported for generated columns.
+CREATE TABLE dpk_typed (id INT, j JSON, v INT);
+ALTER TABLE dpk_typed ADD PRIMARY KEY(j);
+ERROR 42000: JSON column 'j' cannot be used in key specification.
+ALTER TABLE dpk_typed ADD PRIMARY KEY(absent);
+ERROR 42000: Key 'absent' doesn't exist in table 'dpk_typed'
+INSERT INTO dpk_typed VALUES(1,'{"a": 1}',3),(2,'{"a": 2}',4);
+ALTER TABLE dpk_typed ADD PRIMARY KEY(id);
+SELECT id,v FROM dpk_typed ORDER BY id;
+id	v
+1	3
+2	4
+CREATE TABLE dpk_composite_short (a VARCHAR(350),b VARCHAR(350),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION INDEX;
+CREATE TABLE dpk_composite_long (a VARCHAR(500),b VARCHAR(500),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION INDEX;
+CREATE TABLE dpk_heap_long (a VARCHAR(500),b VARCHAR(500),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION HEAP;
+CREATE TABLE dpk_exact_bytes (a VARCHAR(2048),b VARCHAR(2048),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION INDEX;
+CREATE TABLE dpk_over_bytes (a VARCHAR(2048),b VARCHAR(2049),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION INDEX;
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+CREATE TABLE dpk_heap_over_bytes (a VARCHAR(2048),b VARCHAR(2049),PRIMARY KEY(a,b)) DEFAULT CHARSET=utf8mb4 ORGANIZATION HEAP;
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+CREATE TABLE dpk_64_index (c0 INT,c1 INT,c2 INT,c3 INT,c4 INT,c5 INT,c6 INT,c7 INT,c8 INT,c9 INT,c10 INT,c11 INT,c12 INT,c13 INT,c14 INT,c15 INT,c16 INT,c17 INT,c18 INT,c19 INT,c20 INT,c21 INT,c22 INT,c23 INT,c24 INT,c25 INT,c26 INT,c27 INT,c28 INT,c29 INT,c30 INT,c31 INT,c32 INT,c33 INT,c34 INT,c35 INT,c36 INT,c37 INT,c38 INT,c39 INT,c40 INT,c41 INT,c42 INT,c43 INT,c44 INT,c45 INT,c46 INT,c47 INT,c48 INT,c49 INT,c50 INT,c51 INT,c52 INT,c53 INT,c54 INT,c55 INT,c56 INT,c57 INT,c58 INT,c59 INT,c60 INT,c61 INT,c62 INT,c63 INT,PRIMARY KEY(c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63)) ORGANIZATION INDEX;
+CREATE TABLE dpk_64_heap (c0 INT,c1 INT,c2 INT,c3 INT,c4 INT,c5 INT,c6 INT,c7 INT,c8 INT,c9 INT,c10 INT,c11 INT,c12 INT,c13 INT,c14 INT,c15 INT,c16 INT,c17 INT,c18 INT,c19 INT,c20 INT,c21 INT,c22 INT,c23 INT,c24 INT,c25 INT,c26 INT,c27 INT,c28 INT,c29 INT,c30 INT,c31 INT,c32 INT,c33 INT,c34 INT,c35 INT,c36 INT,c37 INT,c38 INT,c39 INT,c40 INT,c41 INT,c42 INT,c43 INT,c44 INT,c45 INT,c46 INT,c47 INT,c48 INT,c49 INT,c50 INT,c51 INT,c52 INT,c53 INT,c54 INT,c55 INT,c56 INT,c57 INT,c58 INT,c59 INT,c60 INT,c61 INT,c62 INT,c63 INT,PRIMARY KEY(c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63)) ORGANIZATION HEAP;
+CREATE TABLE dpk_65_index (c0 INT,c1 INT,c2 INT,c3 INT,c4 INT,c5 INT,c6 INT,c7 INT,c8 INT,c9 INT,c10 INT,c11 INT,c12 INT,c13 INT,c14 INT,c15 INT,c16 INT,c17 INT,c18 INT,c19 INT,c20 INT,c21 INT,c22 INT,c23 INT,c24 INT,c25 INT,c26 INT,c27 INT,c28 INT,c29 INT,c30 INT,c31 INT,c32 INT,c33 INT,c34 INT,c35 INT,c36 INT,c37 INT,c38 INT,c39 INT,c40 INT,c41 INT,c42 INT,c43 INT,c44 INT,c45 INT,c46 INT,c47 INT,c48 INT,c49 INT,c50 INT,c51 INT,c52 INT,c53 INT,c54 INT,c55 INT,c56 INT,c57 INT,c58 INT,c59 INT,c60 INT,c61 INT,c62 INT,c63 INT,c64 INT,PRIMARY KEY(c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64)) ORGANIZATION INDEX;
+ERROR 42000: Too many key parts specified; max 64 parts allowed
+CREATE TABLE dpk_65_heap (c0 INT,c1 INT,c2 INT,c3 INT,c4 INT,c5 INT,c6 INT,c7 INT,c8 INT,c9 INT,c10 INT,c11 INT,c12 INT,c13 INT,c14 INT,c15 INT,c16 INT,c17 INT,c18 INT,c19 INT,c20 INT,c21 INT,c22 INT,c23 INT,c24 INT,c25 INT,c26 INT,c27 INT,c28 INT,c29 INT,c30 INT,c31 INT,c32 INT,c33 INT,c34 INT,c35 INT,c36 INT,c37 INT,c38 INT,c39 INT,c40 INT,c41 INT,c42 INT,c43 INT,c44 INT,c45 INT,c46 INT,c47 INT,c48 INT,c49 INT,c50 INT,c51 INT,c52 INT,c53 INT,c54 INT,c55 INT,c56 INT,c57 INT,c58 INT,c59 INT,c60 INT,c61 INT,c62 INT,c63 INT,c64 INT,PRIMARY KEY(c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64)) ORGANIZATION HEAP;
+ERROR 42000: Too many key parts specified; max 64 parts allowed
+CREATE TABLE dpk_view_source (a INT PRIMARY KEY, b INT);
+INSERT INTO dpk_view_source VALUES(1,4),(2,5);
+CREATE VIEW dpk_view AS SELECT a,b FROM dpk_view_source;
+SELECT a,b FROM dpk_view ORDER BY a;
+a	b
+1	4
+2	5
+CREATE OR REPLACE VIEW dpk_view AS SELECT a,b+1 AS b FROM dpk_view_source;
+SELECT a,b FROM dpk_view ORDER BY a;
+a	b
+1	5
+2	6
+CREATE TABLE dpk_ctas_index (a INT, PRIMARY KEY(a)) ORGANIZATION INDEX AS SELECT 1 AS a, 'first' AS v;
+SELECT a,v FROM dpk_ctas_index;
+a	v
+1	first
+CREATE TABLE dpk_ctas_heap (a INT, PRIMARY KEY(a)) ORGANIZATION HEAP AS SELECT 2 AS a, 'second' AS v;
+SELECT a,v FROM dpk_ctas_heap;
+a	v
+2	second
+DROP VIEW dpk_view;
+DROP TABLE dpk_index,dpk_heap,dpk_typed,dpk_composite_short,dpk_composite_long,dpk_heap_long,dpk_exact_bytes,dpk_64_index,dpk_64_heap,dpk_view_source,dpk_ctas_index,dpk_ctas_heap;

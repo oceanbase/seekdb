@@ -1,0 +1,16 @@
+CALL doc_copy(1, JSON_OBJECT('values', JSON_ARRAY(NULL, 18446744073709551615, true)),
+ST_GEOMFROMTEXT('POINT(123 45)'), @doc, @shape, @null_doc);
+SELECT @doc, ST_ASTEXT(@shape), ST_SRID(@shape), @null_doc;
+@doc	ST_ASTEXT(@shape)	ST_SRID(@shape)	@null_doc
+{"values": [null, 18446744073709551615, true]}	POINT(123 45)	0	0
+CALL doc_copy(2, CAST('null' AS JSON), ST_GEOMFROMTEXT('LINESTRING(1 2,3 4)'), @doc, @shape, @null_doc);
+SELECT JSON_TYPE(@doc), ST_ASTEXT(@shape), ST_SRID(@shape), @null_doc;
+JSON_TYPE(@doc)	ST_ASTEXT(@shape)	ST_SRID(@shape)	@null_doc
+NULL	LINESTRING(1 2,3 4)	0	0
+CALL doc_copy(3, NULL, NULL, @doc, @shape, @null_doc);
+SELECT @doc, ST_ASTEXT(@shape), @null_doc;
+@doc	ST_ASTEXT(@shape)	@null_doc
+NULL	NULL	1
+SELECT doc_identity(JSON_OBJECT('copied', 'value')) AS doc;
+doc
+{"copied": "value"}

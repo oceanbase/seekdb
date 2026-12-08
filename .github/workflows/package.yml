@@ -237,7 +237,6 @@ jobs:
           name: windows-build-inputs
           path: |
             build/bin/src/observer/seekdb/
-            build/bin/src/share/inner_table/sys_package/bazel_generated/syspack_release/
             deps/prebuilt/native/manifest.json
             deps/prebuilt/native/share/licenses/
             deps.lock.json

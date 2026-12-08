@@ -21,9 +21,7 @@
 #include <string>
 
 #include "ob_vector_index_util.h"
-#include "rust/sql_parser.h"
 #include "share/rc/ob_server_runtime.h"
-#include "observer/vector_index/ob_vector_index_sched_job_utils.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/engine/expr/ob_expr_vector.h"
 #include "sql/engine/ob_exec_context.h"
@@ -37,6 +35,7 @@
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "storage/allocator/ob_vector_allocator.h"
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "lib/file/ob_string_util.h"
 #include "share/object/ob_array_cast.h"
@@ -796,79 +795,6 @@ int ObVectorIndexParam::build_search_param(const ObVectorIndexParam &index_param
         search_param.similarity_threshold_ = query_param.similarity_threshold_;
       }
     }
-  }
-  return ret;
-}
-
-int ObVectorIndexUtil::resolve_query_param(const ObString &param_name,
-                                             const ObString &value_str,
-                                             ObVectorIndexQueryParam &param)
-{
-  int ret = OB_SUCCESS;
-  if (param_name.case_compare("EF_SEARCH") == 0) {
-    bool integer = !value_str.empty();
-    for (int64_t i = 0; integer && i < value_str.length(); ++i) {
-      integer = value_str.ptr()[i] >= '0' && value_str.ptr()[i] <= '9';
-    }
-    int error = 0;
-    const uint64_t value = integer ? ObCharset::strntoull(value_str.ptr(), value_str.length(), 10, &error) : 0;
-    if (param.is_set_ef_search_) {
-      ret = OB_ERR_PARAM_DUPLICATE;
-    } else if (!integer || error != 0 || value < 1 || value > 160000) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      param.ef_search_ = value;
-      param.is_set_ef_search_ = 1;
-    }
-  } else if (param_name.case_compare("REFINE_K") == 0) {
-    int err = 0;
-    char *endptr = NULL;
-    double out_val = 0;
-    if (param.is_set_refine_k_) {
-      ret = OB_ERR_PARAM_DUPLICATE;
-    } else if (OB_FALSE_IT(out_val = ObCharset::strntod(value_str.ptr(), value_str.length(), &endptr, &err))) {
-    } else if (err != 0 || (value_str.ptr() + value_str.length()) != endptr) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else if (out_val < 1.0 || out_val > 1000) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "vector index refine_k value");
-    } else {
-      param.refine_k_ = out_val;
-      param.is_set_refine_k_ = 1;
-    }
-  } else if (param_name.case_compare("DROP_RATIO_SEARCH") == 0) {
-    int err = 0;
-    char *endptr = NULL;
-    double out_val = 0;
-    if (param.is_set_drop_ratio_search_) {
-      ret = OB_ERR_PARAM_DUPLICATE;
-    } else if (OB_FALSE_IT(out_val = ObCharset::strntod(value_str.ptr(), value_str.length(), &endptr, &err))) {
-    } else if (err != 0 || (value_str.ptr() + value_str.length()) != endptr) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else if (out_val < 0 || out_val > 0.9) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "vector index drop_ratio_search value");
-    } else {
-      param.ob_sparse_drop_ratio_search_ = out_val;
-      param.is_set_drop_ratio_search_ = 1;
-    }
-  } else if (param_name.case_compare("SIMILARITY") == 0) {
-    int err = 0;
-    char *endptr = NULL;
-    double out_val = 0;
-    if (param.is_set_similarity_threshold_) {
-      ret = OB_ERR_PARAM_DUPLICATE;
-    } else if (OB_FALSE_IT(out_val = ObCharset::strntod(value_str.ptr(), value_str.length(), &endptr, &err))) {
-    } else if (err != 0 || (value_str.ptr() + value_str.length()) != endptr) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else if (out_val < 0.0 || out_val > 1.0) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      param.similarity_threshold_ = out_val;
-      param.is_set_similarity_threshold_ = 1;
-    }
-  } else {
-    ret = OB_INVALID_ARGUMENT;
   }
   return ret;
 }
@@ -2602,7 +2528,7 @@ int ObVectorIndexUtil::get_vector_index_tid_with_index_prefix(
   return ret;
 }
 
-int ObVectorIndexUtil::check_vec_index_param(const sql::peg::Node &option_node, const ObString &parameter_text,
+int ObVectorIndexUtil::check_vec_index_param(const common::ObIArray<VectorIndexOption> &parameters, const ObString &parameter_text,
     common::ObIAllocator &allocator, const ObTableSchema &tbl_schema,
     ObString &index_params, ObString &vec_column_name, ObIndexType &vec_index_type, sql::ObSQLSessionInfo *session_info)
 {
@@ -2636,10 +2562,10 @@ int ObVectorIndexUtil::check_vec_index_param(const sql::peg::Node &option_node, 
     } else if (!is_text_col && !is_sparse_vec_col && OB_FAIL(ObVectorIndexUtil::get_vector_dim_from_extend_type_info(col_schema->get_extended_type_info(), vector_dim))) {
     } else {
       tmp_str.assign_ptr(index_param_str, index_param_length);
-      if (sql::peg::vector_parameters(option_node).empty()) {
+      if (parameters.empty()) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObVectorIndexUtil::insert_index_param_str(tmp_str, allocator, index_params))) {
-      } else if (OB_FAIL(check_index_param(option_node, allocator, vector_dim, is_sparse_vec_col, is_text_col, index_params, vec_index_type, tbl_schema, session_info))) {
+      } else if (OB_FAIL(check_index_param(parameters, allocator, vector_dim, is_sparse_vec_col, is_text_col, index_params, vec_index_type, tbl_schema, session_info))) {
       } else if (is_text_col && !share::schema::is_hybrid_vec_index_log_type(vec_index_type)) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "when endpoint and dim is empty, hybrid vector index is");
@@ -2889,7 +2815,7 @@ int ObVectorIndexUtil::get_vector_index_param(
 }
 
 int ObVectorIndexUtil::check_index_param(
-    const sql::peg::Node &option_node,
+    const common::ObIArray<VectorIndexOption> &parameters,
     common::ObIAllocator &allocator,
     const int64_t vector_dim,
     const bool is_sparse_vec,
@@ -2900,7 +2826,6 @@ int ObVectorIndexUtil::check_index_param(
     sql::ObSQLSessionInfo *session_info)
 {
   int ret = OB_SUCCESS;
-  const auto parameters = sql::peg::vector_parameters(option_node);
   if (OB_ISNULL(session_info)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (parameters.empty()) {
@@ -2908,7 +2833,7 @@ int ObVectorIndexUtil::check_index_param(
   } else if (!is_text_col && !is_sparse_vec && vector_dim <= 0) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    if (!is_sparse_vec && parameters.size() < 2) {  // at least distance and type should be set
+    if (!is_sparse_vec && parameters.count() < 2) {  // at least distance and type should be set
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set distance and type is");
     }
@@ -2980,13 +2905,13 @@ int ObVectorIndexUtil::check_index_param(
     const int64_t default_nbits_value = 8;
     hash::ObHashSet<ObString> param_set;
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(param_set.create(parameters.size(), lib::ObMemAttr("VecParamSet")))) {
+    } else if (OB_FAIL(param_set.create(parameters.count(), lib::ObMemAttr("VecParamSet")))) {
     }
 
-    for (const auto &parameter : parameters) {
+    for (int64_t i = 0; i < parameters.count(); ++i) {
+      const VectorIndexOption &parameter = parameters.at(i);
       if (OB_FAIL(ret)) { break; }
-      const auto key = sql::peg::vector_parameter_name(parameter);
-      key_parser_name.assign_ptr(key.data(), static_cast<int64_t>(key.size()));
+      key_parser_name = parameter.name;
       new_variable_name = key_parser_name;
       if (OB_FAIL(ob_simple_low_to_up(allocator, key_parser_name, new_variable_name))) {
       } else if (new_variable_name != "DISTANCE" &&
@@ -3022,12 +2947,10 @@ int ObVectorIndexUtil::check_index_param(
       } else {
         last_variable = new_variable_name;
       }
-      const auto &value = sql::peg::vector_parameter_value(parameter);
-      parser_value = sql::peg::is_literal(value) ? sql::peg::expression_literal(value).integer : 0;
-      const auto value_text = value.text();
-      data_parser_name = syntax_text(value_text);
+      parser_value = parameter.integer_value;
+      data_parser_name = parameter.value;
       new_parser_name = data_parser_name;
-      if (OB_SUCC(ret) && value.kind() != sql::peg::NodeKind::Number) {
+      if (OB_SUCC(ret) && !parameter.decimal_literal) {
         OZ (ob_simple_low_to_up(allocator, data_parser_name, new_parser_name));
       }
       if (OB_FAIL(ret)) {
@@ -4246,7 +4169,6 @@ int ObVectorIndexUtil::generate_index_schema_from_exist_table(
       new_index_schema.set_table_id(new_index_table_id);
       new_index_schema.set_index_status(INDEX_STATUS_UNAVAILABLE);
       new_index_schema.set_table_state_flag(data_table_schema.get_table_state_flag());
-      new_index_schema.set_exec_env(create_index_arg.vidx_refresh_info_.exec_env_);
 
       if (new_index_schema.is_vec_ivf_index()
           && OB_FAIL(reconstruct_ivf_index_schema_in_rebuild(trans, ddl_service, create_index_arg, data_table_schema, new_index_schema))) {
@@ -4256,52 +4178,6 @@ int ObVectorIndexUtil::generate_index_schema_from_exist_table(
   }
   return ret;
 }
-
-int ObVectorIndexUtil::add_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                            const uint64_t vidx_table_id,
-                                            const common::ObString &exec_env)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::add_vector_index_refresh_job(
-                      sql_client,
-                      vidx_table_id,
-                      exec_env))) {
-  } else if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::add_vector_index_rebuild_job(
-                      sql_client,
-                      vidx_table_id,
-                      exec_env))) {
-  }
-  return ret;
-}
-
-int ObVectorIndexUtil::remove_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                               const uint64_t vidx_table_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::remove_vector_index_refresh_job(
-                     sql_client, vidx_table_id))) {
-  } else if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::remove_vector_index_rebuild_job(
-                     sql_client, vidx_table_id))) {
-  }
-  return ret;
-}
-
-int ObVectorIndexUtil::get_dbms_vector_job_info(common::ObISQLClient &sql_client,
-                                                    const uint64_t vidx_table_id,
-                                                    common::ObIAllocator &allocator,
-                                                    share::schema::ObSchemaGetterGuard &schema_guard,
-                                                    dbms_scheduler::ObDBMSSchedJobInfo &job_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::get_vector_index_job_info(sql_client,
-                                                                    vidx_table_id,
-                                                                    allocator,
-                                                                    schema_guard,
-                                                                    job_info))) {
-  }
-  return ret;
-}
-
 
 int ObVectorIndexUtil::check_rename_rebuild_confilt(
     share::schema::ObSchemaGetterGuard &schema_guard, 
@@ -5441,7 +5317,7 @@ bool ObVectorIndexUtil::check_vector_index_memory(
       int64_t bitmap_mem_used = 0;
       int64_t mem_limited_size = 0;
       int64_t estimate_memory = 0;
-      int64_t all_vsag_mem_used = ATOMIC_LOAD(service->get_all_vsag_use_mem());
+      int64_t all_vsag_mem_used = get_vector_memory_used(service->get_all_vsag_use_mem());
       int64_t hold_mem = shared_mem_mgr->vector_allocator().hold();
       if (OB_ISNULL(mem_mgr = ::oceanbase::share::server_service<::oceanbase::common::ObRbMemMgr>())) {
       } else {

@@ -23,7 +23,6 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/container/ob_se_array.h"
 #include "sql/resolver/ob_stmt.h"
-#include "sql/syntax.h"
 #include "sql/ob_sql_define.h"
 #include "sql/resolver/dml/ob_sql_hint.h"
 #include "sql/ob_sql_utils.h"
@@ -41,6 +40,10 @@ class ObStmtResolver;
 class ObDMLStmt;
 class ObStmtExprVisitor;
 class ObStmtExprGetter;
+
+namespace binding {
+enum class GeneratedSourceKind : uint8_t;
+}
 
 enum MulModeTableType {
   INVALID_TABLE_TYPE = 0,
@@ -86,6 +89,25 @@ typedef struct ObJtColBaseInfo
   TO_STRING_KV(K_(col_type), K_(format_json), K_(wrapper), K_(allow_scalar),
    K_(output_column_idx), K_(col_name), K_(path), K_(parent_id), K_(id));
 } ObJtColBaseInfo;
+
+struct ObDmlJtColDef
+{
+  ObDmlJtColDef()
+    : col_base_info_(),
+      table_id_(common::OB_INVALID_ID),
+      regular_cols_(),
+      nested_cols_(),
+      error_expr_(nullptr),
+      empty_expr_(nullptr) {}
+
+  ObJtColBaseInfo col_base_info_;
+  int64_t table_id_;
+  common::ObSEArray<ObDmlJtColDef*, 4, common::ModulePageAllocator, true> regular_cols_;
+  common::ObSEArray<ObDmlJtColDef*, 4, common::ModulePageAllocator, true> nested_cols_;
+  ObRawExpr* error_expr_;
+  ObRawExpr* empty_expr_;
+  TO_STRING_KV(K_(col_base_info));
+};
 
 typedef struct ObJsonTableDef {
   ObJsonTableDef() 
@@ -838,16 +860,12 @@ public:
 
   int add_table_item(const ObSQLSessionInfo *session_info, TableItem *table_item);
   int add_table_item(const ObSQLSessionInfo *session_info, TableItem *table_item, bool &have_same_table_name);
+  int add_bound_table_item(TableItem &table_item);
 
   int generate_view_name(ObIAllocator &allocator, ObString &view_name, bool is_temp = false);
   int generate_anonymous_view_name(ObIAllocator &allocator, ObString &view_name);
   int generate_func_table_name(ObIAllocator &allocator, ObString &table_name);
   int generate_values_table_name(ObIAllocator &allocator, ObString &table_name);
-  int append_id_to_view_name(char *buf,
-                             int64_t buf_len,
-                             int64_t &pos,
-                             bool is_temp = false,
-                             bool is_anonymous = false);
   int32_t get_table_bit_index(uint64_t table_id) const;
   int set_table_bit_index(uint64_t table_id);
   int assign_tables_hash(const ObDMLStmtTableHash &tables_hash);
@@ -1079,6 +1097,8 @@ public:
                                 const bool is_generate_column = false) const;
 
 protected:
+  int generate_source_name(ObIAllocator &allocator, ObString &name,
+                           binding::GeneratedSourceKind kind, int64_t &last_id);
   template <typename RelationSet, typename AppendTable>
   int append_tables_in_relids(const RelationSet &table_set, AppendTable append_table) const;
   template <typename RelationSet>

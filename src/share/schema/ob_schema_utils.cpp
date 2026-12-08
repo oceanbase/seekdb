@@ -227,22 +227,6 @@ bool ObSchemaUtils::is_spatial_generated_column(uint64_t flag)
   return flag & SPATIAL_INDEX_GENERATED_COLUMN_FLAG;
 }
 
-int ObSchemaUtils::convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam, ObSysVarSchema &sysvar_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(sysvar_schema.set_name(ObString::make_string(sysparam.name_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_value(ObString::make_string(sysparam.value_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_min_val(ObString::make_string(sysparam.min_val_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_max_val(ObString::make_string(sysparam.max_val_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_info(ObString::make_string(sysparam.info_)))) {
-  } else {
-    sysvar_schema.set_flags(sysparam.flags_);
-    
-    sysvar_schema.set_data_type(static_cast<ObObjType>(sysparam.data_type_));
-  }
-  return ret;
-}
-
 int ObSchemaUtils::get_runtime_int_variable(
                                            ObMultiVersionSchemaService &schema_service,
                                            ObSysVarClassType var_id,
@@ -519,7 +503,6 @@ int64_t ObSchemaUtils::get_inner_table_sys_schema_version(ObIArray<ObTableSchema
 
 int ObSchemaUtils::batch_get_latest_table_schemas(
     ObMultiVersionSchemaService *schema_service,
-    common::ObISQLClient &sql_client,
     common::ObIAllocator &allocator,
     const common::ObIArray<ObObjectID> &table_ids,
     common::ObIArray<ObSimpleTableSchemaV2 *> &table_schemas)
@@ -528,7 +511,6 @@ int ObSchemaUtils::batch_get_latest_table_schemas(
   const int64_t schema_version = INT64_MAX - 1; // get latest schema
   if (OB_FAIL(batch_get_table_schemas_by_version(
       schema_service,
-      sql_client,
       allocator,
       schema_version,
       table_ids,
@@ -539,7 +521,6 @@ int ObSchemaUtils::batch_get_latest_table_schemas(
 
 int ObSchemaUtils::batch_get_table_schemas_by_version(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObISQLClient &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     const common::ObIArray<ObObjectID> &table_ids,
@@ -557,7 +538,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
       || OB_ISNULL(schema_service = multi_version_schema_service->get_schema_service())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_service->get_table_latest_schema_versions(
-      sql_client,
       table_ids,
       table_schema_versions))) {
   } else if (OB_FAIL(batch_get_table_schemas_from_cache_(
@@ -569,7 +549,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
       table_schemas))) {
   } else if (OB_FAIL(batch_get_table_schemas_from_inner_table_(
       multi_version_schema_service,
-      sql_client,
       allocator,
       schema_version,
       need_refresh_table_schema_keys,
@@ -592,7 +571,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
 
 int ObSchemaUtils::get_latest_table_schema(
     ObMultiVersionSchemaService *schema_service,
-    common::ObISQLClient &sql_client,
     common::ObIAllocator &allocator,
     const ObObjectID &table_id,
     ObSimpleTableSchemaV2 *&table_schema)
@@ -606,7 +584,6 @@ int ObSchemaUtils::get_latest_table_schema(
   } else if (OB_FAIL(table_ids.push_back(table_id))) {
   } else if (OB_FAIL(batch_get_latest_table_schemas(
       schema_service,
-      sql_client,
       allocator,
       table_ids,
       table_schemas))) {
@@ -668,7 +645,6 @@ int ObSchemaUtils::batch_get_table_schemas_from_cache_(
 
 int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObISQLClient &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     common::ObArray<SchemaKey> &need_refresh_table_schema_keys,
@@ -688,7 +664,6 @@ int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
     // skip
   } else if (OB_FAIL(schema_service->get_batch_tables(
       schema_status,
-      sql_client,
       allocator,
       schema_version,
       need_refresh_table_schema_keys,

@@ -18,25 +18,11 @@
 // Storage-owned RPC values embedding Storage types by value. The obrpc
 // namespace is retained as part of the stable wire protocol.
 #include "share/ob_rpc_struct.h"
-#include "storage/tablet/ob_tablet_binding_mds_user_data.h"
 #include "storage/tablet/ob_tablet_create_delete_mds_user_data.h"
 namespace oceanbase
 {
 namespace obcall
 {
-struct ObBatchGetTabletBindingRes final
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObBatchGetTabletBindingRes() : binding_datas_() {}
-  ~ObBatchGetTabletBindingRes() {}
-public:
-  bool is_valid() const { return binding_datas_.count() > 0; }
-  TO_STRING_KV(K_(binding_datas));
-public:
-  common::ObSArray<storage::ObTabletBindingMdsUserData> binding_datas_;
-};
-
 struct ObDDLLocalBuildArg final
 {
   OB_UNIS_VERSION(1);

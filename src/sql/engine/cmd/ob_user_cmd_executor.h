@@ -27,7 +27,6 @@ namespace obcall
 {
 struct ObCreateUserArg;
 struct ObLockUserArg;
-struct ObRenameUserArg;
 struct ObDropUserArg;
 }
 namespace query
@@ -37,103 +36,57 @@ class ObIRootCommandService;
 namespace sql
 {
 class ObExecContext;
-class ObCreateUserStmt;
-class ObDropUserExecutor;
-class ObCreateUserExecutor
+namespace account_security
+{
+int encrypt_passwd(const common::ObString &passwd, common::ObString &encrypted_passwd, char *enc_buf,
+                   int64_t buf_len);
+int check_user_valid(share::schema::ObSchemaGetterGuard &schema_guard, uint64_t priv_set,
+                     const common::ObString &user_name, const common::ObString &host_name,
+                     const common::ObString &operation_name);
+} // namespace account_security
+
+class PasswordChangeStmt;
+class PasswordChangeExecutor
 {
 public:
-  ObCreateUserExecutor() {}
-  virtual ~ObCreateUserExecutor() {}
-  int execute(ObExecContext &ctx, ObCreateUserStmt &stmt);
-  static int encrypt_passwd(const common::ObString& passwd,
-                            common::ObString& encrypted_passwd,
-                            char *enc_buf,
-                            int64_t buf_len);
-  static int userinfo_extract_user_name(
-      const common::ObIArray<share::schema::ObUserInfo> &user_infos,
-      const common::ObIArray<int64_t> &index,
-      common::ObIArray<common::ObString> &users,
-      common::ObIArray<common::ObString> &hosts);
-
-  static int check_user_valid(share::schema::ObSchemaGetterGuard& schema_guard, 
-                              uint64_t priv_set,
-                              const common::ObString &user_name,
-                              const common::ObString &host_name,
-                              const common::ObString &opreation_name);
-private:
-  int create_user(const obcall::ObCreateUserArg &arg,
-                  query::ObIRootCommandService &root_commands) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreateUserExecutor);
+  int execute(ObExecContext &ctx, PasswordChangeStmt &stmt);
 };
 
-class ObDropUserStmt;
-class ObDropUserExecutor
+class UserCreationStmt;
+class UserCreationExecutor
 {
 public:
-  ObDropUserExecutor() {}
-  virtual ~ObDropUserExecutor() {}
-  static int build_fail_msg(const common::ObIArray<common::ObString> &users,
-                            const common::ObIArray<common::ObString> &hosts,
-                            common::ObSqlString &msg);
-  static int string_array_index_extract(const common::ObIArray<common::ObString> &src_users,
-                                        const common::ObIArray<common::ObString> &src_hosts,
-                                        const common::ObIArray<int64_t> &index,
-                                        common::ObIArray<common::ObString> &dst_users,
-                                        common::ObIArray<common::ObString> &dst_hosts);
-
-  static int build_fail_msg_for_one(const ObString &user, 
-                                    const ObString &host, 
-                                    common::ObSqlString &msg);
-  static int drop_user(const obcall::ObDropUserArg &arg,
-                       bool if_exists,
-                       query::ObIRootCommandService &root_commands);
-  int execute(ObExecContext &ctx, ObDropUserStmt &stmt);
-
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObDropUserExecutor);
+  int execute(ObExecContext &ctx, UserCreationStmt &stmt);
 };
 
-class ObLockUserStmt;
-class ObLockUserExecutor
+class AccountManagementStmt;
+class AccountManagementExecutor
 {
 public:
-  ObLockUserExecutor() {}
-  virtual ~ObLockUserExecutor() {}
-  int execute(ObExecContext &ctx, ObLockUserStmt &stmt);
-
-private:
-  int lock_user(const obcall::ObLockUserArg &arg,
-                query::ObIRootCommandService &root_commands);
-  DISALLOW_COPY_AND_ASSIGN(ObLockUserExecutor);
+  int execute(ObExecContext &ctx, AccountManagementStmt &stmt);
 };
 
-class ObAlterUserRoleStmt;
-class ObAlterUserRoleExecutor
-{
-private:
-  int set_role_exec(ObExecContext &ctx, ObAlterUserRoleStmt &stmt);
-public:
-  ObAlterUserRoleExecutor() {}
-  virtual ~ObAlterUserRoleExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterUserRoleStmt &stmt);
-
-  DISALLOW_COPY_AND_ASSIGN(ObAlterUserRoleExecutor);
-};
-
-class ObRenameUserStmt;
-class ObRenameUserExecutor
+class AccountLockStmt;
+class AccountLockExecutor
 {
 public:
-  ObRenameUserExecutor() {}
-  virtual ~ObRenameUserExecutor() {}
-  int execute(ObExecContext &ctx, ObRenameUserStmt &stmt);
-
-private:
-  int rename_user(const obcall::ObRenameUserArg &arg,
-                  query::ObIRootCommandService &root_commands);
-  DISALLOW_COPY_AND_ASSIGN(ObRenameUserExecutor);
+  int execute(ObExecContext &ctx, AccountLockStmt &stmt);
 };
+
+class RoleMembershipStmt;
+class RoleMembershipExecutor
+{
+public:
+  int execute(ObExecContext &ctx, RoleMembershipStmt &stmt);
+};
+
+class RoleActivationStmt;
+class RoleActivationExecutor
+{
+public:
+  int execute(ObExecContext &ctx, RoleActivationStmt &stmt);
+};
+
 
 }
 }

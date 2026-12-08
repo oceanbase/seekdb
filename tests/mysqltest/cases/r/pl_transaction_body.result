@@ -1,0 +1,11 @@
+SELECT @found_value AS locked_value, COUNT(*) AS rows_before_rollback FROM tcl_rows;
+locked_value	rows_before_rollback
+3	1
+SELECT COUNT(*) AS rows_after_rollback FROM tcl_rows;
+rows_after_rollback
+0
+SELECT tcl_function();
+tcl_function()
+1
+ROLLBACK WORK TO function_only;
+ERROR 42000: savepoint does not exist

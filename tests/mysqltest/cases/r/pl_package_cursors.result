@@ -1,0 +1,20 @@
+CALL cursor_scope.open_data();
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+@value
+3
+CALL cursor_scope.read_local(6,@local);
+SELECT @local;
+@local
+7
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+@value
+7
+CALL cursor_scope.close_data();
+CALL cursor_scope.open_data();
+CALL cursor_scope.read_data(@value);
+SELECT @value;
+@value
+3
+CALL cursor_scope.close_data();

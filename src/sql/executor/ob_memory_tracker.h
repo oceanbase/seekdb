@@ -58,7 +58,6 @@ public:
   {
     mem_tracker_.reset();
   }
-  static int64_t get_query_memory_limit();
   static void update_mem_limit();
   static int check_status();
   static int try_check_status(int64_t check_try_times = DEFAULT_CHECK_STATUS_TRY_TIMES);

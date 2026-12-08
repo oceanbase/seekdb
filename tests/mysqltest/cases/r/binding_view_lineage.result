@@ -1,0 +1,23 @@
+CREATE TABLE binding_lineage_base (id INT PRIMARY KEY,n INT);
+INSERT INTO binding_lineage_base VALUES(1,10),(2,20),(3,30);
+CREATE VIEW binding_lineage_join AS
+SELECT x.id AS xid,x.n AS xn,y.id AS yid,y.n AS yn
+FROM binding_lineage_base x JOIN binding_lineage_base y ON y.id=x.id+1;
+CREATE VIEW binding_lineage_nested AS
+SELECT xid,yid,yn,xn,xn+yn AS total FROM binding_lineage_join;
+UPDATE binding_lineage_nested SET yn=total WHERE xid=1;
+UPDATE binding_lineage_nested SET xn=yn+5 WHERE yid=3;
+UPDATE binding_lineage_nested SET xn=50,yn=70 WHERE xid=1;
+ERROR HY000: Can not modify more than one base table through a join view 'test.binding_lineage_nested'
+UPDATE binding_lineage_nested SET total=6 WHERE xid=1;
+ERROR HY000: Column 'total' is not updatable
+DELETE FROM binding_lineage_nested WHERE missing=1;
+ERROR HY000: Can not delete from join view 'test.binding_lineage_nested'
+SELECT id,n FROM binding_lineage_base ORDER BY id;
+id	n
+1	10
+2	35
+3	30
+DROP VIEW binding_lineage_nested;
+DROP VIEW binding_lineage_join;
+DROP TABLE binding_lineage_base;

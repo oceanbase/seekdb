@@ -223,7 +223,8 @@ public:
       const int64_t buf_len,
       const ObTabletID &tablet_id);
 
-  int create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg);
+  int create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg,
+      const transaction::ObTransID *tablet_creator = nullptr);
   int get_read_tables(
       const common::ObTabletID tablet_id,
       const int64_t timeout_us,

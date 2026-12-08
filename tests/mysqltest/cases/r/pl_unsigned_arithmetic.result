@@ -1,0 +1,43 @@
+CALL unsigned_math(15, 4, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+@add	@sub	@mul	@div	@mod
+19	11	60	3	3
+CALL unsigned_math(5, 0, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+@add	@sub	@mul	@div	@mod
+5	5	0	NULL	NULL
+CALL unsigned_math(NULL, 4, @add, @sub, @mul, @div, @mod);
+SELECT @add, @sub, @mul, @div, @mod;
+@add	@sub	@mul	@div	@mod
+NULL	NULL	NULL	NULL	NULL
+CALL unsigned_math(18446744073709551615, 1, @add, @sub, @mul, @div, @mod);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551615 + 1)''
+CALL unsigned_math(1, 2, @add, @sub, @mul, @div, @mod);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(1 - 2)''
+CALL unsigned_math(1000000000000, 1000000000000, @add, @sub, @mul, @div, @mod);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(1000000000000 * 1000000000000)''
+SET @left = CAST(18446744073709551612 AS UNSIGNED), @right = CAST(2 AS UNSIGNED);
+SELECT @left + @right AS sum_value;
+sum_value
+18446744073709551614
+SET @right = NULL;
+SELECT @left + @right AS null_value;
+null_value
+NULL
+SET @right = CAST(4 AS UNSIGNED);
+SELECT @left + @right AS overflow_value;
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551612 + 4)''
+CALL mixed_unsigned_math(20, 3, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+@add	@sub	@mul
+23	17	60
+CALL mixed_unsigned_math(20, NULL, @add, @sub, @mul);
+SELECT @add, @sub, @mul;
+@add	@sub	@mul
+NULL	NULL	NULL
+CALL mixed_unsigned_math(0, -1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(0 + -1)''
+CALL mixed_unsigned_math(18446744073709551615, 1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551615 + 1)''
+CALL mixed_unsigned_math(3, -1, @add, @sub, @mul);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(-1 * 3)''

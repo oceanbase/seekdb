@@ -1,0 +1,39 @@
+CREATE TABLE table_index_binding (
+id INT PRIMARY KEY, code INT UNIQUE, title VARCHAR(12), score INT,
+KEY title_prefix(title(4)) USING BTREE,
+UNIQUE KEY score_idx(score)
+) ORGANIZATION HEAP;
+INSERT INTO table_index_binding VALUES (1, 11, 'sample', 7);
+SELECT id FROM table_index_binding FORCE INDEX (title_prefix) WHERE title = 'sample';
+id
+1
+SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, SUB_PART, INDEX_TYPE
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+AND TABLE_NAME = 'table_index_binding' ORDER BY INDEX_NAME, SEQ_IN_INDEX;
+INDEX_NAME	NON_UNIQUE	SEQ_IN_INDEX	COLUMN_NAME	SUB_PART	INDEX_TYPE
+code	0	1	code	NULL	BTREE
+PRIMARY	0	1	id	NULL	BTREE
+score_idx	0	1	score	NULL	BTREE
+title_prefix	1	1	title	4	BTREE
+INSERT INTO table_index_binding VALUES (2, 11, 'other', 8);
+ERROR 23000: Duplicate entry '11' for key 'code'
+CREATE TABLE table_index_zero (title VARCHAR(8), KEY title_prefix(title(0)));
+ERROR HY000: Key part 'title' length cannot be 0
+CREATE TABLE table_index_vec (v VECTOR(3), w VECTOR(3), VECTOR INDEX bad_vec(v, w));
+ERROR 0A000: multi vector index column is not supported
+CREATE TABLE table_index_wide (k INT, KEY wide_key(
+k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+k));
+ERROR 42000: Too many key parts specified; max 64 parts allowed
+DROP TABLE table_index_binding;
+CREATE TABLE table_index_heap (id INT, part INT, PRIMARY KEY(id, part)) ORGANIZATION HEAP;
+SELECT COLUMN_NAME, SEQ_IN_INDEX FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'table_index_heap' AND INDEX_NAME = 'PRIMARY'
+ORDER BY SEQ_IN_INDEX;
+COLUMN_NAME	SEQ_IN_INDEX
+id	1
+part	2
+DROP TABLE table_index_heap;

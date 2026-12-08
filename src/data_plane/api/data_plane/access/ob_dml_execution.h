@@ -43,6 +43,7 @@ struct ObDmlWriteSpec
       is_batch_stmt_(false),
       is_main_table_in_fts_ddl_(false),
       check_schema_version_(true),
+      creating_local_index_(false),
       access_vector_id_as_master_table_(false)
   {}
 
@@ -56,6 +57,7 @@ struct ObDmlWriteSpec
   bool is_batch_stmt_;
   bool is_main_table_in_fts_ddl_;
   bool check_schema_version_;
+  bool creating_local_index_;
   bool access_vector_id_as_master_table_;
 };
 

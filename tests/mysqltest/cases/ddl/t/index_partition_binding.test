@@ -1,0 +1,47 @@
+CREATE TABLE index_parts (id INT PRIMARY KEY, a INT, b INT, KEY inline_range(a,b) GLOBAL PARTITION BY RANGE COLUMNS (a) (PARTITION p_low VALUES LESS THAN (10), PARTITION p_max VALUES LESS THAN (MAXVALUE)));
+CREATE INDEX separate_hash ON index_parts(a,b) GLOBAL PARTITION BY HASH(a) PARTITIONS 2;
+ALTER TABLE index_parts ADD INDEX altered_hash(b,a) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+SHOW CREATE TABLE index_parts;
+INSERT INTO index_parts VALUES (1,5,9),(2,12,2);
+SELECT id FROM index_parts FORCE INDEX (inline_range) WHERE a=12;
+SELECT id FROM index_parts FORCE INDEX (separate_hash) WHERE a=5;
+SELECT id FROM index_parts FORCE INDEX (altered_hash) WHERE b=2;
+--error 1235
+CREATE INDEX local_bad ON index_parts(a,b) LOCAL PARTITION BY HASH(a) PARTITIONS 2;
+--error 1235
+ALTER TABLE index_parts ADD INDEX local_alter_bad(a,b) LOCAL PARTITION BY HASH(a) PARTITIONS 2;
+--error 1235
+CREATE INDEX range_prefix_bad ON index_parts(b,a) GLOBAL PARTITION BY RANGE COLUMNS(a) (PARTITION p_low VALUES LESS THAN (10), PARTITION p_max VALUES LESS THAN (MAXVALUE));
+--error 1054
+CREATE INDEX partition_missing ON index_parts(a) GLOBAL PARTITION BY HASH(missing) PARTITIONS 2;
+--error 1504
+CREATE INDEX zero_count ON index_parts(a) GLOBAL PARTITION BY HASH(a) PARTITIONS 0;
+--error 1235
+CREATE INDEX subpart_bad ON index_parts(a,b) GLOBAL PARTITION BY HASH(a) PARTITIONS 2 SUBPARTITION BY HASH(b) SUBPARTITIONS 2;
+DROP TABLE index_parts;
+CREATE TABLE alter_keys (id INT PRIMARY KEY, a INT, v VARCHAR(12));
+INSERT INTO alter_keys VALUES (1,2,'alpha'),(2,4,'beta');
+ALTER TABLE alter_keys ADD KEY (v(3) DESC);
+ALTER TABLE alter_keys ADD UNIQUE KEY uq (a) USING HASH;
+ALTER TABLE alter_keys ADD INDEX f ((a+1));
+SHOW CREATE TABLE alter_keys;
+SELECT id FROM alter_keys FORCE INDEX (v) WHERE v='alpha';
+SELECT id FROM alter_keys FORCE INDEX (uq) WHERE a=4;
+SELECT id FROM alter_keys FORCE INDEX (f) WHERE a+1=5;
+--error 1391
+ALTER TABLE alter_keys ADD KEY zero_prefix(v(0));
+--error 1061
+ALTER TABLE alter_keys ADD KEY `v` (a);
+DROP TABLE alter_keys;
+CREATE TABLE ipg_base (id INT PRIMARY KEY,a INT,g INT AS (a + 1) STORED);
+--error 1503
+CREATE INDEX ipg_stored ON ipg_base(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+--error 1503
+CREATE INDEX ipg_stored_range ON ipg_base(a) STORING(g) GLOBAL PARTITION BY RANGE COLUMNS(g) (PARTITION p0 VALUES LESS THAN (10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+--error 1503
+ALTER TABLE ipg_base ADD INDEX ipg_a(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+--error 1503
+CREATE TABLE ipg_inline (id INT PRIMARY KEY,a INT,g INT AS (a + 1) STORED, KEY ipg_key(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2);
+CREATE INDEX ipg_cover ON ipg_base(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+SHOW CREATE TABLE ipg_base;
+DROP TABLE ipg_base;

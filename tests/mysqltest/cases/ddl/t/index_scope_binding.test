@@ -1,0 +1,47 @@
+CREATE TABLE scope_binding (
+  id INT PRIMARY KEY, k INT, j INT,
+  KEY default_local(k),
+  KEY implicit_global(j) PARTITION BY HASH(j) PARTITIONS 2,
+  KEY last_global(k, j) LOCAL GLOBAL,
+  KEY last_local(j, k) GLOBAL LOCAL
+);
+CREATE INDEX standalone_global ON scope_binding(id, k) LOCAL GLOBAL;
+CREATE INDEX standalone_local ON scope_binding(id, j) GLOBAL LOCAL;
+SHOW CREATE TABLE scope_binding;
+INSERT INTO scope_binding VALUES (1, 7, 8);
+SELECT id FROM scope_binding FORCE INDEX (implicit_global) WHERE j = 8;
+--error 1235
+CREATE TABLE scope_bad_local (
+  id INT PRIMARY KEY, k INT,
+  KEY bad_local(k) LOCAL PARTITION BY HASH(k) PARTITIONS 2
+);
+--error 1391
+CREATE TABLE scope_bad_prefix (
+  id INT PRIMARY KEY, k VARCHAR(20),
+  KEY bad_prefix(k(0)) LOCAL PARTITION BY HASH(k) PARTITIONS 2
+);
+--error 1235
+CREATE TABLE scope_bad_fulltext (
+  id INT PRIMARY KEY, content TEXT,
+  FULLTEXT KEY bad_fulltext(content) GLOBAL
+);
+--error 1235
+CREATE TABLE scope_bad_spatial (
+  id INT PRIMARY KEY, p POINT NOT NULL,
+  SPATIAL KEY bad_spatial(p) GLOBAL
+) PARTITION BY HASH(id) PARTITIONS 2;
+DROP TABLE scope_binding;
+CREATE TABLE si_spatial (id INT PRIMARY KEY,g POINT NOT NULL, g2 POINT NOT NULL);
+CREATE SPATIAL INDEX si_sg ON si_spatial(g) GLOBAL;
+CREATE SPATIAL INDEX si_sl ON si_spatial(g2) LOCAL;
+INSERT INTO si_spatial VALUES(1,ST_GeomFromText('POINT(1 2)'),ST_GeomFromText('POINT(2 1)'));
+SHOW CREATE TABLE si_spatial;
+SELECT id,ST_AsText(g),ST_AsText(g2) FROM si_spatial;
+CREATE TABLE si_spatial_part (id INT PRIMARY KEY,g POINT NOT NULL) PARTITION BY HASH(id) PARTITIONS 2;
+--error 1235
+CREATE SPATIAL INDEX si_sg ON si_spatial_part(g) GLOBAL;
+CREATE SPATIAL INDEX si_sl ON si_spatial_part(g) LOCAL;
+SHOW CREATE TABLE si_spatial_part;
+--error 1072
+CREATE TABLE il_bad_missing_fts (id INT PRIMARY KEY,content TEXT,FULLTEXT KEY ft(missing) GLOBAL);
+DROP TABLE si_spatial, si_spatial_part;

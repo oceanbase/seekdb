@@ -24,7 +24,6 @@
 #include "lib/string/ob_string.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/container/ob_array.h"
-#include "lib/hash/ob_placement_hashset.h"
 #include "query/ddl/ob_ddl_schema_service.h"
 #include "share/ob_rpc_struct.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -66,6 +65,7 @@ class ObTableSchema;
 class ObMultiVersionSchemaService;
 class ObNeedPriv;
 class ObSchemaMgr;
+class ObSchemaGuardWrapper;
 }
 }
 
@@ -76,6 +76,15 @@ namespace wal
 {
   struct BaseInfo;
 }
+namespace sql::command
+{
+struct IndexCatalogNames;
+struct ColumnPromotionReader;
+struct AlterTableTaskReader;
+struct OfflineAlterTransaction;
+struct OnlineAlterTransaction;
+struct IndexNameHistory;
+}
 namespace rootserver
 {
 class ObDDLOperator;
@@ -83,12 +92,16 @@ class ObRuntimeDDLService;
 class ObDDLSQLTransaction;
 //class ObFreezeInfoManager;
 class ObSnapshotInfoManager;
-struct ObTruncateInfoService;
 class ObPLDDLService;
 class ObDDLService : public query::ObIAuxIndexSchemaChecker
 {
 public:
   friend class ObPLDDLService;
+  friend struct sql::command::IndexCatalogNames;
+  friend struct sql::command::ColumnPromotionReader;
+  friend struct sql::command::AlterTableTaskReader;
+  friend struct sql::command::OfflineAlterTransaction;
+  friend struct sql::command::OnlineAlterTransaction;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -170,9 +183,11 @@ public:
    * 2. Do not change any attribute of the source table;
    * 3. Create a recover ddl task to complement the data of the hidden table;
   */
-  int check_index_on_foreign_key(const ObTableSchema *index_table_schema,
-                                const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-                                bool &have_index);
+  int check_index_drop_admission(const ObTableSchema &index_schema,
+                                 const common::ObIArray<ObForeignKeyInfo> &foreign_keys,
+                                 const obcall::ObDropIndexArg &argument,
+                                 common::ObIAllocator &allocator,
+                                 bool &schedule);
   virtual int update_index_status(const obcall::ObUpdateIndexStatusArg &arg);
 
   virtual int modify_system_variable(const obcall::ObModifySysVarArg &arg);
@@ -249,41 +264,50 @@ public:
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::ObTableSchema &new_table_schema);
 
+  static int admit_created_foreign_key(
+      share::schema::ObSchemaGuardWrapper &guard,
+      const common::ObIArray<ObTableSchema> &staged_tables,
+      const ObTableSchema &child,
+      const obcall::ObCreateTableArg &create,
+      const obcall::ObCreateForeignKeyArg &argument,
+      ObForeignKeyInfo &foreign_key,
+      const ObTableSchema *&parent,
+      bool &prepare_mock);
+
+  static const ObForeignKeyInfo *select_foreign_key_to_drop(
+      const ObTableSchema &table, const common::ObString &name, bool &mock);
+
+  static int bind_foreign_key_catalog_columns(
+      const obcall::ObCreateForeignKeyArg &argument,
+      const ObTableSchema &child,
+      const ObTableSchema *parent,
+      const ObMockFKParentTableSchema *mock_parent,
+      bool alter,
+      ObForeignKeyInfo &foreign_key);
+
   // MockFKParentTable begin
   int gen_mock_fk_parent_table_for_create_fk(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-      const ObMockFKParentTableSchema *mock_fk_parent_table_ptr,
       ObForeignKeyInfo &foreign_key_info,
       ObMockFKParentTableSchema &mock_fk_parent_table_schema);
-
-  int prepare_gen_mock_fk_parent_tables_for_drop_fks(
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      const ObIArray<const ObForeignKeyInfo*> &foreign_key_info_array,
-      ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-      ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array);
-  int gen_mock_fk_parent_tables_for_drop_fks(
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-      ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array);
-
-  int gen_mock_fk_parent_table_for_drop_table(
-      share::schema::ObSchemaService *schema_service,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      const obcall::ObDropTableArg &drop_table_arg,
-      const DropTableIdHashSet &drop_table_set,
-      const ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-      const ObForeignKeyInfo &violated_foreign_key_info,
-      const ObTableSchema *table_schema,
-      ObMockFKParentTableSchema &mock_fk_parent_table_schema);
+  static int bind_mock_parent_columns(
+      const obcall::ObCreateForeignKeyArg &foreign_key_arg,
+      const ObMockFKParentTableSchema *original,
+      bool alter,
+      ObForeignKeyInfo &foreign_key_info,
+      ObMockFKParentTableSchema &staged);
 
   int check_fk_columns_type_for_replacing_mock_fk_parent_table(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const ObTableSchema &real_parent_table_schema,
       const ObMockFKParentTableSchema *&mock_parent_table_schema);
-  int get_uk_cst_id_for_replacing_mock_fk_parent_table(
+  static int bind_mock_parent_replacement(
+      const ObTableSchema &parent,
+      const ObMockFKParentTableSchema &original,
       const ObIArray<const share::schema::ObTableSchema*> &index_table_schemas,
-      share::schema::ObForeignKeyInfo &foreign_key_info);
+      ObMockFKParentTableSchema &staged,
+      bool normalize_rowkey_error);
   int gen_mock_fk_parent_table_for_replacing_mock_fk_parent_table(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const uint64_t drop_mock_fk_parent_table_id,
@@ -461,19 +485,6 @@ public:
                                      char* buf,
                                      const int64_t &buf_len,
                                      int64_t &pos) const;
-  int fill_truncate_table_fk_err_msg_without_schema_guard(const share::schema::ObForeignKeyInfo &foreign_key_info,
-                                                          const share::schema::ObTableSchema &parent_table_schema,
-                                                          const ObRefreshSchemaStatus &schema_status,
-                                                          ObMySQLTransaction &trans,
-                                                          char *buf,
-                                                          const int64_t &buf_len,
-                                                          int64_t &pos) const;
-  int get_uk_cst_id_for_self_ref(const ObIArray<share::schema::ObTableSchema> &table_schemas,
-                                 const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-                                 share::schema::ObForeignKeyInfo &foreign_key_info);
-  int get_index_cst_id_for_self_ref(const ObIArray<share::schema::ObTableSchema> &table_schemas,
-                                    const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-                                    share::schema::ObForeignKeyInfo &foreign_key_info);
   int check_constraint_name_is_exist(share::schema::ObSchemaGetterGuard &schema_guard,
                                      const share::schema::ObTableSchema &table_schema,
                                      const common::ObString &constraint_name,
@@ -489,27 +500,10 @@ public:
       obcall::ObAlterTableArg &alter_table_arg,
       ObMockFKParentTableSchema &mock_fk_parent_table_schema);
 
-  int check_can_drop_primary_key(
-      const share::schema::ObTableSchema &orgin_table_schema,
-      ObSchemaGetterGuard &schema_guard);
   int drop_primary_key(ObTableSchema &new_table_schema);
   int add_primary_key(
       const common::ObIArray<common::ObString> &pk_column_names,
       share::schema::ObTableSchema &new_table_schema);
-  // 1. table with primary key -> hidden table with new primary key, i.e., modify primary key.
-  // 2. table without primary key -> hidden table with primary key, i.e., add primary key.
-  // 3. table with primary key -> hidden table without primary key, i.e., drop primary key.
-  int create_hidden_table_with_pk_changed(
-      const obcall::ObAlterTableArg &alter_table_arg,
-      const common::ObSArray<common::ObString> &index_columns,
-      const share::schema::ObTableSchema &orgin_table_schema,
-      share::schema::ObTableSchema &new_table_schema,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      ObDDLOperator &ddl_operator,
-      common::ObMySQLTransaction &trans,
-      common::ObArenaAllocator &allocator,
-      const obcall::ObIndexArg::IndexActionType &index_action_type,
-      const uint64_t data_format_version);
   virtual int rename_table(const obcall::ObRenameTableArg &rename_table_arg);
   virtual int fork_table(const obcall::ObForkTableArg &fork_table_arg, obcall::ObDDLRes &res);
   virtual int fork_database(const obcall::ObForkDatabaseArg &fork_database_arg, obcall::ObDDLRes &res);
@@ -755,12 +749,6 @@ static int get_runtime_schema_guard_with_version_in_inner_table(share::schema::O
   int recompile_view(const ObTableSchema &view_schema, const bool reset_view_column_infos, ObDDLSQLTransaction &trans);
   int recompile_all_views_batch(const common::ObIArray<uint64_t > &view_ids);
 
-  static int set_vec_index_exec_env(const obcall::ObCreateIndexArg &create_index_arg,
-                                    ObTableSchema& vidx_table_schema);
-  int check_is_alter_decimal_int_offline(const share::ObDDLType &ddl_type,
-                                         const share::schema::ObTableSchema &table_schema,
-                                         const AlterTableSchema &alter_table_schema,
-                                         bool &is_alter_decimal_int_off);
   template <typename Func, typename... Args>
   int schema_retry_to_die(Func retry_func, Args&&... args);
   // delete unused columns from inner table or memory.
@@ -781,16 +769,6 @@ private:
   static const int64_t WAIT_ELECT_LEADER_TIMEOUT_US = 120 * 1000 * 1000;  // 120s
   static const int64_t REFRESH_SCHEMA_INTERVAL_US = 500 * 1000;              //500ms
 
-  enum UpdateGlobalIndexOpType
-  {
-    WRITE_TRUNCATE_INFO = 0,
-    DROP_AND_CREATE_INDEX = 1, // mysql mode with update global indexes
-    MARK_INDEX_UNUSABLE = 2, // mysql mode without update global indexes
-    MAX_OP_TYPE
-  };
-  const char *op_type_to_str(const UpdateGlobalIndexOpType &op_type);
-
-
   int retry_to_refresh_schema_(ObArray<uint64_t> &batch_ids,
                                common::ObIArray<share::schema::ObTableSchema> *table_schemas);
   int retry_to_get_schema_version_(const ObRefreshSchemaStatus &schema_status, int64_t &schema_version);
@@ -800,24 +778,13 @@ private:
       const transaction::tablelock::ObTableLockPriority lock_priority,
       int64_t &timeout_us,
       transaction::tablelock::ObTableLockOwnerID &owner_id);
-  int calc_partition_object_id_cnt_(
-      const ObPartitionSchema &partition_schema,
-      const bool gen_subpart_only,
-      int64_t &object_cnt);
-  int calc_table_tablet_id_cnt_(
-      const ObTableSchema &table_schema,
-      uint64_t &tablet_cnt);
-  int check_alter_domain_column_allowed(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const ObTableSchema *orig_table_schema);
-  int check_has_domain_index(
+  int check_has_sparse_index(
       ObSchemaGetterGuard &schema_guard,
       const uint64_t data_table_id,
-      bool &domain_index_exist,
       bool &sparse_vector_index_exist);
-int check_will_be_having_domain_index_operation(
-    const obcall::ObAlterTableArg &alter_table_arg,
-    bool &will_be_having_domain_index_operation);
+  int check_will_be_having_domain_index_operation(
+      const obcall::ObAlterTableArg &alter_table_arg,
+      bool &will_be_having_domain_index_operation);
   int check_has_index_operation(
       ObSchemaGetterGuard &schema_guard,
       const uint64_t table_id,
@@ -830,27 +797,6 @@ int check_will_be_having_domain_index_operation(
       const uint64_t data_format_version,
       obcall::ObAlterTableRes &res,
       ObIArray<ObDDLTaskRecord> &ddl_tasks);
-  int decide_global_index_suggest_op_type_(
-    const obcall::ObAlterTableArg &arg,
-    const uint64_t data_format_version,
-    const share::schema::ObTableSchema &orig_table_schema,
-    const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-    ObSchemaGetterGuard &schema_guard,
-    ObTruncateInfoService &truncate_service,
-    UpdateGlobalIndexOpType &op_type);
-  int decide_global_index_op_type_by_index_(
-    const share::schema::ObTableSchema &new_index_table_schema,
-    ObTruncateInfoService &truncate_service,
-    const UpdateGlobalIndexOpType &suggest_op_type,
-    UpdateGlobalIndexOpType &op_type);
-  int check_could_write_truncate_info_(
-    const obcall::ObAlterTableArg &arg,
-    const uint64_t data_format_version,
-    const share::schema::ObTableSchema &orig_table_schema,
-    const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-    ObSchemaGetterGuard &schema_guard,
-    ObTruncateInfoService &truncate_service,
-    bool &check_could_write_truncate_info);
   // this function will discarded later since an index could not drop directly
   int drop_directly_and_create_index_schema_(share::schema::ObSchemaGetterGuard &schema_guard,
                                              const share::schema::ObTableSchema &data_table_schema,
@@ -978,11 +924,6 @@ int check_will_be_having_domain_index_operation(
                               common::ObMySQLTransaction &trans,
                               const share::schema::ObSchemaOperationType operation_type,
                               const common::ObString &ddl_stmt_str);
-  int check_is_only_add_index_on_empty_table(ObSchemaGetterGuard &schema_guard, ObMySQLTransaction &trans,
-                                             const ObString &database_name,
-                                             const share::schema::ObTableSchema &table_schema,
-                                             const obcall::ObAlterTableArg &alter_table_arg,
-                                             bool &is_only_creata_index_on_empty_table);
   int alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                            obcall::ObAlterTableRes &res,
                            const uint64_t data_format_version);
@@ -990,16 +931,11 @@ int check_will_be_having_domain_index_operation(
     const ObTableSchema &table_schema,
     const AlterTableSchema &alter_table_schema,
     bool &need_add_progressive_round);
-  bool need_check_constraint_validity(const obcall::ObAlterTableArg &alter_table_arg) const;
   // offline ddl cannot appear at the same time with other ddl types
   // Offline ddl cannot appear at the same time as offline ddl
   int check_is_offline_ddl(obcall::ObAlterTableArg &alter_table_arg,
                            share::ObDDLType &ddl_type,
                            bool &ddl_need_retry_at_executor);
-  int check_can_bind_tablets(const share::ObDDLType ddl_type,
-                             bool &bind_tablets);
-  int check_ddl_with_primary_key_operation(const obcall::ObAlterTableArg &alter_table_arg,
-                                           bool &with_primary_key_operation);
   int do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                               const uint64_t data_format_version,
                               obcall::ObAlterTableRes &res);
@@ -1083,9 +1019,6 @@ int check_will_be_having_domain_index_operation(
       const share::schema::AlterTableSchema &alter_table_schema,
       const share::schema::ObTableSchema *&table_schema,
       bool if_offline_ddl = false);
-  int check_support_alter_pk_and_columns(const obcall::ObAlterTableArg &alter_table_arg,
-                                         const obcall::ObIndexArg::IndexActionType &index_action_type,
-                                         bool &is_support);
   int check_alter_table_index(const obcall::ObAlterTableArg &alter_table_arg,
                               const ObTableSchema &orig_table_schema,
                               share::ObDDLType &ddl_type,
@@ -1099,67 +1032,18 @@ int check_will_be_having_domain_index_operation(
                                     const share::schema::ObColumnSchemaV2 &orig_column_schema,
                                     share::schema::AlterColumnSchema &alter_column_schema,
                                     bool &is_offline) const;
-  int check_is_add_column_online_(const AlterTableSchema &alter_table_schema,
-                                  const share::schema::ObTableSchema &table_schema,
-                                  const share::schema::AlterColumnSchema &alter_column_schema,
-                                  const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                  share::ObDDLType &tmp_ddl_type);
-  // except add column instant with modify column, add column instant with other ddl will be DDL_TABLE_REDEFINITION
-  int check_can_add_column_instant_(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                    ObSchemaGetterGuard &schema_guard,
-                                    ObDDLType &ddl_type);
-  int check_can_drop_column_instant_(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    obcall::ObAlterTableArg &alter_table_arg);
-  int check_can_add_column_use_instant_(bool &add_column_instant);
-  int check_is_modify_partition_key(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    bool &is_modify_partition_key);
-  int check_exist_stored_gen_col(const ObTableSchema &orig_table_schema,
-                                 const AlterTableSchema &alter_table_schema,
-                                 bool &is_exist);
   int check_alter_unused_column(const share::schema::ObSchemaOperationType &operation_type,
                                 const share::schema::ObColumnSchemaV2 *orig_column_schema);
-  int check_long_run_ddl_has_index_(const ObTableSchema *orig_table_schema,
-                                    obcall::ObAlterTableArg &alter_table_arg,
-                                    ObSchemaGetterGuard &schema_guard);
-  int check_mysql_drop_column_with_index_(obcall::ObAlterTableArg &alter_table_arg,
-                                          share::schema::ObSchemaGetterGuard &schema_guard,
-                                          const share::schema::ObTableSchema &orig_table_schema,
-                                          ObDDLType &ddl_type);
-  int check_need_table_redifinition_for_ddl_(const ObTableSchema &orig_table_schema,
-                                             const AlterTableSchema &alter_table_schema,
-                                             const ObDDLType &ddl_type,
-                                             bool &need_table_redefinition);
-  int handle_drop_all_lob_columns_(const ObTableSchema &orig_table_schema,
-                                   const uint64_t drop_lob_cols_cnt,
-                                   const ObDDLType ddl_type,
-                                   obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_table_column(obcall::ObAlterTableArg &alter_table_arg,
                                const share::schema::ObTableSchema &orig_table_schema,
                                share::schema::ObSchemaGetterGuard &schema_guard,
                                share::ObDDLType &ddl_type,
                                bool &ddl_need_retry_at_executor);
-  int check_alter_table_partition(const obcall::ObAlterTableArg &alter_table_arg,
-                                  const share::schema::ObTableSchema &orig_table_schema,
-                                  share::ObDDLType &ddl_type);
-  int check_convert_to_character(obcall::ObAlterTableArg &alter_table_arg,
-                                 const share::schema::ObTableSchema &orig_table_schema,
-                                 share::ObDDLType &ddl_type);
 
   bool is_dec_table_lob_inrow_threshold(
       const obcall::ObAlterTableArg &alter_table_arg,
       const AlterTableSchema &alter_table_schema,
       const ObTableSchema *orig_table_schema) const;
-
-  int check_alter_lob_inrow_threshold(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const AlterTableSchema &alter_table_schema,
-      const ObTableSchema *orig_table_schema,
-      bool &is_dec_lob_inrow_threshold,
-      share::ObDDLType &ddl_type) const;
 
   int alter_table_primary_key(obcall::ObAlterTableArg &alter_table_arg,
                               const share::schema::ObTableSchema &orgin_table_schema,
@@ -1322,33 +1206,6 @@ int check_will_be_having_domain_index_operation(
   int check_generated_column_modify_authority(
       const share::schema::ObColumnSchemaV2 &old_column_schema,
       const share::schema::AlterColumnSchema &alter_column_schema);
-  int update_generated_column_schema(
-      const share::schema::AlterColumnSchema &alter_column_schema,
-      const share::schema::ObColumnSchemaV2 &orig_column_schema,
-      const share::schema::ObTableSchema &origin_table_schema,
-      const common::ObTimeZoneInfoWrap &tz_info_wrap,
-      const share::ObLocalSessionVar *local_session_var,
-      share::schema::ObTableSchema &new_table_schema,
-      const bool need_update_default_value,
-      const bool need_update_session_var,
-      ObDDLOperator *ddl_operator = NULL,
-      common::ObMySQLTransaction *trans = NULL);
-  int modify_generated_column_default_value(share::schema::ObColumnSchemaV2 &generated_column,
-                                            common::ObString &column_name,
-                                            const common::ObString &new_column_name,
-                                            const share::schema::ObTableSchema &table_schema,
-                                            const common::ObTimeZoneInfo &tz_info);
-  int modify_generated_column_local_vars(ObColumnSchemaV2 &generated_column,
-                                        const common::ObString &column_name,
-                                        const ObObjType origin_type,
-                                        const AlterColumnSchema &new_column_schema,
-                                        const ObTableSchema &table_schema,
-                                        const share::ObLocalSessionVar *local_session_var);
-  int modify_depend_column_type(sql::ObRawExpr *expr,
-                                const ObString &column_name,
-                                const AlterColumnSchema &alter_column_schema,
-                                sql::ObSQLSessionInfo &session);
-
   int modify_part_func_expr(const share::schema::ObTableSchema &orig_table_schema,
                             const share::schema::ObColumnSchemaV2 &orig_column_schema,
                             const share::schema::AlterColumnSchema &alter_column_schema,
@@ -1401,21 +1258,6 @@ int check_will_be_having_domain_index_operation(
     const share::schema::ObTableSchema &new_table_schema,
     share::schema::ObSchemaGetterGuard &schema_guard,
     share::schema::AlterTableSchema &alter_table_schema);
-  /**
-   * Rebuild check constraint expr, if the expr str contains the old column name
-   *
-   * @new_check_expr_str [out] new check expr str, if contains old column name
-   * @need_modify_check_expr [out] is true, if contains old column name
-   */
-  int rebuild_constraint_check_expr(
-      const share::schema::ObColumnSchemaV2 &orig_column,
-      const share::schema::ObColumnSchemaV2 &alter_column,
-      const share::schema::ObConstraint &cst,
-      share::schema::ObTableSchema &table_schema,
-      const common::ObTimeZoneInfo &tz_info,
-      common::ObIAllocator &allocator,
-      ObString &new_check_expr_str,
-      bool &need_modify_check_expr);
   int check_can_alter_column_type(
       const share::schema::ObColumnSchemaV2 &src_column,
       const share::schema::ObColumnSchemaV2 &dst_column,
@@ -1600,9 +1442,6 @@ private:
       ObDDLSQLTransaction &trans,
       ObDDLTaskRecord &task_record,
       const int64_t snapshot_version = 0);
-  int check_alter_heap_table_index(const obcall::ObIndexArg::IndexActionType type,
-                                   const ObTableSchema &orig_table_schema,
-                                   obcall::ObIndexArg *index_arg);
   int validate_rename_table_args(const ObTableSchema *table_schema);
 
 public:
@@ -1661,14 +1500,9 @@ private:
   int drop_user_in_trans(const common::ObIArray<uint64_t> &user_ids,
                          const ObString *ddl_stmt_str);
 
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> AddIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> DropIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> RenameIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> AlterIndexNameHashSet;
-  int generate_index_name(obcall::ObCreateIndexArg &create_index_arg,
+  int assign_generated_index_name(obcall::ObCreateIndexArg &create_index_arg,
                           const share::schema::ObTableSchema &origin_table_schema,
-                          const AddIndexNameHashSet &add_index_name_set,
-                          const DropIndexNameHashSet &drop_index_name_set,
+                          const sql::command::IndexNameHistory &history,
                           share::schema::ObSchemaGetterGuard &schema_guard,
                           common::ObArenaAllocator &allocator);
   int check_index_table_exist(const uint64_t database_id,
@@ -1734,19 +1568,6 @@ private:
                                                 const obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_rename_subpartitions_(const share::schema::ObTableSchema &orig_table_schema,
                                                 const obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_drop_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                  const obcall::ObAlterTableArg &alter_table_arg,
-                                  const bool is_truncate);
- int check_alter_drop_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-      const obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_add_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                 obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_add_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-                                 const obcall::ObAlterTableArg &alter_table_arg);
-  int check_add_list_partition(const share::schema::ObPartitionSchema &orig_part,
-                               const share::schema::ObPartitionSchema &new_part);
-  int check_add_list_subpartition(const share::schema::ObPartition &orig_part,
-                                  const share::schema::ObPartition &new_part);
   int is_list_values_equal(const common::ObIArray<common::ObNewRow> &fir_values,
                            const common::ObIArray<common::ObNewRow> &sed_values,
                            bool &equal);
@@ -1770,19 +1591,6 @@ private:
   int check_has_multi_autoinc(share::schema::ObTableSchema &table_schema);
 
 private:
-  int get_partition_by_subpart_name(const share::schema::ObTableSchema &orig_table_schema,
-                                    const share::schema::ObSubPartition &subpart_name,
-                                    const share::schema::ObPartition *&part,
-                                    const share::schema::ObSubPartition *&subpart);
-  int gen_inc_table_schema_for_add_part(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema);
-  int gen_inc_table_schema_for_add_subpart(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema);
-  int gen_inc_table_schema_for_drop_part(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema);
   int gen_inc_table_schema_for_drop_subpart(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema);
@@ -1801,24 +1609,12 @@ private:
                                  const int table_id,
                                  ObArray<ObTabletID> &tablet_ids);
 public:
-  //not check belong to the same table
-  int check_same_partition(const ObPartition &l, const ObPartition &r,
-                           const ObPartitionFuncType part_type, bool &is_matched) const;
-  //not check belong to the same table
-  int check_same_subpartition(const ObSubPartition &l, const ObSubPartition &r,
-                              const ObPartitionFuncType part_type, bool &is_matched) const;
+  // Compares partition layout without requiring the same owning table.
+  int check_same_partition(const ObPartition &left, const ObPartition &right,
+                           const ObPartitionFuncType type, bool &matched) const;
+  int check_same_subpartition(const ObSubPartition &left, const ObSubPartition &right,
+                              const ObPartitionFuncType type, bool &matched) const;
 private:
-  //After renaming a partition/subpartition, the consistency of the partition name between the data table and aux table is no longer guaranteed.
-  //Therefore, the partition names in the inc aux table must be synchronized with the ori aux table after assigning the data table's partition
-  //schema to the inc aux table.
-  //This function relies on the assumption that the inc table schema has a valid partition name.
-  int fix_local_idx_part_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                               const ObSimpleTableSchemaV2 &ori_table_schema,
-                               ObSimpleTableSchemaV2 &inc_table_schema);
-  //This function relies on the assumption that the inc table schema has a valid subpartition name.
-  int fix_local_idx_subpart_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                                  const ObSimpleTableSchemaV2 &ori_table_schema,
-                                  ObSimpleTableSchemaV2 &inc_table_schema);
   //During the process of adding a partition/subpartition, we only check whether the partition schema of the argument is valid.
   //It's possible for the inc aux table's partition name to duplicate with an existing partition name if one renames a partition/subpartition
   //to another name and then adds a partition/subpartition with the same name.
@@ -1831,10 +1627,6 @@ private:
   int gen_inc_table_schema_for_rename_part_(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema);
-  int gen_inc_table_schema_for_trun_part(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema,
-      share::schema::AlterTableSchema &del_table_schema);
   int gen_inc_table_schema_for_rename_subpart_(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema);
@@ -1842,11 +1634,6 @@ private:
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema,
       share::schema::AlterTableSchema &del_table_schema); 
-  int get_part_by_part_id(
-      const share::schema::ObPartitionSchema &partition_schema,
-      const int64_t part_id,
-      const share::schema::ObPartition *&part);
-  int check_table_pk(const share::schema::ObTableSchema &orig_table_schema);
 
   int get_obj_privs_ora(const uint64_t obj_id,
                         const uint64_t obj_type,
@@ -1934,7 +1721,6 @@ private:
     return !(orig_key == (new_key));
   }
 
-  bool need_modify_dep_obj_status(const obcall::ObAlterTableArg &alter_table_arg) const;
   int build_hidden_table_index_schema_(
       const share::schema::ObTableSchema &hidden_table_schema,
       share::schema::ObTableSchema &index_schema);

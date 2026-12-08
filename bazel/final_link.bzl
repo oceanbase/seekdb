@@ -186,9 +186,10 @@ def _final_link_impl(ctx):
         ctx.attr.ordered_link_files,
     )
     sdk_inputs = _inputs_from_deps(ctx.attr.sdk_deps)
-    sdk_paths = {file.path: True for file in sdk_inputs}
-    group_inputs = [file for file in group_inputs if file.path not in sdk_paths]
-    tail_inputs = [file for file in tail_inputs if file.path not in sdk_paths]
+    replaced_inputs = _files_from_targets(ctx.attr.replaced_link_files)
+    excluded_paths = {file.path: True for file in sdk_inputs + replaced_inputs}
+    group_inputs = [file for file in group_inputs if file.path not in excluded_paths]
+    tail_inputs = [file for file in tail_inputs if file.path not in excluded_paths]
     dependencies = (ctx.attr.direct_object_deps + ctx.attr.group_deps +
                     ctx.attr.tail_deps + ctx.attr.sdk_deps)
     dependency_flags, dependency_inputs, alwayslink = _dependency_link_metadata(dependencies)
@@ -298,6 +299,7 @@ final_link = rule(
     attrs = {
         "direct_object_deps": attr.label_list(providers = [CcInfo]),
         "group_deps": attr.label_list(providers = [CcInfo]),
+        "replaced_link_files": attr.label_list(allow_files = True),
         "tail_deps": attr.label_list(providers = [CcInfo]),
         "sdk_deps": attr.label_list(providers = [CcInfo]),
         "ordered_link_files": attr.label_list(allow_files = True),

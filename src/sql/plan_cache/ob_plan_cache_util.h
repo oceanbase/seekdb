@@ -29,8 +29,6 @@
 #include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/syntax.h"
-#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -260,12 +258,11 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  const LiteralToken *literal_ = nullptr;
   int64_t source_offset_ = 0;
   int64_t sql_position_ = 0;
   ParamProperty flag_ = INVALID_PARAM;
 
-  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
+  TO_STRING_KV(K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo
@@ -449,6 +446,8 @@ struct ObPlanStat
   int64_t cpu_time_;              // CPU time, which can currently be obtained by subtracting the total wait time of all wait events from the execution time
   int64_t delayed_px_querys_;    // px query retries after being put back in the queue
   int64_t expected_worker_count_;  // px expected worker count
+  int64_t outline_version_;
+  int64_t outline_id_;
   int64_t minimal_worker_count_;  // minimal threads required for query
   bool is_last_exec_succ_;        // record whether last execute success
   common::ObString sp_info_str_; // record non-parameter constant information
@@ -526,6 +525,8 @@ struct ObPlanStat
       cpu_time_(0),
       delayed_px_querys_(0),
       expected_worker_count_(-1),
+      outline_version_(common::OB_INVALID_VERSION),
+      outline_id_(common::OB_INVALID_ID),
       minimal_worker_count_(-1),
       is_last_exec_succ_(true),
       sql_cs_type_(common::CS_TYPE_INVALID),
@@ -587,6 +588,8 @@ struct ObPlanStat
       cpu_time_(rhs.cpu_time_),
       delayed_px_querys_(rhs.delayed_px_querys_),
       expected_worker_count_(rhs.expected_worker_count_),
+      outline_version_(rhs.outline_version_),
+      outline_id_(rhs.outline_id_),
       minimal_worker_count_(rhs.minimal_worker_count_),
       is_last_exec_succ_(rhs.is_last_exec_succ_),
       sql_cs_type_(rhs.sql_cs_type_),

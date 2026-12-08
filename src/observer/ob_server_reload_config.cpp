@@ -17,6 +17,8 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "rust/config.h"
+#include "rust/sql_nio.h"
+#include "rust/storage/storage-io/include/runtime.h"
 #include "ob_server_reload_config.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"  // previously hidden behind the allocator_mgr.h include chain, make the dependency explicit
 #include "share/rc/ob_server_runtime.h"
@@ -24,6 +26,7 @@
 #include "observer/ob_server.h"
 #include "observer/ob_server_utils.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "storage/blocksstable/ob_storage_cache_suite.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/meta_store/storage_meta_service.h"
 #include "share/io_request.h"
@@ -60,7 +63,8 @@ int ObServerReloadConfig::operator()()
     }
     if (OB_TMP_FAIL(OBSERVER.reload_config())) {
     }
-    if (OB_TMP_FAIL(OBSERVER.get_net_frame().reload_config())) {
+    if (!oceanbase::nio::reload_native_listener()) {
+      LOG_WARN("invalid TCP keepalive parameters");
     }
 
   }
@@ -82,9 +86,6 @@ int ObServerReloadConfig::operator()()
 
       reload_memstore_freezer_config_();
       reload_scheduler_config_();
-      if (OB_NOT_NULL(::oceanbase::share::server_service<::oceanbase::omt::ObServerRuntimeController>())) {
-        ::oceanbase::share::server_service<::oceanbase::omt::ObServerRuntimeController>()->reload_request_queue_size();
-      }
   }
 
 
@@ -106,11 +107,6 @@ int ObServerReloadConfig::operator()()
     } else if (OB_TMP_FAIL(convert_block_status(block_file_.resize_blocks(
         data_disk_size, data_disk_percentage, reserved_size)))) {
     }
-
-  {
-    static const std::string data_dir(config::data_dir().c_str());
-    ObSysVariables::set_value("datadir", data_dir.c_str());
-  }
 
   {
     common::g_enable_backtrace = config::_enable_backtrace_function();
@@ -137,3 +133,71 @@ void ObServerReloadConfig::reload_memstore_freezer_config_()
   ::oceanbase::share::server_service<::oceanbase::storage::ObMemstoreFreezer>()->reload_config();
   ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>()->update_throttle_config();
 }
+
+namespace oceanbase::storage_io
+{
+bool RuntimeConfiguration::engine_initialized() const noexcept
+{
+  return engine_.get_gctx().is_inited();
+}
+
+int32_t RuntimeConfiguration::reload_bloom_filter_threshold(int64_t threshold) noexcept
+{
+  return OB_STORE_CACHE.set_bf_cache_miss_count_threshold(threshold);
+}
+
+void RuntimeConfiguration::reload_memory_and_temporary_storage() noexcept
+{
+  (void)GMEMCONF.reload_config();
+  if (auto *files = engine_.tmp_file_manager(); files != nullptr) {
+    files->reload_config();
+  }
+}
+
+int32_t RuntimeConfiguration::validate_io_threads() const noexcept
+{
+  return engine_.validate_io_threads();
+}
+
+void RuntimeConfiguration::set_engine_diagnostics(bool statistics, bool trace_log) noexcept
+{
+  reload_diagnose_info_config(statistics);
+  reload_trace_log_config(trace_log);
+}
+
+void RuntimeConfiguration::reload_storage_maintenance() noexcept
+{
+  engine_.reload_config_.reload_memstore_freezer_config_();
+  engine_.reload_config_.reload_scheduler_config_();
+}
+
+void RuntimeConfiguration::reload_storage_cache(int64_t wash_interval) noexcept
+{
+  common::ObKVGlobalCache::get_instance().reload_config(
+      common::ObKVCacheRuntimeOptions(wash_interval, GMEMCONF.get_kvcache_memory_limit()));
+}
+
+int32_t RuntimeConfiguration::resize_data_file() noexcept
+{
+  int ret = OB_SUCCESS;
+  int64_t size = 0;
+  int64_t percentage = 0;
+  int64_t reserved = 0;
+  if (OB_FAIL(observer::ObServerUtils::get_data_disk_info_in_config(size, percentage))) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved))) {
+  } else {
+    ret = convert_block_status(engine_.block_file_->resize_blocks(size, percentage, reserved));
+  }
+  return ret;
+}
+
+void RuntimeConfiguration::set_backtrace_enabled(bool enabled) noexcept
+{
+  common::g_enable_backtrace = enabled;
+}
+
+int32_t RuntimeConfiguration::refresh_runtime_resources() noexcept
+{
+  return engine_.server_runtime_controller_.refresh_runtime_resources();
+}
+} // namespace oceanbase::storage_io

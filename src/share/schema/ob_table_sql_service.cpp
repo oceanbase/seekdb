@@ -20,10 +20,11 @@
 #include <inttypes.h>
 #include "lib/literals/ob_literals.h"
 #include "share/ob_global_stat_proxy.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/schema/ob_constraint.h"
-#include "share/schema/graph_sql_service.h"
 #include "share/schema/ob_partition_sql_helper.h"
 #include "share/ob_timezone_mgr.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -677,8 +678,7 @@ int ObTableSqlService::drop_table(const ObTableSchema &table_schema,
   ObSqlString sql;
   
   const uint64_t table_id = table_schema.get_table_id();
-  if (OB_FAIL(GraphSqlService::check_table_ddl(sql_client, table_schema, nullptr))) {
-  } else if (OB_FAIL(check_ddl_allowed(table_schema))) {
+  if (OB_FAIL(check_ddl_allowed(table_schema))) {
   } else {
     // delete from __all_table_history
     if (OB_FAIL(delete_from_all_table_history(
@@ -888,9 +888,7 @@ int ObTableSqlService::update_single_column(
   const uint64_t table_id = new_column_schema.get_table_id();
 
   ObDMLSqlSplicer dml;
-  if (OB_FAIL(GraphSqlService::check_table_ddl(sql_client, origin_table_schema, &new_table_schema,
-                                               OB_INVALID_ID, &new_column_schema))) {
-  } else if (OB_FAIL(check_ddl_allowed(new_table_schema))) {
+  if (OB_FAIL(check_ddl_allowed(new_table_schema))) {
   } else if (OB_FAIL(gen_column_dml(new_column_schema, dml))) {
   } else if (!is_core_table(table_id)) {
     int64_t affected_rows = 0;
@@ -1759,11 +1757,7 @@ int ObTableSqlService::update_table_options(ObISQLClient &sql_client,
 {
   int ret = OB_SUCCESS;
   uint64_t table_id = table_schema.get_table_id();
-  if (OB_FAIL(GraphSqlService::check_table_ddl(sql_client, table_schema, &new_table_schema))) {
-  } else if ((table_schema.get_table_name_str() != new_table_schema.get_table_name_str()
-              || table_schema.get_database_id() != new_table_schema.get_database_id())
-             && OB_FAIL(GraphSqlService::check_relation_name(sql_client, new_table_schema))) {
-  } else if (OB_FAIL(inner_update_table_options_(sql_client, new_table_schema))) {
+  if (OB_FAIL(inner_update_table_options_(sql_client, new_table_schema))) {
   }
 
   if (OB_SUCC(ret)) {
@@ -1948,8 +1942,7 @@ int ObTableSqlService::delete_single_column(
   const uint64_t column_id = orig_column_schema.get_column_id();
 
   ObDMLSqlSplicer dml;
-  if (OB_FAIL(GraphSqlService::check_table_ddl(sql_client, new_table_schema, &new_table_schema, column_id))) {
-  } else if (OB_FAIL(check_ddl_allowed(new_table_schema))) {
+  if (OB_FAIL(check_ddl_allowed(new_table_schema))) {
   } else if (OB_FAIL(dml.add_pk_column("table_id", ObSchemaUtils::get_extract_schema_id(
                                                table_id)))
       || OB_FAIL(dml.add_pk_column("column_id", column_id))) {
@@ -2047,7 +2040,7 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
   int64_t start_usec = ObTimeUtility::current_time();
   if (tables.empty()) {
   } else {
-    ObDMLSqlSplicer ddl_operation_dml;
+    ObSEArray<ObSchemaOperation, 16> ddl_operations;
     
     const bool has_sys_table = is_sys_table(tables.at(0).get_table_id());
     const bool update_object_status_ignore_version = false;
@@ -2057,7 +2050,6 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
       int64_t tmp = 0;
       if (OB_FAIL(table.check_valid(true/*count by byte*/))) {
       } else if (OB_FAIL(check_ddl_allowed(table))) {
-      } else if (OB_FAIL(GraphSqlService::check_relation_name(sql_client, table))) {
       } else if (table.is_view_table() && !table.is_sys_view()
           && !table.is_force_view() && table.get_column_count() <= 0) {
         ret = OB_ERR_UNEXPECTED;
@@ -2095,7 +2087,8 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
       } else {
         // for user table
         // add ddl operation
-        if (OB_FAIL(log_operation_dml(opt, ddl_operation_dml))) {
+        if (OB_FAIL(record_ddl_operation(opt))) {
+        } else if (OB_FAIL(ddl_operations.push_back(opt))) {
         }
       }
     }
@@ -2111,8 +2104,7 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
     } else if (FALSE_IT(time_guard.click("insert_all_cst"))) {
     } else if (OB_FAIL(batch_add_table_part_info(sql_client, tables))) {
     } else if (FALSE_IT(time_guard.click("add_table_part_info"))) {
-    } else if (OB_FAIL(exec_dml(sql_client, OB_ALL_DDL_OPERATION_TNAME, ddl_operation_dml,
-            tables.count()))) {
+    } else if (OB_FAIL(schema_service_.append_ddl_operations(sql_client, ddl_operations))) {
     } else if (FALSE_IT(time_guard.click("insert_all_ddl_operation"))) {
     } else {
       ObTableSchema &last_table = tables.at(tables.count() - 1);
@@ -2273,10 +2265,10 @@ int ObTableSqlService::update_index_type(const ObTableSchema &data_table_schema,
   return ret;
 }
 
-int ObTableSqlService::gen_table_dml_without_check(
+template <typename Fields>
+static int write_table_schema_fields(
     const ObTableSchema &table,
-    const bool update_object_status_ignore_version,
-    share::ObDMLSqlSplicer &dml,
+    Fields &dml,
     const bool is_history)
 {
   int ret = OB_SUCCESS;
@@ -2370,6 +2362,17 @@ int ObTableSqlService::gen_table_dml_without_check(
       }
 
   return ret;
+}
+
+int ObTableSqlService::gen_table_dml_without_check(const ObTableSchema &table,
+    bool update_object_status_ignore_version, ObDMLSqlSplicer &dml, bool is_history)
+{
+  return write_table_schema_fields(table, dml, is_history);
+}
+
+int ObTableSqlService::gen_bootstrap_table_fields(const ObTableSchema &table, BootstrapCatalogFields &fields)
+{
+  return write_table_schema_fields(table, fields, false);
 }
 
 int ObTableSqlService::gen_table_dml(
@@ -3061,17 +3064,30 @@ int ObTableSqlService::sync_schema_version_for_history(
   return ret;
 }
 
-int ObTableSqlService::gen_column_dml_without_check(
+static ObString catalog_default_bytes(const table_access::NullableBytes &bytes)
+{
+  if (!bytes.present) {
+    return ObString();
+  }
+  return ObString(bytes.value.size(), bytes.value.empty() ? "" : reinterpret_cast<const char *>(bytes.value.data()));
+}
+
+template <typename Fields>
+static int write_column_schema_fields(
     const ObColumnSchemaV2 &column,
-    share::ObDMLSqlSplicer &dml,
-    const bool is_history)
+    Fields &dml,
+    const bool is_history,
+    const table_access::BuiltinColumnDefaults *defaults = nullptr)
 {
   int ret = OB_SUCCESS;
   ObString orig_default_value;
   ObString cur_default_value;
   ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
   char *extended_type_info_buf = NULL;
-  if (column.is_generated_column() ||
+  if (nullptr != defaults) {
+    orig_default_value = catalog_default_bytes(defaults->original);
+    cur_default_value = catalog_default_bytes(defaults->current);
+  } else if (column.is_generated_column() ||
       ob_is_string_type(column.get_data_type()) ||
       ob_is_json(column.get_data_type()) ||
       ob_is_geometry(column.get_data_type())) {
@@ -3119,10 +3135,10 @@ int ObTableSqlService::gen_column_dml_without_check(
   }
   if (OB_SUCC(ret)) {
     ObString cur_default_value_v1;
-    if (column.get_orig_default_value().is_null()) {
+    if (nullptr == defaults && column.get_orig_default_value().is_null()) {
       orig_default_value.reset();
     }
-    if (column.get_cur_default_value().is_null()) {
+    if (nullptr == defaults && column.get_cur_default_value().is_null()) {
       cur_default_value.reset();
     }
     ObString bin_extended_type_info;
@@ -3179,6 +3195,26 @@ int ObTableSqlService::gen_column_dml_without_check(
     }
   }
   return ret;
+}
+
+int ObTableSqlService::gen_column_dml_without_check(const ObColumnSchemaV2 &column,
+    ObDMLSqlSplicer &dml, bool is_history)
+{
+  return write_column_schema_fields(column, dml, is_history);
+}
+
+int ObTableSqlService::gen_bootstrap_column_fields(const ObColumnSchemaV2 &column, BootstrapCatalogFields &fields)
+{
+  return write_column_schema_fields(column, fields, false);
+}
+
+int ObTableSqlService::gen_builtin_column_fields(const ObColumnSchemaV2 &column,
+    const table_access::BuiltinColumnDefaults &defaults, BootstrapCatalogFields &fields)
+{
+  if (defaults.table != column.get_table_id() || defaults.column != column.get_column_id()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return write_column_schema_fields(column, fields, false, &defaults);
 }
 
 int ObTableSqlService::gen_column_dml(
@@ -3456,7 +3492,7 @@ int ObTableSqlService::log_operation_wrapper(
   const uint64_t table_id = opt.table_id_;
   const int64_t schema_version = opt.schema_version_;
   
-  if (type <= OB_DDL_TABLE_OPERATION_BEGIN || type >= OB_DDL_TABLE_OPERATION_END) {
+  if (!is_table_operation(type)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_INVALID_ID == table_id) {
     ret = OB_INVALID_ARGUMENT;
@@ -4133,7 +4169,7 @@ int ObTableSqlService::add_mock_fk_parent_table(
   if (OB_ISNULL(sql_client)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    if (OB_FAIL(insert_mock_fk_parent_table(*sql_client, mock_fk_parent_table_schema, false))) {
+    if (OB_FAIL(schema_service_.write_mock_fk_parent_catalog(*sql_client, mock_fk_parent_table_schema, true))) {
     } else if (OB_FAIL(insert_mock_fk_parent_table_column(*sql_client, mock_fk_parent_table_schema, false))) {
     } else if (need_update_foreign_key
                && OB_FAIL(update_foreign_key_in_mock_fk_parent_table(sql_client, mock_fk_parent_table_schema, NULL, false))) {
@@ -4246,27 +4282,12 @@ int ObTableSqlService::update_mock_fk_parent_table_schema_version(
     ObMockFKParentTableSchema &mock_fk_parent_table_schema)
 {
   int ret = OB_SUCCESS;
-  ObDMLSqlSplicer dml;
-  
-  
-  ObDMLExecHelper exec(*sql_client);
-  dml.reset();
   int64_t new_schema_version = OB_INVALID_VERSION;
-  if (OB_FAIL(schema_service_.gen_new_schema_version(OB_INVALID_VERSION, new_schema_version))) {
+  if (OB_ISNULL(sql_client)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(schema_service_.gen_new_schema_version(OB_INVALID_VERSION, new_schema_version))) {
   } else if (FALSE_IT(mock_fk_parent_table_schema.set_schema_version(new_schema_version))) {
-  } else if (OB_FAIL(dml.add_pk_column("mock_fk_parent_table_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_mock_fk_parent_table_id())))
-        || OB_FAIL(dml.add_column("schema_version", mock_fk_parent_table_schema.get_schema_version()))
-        || OB_FAIL(dml.add_gmt_modified())) {
-  } else {
-    int64_t affected_rows = 0;
-    if (OB_FAIL(exec.exec_update(OB_ALL_MOCK_FK_PARENT_TABLE_TNAME, dml, affected_rows))) {
-    } else if (!is_single_row(affected_rows)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(insert_mock_fk_parent_table(*sql_client, mock_fk_parent_table_schema, true))) {
-    }
+  } else if (OB_FAIL(schema_service_.write_mock_fk_parent_catalog(*sql_client, mock_fk_parent_table_schema, false))) {
   }
   if (OB_SUCC(ret)) {
     ObSchemaOperation opt;
@@ -4326,31 +4347,6 @@ int ObTableSqlService::update_foreign_key_in_mock_fk_parent_table(
     } else if (OB_FAIL(dml.add_column("schema_version", need_update_foreign_key_columns ? new_schema_version : new_mock_fk_parent_table_schema.get_schema_version()))) {
     } else if (OB_FAIL(dml.add_column("is_deleted", false))) {
     } else if (OB_FAIL(exec.exec_insert(OB_ALL_FOREIGN_KEY_HISTORY_TNAME, dml, affected_rows))) {
-    } else if (!is_single_row(affected_rows)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
-
-int ObTableSqlService::insert_mock_fk_parent_table(
-    common::ObISQLClient &sql_client,
-     const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-     const bool only_history)
-{
-  int ret = OB_SUCCESS;
-  const char *tname[] = {OB_ALL_MOCK_FK_PARENT_TABLE_TNAME, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME};
-  
-  
-  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(tname); i++) {
-    ObDMLSqlSplicer dml;
-    bool is_history = (0 == STRCMP(tname[i], OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME));
-    int64_t affected_rows = 0;
-    ObDMLExecHelper exec(sql_client);
-    if (only_history && 0 == STRCMP(tname[i], OB_ALL_MOCK_FK_PARENT_TABLE_TNAME)) {
-      continue;
-    } else if (OB_FAIL(format_insert_mock_table_dml_sql(mock_fk_parent_table_schema, dml, is_history))) {
-    } else if (OB_FAIL(exec.exec_insert(tname[i], dml, affected_rows))) {
     } else if (!is_single_row(affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -4426,24 +4422,6 @@ int ObTableSqlService::delete_mock_fk_parent_table_column(
     } else if (affected_rows != mock_fk_parent_table_schema.get_column_array().count()) {
       ret = OB_ERR_UNEXPECTED;
     }
-  }
-  return ret;
-}
-
-int ObTableSqlService::format_insert_mock_table_dml_sql(
-    const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-    ObDMLSqlSplicer &dml,
-    bool &is_history)
-{
-  int ret = OB_SUCCESS;
-  
-  
-  if (OB_FAIL(dml.add_pk_column("mock_fk_parent_table_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_mock_fk_parent_table_id())))
-      || OB_FAIL(dml.add_column("database_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_database_id())))
-      || OB_FAIL(dml.add_column("mock_fk_parent_table_name", mock_fk_parent_table_schema.get_mock_fk_parent_table_name()))
-      || OB_FAIL(dml.add_column("schema_version", mock_fk_parent_table_schema.get_schema_version()))
-      || OB_FAIL(dml.add_gmt_modified())
-      || (is_history && OB_FAIL(dml.add_column("is_deleted", 0)))) {
   }
   return ret;
 }

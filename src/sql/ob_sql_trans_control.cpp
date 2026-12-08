@@ -171,34 +171,21 @@ int ObSqlTransControl::explicit_start_trans(ObSQLSessionInfo *session,
 
 int ObSqlTransControl::implicit_end_trans(ObExecContext &exec_ctx,
                                           const bool is_rollback,
-                                          ObEndTransAsyncCallback *callback,
                                           bool reset_trans_variable)
 {
   return end_trans(exec_ctx.get_my_session(),
                    exec_ctx.get_need_disconnect_for_update(),
-                   exec_ctx.get_trans_state(),
                    is_rollback,
                    false,
-                   callback,
                    reset_trans_variable);
 }
 
 int ObSqlTransControl::implicit_end_trans_if_active(
-    ObSQLSessionInfo &session_info, ObExecContext &ctx, bool is_rollback, bool can_async)
+    ObSQLSessionInfo &session_info, ObExecContext &ctx, bool is_rollback)
 {
   int ret = OB_SUCCESS;
-  bool is_async = false;
   if (session_info.is_in_transaction()) {
-    is_async = !is_rollback && ctx.is_end_trans_async() && can_async;
-    if (!is_async) {
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback))) {
-      }
-    } else {
-      ObEndTransAsyncCallback &callback = session_info.get_end_trans_cb();
-      if (OB_FAIL(ObSqlTransControl::implicit_end_trans(ctx, is_rollback, &callback))) {
-      }
-      ctx.get_trans_state().set_end_trans_executed(OB_SUCCESS == ret);
-    }
+    ret = implicit_end_trans(ctx, is_rollback);
   } else {
     ObSqlTransControl::reset_session_tx_state(&session_info, true);
     ctx.set_need_disconnect(false);
@@ -209,68 +196,42 @@ int ObSqlTransControl::implicit_end_trans_if_active(
 int ObSqlTransControl::explicit_end_trans(ObExecContext &exec_ctx, const bool is_rollback, const ObString hint)
 {
   ObSQLSessionInfo *session = exec_ctx.get_my_session();
-  ObEndTransAsyncCallback *callback = nullptr;
-  if (exec_ctx.is_end_trans_async() && OB_NOT_NULL(session)) {
-    callback = &session->get_end_trans_cb();
-  }
   return end_trans(session,
                    exec_ctx.get_need_disconnect_for_update(),
-                   exec_ctx.get_trans_state(),
                    is_rollback,
                    true,
-                   callback,
                    true,
                    hint);
 }
 
 int ObSqlTransControl::end_trans(ObSQLSessionInfo *session,
                                  bool &need_disconnect,
-                                 TransState &trans_state,
                                  const bool is_rollback,
                                  const bool is_explicit,
-                                 ObEndTransAsyncCallback *callback,
                                  bool reset_trans_variable,
                                  const ObString hint)
 {
   int ret = OB_SUCCESS;
-  bool sync = false;
   int64_t tx_id = 0;
 #ifndef NDEBUG
   LOG_INFO("end_trans", K(session->is_in_transaction()),
                         K(session->has_explicit_start_trans()),
                         "tx_id", data_plane::tx_desc_id(session->get_tx_desc()),
-                        K(is_explicit),
-                        KP(callback));
+                        K(is_explicit));
 #endif
   ObTraceSpanGuard end_trans_span(session, TRACE_END_TRANSACTION);
 
   if (OB_ISNULL(session)) {
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("invalid argument", K(ret), KPC(session));
-  } else {
-    if (OB_NOT_NULL(callback)) {
-      callback->set_is_need_rollback(is_rollback);
-      callback->set_end_trans_type(is_explicit ?
-                                   ObExclusiveEndTransCallback::END_TRANS_TYPE_EXPLICIT :
-                                   ObExclusiveEndTransCallback::END_TRANS_TYPE_IMPLICIT);
-    }
-    if (OB_NOT_NULL(session->get_tx_desc())) {
-      tx_id = session->get_tx_id().get_id();
-    }
+  } else if (OB_NOT_NULL(session->get_tx_desc())) {
+    tx_id = session->get_tx_id().get_id();
   }
 
   if (OB_FAIL(ret)) {
   } else if (!session->is_in_transaction()) {
-    if (!is_rollback && OB_NOT_NULL(callback)) {
-      if (OB_FAIL(inc_session_ref(session))) {
-      } else {
-        callback->handout();
-        callback->callback(OB_SUCCESS);
-      }
-    } else {
-      reset_session_tx_state(session, true, reset_trans_variable);
-      need_disconnect = false;
-    }
+    reset_session_tx_state(session, true, reset_trans_variable);
+    need_disconnect = false;
   } else {
     // add tx id to AuditRecord
     set_audit_tx_id_(session);
@@ -278,8 +239,7 @@ int ObSqlTransControl::end_trans(ObSQLSessionInfo *session,
     if (OB_FAIL(do_end_trans_(session,
                               is_rollback,
                               is_explicit,
-                              expire_ts,
-                              callback))) {
+                              expire_ts))) {
     }
     const bool rollback_tx_ended =
         is_rollback && data_plane::tx_desc_is_ended(session->get_tx_desc());
@@ -290,16 +250,11 @@ int ObSqlTransControl::end_trans(ObSQLSessionInfo *session,
     if (rollback_tx_ended) {
       need_disconnect = false;
     }
-    if (is_rollback || OB_FAIL(ret) || !callback) {
-      bool reuse_tx = OB_SUCCESS == ret
+    const bool reuse_tx = OB_SUCCESS == ret
         || OB_TRANS_COMMITED == ret
         || OB_TRANS_ROLLBACKED == ret
         || rollback_tx_ended;
-      reset_session_tx_state(session, reuse_tx, reset_trans_variable);
-    }
-  }
-  if (callback && !is_rollback) {
-    trans_state.set_end_trans_executed(OB_SUCC(ret));
+    reset_session_tx_state(session, reuse_tx, reset_trans_variable);
   }
 
   OX (session->get_raw_audit_record().seq_num_ = ObSequence::get_max_seq_no());
@@ -313,7 +268,6 @@ int ObSqlTransControl::end_trans(ObSQLSessionInfo *session,
 
 int ObSqlTransControl::end_trans_before_cmd_execute(ObSQLSessionInfo &session,
                                                     bool &need_disconnect,
-                                                    TransState &trans_state,
                                                     const int cmd_type)
 {
   int ret = OB_SUCCESS;
@@ -323,10 +277,8 @@ int ObSqlTransControl::end_trans_before_cmd_execute(ObSQLSessionInfo &session,
   bool keep_trans_variable = (cmd_type == stmt::T_START_TRANS);
   if (OB_FAIL(ObSqlTransControl::end_trans(&session,
                                             need_disconnect,
-                                            trans_state,
                                             false,   // is_rollback
                                             false,   // is_explicit
-                                            nullptr, // callback
                                             !keep_trans_variable))) {
   } else if (session.need_recheck_txn_readonly() && session.get_tx_read_only()) {
     ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
@@ -428,7 +380,7 @@ int ObSqlTransControl::rollback_trans(ObSQLSessionInfo *session,
     LOG_ERROR("", K(ret), K(session));
   } else if (OB_NOT_NULL(session->get_tx_desc())) {
     need_disconnect = false;
-    if (OB_FAIL(do_end_trans_(session, true, false, INT64_MAX, NULL))) {
+    if (OB_FAIL(do_end_trans_(session, true, false, INT64_MAX))) {
       LOG_ERROR("fail rollback trans", K(ret),
                 "tx_id", data_plane::tx_desc_id(session->get_tx_desc()));
       ObSQLUtils::check_if_need_disconnect_after_end_trans(
@@ -445,8 +397,7 @@ ERRSIM_POINT_DEF(SQL_DO_END_TX_FAIL)
 int ObSqlTransControl::do_end_trans_(ObSQLSessionInfo *session,
                                      const bool is_rollback,
                                      const bool is_explicit,
-                                     const int64_t expire_ts,
-                                     ObEndTransAsyncCallback *callback)
+                                     const int64_t expire_ts)
 {
   int ret = OB_SUCCESS;
   ObTxDesc *&tx_ptr = session->get_tx_desc();
@@ -457,30 +408,11 @@ int ObSqlTransControl::do_end_trans_(ObSQLSessionInfo *session,
   }
   if (OB_FAIL(SQL_DO_END_TX_FAIL)) {
   } else {
-    /*
-     * normal transaction control
-     *
-     * call convention:
-     * if trans_service.end_trans failed:
-     * 1) tx will be aborted (if tx exist and not terminated)
-     * 2) the callback will not been called
-     */
     data_plane::ObITransactionService *txs = NULL;
     
     if (OB_FAIL(get_tx_service(session, txs))) {
     } else if (is_rollback) {
       ret = txs->rollback_tx(*tx_ptr, expire_ts);
-    } else if (callback) {
-      if (OB_FAIL(inc_session_ref(session))) {
-      } else {
-        callback->handout();
-        if(OB_FAIL(txs->submit_commit_tx(*tx_ptr, expire_ts, *callback))) {
-          LOG_WARN("submit commit tx fail", K(ret), KP(callback), K(expire_ts),
-                   "tx_desc", data_plane::ObTxDescLogView(tx_ptr));
-          session->get_session_manager()->revert_session(session);
-          callback->handin();
-        }
-      }
     } else {
       if (OB_FAIL(txs->commit_tx(*tx_ptr, expire_ts))) {
       }
@@ -496,8 +428,7 @@ int ObSqlTransControl::do_end_trans_(ObSQLSessionInfo *session,
             K(tx_id),
             K(is_rollback),
             K(expire_ts),
-            K(is_explicit),
-            KP(callback));
+            K(is_explicit));
  }
  return ret;
 }
@@ -1017,16 +948,6 @@ int ObSqlTransControl::end_stmt(ObExecContext &exec_ctx, const bool rollback, co
     session->get_trans_result().reset();
   }
   data_plane::end_lock_wait_request();
-  return ret;
-}
-
-int ObSqlTransControl::inc_session_ref(const ObSQLSessionInfo *session)
-{
-  int ret = OB_SUCCESS;
-  ObSQLSessionMgr *session_mgr =
-      OB_ISNULL(session) ? nullptr : session->get_session_manager();
-  CK (OB_NOT_NULL(session_mgr));
-  OZ (session_mgr->inc_session_ref(session));
   return ret;
 }
 

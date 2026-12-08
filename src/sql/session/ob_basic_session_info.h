@@ -31,7 +31,6 @@
 #include "lib/string/ob_sql_string.h"
 #include "common/timezone/ob_time_convert.h"
 #include "common/timezone/ob_timezone_info.h"
-#include "rpc/ob_sql_request_operator.h"
 #include "share/ob_debug_sync.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -51,9 +50,6 @@
 
 namespace oceanbase
 {
-namespace observer {
-class ObSMConnection;
-}
 namespace transaction {
 class ObTxDesc;
 }
@@ -616,8 +612,6 @@ public:
     thread_data_.client_addr_port_ = client_addr_port;
   };
   int32_t get_client_addr_port() const { return thread_data_.client_addr_port_; };
-  rpc::ObSqlSockDesc& get_sock_desc() { return thread_data_.sock_desc_;}
-  observer::ObSMConnection *get_sm_connection();
   void set_peer_addr(common::ObAddr peer_addr)
   {
     LockGuard lock_guard(thread_data_mutex_);
@@ -1209,7 +1203,6 @@ protected:
                          dis_state_(CLIENT_FORCE_DISCONNECT),
                          state_(SESSION_SLEEP),
                          is_interactive_(false),
-                         sock_desc_(),
                          mysql_cmd_(obmysql::COM_SLEEP),
                          cur_query_start_time_(0),
                          cur_state_start_time_(0),
@@ -1252,8 +1245,6 @@ protected:
       dis_state_ = CLIENT_FORCE_DISCONNECT;
       state_ = SESSION_SLEEP;
       is_interactive_ = false;
-      sock_desc_.clear_sql_session_info();
-      sock_desc_.reset();
       mysql_cmd_ = obmysql::COM_SLEEP;
       cur_query_start_time_ = 0;
       cur_state_start_time_ = ::oceanbase::common::ObTimeUtility::current_time();
@@ -1293,7 +1284,6 @@ protected:
     ObDisconnectState dis_state_;
     ObSQLSessionState state_;
     bool is_interactive_;
-    rpc::ObSqlSockDesc sock_desc_;
     obmysql::ObMySQLCmd mysql_cmd_;
     int64_t cur_query_start_time_;
     int64_t cur_state_start_time_;

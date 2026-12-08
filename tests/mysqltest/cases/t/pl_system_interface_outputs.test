@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE TABLE system_cost_source (id BIGINT PRIMARY KEY, indexed_value BIGINT);
+INSERT INTO system_cost_source VALUES (1, 7), (2, 8);
+--enable_query_log
+CALL DBMS_SPACE.CREATE_INDEX_COST('CREATE INDEX cost_index ON system_cost_source (indexed_value)', @used, @allocated, NULL);
+SELECT @used IS NOT NULL AS has_used, @allocated IS NOT NULL AS has_allocated;
+SELECT COUNT(*) AS row_count FROM system_cost_source;
+SELECT DBMS_STATS.GET_STATS_HISTORY_RETENTION() AS retention_days;
+--disable_query_log
+DROP TABLE system_cost_source;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE package_nested(IN client_name VARCHAR(100))
+BEGIN
+  CALL DBMS_SESSION.SET_IDENTIFIER(client_name);
+  CALL DBMS_SESSION.CLEAR_IDENTIFIER();
+END//
+DELIMITER ;//
+--enable_query_log
+CALL package_nested('nested-client');
+--disable_query_log
+DROP PROCEDURE package_nested;
+--enable_query_log

@@ -116,13 +116,6 @@ private:
   void *session_;
 };
 
-// Report whether a server session can still own session-scoped resources.
-// Missing, null, killed, or otherwise terminated sessions are normal negative
-// results rather than lookup failures.
-int is_session_alive(ObIDeadlockSessionService &service,
-                     uint32_t server_session_id,
-                     bool &is_alive);
-
 } // namespace query
 } // namespace oceanbase
 

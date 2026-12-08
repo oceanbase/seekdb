@@ -67,13 +67,30 @@ public:
       LOG_ERROR("binary without standby support cannot restore this server role",
           KR(ret), K(server_info));
     } else {
-      share::set_server_role(share::ObServerRole::PRIMARY_ROLE);
-      share::set_server_recovery_mode(false);
+      ret = apply_storage_replay(share::ObServerRole::PRIMARY_ROLE, false);
     }
     return ret;
   }
 
-  int prepare_service_start(const bool need_bootstrap)
+  static constexpr bool supports_standby() { return false; }
+
+  int apply_storage_replay(share::ObServerRole::Role role, bool resume_promotion)
+  {
+    if (!is_inited_) {
+      return OB_NOT_INIT;
+    } else if (role != share::ObServerRole::PRIMARY_ROLE || resume_promotion) {
+      return OB_NOT_SUPPORTED;
+    }
+    share::set_server_role(role);
+    share::set_server_recovery_mode(false);
+    return OB_SUCCESS;
+  }
+
+  int activate_storage_role() { return is_inited_ ? OB_SUCCESS : OB_NOT_INIT; }
+  int restore_standby_catalog() { return OB_NOT_SUPPORTED; }
+
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap)
   {
     int ret = OB_SUCCESS;
     if (!is_inited_) {
@@ -83,24 +100,13 @@ public:
       LOG_ERROR("standby role requires a standby-enabled binary", KR(ret), K_(boot_role));
     } else if (need_bootstrap && OB_FAIL(state_store_.initialize())) {
       LOG_WARN("failed to initialize primary server role", KR(ret));
-    } else if (need_bootstrap && OB_FAIL(host_->bootstrap_primary())) {
+    } else if (need_bootstrap && OB_FAIL(bootstrap_primary())) {
       LOG_WARN("failed to bootstrap primary server", KR(ret));
     } else {
-      const int tmp_ret = host_->report_bootstrap_telemetry();
+      const int tmp_ret = report_bootstrap ? report_bootstrap() : host_->report_bootstrap_telemetry();
       if (OB_SUCCESS != tmp_ret) {
         LOG_WARN("failed to report bootstrap telemetry synchronously", KR(tmp_ret));
       }
-    }
-    return ret;
-  }
-
-  int wait_metadata_ready()
-  {
-    int ret = OB_SUCCESS;
-    if (!is_inited_) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(host_->wait_primary_metadata_ready())) {
-      LOG_WARN("failed to wait for primary metadata readiness", KR(ret));
     }
     return ret;
   }
@@ -114,6 +120,11 @@ public:
       host_->publish_rpc_cert_expire_time(0);
     }
     return ret;
+  }
+
+  int start_listener(bool)
+  {
+    return start_listener();
   }
 
   int reload_config(const bool)
@@ -143,9 +154,45 @@ int StandbyModule::wait() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS; 
 
 int StandbyModule::start() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS; }
 
+int StandbyModule::attach_log_poll() { return OB_NOT_SUPPORTED; }
+
+int StandbyModule::copy_standby_catalog(const uint8_t *, size_t, uint16_t, uint64_t &)
+{
+  return OB_NOT_SUPPORTED;
+}
+
 int StandbyModule::wait_replay_ready(const std::function<bool()> &)
 {
   return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
+}
+
+int StandbyModule::prepare_startup_replay(bool &required, uint64_t &target)
+{
+  required = false;
+  target = 0;
+  return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
+}
+
+int StandbyModule::read_startup_replay_target(bool &required, uint64_t &target)
+{
+  return prepare_startup_replay(required, target);
+}
+
+int StandbyModule::resume_startup_promotion() { return OB_NOT_SUPPORTED; }
+int StandbyModule::prepare_promotion_replay(uint64_t, int64_t) { return OB_NOT_SUPPORTED; }
+int StandbyModule::prepare_primary_storage(int64_t) { return OB_NOT_SUPPORTED; }
+int StandbyModule::publish_primary_storage() { return OB_NOT_SUPPORTED; }
+
+int StandbyModule::read_startup_replay(bool &available, uint64_t &replayed)
+{
+  available = false;
+  replayed = 0;
+  return OB_NOT_SUPPORTED;
+}
+
+int StandbyModule::read_startup_replay(share::SCN &, share::SCN &)
+{
+  return OB_NOT_SUPPORTED;
 }
 
 } // namespace standby

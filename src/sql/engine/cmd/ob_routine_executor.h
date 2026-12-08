@@ -19,7 +19,6 @@
 
 #include "lib/container/ob_vector.h"
 #include "lib/container/ob_iarray.h"
-#include "sql/syntax.h"
 #include "share/statement/ob_stmt_type.h"
 #include "src/share/schema/ob_routine_info.h"
 
@@ -53,8 +52,6 @@ namespace sql
 {
 class ObExecContext;
 class ObCreateRoutineStmt;
-class ObAlterRoutineStmt;
-class ObDropRoutineStmt;
 class ObCallProcedureStmt;
 class ObAnonymousBlockStmt;
 class ObRawExpr;
@@ -68,18 +65,6 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateRoutineExecutor);
 };
-
-class ObAlterRoutineExecutor
-{
-public:
-  ObAlterRoutineExecutor() {}
-  virtual ~ObAlterRoutineExecutor() {}
-  int execute(ObExecContext &ctx, ObAlterRoutineStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterRoutineExecutor);
-};
-// Reference alter system definition
-DEF_SIMPLE_EXECUTOR(ObDropRoutine);
 
 class ObCallProcedureExecutor
 {

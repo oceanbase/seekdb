@@ -66,28 +66,22 @@ class ObVectorIndexHistoryTask : public common::ObTimerTask
 {
 public:
   ObVectorIndexHistoryTask()
-  : sql_proxy_(nullptr),
-    is_inited_(false),
+  : is_inited_(false),
     is_paused_(false)
   {}
   ~ObVectorIndexHistoryTask() {}
-  int init(common::ObMySQLProxy &sql_proxy);
+  int init();
   virtual void runTimerTask() override;
   void destroy() {}
   void pause();
   void resume();
   void do_work();
 
-  static const int64_t OB_VEC_INDEX_TASK_HISTORY_SAVE_TIME_US = 7 * 24 * 60 * 60 * 1000 * 1000ll; // 7 day
-  static const int64_t OB_VEC_INDEX_TASK_MOVE_BATCH_SIZE = 1024L;
-  static const int64_t OB_VEC_INDEX_TASK_DEL_COUNT_PER_TASK = 4096L;
-
 private:
   int clear_history_task();
   int move_task_to_history_table();
 
 private:
-  common::ObMySQLProxy *sql_proxy_;
   bool is_inited_;
   bool is_paused_;
 };
@@ -103,7 +97,7 @@ public:
   {}
 
   virtual ~ObVecAsyncTaskScheduler() {}
-  int init(ObMySQLProxy &sql_proxy);
+  int init();
   int start();
   void wait();
   void stop();

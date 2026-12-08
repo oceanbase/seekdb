@@ -26,6 +26,7 @@
 #include "sql/code_generator/ob_expr_generator_impl.h"
 #include "pl/ob_pl_package.h"
 #include "pl/ob_pl_dependency_util.h"
+#include "pl/pl_native_program.h"
 #include "lib/ob_running_mode.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -285,9 +286,20 @@ int ObPLBuilder::compile(
                            params,
                            is_prepare_protocol));
 
-    //Step 2：Resolver
-    int64_t init_end = ObTimeUtility::current_time();
-    if (OB_SUCC(ret)) {
+    bool native_body = false;
+    if (OB_SUCC(ret) && syntax.statement() != nullptr) {
+      NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_,
+                                      pl_sql_runtime_, func_ast, syntax.source()};
+      int first_use_error = OB_SUCCESS;
+      OZ (func.compile_native_body(nullptr, syntax, context, native_body, first_use_error));
+      if (native_body) {
+        OX (ret = first_use_error);
+        LOG_TRACE("compiled anonymous PL body in Rust", K(ret), K(stmt_id), K(is_prepare_protocol),
+                  "input_count", func_ast.get_arg_count());
+      }
+    }
+
+    if (OB_SUCC(ret) && !native_body) {
       ObPLResolver resolver(allocator_, session_info_, schema_guard_, package_guard_, sql_proxy_,
                             &plan_cache_, pl_sql_runtime_, pl_engine_, srs_provider_, lob_read_service_,
                             func_ast.get_expr_factory(), NULL/*parent ns*/, is_prepare_protocol,
@@ -311,7 +323,7 @@ int ObPLBuilder::compile(
     if (OB_SUCC(ret)) {
       {
         lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
-        // Prepare expressions and AST metadata for interpreter execution.
+        // Prepare resolved SQL expressions used by the routine's host requests.
         if (OB_FAIL(ObPL::check_session_alive(session_info_))) {
         } else {
           OZ (pl_prepare_expressions(func_ast, func));
@@ -323,9 +335,8 @@ int ObPLBuilder::compile(
           OZ (func.add_members(func_ast.get_flag()));
           OX (func.set_can_cached(func_ast.get_can_cached()));
           OX (func.set_has_incomplete_rt_dep_error(func_ast.has_incomplete_rt_dep_error()));
-          OX (func.set_is_all_sql_stmt(func_ast.get_is_all_sql_stmt()));
+          OX (func.set_is_all_sql_stmt(!native_body && func_ast.get_is_all_sql_stmt()));
           OX (func.set_has_parallel_affect_factor(func_ast.has_parallel_affect_factor()));
-          OX (func.set_ast(func_ast_ptr));
         }
         OX (func.set_arg_count(func_ast.get_arg_count()));
         for (int64_t i = 0; OB_SUCC(ret) && i < func_ast.get_arg_count(); ++i) {
@@ -333,6 +344,10 @@ int ObPLBuilder::compile(
           const ObPLVar *symbol = symbol_table.get_symbol(i);
           CK (OB_NOT_NULL(symbol));
           if (OB_FAIL(ret)) {
+          } else if (native_body) {
+            // The anonymous protocol returns the values of the bound placeholders.
+            OZ (func.add_in_arg(i));
+            OZ (func.add_out_arg(i));
           } else if (!symbol->is_readonly()) {
             OZ (func.add_out_arg(i));
             if (OB_SUCC(ret)
@@ -348,6 +363,9 @@ int ObPLBuilder::compile(
               && 0 == symbol->get_name().case_compare(ObPLResolver::ANONYMOUS_SQL_ARG)) {
             params->at(i).set_need_to_check_type(false);
           }
+        }
+        if (!native_body) {
+          OZ (func.prepare_routine(*func_ast_ptr, session_info_));
         }
         if (OB_SUCC(ret)) {
           //anonymous + ps situation func also needs to enter plan cache, therefore version needs to be set
@@ -385,8 +403,6 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
 {
   int ret = OB_SUCCESS;
 
-  // Allocate the AST on the func's allocator (allocator_) and retain it on the func
-  // (non-owning ptr) so the tree-walking interpreter can walk it after compile returns.
   ObPLFunctionAST *func_ast = OB_NEWx(ObPLFunctionAST, (&allocator_), allocator_);
   if (OB_ISNULL(func_ast)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -397,14 +413,23 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
       ret = OB_ERR_SP_DOES_NOT_EXIST;
     }
     OZ (init_function(routine, func));
-    OZ (compile(*routine, *func_ast, func));
-    OX (func.set_ast(func_ast));
+    int first_use_error = OB_SUCCESS;
+    OZ (compile(*routine, *func_ast, func, first_use_error));
+    if (OB_SUCC(ret) && func.get_native_routine() == nullptr) {
+      // Reject first use at the same stage as native preparation from a legacy body.
+      if (first_use_error != OB_SUCCESS) {
+        ret = first_use_error;
+      } else {
+        OZ (func.prepare_routine(*func_ast, session_info_));
+      }
+    }
   }
   return ret;
 }
 
 int ObPLBuilder::compile(
-  const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func)
+  const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func,
+  int &first_use_error)
 {
   int ret = OB_SUCCESS;
   ObPLBuilderEnvGuard env_guard(routine, session_info_, schema_guard_, func_ast, ret);
@@ -479,8 +504,20 @@ int ObPLBuilder::compile(
 
   int64_t parse_end = ObTimeUtility::current_time();
   LOG_INFO(">>>>>>>>Parse Time: ", K(routine.get_routine_id()), K(routine.get_routine_name()), K(parse_end - init_end));
-  //Step 3: Resolver
+  bool native_body = false;
   if (OB_SUCC(ret)) {
+    CK (OB_NOT_NULL(syntax.statement()));
+    NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_,
+                                    pl_sql_runtime_, func_ast, syntax.source()};
+    OZ (func.compile_native_body(&routine, syntax, context, native_body, first_use_error));
+    if (native_body) {
+      LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));
+    }
+  }
+
+  // Step 3: Resolver for bodies outside the Rust compiler's coverage.
+  const bool resolve_legacy_body = OB_SUCC(ret) && !native_body;
+  if (resolve_legacy_body) {
     bool is_prepare_protocol = false;
     ObPLResolver resolver(allocator_, session_info_, schema_guard_, package_guard_, sql_proxy_,
                           &plan_cache_, pl_sql_runtime_, pl_engine_, srs_provider_, lob_read_service_,
@@ -489,6 +526,10 @@ int ObPLBuilder::compile(
     OZ (resolver.init(func_ast));
     OZ (resolver.init_default_exprs(func_ast, routine.get_routine_params()));
     OZ (resolver.resolve_root(syntax, func_ast));
+  }
+  // These CALL binding errors use the resolver-stage diagnostics on either path.
+  if (resolve_legacy_body || (native_body
+      && (ret == OB_ERR_POSITIONAL_FOLLOW_NAME || ret == OB_ERR_SYS_VARIABLE_UNKNOWN))) {
     ObErrorInfo error_info;
     
     if (OB_SUCC(ret)) {
@@ -508,9 +549,24 @@ int ObPLBuilder::compile(
   int64_t resolve_end = ObTimeUtility::current_time();
   LOG_INFO(">>>>>>>>Resolve Time: ", K(routine.get_routine_id()), K(routine.get_routine_name()), K(resolve_end - parse_end));
   //Step 4: Code Generator
-  if (OB_SUCC(ret)) {
+  if (OB_SUCC(ret) && native_body) {
+    if (func_ast.get_expr_count() != 0) {
+      OZ (pl_prepare_expressions(func_ast, func));
+      OZ (pl_finalize_expressions(session_info_, schema_guard_, func_ast, func));
+    }
+    OZ (func.set_variables(func_ast.get_symbol_table()));
+    OX (func.set_ret_type(func_ast.get_ret_type()));
+    OZ (func.add_members(func_ast.get_flag()));
+    OZ (func.get_dependency_table().assign(func_ast.get_dependency_table()));
+    OZ (func.set_runtime_and_system_schema_versions(schema_guard_));
+    OX (func.set_has_incomplete_rt_dep_error(func_ast.has_incomplete_rt_dep_error()));
+    OX (func.set_has_parallel_affect_factor(func_ast.has_parallel_affect_factor()));
+    OX (func.set_is_all_sql_stmt(false));
+    OX (func.get_stat_for_update().schema_version_ = routine.get_schema_version());
+    OZ (check_dep_schema(schema_guard_, func.get_dependency_table()));
+  } else if (OB_SUCC(ret)) {
     {
-      // Prepare expressions and AST metadata for interpreter execution.
+      // Bind SQL expressions and collect routine metadata before lowering.
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
       OZ (pl_prepare_expressions(func_ast, func));
       OZ (pl_finalize_expressions(session_info_, schema_guard_, func_ast, func));
@@ -649,21 +705,6 @@ int ObPLBuilder::check_package_body_legal(const ObPLBlockNS *parent_ns,
       ObPLResolver::record_error_line(session_info_, 
                                       spec_routine_info->get_line_number(), 
                                       spec_routine_info->get_col_number(), package_ast.get_db_name(), package_ast.get_name(), ObString());
-    }
-  }
-  CK (OB_NOT_NULL(parent_ns->get_cursor_table()));
-  for (int i = 0; OB_SUCC(ret) && i < parent_ns->get_cursor_table()->get_count(); ++i) {
-    const ObPLCursor *cursor = parent_ns->get_cursor_table()->get_cursor(i);
-    CK (OB_NOT_NULL(cursor));
-    if (OB_SUCC(ret) && cursor->get_state() != ObPLCursor::DEFINED) {
-      const ObPLVar *var = NULL;
-      OZ (parent_ns->get_cursor_var(
-        cursor->get_package_id(), cursor->get_routine_id(), cursor->get_index(), var));
-      CK (OB_NOT_NULL(var));
-      if (OB_SUCC(ret)) {
-        ret = OB_ERR_ITEM_NOT_IN_BODY;
-        LOG_USER_ERROR(OB_ERR_ITEM_NOT_IN_BODY, var->get_name().length(), var->get_name().ptr());
-      }
     }
   }
   return ret;
@@ -1080,8 +1121,6 @@ int ObPLBuilder::generate_package_cursors(
                                   ast_cursor->get_ref_objects(),
                                   row_desc,
                                   cursor_type,
-                                  ast_cursor->get_formal_params(),
-                                  ast_cursor->get_state(),
                                   ast_cursor->is_dup_column()));
     }
   }
@@ -1209,7 +1248,7 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
         OZ (init_function(schema_guard, exec_env, *routine_info, *routine));
         if (OB_SUCC(ret)) {
           lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(pl::OB_PL_BUILD)));
-          // Prepare expressions and AST metadata for interpreter execution.
+          // Prepare resolved SQL expressions used by the routine's host requests.
           OZ (pl_prepare_expressions(*routine_ast, *routine));
           OZ (pl_finalize_expressions(session_info, schema_guard, *routine_ast, *routine));
           OZ (routine->get_enum_set_ctx().assgin(routine_ast->get_enum_set_ctx()));
@@ -1222,7 +1261,7 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
           OX (routine->set_is_all_sql_stmt(routine_ast->get_is_all_sql_stmt()));
           OX (routine->set_has_parallel_affect_factor(routine_ast->has_parallel_affect_factor()));
           OX (routine->set_ret_type(routine_ast->get_ret_type()));
-          OX (routine->set_ast(routine_ast));
+          OZ (routine->prepare_routine(*routine_ast, session_info));
           OZ (compile_unit.add_routine(routine));
         }
       }

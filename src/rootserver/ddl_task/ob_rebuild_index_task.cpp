@@ -23,7 +23,6 @@
 #include "rootserver/ob_local_management_service.h"
 #include "share/ob_timezone_mgr.h"               // for OTTZ_MGR
 #include "query/vector/ob_vector_index_util.h"
-#include "query/scheduler/ob_scheduler_job.h"
 #include "src/storage/ddl/ob_ddl_lock.h"
 
 using namespace oceanbase::rootserver;
@@ -231,8 +230,6 @@ int ObRebuildIndexTask::rebuild_vec_index_impl()
   bool is_db_in_recyclebin = false;
   const ObTableSchema *table_schema = nullptr;
   const ObTableSchema *index_schema = nullptr;
-  ObArenaAllocator dbms_vector_job_info_allocator;
-  dbms_scheduler::ObDBMSSchedJobInfo job_info;
   if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().
@@ -240,12 +237,6 @@ int ObRebuildIndexTask::rebuild_vec_index_impl()
   } else if (OB_FAIL(schema_guard.get_table_schema( target_object_id_, index_schema))) {
   } else if (OB_ISNULL(index_schema)) {
     ret = OB_TABLE_NOT_EXIST;
-  } else if ((index_schema->is_vec_delta_buffer_type() || index_schema->is_hybrid_vec_index_log_type()) &&  // only hnsw index here, because ivf not support refresh 
-             OB_FAIL(ObVectorIndexUtil::get_dbms_vector_job_info(*GCTX.sql_proxy_,
-                                                                 index_schema->get_table_id(), 
-                                                                 dbms_vector_job_info_allocator,
-                                                                 schema_guard,
-                                                                 job_info))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( index_schema->get_data_table_id(), table_schema))) {
   } else if (OB_ISNULL(table_schema)) {
     ret = OB_ERR_UNEXPECTED;
@@ -291,7 +282,6 @@ int ObRebuildIndexTask::rebuild_vec_index_impl()
       create_index_arg.index_option_.index_status_ = INDEX_STATUS_UNAVAILABLE;
       create_index_arg.index_option_.progressive_merge_num_ = 1;
       // set refresh info
-      create_index_arg.vidx_refresh_info_.exec_env_ = job_info.get_exec_env();
       create_index_arg.vidx_refresh_info_.index_params_ = rebuild_index_arg_.vidx_refresh_info_.index_params_;
 
       if (OB_FAIL(ret)) {

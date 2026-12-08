@@ -1,0 +1,50 @@
+CREATE TABLE collection_decl (
+id INT PRIMARY KEY,
+ints ARRAY(INT(256)),
+unsigned_values ARRAY(INT(5) ZEROFILL),
+floats ARRAY(FLOAT(25)),
+words VARCHAR(5.9)[][],
+vectors ARRAY(VECTOR(3)),
+pairs MAP(INT,ARRAY(VARCHAR(8))),
+sparse SPARSEVECTOR
+);
+SELECT column_name,column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'collection_decl' ORDER BY ordinal_position;
+column_name	column_type
+id	int(11)
+ints	ARRAY(INT)
+unsigned_values	ARRAY(INT UNSIGNED)
+floats	ARRAY(FLOAT)
+words	ARRAY(ARRAY(VARCHAR(5)))
+vectors	ARRAY(VECTOR(3))
+pairs	MAP(INT,ARRAY(VARCHAR(8)))
+sparse	SPARSEVECTOR
+INSERT INTO collection_decl(id,ints,unsigned_values,floats,words,vectors)
+VALUES (1,'[-1,2]','[0,4294967295]','[1.25,2.5]','[["a"],["b"]]','[[1,2,3]]');
+SELECT ints,unsigned_values,floats,words,vectors FROM collection_decl;
+ints	unsigned_values	floats	words	vectors
+[-1,2]	[0,4294967295]	[1.25,2.5]	[["a"],["b"]]	[[1,2,3]]
+ALTER TABLE collection_decl ADD COLUMN more MAP(BIGINT UNSIGNED,VECTOR(2));
+SELECT column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'collection_decl' AND column_name = 'more';
+column_type
+MAP(BIGINT UNSIGNED,VECTOR(2))
+CREATE TABLE collection_bad_key (v MAP(ARRAY(INT), INT));
+ERROR 0A000: map key in colloction type is not supported
+CREATE TABLE collection_bad_value (v MAP(INT, MAP(INT,INT)));
+ERROR 0A000: Not supported feature or function
+CREATE TABLE collection_bad_nested (v ARRAY(SPARSEVECTOR));
+ERROR 0A000: Not supported feature or function
+CREATE TABLE collection_bad_binary (v ARRAY(VARBINARY(4)));
+ERROR 0A000: array element in binary type not supported
+CREATE TABLE collection_bad_medium (v ARRAY(MEDIUMINT));
+ERROR 0A000: Not supported feature or function
+CREATE TABLE collection_bad_width (v ARRAY(VARCHAR(262145)));
+ERROR 42000: Column length too big for column 'varchar' (max = 262144)
+CREATE TABLE collection_bad_depth (v INT[][][][][][][]);
+ERROR 0A000: ARRAY DEPTH exceeds the maximum allowed(6) not supported
+ALTER TABLE collection_decl ADD COLUMN invalid_dim ARRAY(VECTOR(0));
+ERROR 0A000: vector column dim less or equal to zero or larger than 16000 is not supported
+CREATE TABLE collection_bad_number (v ARRAY(INT(18446744073709551616)));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+DROP TABLE collection_decl;

@@ -65,9 +65,6 @@ public:
                                     SCN target_scn,
                                     ObIAllocator &allocator,
                                     const common::ObLobReadOptions &lob_read_options);
-  static int release_vector_index_adapter(ObPluginVectorIndexAdaptor* &adapter);
-  static int release_vector_index_build_helper(ObIvfBuildHelper* &helper);
-  static int release_ivf_cache_mgr(ObIvfCacheMgr* &mgr);
   static ObVectorIndexRecordType index_type_to_record_type(schema::ObIndexType type);
 
   static ObAdapterCreateType index_type_to_create_type(schema::ObIndexType type);
@@ -122,10 +119,6 @@ public:
                                                   bool &get_data);
   static int64_t get_extra_column_count(const schema::ObTableParam &table_param, schema::ObIndexType type);
   static int get_extra_column_count(ObPluginVectorIndexAdaptor &adapter, int &column_count);
-  static int get_data_table_out_column_id(ObSEArray<uint64_t, 4> &vector_column_ids,
-                                          uint64_t incr_index_table_id,
-                                          uint64_t data_table_id,
-                                          ObPluginVectorIndexAdaptor *adapter);
   static int get_extra_info_objs(storage::ObTableScanParam &scan_param,
                                  ObIAllocator &allocator,
                                  int64_t extra_info_count,
@@ -158,6 +151,10 @@ public:
   static int get_vector_index_ids(bool &has_ivf_index, common::ObIArray<uint64_t> &table_id_array);
 
 private:
+  static int get_data_table_out_column_id(ObSEArray<uint64_t, 4> &column_ids,
+                                          const schema::ObTableSchema &base_schema,
+                                          const schema::ObTableSchema &index_schema,
+                                          ObPluginVectorIndexAdaptor &adapter);
   static const int EMBEDDED_TABLE_BASE_COLUMN_CNT = 2;
   static int init_common_scan_param(storage::ObTableScanParam& scan_param,
                                     ObPluginVectorIndexAdaptor *adapter,

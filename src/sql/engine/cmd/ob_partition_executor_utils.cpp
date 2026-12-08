@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
+#include "rust/sql_command.h"
+#include "lib/hash/ob_hashset.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "share/schema/ob_schema_struct.h"  // relocated-definition owner
@@ -147,35 +149,175 @@ int ObPartitionExecutorUtils::calc_values_exprs(ObExecContext &ctx,
   return ret;
 }
 
+namespace command
+{
+namespace
+{
+struct ListPartitionGroups
+{
+  const void *partitions;
+  size_t count;
+  const ObBasePartition *(*at)(const void *, size_t);
+
+  const ObIArray<ObNewRow> *rows(size_t group) const
+  {
+    const auto *partition = partitions != nullptr && group < count ? at(partitions, group) : nullptr;
+    return partition == nullptr ? nullptr : &partition->get_list_row_values();
+  }
+
+  const ObNewRow *row(size_t group, size_t slot) const
+  {
+    const auto *values = rows(group);
+    return values != nullptr && slot < static_cast<size_t>(values->count()) ? &values->at(slot) : nullptr;
+  }
+};
+
 template<class T>
-int check_list_value_duplicate(T **partition_array,
-                               int64_t part_count,
-                               const ObNewRow &row,
-                               bool &is_dup) {
-  int ret = OB_SUCCESS;
-  is_dup = false;
-  for (int64_t i = 0; OB_SUCC(ret) && i < part_count; i ++) {
-    const common::ObIArray<common::ObNewRow> &list_values_exprs = partition_array[i]->get_list_row_values();
-    for (int64_t j = 0; OB_SUCC(ret) && j < list_values_exprs.count(); j ++) {
-      const ObNewRow &tmp_row = list_values_exprs.at(j);
-      if (tmp_row.get_count() != row.get_count()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("object count not equal should no be here", K(tmp_row), K(row), K(j));
-      }
-      for (int64_t z = 0; OB_SUCC(ret) && z < tmp_row.get_count(); z++) {
-        if (!tmp_row.get_cell(z).is_null() && !row.get_cell(z).is_null() &&
-            !ObSQLUtils::is_same_type_for_compare(tmp_row.get_cell(z).get_meta(),
-                                                  row.get_cell(z).get_meta())) {
-          ret = OB_ERR_PARTITION_VALUE_ERROR;
-        }
-      }
-      if (OB_SUCC(ret) && tmp_row == row) {
-        is_dup = true;
-        break;
+ListPartitionGroups list_partition_groups(T *const *array, int64_t count)
+{
+  return {array, count > 0 ? static_cast<size_t>(count) : 0,
+          [](const void *partitions, size_t slot) -> const ObBasePartition * {
+            return static_cast<T *const *>(partitions)[slot];
+          }};
+}
+
+ObRowkey list_row_key(const ObNewRow &row)
+{
+  ObRowkey key;
+  key.assign(row.cells_, row.get_count());
+  return key;
+}
+} // namespace
+
+struct ListRowComparison
+{
+  ListPartitionGroups groups;
+  const ObNewRow &candidate;
+};
+
+size_t list_comparison_group_count(const ListRowComparison &ctx) noexcept
+{
+  return ctx.groups.count;
+}
+
+ListGroupRelation compare_list_group(const ListRowComparison &ctx, size_t group) noexcept
+{
+  const auto *rows = ctx.groups.rows(group);
+  if (rows == nullptr) {
+    return ListGroupRelation::Unexpected;
+  }
+  for (int64_t i = 0; i < rows->count(); ++i) {
+    const auto &row = rows->at(i);
+    if (row.get_count() != ctx.candidate.get_count()) {
+      return ListGroupRelation::Unexpected;
+    }
+    for (int64_t column = 0; column < row.get_count(); ++column) {
+      const auto &old_cell = row.get_cell(column);
+      const auto &new_cell = ctx.candidate.get_cell(column);
+      if (!old_cell.is_null() && !new_cell.is_null()
+          && !ObSQLUtils::is_same_type_for_compare(old_cell.get_meta(), new_cell.get_meta())) {
+        return ListGroupRelation::IncompatibleTypes;
       }
     }
+    if (row == ctx.candidate) {
+      return ListGroupRelation::Match;
+    }
+  }
+  return ListGroupRelation::Distinct;
+}
+
+struct ListAppendComparison
+{
+  ListPartitionGroups existing;
+  ListPartitionGroups proposed;
+  hash::ObHashSet<ObRowkey> &keys;
+};
+
+size_t list_append_group_count(const ListAppendComparison &ctx, bool proposed) noexcept
+{
+  return (proposed ? ctx.proposed : ctx.existing).count;
+}
+
+int64_t list_append_row_count(const ListAppendComparison &ctx, bool proposed, size_t group) noexcept
+{
+  const auto *rows = (proposed ? ctx.proposed : ctx.existing).rows(group);
+  return rows == nullptr ? -1 : rows->count();
+}
+
+ListExistingRow list_existing_row(const ListAppendComparison &ctx, size_t group, size_t row) noexcept
+{
+  const auto *value = ctx.existing.row(group, row);
+  const int64_t width = value == nullptr ? 0 : value->get_count();
+  return {width > 0 ? static_cast<size_t>(width) : 0, width > 0 && value->get_cell(0).is_max_value()};
+}
+
+int32_t remember_list_row(ListAppendComparison &ctx, size_t group, size_t row) noexcept
+{
+  const auto *value = ctx.existing.row(group, row);
+  return value == nullptr ? OB_ERR_UNEXPECTED : ctx.keys.set_refactored(list_row_key(*value));
+}
+
+bool matches_existing_list_row(const ListAppendComparison &ctx, size_t group, size_t row) noexcept
+{
+  const auto *value = ctx.proposed.row(group, row);
+  return value == nullptr || ctx.keys.exist_refactored(list_row_key(*value)) != OB_HASH_NOT_EXIST;
+}
+
+namespace
+{
+int list_bound_error(ListBoundStatus status)
+{
+  switch (status) {
+    case ListBoundStatus::Valid: return OB_SUCCESS;
+    case ListBoundStatus::IncompatibleTypes: return OB_ERR_PARTITION_VALUE_ERROR;
+    case ListBoundStatus::Duplicate: return OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
+    case ListBoundStatus::DefaultNotLast: return OB_ERR_DEFAULT_NOT_AT_LAST_IN_LIST_PART;
+    case ListBoundStatus::AppendAfterDefault: return OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST;
+    default: return OB_ERR_UNEXPECTED;
+  }
+}
+
+int check_list_append(ListPartitionGroups existing, ListPartitionGroups proposed, bool subpartition)
+{
+  if (existing.partitions == nullptr || proposed.partitions == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  hash::ObHashSet<ObRowkey> keys;
+  const auto buckets = hash::cal_next_prime(proposed.count);
+  const int code = subpartition ? keys.create(buckets, "ChkAddLstSPar", "ChkAddLstSPar")
+                               : keys.create(buckets, ObModIds::OB_SCHEMA, ObModIds::OB_SCHEMA);
+  if (code != OB_SUCCESS) {
+    return code;
+  }
+  ListAppendComparison bounds{existing, proposed, keys};
+  const auto result = validate_append_list_rows(bounds, subpartition);
+  if (result.status == ListBoundStatus::Storage) {
+    return result.storage_code;
+  }
+  const int ret = list_bound_error(result.status);
+  if (ret == OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART) {
+    LOG_USER_ERROR(OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART);
+  } else if (ret == OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST) {
+    LOG_USER_ERROR(OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST);
   }
   return ret;
+}
+} // namespace
+} // namespace command
+
+int ObPartitionExecutorUtils::check_list_partition_append(
+    const ObPartitionSchema &existing, const ObPartitionSchema &proposed)
+{
+  return command::check_list_append(
+      command::list_partition_groups(existing.get_part_array(), existing.get_partition_num()),
+      command::list_partition_groups(proposed.get_part_array(), proposed.get_partition_num()), false);
+}
+
+int ObPartitionExecutorUtils::check_list_partition_append(const ObPartition &existing, const ObPartition &proposed)
+{
+  return command::check_list_append(
+      command::list_partition_groups(existing.get_subpart_array(), existing.get_subpartition_num()),
+      command::list_partition_groups(proposed.get_subpart_array(), proposed.get_subpartition_num()), true);
 }
 
 int ObPartitionExecutorUtils::cast_list_expr_to_obj(
@@ -190,7 +332,6 @@ int ObPartitionExecutorUtils::cast_list_expr_to_obj(
 {
   int ret = OB_SUCCESS;
 
-  int32_t default_count = 0;
   ObRawExpr *row_expr = NULL;
   ObRawExpr *value_expr = NULL;
   ObPartition *part_info = NULL;
@@ -208,14 +349,8 @@ int ObPartitionExecutorUtils::cast_list_expr_to_obj(
       if (OB_ISNULL(value_expr = row_expr->get_param_expr(j))) {
         ret = OB_ERR_UNEXPECTED;
       } else if (ObMaxType == value_expr->get_data_type()) {
-        ++default_count;
-        if (i != list_values_exprs.count() - 1) {
-          ret = OB_ERR_DEFAULT_NOT_AT_LAST_IN_LIST_PART;
-        } else if (row_expr->get_param_count() != 1) {
-          ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-        } else if (default_count > 1) {
-          ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-        }
+        ret = command::list_bound_error(
+            command::validate_list_default(i, list_values_exprs.count(), row_expr->get_param_count()));
       }
     }
   }
@@ -259,20 +394,14 @@ int ObPartitionExecutorUtils::cast_list_expr_to_obj(
             obj_array[k] = (&list_partition_obj.at(j * fun_expr_num))[k];
           }
           if (OB_SUCC(ret)) {
-            bool is_dup = true;
             row.assign(obj_array, fun_expr_num);
-            if (is_subpart) {
-              if (OB_FAIL(check_list_value_duplicate(subpartition_array, i + 1, row, is_dup))) {
-              } else if (is_dup) {
-                ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-              } else if (OB_FAIL(subpart_info->add_list_row(row))) {
-              }
+            const command::ListRowComparison comparison{
+                is_subpart ? command::list_partition_groups(subpartition_array, i + 1)
+                           : command::list_partition_groups(partition_array, i + 1),
+                row};
+            if (OB_FAIL(command::list_bound_error(command::validate_new_list_row(comparison)))) {
             } else {
-              if (OB_FAIL(check_list_value_duplicate(partition_array, i + 1, row, is_dup))) {
-              } else if (is_dup) {
-                ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-              } else if (OB_FAIL(part_info->add_list_row(row))) {
-              }
+              ret = is_subpart ? subpart_info->add_list_row(row) : part_info->add_list_row(row);
             }
           }
         }
@@ -404,83 +533,87 @@ int ObPartitionExecutorUtils::set_range_part_high_bound(ObExecContext &ctx,
   return ret;
 }
 
+namespace command
+{
+struct RangeBoundPair
+{
+  const ObRowkey &previous;
+  const ObRowkey &current;
+};
+
+int64_t range_bound_width(const RangeBoundPair &bounds) noexcept
+{
+  const int64_t width = bounds.current.get_obj_cnt();
+  return width == bounds.previous.get_obj_cnt() ? width : -1;
+}
+
+RangeBoundColumn range_bound_column(const RangeBoundPair &bounds, size_t slot) noexcept
+{
+  const int64_t width = range_bound_width(bounds);
+  if (width < 0 || slot >= static_cast<size_t>(width)) {
+    return {};
+  }
+  const auto &previous = bounds.previous.get_obj_ptr()[slot];
+  const auto &current = bounds.current.get_obj_ptr()[slot];
+  return {ObSQLUtils::is_same_type_for_compare(current.get_meta(), previous.get_meta()),
+          previous.is_max_value(), current.is_max_value()};
+}
+
+int32_t compare_range_bound_rows(const RangeBoundPair &bounds) noexcept
+{
+  return bounds.current.compare(bounds.previous);
+}
+
+int32_t compare_range_bound_columns(const RangeBoundPair &bounds, size_t slot) noexcept
+{
+  const int64_t width = range_bound_width(bounds);
+  return width >= 0 && slot < static_cast<size_t>(width)
+      ? bounds.current.get_obj_ptr()[slot].check_collation_free_and_compare(bounds.previous.get_obj_ptr()[slot])
+      : 0;
+}
+} // namespace command
+
+int ObPartitionExecutorUtils::check_range_partition_append(const ObRowkey &previous, const ObRowkey &current)
+{
+  const command::RangeBoundPair bounds{previous, current};
+  return command::validate_range_bound_pair(bounds, command::RangeBoundMode::Append) == command::RangeBoundStatus::Valid
+      ? OB_SUCCESS : OB_ERR_ADD_PART_BOUN_NOT_INC;
+}
+
 template<typename T>
 int ObPartitionExecutorUtils::check_increasing_range_value(T **array,
                                                            int64_t part_num,
-                                                           const stmt::StmtType stmt_type)
+                                                           stmt::StmtType stmt_type)
 {
-  int ret = OB_SUCCESS;
-  const ObRowkey *rowkey_last = NULL;
-  T* last_part = NULL;
-  T* cur_part = NULL;
-  if (OB_ISNULL(array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(array[0])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    rowkey_last = &array[0]->get_high_bound_val();
-    last_part = array[0];
+  using Status = command::RangeBoundStatus;
+  if (array == nullptr || array[0] == nullptr) {
+    return OB_ERR_UNEXPECTED;
   }
-  for (int64_t i = 1; OB_SUCC(ret) && i < part_num; ++i) {
-    const ObRowkey *rowkey_cur = NULL;
-    if (OB_ISNULL(cur_part = array[i])) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      bool is_increasing = true;
-      bool need_check_maxvalue = false;
-      rowkey_cur = &array[i]->get_high_bound_val();
-      if (rowkey_cur->get_obj_cnt() != rowkey_last->get_obj_cnt()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        for (int64_t j = 0; j < rowkey_cur->get_obj_cnt() && OB_SUCC(ret); j++) {
-          if (!ObSQLUtils::is_same_type_for_compare(rowkey_cur->get_obj_ptr()[j].get_meta(),
-                                                    rowkey_last->get_obj_ptr()[j].get_meta())
-              && !rowkey_cur->get_obj_ptr()[j].is_max_value()
-              && !rowkey_last->get_obj_ptr()[j].is_max_value()) {
-            ret = OB_ERR_PARTITION_VALUE_ERROR;
-          } else if (rowkey_cur->get_obj_ptr()[j].is_max_value() &&
-                     rowkey_last->get_obj_ptr()[j].is_max_value()) {
-            need_check_maxvalue = true;
-          }
+  for (int64_t i = 1; i < part_num; ++i) {
+    if (array[i] == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &previous = *array[i - 1];
+    const command::RangeBoundPair bounds{previous.get_high_bound_val(), array[i]->get_high_bound_val()};
+    switch (command::validate_range_bound_pair(bounds, command::RangeBoundMode::NewLayout)) {
+      case Status::Valid:
+        break;
+      case Status::WidthMismatch:
+        return OB_ERR_UNEXPECTED;
+      case Status::IncompatibleTypes:
+        return OB_ERR_PARTITION_VALUE_ERROR;
+      case Status::NotIncreasing:
+        if (stmt_type == stmt::T_ALTER_TABLE) {
+          return OB_ERR_ADD_PART_BOUN_NOT_INC;
         }
-      }
-      if (OB_SUCC(ret)) {
-        if (*rowkey_cur <= *rowkey_last) {
-          is_increasing = false;
-        } else {
-          if (OB_UNLIKELY(need_check_maxvalue)) {
-            for (int64_t j = 0; j < rowkey_cur->get_obj_cnt() && is_increasing && OB_SUCC(ret); j++) {
-              if (rowkey_cur->get_obj_ptr()[j].is_max_value() &&
-                  rowkey_last->get_obj_ptr()[j].is_max_value()) {
-                is_increasing = false;
-              } else if (0 != rowkey_cur->get_obj_ptr()[j].check_collation_free_and_compare(rowkey_last->get_obj_ptr()[j])) {
-                //  p0 (1, maxvalue), p1 (2, maxvalue) is allowed
-                //  p0 (1, maxvalue), p1 (1, maxvalue) is not allowed
-                //  p0 (maxvalue, 1), p1 (maxvalue, 2) is not allowed
-                break;
-              }
-            }
-          }
-          if (is_increasing) {
-            rowkey_last = rowkey_cur;
-            last_part = cur_part;
-          }
-        }
-      }
-      if (OB_SUCC(ret) && !is_increasing) {
-        if (stmt::T_ALTER_TABLE == stmt_type) {
-          ret = OB_ERR_ADD_PART_BOUN_NOT_INC;
-        } else {
-          ret = OB_ERR_RANGE_NOT_INCREASING_ERROR;
-          const ObString &err_msg = last_part->get_part_name();
-          LOG_USER_ERROR(OB_ERR_RANGE_NOT_INCREASING_ERROR, 0, err_msg.ptr());
-        }
-      }
+        LOG_USER_ERROR(OB_ERR_RANGE_NOT_INCREASING_ERROR, 0, previous.get_part_name().ptr());
+        return OB_ERR_RANGE_NOT_INCREASING_ERROR;
+      default:
+        return OB_ERR_UNEXPECTED;
     }
   }
-  return ret;
+  return OB_SUCCESS;
 }
-
 
 int ObPartitionExecutorUtils::expr_cal_and_cast(
     const stmt::StmtType &stmt_type,

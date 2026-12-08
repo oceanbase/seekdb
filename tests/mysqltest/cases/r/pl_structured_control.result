@@ -1,0 +1,3 @@
+SELECT @pl_total AS total;
+total
+16

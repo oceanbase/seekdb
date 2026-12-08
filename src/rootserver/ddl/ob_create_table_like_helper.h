@@ -20,6 +20,12 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct CopyAuxiliaryCatalog;
+struct CopyBaseCatalog;
+}
+
 namespace share
 {
 namespace schema
@@ -48,6 +54,8 @@ public:
   virtual int generate_aux_table_schemas_() override;
 
 private:
+  friend struct sql::command::CopyAuxiliaryCatalog;
+  friend struct sql::command::CopyBaseCatalog;
   const obcall::ObCreateTableLikeArg &arg_;
   obcall::ObCreateTableRes &res_;
   uint64_t orig_table_id_;

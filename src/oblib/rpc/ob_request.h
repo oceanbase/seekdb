@@ -29,22 +29,16 @@
 
 namespace oceanbase
 {
-namespace obmysql
-{
-class ObSqlSockSession;
-}
 namespace rpc
 {
 
 using common::ObAddr;
 typedef common::ObCurTraceId::TraceId TraceId;
 extern common::ObAddr g_server_self_addr;
-class ObSqlRequestOperator;
 class ObRequest: public common::ObLink
 {
 public:
-  friend class ObSqlRequestOperator;
-  enum Type { OB_MYSQL, OB_TASK, OB_SQL_TASK };
+  enum Type { OB_TASK = 1 };
   enum Stat {
       OB_REQUEST_MYSQL_DELIVER            = 0,
       OB_REQUEST_RUNTIME_RECEIVED         = 1,
@@ -56,9 +50,7 @@ public:
   };
 public:
   explicit ObRequest(Type type)
-      : handling_state_(-1), nio_request_generation_(0), type_(type),
-        handle_ctx_(NULL), group_id_(0), pkt_(NULL),
-        connection_phase_(ConnectionPhaseEnum::CPE_CONNECTED),
+      : handling_state_(-1), type_(type), group_id_(0), pkt_(NULL),
         recv_timestamp_(0), enqueue_timestamp_(0),
         request_arrival_time_(0), recv_mts_(), arrival_push_diff_(0),
         push_pop_diff_(0), pop_process_start_diff_(0),
@@ -68,10 +60,6 @@ public:
   }
   virtual ~ObRequest() {}  // not guaranteed to call
 
-  uint64_t get_nio_request_generation() const { return nio_request_generation_; }
-  void set_nio_request_generation(uint64_t generation) { nio_request_generation_ = generation; }
-  void set_server_handle_context(obmysql::ObSqlSockSession *ctx) { handle_ctx_ = ctx; }
-  obmysql::ObSqlSockSession *get_server_handle_context() const { return handle_ctx_; }
   Type get_type() const { return type_; }
   void set_type(const Type &type) { type_ = type; }
 
@@ -100,14 +88,6 @@ public:
   int32_t get_process_end_response_diff() const;
   bool get_discard_flag() const;
   int32_t get_retry_times() const;
-  void set_connection_phase(ConnectionPhaseEnum connection_phase) { connection_phase_ = connection_phase; }
-  bool is_in_connected_phase() const { return ConnectionPhaseEnum:: CPE_CONNECTED == connection_phase_; }
-  bool is_auth_request() const
-  {
-    return ConnectionPhaseEnum::CPE_CONNECTED == connection_phase_
-        || ConnectionPhaseEnum::CPE_AUTH_SWITCH == connection_phase_;
-  }
-
   TraceId generate_trace_id(const ObAddr &addr);
   const TraceId &get_trace_id() const { return trace_id_; }
   void reset_trace_id() { trace_id_.reset(); }
@@ -115,18 +95,15 @@ public:
 
   ObLockWaitNode &get_lock_wait_node() { return lock_wait_node_; }
   bool is_retry_on_lock() const { return lock_wait_node_.try_lock_times_ > 0;}
-  VIRTUAL_TO_STRING_KV("packet", pkt_, "type", type_, "group", group_id_, "connection_phase", connection_phase_, K(recv_timestamp_), K(enqueue_timestamp_), K(request_arrival_time_), K(trace_id_));
+  VIRTUAL_TO_STRING_KV("packet", pkt_, "type", type_, "group", group_id_, K(recv_timestamp_), K(enqueue_timestamp_), K(request_arrival_time_), K(trace_id_));
 
   ObLockWaitNode lock_wait_node_;
 public:
   int32_t handling_state_;
 protected:
-  uint64_t nio_request_generation_;
   Type type_;
-  obmysql::ObSqlSockSession *handle_ctx_;
   int32_t group_id_;
   const ObPacket *pkt_;
-  ConnectionPhaseEnum connection_phase_;
   int64_t recv_timestamp_;
   int64_t enqueue_timestamp_;
   int64_t request_arrival_time_;
@@ -271,7 +248,6 @@ inline TraceId ObRequest::generate_trace_id(const ObAddr &addr)
   return trace_id_;
 }
 
-void on_translate_fail(ObRequest* req, int ret);
 } // end of namespace rp
 } // end of namespace oceanbase
 

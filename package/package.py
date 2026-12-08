@@ -18,7 +18,6 @@ import debug_symbols
 import relink
 
 ROOT = Path(__file__).resolve().parents[1]
-SYSPACK = Path("src/share/inner_table/sys_package/bazel_generated/syspack_release")
 LIFECYCLE = {"preinst": "pre_install", "postinst": "post_install",
              "prerm": "pre_uninstall", "postrm": "post_uninstall"}
 DISTRIBUTIONS = {
@@ -102,7 +101,7 @@ def stage(destination, artifacts, dependencies, layout, version, release, compon
     executable = "seekdb.exe" if layout == "windows" else "seekdb"
     if binary_package:
         for source, target in (("bin", binary), ("etc/seekdb", config),
-                               ("share/seekdb/admin", share / "admin"), ("share/seekdb/srs", share / "srs")):
+                               ("share/seekdb/srs", share / "srs")):
             shutil.copytree(binary_package / source, target, dirs_exist_ok=True)
         if layout == "windows":
             shutil.copytree(binary_package / "share/seekdb/dependencies", share / "dependencies",
@@ -115,9 +114,6 @@ def stage(destination, artifacts, dependencies, layout, version, release, compon
             shutil.copytree(binary_package / "lib", destination / "lib", dirs_exist_ok=True)
         (binary / executable).chmod(0o755)
     else:
-        sql = sorted((artifacts / SYSPACK).glob("*.sql"))
-        if not sql:
-            raise ValueError("missing generated SQL in %s; build //src/share/inner_table/sys_package:syspack_release" % (artifacts / SYSPACK))
         output = artifacts / "src/observer"
         if layout == "windows":
             output /= "seekdb"
@@ -128,8 +124,6 @@ def stage(destination, artifacts, dependencies, layout, version, release, compon
                     raise ValueError("invalid runtime DLL name: %s" % name)
                 copy(source_binary.parent / name, binary / name, True)
         copy(source_binary, binary / executable, True)
-        for source in sql:
-            copy(source, share / "admin" / source.name)
         copy(ROOT / "tools/default_srs_data_mysql.sql", share / "srs/default_srs_data_mysql.sql")
         variables = json.loads((ROOT / "src/share/system_variable/ob_system_variable_init.json").read_text(encoding="utf-8"))
         def clear_links(value):

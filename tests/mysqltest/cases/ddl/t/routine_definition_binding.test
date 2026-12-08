@@ -1,0 +1,28 @@
+CREATE DATABASE routine_target;
+CREATE TABLE test.routine_scope (v INT);
+CREATE TABLE routine_target.routine_scope (v INT);
+INSERT INTO test.routine_scope VALUES (10);
+INSERT INTO routine_target.routine_scope VALUES (20);
+CREATE PROCEDURE routine_target.bound_scope() SELECT v FROM routine_scope;
+CALL routine_target.bound_scope();
+SELECT DATABASE() AS selected_database;
+--error 1330
+CREATE PROCEDURE routine_target.bad_scope(IN x INT, IN x INT) SELECT x;
+SELECT DATABASE() AS selected_database;
+CREATE FUNCTION routine_target.bound_increment(a INT) RETURNS INT DETERMINISTIC NO SQL RETURN a + 1;
+CREATE FUNCTION IF NOT EXISTS routine_target.bound_increment(a INT) RETURNS INT DETERMINISTIC NO SQL RETURN 0;
+SELECT routine_target.bound_increment(4) AS result;
+CREATE USER routine_creator IDENTIFIED BY 'test_password';
+GRANT CREATE ROUTINE ON routine_target.* TO routine_creator;
+connect (owner,localhost,routine_creator,test_password,routine_target,$MASTER_MYPORT);
+--error 1227
+CREATE DEFINER = root@'%' PROCEDURE blocked_definer() SELECT 1;
+CREATE DEFINER = CURRENT_USER PROCEDURE own_definer() SELECT 1;
+disconnect owner;
+connection default;
+SELECT DEFINER FROM information_schema.routines
+WHERE routine_schema = 'routine_target' AND routine_name = 'own_definer';
+DROP PROCEDURE routine_target.own_definer;
+DROP USER routine_creator;
+DROP DATABASE routine_target;
+DROP TABLE routine_scope;

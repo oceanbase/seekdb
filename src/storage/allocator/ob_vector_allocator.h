@@ -23,6 +23,8 @@ namespace share {
 
 class ObVectorAllocator;
 
+uint64_t get_vector_memory_used(const uint64_t *resource_group);
+
 class ObVectorMemContext {
 public:
     ObVectorMemContext()
@@ -121,12 +123,12 @@ public:
   void Deallocate(void* p);
   void *allocate(size_t size) override { return Allocate(size); }
   void deallocate(void *p) override { Deallocate(p); }
-  uint64_t allocated_bytes() const override { return ATOMIC_LOAD(all_vsag_use_mem_); }
+  uint64_t allocated_bytes() const override { return get_vector_memory_used(all_vsag_use_mem_); }
   int64_t hold() { return context_hold(mem_context_); }
 
   int64_t used() { return context_used(mem_context_); }
   inline uint64_t * get_all_vsag_use_mem() { return all_vsag_use_mem_; }
-  inline uint64_t get_all_vsag_use_mem_byte() { return ATOMIC_LOAD(all_vsag_use_mem_); }
+  inline uint64_t get_all_vsag_use_mem_byte() { return get_vector_memory_used(all_vsag_use_mem_); }
   inline lib::MemoryContext &get_mem_context() { return mem_context_;}
 public:
   static const char* IVF_CACHE_LABEL;

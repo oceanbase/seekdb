@@ -211,7 +211,7 @@ int ObFTDocWordScanIterator::build_table_param(
   } else if (OB_FAIL(table_schema->get_column_ids(column_ids))) {
   } else if (OB_UNLIKELY(4 != column_ids.count())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(table_param.convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+  } else if (OB_FAIL(table_param.convert(*table_schema, column_ids))) {
   } else {
     if (OB_FAIL(table_schema->get_docid_col_id(generated_doc_id_col))) {
       if (ret == OB_ERR_INDEX_KEY_NOT_FOUND) {

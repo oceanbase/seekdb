@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE decimal_rows (id BIGINT PRIMARY KEY, amount DECIMAL(42,4));
+DELIMITER //;
+CREATE PROCEDURE decimals(IN seq BIGINT, IN a DECIMAL(40,4), IN b DECIMAL(40,4),
+    OUT value_out DECIMAL(42,4), OUT larger BIGINT)
+BEGIN
+  DECLARE tmp DECIMAL(42,4);
+  SET tmp = a + b;
+  SET larger = 0;
+  IF tmp > a THEN SET larger = 1; END IF;
+  INSERT INTO decimal_rows VALUES (seq, tmp);
+  SELECT amount INTO value_out FROM decimal_rows WHERE id = seq;
+END//
+CREATE PROCEDURE decimal_add(IN p DECIMAL(20,4), IN q DECIMAL(20,4), OUT v DECIMAL(42,4))
+BEGIN
+  SET v = p + q;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL decimal_add(23.1234, 10.0011, @result);
+SELECT @result;
+CALL decimals(1, 999999999999999999999999999999999999.9997, 0.0123, @result, @larger);
+SELECT @result, CAST(@result AS DECIMAL(42,4)) AS exact_out, @larger, amount FROM decimal_rows WHERE id = 1;
+CALL decimals(2, NULL, 0.0123, @result, @larger);
+SELECT @result, @larger, amount FROM decimal_rows WHERE id = 2;
+--disable_query_log
+DROP PROCEDURE decimals;
+DROP PROCEDURE decimal_add;
+DROP TABLE decimal_rows;
+--enable_query_log

@@ -1,0 +1,35 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE pl_structure(OUT total BIGINT)
+BEGIN
+  DECLARE i BIGINT DEFAULT 0;
+  SET total = 0;
+  outer_loop: LOOP
+    SET i = i + 1;
+    IF i > 3 THEN
+      LEAVE outer_loop;
+    END IF;
+    IF i = 2 THEN
+      ITERATE outer_loop;
+    END IF;
+    SET total = total + i;
+  END LOOP;
+  REPEAT
+    SET total = total + 1;
+  UNTIL total >= 6 END REPEAT;
+  labeled_block: BEGIN
+    CASE
+      WHEN total = 6 THEN SET total = total + 10;
+      ELSE SET total = 0;
+    END CASE;
+    LEAVE labeled_block;
+    SET total = 0;
+  END;
+END//
+DELIMITER ;//
+CALL pl_structure(@pl_total);
+--enable_query_log
+SELECT @pl_total AS total;
+--disable_query_log
+DROP PROCEDURE pl_structure;
+--enable_query_log

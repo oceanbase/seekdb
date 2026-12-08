@@ -44,11 +44,9 @@ uint64_t DasRefKey::hash() const
   return hash;
 }
 
-ObDASRef::ObDASRef(ObEvalCtx &eval_ctx, ObExecContext &exec_ctx,
-                   ObIAllocator *reuse_alloc_backing)
+ObDASRef::ObDASRef(ObEvalCtx &eval_ctx, ObExecContext &exec_ctx)
   : das_alloc_(exec_ctx.get_allocator()),
     reuse_alloc_(nullptr),
-    reuse_alloc_backing_(reuse_alloc_backing),
     das_factory_(das_alloc_),
     batched_tasks_(das_alloc_),
     exec_ctx_(exec_ctx),
@@ -425,7 +423,7 @@ void ObDASRef::reset()
   }
 }
 
-void ObDASRef::reuse(bool retain_one_page)
+void ObDASRef::reuse()
 {
   das_factory_.cleanup();
   batched_tasks_.destroy();
@@ -438,14 +436,10 @@ void ObDASRef::reuse(bool retain_one_page)
     task_map_.destroy();
   }
   if (reuse_alloc_ != nullptr) {
-    if (retain_one_page) {
-      reuse_alloc_->reset_remain_one_page();
-    } else {
-      reuse_alloc_->reset();
-    }
+    reuse_alloc_->reset_remain_one_page();
   } else {
-    reuse_alloc_ = new(&reuse_alloc_buf_) common::ObArenaAllocator(
-        das_alloc_.get_attr(), OB_MALLOC_NORMAL_BLOCK_SIZE, reuse_alloc_backing_);
+    reuse_alloc_ = new(&reuse_alloc_buf_) common::ObArenaAllocator();
+    reuse_alloc_->set_attr(das_alloc_.get_attr());
     das_alloc_.set_alloc(reuse_alloc_);
   }
 }

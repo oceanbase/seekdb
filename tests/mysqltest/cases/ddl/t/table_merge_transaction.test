@@ -1,0 +1,26 @@
+CREATE TABLE command_current (id INT PRIMARY KEY, payload INT UNIQUE);
+CREATE TABLE command_incoming LIKE command_current;
+INSERT INTO command_current VALUES (1, 10), (2, 20);
+INSERT INTO command_incoming VALUES (1, 20), (3, 30);
+--error 1062
+MERGE TABLE command_incoming INTO command_current STRATEGY THEIRS;
+SELECT id, payload FROM command_current ORDER BY id;
+
+START TRANSACTION;
+MERGE TABLE command_incoming INTO command_current STRATEGY OURS;
+SELECT ROW_COUNT();
+SELECT id, payload FROM command_current ORDER BY id;
+ROLLBACK;
+SELECT id, payload FROM command_current ORDER BY id;
+
+CREATE USER comparison_reader IDENTIFIED BY 'test_password';
+GRANT SELECT ON test.command_incoming TO comparison_reader;
+connect (limited, localhost, comparison_reader, test_password, test, $MASTER_MYPORT);
+--error 1142
+DIFF TABLE command_incoming AGAINST command_current;
+--error 1142
+MERGE TABLE command_incoming INTO command_current STRATEGY OURS;
+disconnect limited;
+connection default;
+DROP USER comparison_reader;
+DROP TABLE command_incoming, command_current;

@@ -1,0 +1,79 @@
+CALL set_session_values(40, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+@pl_double	@pl_original	@pl_total
+80	40	120
+CALL set_session_values(NULL, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+@pl_double	@pl_original	@pl_total
+0	0	0
+START TRANSACTION;
+CALL prepared_write(12, @pl_count);
+SELECT @pl_count, id FROM prepared_rows;
+@pl_count	id
+1	12
+ROLLBACK;
+SELECT COUNT(*) FROM prepared_rows;
+COUNT(*)
+0
+CALL dynamic_into(9, @seen);
+SELECT @dynamic_value, @seen;
+@dynamic_value	@seen
+27	27
+CALL dynamic_into(10, @seen);
+SELECT @dynamic_value, @seen;
+@dynamic_value	@seen
+NULL	NULL
+SET @before_query = 1, @dynamic_value = 2, @after_query = 3, @caught = 4;
+CALL dynamic_compound(0, @caught);
+ERROR 21000: Subquery returns more than 1 row
+SELECT @before_query, @dynamic_value, @after_query, @caught;
+@before_query	@dynamic_value	@after_query	@caught
+10	2	3	4
+SET @source_amount = NULL;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
+@calculated	@formatted
+14.5	14.5!
+SET @source_amount = 1.125;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
+@calculated	@formatted
+8.375	8.375!
+CALL set_numeric_expression(8.005);
+SELECT @expression_total, @expression_division, @expression_total = 8.255 AS exact_total;
+@expression_total	@expression_division	exact_total
+8.25500000000000000000000000000000	2.6683333	1
+CALL set_system_query(@caught);
+SELECT @caught, @@session.sql_select_limit;
+@caught	@@session.sql_select_limit
+1232	41
+CALL set_nested_expression(0, 8.005);
+SELECT @selected, @cast_result;
+@selected	@cast_result
+5.000000	2.6683
+CALL set_nested_expression(-2, NULL);
+SELECT @selected, @cast_result;
+@selected	@cast_result
+NULL	NULL
+CALL set_nested_session_rhs(8.005, @caught);
+SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
+@chosen	@joined	@caught	@@session.sql_select_limit
+2.6683333	2.6683333:1	1232	41
+CALL set_nested_typed_rhs(8.005, @typed_value);
+SELECT @typed_value, return_nested_typed_rhs(8.005) AS returned;
+@typed_value	returned
+1.889444	2.668333
+CALL set_direct_typed_rhs(8000.005, @typed_value);
+SELECT @typed_value, return_direct_typed_rhs(8.005) AS returned;
+@typed_value	returned
+999.99	0.331667
+SET @source_amount = NULL, @gate = NULL;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+@result	@branch
+7.250	0
+SET @source_amount = 1.125, @gate = 1;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+@result	@branch
+2.250	1

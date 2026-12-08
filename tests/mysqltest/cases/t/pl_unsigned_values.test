@@ -1,0 +1,52 @@
+--disable_query_log
+CREATE TABLE unsigned_rows (id BIGINT PRIMARY KEY, v BIGINT UNSIGNED);
+SET @saved_unsigned_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+DELIMITER //;
+CREATE PROCEDURE unsigned_roundtrip(IN id_in BIGINT, IN n BIGINT UNSIGNED,
+    OUT output_value BIGINT UNSIGNED, OUT sort_sign BIGINT)
+BEGIN
+  DECLARE local_n BIGINT UNSIGNED;
+  SET local_n = n;
+  IF local_n IS NULL THEN
+    SET sort_sign = NULL;
+  ELSEIF local_n > 9223372036854775807 THEN
+    SET sort_sign = 1;
+  ELSE
+    SET sort_sign = 0;
+  END IF;
+  INSERT INTO unsigned_rows VALUES (id_in, local_n);
+  SELECT v INTO output_value FROM unsigned_rows WHERE id = id_in;
+END//
+CREATE PROCEDURE unsigned_narrow(IN n BIGINT UNSIGNED, OUT v TINYINT UNSIGNED)
+BEGIN
+  SET v = n;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+DELIMITER //;
+CREATE PROCEDURE unsigned_clamp(IN n BIGINT UNSIGNED, OUT v TINYINT UNSIGNED)
+BEGIN
+  SET v = n;
+END//
+DELIMITER ;//
+SET sql_mode = @saved_unsigned_sql_mode;
+--enable_query_log
+CALL unsigned_roundtrip(1, 18446744073709551615, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 1;
+CALL unsigned_roundtrip(2, 255, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 2;
+CALL unsigned_roundtrip(3, NULL, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 3;
+CALL unsigned_narrow(255, @small);
+SELECT @small;
+--error 1264
+CALL unsigned_narrow(256, @small);
+CALL unsigned_clamp(18446744073709551615, @small);
+SELECT @small;
+--disable_query_log
+DROP PROCEDURE unsigned_roundtrip;
+DROP PROCEDURE unsigned_narrow;
+DROP PROCEDURE unsigned_clamp;
+DROP TABLE unsigned_rows;
+--enable_query_log

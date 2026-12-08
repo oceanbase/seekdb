@@ -1,0 +1,49 @@
+CREATE TABLE binding_frame (id INT PRIMARY KEY, grp INT, amount INT);
+INSERT INTO binding_frame VALUES (1,1,10),(2,1,20),(3,2,30),(4,2,40);
+SELECT id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id ROWS 2 PRECEDING) AS rn
+FROM binding_frame ORDER BY id;
+id	rn
+1	1
+2	2
+3	1
+4	2
+SELECT id,ROW_NUMBER() OVER w AS rn FROM binding_frame
+WINDOW w AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ORDER BY id;
+id	rn
+1	1
+2	2
+3	3
+4	4
+SELECT id,SUM(amount) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS total
+FROM binding_frame ORDER BY id;
+id	total
+1	10
+2	30
+3	50
+4	70
+SELECT id,SUM(amount) OVER (ORDER BY id DESC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS total
+FROM binding_frame ORDER BY id;
+id	total
+1	10
+2	30
+3	50
+4	70
+SELECT ROW_NUMBER() OVER (ORDER BY missing ROWS 1 FOLLOWING) FROM binding_frame;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+SELECT ROW_NUMBER() OVER (ORDER BY RANK() OVER () ROWS 1 FOLLOWING) FROM binding_frame;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+SELECT ROW_NUMBER() OVER (PARTITION BY missing RANGE 1 PRECEDING) FROM binding_frame;
+ERROR HY000: Window '<unnamed window>' with RANGE N PRECEDING/FOLLOWING frame requires exactly one ORDER BY expression of numeric or temporal type
+SELECT ROW_NUMBER() OVER w2 FROM binding_frame
+WINDOW w1 AS (ORDER BY id ROWS CURRENT ROW), w2 AS (w1);
+ERROR HY000: Window 'w1' has a frame definition, so cannot be referenced by another window
+SELECT SUM(amount) OVER (ORDER BY id,grp RANGE 1 PRECEDING) FROM binding_frame;
+ERROR HY000: Invalid use of window function
+PREPARE binding_frame_ps FROM 'SELECT id,ROW_NUMBER() OVER (ORDER BY id ROWS ? PRECEDING) AS rn FROM binding_frame WHERE id>=? ORDER BY id';
+SET @binding_offset=2, @binding_id=3;
+EXECUTE binding_frame_ps USING @binding_offset, @binding_id;
+id	rn
+3	1
+4	2
+DEALLOCATE PREPARE binding_frame_ps;
+DROP TABLE binding_frame;

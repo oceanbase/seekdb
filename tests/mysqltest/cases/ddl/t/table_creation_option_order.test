@@ -1,0 +1,22 @@
+CREATE TABLE option_planned (id INT PRIMARY KEY AUTO_INCREMENT, doc JSON)
+  DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin PCTFREE=5 COMMENT='first'
+  JSON(doc) STORE AS (CHUNK 4 CHUNK '8kb')
+  PCTFREE=12 COMMENT='last' AUTO_INCREMENT=41.9 ORGANIZATION INDEX;
+SHOW CREATE TABLE option_planned;
+INSERT INTO option_planned (doc) VALUES (JSON_OBJECT('k',3));
+SELECT id, JSON_EXTRACT(doc,'$.k') AS value FROM option_planned;
+CREATE TABLE option_planned_ctas COMMENT='compiled metadata' PCTFREE=12 JSON(doc) STORE AS (CHUNK 16) AS SELECT 7 AS id, JSON_OBJECT('k',2) AS doc;
+SHOW CREATE TABLE option_planned_ctas;
+SELECT id, JSON_EXTRACT(doc,'$.k') AS value FROM option_planned_ctas;
+--error 1210
+CREATE TABLE option_bad (id INT, doc JSON) JSON(missing) STORE AS (CHUNK 0) COMPRESSION='unknown';
+--error 1210
+CREATE TABLE option_bad (id INT, doc JSON) COMPRESSION='unknown' JSON(missing) STORE AS (CHUNK 0);
+--error 1210
+CREATE TABLE option_bad (id INT, doc JSON) ENGINE=InnoDB JSON(doc) STORE AS (CHUNK 256 CHUNK 257) COMMENT='bad';
+SHOW WARNINGS;
+--error 1210
+CREATE TABLE option_bad (id INT) PROGRESSIVE_MERGE_NUM=18446744073709551616 ENGINE=unknown;
+--error 1064
+CREATE TABLE option_bad (id INT) ENGINE=unknown PROGRESSIVE_MERGE_NUM=18446744073709551616;
+DROP TABLE option_planned, option_planned_ctas;

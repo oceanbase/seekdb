@@ -40,9 +40,9 @@ class ObIRootCommandService;
 }
 namespace sql
 {
+class ParameterizationResult;
 class ObIPLSqlRuntime;
 class ObMaintainDepInfoTaskQueue;
-struct GraphPathDesc;
 enum ObStmtScope
 {
   /*
@@ -67,7 +67,6 @@ enum ObStmtScope
   T_PARTITION_RANGE_SCOPE,
   T_INTO_SCOPE,
   T_WITH_CLAUSE_SCOPE,
-  T_WITH_CLAUSE_SEARCH_SCOPE,
   T_WITH_CLAUSE_CYCLE_SCOPE,
   T_NAMED_WINDOWS_SCOPE,
   T_PL_SCOPE,
@@ -317,6 +316,7 @@ public:
 };
 
 class ParsedSql;
+namespace binding { class HybridSearchQueries; }
 
 struct ObResolverParams
 {
@@ -336,7 +336,6 @@ struct ObResolverParams
        param_list_(NULL),
        parameterization_(nullptr),
        syntax_(nullptr),
-       select_item_param_infos_(NULL),
        prepare_param_count_(0),
        external_param_info_(),
        sql_proxy_(NULL),
@@ -353,6 +352,7 @@ struct ObResolverParams
        is_mock_prepare_(false),
        is_prepare_stage_(false),
        is_dynamic_sql_(false),
+       is_from_pl_(false),
        statement_id_(common::OB_INVALID_ID),
        resolver_scope_stmt_type_(ObItemType::T_INVALID),
        cur_sql_(),
@@ -404,7 +404,7 @@ public:
   const ParamStore *param_list_;
   const ParameterizationResult *parameterization_;
   const ParsedSql *syntax_;
-  const SelectItemParamInfoMap *select_item_param_infos_;
+  binding::HybridSearchQueries *hybrid_search_queries_ = nullptr;
   int64_t prepare_param_count_;
   ExternalParams external_param_info_;
   common::ObMySQLProxy *sql_proxy_;
@@ -425,6 +425,7 @@ public:
   bool is_mock_prepare_;
   bool is_prepare_stage_;
   bool is_dynamic_sql_;
+  bool is_from_pl_;
   uint64_t statement_id_;
   // Record the type of top-level stmt. If it is prepare or outline,
   // Then record the type of stmt to be executed (such as select, insert, etc.)
@@ -462,10 +463,6 @@ public:
   common::ObArray<ObStarExpansionInfo> star_expansion_infos_;
   bool is_resolve_fake_cte_table_;
   bool is_in_view_;
-  // Scoped metadata for a generated GRAPH_TABLE feedback-loop parse tree.
-  // resolve_graph_table() owns the pointed descriptor and restores this field
-  // immediately after resolving that generated table.
-  const GraphPathDesc *internal_graph_path_desc_{nullptr};
 };
 } // end namespace sql
 } // end namespace oceanbase

@@ -19,7 +19,7 @@
 #include <new>
 
 #include "ob_sql_session_mgr.h"
-#include "rpc/ob_sql_request_operator.h"
+#include "rust/native_sql.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/session/ob_deadlock_session.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
@@ -29,143 +29,10 @@ using namespace oceanbase::sql;
 using namespace oceanbase::share;
 using namespace oceanbase::observer;
 
-namespace
-{
-
-// Query owns session traversal. The data plane consumes only the aggregate
-// snapshot exposed through ObIActiveSnapshotService.
-class GetMinActiveSnapshotVersionFunctor
-{
-public:
-  GetMinActiveSnapshotVersionFunctor()
-      : min_active_snapshot_version_(SCN::max_scn())
-  {}
-  bool operator()(ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info);
-  SCN get_min_active_snapshot_version() const
-  {
-    return min_active_snapshot_version_;
-  }
-
-private:
-  SCN min_active_snapshot_version_;
-};
-
-bool GetMinActiveSnapshotVersionFunctor::operator()(
-    ObSQLSessionMgr::Key key,
-    ObSQLSessionInfo *sess_info)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(key);
-
-  if (OB_ISNULL(sess_info)) {
-    ret = OB_NOT_INIT;
-  } else if (!sess_info->is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (sess_info->get_is_deserialized()) {
-    // Visit only the original session.
-  } else {
-    ObSQLSessionInfo::LockGuard data_lock_guard(
-        sess_info->get_thread_data_lock());
-    SCN snapshot_version(SCN::max_scn());
-    transaction::ObTxDesc *tx_desc = sess_info->get_tx_desc();
-    const SCN sess_snapshot = sess_info->get_reserved_snapshot_version();
-
-    if (OB_NOT_NULL(tx_desc)) {
-      const SCN desc_snapshot =
-          data_plane::tx_desc_snapshot_version(tx_desc);
-      if (data_plane::tx_desc_uses_rr_or_serializable(tx_desc)) {
-        if (desc_snapshot.is_valid()) {
-          snapshot_version = desc_snapshot;
-        }
-      } else if (data_plane::tx_desc_uses_read_committed(tx_desc)) {
-        if (ObSQLSessionState::QUERY_ACTIVE ==
-            sess_info->get_session_state()) {
-          if (desc_snapshot.is_valid()) {
-            snapshot_version = desc_snapshot;
-          } else if (sess_snapshot.is_valid()) {
-            snapshot_version = sess_snapshot;
-          } else {
-            snapshot_version.convert_from_ts(
-                sess_info->get_cur_state_start_time()
-                - 5L * 1000L * 1000L * 60L);
-            LOG_INFO("RC txn with tx_desc uses session start time",
-                     KPC(sess_info), K(snapshot_version),
-                     K(min_active_snapshot_version_),
-                     K(sess_info->get_cur_state_start_time()));
-          }
-        }
-      } else {
-        LOG_INFO("unknown txn with tx_desc", KPC(sess_info),
-                 K(snapshot_version), K(min_active_snapshot_version_),
-                 K(desc_snapshot));
-      }
-    } else if (transaction::ObTxIsolationLevel::SERIAL ==
-                   sess_info->get_tx_isolation()
-               || transaction::ObTxIsolationLevel::RR ==
-                   sess_info->get_tx_isolation()) {
-      if (ObSQLSessionState::QUERY_ACTIVE ==
-          sess_info->get_session_state()) {
-        if (sess_snapshot.is_valid()) {
-          snapshot_version = sess_snapshot;
-        } else {
-          snapshot_version.convert_from_ts(
-              sess_info->get_cur_state_start_time()
-              - 5L * 1000L * 1000L * 60L);
-          LOG_INFO("RR/SI txn without tx_desc uses session start time",
-                   KPC(sess_info), K(snapshot_version), K(sess_snapshot),
-                   K(min_active_snapshot_version_),
-                   K(sess_info->get_cur_state_start_time()));
-        }
-      }
-    } else if (transaction::ObTxIsolationLevel::RC ==
-               sess_info->get_tx_isolation()) {
-      if (ObSQLSessionState::QUERY_ACTIVE ==
-          sess_info->get_session_state()) {
-        if (sess_snapshot.is_valid()) {
-          snapshot_version = sess_snapshot;
-        } else {
-          snapshot_version.convert_from_ts(
-              sess_info->get_cur_state_start_time()
-              - 5L * 1000L * 1000L * 60L);
-          LOG_INFO("RC txn without tx_desc uses session start time",
-                   KPC(sess_info), K(snapshot_version), K(sess_snapshot),
-                   K(min_active_snapshot_version_),
-                   K(sess_info->get_cur_state_start_time()));
-        }
-      }
-    } else {
-      LOG_INFO("unknown txn without tx_desc", KPC(sess_info),
-               K(snapshot_version), K(min_active_snapshot_version_));
-    }
-
-    if (OB_SUCC(ret)
-        && SCN::min_scn() != snapshot_version
-        && snapshot_version < min_active_snapshot_version_) {
-      const int64_t current_timestamp = ObClockGenerator::getRealClock();
-      const int64_t snapshot_version_ts =
-          snapshot_version.get_val_for_tx() / 1000;
-      if (snapshot_version_ts < current_timestamp
-          && current_timestamp - snapshot_version_ts
-                 > 100LL * 60L * 1000L * 1000L) {
-        LOG_INFO("found a small snapshot transaction",
-                 KPC(sess_info), K(snapshot_version),
-                 K(current_timestamp), K(min_active_snapshot_version_));
-      }
-      min_active_snapshot_version_ = snapshot_version;
-    }
-  }
-
-  return OB_SUCCESS == ret;
-}
-
-} // namespace
-
 ObSQLSessionMgr::ObSQLSessionMgr()
   : sessinfo_map_(),
-    next_sessid_(1),
     debug_sync_broadcaster_(nullptr),
-    ps_cache_(nullptr),
-    connect_resource_manager_(nullptr)
+    ps_cache_(nullptr)
 {}
 
 ObSQLSessionMgr::~ObSQLSessionMgr()
@@ -205,9 +72,6 @@ int ObSQLSessionMgr::init()
   int ret = OB_SUCCESS;
   if (OB_FAIL(sessinfo_map_.init())) {
   }
-  // Start from 1 so first allocated sessid is 2, avoiding collision with
-  // INNER_SQL_SESS_ID (== 1) which is reserved for non-managed inner sessions.
-  next_sessid_ = 1;
   return ret;
 }
 
@@ -215,76 +79,46 @@ void ObSQLSessionMgr::destroy()
 {
   sessinfo_map_.destroy();
   ps_cache_ = nullptr;
-  connect_resource_manager_ = nullptr;
 }
 
-int ObSQLSessionMgr::inc_session_ref(const ObSQLSessionInfo *my_session)
+ObSQLSessionInfo::ConnectionIdOwner ObSQLSessionInfo::reserve_connection_id()
 {
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(my_session)) {
-    ObSQLSessionInfo *tmp_session = NULL;
-    uint32_t sessid = my_session->get_server_sid();
-    if (OB_FAIL(get_session(sessid, tmp_session))) {
-    }
-    UNUSED(tmp_session);
-  }
-
-  return ret;
+  auto id = binding::acquire_connection_id();
+  return ConnectionIdOwner(id.into_raw(), [](binding::ConnectionId *ptr) {
+    (void)rust::Box<binding::ConnectionId>::from_raw(ptr);
+  });
 }
 
-int ObSQLSessionMgr::create_sessid(uint32_t &sessid)
+int ObSQLSessionInfo::init_with_connection_id(ConnectionIdOwner owner)
 {
-  int ret = OB_SUCCESS;
-  uint32_t candidate = 0;
-  bool found = false;
-
-  while (OB_SUCC(ret) && !found) {
-    // Take next candidate, skip 0 and INNER_SQL_SESS_ID (1)
-    do {
-      candidate = ATOMIC_AAF(&next_sessid_, 1);
-    } while (OB_UNLIKELY(candidate <= 1));
-
-    // Probe sessinfo_map_ to check if sessid is already in use
-    int probe_ret = sessinfo_map_.contains_key(Key(candidate));
-    if (OB_ENTRY_NOT_EXIST == probe_ret) {
-      sessid = candidate;
-      found = true;
-    } else if (OB_HASH_EXIST == probe_ret) {
-      // sessid in use, try next
-    } else {
-      ret = probe_ret;
-    }
+  const uint32_t id = owner->value();
+  if (id == 0) {
+    return OB_ERR_CON_COUNT_ERROR;
   }
-  return ret;
+  if (connection_id_) {
+    return OB_INIT_TWICE;
+  }
+  connection_id_ = std::move(owner);
+  return init(id, nullptr);
 }
-// ret == OB_SUCCESS when, ensure sess_info != NULL, need to perform revert_session outside
-// ret != OB_SUCCESS when, ensure sess_info == NULL, no need to revert_session outside
-int ObSQLSessionMgr::create_session(ObSMConnection *conn, ObSQLSessionInfo *&sess_info)
+
+int ObSQLSessionInfo::init_with_connection_id()
 {
-  int ret = OB_SUCCESS;
-  sess_info = NULL;
-  if (OB_ISNULL(conn)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(create_session(conn->sessid_, sess_info))) {
-  } else if (OB_ISNULL(sess_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    sess_info->inc_in_bytes(conn->connect_in_bytes_);
-  }
-  return ret;
+  return init_with_connection_id(reserve_connection_id());
 }
 
-int ObSQLSessionMgr::create_session(const uint32_t sessid,
-                                    ObSQLSessionInfo *&session_info)
+int ObSQLSessionMgr::create_session(ObSQLSessionInfo *&session_info)
 {
   int ret = OB_SUCCESS;
   int err = OB_SUCCESS;
   session_info = NULL;
   ObSQLSessionInfo *tmp_sess = NULL;
-  if (OB_ISNULL(ps_cache_)
-      || OB_ISNULL(debug_sync_broadcaster_)
-      || OB_ISNULL(connect_resource_manager_)) {
+  auto id = ObSQLSessionInfo::reserve_connection_id();
+  const uint32_t sessid = id->value();
+  if (OB_ISNULL(debug_sync_broadcaster_)) {
     ret = OB_NOT_INIT;
+  } else if (sessid == 0) {
+    ret = OB_ERR_CON_COUNT_ERROR;
   } else if (OB_FAIL(sessinfo_map_.create(Key(sessid), tmp_sess))) {
     if (OB_ENTRY_EXIST == ret) {
       ret = OB_SESSION_ENTRY_EXIST;
@@ -300,7 +134,7 @@ int ObSQLSessionMgr::create_session(const uint32_t sessid,
       } else {
       }
     }
-  } else if (OB_FAIL(tmp_sess->init(sessid, NULL, NULL))) {
+  } else if (OB_FAIL(tmp_sess->init_with_connection_id(std::move(id)))) {
     if (FALSE_IT(revert_session(tmp_sess))) {
       LOG_ERROR("fail to free session", K(err), K(sessid));
     } else if (OB_SUCCESS != (err = sessinfo_map_.del(Key(sessid)))) {
@@ -308,7 +142,6 @@ int ObSQLSessionMgr::create_session(const uint32_t sessid,
     }
   } else {
     tmp_sess->set_debug_sync_broadcaster(debug_sync_broadcaster_);
-    tmp_sess->set_connect_resource_manager(connect_resource_manager_);
     tmp_sess->set_session_manager(this);
     tmp_sess->update_last_active_time();
     session_info = tmp_sess;
@@ -325,14 +158,12 @@ int ObSQLSessionMgr::free_session(const ObFreeSessionCtx &ctx)
   ObSQLSessionInfo *sess_info = NULL;
   sessinfo_map_.get(Key(sessid), sess_info);
   if (NULL != sess_info) {
-    if (OB_ISNULL(ps_cache_)) {
-      LOG_ERROR("PS cache is not bound while freeing SQL session", K(sessid));
-    } else {
+    if (OB_NOT_NULL(ps_cache_)) {
       const int close_ret = sess_info->close_all_ps_stmt(*ps_cache_);
       if (OB_UNLIKELY(OB_SUCCESS != close_ret)) {
       }
-    }
-    if (OB_UNLIKELY(OB_SUCCESS != sess_info->on_user_disconnect())) {
+    } else if (sess_info->get_ps_session_info_size() != 0) {
+      LOG_ERROR("SQL session owns prepared statements without a host PS cache", K(sessid));
     }
     sessinfo_map_.revert(sess_info);
   }
@@ -348,20 +179,6 @@ void ObSQLSessionMgr::try_check_session()
   CheckSessionFunctor check_timeout(this);
   if (OB_FAIL(for_each_session(check_timeout))) {
   }
-}
-
-int ObSQLSessionMgr::get_min_active_snapshot_version(share::SCN &snapshot_version)
-{
-  int ret = OB_SUCCESS;
-
-  GetMinActiveSnapshotVersionFunctor min_active_txn_version_getter;
-
-  if (OB_FAIL(for_each_session(min_active_txn_version_getter))) {
-  } else {
-    snapshot_version = min_active_txn_version_getter.get_min_active_snapshot_version();
-  }
-
-  return ret;
 }
 
 void ObSQLSessionMgr::runTimerTask()
@@ -396,12 +213,6 @@ int ObSQLSessionMgr::kill_query(ObSQLSessionInfo &session,
   } else {
     LOG_WARN("unexpected status", K(status));
     ret = OB_ERR_UNEXPECTED;
-  }
-
-  if (OB_SUCC(ret)) {
-    // LOAD DATA may be sleeping in Rust waiting for the next packet. Rust
-    // captures the currently active generation when processing this wakeup.
-    SQL_REQ_OP.interrupt_read_by_sql_sock_desc(session.get_sock_desc());
   }
 
   return ret;
@@ -441,18 +252,6 @@ int ObSQLSessionMgr::kill_session(ObSQLSessionInfo &session)
 
   session.update_last_active_time();
   session.set_disconnect_state(NORMAL_KILL_SESSION);
-  rpc::ObSqlSockDesc &sock_desc = session.get_sock_desc();
-  if (OB_LIKELY(NULL != sock_desc.sock_desc_)) {
-    SQL_REQ_OP.disconnect_by_sql_sock_desc(sock_desc);
-    // this function will trigger on_close(), and then free the session
-    LOG_INFO("kill session successfully",
-             "peer", session.get_peer_addr(),
-             "real_client_ip", session.get_client_ip(),
-             "server_sid", session.get_server_sid(),
-             "query_str", session.get_current_query_string());
-  } else {
-  }
-
   return ret;
 }
 
@@ -788,27 +587,6 @@ int ObDeadlockSessionGuard::mark_statement_victim()
   return is_valid()
       ? service_->mark_statement_victim(session_)
       : common::OB_NOT_INIT;
-}
-
-int is_session_alive(ObIDeadlockSessionService &service,
-                     uint32_t session_id,
-                     bool &is_alive)
-{
-  int ret = common::OB_SUCCESS;
-  ObDeadlockSessionGuard guard(service);
-  ObLockWaitSessionFacts facts;
-  is_alive = true;
-  if (OB_FAIL(guard.acquire(session_id))) {
-    if (common::OB_ENTRY_NOT_EXIST == ret) {
-      is_alive = false;
-      ret = common::OB_SUCCESS;
-    } else {
-    }
-  } else if (OB_FAIL(guard.get_lock_wait_facts(facts))) {
-  } else {
-    is_alive = !facts.is_terminated_;
-  }
-  return ret;
 }
 
 } // namespace query

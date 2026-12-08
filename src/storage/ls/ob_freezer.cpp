@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 #include "share/ob_server_struct.h"
 #include "ob_freezer.h"
-#include "share/ob_ex_rpc.h"
+#include "rust/storage_io.h"
 #include "share/rc/ob_server_runtime.h"
 #include "logservice/ob_log_service.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
@@ -32,6 +32,11 @@ using namespace compaction;
 using namespace memtable;
 namespace storage
 {
+namespace
+{
+uint64_t next_freezer_generation = 1;
+}
+
 ObFrozenMemtableInfo::ObFrozenMemtableInfo()
   : tablet_id_(),
     start_scn_(share::ObScnRange::MIN_SCN),
@@ -439,6 +444,7 @@ int ObFreezer::init(ObLS *ls)
     throttle_is_skipping_ = false;
     replay_is_pending_ = false;
 
+    maintenance_generation_ = ATOMIC_FAA(&next_freezer_generation, 1);
     is_inited_ = true;
   }
 
@@ -597,25 +603,6 @@ void ObFreezer::resubmit_log_if_needed_(const int64_t start_time,
   stat_.add_diagnose_info("wait freeze finish costs too much time");
 }
 
-// Define a functor to avoid using lambda
-struct AsyncFreezeFunctor {
-  const bool is_ls_freeze_;
-  ObFreezer *freezer_;
-  AsyncFreezeFunctor(const bool is_ls_freeze, ObFreezer *freezer)
-      : is_ls_freeze_(is_ls_freeze),
-        freezer_(freezer) {}
-  int operator()()
-  {
-    int ret = OB_SUCCESS;
-    STORAGE_LOG(INFO, "[Freezer] An Async Freeze Task Start", K(is_ls_freeze_), KP(freezer_));
-    if (is_ls_freeze_) {
-      (void)freezer_->async_ls_freeze_consumer();
-    } else {
-      (void)freezer_->async_tablet_freeze_consumer();
-    }
-    return ret;
-  }
-};
 
 /**
  * @brief Try pushing an asynchronous task into the database freeze queue.
@@ -639,10 +626,12 @@ void ObFreezer::submit_an_async_freeze_task(const bool is_ls_freeze)
   } else if (async_freeze_task_already_exists_(is_ls_freeze)) {
     submit_succ = false;
   } else if (acquired_exec_async_task_permission_(is_ls_freeze)) {
-    AsyncFreezeFunctor async_freeze_functor(is_ls_freeze, this);
-    ret = ex_rpc::async_call_internal([async_freeze_functor]() mutable {
-      (void)async_freeze_functor();
-    });
+    const auto status = storage_io::submit_local_freeze(maintenance_generation_, is_ls_freeze);
+    if (status == storage_io::FreezeSubmission::Busy) {
+      ret = OB_EAGAIN;
+    } else if (status != storage_io::FreezeSubmission::Accepted) {
+      ret = OB_SERVER_RUNTIME_NOT_READY;
+    }
     if (OB_FAIL(ret)) {
       if (is_ls_freeze) {
         ATOMIC_STORE(&is_async_ls_freeze_task_existing_, false);
@@ -663,6 +652,17 @@ void ObFreezer::submit_an_async_freeze_task(const bool is_ls_freeze)
               K(is_ls_freeze),
               K(is_async_tablet_freeze_task_existing_),
               K(is_async_ls_freeze_task_existing_));
+  }
+}
+
+void ObFreezer::run_registered_freeze(uint64_t generation, bool is_ls_freeze)
+{
+  if (is_inited_ && maintenance_generation_ == generation) {
+    if (is_ls_freeze) {
+      async_ls_freeze_consumer();
+    } else {
+      async_tablet_freeze_consumer();
+    }
   }
 }
 
@@ -691,22 +691,7 @@ bool ObFreezer::acquired_exec_async_task_permission_(const bool is_ls_freeze)
 void ObFreezer::async_ls_freeze_consumer()
 {
   int ret = OB_SUCCESS;
-  const int64_t retry_interval_us = 100 * 1000;
-  const int64_t deadline = ObClockGenerator::getClock() + SYNC_FREEZE_DEFAULT_RETRY_TIME;
-  // A newly opened LS can accept writes before its weak-read SCN is ready for
-  // freezing. Keep ownership of this queued request while retrying admission;
-  // otherwise a successful asynchronous MINOR FREEZE silently loses the work.
-  // Do not retry permanent errors or keep a request worker busy indefinitely.
-  do {
-    ret = ls_->logstream_freeze_task(deadline);
-    if ((OB_EAGAIN != ret && OB_MINOR_FREEZE_NOT_ALLOW != ret)
-        || ObClockGenerator::getClock() >= deadline) {
-      break;
-    }
-    ob_usleep(retry_interval_us);
-  } while (true);
-  if (OB_FAIL(ret)) {
-    STORAGE_LOG(WARN, "async logstream freeze failed", KR(ret), K(deadline));
+  if (OB_FAIL(ls_->logstream_freeze_task(INT64_MAX))) {
   }
 
   // reset task existing flag

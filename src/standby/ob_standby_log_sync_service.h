@@ -25,6 +25,7 @@
 #include "lib/task/ob_timer.h"
 #include "share/log/types/lsn.h"
 #include "share/scn.h"
+#include "standby/standby_host.h"
 
 namespace oceanbase
 {
@@ -34,14 +35,15 @@ struct StandbyConfig;
 struct StandbyPromotionBoundary;
 class IStandbyHost;
 
-// Owns the only standby log-import loop. Role transitions serialize with this
-// service so no source log can be appended after promotion starts.
-class ObStandbyLogSyncService final : public common::ObTimerTask
+// Owns import progress and serializes individual rounds with promotion.
+// The formal runtime schedules rounds outside this service.
+class ObStandbyLogSyncService final : public common::ObTimerTask, public IStandbyLogRound
 {
 public:
   ObStandbyLogSyncService();
   ~ObStandbyLogSyncService() = default;
   int init(const StandbyConfig &config, IStandbyHost &host);
+  int init_external(const StandbyConfig &config, IStandbyHost &host);
   int start();
   int stop();
   int wait();
@@ -51,14 +53,20 @@ public:
   int prepare_promotion(const bool is_failover, share::SCN &target_scn);
   void cancel_promotion_preparation();
   int prepare_persisted_promotion(const share::SCN &target_scn);
+  int prepare_persisted_promotion(const share::SCN &target_scn, int64_t deadline_us);
   int set_startup_target_scn(const share::SCN &target_scn);
   int wait_startup_replay(const std::function<bool()> &is_stopping);
+  int wait_external_startup_replay(const std::function<bool()> &is_stopping);
+  int read_startup_target(share::SCN &target);
+  int read_startup_progress(share::SCN &replayed);
+  int read_startup_progress(share::SCN &end_scn, share::SCN &replayed);
   static int get_local_progress(share::SCN &end_scn, share::SCN &sync_scn);
 
   void runTimerTask() override;
+  void poll_import_once() noexcept override;
 
 private:
-  int init_();
+  int init_(const StandbyConfig &config, IStandbyHost &host, bool legacy_timer);
   int start_();
   int stop_();
   int wait_();
@@ -66,9 +74,9 @@ private:
   int validate_switch_to_primary_(const bool is_failover);
   int prepare_promotion_(const bool is_failover, share::SCN &target_scn);
   void cancel_promotion_preparation_();
-  int prepare_persisted_promotion_(const share::SCN &target_scn);
   int set_startup_target_scn_(const share::SCN &target_scn);
-  int wait_startup_replay_(const std::function<bool()> &is_stopping);
+  int wait_startup_replay_(const std::function<bool()> &is_stopping, bool require_timer);
+  int read_startup_target_(share::SCN &target, bool require_timer);
   int get_source_addr_(common::ObAddr &source_addr) const;
   int load_source_snapshot_(
       common::ObIAllocator &allocator,
@@ -78,6 +86,7 @@ private:
       const common::ObAddr &source_addr,
       StandbyPromotionBoundary &boundary);
   int sync_once_(const common::ObAddr &source_addr, bool &made_progress);
+  int append_source_batch_(const common::ObString &source);
   int wait_local_replay_(const int64_t deadline_us);
   int get_fatal_error_() const;
   void record_fatal_error_(const int error);

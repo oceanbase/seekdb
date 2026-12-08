@@ -1,0 +1,48 @@
+CREATE TABLE privilege_binding_table (a INT PRIMARY KEY, b INT);
+INSERT INTO privilege_binding_table VALUES (1, 2);
+CREATE USER privilege_binding_reader;
+CREATE USER privilege_binding_grantor;
+GRANT SELECT ON test.* TO privilege_binding_grantor;
+GRANT SELECT(a), UPDATE(b) ON test.privilege_binding_table TO privilege_binding_reader;
+connect (column_reader,localhost,privilege_binding_reader,,test,$MASTER_MYPORT);
+SELECT a FROM privilege_binding_table;
+--error 1143
+SELECT b FROM privilege_binding_table;
+UPDATE privilege_binding_table SET b = 3 WHERE a = 1;
+disconnect column_reader;
+connection default;
+SELECT b FROM privilege_binding_table;
+connect (grantor,localhost,privilege_binding_grantor,,test,$MASTER_MYPORT);
+--error 1142
+GRANT SELECT ON test.privilege_binding_table TO privilege_binding_reader;
+disconnect grantor;
+connection default;
+--error 1221
+GRANT SUPER ON test.* TO privilege_binding_reader;
+--error 1144
+GRANT EXECUTE ON test.privilege_binding_table TO privilege_binding_reader;
+--error 1146
+GRANT SELECT ON test.privilege_binding_missing TO privilege_binding_reader;
+GRANT CREATE ON test.privilege_binding_missing TO privilege_binding_reader;
+REVOKE CREATE ON test.privilege_binding_missing FROM privilege_binding_reader;
+REVOKE SELECT(a) ON test.privilege_binding_table FROM privilege_binding_reader, privilege_binding_absent IGNORE UNKNOWN USER;
+connect (post_warning,localhost,privilege_binding_reader,,test,$MASTER_MYPORT);
+SELECT a FROM privilege_binding_table;
+disconnect post_warning;
+connection default;
+REVOKE SELECT(a), UPDATE(b) ON test.privilege_binding_table FROM privilege_binding_reader;
+CREATE PROCEDURE test.privilege_binding_procedure() SELECT 12 AS routine_value;
+GRANT EXECUTE ON PROCEDURE test.privilege_binding_procedure TO privilege_binding_reader;
+GRANT SELECT ON test.* TO privilege_binding_reader;
+connect (routine_reader,localhost,privilege_binding_reader,,test,$MASTER_MYPORT);
+CALL test.privilege_binding_procedure();
+disconnect routine_reader;
+connection default;
+REVOKE EXECUTE ON PROCEDURE test.privilege_binding_procedure FROM privilege_binding_reader;
+REVOKE ALL PRIVILEGES, GRANT OPTION FROM privilege_binding_reader;
+SHOW GRANTS FOR privilege_binding_reader;
+--error 1235
+REVOKE SELECT ON *.* FROM root;
+DROP PROCEDURE test.privilege_binding_procedure;
+DROP USER privilege_binding_reader, privilege_binding_grantor;
+DROP TABLE privilege_binding_table;

@@ -32,10 +32,6 @@
 namespace oceanbase
 {
 
-namespace common
-{
-class ObISQLClient;
-}
 
 namespace storage
 {
@@ -99,7 +95,7 @@ public:
 public:
   static int server_module_init(ObFreezeInfoMgr* &freeze_info_mgr);
 
-  int init(common::ObISQLClient &sql_proxy);
+  int init();
   void init_for_test() { inited_ = true; }
   bool is_inited() const { return inited_; }
   int start();

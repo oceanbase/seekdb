@@ -41,6 +41,7 @@ class ObILSRuntimeAdapter
 {
 public:
   virtual ~ObILSRuntimeAdapter() = default;
+  // Success with an empty handler omits an optional composition service.
   virtual int resolve_log_handler(
       int64_t log_type,
       data_plane::ObLogServiceHandler &handler) = 0;

@@ -1,0 +1,46 @@
+CREATE TABLE subq_outer (id INT PRIMARY KEY, score BIGINT);
+CREATE TABLE subq_inner (id INT PRIMARY KEY, result BIGINT);
+INSERT INTO subq_outer VALUES (1,10),(2,20),(3,NULL);
+INSERT INTO subq_inner VALUES (2,20),(3,30),(4,40);
+
+SET ob_enable_plan_cache=OFF;
+SELECT o.id,(SELECT i.result FROM subq_inner i WHERE i.id=o.id) AS v
+FROM subq_outer o ORDER BY o.id;
+SELECT o.id,(SELECT (SELECT i.result+o.id) FROM subq_inner i WHERE i.id=o.id) AS v
+FROM subq_outer o ORDER BY o.id;
+SELECT o.id FROM subq_outer o WHERE EXISTS (SELECT i.* FROM subq_inner i WHERE i.id=o.id) ORDER BY o.id;
+SELECT o.id FROM subq_outer o WHERE NOT EXISTS (SELECT 1 FROM subq_inner i WHERE i.id=o.id) ORDER BY o.id;
+SELECT o.id,o.score IN (SELECT i.result FROM subq_inner i) AS member,
+       o.score NOT IN (SELECT i.result FROM subq_inner i) AS absent FROM subq_outer o ORDER BY o.id;
+SELECT o.id FROM subq_outer o WHERE (o.id,o.score) IN (SELECT i.id,i.result FROM subq_inner i) ORDER BY o.id;
+SELECT o.id FROM subq_outer o WHERE o.score IN
+(SELECT i.result FROM subq_inner i GROUP BY i.result HAVING o.id<=2) ORDER BY o.id;
+SELECT o.id FROM subq_outer o WHERE o.id > ALL (SELECT i.id FROM subq_inner i WHERE i.id<3) ORDER BY o.id;
+SELECT o.id,i.result FROM subq_outer o LEFT JOIN subq_inner i ON i.id=(SELECT o.id) ORDER BY o.id;
+--error 1241
+SELECT (SELECT id,result FROM subq_inner LIMIT 1) AS too_wide;
+--error 1242
+SELECT (SELECT result FROM subq_inner) AS too_many;
+--error 1054
+SELECT o.id FROM subq_outer o WHERE EXISTS (SELECT missing FROM subq_inner i WHERE i.id=o.id);
+
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) =
+(SELECT id,result FROM subq_inner WHERE id=2) AS pair_equal;
+SELECT (SELECT id,score FROM subq_outer WHERE id=2) IN
+(SELECT id,result FROM subq_inner) AS pair_member;
+SELECT o.id,(SELECT MIN(i.result) FROM subq_inner i WHERE i.id=COUNT(*)) AS v
+FROM subq_outer o GROUP BY o.id ORDER BY o.id;
+
+SET ob_enable_plan_cache=ON;
+PREPARE subq_filters FROM 'SELECT o.id,(SELECT i.result FROM subq_inner i WHERE i.id=o.id+?) AS v FROM subq_outer o ORDER BY o.id LIMIT ?';
+SET @offset=0,@lim=2;
+EXECUTE subq_filters USING @offset,@lim;
+SET @offset=1,@lim=3;
+EXECUTE subq_filters USING @offset,@lim;
+DEALLOCATE PREPARE subq_filters;
+SET @saved_mode=@@sql_mode;
+SET sql_mode='ONLY_FULL_GROUP_BY';
+--error 1140
+SELECT COUNT(*),(SELECT COUNT(*) FROM subq_inner i WHERE i.id=o.id) FROM subq_outer o;
+SET sql_mode=@saved_mode;
+DROP TABLE subq_inner, subq_outer;

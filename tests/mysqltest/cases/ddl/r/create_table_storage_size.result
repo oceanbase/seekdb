@@ -1,0 +1,28 @@
+CREATE TABLE row_size_at_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT) LOB_INROW_THRESHOLD=524288;
+SHOW CREATE TABLE row_size_at_threshold;
+Table	Create Table
+row_size_at_threshold	CREATE TABLE `row_size_at_threshold` (
+  `a` longtext DEFAULT NULL,
+  `b` longtext DEFAULT NULL,
+  `c` longtext DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=524288
+CREATE TABLE row_size_over_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=524288;
+ERROR 42000: Row size too large
+CREATE TABLE row_size_bad_option (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=786433;
+ERROR HY000: Incorrect arguments to lob inrow threshold, should be [0, 786432]
+CREATE TABLE row_size_small_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=0;
+INSERT INTO row_size_small_threshold VALUES ('one','two','three','four');
+SELECT a,b,c,d FROM row_size_small_threshold;
+a	b	c	d
+one	two	three	four
+DROP TABLE row_size_at_threshold,row_size_small_threshold;
+CREATE TABLE row_size_lob_key_exact (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=778240;
+ERROR HY000: Invalid argument
+CREATE TABLE row_size_lob_key_over (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=778241;
+ERROR 42000: Row size too large
+CREATE TABLE row_size_lob_key (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=524288;
+INSERT INTO row_size_lob_key VALUES ('key','alpha','beta');
+SELECT id,a,b FROM row_size_lob_key;
+id	a	b
+key	alpha	beta
+DROP TABLE row_size_lob_key;

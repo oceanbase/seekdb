@@ -15,156 +15,93 @@
  */
 
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
-#include "share/rc/ob_server_runtime.h"
 
-namespace oceanbase
-{
-namespace transaction
-{
-namespace tablelock
+namespace oceanbase::transaction::tablelock
 {
 namespace
 {
-ObIInnerConnectionLockRuntime *runtime()
+int unavailable(common::sqlclient::ObISQLConnection *conn)
 {
-  return ::oceanbase::share::server_service<
-      ::oceanbase::transaction::tablelock::ObIInnerConnectionLockRuntime>();
+  return conn == nullptr ? common::OB_INVALID_ARGUMENT : common::OB_NOT_SUPPORTED;
 }
-}
+} // namespace
 
-#define FORWARD_INNER_LOCK_CALL(call)                       \
-  ObIInnerConnectionLockRuntime *adapter = runtime();       \
-  return OB_ISNULL(adapter) ? common::OB_NOT_INIT : adapter->call
-
-int ObInnerConnectionLockUtil::process_lock_rpc(
-    const obcall::ObInnerSQLTransmitArg &arg,
-    common::sqlclient::ObISQLConnection *conn)
+int ObInnerConnectionLockUtil::lock_table(
+    uint64_t, ObTableLockMode, int64_t, common::sqlclient::ObISQLConnection *conn,
+    ObTableLockOwnerID, ObTableLockPriority)
 {
-  FORWARD_INNER_LOCK_CALL(process_lock_rpc(arg, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::lock_table(
-    uint64_t table_id,
-    ObTableLockMode lock_mode,
-    int64_t timeout_us,
-    common::sqlclient::ObISQLConnection *conn,
-    ObTableLockOwnerID owner_id,
-    ObTableLockPriority lock_priority)
+    const ObLockTableRequest &, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(
-      lock_table(table_id, lock_mode, timeout_us, conn, owner_id, lock_priority));
-}
-
-int ObInnerConnectionLockUtil::lock_table(
-    const ObLockTableRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(lock_table(arg, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::unlock_table(
-    const ObUnLockTableRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObUnLockTableRequest &request, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(unlock_table(arg, conn));
+  return request.op_type_ == ObTableLockOpType::OUT_TRANS_UNLOCK
+      ? unavailable(conn) : common::OB_INVALID_ARGUMENT;
 }
 
 int ObInnerConnectionLockUtil::lock_tablet(
-    uint64_t table_id,
-    ObTabletID tablet_id,
-    ObTableLockMode lock_mode,
-    int64_t timeout_us,
-    common::sqlclient::ObISQLConnection *conn)
+    uint64_t, ObTabletID, ObTableLockMode, int64_t, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(
-      lock_tablet(table_id, tablet_id, lock_mode, timeout_us, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::lock_tablet(
-    uint64_t table_id,
-    const ObIArray<ObTabletID> &tablet_ids,
-    ObTableLockMode lock_mode,
-    int64_t timeout_us,
+    uint64_t, const ObIArray<ObTabletID> &, ObTableLockMode, int64_t,
     common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(
-      lock_tablet(table_id, tablet_ids, lock_mode, timeout_us, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::lock_tablet(
-    const ObLockAloneTabletRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObLockAloneTabletRequest &, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(lock_tablet(arg, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::unlock_tablet(
-    const ObUnLockAloneTabletRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObUnLockAloneTabletRequest &request, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(unlock_tablet(arg, conn));
+  return request.op_type_ == ObTableLockOpType::OUT_TRANS_UNLOCK
+      ? unavailable(conn) : common::OB_INVALID_ARGUMENT;
 }
 
 int ObInnerConnectionLockUtil::lock_obj(
-    const ObLockObjRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObLockObjRequest &, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(lock_obj(arg, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::unlock_obj(
-    const ObUnLockObjRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObUnLockObjRequest &request, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(unlock_obj(arg, conn));
+  return request.op_type_ == ObTableLockOpType::OUT_TRANS_UNLOCK
+      ? unavailable(conn) : common::OB_INVALID_ARGUMENT;
 }
 
 int ObInnerConnectionLockUtil::lock_obj(
-    const ObLockObjsRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObLockObjsRequest &, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(lock_obj(arg, conn));
+  return unavailable(conn);
 }
 
 int ObInnerConnectionLockUtil::unlock_obj(
-    const ObUnLockObjsRequest &arg,
-    common::sqlclient::ObISQLConnection *conn)
+    const ObUnLockObjsRequest &request, common::sqlclient::ObISQLConnection *conn)
 {
-  FORWARD_INNER_LOCK_CALL(unlock_obj(arg, conn));
-}
-
-int ObInnerConnectionLockUtil::replace_lock(
-    const ObReplaceLockRequest &req,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(replace_lock(req, conn));
-}
-
-int ObInnerConnectionLockUtil::replace_lock(
-    const ObReplaceAllLocksRequest &req,
-    common::sqlclient::ObISQLConnection *conn)
-{
-  FORWARD_INNER_LOCK_CALL(replace_lock(req, conn));
-}
-
-int ObInnerConnectionLockUtil::execute_write_sql(
-    common::sqlclient::ObISQLConnection *conn,
-    const ObSqlString &sql,
-    int64_t &affected_rows)
-{
-  FORWARD_INNER_LOCK_CALL(execute_write_sql(conn, sql, affected_rows));
+  return request.op_type_ == ObTableLockOpType::OUT_TRANS_UNLOCK
+      ? unavailable(conn) : common::OB_INVALID_ARGUMENT;
 }
 
 int ObInnerConnectionLockUtil::execute_read_sql(
-    common::sqlclient::ObISQLConnection *conn,
-    const ObSqlString &sql,
-    ObISQLClient::ReadResult &res)
+    common::sqlclient::ObISQLConnection *conn, const ObSqlString &, ObISQLClient::ReadResult &)
 {
-  FORWARD_INNER_LOCK_CALL(execute_read_sql(conn, sql, res));
+  return conn == nullptr ? common::OB_ERR_UNEXPECTED : common::OB_NOT_SUPPORTED;
 }
 
-#undef FORWARD_INNER_LOCK_CALL
-
-} // namespace tablelock
-} // namespace transaction
-} // namespace oceanbase
+} // namespace oceanbase::transaction::tablelock

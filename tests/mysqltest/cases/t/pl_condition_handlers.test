@@ -1,0 +1,66 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE native_handler(OUT total BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET total = total + 10;
+  SET total = 1;
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test condition';
+  SET total = total + 1;
+END//
+CREATE PROCEDURE native_exit_handler(OUT total BIGINT)
+BEGIN
+  SET total = 1;
+  BEGIN
+    DECLARE EXIT HANDLER FOR SQLSTATE '45000' SET total = total + 10;
+    SIGNAL SQLSTATE '45000';
+    SET total = 99;
+  END;
+  SET total = total + 1;
+END//
+CREATE PROCEDURE native_warning_handler(OUT total BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING SET total = total + 10;
+  SET total = 1;
+  SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT='test warning';
+  SET total = total + 1;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL native_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS continued;
+CALL native_exit_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS exited_block;
+CALL native_warning_handler(@total);
+SHOW WARNINGS;
+SELECT @total AS caught_warning;
+--disable_query_log
+DROP PROCEDURE native_handler;
+DROP PROCEDURE native_exit_handler;
+DROP PROCEDURE native_warning_handler;
+CREATE TABLE decimal_handler_rows (id DECIMAL(8,0) PRIMARY KEY);
+INSERT INTO decimal_handler_rows VALUES (1);
+DELIMITER //;
+CREATE PROCEDURE decimal_scoped_handler(
+    OUT was_caught DECIMAL(8,0), OUT was_exited DECIMAL(8,0), OUT was_resumed DECIMAL(8,0))
+BEGIN
+  DECLARE key_collision CONDITION FOR 1062;
+  DECLARE CONTINUE HANDLER FOR key_collision SET was_caught = 10;
+  SET was_caught = 0;
+  INSERT INTO decimal_handler_rows VALUES (1);
+  SET was_resumed = 1;
+  BEGIN
+    DECLARE EXIT HANDLER FOR NOT FOUND SET was_exited = 11;
+    SELECT id INTO was_exited FROM decimal_handler_rows WHERE id = 999;
+    SET was_exited = 99;
+  END;
+END//
+DELIMITER ;//
+CALL decimal_scoped_handler(@caught, @exited, @resumed);
+--enable_query_log
+SELECT @caught AS handled_duplicate, @exited AS exited_block, @resumed AS ran_successor;
+--disable_query_log
+DROP PROCEDURE decimal_scoped_handler;
+DROP TABLE decimal_handler_rows;
+--enable_query_log

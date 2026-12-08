@@ -1,0 +1,24 @@
+--disable_query_log
+DELIMITER //;
+CREATE FUNCTION scalar_adjust(n BIGINT) RETURNS BIGINT
+BEGIN
+  RETURN n * 2 + 1;
+END//
+CREATE PROCEDURE scalar_caller(IN initial BIGINT, OUT result BIGINT)
+BEGIN
+  DECLARE local_value BIGINT;
+  SET local_value = initial * 3;
+  SET result = scalar_adjust(local_value) + local_value;
+  SET result = result + @native_offset;
+END//
+DELIMITER ;//
+SET @native_offset = 5;
+--enable_query_log
+CALL scalar_caller(4, @native_result);
+SELECT @native_result;
+CALL scalar_caller(NULL, @native_result);
+SELECT @native_result;
+--disable_query_log
+DROP PROCEDURE scalar_caller;
+DROP FUNCTION scalar_adjust;
+--enable_query_log

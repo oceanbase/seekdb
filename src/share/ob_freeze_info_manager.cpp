@@ -104,15 +104,12 @@ int ObFreezeInfoList::get_freeze_info(
 
 
 /****************************** ObFreezeInfoManager ******************************/
-int ObFreezeInfoManager::init(
-    common::ObMySQLProxy &proxy)
+int ObFreezeInfoManager::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else {
-    
-    sql_proxy_ = &proxy;
     is_inited_ = true;
   }
   return ret;
@@ -125,7 +122,9 @@ int ObFreezeInfoManager::reload(const share::SCN &min_frozen_scn)
   ObSEArray<ObFreezeInfo, 8> freeze_infos;
   share::SCN latest_snapshot_gc_scn;
 
-  if (OB_FAIL(fetch_new_freeze_info(min_frozen_scn, *sql_proxy_, freeze_infos, latest_snapshot_gc_scn))) {
+  if (IS_NOT_INIT) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(fetch_new_freeze_info(min_frozen_scn, freeze_infos, latest_snapshot_gc_scn))) {
   } else if (OB_FAIL(update_freeze_info(freeze_infos, latest_snapshot_gc_scn))) {
   }
 
@@ -137,18 +136,13 @@ int ObFreezeInfoManager::reload(const share::SCN &min_frozen_scn)
 
 int ObFreezeInfoManager::fetch_new_freeze_info(
     const share::SCN &min_frozen_scn,
-    common::ObMySQLProxy &sql_proxy,
     common::ObIArray<ObFreezeInfo> &freeze_infos,
     share::SCN &latest_snapshot_gc_scn)
 {
   int ret = OB_SUCCESS;
-  ObFreezeInfoProxy freeze_info_proxy{};
 
-  // 1. get snapshot_gc_scn
-  if (OB_FAIL(ObGlobalStatProxy::get_snapshot_gc_scn(
-             sql_proxy, latest_snapshot_gc_scn))) {
-  } else if (OB_FAIL(freeze_info_proxy.get_freeze_info_larger_or_equal_than(
-             sql_proxy, min_frozen_scn, freeze_infos))) {
+  if (OB_FAIL(read_snapshot_gc_scn(latest_snapshot_gc_scn))) {
+  } else if (OB_FAIL(read_freeze_info_since(min_frozen_scn, freeze_infos))) {
   } else if (OB_UNLIKELY(freeze_infos.empty())) {
     ret = OB_ENTRY_NOT_EXIST;
   }

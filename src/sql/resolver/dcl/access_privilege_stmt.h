@@ -16,65 +16,48 @@
 
 #pragma once
 
-#include "lib/string/ob_strings.h"
-#include "share/ob_priv_common.h"
-#include "share/schema/ob_priv_type.h"
-#include "share/schema/ob_schema_struct.h"
-#include "sql/resolver/ddl/ob_ddl_stmt.h"
+#include "rust/sql_command.h"
+#include "share/ob_rpc_struct.h"
+#include "sql/resolver/ddl/command_stmt.h"
 
-namespace oceanbase
+namespace oceanbase::sql
 {
-namespace sql
+inline share::schema::ObPrivLevel access_privilege_level(command::AccessScope scope)
 {
+  using namespace share::schema;
+  switch (scope) {
+    case command::AccessScope::Global: return OB_PRIV_USER_LEVEL;
+    case command::AccessScope::Database: return OB_PRIV_DB_LEVEL;
+    case command::AccessScope::Table: return OB_PRIV_TABLE_LEVEL;
+    case command::AccessScope::Routine: return OB_PRIV_ROUTINE_LEVEL;
+  }
+  return OB_PRIV_INVALID_LEVEL;
+}
 
-class AccessPrivilegeStmt : public ObDDLStmt
+inline share::schema::ObObjectType access_privilege_object(command::AccessObject kind)
+{
+  using share::schema::ObObjectType;
+  switch (kind) {
+    case command::AccessObject::Invalid: return ObObjectType::INVALID;
+    case command::AccessObject::Wildcard: return ObObjectType::MAX_TYPE;
+    case command::AccessObject::Table: return ObObjectType::TABLE;
+    case command::AccessObject::Index: return ObObjectType::INDEX;
+    case command::AccessObject::Procedure: return ObObjectType::PROCEDURE;
+    case command::AccessObject::Function: return ObObjectType::FUNCTION;
+  }
+  return ObObjectType::INVALID;
+}
+
+class PrivilegeChangeStmt final : public DdlCommandStmt<command::PrivilegeChangeBinding, obcall::ObGrantArg>
 {
 public:
-  void set_priv_set(ObPrivSet priv_set) { priv_set_ = priv_set; }
-  ObPrivSet get_priv_set() const { return priv_set_; }
-  void set_grant_level(share::schema::ObPrivLevel level) { grant_level_ = level; }
-  share::schema::ObPrivLevel get_grant_level() const { return grant_level_; }
-  void set_object_type(share::schema::ObObjectType type) { object_type_ = type; }
-  share::schema::ObObjectType get_object_type() const { return object_type_; }
-
-  int set_database_name(const common::ObString &database)
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::PrivilegeChange; }
+  PrivilegeChangeStmt() : DdlCommandStmt(stmt::T_GRANT) {}
+  obcall::ObDDLArg &get_ddl_arg() override
   {
-    database_ = database;
-    return common::OB_SUCCESS;
+    return get_stmt_type() == stmt::T_GRANT ? DdlCommandStmt::get_ddl_arg() : revoke_;
   }
-
-  int set_table_name(const common::ObString &table)
-  {
-    table_ = table;
-    return common::OB_SUCCESS;
-  }
-
-  const common::ObString &get_database_name() const { return database_; }
-  const common::ObString &get_table_name() const { return table_; }
-  int add_grantee(const common::ObString &grantee) { return grantees_.add_string(grantee); }
-  const common::ObStrings &get_grantees() const { return grantees_; }
-  const share::ObRawPrivArray &get_priv_array() const { return sys_priv_array_; }
-  const share::ObRawObjPrivArray &get_obj_priv_array() const { return obj_priv_array_; }
-  void set_table_schema_version(int64_t schema_version) { table_schema_version_ = schema_version; }
-  int64_t get_table_schema_version() { return table_schema_version_; }
-
-protected:
-  explicit AccessPrivilegeStmt(common::ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_GRANT)
-  {}
-
 private:
-  ObPrivSet priv_set_ = 0;
-  share::schema::ObPrivLevel grant_level_ = share::schema::OB_PRIV_INVALID_LEVEL;
-  common::ObString database_;
-  common::ObString table_;
-  common::ObStrings grantees_;
-  share::schema::ObObjectType object_type_ = share::schema::ObObjectType::INVALID;
-
-  share::ObRawPrivArray sys_priv_array_;
-  share::ObRawObjPrivArray obj_priv_array_;
-  int64_t table_schema_version_ = 0;
+  obcall::ObDDLArg revoke_;
 };
-
-}  // namespace sql
-}  // namespace oceanbase
+} // namespace oceanbase::sql

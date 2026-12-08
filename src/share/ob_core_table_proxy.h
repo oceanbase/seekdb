@@ -17,7 +17,7 @@
 #ifndef OCEANBASE_SHARE_OB_CORE_TABLE_PROXY_H_
 #define OCEANBASE_SHARE_OB_CORE_TABLE_PROXY_H_
 
-#include "lib/container/ob_array.h"
+#include "share/ob_core_table_row.h"
 
 namespace oceanbase
 {
@@ -29,20 +29,6 @@ class ObTimeZoneInfo;
 
 namespace share
 {
-
-struct ObCoreTableCell
-{
-  ObCoreTableCell() : is_hex_value_(false) {}
-  // name_.ptr() and value_.ptr() is terminated with '\0'
-  common::ObString name_;
-  common::ObString value_;
-  bool is_hex_value_;
-
-  bool operator <(const ObCoreTableCell o) const { return name_ < o.name_; }
-
-  bool is_valid() const { return !name_.empty(); }
-  TO_STRING_KV(K_(name), K_(value), K_(is_hex_value));
-};
 
 class ObCoreTableStoreCell
 {
@@ -114,48 +100,20 @@ public:
     TO_STRING_KV(K_(is_filter_cell), K_(cell));
   };
 
-  class Row {
+  class Row : public CoreTableRow
+  {
   public:
-    Row() : inited_(false), row_id_(common::OB_INVALID_INDEX),
-            cells_(NULL), cell_cnt_(0), kv_proxy_(NULL)
-    {}
+    Row() = default;
     virtual ~Row() = default;
-
-    // set sorted cells, and cells are stored in ObCoreTableProxy
-    int init(const int64_t row_id, ObCoreTableProxy &kv_proxy,
-        const common::ObIArray<Cell> &cells);
-    bool is_inited() const { return inited_; }
+    int init(int64_t row_id, ObCoreTableProxy &kv_proxy, const common::ObIArray<Cell> &cells);
     void reset() { *this = Row(); }
-
-    // return OB_ENTRY_NOT_EXIST for not found
-    int get_cell(const char *name, Cell *&cell) const;
-    int get_cell(const common::ObString &name, Cell *&cell) const;
-
-    // return OB_ERR_NULL_VALUE if got null
-    virtual int get_int(const char *name, int64_t &value) const;
-    virtual int get_uint(const char *name, uint64_t &value) const;
-    virtual int get_varchar(const char *name, common::ObString &value) const;
-    virtual int get_bool(const char *name, bool &value) const;
-    virtual int get_timestamp(const char *name, const common::ObTimeZoneInfo *tz_info, int64_t &value) const;
-
-    int64_t get_row_id() const { return row_id_; }
-    void set_row_id(const int64_t row_id) { row_id_ = row_id; }
-
-    int64_t get_cell_cnt() const { return cell_cnt_; }
-
+    using CoreTableRow::get_cell;
+    void set_row_id(int64_t row_id) { row_id_ = row_id; }
     int update_cell(const Cell &cell);
-
     DECLARE_TO_STRING;
   private:
-    int extend_cell_array(const int64_t cnt);
-
-  private:
-    bool inited_;
-    int64_t row_id_;
-    // cells are sorted by name
-    Cell *cells_;
-    int64_t cell_cnt_;
-    ObCoreTableProxy *kv_proxy_;
+    int extend_cell_array(int64_t cnt);
+    ObCoreTableProxy *kv_proxy_ = nullptr;
   };
 
   ObCoreTableProxy(const char *table_name,
@@ -218,8 +176,6 @@ public:
 
   TO_STRING_KV(K_(table_name), K_(load_for_update), K_(cur_idx), K_(all_row));
 private:
-  int store_string(const common::ObString &src, common::ObString &dest);
-
   int load(const bool for_update);
   int add_row(const int64_t row_id, const common::ObIArray<Cell> &cells);
 

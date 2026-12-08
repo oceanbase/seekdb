@@ -115,12 +115,7 @@ int ObPCVSet::inner_get_cache_obj(ObILibCacheCtx &ctx,
   }
   if (OB_FAIL(ret)) {
   } else if (need_check_gen_tbl_col_) {
-    // Check for the possibility of generated table projection column name conflicts
-    bool contain_dup_col = false;
-    if (OB_FAIL(check_raw_param_for_dup_col(pc_ctx, contain_dup_col))) {
-    } else if (contain_dup_col) {
-      ret = OB_SQL_PC_NOT_EXIST;
-    }
+    ret = OB_SQL_PC_NOT_EXIST;
   }
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(pc_ctx.sql_ctx_.schema_guard_) ||
@@ -389,45 +384,6 @@ int ObPCVSet::set_raw_param_info_if_needed(ObPlanCacheObject *cache_obj)
   return ret;
 }
 
-int ObPCVSet::check_raw_param_for_dup_col(ObPlanCacheCtx &pc_ctx, bool &contain_dup_col)
-{
-  int ret = OB_SUCCESS;
-  contain_dup_col = false;
-  if (!need_check_gen_tbl_col_) {
-    // do nothing
-  } else {
-    for (int64_t cur_idx = 0; OB_SUCC(ret) && !contain_dup_col && cur_idx < col_field_arr_.count();
-         cur_idx++) {
-      if (col_field_arr_.at(cur_idx).is_last_) {
-        // do nothing
-      } else {
-        PCColStruct &left_col_item = col_field_arr_.at(cur_idx);
-        PCColStruct &right_col_item = col_field_arr_.at(cur_idx + 1);
-        bool all_same = true;
-        ObIArray<ObPCParam *> &raw_params = pc_ctx.fp_result_.raw_params_;
-        for (int64_t i = 0; OB_SUCC(ret) && all_same && i < left_col_item.param_idxs_.count(); i++) {
-          int64_t l_idx = left_col_item.param_idxs_.at(i);
-          int64_t r_idx = right_col_item.param_idxs_.at(i);
-          if (OB_ISNULL(raw_params.at(l_idx)) ||
-              OB_ISNULL(raw_params.at(r_idx)) ||
-              OB_ISNULL(raw_params.at(l_idx)->literal_) ||
-              OB_ISNULL(raw_params.at(r_idx)->literal_)) {
-            ret = OB_INVALID_ARGUMENT;
-          } else {
-            const ObString &l_tmp_str = raw_params.at(l_idx)->literal_->source;
-            const ObString &r_tmp_str = raw_params.at(r_idx)->literal_->source;
-
-            if (0 != l_tmp_str.compare(r_tmp_str)) {
-              all_same = false;
-            }
-          }
-        } // for end
-        contain_dup_col = all_same;
-      }
-    }
-  }
-  return ret;
-}
 int ObPCVSet::check_contains_table(uint64_t db_id, common::ObString tab_name, bool &contains)
 {
   int ret = OB_SUCCESS;

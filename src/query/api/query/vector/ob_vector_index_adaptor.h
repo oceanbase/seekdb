@@ -18,6 +18,8 @@
 #ifndef OCEANBASE_QUERY_VECTOR_INDEX_ADAPTOR_H_
 #define OCEANBASE_QUERY_VECTOR_INDEX_ADAPTOR_H_
 
+#include <memory>
+#include <optional>
 #include "share/scn.h"
 #include "common/datum/ob_datum.h"
 #include "roaring/roaring64.h"
@@ -29,6 +31,7 @@
 #include "query/vector/ob_vector_index_serialize.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "query/engine/expr/ob_expr.h"
+#include "rust/vector_engine.h"
 
 
 namespace oceanbase
@@ -43,7 +46,6 @@ class ObTableScanParam;
 }
 namespace share
 {
-struct ObPluginVectorIndexTaskCtx;
 class ObVsagMemContext;
 class ObPluginVectorIndexMgr;
 
@@ -416,76 +418,122 @@ enum ObCanSkip3rdAnd4thVecIndex
   SKIPMAX
 };
 
-struct ObVectorIndexMemData
+struct ObVectorIndexMemDataBackend
 {
-  ObVectorIndexMemData()
-    : is_init_(false),
-      rb_flag_(true),
-      has_build_sq_(false),
-      vid_array_(nullptr),
-      vec_array_(nullptr),
-      extra_info_buf_(nullptr),
-      mem_data_rwlock_(),
-      bitmap_rwlock_(),
-      scn_(),
-      ref_cnt_(0),
-      vid_bound_(),
-      index_(nullptr),
-      bitmap_(nullptr),
-      mem_ctx_(nullptr),
-      last_dml_scn_(),
-      last_read_scn_(),
-      can_skip_(NOT_INITED) {}
-
-public:
-  TO_STRING_KV(K(rb_flag_), K_(is_init), K_(scn), K_(ref_cnt), K(vid_bound_.max_vid_), K(vid_bound_.min_vid_), KP_(index), KPC_(bitmap), KP_(mem_ctx));
-  void free_resource(ObIAllocator *allocator_);
-  bool is_inited() const { return is_init_; }
-  void set_inited() { is_init_ = true; }
-  void set_vid_bound(ObVidBound other) {
-    vid_bound_.max_vid_ = vid_bound_.max_vid_ > other.max_vid_ ? vid_bound_.max_vid_ : other.max_vid_;
-    vid_bound_.min_vid_ = vid_bound_.min_vid_ < other.min_vid_ ? vid_bound_.min_vid_ : other.min_vid_;
-  }
-
-  void get_read_bound_vid(int64_t &max_vid, int64_t &min_vid) {
-    int64_t mem_max_vid = ATOMIC_LOAD(&vid_bound_.max_vid_);
-    max_vid = max_vid > mem_max_vid ? max_vid : mem_max_vid;
-    int64_t mem_min_vid = ATOMIC_LOAD(&vid_bound_.min_vid_);
-    min_vid = min_vid < mem_min_vid ? min_vid : mem_min_vid;
-  }
-
-  void inc_ref()
-  {
-    ATOMIC_INC(&ref_cnt_);
-    // OB_LOG(INFO, "inc ref count", K(ref_cnt_), KP(this), KPC(this), K(lbt())); // remove later
-  }
-  bool dec_ref_and_check_release()
-  {
-    int64_t ref_count = ATOMIC_SAF(&ref_cnt_, 1);
-    // OB_LOG(INFO,"dec ref count", K(ref_count), KP(this), KPC(this), K(lbt())); // remove later
-    return (ref_count == 0);
-  }
-
-public:
-  bool is_init_;
-  bool rb_flag_;
-  bool has_build_sq_; // for hnsw+sq
-  ObVecIdxVidArray *vid_array_; // for hnsw+sq
-  ObVecIdxVecArray *vec_array_; // for hnsw+sq
-  ObVecExtraInfoBuffer *extra_info_buf_; // for hnsw+sq
   TCRWLock mem_data_rwlock_;
   TCRWLock bitmap_rwlock_;
-  SCN scn_;
-  uint64_t ref_cnt_;
-  ObVidBound vid_bound_;
-  void *index_;
-  ObVectorIndexRoaringBitMap *bitmap_;
-  ObVsagMemContext *mem_ctx_;
-  // used for memdata exchange between adaptors
+  void *index_ = nullptr;
+  ObVectorIndexRoaringBitMap *bitmap_ = nullptr;
+  ObVsagMemContext *mem_ctx_ = nullptr;
+};
 
-  SCN last_dml_scn_;
-  SCN last_read_scn_;
-  ObCanSkip3rdAnd4thVecIndex can_skip_;
+struct ObVectorIndexMemData
+{
+private:
+  rust::Box<vector_engine::VectorMemData> state_;
+
+public:
+  explicit ObVectorIndexMemData(rust::Box<vector_engine::VectorMemData> state)
+      : state_(std::move(state)),
+        mem_data_rwlock_(backend()->mem_data_rwlock_),
+        bitmap_rwlock_(backend()->bitmap_rwlock_),
+        index_(backend()->index_),
+        bitmap_(backend()->bitmap_),
+        mem_ctx_(backend()->mem_ctx_) {}
+
+  TO_STRING_KV(KP(this));
+
+  ObVectorIndexMemDataBackend *backend() const
+  {
+    return reinterpret_cast<ObVectorIndexMemDataBackend *>(state_->backend());
+  }
+  bool same_owner(const ObVectorIndexMemData *other) const
+  {
+    return OB_NOT_NULL(other) && state_->same_owner(*other->state_);
+  }
+  bool is_last_lease() const { return state_->is_last_lease(); }
+  rust::Box<vector_engine::VectorMemData> clone_lease() const { return state_->clone_mem_data(); }
+  bool is_inited() const { return state_->is_initialized(); }
+  void set_inited() { state_->mark_initialized(); }
+  void reset_index() { state_->reset_index(); }
+  bool read_base() const { return state_->read_base(); }
+  void set_read_base(bool value) { state_->set_read_base(value); }
+  bool has_build_sq() const { return state_->quantized_built(); }
+  void mark_build_sq() { state_->mark_quantized_built(); }
+  SCN scn() const { return scn_from_raw(state_->snapshot_scn()); }
+  void set_scn(const SCN &scn) { state_->set_snapshot_scn(scn.get_val_for_inner_table_field()); }
+  SCN last_dml_scn() const { return scn_from_raw(state_->last_dml_scn()); }
+  SCN last_read_scn() const { return scn_from_raw(state_->last_read_scn()); }
+  void observe_dml(const SCN &scn) { state_->observe_dml(scn.get_val_for_inner_table_field()); }
+  void observe_read(const SCN &scn) { state_->observe_read(scn.get_val_for_inner_table_field()); }
+  bool has_unread_dml() const { return state_->has_unread_dml(); }
+  void inherit_watermarks(const ObVectorIndexMemData *source)
+  {
+    state_->inherit_watermarks(*source->state_);
+  }
+  void set_vid_bound(ObVidBound other)
+  {
+    state_->update_vid_bound(other.min_vid_, other.max_vid_);
+  }
+  void get_read_bound_vid(int64_t &max_vid, int64_t &min_vid) const
+  {
+    state_->extend_read_bound(min_vid, max_vid);
+  }
+  ObCanSkip3rdAnd4thVecIndex get_can_skip() const
+  {
+    return static_cast<ObCanSkip3rdAnd4thVecIndex>(state_->read_path());
+  }
+  void set_can_skip(ObCanSkip3rdAnd4thVecIndex value)
+  {
+    state_->set_read_path(static_cast<uint8_t>(value));
+  }
+  void init_hnsw_sq() { state_->initialize_hnsw_sq(); }
+  bool hnsw_sq_inited() const { return state_->hnsw_sq_initialized(); }
+  int64_t hnsw_sq_count() const { return static_cast<int64_t>(state_->hnsw_sq_len()); }
+  void clear_hnsw_sq() { state_->clear_hnsw_sq(); }
+  auto hnsw_sq_vids() const { return state_->hnsw_sq_vids(); }
+  auto hnsw_sq_vectors() const { return state_->hnsw_sq_vectors(); }
+  auto hnsw_sq_extra_info() const { return state_->hnsw_sq_extra_info(); }
+  int append_hnsw_sq(const int64_t *vids,
+                     int64_t count,
+                     const float *vectors,
+                     int64_t dim,
+                     const char *extra_info,
+                     int64_t extra_info_size)
+  {
+    if (OB_ISNULL(vids) || OB_ISNULL(vectors) || count < 0 || dim <= 0 || extra_info_size < 0) {
+      return OB_INVALID_ARGUMENT;
+    }
+    auto vid_slice = count == 0 ? rust::Slice<const int64_t>()
+                                : rust::Slice<const int64_t>(vids, count);
+    auto vector_slice = count == 0 ? rust::Slice<const float>()
+                                   : rust::Slice<const float>(vectors, count * dim);
+    auto extra_slice = extra_info == nullptr
+                           ? rust::Slice<const uint8_t>()
+                           : rust::Slice<const uint8_t>(
+                                 reinterpret_cast<const uint8_t *>(extra_info), count * extra_info_size);
+    auto status = state_->append_hnsw_sq(
+        vid_slice, vector_slice, dim, extra_slice, extra_info_size);
+    return status.code == vector_engine::Code::Ok ? OB_SUCCESS : OB_ALLOCATE_MEMORY_FAILED;
+  }
+
+  TCRWLock &mem_data_rwlock_;
+  TCRWLock &bitmap_rwlock_;
+  void *&index_;
+  ObVectorIndexRoaringBitMap *&bitmap_;
+  ObVsagMemContext *&mem_ctx_;
+
+private:
+  static SCN scn_from_raw(uint64_t value)
+  {
+    SCN scn;
+    int ret = scn.convert_for_inner_table_field(value);
+    if (OB_UNLIKELY(OB_SUCCESS != ret)) {
+      OB_LOG_RET(WARN, ret, "invalid vector memdata SCN", K(value));
+    }
+    return scn;
+  }
+
 };
 
 struct ObVectorIndexFollowerSyncStatic
@@ -583,7 +631,7 @@ public:
   bool is_data_tablet_valid() { return data_tablet_id_.is_valid(); }
   bool is_embedded_tablet_valid() { return embedded_tablet_id_.is_valid(); }
   bool is_vid_rowkey_info_valid() { return rowkey_vid_table_id_ != OB_INVALID_ID && rowkey_vid_tablet_id_.is_valid(); }
-  bool is_need_async_optimal() { return need_be_optimized_; }
+  bool is_need_async_optimal() { return maintenance_->needs_optimization(); }
 
   ObTabletID& get_inc_tablet_id() { return inc_tablet_id_; }
   ObTabletID& get_vbitmap_tablet_id() { return vbitmap_tablet_id_; }
@@ -606,7 +654,7 @@ public:
   uint64_t get_vid_rowkey_table_id() { return vid_rowkey_table_id_; }
   void close_snap_data_rb_flag() {
     if (is_mem_data_init_atomic(VIRT_SNAP)) {
-      snap_data_->rb_flag_ = false;
+      snap_data_->set_read_base(false);
     }
   }
 
@@ -620,8 +668,6 @@ public:
   bool is_valid() { return (is_inc_tablet_valid() || is_vbitmap_tablet_valid() || is_snap_tablet_valid()) && is_data_tablet_valid(); }
   bool is_complete();
 
-  void inc_ref();
-  bool dec_ref_and_check_release();
   void inc_idle() { idle_cnt_++; }
   void reset_idle() { idle_cnt_ = 0; }
   bool is_deprecated() { return idle_cnt_ > VEC_INDEX_ADAPTER_MAX_IDLE_COUNT; }
@@ -709,9 +755,7 @@ public:
                         ObVectorQueryConditions *query_cond,
                         ObVectorQueryVidIterator *&vids_iter);
 
-  uint64_t get_all_vsag_mem_used() {
-    return ATOMIC_LOAD(all_vsag_use_mem_);
-  }
+  uint64_t get_all_vsag_mem_used();
   int get_incr_vsag_mem_hold();
   int get_snap_vsag_mem_hold();
   ObIAllocator *get_allocator() { return allocator_; }
@@ -777,27 +821,19 @@ public:
   int get_extra_info_actual_size(int64_t &extra_info_actual_size);
   bool has_doing_vector_index_task()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    bool bret = is_in_opt_task_;
-    if (!bret) {
-      is_in_opt_task_ = true;
-    }
-    return bret;
+    return !maintenance_->try_start_task();
   }
 
   int check_if_need_optimize(ObVectorQueryAdaptorResultContext *ctx = nullptr);
 
   void vector_index_task_finish()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
-    need_be_optimized_ = false;   // single thread modify need_be_optimized_
+    maintenance_->finish_index_task();
   }
 
   void vector_embedding_task_finish()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
+    maintenance_->finish_embedding_task();
   }
 
   ObString &get_snapshot_key_prefix() { return snapshot_key_prefix_; }
@@ -806,12 +842,15 @@ public:
   int copy_meta_info(ObPluginVectorIndexAdaptor &other);
   int inherit_index_id_watermarks_from(ObPluginVectorIndexAdaptor &other);
 
-  void set_reload_finish(const bool value) { reload_finish_ = value; };
-  bool get_reload_finish() { return reload_finish_; };
+  void set_reload_finish() { maintenance_->mark_reload_finished(); };
+  bool get_reload_finish() { return maintenance_->reload_finished(); };
   int get_inc_index_row_cnt(int64_t &count);
   int get_snap_index_row_cnt(int64_t &count);
   common::RWLock& get_query_lock() { return query_lock_; }
-  common::ObSpinLock& get_reload_lock() { return reload_lock_; }
+  rust::Box<vector_engine::ReloadGuard> lock_reload()
+  {
+    return vector_engine::lock_adapter_reload(*maintenance_);
+  }
   bool is_hybrid_index();
   ObString get_endpoint()
   {
@@ -859,7 +898,7 @@ public:
               K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(embedded_tablet_id),
               K_(data_table_id), K_(rowkey_vid_table_id), K_(vid_rowkey_table_id),
               K_(inc_table_id),  K_(vbitmap_table_id), K_(snapshot_table_id), K_(embedded_table_id),
-              K_(ref_cnt), K_(idle_cnt), KP_(allocator),
+              K_(idle_cnt), KP_(allocator),
               K_(index_identity), K_(follower_sync_statistics),
               K_(mem_check_cnt), K_(is_mem_limited), K_(is_need_vid));
 
@@ -905,7 +944,7 @@ private:
   bool is_sync_index();
 
 private:
-  const double_t VEC_INDEX_OPTIMIZE_RATIO = 0.2;
+  rust::Box<vector_engine::AdapterMaintenance> maintenance_ = vector_engine::new_adapter_maintenance();
   ObAdapterCreateType create_type_;
   ObVectorIndexAlgorithmType type_;
   void *algo_data_;
@@ -931,7 +970,6 @@ private:
   uint64_t rowkey_vid_table_id_;
   uint64_t vid_rowkey_table_id_;
 
-  int64_t ref_cnt_;
   int64_t idle_cnt_; // not merged cnt
   int64_t mem_check_cnt_;
   bool is_mem_limited_;
@@ -942,14 +980,9 @@ private:
 
   // statistics for judging whether need sync follower
   ObVectorIndexFollowerSyncStatic follower_sync_statistics_;
-  bool is_in_opt_task_;
-  bool need_be_optimized_;
   int64_t extra_info_column_count_;
   ObString snapshot_key_prefix_; // name rule: TabletID_SCN
-  common::ObSpinLock opt_task_lock_;
-  common::ObSpinLock reload_lock_;  // lock for reload from table
   RWLock query_lock_;// lock for async task and query
-  bool reload_finish_;
   ObCollectionMapType *sparse_vector_type_;
 
   // for vid opt
@@ -967,45 +1000,38 @@ private:
 class ObPluginVectorIndexAdapterGuard
 {
 public:
-  ObPluginVectorIndexAdapterGuard(ObPluginVectorIndexAdaptor *adapter = nullptr)
-    : adapter_(adapter)
-  {}
+  ObPluginVectorIndexAdapterGuard() = default;
+  ObPluginVectorIndexAdapterGuard(ObPluginVectorIndexAdapterGuard &&) = default;
+  ObPluginVectorIndexAdapterGuard &operator=(ObPluginVectorIndexAdapterGuard &&) = default;
+  ObPluginVectorIndexAdapterGuard(const ObPluginVectorIndexAdapterGuard &) = delete;
+  ObPluginVectorIndexAdapterGuard &operator=(const ObPluginVectorIndexAdapterGuard &) = delete;
   ~ObPluginVectorIndexAdapterGuard()
   {
-    if (is_valid()) {
-      if (adapter_->dec_ref_and_check_release()) {
-        ObIAllocator *allocator = adapter_->get_allocator();
-        if (OB_ISNULL(allocator)) {
-          const int ret = OB_ERR_UNEXPECTED;
-          OB_LOG(WARN, "null allocator", KPC(adapter_));
-        } else {
-          OB_LOG(INFO, "adatper released", KPC(adapter_), K(lbt()));
-          adapter_->~ObPluginVectorIndexAdaptor();
-          allocator->free(adapter_);
-        }
-      }
-      adapter_ = nullptr;
-    }
+    adapter_lease_.reset();
+    adapter_ = nullptr;
   }
 
   bool is_valid() { return adapter_ != nullptr; }
   ObPluginVectorIndexAdaptor* get_adatper() { return adapter_; }
-  int set_adapter(ObPluginVectorIndexAdaptor *adapter)
+  int set_lease(rust::Box<vector_engine::VectorAdapterLease> lease)
   {
     int ret = OB_SUCCESS;
-    if (is_valid()) {
+    ObPluginVectorIndexAdaptor *adapter =
+        reinterpret_cast<ObPluginVectorIndexAdaptor *>(lease->adapter());
+    if (is_valid() || OB_ISNULL(adapter)) {
       ret = OB_ERR_UNEXPECTED;
-      OB_LOG(WARN, "vector index adapter guard can only set once", KPC(adapter_), KPC(adapter));
+      OB_LOG(WARN, "invalid vector index adapter lease", KPC(adapter), KPC(adapter_));
     } else {
+      adapter_lease_.emplace(std::move(lease));
       adapter_ = adapter;
-      (void)adapter_->inc_ref();
     }
     return ret;
   }
   TO_STRING_KV(KPC_(adapter));
 
 private:
-  ObPluginVectorIndexAdaptor *adapter_;
+  std::optional<rust::Box<vector_engine::VectorAdapterLease>> adapter_lease_;
+  ObPluginVectorIndexAdaptor *adapter_ = nullptr;
 };
 
 void free_hnswsq_array_data(ObVectorIndexMemData *&memdata, ObIAllocator *allocator);

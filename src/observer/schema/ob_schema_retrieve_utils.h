@@ -71,19 +71,6 @@ public:
 };
 
 template<typename TABLE_SCHEMA>
-class ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObConstraint>
-{
-public:
-  static int64_t get_schema_id(const ObConstraint &s);
-  template<typename T>
-  static int fill_current(
-      const bool check_deleted,
-      T &result, ObConstraint &p,
-      bool &is_deleted);
-  static int add_schema(TABLE_SCHEMA &table_schema, ObConstraint &schema);
-};
-
-template<typename TABLE_SCHEMA>
 class ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObPartition>
 {
 public:
@@ -252,14 +239,6 @@ public:
  *
  ******************************************************************/
 
-  template<typename T, typename SCHEMA>
-  static int retrieve_system_variable(T &result, SCHEMA &runtime_schema);
-
-  template<typename T>
-  static int retrieve_system_variable_obj(T &result,
-             ObIAllocator &allocator,
-             ObObj &out_var_obj);
-
   //for batch table
   template<typename T, typename TABLE_SCHEMA>
   static int retrieve_table_schema(const bool check_deleted,
@@ -283,18 +262,6 @@ public:
   static int retrieve_column_schema(const bool check_deleted,
                                     T &result,
                                     common::ObArray<ObTableSchema *> &table_schema_array);
-  template<typename T>
-  static int retrieve_constraint(const bool check_deleted,
-                                 T &result,
-                                 common::ObArray<ObTableSchema *> &table_schema_array);
-
-  template<typename T>
-  static int retrieve_constraint_column_info(T &result, ObConstraint *&cst);
-
-  template<typename T>
-  static int retrieve_aux_tables(T &result,
-                                 ObIArray<ObAuxTableMetaInfo> &aux_tables);
-
   template<typename TABLE_SCHEMA, typename T>
   static int retrieve_part_info(const bool check_deleted,
                                 T &result,
@@ -321,10 +288,6 @@ public:
                                     T &result,
                                     ObTableSchema *&table_schema);
 
-  template<typename T>
-  static int retrieve_constraint(const bool check_deleted,
-                                 T &result,
-                                 ObTableSchema *&table_schema);
 
   //for ObColumnSchema ObPartition
   template<typename TABLE_SCHEMA, typename SCHEMA,  typename T>
@@ -353,12 +316,6 @@ public:
                                    T &result,
                                    TABLE_SCHEMA *&table_schema);
 
-  template<typename TABLE_SCHEMA, typename T>
-  static int retrieve_foreign_key_info(T &result, TABLE_SCHEMA &table_schema);
-
-  template<typename T>
-  static int retrieve_foreign_key_column_info(T &result, ObForeignKeyInfo &foreign_key_info);
-
   #define RETRIEVE_SCHEMA_FUNC_DECLARE(SCHEMA)                                \
     template<typename T, typename S>                                          \
     static int retrieve_##SCHEMA##_schema( \
@@ -367,36 +324,19 @@ public:
   RETRIEVE_SCHEMA_FUNC_DECLARE(user);
   RETRIEVE_SCHEMA_FUNC_DECLARE(database);
   RETRIEVE_SCHEMA_FUNC_DECLARE(outline);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(db_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(table_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(routine_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(obj_mysql_priv);
   
-  RETRIEVE_SCHEMA_FUNC_DECLARE(column_priv);
   RETRIEVE_SCHEMA_FUNC_DECLARE(package);
   RETRIEVE_SCHEMA_FUNC_DECLARE(routine);
   RETRIEVE_SCHEMA_FUNC_DECLARE(trigger);
   template<typename T>
-  static int retrieve_trigger_list(T &result, common::ObIArray<uint64_t> &trigger_list);
-  template<typename T>
   static int retrieve_routine_param_schema(T &result, common::ObIArray<ObRoutineInfo> &routine_infos);
   RETRIEVE_SCHEMA_FUNC_DECLARE(udf);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(sys_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(obj_priv);
 
-  RETRIEVE_SCHEMA_FUNC_DECLARE(mock_fk_parent_table);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(ai_model);
 
   template<typename T>
   static int retrieve_object_list(T &result, common::ObIArray<uint64_t> &trigger_list);
   template<typename T>
-  static int retrieve_mock_fk_parent_table_schema_column(T &result,
-      ObMockFKParentTableSchema &mock_fk_parent_table);
-
-  template<typename T>
   static int retrieve_recycle_object(T &result, ObIArray<ObRecycleObject> &recycle_objs);
-  template<typename T>
-  static int retrieve_schema_version(T &result, VersionHisVal &version_his_val);
 
 /**
  * start of fill schema
@@ -408,74 +348,26 @@ public:
                                       SCHEMA_TYPE &schema,    \
                                       bool &is_deleted);
   //for simple schema
-  FILL_SCHEMA_FUNC_DECLARE(user, ObSimpleUserSchema);
-  FILL_SCHEMA_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
-  FILL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  FILL_SCHEMA_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  FILL_SCHEMA_FUNC_DECLARE(package, ObSimplePackageSchema);
-  FILL_SCHEMA_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
-  FILL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
 
   //for full schema
   FILL_SCHEMA_FUNC_DECLARE(user, ObUserInfo);
   FILL_SCHEMA_FUNC_DECLARE(database, ObDatabaseSchema);
   FILL_SCHEMA_FUNC_DECLARE(outline, ObOutlineInfo);
-  FILL_SCHEMA_FUNC_DECLARE(db_priv, ObDBPriv);
-  FILL_SCHEMA_FUNC_DECLARE(table_priv, ObTablePriv);
-  FILL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
 
-  FILL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
   FILL_SCHEMA_FUNC_DECLARE(package, ObPackageInfo);
   FILL_SCHEMA_FUNC_DECLARE(routine, ObRoutineInfo);
   FILL_SCHEMA_FUNC_DECLARE(routine_param, ObRoutineParam);
   FILL_SCHEMA_FUNC_DECLARE(trigger, ObTriggerInfo);
-  FILL_SCHEMA_FUNC_DECLARE(sysvar, ObSysVarSchema);
   // link table
   FILL_SCHEMA_FUNC_DECLARE(link_table, ObTableSchema);
   FILL_SCHEMA_FUNC_DECLARE(link_column, ObColumnSchemaV2);
-  FILL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
-  template<typename T>
-  static int fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name,
-      bool &is_deleted);
-
-  template<typename T>
-  static int fill_sys_priv_schema(T &result,
-                                 ObSysPriv &schema,
-                                 bool &is_deleted,
-                                 ObRawPriv &raw_p_id,
-                                 uint64_t &option);
-
-  template<typename T>
-  static int fill_obj_priv_schema(T &result,
-                                  ObObjPriv &obj_priv,
-                                  bool &is_deleted,
-                                  ObRawObjPriv &raw_p_id,
-                                  uint64_t &option);
-
-  template<typename T>
-  static int fill_obj_mysql_priv_schema(T &result,
-                                        ObObjMysqlPriv &obj_mysql_priv,
-                                        bool &is_deleted);
-
-  template<typename T>
-  static int fill_trigger_id(T &result,
-                             uint64_t &trigger_id, bool &is_deleted);
-  template<typename T>
-  static int fill_table_schema(const bool check_deleted, T &result,
-                               ObSimpleTableSchemaV2 &table_schema, bool &is_deleted);
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,
                                ObTableSchema &table_schema, bool &is_deleted);
   template<typename T>
   static int fill_column_schema(const bool check_deleted, T &result,
-                                ObColumnSchemaV2 &column, bool &is_deleted);
-
-  template<typename T>
-  static int fill_constraint(const bool check_deleted, T &result,
-                             ObConstraint &constraint, bool &is_deleted);
-
-  template<typename T>
-  static int fill_constraint_column_info(T &result, uint64_t &column_id, bool &is_deleted);
+      ObColumnSchemaV2 &column, bool &is_deleted,
+      int (*read_defaults)(T &, ObColumnSchemaV2 &, common::ColumnType) = nullptr);
 
   template<typename T>
   static int fill_base_part_info(const bool check_deleted,
@@ -501,31 +393,6 @@ public:
                                bool &is_deleted);
 
   template<typename T>
-  static int fill_foreign_key_info(uint64_t table_id, T &result, ObForeignKeyInfo &foreign_key_info, bool &is_deleted);
-
-  template<typename T>
-  static int fill_foreign_key_column_info(T &result, int64_t &child_column_id, int64_t &parent_column_id, bool &is_deleted);
-
-  template<typename T>
-  static int retrieve_simple_foreign_key_info(T &result, ObArray<ObSimpleTableSchemaV2 *> &table_schema_array);
-
-  template<typename T>
-  static int get_foreign_key_id_and_name(T &result,
-                                         bool &is_deleted,
-                                         uint64_t &fk_id,
-                                         ObString &fk_name,
-                                         uint64_t &table_id);
-  template<typename T>
-  static int retrieve_simple_constraint_info(T &result, ObArray<ObSimpleTableSchemaV2 *> &table_schema_array);
-
-  template<typename T>
-  static int get_constraint_id_and_name(T &result,
-                                        bool &is_deleted,
-                                        uint64_t &cst_id,
-                                        ObString &cst_name,
-                                        uint64_t &table_id,
-                                        ObConstraintType &cst_type);
-  template<typename T>
   static int retrieve_role_grantee_map_schema(T &result,
       const bool is_fetch_role,
       ObArray<ObUserInfo> &user_array);
@@ -543,9 +410,6 @@ public:
   template<typename T>
   static int fill_recycle_object(T &result, ObRecycleObject &recycle_obj);
   template<typename T>
-  static int fill_schema_operation(T &result, ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
-                                   ObSchemaOperation &schema_op);
-  template<typename T>
   static T *find_table_schema(const uint64_t table_id,
                               common::ObArray<T *> &table_schema_array);
   template<typename TABLE_SCHEMA>
@@ -555,35 +419,11 @@ public:
                                        ObColumnSchemaV2 &column,
                                        const bool resolve_dependencies);
   static int add_column_to_table_schema(ObColumnSchemaV2 &column, ObTableSchema &table_schema);
-
-  template<typename T>
-  static int retrieve_table_latest_schema_versions(
-      T &result,
-      ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
+  static int fill_sys_table_lob_tid(ObTableSchema &table);
 
 private:
   template<typename T>
   static bool compare_table_id(const T *table_schema, const uint64_t table_id);
-
-  template<typename S>
-  static int push_prev_array_if_has(
-      ObIArray<S> &sys_priv_array, 
-      S &prev_priv,
-      ObPackedPrivArray &packed_grant_privs);
-
-  template<typename S>
-  static int push_prev_obj_privs_if_has(
-      ObIArray<S> &obj_priv_array, 
-      S &obj_priv,
-      ObPackedObjPriv &packed_obj_privs);
-
-  template<typename T, typename S>
-  static int retrieve_sys_priv_schema_inner(T &result,
-                                            ObIArray<S> &sys_priv_array);
-  template<typename T, typename S>
-  static int retrieve_obj_priv_schema_inner(T &result,
-      ObIArray<S> &obj_priv_array);
-  static int fill_sys_table_lob_tid(ObTableSchema &table);
 
   ObSchemaRetrieveUtils() {}
   ~ObSchemaRetrieveUtils() {}

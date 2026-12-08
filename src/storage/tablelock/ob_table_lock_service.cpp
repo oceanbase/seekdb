@@ -16,7 +16,9 @@
 
 #define USING_LOG_PREFIX TABLELOCK
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include "data_plane/tablelock/ob_table_lock.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tablelock/ob_table_lock_local_executor.h"
@@ -24,7 +26,6 @@
 #include "storage/tx/ob_trans_service.h"
 #include "storage/tablelock/ob_lock_utils.h" // ObInnerTableLockUtil
 #include "storage/tx_storage/ob_ls_service.h"
-#include "storage/tablelock/ob_table_lock_live_detector.h"
 
 namespace oceanbase
 {
@@ -220,20 +221,8 @@ int64_t ObTableLockService::ObOBJLockGarbageCollector::GARBAGE_COLLECT_TIMEOUT =
 ObTableLockService::ObOBJLockGarbageCollector::ObOBJLockGarbageCollector()
   : timer_(),
     timer_task_(*this),
-    last_success_timestamp_(0),
-    sql_proxy_(nullptr) {}
+    last_success_timestamp_(0) {}
 ObTableLockService::ObOBJLockGarbageCollector::~ObOBJLockGarbageCollector() {}
-
-int ObTableLockService::ObOBJLockGarbageCollector::init(common::ObMySQLProxy &sql_proxy)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(sql_proxy_)) {
-    ret = OB_INIT_TWICE;
-  } else {
-    sql_proxy_ = &sql_proxy;
-  }
-  return ret;
-}
 
 int ObTableLockService::ObOBJLockGarbageCollector::start()
 {
@@ -269,7 +258,6 @@ void ObTableLockService::ObOBJLockGarbageCollector::wait()
 void ObTableLockService::ObOBJLockGarbageCollector::destroy()
 {
   timer_.destroy();
-  sql_proxy_ = nullptr;
   LOG_INFO("ObTableLockService::ObOBJLockGarbageCollector destroys successfully", KPC(this));
 }
 
@@ -296,14 +284,13 @@ void ObTableLockService::ObOBJLockGarbageCollector::run_gc_once_()
 
 int ObTableLockService::ObOBJLockGarbageCollector::garbage_collect_()
 {
-  int ret = OB_SUCCESS;
   if (!timer_.inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObTableLockDetector::do_detect_and_clear(*sql_proxy_))) {
+    return OB_NOT_INIT;
   }
-  return ret;
+  return table_access::maintain_object_locks(
+      ObTimeUtility::current_time(),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC));
 }
 
 void ObTableLockService::ObOBJLockGarbageCollector::check_and_report_timeout_()
@@ -391,25 +378,29 @@ int ObTableLockService::server_module_init(
   return lock_service->init(session_service);
 }
 
+int ObTableLockService::server_module_init(ObTableLockService *&lock_service)
+{
+  return lock_service->init_(nullptr);
+}
+
 int ObTableLockService::init(
     query::ObIDeadlockSessionService &session_service)
+{
+  return init_(&session_service);
+}
+
+int ObTableLockService::init_(query::ObIDeadlockSessionService *session_service)
 {
   int ret = OB_SUCCESS;
 
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!GCTX.self_addr().is_valid()) ||
-             OB_ISNULL(GCTX.sql_proxy_)) {
+  } else if (OB_UNLIKELY(!GCTX.self_addr().is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(ret), K(GCTX.self_addr()),
-             KP(GCTX.sql_proxy_));
+    LOG_WARN("invalid argument", K(ret), K(GCTX.self_addr()));
   } else {
-    sql_proxy_ = GCTX.sql_proxy_;
-    if (OB_FAIL(obj_lock_garbage_collector_.init(*sql_proxy_))) {
-    } else {
-      session_service_ = &session_service;
-      is_inited_ = true;
-    }
+    session_service_ = session_service;
+    is_inited_ = true;
   }
 
   if (OB_FAIL(ret)) {
@@ -438,7 +429,6 @@ void ObTableLockService::wait()
 void ObTableLockService::destroy()
 {
   obj_lock_garbage_collector_.destroy();
-  sql_proxy_ = nullptr;
   session_service_ = nullptr;
   is_inited_ = false;
 }
@@ -1150,16 +1140,12 @@ int ObTableLockService::batch_pre_check_lock_(ObTableLockCtx &ctx,
 
 int ObTableLockService::deal_with_deadlock_(ObTableLockCtx &ctx)
 {
-  int ret = OB_SUCCESS;
-  const uint32_t sess_id = ctx.tx_desc_->get_session_id();
-  if (OB_ISNULL(session_service_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = ObTransDeadlockDetectorAdapter::kill_tx(*session_service_, sess_id);
+  // This lock task selected its own transaction as the victim and still
+  // owns the descriptor. A Rust connection consumes the lock error directly.
+  if (session_service_ == nullptr) {
+    return data_plane::abort_transaction_for_error(*ctx.tx_desc_, OB_DEAD_LOCK);
   }
-  if (!OB_SUCC(ret)) {
-  }
-  return ret;
+  return ObTransDeadlockDetectorAdapter::kill_tx(*session_service_, ctx.tx_desc_->get_session_id());
 }
 
 int ObTableLockService::get_table_partition_level_(const ObTableID table_id,
@@ -1171,7 +1157,6 @@ int ObTableLockService::get_table_partition_level_(const ObTableID table_id,
 
   if (OB_FAIL(ObSchemaUtils::get_latest_table_schema(
       GCTX.schema_service_,
-      *sql_proxy_,
       allocator,
       table_id,
       table_schema))) {
@@ -1926,7 +1911,7 @@ int ObTableLockService::get_table_schema_(const ObTableLockCtx &ctx,
   if (OB_UNLIKELY(ctx.is_alone_tablet_lock_task() || ctx.is_obj_lock_task())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObSchemaUtils::get_latest_table_schema(
-               GCTX.schema_service_, *sql_proxy_, allocator, ctx.table_id_, table_schema))) {
+               GCTX.schema_service_, allocator, ctx.table_id_, table_schema))) {
     if (OB_TABLE_NOT_EXIST == ret) {
       LOG_INFO("table not exist, check whether it meets expectations", K(ret), K(ctx));
     } else {

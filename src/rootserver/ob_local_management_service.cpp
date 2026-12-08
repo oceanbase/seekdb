@@ -16,8 +16,11 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "share/schema/ddl_operation_version.h"
 #include "rust/config.h"
+#include "rust/native_sql.h"
 #include <inttypes.h>
+#include <new>
 #include "share/config/ob_config_helper.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_local_management_service.h"
@@ -27,12 +30,16 @@
 #include "share/ob_server_struct.h"
 #include "share/rc/ob_server_runtime.h"
 
-#include "share/ob_global_stat_proxy.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_share_util.h"
+#include "lib/worker.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_version_parser.h"
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "rootserver/ob_bootstrap.h"
+#include "share/ob_schema_status_proxy.h"
+#include "rust/table_access.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "rootserver/ob_ddl_operator.h"
 #include "rootserver/ob_partition_exchange.h"
 #include "rootserver/ob_index_builder.h"
@@ -52,7 +59,6 @@
 #include "rootserver/ddl/ob_create_view_helper.h"  // ObCreateViewHelper
 #include "pl_ddl/ob_pl_ddl_service.h"
 #include "rootserver/ob_ai_model_ddl_service.h"
-#include "rootserver/graph_ddl_service.h"
 #include "lib/utility/ob_print_utils.h"     // databuff_printf
 #include "share/ob_ex_rpc.h"
 
@@ -88,12 +94,8 @@ ObLocalManagementService::ObLocalManagementService()
     root_minor_freeze_(),
     ddl_service_(),
     bootstrap_lock_(),
-    load_ddl_task_timer_(),
     deadlock_event_clear_task_timer_(),
-    purge_recyclebin_task_timer_(),
-    load_ddl_task_(*this),
     deadlock_event_clear_task_(*this),
-    purge_recyclebin_task_(*this),
     snapshot_manager_(),
     baseline_schema_version_(0),
     max_id_cache_mgr_()
@@ -139,13 +141,9 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
     need_bootstrap_ = need_bootstrap;
   }
 
-  if (FAILEDx(load_ddl_task_timer_.init("LocalLoadDDL", ObMemAttr("LocalLoadDDL")))) {
-    FLOG_WARN("init local load ddl task timer failed", KR(ret));
-  } else if (OB_FAIL(deadlock_event_clear_task_timer_.init(
+  if (FAILEDx(deadlock_event_clear_task_timer_.init(
                  "LocalDlkClear", ObMemAttr("LocalDlkClear")))) {
     FLOG_WARN("init local deadlock event clear task timer failed", KR(ret));
-  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle", ObMemAttr("LocalRecycle")))) {
-    FLOG_WARN("init local purge recyclebin task timer failed", KR(ret));
   } else if (OB_FAIL(root_minor_freeze_.init())) {
     // init root minor freeze
     FLOG_WARN("init root_minor_freeze_ failed", KR(ret));
@@ -153,8 +151,7 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
                                        snapshot_manager_, runtime_ddl_service_))) {
     // init ddl service
     FLOG_WARN("init ddl_service_ failed", KR(ret));
-  } else if (OB_FAIL(runtime_ddl_service_.init(ddl_service_,
-          sql_proxy_, *schema_service))) {
+  } else if (OB_FAIL(runtime_ddl_service_.init(*schema_service))) {
     // Initialize the server runtime DDL service.
     FLOG_WARN("init runtime_ddl_service_ failed", KR(ret));
   } else if (OB_FAIL(snapshot_manager_.init(self_addr_))) {
@@ -185,9 +182,7 @@ void ObLocalManagementService::destroy()
     }
   }
 
-  load_ddl_task_timer_.destroy();
   deadlock_event_clear_task_timer_.destroy();
-  purge_recyclebin_task_timer_.destroy();
   FLOG_INFO("task timer destroy");
 
   if (OB_SUCC(ret)) {
@@ -214,12 +209,8 @@ int ObLocalManagementService::start_service()
   } else {
     service_started_ = true;
     runtime_ddl_service_.restart();
-    if (OB_FAIL(load_ddl_task_timer_.start())) {
-      FLOG_WARN("load ddl task timer start failed", KR(ret));
-    } else if (OB_FAIL(deadlock_event_clear_task_timer_.start())) {
+    if (OB_FAIL(deadlock_event_clear_task_timer_.start())) {
       FLOG_WARN("event table clear task timer start failed", KR(ret));
-    } else if (OB_FAIL(purge_recyclebin_task_timer_.start())) {
-      FLOG_WARN("purge recyclebin task timer start failed", KR(ret));
     }
   }
 
@@ -299,9 +290,7 @@ int ObLocalManagementService::stop()
       FLOG_INFO("minor freeze stop");
     }
     if (OB_SUCC(ret)) {
-      load_ddl_task_timer_.stop();
       deadlock_event_clear_task_timer_.stop();
-      purge_recyclebin_task_timer_.stop();
       FLOG_INFO("task timer stop");
       max_id_cache_mgr_.reset();
       FLOG_INFO("max id cache mgr reset");
@@ -319,9 +308,7 @@ void ObLocalManagementService::wait()
   FLOG_INFO("wait local management services begin");
   int64_t start_time = ObTimeUtility::current_time();
   FLOG_INFO("start to wait all thread exit");
-  if (load_ddl_task_timer_.inited()) { load_ddl_task_timer_.wait(); }
   if (deadlock_event_clear_task_timer_.inited()) { deadlock_event_clear_task_timer_.wait(); }
-  if (purge_recyclebin_task_timer_.inited()) { purge_recyclebin_task_timer_.wait(); }
   FLOG_INFO("task timer exit success");
   THE_ADMIN_JOB_TABLE.reset_max_job_id();
   int64_t cost = ObTimeUtility::current_time() - start_time;
@@ -342,42 +329,8 @@ int ObLocalManagementService::submit_ddl_local_build_task(ObAsyncTask &task)
   return ret;
 }
 
-int ObLocalManagementService::schedule_recyclebin_task(int64_t delay)
-{
-  int ret = OB_SUCCESS;
-  const bool did_repeat = false;
-
-  if (OB_FAIL(purge_recyclebin_task_timer_.schedule(
-              purge_recyclebin_task_, delay, did_repeat))) {
-    if (OB_CANCELED != ret) {
-      LOG_ERROR("schedule purge recyclebin task failed", KR(ret), K(delay), K(did_repeat));
-    } else {
-    }
-  }
-
-  return ret;
-}
-
-int ObLocalManagementService::schedule_load_ddl_task()
-{
-  int ret = OB_SUCCESS;
-  const bool did_repeat = true;
-  bool task_exist = false;
-  const int64_t delay = 5L * 1000L * 1000L; //5s
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (FALSE_IT(task_exist = load_ddl_task_timer_.task_exist(load_ddl_task_))) {
-  } else if (task_exist) {
-    // ignore error
-  } else if (OB_FAIL(load_ddl_task_timer_.schedule(load_ddl_task_, delay, did_repeat))) {
-  } else {
-    LOG_INFO("succeed to add load ddl task");
-  }
-  return ret;
-}
-
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::execute_bootstrap()
+int ObLocalManagementService::execute_bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
   int ret = OB_SUCCESS;
   BOOTSTRAP_LOG(INFO, "STEP_1.1:execute_bootstrap start to executor.");
@@ -387,45 +340,30 @@ int ObLocalManagementService::execute_bootstrap()
                   "cluster bootstrap begin.");
   if (!inited_) {
     ret = OB_NOT_INIT;
-  } else if (!sql_proxy_.is_inited() || !service_started_) {
+  } else if (!service_started_) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     FLOG_INFO("try to get local-service lock in execute_bootstrap");
     ObLatchWGuard guard(bootstrap_lock_, ObLatchIds::RS_BOOTSTRAP_LOCK);
     FLOG_INFO("success to get local-service lock in execute_bootstrap");
     ObBootstrap bootstrap(ddl_service_, runtime_ddl_service_);
-    if (OB_FAIL(bootstrap.execute_bootstrap())) {
+    share::DdlJournalVersions operation_versions;
+    if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions, variables))) {
     }
 
     BOOTSTRAP_LOG(INFO, "start local services");
-    ObGlobalStatProxy global_proxy(sql_proxy_);
     ObArray<ObAddr> self_addr;
     if (OB_FAIL(ret)) {
-      // load all sys packages after local schema and DDL services are ready
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
     } else if (OB_FAIL(check_ddl_allowed())) {
-    } else if (OB_FAIL(local_command_service_->load_all_system_packages())) {
-    } else if (OB_FAIL(finish_bootstrap())) {
+    } else if (OB_FAIL(finish_bootstrap(operation_versions))) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
-    } else if (OB_FAIL(global_proxy.get_baseline_schema_version(
-                       baseline_schema_version_))) {
+    } else if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {
     } else if (OB_FAIL(set_config_after_bootstrap_())) {
     }
     if (OB_SUCC(ret)) {
-      char data_format_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
-      const uint64_t current_data_version = DATA_CURRENT_VERSION;
-      char build_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
-      if (OB_INVALID_INDEX == ObVersionParser::print_version_str(
-          data_format_version, OB_SERVER_VERSION_LENGTH, current_data_version)) {
-         ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(local_command_service_->get_build_version(
-                     build_version, sizeof(build_version)))) {
-      } else {
-        MANAGEMENT_EVENT_ADD("BOOTSTRAP", "BOOTSTRAP_SUCCESS",
-                               "data_format_version", data_format_version,
-                               "build_version", build_version);
-      }
+      ret = record_bootstrap_success();
     }
 
     //clear bootstrap flag, regardless failure or success
@@ -448,41 +386,18 @@ int ObLocalManagementService::execute_bootstrap()
   return ret;
 }
 
-int ObLocalManagementService::check_config_result(const char *name, const char* value)
+int ObLocalManagementService::record_bootstrap_success()
 {
   int ret = OB_SUCCESS;
-  const int64_t start = ObTimeUtility::current_time();
-  const uint64_t DEFAULT_WAIT_US = 120 * 1000 * 1000L; //120s
-  int64_t timeout = DEFAULT_WAIT_US;
-  if (INT64_MAX != THIS_WORKER.get_timeout_ts()) {
-    timeout = MAX(DEFAULT_WAIT_US, THIS_WORKER.get_timeout_remain());
-  }
-  ObSqlString sql;
-  HEAP_VAR(ObMySQLProxy::MySQLResult, res) {
-    common::sqlclient::ObMySQLResult *result = NULL;
-    if (OB_FAIL(sql.assign_fmt("SELECT count(*) as count FROM %s "
-                               "WHERE name = '%s' and value != '%s'",
-                               "__all_virtual_parameter_stat", name, value))) {
-    }
-    while(OB_SUCC(ret) || OB_ERR_WAIT_REMOTE_SCHEMA_REFRESH == ret /* remote schema not ready, return -4029 on remote */) {
-      if (ObTimeUtility::current_time() - start > timeout) {
-        ret = OB_TIMEOUT;
-        LOG_WARN("sync config info use too much time", K(ret), K(name), K(value),
-                 "cost_us", ObTimeUtility::current_time() - start);
-      } else {
-        if (OB_FAIL(sql_proxy_.read(res, sql.ptr()))) {
-        } else if (NULL == (result = res.get_result())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(result->next())) {
-        } else {
-          int32_t count = OB_INVALID_COUNT;
-          EXTRACT_INT_FIELD_MYSQL(*result, "count", count, int32_t);
-          if (OB_SUCC(ret)) {
-            if (count == 0) { break; }
-          }
-        }
-      }
-    } // while end
+  char data_format_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
+  char build_version[OB_SERVER_VERSION_LENGTH] = {'\0'};
+  if (OB_INVALID_INDEX == ObVersionParser::print_version_str(
+      data_format_version, OB_SERVER_VERSION_LENGTH, DATA_CURRENT_VERSION)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(local_command_service_->get_build_version(build_version, sizeof(build_version)))) {
+  } else {
+    MANAGEMENT_EVENT_ADD("BOOTSTRAP", "BOOTSTRAP_SUCCESS",
+                        "data_format_version", data_format_version, "build_version", build_version);
   }
   return ret;
 }
@@ -499,53 +414,30 @@ int ObLocalManagementService::check_ddl_allowed()
 int ObLocalManagementService::update_baseline_schema_version()
 {
   int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
   int64_t baseline_schema_version = OB_INVALID_VERSION;
   if (!inited_) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(trans.start(&sql_proxy_))) {
   } else if (OB_FAIL(ddl_service_.get_schema_service().
                      get_runtime_refreshed_schema_version(baseline_schema_version))) {
-  } else {
-    ObGlobalStatProxy proxy(trans);
-    if (OB_FAIL(proxy.set_baseline_schema_version(baseline_schema_version))) {
-    }
-  }
-  int temp_ret = OB_SUCCESS;
-  if (!trans.is_started()) {
-  } else if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCCESS == ret))) {
-    LOG_ERROR("trans end failed", "commit", OB_SUCCESS == ret, K(temp_ret));
-    ret = (OB_SUCCESS == ret) ? temp_ret : ret;
+  } else if (OB_FAIL(advance_baseline_schema_version(baseline_schema_version))) {
   }
   return ret;
 }
 
-int ObLocalManagementService::finish_bootstrap()
+int ObLocalManagementService::finish_bootstrap(const share::DdlJournalVersions &operation_versions)
 {
   int ret = OB_SUCCESS;
+  int64_t version = OB_INVALID_VERSION;
   if (!inited_) {
     ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ddl_service_.get_schema_service().gen_new_schema_version(version))) {
+  } else if (version == OB_INVALID_VERSION) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(TSILastOper::record(version))) {
+  } else if (OB_FAIL(table_access::record_bootstrap_completion(version, operation_versions.data, operation_versions.index))) {
+  } else if (OB_FAIL(ddl_service_.refresh_schema())) {
   } else {
-    int64_t new_schema_version = OB_INVALID_VERSION;
-    ObMultiVersionSchemaService &multi_schema_service = ddl_service_.get_schema_service();
-    share::schema::ObSchemaService *tmp_schema_service = multi_schema_service.get_schema_service();
-    if (OB_ISNULL(tmp_schema_service)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObMySQLProxy &sql_proxy = ddl_service_.get_sql_proxy();
-      share::schema::ObDDLSqlService ddl_sql_service(*tmp_schema_service);
-      share::schema::ObSchemaOperation schema_operation;
-      schema_operation.op_type_ = share::schema::OB_DDL_FINISH_BOOTSTRAP;
-      if (OB_FAIL(multi_schema_service.gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(ddl_sql_service.log_nop_operation(schema_operation,
-                                                           new_schema_version,
-                                                           schema_operation.ddl_stmt_str_,
-                                                           sql_proxy))) {
-      } else if (OB_FAIL(ddl_service_.refresh_schema())) {
-      } else {
-        LOG_INFO("finish bootstrap", K(ret), K(new_schema_version));
-      }
-    }
+    LOG_INFO("finish bootstrap", K(version));
   }
   return ret;
 }
@@ -1548,12 +1440,7 @@ int ObLocalManagementService::start_local_services_()
     FLOG_INFO("success to refresh schema", K(load_frozen_status));
   }
 
-  // start timer tasks
-  if (FAILEDx(start_timer_tasks())) {
-    FLOG_WARN("start timer tasks failed", KR(ret));
-  } else {
-    FLOG_INFO("success to start timer tasks");
-  }
+  // The Rust service schedules deadlock history cleanup on this local store.
 
   // Schema refresh trigger is now managed by the server module lifecycle.
   // It starts with the server runtime and follows the database role when refreshing schema.
@@ -1565,10 +1452,6 @@ int ObLocalManagementService::start_local_services_()
     FLOG_INFO("success to start ddl service", KR(ret));
   }
 
-  if (FAILEDx(retire_obsolete_io_tables_())) {
-    FLOG_WARN("failed to retire obsolete IO tables", KR(ret));
-  }
-
   if (FAILEDx(max_id_cache_mgr_.init(&sql_proxy_))) {
     FLOG_WARN("max id cache mgr start failed", KR(ret));
   } else {
@@ -1576,8 +1459,7 @@ int ObLocalManagementService::start_local_services_()
   }
 
   if (OB_SUCC(ret)) {
-    ObGlobalStatProxy global_proxy(sql_proxy_);
-    if (OB_FAIL(global_proxy.get_baseline_schema_version(baseline_schema_version_))) {
+    if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {
     }
   }
 
@@ -1588,74 +1470,6 @@ int ObLocalManagementService::start_local_services_()
   }
 
   FLOG_INFO("finish starting local services", KR(ret));
-  return ret;
-}
-
-int ObLocalManagementService::retire_obsolete_io_tables_()
-{
-  int ret = OB_SUCCESS;
-  bool write_enabled = false;
-  if (OB_FAIL(share::ObShareUtil::is_server_write_enabled(write_enabled))) {
-  } else if (!write_enabled) {
-  } else if (OB_ISNULL(schema_service_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    struct RetiredTable {
-      uint64_t id;
-      const char *name;
-      const ObTableSchema *schema = nullptr;
-    };
-    RetiredTable tables[] = {
-      {11113, "__all_virtual_io_calibration_status"},
-      {11114, "__all_virtual_io_benchmark"}};
-    ObSchemaGetterGuard schema_guard;
-    bool has_obsolete_table = false;
-    if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(tables); ++i) {
-      if (OB_FAIL(schema_guard.get_table_schema(tables[i].id, tables[i].schema))) {
-      } else if (nullptr != tables[i].schema) {
-        const ObTableSchema &table = *tables[i].schema;
-        if (table.get_table_id() != tables[i].id
-            || table.get_database_id() != OB_SYS_DATABASE_ID
-            || !table.is_vir_table()
-            || table.get_table_name_str() != ObString::make_string(tables[i].name)) {
-          ret = OB_SCHEMA_ERROR;
-          LOG_WARN("obsolete IO table identity mismatch", KR(ret), K(table));
-        } else {
-          has_obsolete_table = true;
-        }
-      }
-    }
-    if (OB_SUCC(ret) && has_obsolete_table) {
-      ObMySQLTransaction trans;
-      ObDDLOperator ddl_operator(*schema_service_, sql_proxy_);
-      if (OB_FAIL(trans.start(&sql_proxy_))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(tables); ++i) {
-          if (nullptr != tables[i].schema
-              && OB_FAIL(ddl_operator.drop_table_for_not_dropped_schema(*tables[i].schema, trans))) {
-            LOG_WARN("failed to retire obsolete IO table", KR(ret), K(tables[i].id));
-          }
-        }
-        const int end_ret = trans.end(OB_SUCC(ret));
-        if (OB_SUCCESS != end_ret) {
-          LOG_WARN("failed to end obsolete IO table retirement transaction", KR(ret), K(end_ret));
-          if (OB_SUCC(ret)) {
-            ret = end_ret;
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        int64_t published_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(ddl_service_.publish_schema_and_get_schema_version(published_schema_version))) {
-          LOG_WARN("failed to publish obsolete IO table retirement", KR(ret));
-        } else {
-          LOG_INFO("retired obsolete IO tables", K(published_schema_version));
-        }
-      }
-    }
-  }
   return ret;
 }
 
@@ -1699,11 +1513,6 @@ int ObLocalManagementService::start_timer_tasks()
     }
   }
 
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(schedule_load_ddl_task())) {
-    }
-  }
-
   LOG_INFO("start all timer tasks finish", K(ret));
   return ret;
 }
@@ -1714,9 +1523,7 @@ int ObLocalManagementService::stop_timer_tasks()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-    load_ddl_task_timer_.cancel(load_ddl_task_);
     deadlock_event_clear_task_timer_.cancel(deadlock_event_clear_task_);
-    purge_recyclebin_task_timer_.cancel(purge_recyclebin_task_);
   }
 
   //stop other timer tasks here
@@ -2041,22 +1848,6 @@ int ObLocalManagementService::drop_trigger(const obcall::ObDropTriggerArg &arg)
 ////////////////////////////////////////////////////////////////
 // system admin command (alter system ...)
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::init_sys_admin_ctx(ObSystemAdminCtx &ctx)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    ctx.sql_proxy_ = &sql_proxy_;
-    ctx.schema_service_ = schema_service_;
-    ctx.ddl_service_ = &ddl_service_;
-    ctx.config_mgr_ = config_mgr_;
-    ctx.local_management_service_ = this;
-    ctx.inited_ = true;
-  }
-  return ret;
-}
-
 int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
 {
   int ret = OB_SUCCESS;
@@ -2064,21 +1855,15 @@ int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
     ret = OB_NOT_INIT;
   } else if (!arg.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(config_mgr_)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(set_config_lock_.wrlock(ObLatchIds::CONFIG_LOCK, THIS_WORKER.get_timeout_ts()))) {
   } else {
-    ObSystemAdminCtx ctx;
-    if (OB_FAIL(init_sys_admin_ctx(ctx))) {
-    } else {
-      bool lock_succ = false;
-      ObAdminSetConfig admin_util(ctx);
-      if (OB_FAIL(set_config_lock_.wrlock(ObLatchIds::CONFIG_LOCK, THIS_WORKER.get_timeout_ts()))) {
-      } else if (FALSE_IT(lock_succ = true)) {
-      } else if (OB_FAIL(admin_util.execute(arg))) {
-      }
-      if (lock_succ) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(set_config_lock_.unlock())) {
-        }
-      }
+    ObAdminSetConfig admin_util(*this, *config_mgr_);
+    ret = admin_util.execute(arg);
+    const int unlock_ret = set_config_lock_.unlock();
+    if (unlock_ret != OB_SUCCESS) {
+      LOG_ERROR("failed to unlock configuration after update", K(unlock_ret));
     }
   }
   // Add event one by one if more than one parameters are set
@@ -2129,19 +1914,6 @@ bool ObLocalManagementService::check_config(const char *name, const char *value,
     LOG_WARN_RET(OB_NOT_INIT, "service not init");
   }
   return bret;
-}
-
-ObLocalManagementService::ObLoadDDLTask::ObLoadDDLTask(ObLocalManagementService &local_management_service)
-  : local_management_service_(local_management_service)
-{}
-
-void ObLocalManagementService::ObLoadDDLTask::runTimerTask()
-{
-  int ret = ObSysDDLSchedulerUtil::recover_task();
-  if (OB_FAIL(ret)) {
-  } else {
-    local_management_service_.load_ddl_task_timer_.cancel(*this);
-  }
 }
 
 int ObLocalManagementService::table_allow_ddl_operation(const obcall::ObAlterTableArg &arg)
@@ -2470,28 +2242,23 @@ int ObLocalManagementService::cancel_ddl_task(const ObCancelDDLTaskArg &arg)
 
 int ObLocalManagementService::set_config_after_bootstrap_()
 {
-  // Configuration is applied by the local management service before bootstrap completes.
   int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  ObSqlString sql;
-
-  const char* configs[][2] = {
+  ObAdminSetConfigArg arg;
+  static constexpr const char *settings[][2] = {
     {"enable_record_trace_log", "false"},
     {"_bloom_filter_ratio", "3"},
-    {"_enable_mysql_compatible_dates", "true"}
+    {"_enable_mysql_compatible_dates", "true"},
   };
-  if (OB_FAIL(sql.assign("ALTER SYSTEM SET"))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(configs); i++) {
-      if (OB_FAIL(sql.append_fmt("%c %s = %s", (i == 0 ? ' ' : ','), configs[i][0], configs[i][1]))) {
+  HEAP_VAR(ObAdminSetConfigItem, item) {
+    for (const auto &setting : settings) {
+      if (OB_FAIL(item.name_.assign(setting[0])) ||
+          OB_FAIL(item.value_.assign(setting[1])) ||
+          OB_FAIL(arg.items_.push_back(item))) {
+        break;
       }
     }
-    if (FAILEDx(sql_proxy_.write(sql.ptr(), affected_rows))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(configs); i++) {
-        if (OB_FAIL(check_config_result(configs[i][0], configs[i][1]))) {
-        }
-      }
+    if (OB_SUCC(ret)) {
+      ret = admin_set_config(arg);
     }
   }
   return ret;
@@ -2548,20 +2315,6 @@ int ObLocalManagementService::start_ddl_service_()
     }
   }
   return ret;
-}
-
-int ObLocalManagementService::create_property_graph(const GraphSchema &definition,
-                                                      const ObString &ddl)
-{
-  GraphDDLService service(ddl_service_);
-  return inited_ ? service.create_graph(definition, ddl) : OB_NOT_INIT;
-}
-
-int ObLocalManagementService::drop_property_graph(uint64_t database_id, const ObString &name,
-                                                  bool if_exists, const ObString &ddl)
-{
-  GraphDDLService service(ddl_service_);
-  return inited_ ? service.drop_graph(database_id, name, if_exists, ddl) : OB_NOT_INIT;
 }
 
 int ObLocalManagementService::create_ai_model(const obcall::ObCreateAiModelArg &arg)
@@ -2708,3 +2461,37 @@ int load_idempotent_ddl_tablet_slice_counts(
 
 } // namespace data_plane
 } // namespace oceanbase
+
+namespace oceanbase::sql::binding
+{
+DdlSerialization::~DdlSerialization()
+{
+  share::local_ddl_serial_mutex().unlock();
+}
+
+std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
+    int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept
+{
+  using namespace common;
+  code = share::local_ddl_serial_mutex().lock(lib::Worker::deadline_for_thread());
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  }
+  auto lease = std::unique_ptr<DdlSerialization>(new (std::nothrow) DdlSerialization());
+  if (lease == nullptr) {
+    share::local_ddl_serial_mutex().unlock();
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  code = physical_schema_version(cached_version);
+  if (code == OB_SUCCESS) {
+    ObTimeoutCtx timeout;
+    code = share::ObShareUtil::get_rs_default_timeout_ctx(timeout);
+    if (code == OB_SUCCESS) {
+      deadline = timeout.get_abs_timeout();
+    }
+  }
+  return lease;
+}
+
+} // namespace oceanbase::sql::binding

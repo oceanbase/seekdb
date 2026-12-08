@@ -90,8 +90,6 @@ public:
                 common::ObMySQLProxy &sql_proxy);
   virtual ~ObDDLOperator();
 
-  virtual int initialize_runtime_schema(share::schema::ObServerRuntimeSchema &runtime_schema);
-
   virtual int replace_sys_variable(share::schema::ObSysVariableSchema &sys_variable_schema,
                                    const int64_t schema_version,
                                    common::ObMySQLTransaction &trans,
@@ -368,10 +366,6 @@ public:
   virtual int fetch_expire_recycle_objects(const int64_t expire_time,
       common::ObIArray<share::schema::ObRecycleObject> &recycle_objs);
 
-  virtual int init_runtime_schemas(
-      const share::schema::ObServerRuntimeSchema &runtime_schema,
-      const share::schema::ObSysVariableSchema &sys_variable,
-      common::ObMySQLTransaction &trans);
   virtual int rename_table(const share::schema::ObTableSchema &table_schema,
                            const common::ObString &new_table_name,
                            const uint64_t new_db_id,
@@ -643,23 +637,6 @@ public:
       share::ObRawObjPrivArray &new_obj_priv_array);
 
 private:
-  virtual int init_runtime_database(const share::schema::ObServerRuntimeSchema &runtime_schema,
-                                   const common::ObString &db_name,
-                                   const uint64_t pure_db_id,
-                                   const common::ObString &db_comment,
-                                   common::ObMySQLTransaction &trans);
-  virtual int init_runtime_databases(const share::schema::ObServerRuntimeSchema &runtime_schema,
-                                    common::ObMySQLTransaction &trans);
-  virtual int init_runtime_user(const common::ObString &user_name,
-                               const common::ObString &pwd_raw,
-                               const uint64_t pure_user_id,
-                               const common::ObString &user_comment,
-                               common::ObMySQLTransaction &trans,
-                               const bool set_locked = false,
-                               const bool is_user = true);
-  virtual int init_runtime_users(common::ObMySQLTransaction &trans);
-  virtual int init_freeze_info(common::ObMySQLTransaction &trans);
-  virtual int init_srs(common::ObMySQLTransaction &trans);
   int update_table_version_of_db(const share::schema::ObDatabaseSchema &database_schema,
                                  common::ObMySQLTransaction &trans);
 
@@ -747,8 +724,6 @@ private:
       ObIArray<share::ObPackedObjPriv> &new_packed_privs_array,
       ObIArray<bool> &is_all);
 
-  int init_runtime_optimizer_stats_info(const share::schema::ObSysVariableSchema &sys_variable,
-                                       ObMySQLTransaction &trans);
 
 private:
   static const int64_t ENCRYPT_KEY_LENGTH = 15;

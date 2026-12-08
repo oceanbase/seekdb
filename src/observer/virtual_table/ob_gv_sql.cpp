@@ -652,7 +652,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->get_outline_state().outline_version_.version_);
+        cells[i].set_int(plan->stat_.outline_version_);
       } else if (NULL != pl_object) {
         cells[i].set_int(pl_object->get_stat().outline_version_.version_);
       } else {
@@ -664,7 +664,7 @@ int ObGVSql::fill_cells(const ObILibCacheObject *cache_obj, const ObPlanCache &p
       if (!cache_stat_updated) {
         cells[i].set_null();
       } else if (cache_obj->is_sql_crsr()) {
-        cells[i].set_int(plan->get_outline_state().outline_version_.object_id_);
+        cells[i].set_int(plan->stat_.outline_id_);
       } else if (NULL != pl_object) {
         cells[i].set_int(pl_object->get_stat().outline_version_.object_id_);
       } else {

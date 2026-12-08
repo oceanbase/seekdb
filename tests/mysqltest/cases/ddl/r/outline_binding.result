@@ -1,0 +1,30 @@
+CREATE TABLE outline_binding_table (id INT PRIMARY KEY, b INT, KEY ob_outline_index(b));
+INSERT INTO outline_binding_table VALUES (1, 2);
+CREATE OUTLINE outline_binding_query ON SELECT /*+ INDEX(outline_binding_table ob_outline_index) */ id FROM outline_binding_table WHERE b = 2;
+SELECT COUNT(*) AS stored_query FROM oceanbase.DBA_OB_OUTLINES WHERE outline_name = 'outline_binding_query' AND sql_text LIKE '%outline_binding_table%';
+stored_query
+1
+CREATE OUTLINE outline_binding_query ON SELECT id FROM outline_binding_table WHERE b = 2;
+ERROR HY000: Outline 'outline_binding_query' already exists
+CREATE OUTLINE outline_binding_mismatch ON SELECT id FROM outline_binding_table TO SELECT b FROM outline_binding_table;
+ERROR HY000: invalid outline ,error info:signature derived from on_clause is not same as signature derived from to_clause
+CREATE OUTLINE outline_binding_parameter ON SELECT id FROM outline_binding_table WHERE b = ?;
+ERROR HY000: invalid outline ,error info:sql text should have no ?
+CREATE OUTLINE outline_binding_bad_hint ON '6F85AFBFA98A19D78AB7FD9D46ED3C0C' USING HINT /*+ unknown_outlining_hint */;
+ERROR HY000: invalid outline ,error info:Hint is not correct, please check
+CREATE FORMAT OUTLINE outline_binding_id ON '6F85AFBFA98A19D78AB7FD9D46ED3C0C' USING HINT /*+ INDEX(outline_binding_table ob_outline_index) */;
+ALTER OUTLINE outline_binding_query ADD SELECT /*+ INDEX(outline_binding_table PRIMARY) */ id FROM outline_binding_table WHERE b = 3;
+ERROR HY000: Outline content '/*+BEGIN_OUTLINE_DATA INDEX(@"SEL$1" "test"."outline_binding_table"@"SEL$1" "ob_outline_index") END_OUTLINE_DATA*/' of outline 'outline_binding_query' already exists when added
+SELECT COUNT(*) AS outline_count FROM oceanbase.__all_outline WHERE name IN ('outline_binding_query', 'outline_binding_id');
+outline_count
+2
+CREATE USER outline_binding_reader;
+GRANT SELECT ON test.* TO outline_binding_reader;
+DROP OUTLINE test.outline_binding_query;
+ERROR 42000: Access denied for user 'outline_binding_reader'@'%' to database 'test'
+DROP OUTLINE test.outline_binding_query;
+DROP FORMAT OUTLINE outline_binding_id;
+DROP OUTLINE outline_binding_query;
+ERROR HY000: Outline 'test.outline_binding_query' doesn't exist
+DROP USER outline_binding_reader;
+DROP TABLE outline_binding_table;

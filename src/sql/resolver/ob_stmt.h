@@ -224,11 +224,7 @@ public:
             || stmt_type == stmt::T_CREATE_TABLE_LIKE
             || stmt_type == stmt::T_FORK_TABLE
             || stmt_type == stmt::T_ALTER_TABLE
-            || stmt_type == stmt::T_SET_TABLE_COMMENT
-            || stmt_type == stmt::T_CREATE_PROPERTY_GRAPH
-            || stmt_type == stmt::T_DROP_PROPERTY_GRAPH
             // column
-            || stmt_type == stmt::T_SET_COLUMN_COMMENT
             // analyze needs special handling before it can be treated as DDL here
             // TODO: wait for Xi Feng to finish handling the analyze issue then uncomment
             //|| stmt_type == stmt::T_ANALYZE
@@ -289,7 +285,6 @@ public:
   { return (stmt_type >= stmt::T_CREATE_USER && stmt_type <= stmt::T_REVOKE)
             // MySQL user roles
             || stmt_type == stmt::T_ALTER_USER_ROLE
-            || stmt_type == stmt::T_ALTER_USER
             //
             || stmt_type == stmt::T_CREATE_ROLE
             || stmt_type == stmt::T_DROP_ROLE

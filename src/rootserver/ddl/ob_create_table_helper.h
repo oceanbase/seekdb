@@ -20,6 +20,11 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct CreateMockStagingCatalog;
+struct CreateForeignKeyGenerator;
+}
 namespace share
 {
 namespace schema
@@ -71,6 +76,8 @@ public:
                K_(new_tables),
                K_(new_mock_fk_parent_tables));
 private:
+  friend struct sql::command::CreateMockStagingCatalog;
+  friend struct sql::command::CreateForeignKeyGenerator;
   virtual int init_() override;
   virtual int check_schemas_() override;
   virtual int operate_schemas_() override;
@@ -78,9 +85,6 @@ private:
   int check_ddl_conflict_();
 
   int prefetch_schemas_();
-  int check_and_set_database_id_();
-  int check_table_name_();
-  int check_and_set_parent_table_id_();
 
   virtual int generate_table_schema_() override;
   virtual int generate_aux_table_schemas_() override;

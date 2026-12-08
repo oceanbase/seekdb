@@ -15,13 +15,186 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "lib/worker.h"
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "ob_schema_struct.h"
 #include "share/system_variable/ob_system_variable_alias.h"  // OB_SV_READ_ONLY, previously hidden behind a removed sql include chain, make the dependency explicit
 #include "share/ob_timezone_mgr.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "share/object/ob_obj_cast.h"
+
+namespace oceanbase::sql::command
+{
+using namespace common;
+using namespace share::schema;
+
+struct PartitionSchemaFormatCatalog
+{
+  ObPartitionSchema &schema;
+
+  ObPartitionLevel stored_level() const noexcept { return schema.part_level_; }
+
+  ObPartition *parent(int64_t slot) const noexcept
+  {
+    auto *parts = schema.get_part_array();
+    return parts == nullptr ? nullptr : parts[slot];
+  }
+
+  ObSubPartition *child(int64_t parent_slot, int64_t slot) const noexcept
+  {
+    const auto *part = parent(parent_slot);
+    auto *children = part == nullptr ? nullptr : part->get_subpart_array();
+    return children == nullptr ? nullptr : children[slot];
+  }
+
+  ObSubPartition *template_child(int64_t slot) const noexcept
+  {
+    auto *parts = schema.get_def_subpart_array();
+    return parts == nullptr ? nullptr : parts[slot];
+  }
+
+  int reserve(PartitionSchemaGroup group, int64_t count) noexcept
+  {
+    switch (group.kind) {
+      case PartitionNameGroup::Partitions:
+        return schema.preserve_array(schema.partition_array_, schema.partition_array_capacity_, count);
+      case PartitionNameGroup::Template:
+        return schema.preserve_array(schema.def_subpartition_array_, schema.def_subpartition_array_capacity_, count);
+      case PartitionNameGroup::Children: {
+        auto *part = parent(group.parent);
+        if (part == nullptr) {
+          return OB_ERR_UNEXPECTED;
+        }
+        const int ret = part->preserve_subpartition(count);
+        if (ret == OB_SUCCESS) {
+          part->set_sub_part_num(count);
+        }
+        return ret;
+      }
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+};
+
+PartitionSchemaLayout read_format_partition_layout(const PartitionSchemaFormatCatalog &catalog) noexcept
+{
+  const auto &schema = catalog.schema;
+  return {catalog.stored_level() != PARTITION_LEVEL_ZERO, catalog.stored_level() == PARTITION_LEVEL_TWO,
+          schema.get_part_level() != PARTITION_LEVEL_ZERO, schema.get_part_level() == PARTITION_LEVEL_TWO,
+          schema.is_hash_like_part(), schema.is_hash_like_subpart(),
+          schema.get_part_array() != nullptr, schema.get_def_subpart_array() != nullptr,
+          schema.get_partition_num(), schema.get_first_part_num(),
+          schema.get_def_subpartition_num(), schema.get_def_sub_part_num()};
+}
+
+PartitionSchemaCount read_format_leaf_count(const PartitionSchemaFormatCatalog &catalog) noexcept
+{
+  int64_t count = 0;
+  const int ret = catalog.schema.get_all_partition_num(CHECK_PARTITION_MODE_NORMAL, count);
+  return {ret, count};
+}
+
+PartitionSchemaCount read_format_child_count(const PartitionSchemaFormatCatalog &catalog, int64_t parent) noexcept
+{
+  const auto *part = catalog.parent(parent);
+  return part == nullptr ? PartitionSchemaCount{OB_ERR_UNEXPECTED, 0}
+                         : PartitionSchemaCount{OB_SUCCESS, part->get_subpartition_num()};
+}
+
+int32_t reserve_format_partitions(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                                 int64_t count) noexcept
+{
+  return catalog.reserve(group, count);
+}
+
+int32_t add_format_partition(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                             int64_t template_index, rust::Slice<const uint8_t> bytes) noexcept
+{
+  int ret = OB_SUCCESS;
+  const common::ObString name(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+  if (group.kind == PartitionNameGroup::Partitions) {
+    ObPartition part;
+    if (OB_FAIL(part.set_part_name(name))) {
+    } else {
+      ret = catalog.schema.add_partition(part);
+    }
+  } else {
+    ObSubPartition child;
+    if (group.kind == PartitionNameGroup::Children) {
+      const auto *source = catalog.template_child(template_index);
+      ret = source == nullptr ? OB_ERR_UNEXPECTED : child.assign(*source);
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(child.set_part_name(name))) {
+    } else if (group.kind == PartitionNameGroup::Template) {
+      ret = catalog.schema.add_def_subpartition(child);
+    } else if (group.kind == PartitionNameGroup::Children) {
+      ret = catalog.parent(group.parent)->add_partition(child);
+    } else {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  return ret;
+}
+
+CatalogRemovalName read_format_partition_name(const PartitionSchemaFormatCatalog &catalog,
+    PartitionSchemaGroup group, int64_t slot) noexcept
+{
+  const ObBasePartition *part = nullptr;
+  switch (group.kind) {
+    case PartitionNameGroup::Partitions: part = catalog.parent(slot); break;
+    case PartitionNameGroup::Template: part = catalog.template_child(slot); break;
+    case PartitionNameGroup::Children: part = catalog.child(group.parent, slot); break;
+  }
+  if (part == nullptr) {
+    return {OB_ERR_UNEXPECTED, {}};
+  }
+  const auto &name = part->get_part_name();
+  return {OB_SUCCESS, {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())}};
+}
+
+PartitionSchemaIndex read_format_partition_index(const PartitionSchemaFormatCatalog &catalog,
+    PartitionSchemaGroup group, int64_t slot) noexcept
+{
+  if (group.kind == PartitionNameGroup::Partitions) {
+    const auto *part = catalog.parent(slot);
+    return part == nullptr ? PartitionSchemaIndex{OB_ERR_UNEXPECTED, 0}
+                           : PartitionSchemaIndex{OB_SUCCESS, part->get_part_idx()};
+  }
+  if (group.kind == PartitionNameGroup::Children) {
+    const auto *child = catalog.child(group.parent, slot);
+    return child == nullptr ? PartitionSchemaIndex{OB_ERR_UNEXPECTED, 0}
+                            : PartitionSchemaIndex{OB_SUCCESS, child->get_sub_part_idx()};
+  }
+  return {OB_ERR_UNEXPECTED, 0};
+}
+
+int32_t write_format_partition_index(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                                      int64_t slot, int64_t index) noexcept
+{
+  if (group.kind == PartitionNameGroup::Partitions) {
+    auto *part = catalog.parent(slot);
+    if (part != nullptr) {
+      part->set_part_idx(index);
+      return OB_SUCCESS;
+    }
+  } else if (group.kind == PartitionNameGroup::Children) {
+    auto *child = catalog.child(group.parent, slot);
+    if (child != nullptr) {
+      child->set_sub_part_idx(index);
+      return OB_SUCCESS;
+    }
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+void mark_format_template_valid(PartitionSchemaFormatCatalog &catalog) noexcept
+{
+  catalog.schema.set_sub_part_template_def_valid();
+}
+} // namespace oceanbase::sql::command
 
 namespace oceanbase
 {
@@ -565,72 +738,6 @@ OB_SERIALIZE_MEMBER(ObRefreshSchemaInfo, schema_version_, sequence_id_);
 
 OB_SERIALIZE_MEMBER(ObSchemaObjVersion, object_id_, version_, object_type_);
 
-ObSysParam::ObSysParam()
-{
-  reset();
-}
-
-ObSysParam::~ObSysParam()
-{
-}
-
-int ObSysParam::init(const ObString &name,
-                     int64_t data_type,
-                     const ObString &value,
-                     const ObString &min_val,
-                     const ObString &max_val,
-                     const ObString &info,
-                     int64_t flags)
-{
-  int ret = OB_SUCCESS;
-  
-  data_type_ = data_type;
-  flags_ = flags;
-  int64_t pos = 0;
-  if (OB_UNLIKELY(name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(databuff_printf(name_, OB_MAX_SYS_PARAM_NAME_LENGTH, pos, "%.*s", name.length(),
-                                    name.ptr()))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(databuff_printf(value_, OB_MAX_SYS_PARAM_VALUE_LENGTH, pos, "%.*s", value.length(),
-                                    value.ptr()))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(databuff_printf(min_val_, OB_MAX_SYS_PARAM_VALUE_LENGTH, pos, "%.*s", min_val.length(),
-                                    min_val.ptr()))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(databuff_printf(max_val_, OB_MAX_SYS_PARAM_VALUE_LENGTH, pos, "%.*s", max_val.length(),
-                                    max_val.ptr()))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(databuff_printf(info_, OB_MAX_SYS_PARAM_INFO_LENGTH, pos, "%.*s", info.length(),
-                                    info.ptr()))) {
-  } else {/*do nothing*/}
-  return ret;
-}
-
-void ObSysParam::reset()
-{
-  
-  MEMSET(name_, 0, sizeof(name_));
-  data_type_ = 0;
-  MEMSET(value_, 0, sizeof(value_));
-  MEMSET(min_val_, 0, sizeof(min_val_));
-  MEMSET(max_val_, 0, sizeof(max_val_));
-  MEMSET(info_, 0, sizeof(info_));
-  flags_ = 0;
-}
-
-int64_t ObSysParam::to_string(char *buf, const int64_t buf_len) const
-{
-  int64_t pos = 0;
-  J_KV(
-       K_(name),
-       K_(data_type),
-       K_(value),
-       K_(info),
-       K_(flags));
-  return pos;
-}
-
 ObSysVariableSchema::ObSysVariableSchema()
   : ObSchema()
 {
@@ -919,7 +1026,8 @@ ObSchema::~ObSchema()
 common::ObIAllocator *ObSchema::get_allocator()
 {
   if (NULL == allocator_) {
-    if (!THIS_WORKER.has_req_flag()) {
+    auto *worker = lib::Worker::self_;
+    if (worker == nullptr || !worker->has_req_flag()) {
       if (NULL == (allocator_ = OB_NEW(ObArenaAllocator, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA))) {
         LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Fail to new allocator.");
       } else {
@@ -928,7 +1036,7 @@ common::ObIAllocator *ObSchema::get_allocator()
     } else if (NULL!= schema_stack_allocator()) {
       allocator_ = schema_stack_allocator();
     } else {
-      allocator_ = &THIS_WORKER.get_allocator();
+      allocator_ = &worker->get_allocator();
     }
   }
   return allocator_;
@@ -1896,191 +2004,34 @@ int ObPartitionSchema::try_assign_def_subpart_array(
   return ret;
 }
 
-int ObPartitionSchema::try_generate_hash_part()
+static int apply_partition_layout(ObPartitionSchema &schema, bool template_only, bool &generated)
 {
-  int ret = OB_SUCCESS;
-  if (PARTITION_LEVEL_ZERO == part_level_) {
-    // skip
-  } else if (OB_NOT_NULL(get_part_array())) {
-    // skip
-  } else if (is_hash_like_part()) {
-    const int64_t BUF_SIZE = OB_MAX_PARTITION_NAME_LENGTH;
-    char buf[BUF_SIZE];
-    const int64_t &first_part_num = get_first_part_num();
-    if (OB_UNLIKELY(first_part_num <= 0)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(preserve_array(partition_array_, partition_array_capacity_, first_part_num))) {
-    } else {
-      ObPartition part;
-      for (int64_t i = 0; OB_SUCC(ret) && i < first_part_num; i++) {
-        ObString part_name;
-        part.reset();
-        MEMSET(buf, 0, BUF_SIZE);
-        if (OB_FAIL(ObPartitionSchema::gen_hash_part_name(
-            i, FIRST_PART, false, buf, BUF_SIZE, NULL, NULL))) {
-        } else if (FALSE_IT(part_name.assign_ptr(buf, static_cast<int32_t>(strlen(buf))))) {
-        } else if (OB_FAIL(part.set_part_name(part_name))) {
-        } else if (OB_FAIL(add_partition(part))) {
-        }
-      } // end for
-    }
-  } else {
-    ret = OB_INVALID_ARGUMENT;
+  using Status = sql::command::PartitionSchemaFormatStatus;
+  sql::command::PartitionSchemaFormatCatalog catalog{schema};
+  const auto result = sql::command::format_catalog_partition_schema(catalog, OB_MAX_PARTITION_NAME_LENGTH, template_only);
+  generated = result.generated;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
   }
-  return ret;
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidLayout: return OB_INVALID_ARGUMENT;
+    case Status::InvalidIndex:
+    case Status::HashNameOverflow: return OB_ERR_UNEXPECTED;
+    case Status::TemplateNameOverflow: return OB_SIZE_OVERFLOW;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
-int ObPartitionSchema::try_generate_hash_subpart(bool &generated)
+int ObPartitionSchema::format_partition_layout()
 {
-  int ret = OB_SUCCESS;
-  const int64_t part_num = get_partition_num();
-  ObPartition **part_array = get_part_array();
-  const int64_t def_subpart_num = get_def_sub_part_num();
-  int64_t all_partition_num = 0;
-  generated = false;
-  if (PARTITION_LEVEL_TWO != part_level_) {
-    // skip
-  } else if (!is_hash_like_subpart()) {
-    // skip
-  } else if (OB_FAIL(get_all_partition_num(
-             ObCheckPartitionMode::CHECK_PARTITION_MODE_NORMAL, all_partition_num))) {
-  } else if (all_partition_num > 0) {
-    // skip, this means each part has no subpartitions.
-  } else if (OB_ISNULL(part_array) || part_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (def_subpart_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t BUF_SIZE = OB_MAX_PARTITION_NAME_LENGTH;
-    char buf[BUF_SIZE];
-    ObSubPartition subpart;
-    // 1. try generate def_sub_part_array()
-    if (OB_ISNULL(get_def_subpart_array())) {
-      if (OB_FAIL(preserve_array(def_subpartition_array_, def_subpartition_array_capacity_, def_subpart_num))) {
-      }
-      for (int64_t j = 0; j < def_subpart_num && OB_SUCC(ret); j++) {
-        MEMSET(buf, 0, BUF_SIZE);
-        ObString sub_part_name;
-        subpart.reset();
-        if (OB_FAIL(gen_hash_part_name(j, TEMPLATE_SUB_PART,
-                    false, buf, BUF_SIZE, NULL, NULL))) {
-        } else if (FALSE_IT(sub_part_name.assign_ptr(buf, static_cast<int32_t>(strlen(buf))))) {
-        } else if (OB_FAIL(subpart.set_part_name(sub_part_name))) {
-        } else if (OB_FAIL(add_def_subpartition(subpart))) {
-        } else {
-          generated = true;
-        }
-      } // end for
-    }
-    // 2. generate hash subpart by template
-    if (FAILEDx(try_generate_subpart_by_template(generated))) {
-    }
-  }
-  return ret;
+  bool generated = false;
+  return apply_partition_layout(*this, false, generated);
 }
 
 int ObPartitionSchema::try_generate_subpart_by_template(bool &generated)
 {
-  int ret = OB_SUCCESS;
-  const int64_t part_num = get_partition_num();
-  ObPartition **part_array = get_part_array();
-  const int64_t def_subpart_num = get_def_subpartition_num();
-  ObSubPartition **def_subpart_array = get_def_subpart_array();
-  int64_t all_partition_num = 0;
-  generated = false;
-  if (PARTITION_LEVEL_TWO != get_part_level()) {
-    // skip
-  } else if (OB_FAIL(get_all_partition_num(
-             ObCheckPartitionMode::CHECK_PARTITION_MODE_NORMAL, all_partition_num))) {
-  } else if (all_partition_num > 0) {
-    // skip, this means each part has no subpartitions.
-  } else if (OB_ISNULL(part_array) || part_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(def_subpart_array) || def_subpart_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t BUF_SIZE = OB_MAX_PARTITION_NAME_LENGTH;
-    char buf[BUF_SIZE];
-    ObSubPartition subpart;
-    for (int64_t i = 0; i < part_num && OB_SUCC(ret); ++i) {
-      ObPartition *part = part_array[i];
-      if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (part->get_subpartition_num() > 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(part->preserve_subpartition(def_subpart_num))) {
-      } else {
-        part->set_sub_part_num(def_subpart_num);
-        for (int64_t j = 0; j < def_subpart_num && OB_SUCC(ret); j++) {
-          MEMSET(buf, 0, BUF_SIZE);
-          int64_t pos = 0;
-          ObString sub_part_name;
-          subpart.reset();
-          if (OB_ISNULL(def_subpart_array[j])) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(subpart.assign(*def_subpart_array[j]))) {
-          } else if (OB_FAIL(databuff_printf(buf, BUF_SIZE, pos, "%s%s%s",
-                     part->get_part_name().ptr(), "s",
-                     def_subpart_array[j]->get_part_name().ptr()))) {
-          } else if (FALSE_IT(sub_part_name.assign_ptr(buf, static_cast<int32_t>(strlen(buf))))) {
-          } else if (OB_FAIL(subpart.set_part_name(sub_part_name))) {
-          } else if (OB_FAIL(part->add_partition(subpart))) {
-          } else {
-            generated = true;
-          }
-        } // end for subpart
-      }
-    } // end for part
-    if (OB_FAIL(ret)) {
-      generated = false;
-    }
-  }
-  return ret;
-}
-
-int ObPartitionSchema::try_init_partition_idx()
-{
-  int ret = OB_SUCCESS;
-  ObPartitionLevel part_level = get_part_level();
-  if (PARTITION_LEVEL_ZERO == part_level) {
-    // skip
-  } else {
-    bool part_idx_valid = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < get_partition_num(); i++) {
-      ObPartition *part = get_part_array()[i];
-      if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (0 == i) {
-        part_idx_valid = (part->get_part_idx() >= 0);
-      } else if ((part_idx_valid && part->get_part_idx() < 0)
-                 || (!part_idx_valid && part->get_part_idx() >= 0)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      if (OB_SUCC(ret)) {
-        if (!part_idx_valid) {
-          part->set_part_idx(i);
-        }
-        if (PARTITION_LEVEL_TWO == part_level) {
-          bool subpart_idx_valid = false;
-          for (int64_t j = 0; OB_SUCC(ret) && j < part->get_subpartition_num(); j++) {
-            ObSubPartition *subpart = part->get_subpart_array()[j];
-            if (OB_ISNULL(subpart)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (0 == j) {
-              subpart_idx_valid = (subpart->get_sub_part_idx() >= 0);
-            } else if ((subpart_idx_valid && subpart->get_sub_part_idx() < 0)
-                       || (!subpart_idx_valid && subpart->get_sub_part_idx() > 0)) {
-              ret = OB_ERR_UNEXPECTED;
-            }
-            if (OB_SUCC(ret) && !subpart_idx_valid) {
-              subpart->set_sub_part_idx(j);
-            }
-          } // end for iterate subpart
-        }
-      }
-    } // end for iterate part
-  }
-  return ret;
+  return apply_partition_layout(*this, true, generated);
 }
 
 int ObPartitionSchema::get_max_part_idx(int64_t &part_idx) const
@@ -2432,42 +2383,32 @@ int ObPartitionSchema::gen_hash_part_name(const int64_t part_idx,
   if (NULL != pos) {
     *pos = 0;
   }
-  int64_t part_name_size = 0;
+  const bool individual = name_type == INDIVIDUAL_SUB_PART;
   if (OB_ISNULL(buf) || buf_size <= 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(part_idx < 0)) {
+  } else if (!individual && name_type != FIRST_PART && name_type != TEMPLATE_SUB_PART) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (FIRST_PART == name_type) {
-    if (need_upper_case) {
-      part_name_size += snprintf(buf, buf_size, "P%" PRId64, part_idx);
-    } else {
-      part_name_size += snprintf(buf, buf_size, "p%" PRId64, part_idx);
-    }
-  } else if (TEMPLATE_SUB_PART == name_type) {
-    if (need_upper_case) {
-      part_name_size += snprintf(buf, buf_size, "P%" PRId64, part_idx);
-    } else {
-      part_name_size += snprintf(buf, buf_size, "p%" PRId64, part_idx);
-    }
-  } else if (INDIVIDUAL_SUB_PART == name_type) {
-    if (OB_ISNULL(partition)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      part_name_size += snprintf(buf, buf_size, "%s", partition->get_part_name().ptr());
-      if (need_upper_case) {
-        part_name_size += snprintf(buf + part_name_size, buf_size - part_name_size, "SP%" PRId64, part_idx);
-      } else {
-        part_name_size += snprintf(buf + part_name_size, buf_size - part_name_size, "sp%" PRId64, part_idx);
-      }
-    }
+  } else if (individual && OB_ISNULL(partition)) {
+    ret = part_idx < 0 ? OB_INVALID_ARGUMENT : OB_ERR_UNEXPECTED;
   } else {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(part_name_size <= 0 || part_name_size >= buf_size)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (NULL != pos) {
-    *pos = part_name_size;
+    rust::Slice<const uint8_t> parent;
+    if (individual) {
+      const ObString &name = partition->get_part_name();
+      parent = {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())};
+    }
+    const auto result = sql::command::write_hash_partition_name(part_idx, need_upper_case, individual, parent,
+        {reinterpret_cast<uint8_t *>(buf), static_cast<size_t>(buf_size)});
+    using Status = sql::command::HashPartitionNameStatus;
+    switch (result.status) {
+      case Status::Written:
+        if (OB_NOT_NULL(pos)) {
+          *pos = static_cast<int64_t>(result.length);
+        }
+        break;
+      case Status::InvalidIndex: ret = OB_INVALID_ARGUMENT; break;
+      case Status::BufferTooSmall: ret = OB_ERR_UNEXPECTED; break;
+      default: ret = OB_ERR_UNEXPECTED; break;
+    }
   }
   return ret;
 }
@@ -5169,7 +5110,6 @@ int ObPartitionUtils::convert_rowkey_to_hex(
 }
 
 OB_SERIALIZE_MEMBER(ObVectorIndexRefreshInfo,
-                    exec_env_,
                     index_params_);
 
 /*-------------------------------------------------------------------------------------------------
@@ -6478,8 +6418,6 @@ const char *schema_type_str(const ObSchemaType schema_type)
     str = "outline_schema";
   } else if (FK_SCHEMA == schema_type) {
     str = "fk_schema";
-  } else if (PROPERTY_GRAPH_SCHEMA == schema_type) {
-    str = "property_graph_schema";
   }
   return str;
 }
@@ -6497,7 +6435,6 @@ bool is_normal_schema(const ObSchemaType schema_type)
       schema_type == SYS_VARIABLE_SCHEMA ||
       schema_type == TABLE_SIMPLE_SCHEMA ||
       schema_type == MOCK_FK_PARENT_TABLE_SCHEMA ||
-      schema_type == PROPERTY_GRAPH_SCHEMA ||
       false;
 }
 
@@ -7299,42 +7236,6 @@ void ObMockFKParentTableSchema::get_column_name_by_column_id(
   }
 }
 
-void ObMockFKParentTableSchema::get_column_id_by_column_name(
-    const common::ObString column_name, uint64_t &column_id, bool &is_column_exist) const
-{
-  is_column_exist = false;
-  for (int64_t i = 0; !is_column_exist && i < column_array_.count(); ++i) {
-    if (0 == column_array_.at(i).second.compare(column_name)) {
-      column_id = column_array_.at(i).first;
-      is_column_exist = true;
-    }
-  }
-}
-
-int ObMockFKParentTableSchema::reconstruct_column_array_by_foreign_key_infos(const ObMockFKParentTableSchema* orig_mock_fk_parent_table_ptr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(orig_mock_fk_parent_table_ptr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    reset_column_array();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos_.count(); ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_infos_.at(i).parent_column_ids_.count(); ++j) {
-        ObString column_name;
-        bool is_column_exist = false;
-        get_column_name_by_column_id(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name, is_column_exist);
-        if (!is_column_exist) {
-          orig_mock_fk_parent_table_ptr->get_column_name_by_column_id(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name, is_column_exist);
-          if (!is_column_exist) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(add_column_info_to_column_array(std::make_pair(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name)))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
 // ObMockFKParentTableSchema end
 
 OB_DEF_SERIALIZE(ObSkipIndexColumnAttr)

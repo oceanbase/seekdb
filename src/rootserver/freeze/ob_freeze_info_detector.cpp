@@ -21,12 +21,12 @@
 
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
 #include "rootserver/freeze/ob_snapshot_gc_scn_renewer.h"
-#include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_root_utils.h"
 #include "share/ob_global_merge_table_operator.h"
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_thread_idling.h"
 #include "share/rc/ob_server_runtime.h"
+#include "rust/storage_io.h"
 
 namespace oceanbase
 {
@@ -37,7 +37,7 @@ namespace rootserver
 ObMajorMergeInfoDetector::ObMajorMergeInfoDetector()
   : is_inited_(false), is_paused_(false), is_primary_service_(true),
     is_replay_mode_(false),
-    is_global_merge_info_adjusted_(false), is_gc_scn_inited_(false), sql_proxy_(nullptr),
+    is_global_merge_info_adjusted_(false), is_gc_scn_inited_(false),
     major_merge_info_mgr_(nullptr), snapshot_gc_scn_renewer_(nullptr),
     major_scheduler_idling_(nullptr),
     last_schedule_ts_(0), need_immediate_run_(true),
@@ -51,7 +51,6 @@ ObMajorMergeInfoDetector::~ObMajorMergeInfoDetector()
 
 int ObMajorMergeInfoDetector::init(
     const bool is_primary_service,
-    ObMySQLProxy &sql_proxy,
     ObMajorMergeInfoManager &major_merge_info_mgr,
     ObSnapshotGcScnRenewer &snapshot_gc_scn_renewer,
     ObThreadIdling &major_scheduler_idling)
@@ -62,7 +61,6 @@ int ObMajorMergeInfoDetector::init(
   } else {
     is_primary_service_ = is_primary_service;
     is_global_merge_info_adjusted_ = false;
-    sql_proxy_ = &sql_proxy;
     major_merge_info_mgr_ = &major_merge_info_mgr;
     snapshot_gc_scn_renewer_ = &snapshot_gc_scn_renewer;
     major_scheduler_idling_ = &major_scheduler_idling;
@@ -179,11 +177,9 @@ void ObMajorMergeInfoDetector::resume()
 
 int ObMajorMergeInfoDetector::try_minor_freeze()
 {
-  int ret = OB_SUCCESS;
-  obcall::ObMinorFreezeArg arg;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->root_minor_freeze(arg))) {
-  } else {
-    LOG_INFO("succ to execute root_minor_freeze rpc", KR(ret), K(arg));
+  const int ret = storage_io::request_compaction_freeze();
+  if (ret != OB_SUCCESS && ret != OB_CANCELED) {
+    LOG_WARN("compaction memstore freeze failed", KR(ret));
   }
   return ret;
 }
@@ -211,8 +207,7 @@ int ObMajorMergeInfoDetector::can_start_work(bool &can_work)
       // ...
     } else {
       SCN snapshot_gc_scn;
-      ObGlobalStatProxy global_stat_proxy(*sql_proxy_);
-      if (OB_FAIL(global_stat_proxy.get_snapshot_gc_scn(snapshot_gc_scn))) {
+      if (OB_FAIL(read_snapshot_gc_scn(snapshot_gc_scn))) {
         ret = OB_SUCCESS;
         can_work = false;
       } else {
@@ -259,7 +254,6 @@ int ObMajorMergeInfoDetector::destroy()
   }
   ATOMIC_STORE(&is_paused_, false);
   is_inited_ = false;
-  sql_proxy_ = nullptr;
   major_merge_info_mgr_ = nullptr;
   snapshot_gc_scn_renewer_ = nullptr;
   major_scheduler_idling_ = nullptr;
@@ -304,7 +298,7 @@ int ObMajorMergeInfoDetector::check_global_merge_info(bool &is_initial) const
   int ret = OB_SUCCESS;
   is_initial = false;
   HEAP_VAR(ObGlobalMergeInfo, global_merge_info) {
-    if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(*sql_proxy_, global_merge_info))) {
+    if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(global_merge_info))) {
     } else if ((global_merge_info.last_merged_scn_.get_scn().is_base_scn()) &&
                (global_merge_info.global_broadcast_scn_.get_scn().is_base_scn()) &&
                (global_merge_info.frozen_scn_.get_scn().is_base_scn())) {

@@ -29,7 +29,6 @@
 #include "share/ob_simple_batch.h"
 #include "share/config/ob_server_config.h"
 #include "sql/ob_sql_define.h"
-#include "sql/syntax.h"
 #include "share/statement/ob_stmt_type.h"
 #include "sql/engine/expr/ob_expr_frame_info.h"
 #include "sql/session/ob_local_session_var.h"
@@ -55,7 +54,6 @@ class ObISrsProvider;
 }
 namespace sql
 {
-class ParsedSql;
 struct ObSqlTraits;
 class ObRawExprFactory;  // fwd: previously re-exported through the share schema include chain
 class ObMaintainDepInfoTaskQueue;
@@ -293,15 +291,12 @@ public:
                                           common::ObString &name,
                                           const stmt::StmtType stmt_type = stmt::T_NONE,
                                           const bool is_index_table = false);
-  static int check_index_name(const common::ObCollationType cs_type, common::ObString &name);
   static int check_column_name(const common::ObCollationType cs_type,
                                common::ObString &name,
                                bool is_from_view = false);
   static int check_and_copy_column_alias_name(const common::ObCollationType cs_type, const bool is_auto_gen,
                                               common::ObIAllocator *allocator, common::ObString &name);
 
-  static bool is_mysql_ps_not_support_stmt(const ParsedSql &syntax);
-  static int get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits);
 
   static int make_field_name(const char *src, int64_t len, const common::ObCollationType cs_type,
                              common::ObIAllocator *allocator, common::ObString &name);
@@ -344,23 +339,7 @@ public:
   static int get_cs_level_from_cast_mode(const common::ObCastMode cast_mode,
                                          const common::ObCollationLevel default_level,
                                          common::ObCollationLevel &cs_level);
-  static int  get_outline_key(common::ObIAllocator &allocator,
-                              const ObSQLSessionInfo *session,
-                              const common::ObString &query_sql,
-                              common::ObString &outline_key,
-                              ParseMode mode,
-                              bool &has_questionmark_in_sql,
-                              bool need_format);
   static int md5(const common::ObString &stmt, char *sql_id, int32_t len);
-  static int filter_hint_in_query_sql(common::ObIAllocator &allocator,
-                                      const ObSQLSessionInfo &session,
-                                      const common::ObString &sql,
-                                      common::ObString &param_sql);
-  static int construct_outline_sql(common::ObIAllocator &allocator,
-                                   const ObSQLSessionInfo &session,
-                                   const common::ObString &outline_content,
-                                   const common::ObString &orig_sql,
-                                   common::ObString &outline_sql);
 
   static int reconstruct_sql(ObIAllocator &allocator, const ObStmt *stmt, ObString &sql,
                              share::schema::ObSchemaGetterGuard *schema_guard,
@@ -565,9 +544,6 @@ public:
   static bool check_need_disconnect_parser_err(const int ret_code);
   static bool check_json_expr(const ObRawExpr &expr);
 
-  static int print_identifier_require_quotes(ObCollationType collation_type,
-                                             const ObString &ident, 
-                                             bool &require);
 
   static int64_t get_next_ts(int64_t &old_ts) {
     int64_t next_ts = common::OB_INVALID_TIMESTAMP;
@@ -591,15 +567,7 @@ public:
                                                  const bool is_ddl_scenario,
                                                  bool &enabled);
 
-  static int match_ccl_rule(ObIAllocator &alloc, ObSQLSessionInfo &session, ObSqlCtx &context,
-                            const ObString &sql, bool is_ps_mode,
-                            const ObIArray<const common::ObObjParam *> &param_store,
-                            const ObString &format_sqlid,
-                            share::schema::CclRuleContainsInfo contians_info,
-                            ParseResult *parse_result = nullptr, ObStmt *stmt = nullptr);
 
-  static int match_ccl_rule(const ObPlanCacheCtx *pc_ctx, ObSQLSessionInfo &session, bool is_ps_mode,
-                            const DependenyTableStore &dependency_table_store);
 
 private:
   static bool check_mysql50_prefix(common::ObString &db_name);

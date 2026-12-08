@@ -1,0 +1,36 @@
+CREATE TABLE binding_temporal_cast (id INT PRIMARY KEY, d DATETIME(6), t TIME(6), s VARCHAR(40));
+INSERT INTO binding_temporal_cast VALUES
+(1,'2026-12-02 01:12:13.987654','01:12:13.987654','2026-12-02 01:12:13.987654'),
+(2,'2024-02-29','12:34:56','2024-02-29'),
+(3,NULL,NULL,NULL);
+SELECT id,CAST(d AS DATE) AS dd,CAST(d AS DATETIME(3)) AS dt,CAST(t AS TIME(2)) AS tm,CAST(d AS YEAR) AS y
+FROM binding_temporal_cast ORDER BY id;
+CREATE TABLE binding_temporal_ctas AS
+SELECT CAST(d AS DATE) AS dd,CAST(d AS DATETIME(3)) AS dt,CAST(t AS TIME(2)) AS tm,CAST(d AS YEAR) AS y
+FROM binding_temporal_cast;
+SELECT column_name,column_type,is_nullable,datetime_precision
+FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_temporal_ctas' ORDER BY ordinal_position;
+DROP TABLE binding_temporal_ctas;
+CREATE VIEW binding_temporal_v AS
+SELECT id,CAST(d AS DATE(0)) AS dd,CAST(d AS DATETIME(3)) AS dt,CAST(t AS TIME(2)) AS tm,CAST(d AS YEAR(4)) AS y
+FROM binding_temporal_cast;
+SELECT * FROM binding_temporal_v ORDER BY id;
+DROP VIEW binding_temporal_v;
+PREPARE binding_temporal_ps FROM 'SELECT CAST(? AS DATETIME(2)) AS v';
+SET @binding_cast_value='2026-12-02 01:12:13.987654';
+EXECUTE binding_temporal_ps USING @binding_cast_value;
+SET @binding_cast_value=NULL;
+EXECUTE binding_temporal_ps USING @binding_cast_value;
+DEALLOCATE PREPARE binding_temporal_ps;
+--error 1426
+SELECT CAST('12:34:56' AS TIME(7));
+--error 1426
+SELECT CAST('2024-02-29' AS DATETIME(7));
+--error 1210
+SELECT CAST('2024-02-29' AS DATE(18446744073709551616));
+UPDATE binding_temporal_cast SET d=CAST(s AS DATETIME(3)),t=CAST(t AS TIME(1)) WHERE id=1;
+INSERT INTO binding_temporal_cast(id,d,t)
+VALUES(5,CAST('2024-02-29 01:12:13.125' AS DATETIME(2)),CAST('12:34:56.125' AS TIME(2)));
+SELECT id,d,t FROM binding_temporal_cast ORDER BY id;
+DROP TABLE binding_temporal_cast;

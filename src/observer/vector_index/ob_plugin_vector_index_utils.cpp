@@ -16,6 +16,7 @@
 #define USING_LOG_PREFIX SERVER
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include <inttypes.h>
+#include "rust/table_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
@@ -348,46 +349,75 @@ int ObPluginVectorIndexUtils::get_extra_column_count(
 }
 
 int ObPluginVectorIndexUtils::get_data_table_out_column_id(
-  ObSEArray<uint64_t, 4> &vector_column_ids,
-  uint64_t incr_index_table_id,
-  uint64_t data_table_id,
-  ObPluginVectorIndexAdaptor *adapter)
+    ObSEArray<uint64_t, 4> &column_ids,
+    const ObTableSchema &base_schema,
+    const ObTableSchema &index_schema,
+    ObPluginVectorIndexAdaptor &adapter)
 {
-  INIT_SUCC(ret);
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *delta_buffer_schema = nullptr;
-  const ObTableSchema *table_schema = nullptr;
-  ObMultiVersionSchemaService *schema_service = ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service();
-  int64_t extra_info_actual_size = 0;
-  if (OB_ISNULL(schema_service)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( incr_index_table_id, delta_buffer_schema))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( data_table_id, table_schema))) {
-  } else if (OB_ISNULL(delta_buffer_schema) || OB_ISNULL(table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(ObVectorIndexUtil::get_vector_index_column_id(*table_schema, *delta_buffer_schema, vector_column_ids))) {
-  } else if (vector_column_ids.count() != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(adapter->get_extra_info_actual_size(extra_info_actual_size))) {
-  } else if (!adapter->get_is_need_vid()) {
-    if (extra_info_actual_size > 0) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(table_schema->get_rowkey_column_ids(vector_column_ids))){
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("VecProjection");
+  ObSEArray<table_access::VectorBaseColumn, 8> base;
+  ObSEArray<table_access::VectorIndexColumn, 8> index;
+  ObSEArray<uint64_t, 4> rowkey;
+  int64_t extra_info_size = 0;
+  const bool need_vid = adapter.get_is_need_vid();
+  for (auto iter = base_schema.column_begin(); iter != base_schema.column_end(); ++iter) {
+    const auto *column = *iter;
+    if (OB_ISNULL(column)) {
+      return OB_ERR_UNEXPECTED;
     }
-  } else if (extra_info_actual_size > 0) {
-    adapter->set_extra_column_count(0);
-    ObSEArray<uint64_t, 4> extra_column_ids;
-    if (OB_FAIL(ObVectorIndexUtil::get_extra_info_column_id(*table_schema, *delta_buffer_schema, extra_column_ids))) {
-    } else if (extra_column_ids.count() > 0) {
-      adapter->set_extra_column_count(extra_column_ids.count());
-      for (int i = 0; OB_SUCC(ret) && i < extra_column_ids.count(); ++i) {
-        if (OB_FAIL(vector_column_ids.push_back(extra_column_ids.at(i)))) {
-        }
+    ObSEArray<uint64_t, 4> dependencies;
+    if (OB_FAIL(column->get_cascaded_column_ids(dependencies))) {
+      return ret;
+    }
+    table_access::VectorBaseColumn fact{};
+    fact.id = column->get_column_id();
+    fact.rowkey = column->is_rowkey_column();
+    fact.partition_key = column->is_tbl_part_key_column();
+    if (!dependencies.empty()) {
+      const auto bytes = dependencies.count() * sizeof(uint64_t);
+      auto *ids = static_cast<uint64_t *>(arena.alloc(bytes));
+      if (OB_ISNULL(ids)) {
+        return OB_ALLOCATE_MEMORY_FAILED;
+      }
+      MEMCPY(ids, dependencies.get_data(), bytes);
+      fact.dependencies = rust::Slice<const uint64_t>(ids, dependencies.count());
+    }
+    if (OB_FAIL(base.push_back(fact))) {
+      return ret;
+    }
+  }
+  for (auto iter = index_schema.column_begin(); iter != index_schema.column_end(); ++iter) {
+    const auto *column = *iter;
+    if (OB_ISNULL(column)) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const table_access::VectorIndexColumn fact{column->get_column_id(),
+        column->is_vec_hnsw_vector_column() || column->is_vec_ivf_center_id_column()};
+    if (OB_FAIL(index.push_back(fact))) {
+      return ret;
+    }
+  }
+  table_access::VectorBaseProjection projection{};
+  if (OB_FAIL(adapter.get_extra_info_actual_size(extra_info_size))) {
+  } else if (!need_vid && extra_info_size <= 0 && OB_FAIL(base_schema.get_rowkey_column_ids(rowkey))) {
+  } else if (OB_FAIL(table_access::vector_base_projection(
+      index_schema.get_index_type(),
+      rust::Slice<const table_access::VectorBaseColumn>(base.get_data(), base.count()),
+      rust::Slice<const table_access::VectorIndexColumn>(index.get_data(), index.count()),
+      rust::Slice<const uint64_t>(rowkey.get_data(), rowkey.count()),
+      need_vid, extra_info_size > 0, projection))) {
+  } else {
+    column_ids.reset();
+    for (const auto id : projection.columns) {
+      if (OB_FAIL(column_ids.push_back(id))) {
+        break;
       }
     }
-  } 
-
+    if (OB_SUCC(ret) && need_vid && extra_info_size > 0) {
+      adapter.set_extra_column_count(projection.extra_count);
+    }
+  }
   return ret;
 }
 
@@ -819,13 +849,13 @@ int ObPluginVectorIndexUtils::query_need_refresh_memdata(
     ret = OB_ERR_UNEXPECTED;
   } else {
     bool need_retry = false;
-    common::ObSpinLockGuard ctx_guard(adapter->get_reload_lock());
+    rust::Box<vector_engine::ReloadGuard> reload_guard = adapter->lock_reload();
     if (adapter->get_reload_finish()) {
       need_retry = true;
     } else if (OB_FAIL(target_scn.convert_from_ts(ObTimeUtility::fast_current_time()))) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::refresh_memdata(
                    adapter, target_scn, allocator, lob_read_options))) {
-    } else if (OB_FALSE_IT(adapter->set_reload_finish(true))) {
+    } else if (OB_FALSE_IT(adapter->set_reload_finish())) {
     } else {
       need_retry = true;
     }
@@ -1115,9 +1145,87 @@ int ObPluginVectorIndexUtils::init_common_scan_param(storage::ObTableScanParam& 
   return ret;
 }
 
+namespace
+{
+using table_access::VectorAuxColumn;
+using table_access::VectorAuxLayout;
+
+VectorAuxLayout vector_aux_layout(const schema::ObIndexType type)
+{
+  if (is_vec_delta_buffer_type(type) || is_hybrid_vec_index_log_type(type)) {
+    return VectorAuxLayout::Delta;
+  } else if (is_vec_index_id_type(type)) {
+    return VectorAuxLayout::Bitmap;
+  } else if (is_vec_rowkey_vid_type(type)) {
+    return VectorAuxLayout::RowkeyVid;
+  } else if (is_vec_vid_rowkey_type(type)) {
+    return VectorAuxLayout::VidRowkey;
+  } else if (is_vec_index_snapshot_data_type(type)) {
+    return VectorAuxLayout::Snapshot;
+  } else if (is_hybrid_vec_index_embedded_type(type)) {
+    return VectorAuxLayout::Embedded;
+  }
+  return VectorAuxLayout::Full;
+}
+
+int project_vector_aux_columns(const VectorAuxLayout layout,
+                               const ObTableSchema &table,
+                               const ObTableSchema &base,
+                               const bool need_all,
+                               const bool need_vid,
+                               const bool need_ora_scn,
+                               ObIArray<uint64_t> &column_ids)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<VectorAuxColumn, 8> facts;
+  ObSEArray<uint64_t, 4> rowkey;
+  ObSEArray<uint64_t, 8> table_ids;
+  const bool mapping = layout == VectorAuxLayout::RowkeyVid || layout == VectorAuxLayout::VidRowkey;
+  if (!mapping && OB_FAIL(table.get_column_ids(table_ids))) {
+    return ret;
+  }
+  const int64_t count = mapping ? table.get_column_count() : table_ids.count();
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    const auto *column = mapping ? table.get_column_schema_by_idx(i) : base.get_column_schema(table_ids.at(i));
+    VectorAuxColumn fact{};
+    // Preserve absent facts for the Rust projection to validate in read order.
+    if (OB_NOT_NULL(column)) {
+      fact.id = column->get_column_id();
+      fact.vid = column->is_vec_hnsw_vid_column();
+      fact.hidden_pk = column->is_hidden_pk_column_id(fact.id);
+      fact.operation = column->is_vec_hnsw_type_column();
+      fact.vector = column->is_vec_hnsw_vector_column();
+      fact.chunk = column->is_hybrid_vec_index_chunk_column();
+      fact.scn = column->is_vec_hnsw_scn_column();
+      fact.snapshot_key = column->is_vec_hnsw_key_column();
+      fact.snapshot_data = column->is_vec_hnsw_data_column();
+    }
+    if (OB_FAIL(facts.push_back(fact))) {
+    }
+  }
+  rust::Vec<uint64_t> projection;
+  if (OB_FAIL(ret)) {
+  } else if ((mapping || (layout == VectorAuxLayout::Embedded && need_all && need_vid))
+             && OB_FAIL(base.get_rowkey_column_ids(rowkey))) {
+  } else if (OB_FAIL(table_access::vector_aux_projection(
+      layout,
+      rust::Slice<const VectorAuxColumn>(facts.get_data(), facts.count()),
+      rust::Slice<const uint64_t>(rowkey.get_data(), rowkey.count()),
+      need_all, need_vid, need_ora_scn ? OB_HIDDEN_TRANS_VERSION_COLUMN_ID : 0, projection))) {
+  } else {
+    for (const auto id : projection) {
+      if (OB_FAIL(column_ids.push_back(id))) {
+        break;
+      }
+    }
+  }
+  return ret;
+}
+} // namespace
+
 int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
                                                uint64_t inc_table_id,
-                                               uint64_t data_table_id, 
+                                               uint64_t data_table_id,
                                                uint64_t table_id,
                                                schema::ObIndexType type,
                                                ObPluginVectorIndexAdaptor *adapter,
@@ -1127,300 +1235,50 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
 {
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *table_schema = NULL;
+  const ObTableSchema *table_schema = nullptr;
   ObSEArray<uint64_t, 4> column_ids;
-  
+  const auto layout = vector_aux_layout(type);
+
   if (OB_ISNULL(adapter)) {
     ret = OB_ERR_UNEXPECTED;
-  } else {
-  }
-
-  if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, table_schema))) {
+  } else if (OB_FAIL(schema_guard.get_table_schema(table_id, table_schema))) {
   } else if (OB_ISNULL(table_schema)) {
-    ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-  } else if (is_vec_delta_buffer_type(type) || is_hybrid_vec_index_log_type(type)) {
-    ObArray<uint64_t> tmp_column_ids;
-    const ObTableSchema *data_table_schema = NULL;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else if (tmp_column_ids.count() < 3) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpected column count", K(tmp_column_ids.count()));
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (layout != VectorAuxLayout::Full) {
+    const ObTableSchema *base = nullptr;
+    if (OB_FAIL(schema_guard.get_table_schema(data_table_id, base))) {
+    } else if (OB_ISNULL(base)) {
+      ret = OB_TABLE_NOT_EXIST;
+    } else if (OB_FAIL(project_vector_aux_columns(layout, *table_schema, *base,
+                                                  need_all_columns, adapter->get_is_need_vid(),
+                                                  need_ora_scn, column_ids))) {
+      LOG_WARN("failed to project vector auxiliary columns", KR(ret), K(table_id), K(type));
     } else {
-      // need [vid][type][vector]/[chunk] [ORA_ROWSCN]
-      uint64_t vid_column_id = 0;
-      uint64_t type_column_id = 0;
-      uint64_t vector_column_id = 0;
-      uint64_t chunk_column_id = 0;
-      ObSEArray<uint64_t, 4> part_column_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        const ObColumnSchemaV2 *col_schema = data_table_schema->get_column_schema(tmp_column_ids[i]);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_vid_column() || col_schema->is_hidden_pk_column_id(col_schema->get_column_id())) {
-          if (vid_column_id != 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            vid_column_id = col_schema->get_column_id();
-          }
-        } else if (col_schema->is_vec_hnsw_type_column()) {
-          type_column_id = col_schema->get_column_id();
-        } else if (col_schema->is_vec_hnsw_vector_column()) {
-          vector_column_id = col_schema->get_column_id();
-        } else if (col_schema->is_hybrid_vec_index_chunk_column()) {
-          chunk_column_id = col_schema->get_column_id();
-        } else if (OB_FAIL(part_column_ids.push_back(col_schema->get_column_id()))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (vid_column_id == 0 || type_column_id == 0 || (vector_column_id == 0 && chunk_column_id == 0)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (OB_FAIL(column_ids.push_back(type_column_id))) {
-      } else if (0 != vector_column_id && OB_FAIL(column_ids.push_back(vector_column_id))) {
-      } else if (0 != chunk_column_id && OB_FAIL(column_ids.push_back(chunk_column_id))) {
-      } else if (need_ora_scn && OB_FAIL(column_ids.push_back(OB_HIDDEN_TRANS_VERSION_COLUMN_ID))) {
-      }
-      if (OB_SUCC(ret) && need_all_columns) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < part_column_ids.count(); ++i) {
-          if (OB_FAIL(column_ids.push_back(part_column_ids.at(i)))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
+      if (OB_NOT_NULL(out_column_ids) &&
+          (layout == VectorAuxLayout::Delta || layout == VectorAuxLayout::Bitmap ||
+           layout == VectorAuxLayout::Embedded)) {
         out_column_ids->assign(column_ids);
       }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-        LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
-      }
-    }
-  } else if (is_vec_index_id_type(type)) {
-    // different with other index, refer to ObTscCgService::extract_vec_ir_access_columns
-    ObArray<uint64_t> tmp_column_ids;
-    const ObTableSchema *data_table_schema = NULL;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else if (tmp_column_ids.count() < 4) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpected column count", K(tmp_column_ids.count()));
-    } else {
-      // need [scn][vid][type][vector]
-      uint64_t scn_column_id = 0;
-      uint64_t vid_column_id = 0;
-      uint64_t type_column_id = 0;
-      uint64_t vector_column_id = 0;
-      ObSEArray<uint64_t, 4> part_column_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        const ObColumnSchemaV2 *col_schema = data_table_schema->get_column_schema(tmp_column_ids[i]);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_scn_column()) {
-          scn_column_id = col_schema->get_column_id();
-        } else if (col_schema->is_vec_hnsw_vid_column() || col_schema->is_hidden_pk_column_id(col_schema->get_column_id())) {
-          if (vid_column_id != 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            vid_column_id = col_schema->get_column_id();
-          }
-        } else if (col_schema->is_vec_hnsw_type_column()) {
-          type_column_id = col_schema->get_column_id();
-        } else if (col_schema->is_vec_hnsw_vector_column()) {
-          vector_column_id = col_schema->get_column_id();
-        } else if (OB_FAIL(part_column_ids.push_back(col_schema->get_column_id()))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (scn_column_id == 0 || vid_column_id == 0 || type_column_id == 0 || vector_column_id == 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(column_ids.push_back(scn_column_id))) {
-      } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (OB_FAIL(column_ids.push_back(type_column_id))) {
-      } else if (OB_FAIL(column_ids.push_back(vector_column_id))) {
-      }
-      if (OB_SUCC(ret) && need_all_columns) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < part_column_ids.count(); ++i) {
-          if (OB_FAIL(column_ids.push_back(part_column_ids.at(i)))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
-        out_column_ids->assign(column_ids);
-      }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-        LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
-      }
-    }
-  } else if (is_vec_rowkey_vid_type(type)) {
-    uint64_t vid_column_id = 0;
-    ObSEArray<uint64_t, 4> tmp_column_ids;
-    const ObTableSchema *data_table_schema = NULL;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else {
-      // make sure vid column is the last output column
-      for (int64_t i = 0; OB_SUCC(ret) && i < table_schema->get_column_count() && vid_column_id == 0; ++i) {
-        const ObColumnSchemaV2 *col_schema = table_schema->get_column_schema_by_idx(i);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_vid_column()) {
-          vid_column_id = col_schema->get_column_id();
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (FALSE_IT(tmp_column_ids.reuse())) {
-      } else if (OB_FAIL(data_table_schema->get_rowkey_column_ids(tmp_column_ids))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        if (OB_FAIL(column_ids.push_back(tmp_column_ids[i]))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-      }
-    }
-  } else if (is_vec_vid_rowkey_type(type)) {
-    uint64_t vid_column_id = 0;
-    ObSEArray<uint64_t, 4> tmp_column_ids;
-    const ObTableSchema *data_table_schema = NULL;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else {
-      // make sure vid column is the first output column
-      for (int64_t i = 0; OB_SUCC(ret) && i < table_schema->get_column_count() && vid_column_id == 0; ++i) {
-        const ObColumnSchemaV2 *col_schema = table_schema->get_column_schema_by_idx(i);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_vid_column()) {
-          vid_column_id = col_schema->get_column_id();
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (FALSE_IT(tmp_column_ids.reuse())) {
-      } else if (OB_FAIL(data_table_schema->get_rowkey_column_ids(tmp_column_ids))) {
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        if (OB_FAIL(column_ids.push_back(tmp_column_ids[i]))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-      }
-    }
-  } else if (is_vec_index_snapshot_data_type(type)) {
-    const ObTableSchema *data_table_schema = NULL;
-    ObSEArray<uint64_t, 4> tmp_column_ids;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else {
-      uint64_t key_column_id = 0;
-      uint64_t lob_data_column_id = 0;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        const ObColumnSchemaV2 *col_schema = data_table_schema->get_column_schema(tmp_column_ids[i]);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_key_column()) {
-          key_column_id = col_schema->get_column_id();
-        } else if (col_schema->is_vec_hnsw_data_column()) {
-          lob_data_column_id = col_schema->get_column_id();
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (key_column_id == 0 || lob_data_column_id == 0) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected snapshot data column ids", K(key_column_id), K(lob_data_column_id));
-      } else if (OB_FAIL(column_ids.push_back(key_column_id))) {
-      } else if (OB_FAIL(column_ids.push_back(lob_data_column_id))) {
-      } else {
+      if (layout == VectorAuxLayout::Snapshot) {
         table_param->get_enable_lob_locator_v2() = true;
         table_param->set_is_vec_index(true);
-        if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-        }
       }
-    }
-  } else if (is_hybrid_vec_index_embedded_type(type)) {
-    const ObTableSchema *data_table_schema = NULL;
-    ObSEArray<uint64_t, 4> tmp_column_ids;
-    if (OB_FAIL(schema_guard.get_table_schema( data_table_id, data_table_schema))) {
-    } else if (OB_ISNULL(table_schema) || OB_ISNULL(data_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST; // table may be removed, handle in scheduler routine
-    } else if (OB_FAIL(table_schema->get_column_ids(tmp_column_ids))) {
-    } else {
-      // need [rowkey][vid][vector]
-      uint64_t vid_column_id = 0;
-      uint64_t vector_column_id = 0;
-      ObSEArray<uint64_t, 4> part_column_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-        const ObColumnSchemaV2 *col_schema = data_table_schema->get_column_schema(tmp_column_ids[i]);
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_vec_hnsw_vid_column() || col_schema->is_hidden_pk_column_id(col_schema->get_column_id())) {
-          if (vid_column_id != 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            vid_column_id = col_schema->get_column_id();
-          }
-        } else if (col_schema->is_vec_hnsw_vector_column()) {
-          vector_column_id = col_schema->get_column_id();
-        } else if (OB_FAIL(part_column_ids.push_back(col_schema->get_column_id()))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (vid_column_id == 0 || vector_column_id == 0) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected embedded table data column ids", K(vid_column_id), K(vector_column_id));
-      } else if (!need_all_columns) {
-      } else if (FALSE_IT(tmp_column_ids.reuse())) {
-      } else if (adapter->get_is_need_vid() &&  OB_FAIL(data_table_schema->get_rowkey_column_ids(tmp_column_ids))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < tmp_column_ids.count(); ++i) {
-          if (OB_FAIL(column_ids.push_back(tmp_column_ids[i]))) {
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (!adapter->get_is_need_vid()) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < part_column_ids.count(); ++i) {
-          if (OB_FAIL(column_ids.push_back(part_column_ids[i]))) {
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(column_ids.push_back(vector_column_id))) {
-      }
-      if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
-        out_column_ids->assign(column_ids);
-      }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
         LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
       }
     }
   } else if (is_vec_index(type)) {
     if (OB_FAIL(table_schema->get_column_ids(column_ids))) {
-    } else {
-      if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-      }
+    } else if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
     }
   } else if (type == INDEX_TYPE_IS_NOT) {
-    if (OB_FAIL(get_data_table_out_column_id(column_ids, inc_table_id, table_id, adapter))) {
-    } else {
-      if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
-      }
+    const ObTableSchema *index_schema = nullptr;
+    if (OB_FAIL(schema_guard.get_table_schema(inc_table_id, index_schema))) {
+    } else if (OB_ISNULL(index_schema)) {
+      ret = OB_TABLE_NOT_EXIST;
+    } else if (OB_FAIL(get_data_table_out_column_id(column_ids, *table_schema, *index_schema, *adapter))) {
+    } else if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
     }
   }
   return ret;
@@ -1498,63 +1356,6 @@ int ObPluginVectorIndexUtils::get_shared_table_rowkey_colum_count(schema::ObInde
   }
   if (OB_SUCC(ret)) {
     LOG_INFO("get_non_shared_index_aux_table_rowkey_colum_count", K(type), K(col_cnt), K(column_ids)); // remove after debug;
-  }
-  return ret;
-}
-
-int ObPluginVectorIndexUtils::release_vector_index_adapter(ObPluginVectorIndexAdaptor* &adapter)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(adapter)) {
-    // do nothing
-  } else {
-    if (adapter->dec_ref_and_check_release()) {
-      ObIAllocator *allocator = adapter->get_allocator();
-      if (OB_ISNULL(allocator)) {
-        const int ret = OB_ERR_UNEXPECTED;
-        OB_LOG(WARN, "release vector index adapter failed", KPC(adapter));
-      } else {
-        // OB_LOG(DEBUG, "adatper released", KPC(adapter));
-        adapter->~ObPluginVectorIndexAdaptor();
-        allocator->free(adapter);
-      }
-      adapter = nullptr;
-    }
-  }
-  return ret;
-}
-
-int ObPluginVectorIndexUtils::release_vector_index_build_helper(ObIvfBuildHelper* &helper)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(helper)) {
-    // do nothing
-  } else {
-    if (helper->dec_ref_and_check_release()) {
-      ObIAllocator *allocator = helper->get_allocator();
-      if (OB_ISNULL(allocator)) {
-        const int ret = OB_ERR_UNEXPECTED;
-        OB_LOG(WARN, "release ivf vector index build helper failed", KPC(helper));
-      } else {
-        helper->~ObIvfBuildHelper();
-        allocator->free(helper);
-      }
-      helper = nullptr;
-    }
-  }
-  return ret;
-}
-
-int ObPluginVectorIndexUtils::release_ivf_cache_mgr(ObIvfCacheMgr* &mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(mgr)) {
-    // do nothing
-  } else if (mgr->dec_ref_and_check_release()) {
-    ObIAllocator &allocator = mgr->get_self_allocator();
-    mgr->~ObIvfCacheMgr();
-    allocator.free(mgr);
-    mgr = nullptr;
   }
   return ret;
 }

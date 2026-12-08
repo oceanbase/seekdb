@@ -24,21 +24,8 @@ namespace oceanbase
 namespace sql
 {
 class ObExecContext;
-class ObCreateDatabaseStmt;
-class ObDropDatabaseStmt;
 class ObUseDatabaseStmt;
-class ObAlterDatabaseStmt;
-class ObRecyclebinRestoreDatabaseStmt;
-class ObPurgeDatabaseStmt;
-class ObCreateDatabaseExecutor
-{
-public:
-  ObCreateDatabaseExecutor();
-  virtual ~ObCreateDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObCreateDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObCreateDatabaseExecutor);
-};
+class DatabaseCommandStmt;
 
 ///////////////////////
 class ObUseDatabaseExecutor
@@ -52,60 +39,12 @@ private:
 };
 
 ///////////////////////
-class ObAlterDatabaseExecutor
-{
-public:
-  ObAlterDatabaseExecutor();
-  virtual ~ObAlterDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObAlterDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObAlterDatabaseExecutor);
-};
 
 /////////////////////
-class ObDropDatabaseExecutor
+class DatabaseCommandExecutor
 {
 public:
-  ObDropDatabaseExecutor();
-  virtual ~ObDropDatabaseExecutor();
-  int execute(ObExecContext &ctx, ObDropDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObDropDatabaseExecutor);
-};
-
-
-/* *
- *
- * */
-class ObRecyclebinRestoreDatabaseExecutor
-{
-public:
-  ObRecyclebinRestoreDatabaseExecutor() {}
-  virtual ~ObRecyclebinRestoreDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObRecyclebinRestoreDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObRecyclebinRestoreDatabaseExecutor);
-};
-
-class ObPurgeDatabaseExecutor
-{
-public:
-  ObPurgeDatabaseExecutor() {}
-  virtual ~ObPurgeDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObPurgeDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObPurgeDatabaseExecutor);
-};
-
-class ObForkDatabaseStmt;
-class ObForkDatabaseExecutor
-{
-public:
-  ObForkDatabaseExecutor() {}
-  virtual ~ObForkDatabaseExecutor() {}
-  int execute(ObExecContext &ctx, ObForkDatabaseStmt &stmt);
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObForkDatabaseExecutor);
+  int execute(ObExecContext &ctx, DatabaseCommandStmt &stmt);
 };
 
 }  // namespace sql

@@ -1,0 +1,110 @@
+CREATE TABLE als_layout (id INT PRIMARY KEY,a INT,b INT,c INT,d INT,e INT);
+INSERT INTO als_layout VALUES (1,11,21,31,41,51),(2,12,22,32,42,52);
+ALTER TABLE als_layout ADD INDEX als_l(a);
+ALTER TABLE als_layout ADD INDEX als_g(b) GLOBAL;
+ALTER TABLE als_layout ADD UNIQUE INDEX als_ul(c) GLOBAL LOCAL;
+ALTER TABLE als_layout ADD UNIQUE INDEX als_ug(d) LOCAL GLOBAL;
+ALTER TABLE als_layout ADD INDEX als_part(e) PARTITION BY HASH(e) PARTITIONS 2;
+ALTER TABLE als_layout ADD INDEX als_bad(e) LOCAL PARTITION BY HASH(e) PARTITIONS 2;
+ERROR 0A000: Specify partition option of local index not supported
+SHOW CREATE TABLE als_layout;
+Table	Create Table
+als_layout	CREATE TABLE `als_layout` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  `d` int(11) DEFAULT NULL,
+  `e` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `als_ul` (`c`) BLOCK_SIZE 16384 LOCAL,
+  UNIQUE KEY `als_ug` (`d`) BLOCK_SIZE 16384 GLOBAL,
+  KEY `als_l` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `als_g` (`b`) BLOCK_SIZE 16384 GLOBAL,
+  KEY `als_part` (`e`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(e)
+(partition `p0`,
+partition `p1`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO als_layout VALUES(3,13,23,31,43,53);
+ERROR 23000: Duplicate entry '31' for key 'als_ul'
+INSERT INTO als_layout VALUES(4,14,24,34,42,54);
+ERROR 23000: Duplicate entry '42' for key 'als_ug'
+SELECT id,b FROM als_layout FORCE INDEX(als_g) WHERE b=22;
+id	b
+2	22
+SELECT id,e FROM als_layout FORCE INDEX(als_part) WHERE e=51;
+id	e
+1	51
+CREATE TABLE als_spatial (id INT PRIMARY KEY,g POINT NOT NULL);
+ALTER TABLE als_spatial ADD INDEX als_sg(g) GLOBAL;
+SHOW CREATE TABLE als_spatial;
+Table	Create Table
+als_spatial	CREATE TABLE `als_spatial` (
+  `id` int(11) NOT NULL,
+  `g` point NOT NULL,
+  PRIMARY KEY (`id`),
+  SPATIAL KEY `als_sg` (`g`) BLOCK_SIZE 16384 GLOBAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO als_spatial VALUES(1,ST_GeomFromText('POINT(2 3)'));
+SELECT id,ST_AsText(g) FROM als_spatial;
+id	ST_AsText(g)
+1	POINT(2 3)
+CREATE TABLE als_spatial_p (id INT PRIMARY KEY,g POINT NOT NULL) PARTITION BY HASH(id) PARTITIONS 2;
+ALTER TABLE als_spatial_p ADD INDEX als_sg(g) GLOBAL;
+ERROR 0A000: spatial global index not supported
+ALTER TABLE als_spatial_p ADD INDEX als_sl(g) LOCAL;
+SHOW CREATE TABLE als_spatial_p;
+Table	Create Table
+als_spatial_p	CREATE TABLE `als_spatial_p` (
+  `id` int(11) NOT NULL,
+  `g` point NOT NULL,
+  PRIMARY KEY (`id`),
+  SPATIAL KEY `als_sl` (`g`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `p0`,
+partition `p1`)
+CREATE TABLE als_fts (id INT PRIMARY KEY,body TEXT);
+ALTER TABLE als_fts ADD FULLTEXT KEY als_fg(body) GLOBAL;
+ERROR 0A000: global fulltext index is not supported
+ALTER TABLE als_fts ADD FULLTEXT KEY als_fl(body) LOCAL;
+INSERT INTO als_fts VALUES(1,'alpha query'),(2,'beta case');
+SELECT id FROM als_fts WHERE MATCH(body) AGAINST('alpha') ORDER BY id;
+id
+1
+CREATE TABLE ali_second (id INT PRIMARY KEY, a INT, b INT);
+ALTER TABLE ali_second ADD INDEX k(a) GLOBAL, ADD COLUMN u INT UNIQUE;
+SHOW CREATE TABLE ali_second;
+Table	Create Table
+ali_second	CREATE TABLE `ali_second` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `u` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `u` (`u`) BLOCK_SIZE 16384 LOCAL,
+  KEY `k` (`a`) BLOCK_SIZE 16384 GLOBAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO ali_second VALUES(1,11,21,31);
+INSERT INTO ali_second VALUES(2,12,22,31);
+ERROR 23000: Duplicate entry '31' for key 'u'
+CREATE TABLE ali_single (id INT PRIMARY KEY,v INT);
+ALTER TABLE ali_single ADD COLUMN u INT UNIQUE;
+SHOW CREATE TABLE ali_single;
+Table	Create Table
+ali_single	CREATE TABLE `ali_single` (
+  `id` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  `u` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `u` (`u`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO ali_single VALUES(1,11,21),(2,22,22);
+INSERT INTO ali_single VALUES(3,33,22);
+ERROR 23000: Duplicate entry '22' for key 'u'
+SELECT id,v,u FROM ali_single ORDER BY id;
+id	v	u
+1	11	21
+2	22	22
+DROP TABLE als_layout, als_spatial, als_spatial_p, als_fts, ali_second, ali_single;

@@ -1,0 +1,19 @@
+CREATE TABLE binding_join_base (id INT PRIMARY KEY,n INT);
+CREATE TABLE binding_join_side (id INT PRIMARY KEY,n INT);
+INSERT INTO binding_join_base VALUES(1,10),(2,20),(3,30);
+INSERT INTO binding_join_side VALUES(1,100),(2,200);
+UPDATE binding_join_base b JOIN binding_join_side s USING (id) SET b.n=s.n WHERE id=1;
+UPDATE binding_join_base b LEFT JOIN binding_join_side s ON b.id=s.id SET b.n=s.n WHERE b.id=3;
+UPDATE binding_join_base b JOIN binding_join_side s ON b.id=s.id SET b.n=s.n,s.n=b.n+1 WHERE b.id=2;
+--error 1109
+DELETE missing FROM binding_join_base b JOIN binding_join_side s ON b.id=s.id WHERE b.id=1;
+--error 1066
+DELETE b,b FROM binding_join_base b JOIN binding_join_side s ON b.id=s.id WHERE missing=1;
+--error 1235
+DELETE a,b FROM binding_join_base a JOIN binding_join_base b ON a.id=b.id WHERE missing=1;
+DELETE FROM b USING binding_join_base b JOIN binding_join_side s ON b.id=s.id WHERE b.id=1;
+DELETE b,s FROM binding_join_base b JOIN binding_join_side s ON b.id=s.id WHERE b.id=2;
+SELECT id,n FROM binding_join_base ORDER BY id;
+SELECT id,n FROM binding_join_side ORDER BY id;
+DROP TABLE binding_join_side;
+DROP TABLE binding_join_base;

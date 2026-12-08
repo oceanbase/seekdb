@@ -1,0 +1,109 @@
+CREATE DATABASE alter_table_option_binding_db;
+USE alter_table_option_binding_db;
+CREATE TABLE wo_table (id INT PRIMARY KEY AUTO_INCREMENT, label VARCHAR(12), doc JSON) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+INSERT INTO wo_table(label,doc) VALUES ('é','{"keep":1}');
+ALTER TABLE wo_table COMMENT='first' COMMENT='second';
+SELECT table_comment,table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_table';
+table_comment	table_collation
+second	utf8mb4_bin
+ALTER TABLE wo_table DEFAULT CHARACTER SET utf8mb4 DEFAULT CHARACTER SET unknown_charset;
+ALTER TABLE wo_table DEFAULT COLLATE utf8mb4_unicode_ci DEFAULT COLLATE unknown_collation;
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_table';
+table_collation
+utf8mb4_unicode_ci
+SELECT column_name,character_set_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_table' AND column_name='label';
+column_name	character_set_name	collation_name
+label	utf8mb4	utf8mb4_bin
+ALTER TABLE wo_table DEFAULT CHARACTER SET unknown_charset DEFAULT CHARACTER SET utf8mb4;
+ERROR 42000: Unknown character set: 'unknown_charset'
+ALTER TABLE wo_table DEFAULT COLLATE unknown_collation DEFAULT COLLATE utf8mb4_unicode_ci;
+ERROR HY000: Unknown collation: 'unknown_collation'
+ALTER TABLE wo_table CONVERT TO CHARACTER SET unknown_charset COLLATE unknown_collation;
+ERROR 42000: Unknown character set: 'unknown_charset'
+ALTER TABLE wo_table CONVERT TO CHARACTER SET utf8mb4 COLLATE unknown_collation;
+ERROR HY000: Unknown collation: 'unknown_collation'
+ALTER TABLE wo_table CONVERT TO CHARACTER SET latin1 COLLATE utf8mb4_bin;
+ERROR 42000: Unknown character set: 'latin1'
+ALTER TABLE wo_table CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+SELECT column_name,character_set_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_table' AND column_name='label';
+column_name	character_set_name	collation_name
+label	utf8mb4	utf8mb4_bin
+ALTER TABLE wo_table PCTFREE=49 BLOCK_SIZE=16384 COMPRESSION='none' ROW_FORMAT=DYNAMIC;
+ALTER TABLE wo_table JSON(doc) STORE AS (CHUNK 16);
+ERROR HY000: Invalid argument
+ALTER TABLE wo_table JSON(doc) STORE AS (CHUNK 0), BLOCK_SIZE=1023;
+ERROR HY000: Invalid argument
+ALTER TABLE wo_table BLOCK_SIZE=1023, JSON(doc) STORE AS (CHUNK 0);
+ERROR HY000: Invalid block size, block size should between 1024 and 1048576
+ALTER TABLE wo_table AUTO_INCREMENT=34.9;
+INSERT INTO wo_table(label) VALUES ('next');
+ALTER TABLE wo_table RENAME TO wo_renamed, ADD COLUMN wo_renamed.extra INT DEFAULT 8;
+SHOW CREATE TABLE wo_renamed;
+Table	Create Table
+wo_renamed	CREATE TABLE `wo_renamed` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `label` varchar(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,
+  `doc` json DEFAULT NULL,
+  `extra` int(11) DEFAULT '8',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 35 DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 49 COMMENT = 'second'
+SELECT id,label,doc,extra FROM wo_renamed ORDER BY id;
+id	label	doc	extra
+1	é	{"keep": 1}	8
+34	next	NULL	8
+ALTER TABLE wo_renamed RENAME TO nonexistent_schema.wo_moved;
+ERROR HY000: Invalid argument
+CREATE DATABASE wo_target;
+ALTER TABLE wo_renamed RENAME TO wo_target.wo_moved;
+SHOW CREATE TABLE wo_target.wo_moved;
+Table	Create Table
+wo_moved	CREATE TABLE `wo_moved` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `label` varchar(12) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL,
+  `doc` json DEFAULT NULL,
+  `extra` int(11) DEFAULT '8',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 35 DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = DYNAMIC COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 49 COMMENT = 'second'
+SELECT id,label,doc,extra FROM wo_target.wo_moved ORDER BY id;
+id	label	doc	extra
+1	é	{"keep": 1}	8
+34	next	NULL	8
+DROP DATABASE wo_target;
+CREATE TABLE wo_convert (id INT PRIMARY KEY, label VARCHAR(12)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+INSERT INTO wo_convert VALUES (1,'é');
+ALTER TABLE wo_convert CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+SELECT column_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_convert' AND column_name='label';
+column_name	collation_name
+label	utf8mb4_unicode_ci
+SHOW CREATE TABLE wo_convert;
+Table	Create Table
+wo_convert	CREATE TABLE `wo_convert` (
+  `id` int(11) NOT NULL,
+  `label` varchar(12) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE wo_convert CONVERT TO CHARACTER SET utf8mb4;
+SELECT id,label FROM wo_convert;
+id	label
+1	é
+DROP TABLE wo_convert;
+CREATE TABLE wo_order (id INT PRIMARY KEY, v VARCHAR(12)) CHARSET utf8mb4 COLLATE utf8mb4_bin;
+INSERT INTO wo_order VALUES (1,'é');
+ALTER TABLE wo_order DEFAULT CHARACTER SET '  utf8mb4  ', DEFAULT CHARACTER SET unknown_charset;
+ALTER TABLE wo_order DEFAULT COLLATE '  utf8mb4_bin  ', CONVERT TO CHARACTER SET ' utf8mb4 ' COLLATE ' utf8mb4_unicode_ci ';
+ERROR 0A000: convert to character and alter options in single statment not supported
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_order';
+table_collation
+utf8mb4_general_ci
+ALTER TABLE wo_order CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, DEFAULT COLLATE unknown_collation;
+ERROR 0A000: convert to character and alter options in single statment not supported
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_order';
+table_collation
+utf8mb4_general_ci
+ALTER TABLE wo_order DEFAULT COLLATE unknown_collation, CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+ERROR HY000: Unknown collation: 'unknown_collation'
+SELECT id,v FROM wo_order;
+id	v
+1	é
+DROP TABLE wo_order;
+DROP DATABASE alter_table_option_binding_db;

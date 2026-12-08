@@ -20,7 +20,7 @@
 #include "share/ob_ex_rpc.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/optimizer/stat/ob_dbms_stats_executor.h"
-#include "sql/syntax.h"
+#include "sql/sql_text.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "sql/optimizer/stat/ob_opt_stat_monitor_manager.h"
@@ -2742,25 +2742,19 @@ int ObDbmsStats::async_gather_stats_job_proc(sql::ObExecContext &ctx,
   class AsyncGatherRunningGuard
   {
   public:
-    AsyncGatherRunningGuard(ObOptStatMonitorManager *monitor_mgr,
-                            const int64_t &target_epoch,
-                            const bool &completed)
+    explicit AsyncGatherRunningGuard(ObOptStatMonitorManager *monitor_mgr)
       : monitor_mgr_(monitor_mgr),
-        target_epoch_(target_epoch),
-        completed_(completed),
         acquired_(OB_NOT_NULL(monitor_mgr_) && monitor_mgr_->try_begin_async_gather_stats())
     {}
     ~AsyncGatherRunningGuard()
     {
       if (acquired_) {
-        monitor_mgr_->finish_async_gather_stats(target_epoch_, completed_);
+        monitor_mgr_->finish_async_gather_stats();
       }
     }
     bool acquired() const { return acquired_; }
   private:
     ObOptStatMonitorManager *monitor_mgr_;
-    const int64_t &target_epoch_;
-    const bool &completed_;
     bool acquired_;
   };
 
@@ -2776,7 +2770,7 @@ int ObDbmsStats::async_gather_stats_job_proc(sql::ObExecContext &ctx,
   ObSQLSessionInfo *session = ctx.get_my_session();
   ObOptStatMonitorManager *monitor_mgr =
       share::server_service<ObOptStatMonitorManager>();
-  AsyncGatherRunningGuard running_guard(monitor_mgr, target_epoch, strictly_completed);
+  AsyncGatherRunningGuard running_guard(monitor_mgr);
 
   if (OB_ISNULL(session) || OB_ISNULL(monitor_mgr)) {
     ret = OB_ERR_UNEXPECTED;
@@ -3965,22 +3959,6 @@ int ObDbmsStats::parse_set_column_stats_options(ObExecContext &ctx,
   return ret;
 }
 
-/**
- * @brief ObDbmsStats::parse_method_opt
- * @param method_opt
- * syntax:
- *  FOR ALL [INDEXED | HIDDEN] COLUMNS [size_clause]
- *  FOR COLUMNS [size clause] column [size_clause] [,column [size_clause]...]
-      size_clause is defined as size_clause := SIZE {integer | REPEAT | AUTO | SKEWONLY}
-      column is defined as column := column_name | extension name | extension
-     - integer : Number of histogram buckets. Must be in the range [1,254].
-     - REPEAT : Collects histograms only on the columns that already have histograms
-     - AUTO : Determine the columns to collect histograms based on data distribution and workload
-     - SKEWONLY : Determine the columns to collect histograms based on data distribution
-     - column_name : name of a column
-     - extension : can be either a column group in the format of (column_name, column_name [, ...]) or an expressionThe default is FOR ALL COLUMNS SIZE AUTO.
- * @return
- */
 int ObDbmsStats::parse_method_opt(sql::ObExecContext &ctx,
                                   ObIAllocator *allocator,
                                   ObIArray<ObColumnStatParam> &column_params,
@@ -3988,103 +3966,8 @@ int ObDbmsStats::parse_method_opt(sql::ObExecContext &ctx,
                                   const bool is_async_gather,
                                   bool &use_size_auto)
 {
-  int ret = OB_SUCCESS;
   use_size_auto = false;
-  if (OB_ISNULL(allocator) || OB_ISNULL(ctx.get_my_session())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObParser parser(*allocator,
-                    ctx.get_my_session()->get_sql_mode());
-    ParseMode parse_mode = METHOD_OPT_MODE;
-    ParsedSql syntax;
-    if (OB_FAIL(parser.parse(method_opt, syntax, parse_mode))) {
-    } else if (OB_ISNULL(syntax.statement()) ||
-               syntax.statement()->kind() != peg::NodeKind::StatsOptions) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObSEArray<ObString, 4> all_for_col;
-      for (const auto &clause : peg::statistics_clauses(*syntax.statement())) {
-        if (OB_FAIL(ret)) {
-          break;
-        } else if (peg::statistics_scope(clause) == peg::StatisticsScope::Columns) {
-          ret = parser_for_columns_clause(clause, column_params, all_for_col);
-        } else {
-          ret = parser_for_all_clause(clause, column_params, is_async_gather, use_size_auto);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDbmsStats::parser_for_all_clause(const peg::Node &clause,
-                                       ObIArray<ObColumnStatParam> &column_params,
-                                       const bool is_async_gather,
-                                       bool &use_size_auto)
-{
-  int ret = OB_SUCCESS;
-  use_size_auto = false;
-  MethodOptColConf for_all_conf = FOR_ALL;
-  MethodOptSizeConf size_conf;
-  switch (peg::statistics_scope(clause)) {
-    case peg::StatisticsScope::All: for_all_conf = FOR_ALL; break;
-    case peg::StatisticsScope::Indexed: for_all_conf = FOR_INDEXED; break;
-    case peg::StatisticsScope::Hidden: for_all_conf = FOR_HIDDEN; break;
-    default: ret = OB_INVALID_ARGUMENT; break;
-  }
-  if (OB_SUCC(ret) && OB_FAIL(parse_size_clause(clause, size_conf))) {
-  } else if (OB_SUCC(ret)) {
-    use_size_auto = size_conf.is_auto();
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_params.count(); ++i) {
-    ObColumnStatParam &col_param = column_params.at(i);
-    if (!is_match_column_option(col_param, for_all_conf)) {
-    } else if (!col_param.is_valid_opt_col() || col_param.is_text_column()) {
-    } else if (OB_FAIL(compute_bucket_num(col_param, size_conf))) {
-    }
-  }
-  return ret;
-}
-
-int ObDbmsStats::parser_for_columns_clause(const peg::Node &clause,
-                                           ObIArray<ObColumnStatParam> &column_params,
-                                           ObIArray<ObString> &record_cols)
-{
-  int ret = OB_SUCCESS;
-  MethodOptSizeConf default_size_conf;
-  const auto columns = peg::statistics_columns(clause);
-  for (size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-    const auto &column = columns[i];
-    ObSEArray<ObString, 4> for_col_list;
-    MethodOptSizeConf size_conf(default_size_conf);
-    if (peg::statistics_column_kind(column) == peg::StatisticsColumnKind::Default) {
-      if (i == 0) {
-        ret = parse_size_clause(column, default_size_conf);
-      } else {
-        ret = OB_ERR_PARSER_SYNTAX;
-      }
-    } else if (peg::statistics_column_kind(column) == peg::StatisticsColumnKind::Extension) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "gather stats for multi columns");
-    } else if (OB_FAIL(parse_for_columns(column, column_params, for_col_list, record_cols))) {
-    } else if (peg::statistics_size(column) != peg::StatisticsSizeKind::Omitted) {
-      ret = parse_size_clause(column, size_conf);
-    } else if (i + 1 < columns.size() &&
-               peg::statistics_column_kind(columns[i + 1]) == peg::StatisticsColumnKind::Default) {
-      if (OB_FAIL(parse_size_clause(columns[i + 1], size_conf))) {
-      } else {
-        ++i;
-      }
-    }
-    for (int64_t j = 0; OB_SUCC(ret) && j < column_params.count(); ++j) {
-      ObColumnStatParam &col_param = column_params.at(j);
-      if (!is_match_column_option(col_param, for_col_list)) {
-      } else if (!col_param.is_valid_opt_col()) {
-      } else if (OB_FAIL(compute_bucket_num(col_param, size_conf))) {
-      }
-    }
-  }
-  return ret;
+  return OB_NOT_SUPPORTED;
 }
 
 int ObDbmsStats::compute_bucket_num(ObColumnStatParam &param,
@@ -4136,62 +4019,6 @@ bool ObDbmsStats::is_match_column_option(ObColumnStatParam &param,
 }
 
 //specify number of histogram buckets. must be in the range [1,2048].
-int ObDbmsStats::parse_size_clause(const peg::Node &clause, MethodOptSizeConf &size_opt)
-{
-  int ret = OB_SUCCESS;
-  const auto kind = peg::statistics_size(clause);
-  int64_t value = 0;
-  if (kind == peg::StatisticsSizeKind::Count) {
-    const auto literal = peg::expression_literal(peg::statistics_bucket_count(clause));
-    if (literal.kind == peg::LiteralKind::Integer) {
-      value = literal.integer;
-    } else if (literal.kind != peg::LiteralKind::Decimal) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      number::ObNumber nmb;
-      int16_t precision = PRECISION_UNKNOWN_YET;
-      int16_t scale = SCALE_UNKNOWN_YET;
-      ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
-      if (OB_FAIL(nmb.from(syntax_text(literal.text).ptr(), static_cast<int32_t>(literal.text.size()),
-                           calc_buf, &precision, &scale))) {
-      } else if (OB_FAIL(nmb.extract_valid_int64_with_round(value))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (value < 1 || value > 2048) {
-        ret = OB_ERR_INVALID_SIZE_SPECIFIED;
-      } else {
-        size_opt.set_manual(value);
-      }
-    }
-  } else if (kind != peg::StatisticsSizeKind::Omitted) {
-    size_opt.mode_ = 0;
-    switch (kind) {
-      case peg::StatisticsSizeKind::Auto: size_opt.val_ = 0; break;
-      case peg::StatisticsSizeKind::Repeat: size_opt.val_ = 1; break;
-      case peg::StatisticsSizeKind::SkewOnly: size_opt.val_ = 2; break;
-      default: ret = OB_ERR_UNEXPECTED; break;
-    }
-  }
-  return ret;
-}
-
-int ObDbmsStats::parse_for_columns(const peg::Node &column,
-                                   const ObIArray<ObColumnStatParam> &column_params,
-                                   common::ObIArray<ObString> &cols,
-                                   common::ObIArray<ObString> &record_cols)
-{
-  int ret = OB_SUCCESS;
-  cols.reuse();
-  const auto name = peg::statistics_column_name(column);
-  const ObString column_name(syntax_text(name));
-  if (OB_FAIL(check_is_valid_col(column_name, column_params, record_cols))) {
-  } else if (OB_FAIL(cols.push_back(column_name))) {
-  } else if (OB_FAIL(record_cols.push_back(column_name))) {
-  }
-  return ret;
-}
-
 int ObDbmsStats::check_is_valid_col(const ObString &src_str,
                                     const ObIArray<ObColumnStatParam> &column_params,
                                     const common::ObIArray<ObString> &record_cols)

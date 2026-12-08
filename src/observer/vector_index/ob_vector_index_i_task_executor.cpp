@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SHARE
 #include "ob_vector_index_i_task_executor.h"
+#include "rust/table_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_ddl_task_executor.h"
@@ -31,7 +32,7 @@ namespace
 {
 void reset_task_allocator_if_idle(ObVecIndexAsyncTaskOption &task_opt)
 {
-  if (task_opt.get_async_task_map().empty() && 0 == task_opt.get_processing_task_cnt()) {
+  if (task_opt.get_async_task_snapshot()->len() == 0 && 0 == task_opt.get_processing_task_cnt()) {
     task_opt.get_allocator()->reset();
   }
 }
@@ -71,13 +72,7 @@ int ObVecITaskExecutor::resume_task()
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else {
-    const bool for_update = true; // select for update
-    ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    ObVecIndexFieldArray filters;
-    
-    if (OB_FAIL(ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(
-        OB_ALL_VECTOR_INDEX_TASK_TNAME, for_update, filters, ls_,  *GCTX.sql_proxy_, task_opt))) {
-    }
+    ret = ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(true, ls_, index_mgr->get_async_task_opt());
   }
   return ret;
 }
@@ -85,28 +80,14 @@ int ObVecITaskExecutor::resume_task()
 int ObVecITaskExecutor::load_task_from_inner_table()
 {
   int ret = OB_SUCCESS;
-  ObMySQLProxy *sql_proxy = GCTX.sql_proxy_;
   ObPluginVectorIndexMgr *index_mgr = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
-  } else if (OB_ISNULL(index_mgr) || OB_ISNULL(sql_proxy)) {
+  } else if (OB_ISNULL(index_mgr)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObVecIndexFieldArray filters;
-    ObVecIndexTaskStatusField field1;
-    field1.field_name_ = "trigger_type";
-    field1.data_.uint_ = ObVecIndexAsyncTaskTriggerType::OB_VEC_TRIGGER_MANUAL;
-    ObVecIndexTaskStatusField field2;
-    field2.field_name_ = "status";
-    field2.data_.uint_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE;
-    ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    
-    if (OB_FAIL(filters.push_back(field1))) {
-    } else if (OB_FAIL(filters.push_back(field2))) {
-    } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(OB_ALL_VECTOR_INDEX_TASK_TNAME, 
-        false, filters, ls_, *sql_proxy, task_opt))) {
-    }
+    ret = ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(false, ls_, index_mgr->get_async_task_opt());
   }
   return ret;
 }
@@ -123,9 +104,11 @@ int ObVecITaskExecutor::start_task()
   } else {
     ObVecIndexTaskCtxArray task_ctx_array;
     ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    FOREACH_X(iter, task_opt.get_async_task_map(), OB_SUCC(ret)) {
-      ObTabletID tablet_id = iter->first;
-      ObVecIndexAsyncTaskCtx *task_ctx = iter->second;
+    auto tasks = task_opt.get_async_task_snapshot();
+    for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+      ObTabletID tablet_id(tasks->tablet_id(index));
+      auto lease = tasks->get(index);
+      auto *task_ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
       if (OB_ISNULL(task_ctx)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(check_task_result(task_ctx))) {
@@ -138,7 +121,7 @@ int ObVecITaskExecutor::start_task()
             ObVecIndexAsyncTaskHandler &task_handle = vector_index_service_->get_vec_async_task_handle();
             int tmp_ret = OB_SUCCESS;
             if (task_ctx->in_thread_pool_) {                // skip push task 
-            } else if (OB_FAIL(task_handle.push_task(task_ctx, task_opt.get_allocator()))) {
+            } else if (OB_FAIL(task_handle.push_task(std::move(lease)))) {
             } else if (FALSE_IT(task_ctx->in_thread_pool_ = true)) {
             } else if (OB_FAIL(update_status_and_ret_code(task_ctx))) {
             } else if (task_ctx->sys_task_id_.is_invalid() && OB_TMP_FAIL(ObVecIndexAsyncTaskUtil::add_sys_task(task_ctx))) {
@@ -182,40 +165,10 @@ int ObVecITaskExecutor::update_status_and_ret_code(ObVecIndexAsyncTaskCtx *task_
   } else if (OB_ISNULL(task_ctx)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObVecIndexTaskKey key(task_ctx->task_status_.table_id_, 
-                          task_ctx->task_status_.tablet_id_.id(), 
-                          task_ctx->task_status_.task_id_);
-  
-    ObVecIndexFieldArray update_fields;
-    ObVecIndexTaskStatusField task_status;
-    ObVecIndexTaskStatusField ret_code;
-    ObVecIndexTaskStatusField target_scn;
-
-    task_status.field_name_ = "status";
-    task_status.data_.uint_ = task_ctx->task_status_.status_;
-    ret_code.field_name_ = "ret_code";
-    ret_code.data_.uint_ = task_ctx->task_status_.ret_code_;
-    target_scn.field_name_ = "target_scn";
-    target_scn.data_.int_ = task_ctx->task_status_.target_scn_.convert_to_ts();
-
-    if (OB_FAIL(update_fields.push_back(task_status))) {
-    } else if (OB_FAIL(update_fields.push_back(ret_code))) {
-    } else if (OB_FAIL(update_fields.push_back(target_scn))) {
-    } else {
-      ObMySQLTransaction trans;
-      if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-      } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::update_vec_task(
-          OB_ALL_VECTOR_INDEX_TASK_TNAME, trans, key, update_fields))) {
-      } else {
-      }
-      if (trans.is_started()) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-          LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-          ret = OB_SUCC(ret) ? tmp_ret : ret;
-        }
-      }
-    }
+    const auto &task = task_ctx->task_status_;
+    ret = table_access::update_vector_task_outcome(
+        static_cast<int64_t>(task.table_id_), static_cast<int64_t>(task.tablet_id_.id()),
+        task.task_id_, task.status_, task.target_scn_.convert_to_ts(), task.ret_code_);
   }
   return ret;
 }
@@ -236,11 +189,6 @@ int ObVecITaskExecutor::clear_task_ctx(
         ret = OB_SUCCESS;
       }
     }
-  }
-  if (OB_NOT_NULL(task_ctx)) {
-    task_ctx->~ObVecIndexAsyncTaskCtx();
-    task_opt.get_allocator()->free(task_ctx); // arena need free ??
-    task_ctx = nullptr;
   }
   return ret;
 }
@@ -319,25 +267,7 @@ int ObVecITaskExecutor::check_task_result(ObVecIndexAsyncTaskCtx *task_ctx)
 
 int ObVecITaskExecutor::insert_new_task(ObVecIndexTaskCtxArray &task_ctx_array)
 {
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (task_ctx_array.count() <= 0) {  // skip empty array
-  } else {
-    ObMySQLTransaction trans;
-    if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::batch_insert_vec_task(
-        OB_ALL_VECTOR_INDEX_TASK_TNAME, trans, task_ctx_array))) {
-    }
-    if (trans.is_started()) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-        LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-        ret = OB_SUCC(ret) ? tmp_ret : ret;
-      }
-    }
-  }
-  return ret;
+  return IS_NOT_INIT ? OB_NOT_INIT : ObVecIndexAsyncTaskUtil::insert_new_task(task_ctx_array);
 }
 
 // alway return success

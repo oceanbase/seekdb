@@ -92,7 +92,8 @@ ObInterruptCheckerGuard::~ObInterruptCheckerGuard()
 
 ObGlobalInterruptManager *ObGlobalInterruptManager::getInstance()
 {
-  return instance_;
+  static ObGlobalInterruptManager *const instance = new ObGlobalInterruptManager();
+  return instance;
 }
 
 int ObGlobalInterruptManager::init()
@@ -295,8 +296,6 @@ void ObInterruptGetCheckerNodeCall::operator()
     x = x->next_;
   }
 }
-
-ObGlobalInterruptManager *ObGlobalInterruptManager::instance_ = new ObGlobalInterruptManager();
 
 } // namespace common
 } // namespace oceanbase

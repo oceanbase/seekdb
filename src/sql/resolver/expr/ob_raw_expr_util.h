@@ -19,7 +19,6 @@
 
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "common/row/ob_row_desc.h"
-#include "sql/syntax.h"
 #include "lib/hash/ob_placement_hashmap.h"
 #include "share/schema/ob_column_schema.h"
 #include "sql/session/ob_system_variable.h"
@@ -227,48 +226,13 @@ private:
   int64_t attr_cnt_;
 };
 
-class ParsedSql;
 
 class ObRawExprUtils
 {
 public:
-  static int parse_default_expr_from_str(const common::ObString &expr_str,
-                                         common::ObIAllocator &allocator,
-                                         ParsedSql &owner);
-  static int parse_expr_node_from_str(const common::ObString &expr_str,
-                                      common::ObIAllocator &allocator,
-                                      ParsedSql &owner,
-                                      const ObSQLMode &sql_mode = 0);
-  static int parse_bool_expr_node_from_str(const common::ObString &expr_str,
-                                           common::ObIAllocator &allocator,
-                                           ParsedSql &owner);
-  static int build_check_constraint_expr(ObRawExprFactory &expr_factory,
-                                         const ObSQLSessionInfo &session_info,
-                                         const peg::Node &node,
-                                         const ObString &syntax_source,
-                                         ObRawExpr *&expr,
-                                         common::ObIArray<ObQualifiedName> &columns);
-  static int check_deterministic(const ObRawExpr *expr,
-                                 common::ObIAllocator &allocator,
-                                 const ObResolverUtils::PureFunctionCheckStatus
-                                   check_status = ObResolverUtils::DISABLE_CHECK);
-  static int check_deterministic_single(const ObRawExpr *expr,
-                                        const ObResolverUtils::PureFunctionCheckStatus
-                                          check_status = ObResolverUtils::DISABLE_CHECK);
-  static int build_generated_column_expr(ObRawExprFactory &expr_factory,
-                                         const ObSQLSessionInfo &session_info,
-                                         const peg::Node &node,
-                                         const ObString &syntax_source,
-                                         ObRawExpr *&expr,
-                                         common::ObIArray<ObQualifiedName> &columns,
-                                         const ObTableSchema* new_table_schema,
-                                         ObDMLResolver *dml_resolver,
-                                         const ObSchemaChecker *schema_checker = NULL,
-                                         const ObResolverUtils::PureFunctionCheckStatus
-                                           check_status = ObResolverUtils::DISABLE_CHECK,
-                                         const bool need_check_simple_column = true,
-                                         bool use_def_collation = false,
-                                          ObCollationType connection_collation = CS_TYPE_INVALID);
+  static int check_deterministic(
+      const ObRawExpr *expr,
+      ObResolverUtils::PureFunctionCheckStatus check_status = ObResolverUtils::DISABLE_CHECK);
   static int build_generated_column_expr(const common::ObString &expr_str,
                                          ObRawExprFactory &expr_factory,
                                          const ObSQLSessionInfo &session_info,
@@ -303,17 +267,6 @@ public:
                                          const ObResolverUtils::PureFunctionCheckStatus
                                            check_status = ObResolverUtils::DISABLE_CHECK,
                                          ObIArray<share::schema::ObColumnSchemaV2*> *resolved_cols = NULL);
-  static int build_generated_column_expr(const obcall::ObCreateIndexArg *arg,
-                                         const peg::Node &node,
-                                         const common::ObString &syntax_source,
-                                         ObRawExprFactory &expr_factory,
-                                         const ObSQLSessionInfo &session_info,
-                                         const share::schema::ObTableSchema &table_schema,
-                                         ObRawExpr *&expr,
-                                         const ObSchemaChecker *schema_checker = NULL,
-                                         const ObResolverUtils::PureFunctionCheckStatus
-                                           check_status = ObResolverUtils::DISABLE_CHECK,
-                                         ObIArray<share::schema::ObColumnSchemaV2*> *resolved_cols = NULL);
   static int check_generated_column_expr_str(const common::ObString &expr_str,
                                              const ObSQLSessionInfo &session_info,
                                              const share::schema::ObTableSchema &table_schema);
@@ -324,41 +277,6 @@ public:
                                         ObRawExpr *&expr,
                                         const ObLocalSessionVar *local_vars = NULL,
                                         int64_t local_var_id = OB_INVALID_INDEX_INT64);
-  static int build_raw_expr(ObRawExprFactory &expr_factory,
-                            const ObSQLSessionInfo &session_info,
-                            const peg::Node &node,
-                                         const ObString &syntax_source,
-                            ObRawExpr *&expr,
-                            common::ObIArray<ObQualifiedName> &columns,
-                            common::ObIArray<ObVarInfo> &sys_vars,
-                            common::ObIArray<ObAggFunRawExpr*> &aggr_exprs,
-                            common::ObIArray<ObWinFunRawExpr*> &win_exprs,
-                            common::ObIArray<ObSubQueryInfo> &sub_query_info,
-                            common::ObIArray<ObUDFInfo> &udf_info,
-                            common::ObIArray<ObOpRawExpr*> &op_exprs,
-                            bool is_prepare_protocol = false);
-  static int build_raw_expr(ObRawExprFactory &expr_factory,
-                            const ObSQLSessionInfo &session_info,
-                            ObSchemaChecker *schema_checker,
-                            pl::ObPLBlockNS *ns,
-                            ObStmtScope current_scope,
-                            ObStmt *stmt,
-                            const ParamStore *param_list,
-                            ExternalParams *external_param_info,
-                            const peg::Node &node,
-                                         const ObString &syntax_source,
-                            ObRawExpr *&expr,
-                            common::ObIArray<ObQualifiedName> &columns,
-                            common::ObIArray<ObVarInfo> &sys_vars,
-                            common::ObIArray<ObAggFunRawExpr*> &aggr_exprs,
-                            common::ObIArray<ObWinFunRawExpr*> &win_exprs,
-                            common::ObIArray<ObSubQueryInfo> &sub_query_info,
-                            common::ObIArray<ObUDFInfo> &udf_info,
-                            common::ObIArray<ObOpRawExpr*> &op_exprs,
-                            bool is_prepare_protocol/*= false*/,
-                            TgTimingEvent tg_timing_event = TgTimingEvent::TG_TIMING_EVENT_INVALID,
-                            bool use_def_collation = false,
-                            ObCollationType def_collation = CS_TYPE_INVALID);
   static bool is_same_raw_expr(const ObRawExpr *src, const ObRawExpr *dst);
   /// replace all `from' to `to' in the raw_expr
   static int replace_all_ref_column(ObRawExpr *&raw_expr, const common::ObIArray<ObRawExpr *> &exprs, int64_t& offset);
@@ -607,7 +525,8 @@ public:
                                     const ObSQLSessionInfo *session_info,
                                     bool is_generated_column = false,
                                     const ObLocalSessionVar *local_vars = NULL,
-                                    int64_t local_var_id = OB_INVALID_INDEX_INT64);
+                                    int64_t local_var_id = OB_INVALID_INDEX_INT64,
+                                    uint64_t assignment_mode = 0);
   static int build_column_conv_expr(const ObSQLSessionInfo *session_info,
                                     ObRawExprFactory &expr_factory,
                                     const common::ObObjType &type,
@@ -620,7 +539,8 @@ public:
                                     bool is_in_pl = false,
                                     bool is_generated_column = false,
                                     const ObLocalSessionVar *local_vars = NULL,
-                                    int64_t local_var_id = OB_INVALID_INDEX_INT64);
+                                    int64_t local_var_id = OB_INVALID_INDEX_INT64,
+                                    uint64_t assignment_mode = 0);
   static int build_var_int_expr(ObRawExprFactory &expr_factory,
                                 ObConstRawExpr *&expr);
   static int build_default_expr(ObRawExprFactory &expr_factory,
@@ -643,6 +563,7 @@ public:
   static int build_const_datetime_expr(ObRawExprFactory &expr_factory,
                                    int64_t int_value,
                                    ObConstRawExpr *&expr);
+  static int build_zero_date_expr(ObRawExprFactory &factory, common::ObObjType type, ObConstRawExpr *&expr);
   static int build_const_date_expr(ObRawExprFactory &expr_factory,
                                    int64_t int_value,
                                    ObConstRawExpr *&expr);
@@ -829,21 +750,6 @@ public:
                                      common::ObMySQLProxy &sql_proxy,
                                      ObUDFInfo &udf_info,
                                      pl::ObPLEnumSetCtx &enum_set_ctx);
-  static int resolve_udf_param_exprs(ObResolverParams &params,
-                                     const share::schema::ObIRoutineInfo *func_info,
-                                     ObUDFInfo &udf_info,
-                                     pl::ObPLEnumSetCtx &enum_set_ctx);
-  static int resolve_udf_param_exprs(const share::schema::ObIRoutineInfo* func_info,
-                                     pl::ObPLBlockNS &secondary_namespace_,
-                                     ObSchemaChecker &schema_checker,
-                                     sql::ObSQLSessionInfo &session_info,
-                                     ObIAllocator &allocator,
-                                     bool is_prepare_protocol,
-                                     sql::ObRawExprFactory &expr_factory,
-                                     common::ObMySQLProxy &sql_proxy,
-                                     ExternalParams *extern_param_info,
-                                     ObUDFInfo &udf_info,
-                                     pl::ObPLEnumSetCtx &enum_set_ctx);
 
   static int rebuild_expr_params(ObUDFInfo &udf_info,
                                  sql::ObRawExprFactory *expr_factory,
@@ -999,13 +905,11 @@ public:
                                       const uint64_t ret_code,
                                       ObSysFunRawExpr *&new_expr);
 
+  static int set_control_cast_warnings(ObRawExpr *&expr);
   static int set_call_in_pl(ObRawExpr *&raw_expr);
 
 
   static int get_real_expr_without_generated_column(ObRawExpr *expr, ObRawExpr *&real_expr);
-  static bool is_new_old_column_ref(const peg::Node &node);
-  static int resolve_trigger_column_name(const peg::Node &node, const TgTimingEvent timing,
-                                          common::ObIAllocator &allocator, ObQualifiedName &name);
 
   static const ObRawExpr *skip_implicit_cast(const ObRawExpr *e);
   /**
@@ -1015,16 +919,6 @@ public:
    * @return
    */
   static int extract_params(ObRawExpr* expr, common::ObIArray<ObRawExpr*> &params);
-
-  static int resolve_gen_column_udf_expr(ObRawExpr *&udf_expr,
-                                        ObQualifiedName &q_name, // udf q_name
-                                        ObRawExprFactory &expr_factory,
-                                        const ObSQLSessionInfo &session_info,
-                                        ObSchemaChecker *schema_checker,
-                                        ObIArray<ObQualifiedName> &columns, // all columns after raw expr resolver
-                                        ObIArray<ObRawExpr*> &real_exprs, // all resolved exprs before this one
-                                        ObDMLStmt *stmt
-                                        );
 
   static int extract_params(const common::ObIArray<ObRawExpr*> &exprs,
                             common::ObIArray<ObRawExpr*> &params);
@@ -1051,13 +945,15 @@ public:
                               const ObRawExprResType &dst_type,
                               bool avoid_zero_len = false);
 
-  static int check_is_valid_generated_col(ObRawExpr *expr, ObIAllocator &allocator);
+  static int check_is_valid_generated_col(ObRawExpr *expr);
 
   static bool is_column_ref_skip_implicit_cast(const ObRawExpr *expr);
   static int extract_match_against_filters(const ObIArray<ObRawExpr *> &filters,
                                            ObIArray<ObRawExpr *> &other_filters,
                                            ObIArray<ObRawExpr *> &match_filters);
   static int extract_match_exprs(ObRawExpr *expr, ObIArray<ObMatchFunRawExpr*> &match_exprs);
+  static int build_match_score(ObRawExprFactory &factory,
+                               const ObIArray<ObMatchFunRawExpr *> *matches, ObRawExpr *&expr);
   static int build_dummy_count_expr(ObRawExprFactory &expr_factory,
                                     const ObSQLSessionInfo *session_info,
                                     ObAggFunRawExpr *&expr);

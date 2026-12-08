@@ -18,11 +18,9 @@
 #define _OCEABASE_SQL_SESSION_OB_SQL_SESSION_MGR_H_
 
 #include "lib/container/ob_concurrent_bitset.h"
-#include "query/ob_i_active_snapshot_service.h"
 #include "query/session/ob_deadlock_session.h"
 #include "query/session/ob_free_session_ctx.h"
 #include "sql/session/ob_sql_session_info.h"
-#include "sql/ob_end_trans_callback.h"
 
 namespace oceanbase
 {
@@ -30,19 +28,13 @@ namespace common
 {
 class ObIDebugSyncBroadcaster;
 }
-namespace observer
-{
-struct ObSMConnection;
-}
 namespace sql
 {
 
-class ObConnectResourceMgr;
 class ObPlanCache;
 class ObPsCache;
 
 class ObSQLSessionMgr : public common::ObTimerTask,
-                        public query::ObIActiveSnapshotService,
                         public query::ObIDeadlockSessionService
 {
 public:
@@ -55,25 +47,16 @@ public:
 
   int init();
   void bind_lifecycle_services(
-      ObPsCache &ps_cache,
-      common::ObIDebugSyncBroadcaster &debug_sync_broadcaster,
-      ObConnectResourceMgr &connect_resource_manager)
+      ObPsCache *ps_cache,
+      common::ObIDebugSyncBroadcaster &debug_sync_broadcaster)
   {
-    ps_cache_ = &ps_cache;
+    ps_cache_ = ps_cache;
     debug_sync_broadcaster_ = &debug_sync_broadcaster;
-    connect_resource_manager_ = &connect_resource_manager;
   }
 
-  /**
-   * @brief create a new ObSQLSessionInfo, and its session id is sessid
-   * @param conn : connection information
-   * @param sess_info : point to the ObSQLSessionInfo that the function created; used as value
-   */
   void destroy();
-  int create_session(observer::ObSMConnection *conn, ObSQLSessionInfo *&sess_info);
-  // create session by session id.
-  // need call revert_session if return success.
-  int create_session(const uint32_t sessid, ObSQLSessionInfo *&session_info);
+  // The returned session retains its ID until the final reference is released.
+  int create_session(ObSQLSessionInfo *&session_info);
 
   /**
    * @brief get the ObSQLSessioninfo
@@ -81,7 +64,6 @@ public:
    * @param sess_info : point to the ObSQLSessionInfo that the function get; used as value
    */
   int get_session(uint32_t sessid, ObSQLSessionInfo *&sess_info);
-  int inc_session_ref(const ObSQLSessionInfo *my_session);
   int free_session(const ObFreeSessionCtx &ctx);
 
   int get_session_count(int64_t &sess_cnt);
@@ -121,7 +103,6 @@ public:
   void try_check_session();
 
   // get min active snapshot version for all session
-  int get_min_active_snapshot_version(share::SCN &snapshot_version) override;
 
   int acquire_session(uint32_t session_id, void *&session) override;
   void release_session(void *session) override;
@@ -134,8 +115,6 @@ public:
   int mark_transaction_victim(void *session) override;
   int mark_statement_victim(void *session) override;
 
-  //used for guarantee the unique sessid when observer generates sessid
-  int create_sessid(uint32_t &sessid);
 private:
   class ValueAlloc
   {
@@ -203,11 +182,8 @@ private:
 private:
   // used for manage ObSQLSessionInfo
   HashMap sessinfo_map_;
-  // Monotonically increasing session id allocator. Wraps around at UINT32_MAX, skips 0.
-  uint32_t next_sessid_ CACHE_ALIGNED;
   common::ObIDebugSyncBroadcaster *debug_sync_broadcaster_;
   ObPsCache *ps_cache_;
-  ObConnectResourceMgr *connect_resource_manager_;
   DISALLOW_COPY_AND_ASSIGN(ObSQLSessionMgr);
 }; // end of class ObSQLSessionMgr
 

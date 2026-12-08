@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_collation.h"
 #include "sql/session/ob_sql_session_info.h"
+#include "rust/sql_binding.h"
 
 namespace oceanbase
 {
@@ -45,7 +46,7 @@ static int calc_charset_name_type(ObExprResType &type)
   int64_t mbmaxlen = 1;
   if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(type.get_collation_type(), mbmaxlen))) {
   } else {
-    type.set_length(static_cast<ObLength>(64 * mbmaxlen));
+    type.set_length(binding::collation_label_width(mbmaxlen));
   }
 
   return ret;

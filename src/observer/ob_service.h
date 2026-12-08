@@ -32,6 +32,7 @@
 #include "rootserver/ob_rootserver_local_runtime.h"
 
 namespace oceanbase::storage_io { struct BlockOwner; }
+namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
 namespace oceanbase
 {
@@ -90,7 +91,8 @@ public:
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
-  int bootstrap();
+  int init(common::ObMySQLProxy &sql_proxy, bool start_schema_updater);
+  int bootstrap(const table_access::RuntimeVariableInputs &variables);
   int report_bootstrap_telemetry();
   int start();
   void set_stop();
@@ -138,7 +140,6 @@ public:
   int get_server_resource_info(share::ObServerResourceInfo &resource_info);
   static int get_build_version(share::ObBuildVersion &build_version);
   int get_build_version(char *buf, int64_t buf_len) override;
-  int load_all_system_packages() override;
   // ObCallSetDebugSyncActionP @RS::admin to set debug sync action
   int set_ds_action(const obcall::ObDebugSyncActionArg &arg) override;
   int refresh_stat_cache(const obcall::ObUpdateStatCacheArg &arg) override;
@@ -151,6 +152,7 @@ public:
   // misc functions
 
   int submit_async_refresh_schema_task(const int64_t schema_version);
+  ObServerSchemaUpdater &schema_release_queue() { return schema_updater_; }
   int check_server_empty(bool &server_empty) override;
   int wait_until_change_stream_refreshed(
       int64_t abs_timeout_us) override;

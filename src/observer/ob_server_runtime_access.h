@@ -22,7 +22,10 @@ namespace oceanbase
 namespace sql
 {
 class ObSQLSessionMgr;
-class ObSql;
+}
+namespace query
+{
+class ObIQueryRuntimeEnvironment;
 }
 namespace observer
 {
@@ -30,7 +33,7 @@ namespace observer
 // Observer-private access to objects owned by the process composition root.
 // Cross-module consumers use tenant-bound owner interfaces instead.
 sql::ObSQLSessionMgr *get_observer_sql_session_mgr();
-sql::ObSql *get_observer_sql_engine();
+query::ObIQueryRuntimeEnvironment &get_observer_query_runtime_environment();
 
 } // namespace observer
 } // namespace oceanbase

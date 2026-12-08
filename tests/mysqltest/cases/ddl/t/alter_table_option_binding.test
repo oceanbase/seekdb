@@ -1,0 +1,63 @@
+CREATE DATABASE alter_table_option_binding_db;
+USE alter_table_option_binding_db;
+CREATE TABLE wo_table (id INT PRIMARY KEY AUTO_INCREMENT, label VARCHAR(12), doc JSON) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+INSERT INTO wo_table(label,doc) VALUES ('é','{"keep":1}');
+ALTER TABLE wo_table COMMENT='first' COMMENT='second';
+SELECT table_comment,table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_table';
+ALTER TABLE wo_table DEFAULT CHARACTER SET utf8mb4 DEFAULT CHARACTER SET unknown_charset;
+ALTER TABLE wo_table DEFAULT COLLATE utf8mb4_unicode_ci DEFAULT COLLATE unknown_collation;
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_table';
+SELECT column_name,character_set_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_table' AND column_name='label';
+--error 1115
+ALTER TABLE wo_table DEFAULT CHARACTER SET unknown_charset DEFAULT CHARACTER SET utf8mb4;
+--error 1273
+ALTER TABLE wo_table DEFAULT COLLATE unknown_collation DEFAULT COLLATE utf8mb4_unicode_ci;
+--error 1115
+ALTER TABLE wo_table CONVERT TO CHARACTER SET unknown_charset COLLATE unknown_collation;
+--error 1273
+ALTER TABLE wo_table CONVERT TO CHARACTER SET utf8mb4 COLLATE unknown_collation;
+--error 1115
+ALTER TABLE wo_table CONVERT TO CHARACTER SET latin1 COLLATE utf8mb4_bin;
+ALTER TABLE wo_table CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+SELECT column_name,character_set_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_table' AND column_name='label';
+ALTER TABLE wo_table PCTFREE=49 BLOCK_SIZE=16384 COMPRESSION='none' ROW_FORMAT=DYNAMIC;
+--error 1210
+ALTER TABLE wo_table JSON(doc) STORE AS (CHUNK 16);
+--error 1210
+ALTER TABLE wo_table JSON(doc) STORE AS (CHUNK 0), BLOCK_SIZE=1023;
+--error 5258
+ALTER TABLE wo_table BLOCK_SIZE=1023, JSON(doc) STORE AS (CHUNK 0);
+ALTER TABLE wo_table AUTO_INCREMENT=34.9;
+INSERT INTO wo_table(label) VALUES ('next');
+ALTER TABLE wo_table RENAME TO wo_renamed, ADD COLUMN wo_renamed.extra INT DEFAULT 8;
+SHOW CREATE TABLE wo_renamed;
+SELECT id,label,doc,extra FROM wo_renamed ORDER BY id;
+--error 1210
+ALTER TABLE wo_renamed RENAME TO nonexistent_schema.wo_moved;
+CREATE DATABASE wo_target;
+ALTER TABLE wo_renamed RENAME TO wo_target.wo_moved;
+SHOW CREATE TABLE wo_target.wo_moved;
+SELECT id,label,doc,extra FROM wo_target.wo_moved ORDER BY id;
+DROP DATABASE wo_target;
+CREATE TABLE wo_convert (id INT PRIMARY KEY, label VARCHAR(12)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+INSERT INTO wo_convert VALUES (1,'é');
+ALTER TABLE wo_convert CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+SELECT column_name,collation_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='wo_convert' AND column_name='label';
+SHOW CREATE TABLE wo_convert;
+ALTER TABLE wo_convert CONVERT TO CHARACTER SET utf8mb4;
+SELECT id,label FROM wo_convert;
+DROP TABLE wo_convert;
+CREATE TABLE wo_order (id INT PRIMARY KEY, v VARCHAR(12)) CHARSET utf8mb4 COLLATE utf8mb4_bin;
+INSERT INTO wo_order VALUES (1,'é');
+ALTER TABLE wo_order DEFAULT CHARACTER SET '  utf8mb4  ', DEFAULT CHARACTER SET unknown_charset;
+--error 1235
+ALTER TABLE wo_order DEFAULT COLLATE '  utf8mb4_bin  ', CONVERT TO CHARACTER SET ' utf8mb4 ' COLLATE ' utf8mb4_unicode_ci ';
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_order';
+--error 1235
+ALTER TABLE wo_order CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, DEFAULT COLLATE unknown_collation;
+SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='wo_order';
+--error 1273
+ALTER TABLE wo_order DEFAULT COLLATE unknown_collation, CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+SELECT id,v FROM wo_order;
+DROP TABLE wo_order;
+DROP DATABASE alter_table_option_binding_db;

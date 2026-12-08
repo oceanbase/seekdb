@@ -17,6 +17,9 @@
 #ifndef OB_KILL_STMT_H_
 #define OB_KILL_STMT_H_
 
+#include <optional>
+#include <utility>
+#include "rust/sql_command.h"
 #include "sql/resolver/cmd/ob_cmd_stmt.h"
 namespace oceanbase
 {
@@ -25,26 +28,25 @@ namespace sql
 class ObKillStmt : public ObCMDStmt
 {
 public:
-  ObKillStmt():ObCMDStmt(stmt::T_KILL),
-               is_query_(false),
-               is_alter_system_kill_(false),
-               value_expr_(NULL)
+  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::SessionKill; }
+  ObKillStmt() : ObCMDStmt(stmt::T_KILL) {}
+
+  void bind(rust::Box<command::SessionKillBinding> request, ObRawExpr *target)
   {
-  }
-  virtual ~ObKillStmt()
-  {
+    request_.emplace(std::move(request));
+    target_ = target;
   }
 
-  inline void set_is_query(bool is_query) { is_query_ = is_query; }
-  inline void set_is_alter_system_kill(bool is_alter_system_kill) { is_alter_system_kill_ = is_alter_system_kill; }
-  inline void set_value_expr(ObRawExpr *value_expr) { value_expr_ = value_expr; }
-  inline ObRawExpr *get_value_expr() const { return value_expr_; }
-  inline bool is_query() const { return is_query_; }
-  inline bool is_alter_system_kill() const { return is_alter_system_kill_; }
+  const command::SessionKillBinding *request() const
+  {
+    return request_.has_value() ? &**request_ : nullptr;
+  }
+
+  ObRawExpr *target() const { return target_; }
+
 private:
-  bool is_query_;
-  bool is_alter_system_kill_;
-  ObRawExpr *value_expr_;
+  std::optional<rust::Box<command::SessionKillBinding>> request_;
+  ObRawExpr *target_ = nullptr;
   DISALLOW_COPY_AND_ASSIGN(ObKillStmt);
 };
 

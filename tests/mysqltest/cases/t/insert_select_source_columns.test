@@ -1,0 +1,8 @@
+CREATE TABLE target_rows (id INT PRIMARY KEY);
+CREATE TABLE source_rows (id INT, delta INT);
+INSERT INTO target_rows VALUES (1), (5);
+INSERT INTO source_rows VALUES (1, 2);
+INSERT INTO target_rows SELECT s.id FROM source_rows AS s
+  ON DUPLICATE KEY UPDATE id = target_rows.id + s.delta;
+SELECT id FROM target_rows ORDER BY id;
+DROP TABLE source_rows, target_rows;

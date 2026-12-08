@@ -216,6 +216,7 @@ public:
   void submit_an_async_freeze_task(const bool is_ls_freeze);
   void async_ls_freeze_consumer();
   void async_tablet_freeze_consumer();
+  void run_registered_freeze(uint64_t generation, bool is_ls_freeze);
   common::hash::ObHashSet<AsyncFreezeTabletInfo> &get_async_freeze_tablets() { return async_freeze_tablets_; }
   /********************** freeze **********************/
 
@@ -359,6 +360,7 @@ private:
   bool need_resubmit_log_;
   bool enable_;                     // whether we can do freeze now
   bool is_inited_;
+  uint64_t maintenance_generation_ = 0;
   bool is_async_tablet_freeze_task_existing_;
   bool is_async_ls_freeze_task_existing_;
   bool throttle_is_skipping_;

@@ -18,7 +18,6 @@
 #define OCEANBASE_SRC_PL_OB_PL_DEPENDENCY_MANAGER_H_
 
 #include "share/ob_define.h"
-#include "sql/resolver/ob_stmt_resolver.h"
 #include "sql/pl/ob_pl_stmt.h"
 
 namespace oceanbase

@@ -1,0 +1,48 @@
+--disable_query_log
+SET @saved_enum_sql_mode=@@sql_mode;
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+SET sql_mode='STRICT_TRANS_TABLES';
+CREATE TABLE pl_enum_edits(id INT, e ENUM('z','a','3',''), s SET('z','a','b',''));
+DELIMITER //;
+CREATE PROCEDURE put_enum_values(IN id INT, IN label VARCHAR(40), OUT code INT, OUT sql_state VARCHAR(5))
+BEGIN
+ DECLARE entry ENUM('z','a','3','') DEFAULT 'z';
+ DECLARE choices SET('z','a','b','');
+ DECLARE other ENUM('a','z','3','');
+ DECLARE CONTINUE HANDLER FOR SQLWARNING
+   GET STACKED DIAGNOSTICS CONDITION 1 code=MYSQL_ERRNO, sql_state=RETURNED_SQLSTATE;
+ SET other=label;
+ SET entry=other;
+ SET choices=label;
+ INSERT INTO pl_enum_edits VALUES(id,entry,choices);
+END//
+DELIMITER ;//
+SET sql_mode='';
+DELIMITER //;
+CREATE PROCEDURE put_relaxed_enum_values(IN id INT, IN label VARCHAR(40))
+BEGIN
+ DECLARE entry ENUM('z','a','3','');
+ DECLARE choices SET('z','a','b','');
+ SET entry=label;
+ SET choices=label;
+ INSERT INTO pl_enum_edits VALUES(id,entry,choices);
+END//
+DELIMITER ;//
+SET sql_mode=@saved_enum_sql_mode;
+--enable_query_log
+CALL put_enum_values(1,'Z  ',@code,@state);
+SELECT @code,@state;
+CALL put_enum_values(2,'9',@code,@state);
+SELECT @code,@state;
+CALL put_enum_values(3,'',@code,@state);
+SELECT @code,@state;
+CALL put_enum_values(4,NULL,@code,@state);
+SELECT @code,@state;
+CALL put_relaxed_enum_values(5,'9');
+CALL put_relaxed_enum_values(6,'a,z,garbage');
+SELECT id,e,e+0 AS ordinal,s,s+0 AS mask FROM pl_enum_edits ORDER BY id;
+--disable_query_log
+DROP PROCEDURE put_enum_values;
+DROP PROCEDURE put_relaxed_enum_values;
+DROP TABLE pl_enum_edits;
+--enable_query_log

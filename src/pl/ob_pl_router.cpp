@@ -18,6 +18,7 @@
 
 #include "pl/ob_pl_router.h"
 #include "pl/ob_pl_package.h"
+#include "pl/pl_native_program.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "pl/ob_pl_dependency_util.h"
 
@@ -99,13 +100,14 @@ int ObPLRouter::analyze(ObString &route_sql, ObIArray<ObDependencyInfo> &dep_inf
 {
   int ret = OB_SUCCESS;
   HEAP_VAR(ObPLFunctionAST, func_ast, inner_allocator_) {
-    if (OB_FAIL(simple_resolve(func_ast))) {
+    bool native_body = false;
+    if (OB_FAIL(simple_resolve(func_ast, route_sql, native_body))) {
       // Compatible with MySQL, some resolve stage errors need to be thrown at creation time
       if (OB_FAIL(check_error_in_resolve(ret))) {
       } else {
         LOG_USER_WARN(OB_ERR_RESOLVE_SQL);
       }
-    } else if (OB_FAIL(analyze_stmt(func_ast.get_body(), route_sql))) {
+    } else if (!native_body && OB_FAIL(analyze_stmt(func_ast.get_body(), route_sql))) {
     } else {
       ObString dep_attr;
       OZ (ObDependencyInfo::collect_dep_infos(func_ast.get_dependency_table(),
@@ -142,7 +144,7 @@ int ObPLRouter::analyze(ObString &route_sql, ObIArray<ObDependencyInfo> &dep_inf
   return ret;
 }
 
-int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast)
+int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, bool &native_body)
 {
   int ret = OB_SUCCESS;
   func_ast.set_name(routine_info_.get_routine_name());
@@ -184,6 +186,8 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast)
       }
     }
   }
+  const auto trigger_event = routine_info_.get_tg_timing_event();
+  const bool is_trigger = session_info_.is_for_trigger_package() && trigger_event != TG_TIMING_EVENT_INVALID;
   //Parser
   sql::ParsedSql syntax;
   if (OB_SUCC(ret)) {
@@ -195,8 +199,31 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast)
     }
   }
 
-  //Resolver
   if (OB_SUCC(ret)) {
+    if (OB_ISNULL(syntax.statement())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!is_trigger) {
+      std::optional<runtime::BodyCompilation> compilation;
+      NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_,
+                                      pl_sql_runtime_, func_ast, syntax.source()};
+      ret = compile_routine_body(routine_info_, syntax, context, compilation);
+      native_body = compilation.has_value();
+      if (native_body) {
+        if (compilation->has_return) {
+          func_ast.set_return();
+        }
+        if (compilation->has_signal) {
+          func_ast.set_contains_sql();
+        }
+        std::vector<NativeCommand> commands;
+        OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));
+        LOG_TRACE("compiled PL body in Rust", "phase", "create", "routine", routine_info_.get_routine_name(), K(ret));
+      }
+    }
+  }
+
+  // Resolver for bodies outside the Rust compiler's coverage.
+  if (OB_SUCC(ret) && !native_body) {
     const bool is_prepare_protocol = false;
     ObPLPackageGuard package_guard{};
     ObPLResolver resolver(inner_allocator_,
@@ -217,15 +244,23 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast)
                           NULL,
                           NULL,
                           routine_info_.get_tg_timing_event());
-    if (OB_ISNULL(syntax.statement())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(resolver.init(func_ast))) {
-    } else if (OB_FAIL(resolver.resolve(syntax, func_ast))) {
-    } else if (func_ast.is_function() && !func_ast.has_return()) {
-      ret = OB_ERR_NO_RETURN_IN_FUNCTION;
-      LOG_USER_ERROR(OB_ERR_NO_RETURN_IN_FUNCTION, func_ast.get_name().length(), 
-                                                   func_ast.get_name().ptr());
-    } else { /*do nothing*/ }
+    OZ (resolver.init(func_ast));
+    if (OB_SUCC(ret) && is_trigger) {
+      const bool writable_new = trigger_event == TG_BEFORE_INSERT || trigger_event == TG_BEFORE_UPDATE;
+      OZ (resolver.compile_trigger_row_body(*syntax.statement(), syntax.source(), func_ast,
+                                           trigger_event, writable_new, route_sql));
+      native_body = func_ast.has_native_body();
+      if (native_body) {
+        LOG_TRACE("validated trigger PL body in Rust", "routine", routine_info_.get_routine_name(), K(ret));
+      }
+    }
+    if (OB_SUCC(ret) && !native_body) {
+      OZ (resolver.resolve(syntax, func_ast));
+    }
+  }
+  if (OB_SUCC(ret) && func_ast.is_function() && !func_ast.has_return()) {
+    ret = OB_ERR_NO_RETURN_IN_FUNCTION;
+    LOG_USER_ERROR(OB_ERR_NO_RETURN_IN_FUNCTION, func_ast.get_name().length(), func_ast.get_name().ptr());
   }
   return ret;
 }

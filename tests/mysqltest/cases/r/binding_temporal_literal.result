@@ -1,0 +1,54 @@
+CREATE TABLE binder_temporal_literal (id INT PRIMARY KEY,d DATE,t TIME(6),ts DATETIME(6));
+INSERT INTO binder_temporal_literal VALUES
+(1,DATE '2024-02-29',TIME '12:34:56.987654',TIMESTAMP '2024-02-29 12:34:56.987654'),
+(2,NULL,NULL,NULL),(3,DATE '20240301',TIME '25:01:02',TIMESTAMP '20240301000000');
+SELECT id,d >= DATE '2024-02-29' AS leap_day,t < TIME '17:00:00' AS before_five,
+ts = TIMESTAMP '2024-03-01' AS midnight
+FROM binder_temporal_literal ORDER BY id;
+id	leap_day	before_five	midnight
+1	1	1	0
+2	NULL	NULL	NULL
+3	1	0	1
+SELECT id FROM binder_temporal_literal
+WHERE t BETWEEN TIME '12:00:00' AND TIME '24:00:00.001' ORDER BY id;
+id
+1
+SELECT CAST(TIME '-2:03:04.12' AS CHAR) AS negative_time,
+CAST(TIME '128:03:04.10' AS BINARY) AS wide_time,
+CAST(TIMESTAMP '2024-02-29 23:12:30.1234567' AS CHAR) AS rounded;
+negative_time	wide_time	rounded
+-02:03:04.12	128:03:04.10	2024-02-29 23:12:30.123457
+CREATE TABLE binder_temporal_literal_ctas AS
+SELECT DATE '2024-02-29' AS d,TIME '12:34:56.12' AS t,TIMESTAMP '2024-02-29 12:34:56.123456' AS ts;
+SELECT column_name,column_type,is_nullable,datetime_precision FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_temporal_literal_ctas' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	datetime_precision
+d	date	NO	NULL
+t	time(2)	NO	2
+ts	datetime(6)	NO	6
+DROP TABLE binder_temporal_literal_ctas;
+CREATE VIEW binder_temporal_literal_v AS
+SELECT id,TIME '12:34:56.12' AS t,TIMESTAMP '2024-02-29 12:34:56.123456' AS ts FROM binder_temporal_literal;
+SELECT * FROM binder_temporal_literal_v ORDER BY id;
+id	t	ts
+1	12:34:56.12	2024-02-29 12:34:56.123456
+2	12:34:56.12	2024-02-29 12:34:56.123456
+3	12:34:56.12	2024-02-29 12:34:56.123456
+DROP VIEW binder_temporal_literal_v;
+SELECT DATE '2026-02-29' AS invalid;
+ERROR HY000: Incorrect DATE value: '2026-02-29'
+SELECT TIME '20:60:10' AS invalid;
+ERROR HY000: Incorrect TIME value: '20:60:10'
+SELECT TIMESTAMP '2026-02-29 23:12:30' AS invalid;
+ERROR HY000: Incorrect DATETIME value: '2026-02-29 23:12:30'
+SELECT DATE 'bad' AS invalid,missing FROM binder_temporal_literal;
+ERROR HY000: Incorrect DATE value: 'bad'
+SELECT missing,DATE 'bad' AS invalid FROM binder_temporal_literal;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+UPDATE binder_temporal_literal SET d=DATE '2024-12-31',ts=TIMESTAMP '2024-12-31 01:02:03.123' WHERE id=1;
+SELECT id,d,t,ts FROM binder_temporal_literal ORDER BY id;
+id	d	t	ts
+1	2024-12-31	12:34:56.987654	2024-12-31 01:02:03.123000
+2	NULL	NULL	NULL
+3	2024-03-01	25:01:02.000000	2024-03-01 00:00:00.000000
+DROP TABLE binder_temporal_literal;

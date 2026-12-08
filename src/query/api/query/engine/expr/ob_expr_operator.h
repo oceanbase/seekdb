@@ -1478,7 +1478,6 @@ protected:
 protected:
   common::ObObjType get_result_type_mysql(int64_t char_length) const;
   static const int64_t MAX_CHAR_LENGTH_FOR_VARCAHR_RESULT = 512;
-  static const int64_t MAX_CHAR_LENGTH_FOR_TEXT_RESULT = 65535;
 
 private:
   // types and constants

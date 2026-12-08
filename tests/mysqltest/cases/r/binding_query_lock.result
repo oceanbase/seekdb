@@ -1,0 +1,28 @@
+CREATE TABLE binding_lock (id INT PRIMARY KEY);
+INSERT INTO binding_lock VALUES (1),(2),(3);
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 9223372036854.775807;
+id
+2
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 9223372036854.775808;
+ERROR HY000: WAIT duration exceeds the supported range
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 0.0000001;
+ERROR HY000: Incorrect arguments to extract usec from string
+SELECT missing FROM binding_lock FOR UPDATE WAIT 0.0000001;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+START TRANSACTION;
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE;
+id
+2
+SELECT id FROM binding_lock ORDER BY id FOR UPDATE SKIP LOCKED;
+id
+1
+3
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE NOWAIT;
+ERROR HY000: Lock wait timeout exceeded; try restarting transaction
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE WAIT 0.010;
+ERROR HY000: Lock wait timeout exceeded; try restarting transaction
+COMMIT;
+SELECT id FROM binding_lock WHERE id=2 FOR UPDATE NOWAIT;
+id
+2
+DROP TABLE binding_lock;

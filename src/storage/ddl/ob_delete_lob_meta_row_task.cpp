@@ -304,7 +304,7 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
           table_param = new (buf) ObTableParam(param_->allocator_);
           table_param->get_enable_lob_locator_v2() = true;
           table_param->set_is_vec_index(true);
-          if (OB_FAIL(table_param->convert(*table_schema, scan_param.column_ids_, sql::ObStoragePushdownFlag()))) {
+          if (OB_FAIL(table_param->convert(*table_schema, scan_param.column_ids_))) {
           } else {
             scan_param.table_param_ = table_param;
           }

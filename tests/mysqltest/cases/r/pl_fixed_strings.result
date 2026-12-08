@@ -1,0 +1,18 @@
+CALL fixed_copy(1, 'A', 'A ', 0x4100, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+41202020	41000000	1
+CALL fixed_copy(2, 'a', 'A', 0x41102030, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+61202020	41102030	0
+CALL fixed_copy(3, NULL, 'A', NULL, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+NULL	NULL	NULL
+SELECT HEX(fixed_conversion('a ')) AS converted, HEX(fixed_same('a ')) AS copied;
+converted	copied
+612020207C	6120
+SELECT HEX(fixed_choice('a','b',1)) AS coalesced, HEX(fixed_choice(NULL,'b',0)) AS other_branch;
+coalesced	other_branch
+61	62

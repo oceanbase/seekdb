@@ -305,7 +305,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/lib/vector/ob_vector_util.cpp",
-                "src/oblib/lib/vector/ob_vsag_adaptor.cpp",
             ],
         ),
         struct(
@@ -368,7 +367,6 @@ OBLIB_UNITY_GROUPS = {
             srcs = [
                 "src/oblib/rpc/ob_lock_wait_node.cpp",
                 "src/oblib/rpc/ob_request.cpp",
-                "src/oblib/rpc/ob_sql_request_operator.cpp",
                 "src/oblib/rpc/ob_sql_mem_pool.cpp",
             ],
         ),
@@ -381,7 +379,6 @@ OBLIB_UNITY_GROUPS = {
                 "src/oblib/rpc/frame/ob_req_qhandler.cpp",
                 "src/oblib/rpc/frame/ob_req_queue_thread.cpp",
                 "src/oblib/rpc/frame/ob_req_translator.cpp",
-                "src/oblib/rpc/frame/ob_sql_processor.cpp",
             ],
         ),
         struct(
@@ -390,9 +387,6 @@ OBLIB_UNITY_GROUPS = {
             srcs = [
                 "src/oblib/rpc/obmysql/ob_mysql_packet.cpp",
                 "src/oblib/rpc/obmysql/ob_mysql_util.cpp",
-                "src/oblib/rpc/obmysql/ob_sql_nio_server.cpp",
-                "src/oblib/rpc/obmysql/ob_sql_sock_handler.cpp",
-                "src/oblib/rpc/obmysql/ob_sql_sock_session.cpp",
             ],
         ),
         struct(
