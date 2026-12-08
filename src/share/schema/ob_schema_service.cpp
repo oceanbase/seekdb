@@ -15,9 +15,9 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include <algorithm>
 #include "share/schema/ob_schema_service.h"
 #include "lib/utility/ob_fast_convert.h"
-#include "rust/table_access.h"
 #include "share/ob_core_table_cells.h"
 #include "share/schema/ob_schema_struct.h"
 
@@ -32,9 +32,14 @@ DEFINE_ENUM_FUNC(ObSchemaOperationType, op_type, OP_TYPE_DEF);
 
 static_assert(OB_DDL_TABLE_OPERATION_BEGIN == 1 && OB_DDL_TABLE_OPERATION_END == 100);
 
+static bool is_table_operation_code(int64_t code)
+{
+  return code > OB_DDL_TABLE_OPERATION_BEGIN && code < OB_DDL_TABLE_OPERATION_END;
+}
+
 bool is_table_operation(ObSchemaOperationType type)
 {
-  return table_access::is_table_ddl_operation(type);
+  return is_table_operation_code(type);
 }
 
 int ObSchemaService::read_ddl_operations(const ObRefreshSchemaStatus &status, int64_t after, int64_t through,
@@ -71,9 +76,18 @@ int ObSchemaService::has_ddl_table_changes(const ObRefreshSchemaStatus &status, 
     changed = false;
     return OB_SUCCESS;
   }
-  auto filter = table_access::table_change_filter({&tables.at(0), static_cast<size_t>(tables.count())});
-  return find_ddl_table_change(after, through, status.snapshot_timestamp_,
-      [&](int64_t code, uint64_t id) { return filter->matches(code, id); }, changed);
+  ObArray<uint64_t> sorted_tables;
+  int ret = sorted_tables.assign(tables);
+  if (OB_SUCC(ret)) {
+    auto *begin = &sorted_tables.at(0);
+    auto *end = begin + sorted_tables.count();
+    std::sort(begin, end);
+    ret = find_ddl_table_change(after, through, status.snapshot_timestamp_,
+        [&](int64_t code, uint64_t id) {
+          return is_table_operation_code(code) && std::binary_search(begin, end, id);
+        }, changed);
+  }
+  return ret;
 }
 
 ObSchemaOperation::ObSchemaOperation()

@@ -1157,10 +1157,6 @@ pub(crate) mod ffi {
         fn ids(self: &VectorIndexInventory) -> &[u64];
         fn has_ivf(self: &VectorIndexInventory) -> bool;
         fn refresh_change_stream_catalog(storage: Pin<&mut ChangeStreamCatalog>, iter_ready: &mut bool) -> i32;
-        fn is_table_ddl_operation(code: i64) -> bool;
-        type TableChangeFilter;
-        fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
-        fn matches(self: &TableChangeFilter, code: i64, table: u64) -> bool;
         fn collect_catalog_replay_keys(storage: Pin<&mut JournalReplayStorage>, reverse: bool) -> i32;
         fn apply_catalog_replay_keys(storage: Pin<&mut CatalogDeltaStorage>) -> i32;
         fn provisional_system_variables(
@@ -2825,22 +2821,6 @@ impl VectorIndexInventory {
 
 fn refresh_change_stream_catalog(storage: Pin<&mut ffi::ChangeStreamCatalog>, iter_ready: &mut bool) -> i32 {
     crate::vector_catalog::refresh_consumer(storage, iter_ready).err().map_or(0, Error::code)
-}
-
-fn is_table_ddl_operation(code: i64) -> bool {
-    catalog_metadata::ddl_history::is_table_ddl_operation(code)
-}
-
-struct TableChangeFilter(catalog_metadata::ddl_history::TableChangeFilter);
-
-fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter> {
-    Box::new(TableChangeFilter(catalog_metadata::ddl_history::TableChangeFilter::new(tables)))
-}
-
-impl TableChangeFilter {
-    fn matches(&self, code: i64, table: u64) -> bool {
-        self.0.matches(code, table)
-    }
 }
 
 fn collect_catalog_replay_keys(storage: Pin<&mut ffi::JournalReplayStorage>, reverse: bool) -> i32 {
