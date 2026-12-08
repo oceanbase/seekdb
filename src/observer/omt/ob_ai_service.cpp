@@ -428,7 +428,8 @@ int prepare_ai_key_predicate(sql::ObSQLSessionInfo &session, const schema::ObTab
   }
   ObObjPrintParams params = CREATE_OBJ_PRINT_PARAM(&session);
   params.need_cast_expr_ = true;
-  GET_SQL_MODE_BIT(IS_NO_BACKSLASH_ESCAPES, session.get_sql_mode(), params.skip_escape_);
+  // Row keys are data even when the definition uses NO_BACKSLASH_ESCAPES.
+  params.character_hex_safe_represent_ = true;
   for (int64_t i = 0; OB_SUCC(ret) && i < key.get_obj_cnt(); ++i) {
     uint64_t column_id = OB_INVALID_ID;
     const schema::ObColumnSchemaV2 *column = nullptr;

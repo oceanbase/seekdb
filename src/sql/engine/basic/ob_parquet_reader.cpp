@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "lib/oblog/ob_log.h"
+#include "lib/worker.h"
 #include "share/ob_errno.h"
 
 namespace oceanbase
@@ -316,7 +317,7 @@ struct ColumnMeta
   ColumnMeta() : physical_type_(-1), codec_(PC_UNCOMPRESSED), num_values_(0),
                  total_compressed_size_(0), data_page_offset_(-1), dictionary_page_offset_(-1) {}
   int32_t physical_type_;
-  std::vector<std::string> path_;
+  std::string path_;
   int32_t codec_;
   int64_t num_values_;
   int64_t total_compressed_size_;
@@ -385,12 +386,9 @@ bool parse_column_meta(CompactCursor &cursor, ColumnMeta &meta)
       meta.physical_type_ = static_cast<int32_t>(value);
     } else if (3 == id && CT_LIST == type) {
       uint8_t element_type = 0; uint64_t count = 0;
-      ok = cursor.read_list_header(element_type, count) && CT_BINARY == element_type;
-      for (uint64_t i = 0; ok && i < count; ++i) {
-        std::string path;
-        ok = cursor.read_binary(path);
-        if (ok) meta.path_.push_back(path);
-      }
+      ok = meta.path_.empty() && cursor.read_list_header(element_type, count)
+           && CT_BINARY == element_type && count == 1 && cursor.read_binary(meta.path_)
+           && !meta.path_.empty();
     } else if (4 == id && read_integer(cursor, type, value)) {
       meta.codec_ = static_cast<int32_t>(value);
     } else if (5 == id && read_integer(cursor, type, value)) {
@@ -694,7 +692,7 @@ int map_schema(const FileMeta &meta, std::vector<ObFileColumnSchema> &columns)
         const ColumnMeta &chunk = group.columns_[column_idx];
         const SchemaElement &schema = meta.schema_[column_idx + 1];
         if (chunk.physical_type_ != schema.physical_type_
-            || chunk.path_.size() != 1 || chunk.path_[0] != schema.name_) {
+            || chunk.path_ != schema.name_) {
           ret = OB_INVALID_DATA;
         }
       }
@@ -861,6 +859,37 @@ bool parse_page_header(const uint8_t *data, const size_t size,
   return ok && header.type_ >= 0 && header.uncompressed_size_ >= 0
          && header.compressed_size_ >= 0;
 }
+
+// Keep the probe for successive small pages. Refill from the current header
+// only when it is outside the window or straddles the end of the window.
+class PageHeaderWindow
+{
+public:
+  int read(int fd, int64_t offset, int64_t chunk_end, PageHeader &header, size_t &size)
+  {
+    int ret = OB_SUCCESS;
+    if (offset >= start_ && static_cast<uint64_t>(offset - start_) < bytes_.size()) {
+      const size_t pos = static_cast<size_t>(offset - start_);
+      if (parse_page_header(bytes_.data() + pos, bytes_.size() - pos, header, size)) {
+        return ret;
+      } else if (start_ + static_cast<int64_t>(bytes_.size()) == chunk_end) {
+        return OB_INVALID_DATA;
+      }
+      header = PageHeader{};
+    }
+    start_ = offset;
+    bytes_.resize(std::min<int64_t>(chunk_end - offset, 1024 * 1024));
+    if (OB_FAIL(pread_all(fd, offset, bytes_.data(), bytes_.size()))) {
+    } else if (!parse_page_header(bytes_.data(), bytes_.size(), header, size)) {
+      ret = OB_INVALID_DATA;
+    }
+    return ret;
+  }
+
+private:
+  int64_t start_ = 0;
+  std::vector<uint8_t> bytes_;
+};
 
 bool read_var_uint(const uint8_t *data, const size_t size, size_t &pos, uint64_t &value)
 {
@@ -1226,31 +1255,30 @@ int ObParquetReader::Impl::decode_column(const RowGroupMeta &group, const size_t
       remaining_bytes -= group.num_rows_ * sizeof(ObFileCell);
       values.reserve(group.num_rows_);
     }
+    PageHeaderWindow headers;
+    uint64_t page_count = 0;
     while (OB_SUCC(ret) && offset < chunk_end
            && values.size() < static_cast<size_t>(column.num_values_)) {
       const size_t available = static_cast<size_t>(chunk_end - offset);
-      const size_t header_probe = std::min<size_t>(available, 1024U * 1024U);
-      std::vector<uint8_t> header_bytes(header_probe);
       PageHeader header;
       size_t header_size = 0;
-      if (OB_FAIL(pread_all(fd_, offset, header_bytes.data(), header_bytes.size()))) {
-      } else if (!parse_page_header(header_bytes.data(), header_bytes.size(), header, header_size)) {
-        ret = OB_INVALID_DATA;
+      if ((page_count++ % 256) == 0 && OB_FAIL(THIS_WORKER.check_status())) {
+      } else if (OB_FAIL(headers.read(fd_, offset, chunk_end, header, header_size))) {
       } else if (header.compressed_size_ > 64 * 1024 * 1024
                  || header.uncompressed_size_ > 64 * 1024 * 1024
                  || header.num_values_ > 1024 * 1024
                  || header_size > available
                  || static_cast<size_t>(header.compressed_size_) > available - header_size) {
         ret = OB_SIZE_OVERFLOW;
+      } else if (PP_INDEX_PAGE == header.type_) {
+        offset += static_cast<int64_t>(header_size) + header.compressed_size_;
       } else {
         std::vector<uint8_t> payload(static_cast<size_t>(header.compressed_size_));
         if (!payload.empty()
             && OB_FAIL(pread_all(fd_, offset + header_size, payload.data(), payload.size()))) {
         } else {
           offset += static_cast<int64_t>(header_size + payload.size());
-          if (PP_INDEX_PAGE == header.type_) {
-            // Index pages do not contain row values.
-          } else if (PP_DICTIONARY_PAGE == header.type_) {
+          if (PP_DICTIONARY_PAGE == header.type_) {
             std::vector<uint8_t> plain;
             size_t consumed = 0;
             size_t dictionary_string_bytes = header.uncompressed_size_;

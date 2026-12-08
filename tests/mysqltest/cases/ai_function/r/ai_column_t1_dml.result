@@ -100,6 +100,14 @@ delete from ai_column_p0_t1.docs where id = 2;
 select count(*) = 0 as delete_removes_row from ai_column_p0_t1.docs;
 delete_removes_row
 1
+# quoted keys under default escaping
+id	evaluated_input
+O'Brien	first
+other	second
+# quoted keys under NO_BACKSLASH_ESCAPES
+id	evaluated_input
+O'Brien	first
+other	second
 drop table ai_column_p0_t1.docs;
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('p0_t1_complete_ep');
 call DBMS_AI_SERVICE.DROP_AI_MODEL('p0_t1_complete');

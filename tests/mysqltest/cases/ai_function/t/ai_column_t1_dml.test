@@ -139,6 +139,39 @@ commit;
 delete from ai_column_p0_t1.docs where id = 2;
 select count(*) = 0 as delete_removes_row from ai_column_p0_t1.docs;
 
+--disable_query_log
+set @saved_mode = @@session.sql_mode;
+--echo # quoted keys under default escaping
+set session sql_mode = '';
+create table ai_column_p0_t1.quoted_keys(
+  id varchar(100) primary key,
+  content varchar(100),
+  tags json AI COLUMN (AI_COMPLETE('p0_t1_complete', content))
+    WITH (sync_mode='async', max_retries=2)
+);
+set session sql_mode = @saved_mode;
+insert into ai_column_p0_t1.quoted_keys(id, content) values ('O''Brien', 'first'), ('other', 'second');
+let $wait_condition = select count(*) = 2 from ai_column_p0_t1.quoted_keys where tags is not null;
+--source include/wait_condition.inc
+select id, json_unquote(json_extract(tags, '$.input')) as evaluated_input
+from ai_column_p0_t1.quoted_keys order by id;
+drop table ai_column_p0_t1.quoted_keys;
+--echo # quoted keys under NO_BACKSLASH_ESCAPES
+set session sql_mode = 'NO_BACKSLASH_ESCAPES';
+create table ai_column_p0_t1.quoted_keys(
+  id varchar(100) primary key,
+  content varchar(100),
+  tags json AI COLUMN (AI_COMPLETE('p0_t1_complete', content))
+    WITH (sync_mode='async', max_retries=2)
+);
+set session sql_mode = @saved_mode;
+insert into ai_column_p0_t1.quoted_keys(id, content) values ('O''Brien', 'first'), ('other', 'second');
+let $wait_condition = select count(*) = 2 from ai_column_p0_t1.quoted_keys where tags is not null;
+--source include/wait_condition.inc
+select id, json_unquote(json_extract(tags, '$.input')) as evaluated_input
+from ai_column_p0_t1.quoted_keys order by id;
+drop table ai_column_p0_t1.quoted_keys;
+--enable_query_log
 drop table ai_column_p0_t1.docs;
 call DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('p0_t1_complete_ep');
 call DBMS_AI_SERVICE.DROP_AI_MODEL('p0_t1_complete');
