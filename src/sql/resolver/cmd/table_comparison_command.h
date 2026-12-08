@@ -25,7 +25,6 @@ namespace oceanbase::sql
 class TableMergeStmt : public ObCMDStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::TableMerge; }
   TableMergeStmt() : ObCMDStmt(stmt::T_MERGE_TABLE) {}
 
   void set_request(rust::Box<command::TableComparisonBinding> request)

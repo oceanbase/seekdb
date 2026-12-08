@@ -25,7 +25,6 @@ namespace oceanbase::sql
 class UserCreationStmt final : public DdlCommandStmt<command::UserCreationBinding, obcall::ObCreateUserArg>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::CreateUser; }
   UserCreationStmt() : DdlCommandStmt(stmt::T_CREATE_USER) {}
 };
 } // namespace oceanbase::sql

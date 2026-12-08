@@ -22,7 +22,6 @@ namespace oceanbase::sql
 class DatabaseCommandStmt : public DdlCommandStmt<command::DatabaseBinding>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Database; }
   DatabaseCommandStmt() : DdlCommandStmt(stmt::T_NONE) {}
 };
 } // namespace oceanbase::sql

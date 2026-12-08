@@ -23,7 +23,6 @@ class ObDMLStmt;
 class OutlineCommandStmt final : public DdlCommandStmt<command::OutlineBinding>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::Outline; }
   OutlineCommandStmt() : DdlCommandStmt(stmt::T_CREATE_OUTLINE) {}
   ObDMLStmt *query_ = nullptr;
 };

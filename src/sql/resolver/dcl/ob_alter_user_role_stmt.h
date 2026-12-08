@@ -25,7 +25,6 @@ namespace oceanbase::sql
 class RoleActivationStmt final : public DdlCommandStmt<command::RoleActivationBinding, obcall::ObAlterUserRoleArg>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::RoleActivation; }
   RoleActivationStmt() : DdlCommandStmt(stmt::T_ALTER_USER_ROLE) {}
   bool cause_implicit_commit() const override
   {

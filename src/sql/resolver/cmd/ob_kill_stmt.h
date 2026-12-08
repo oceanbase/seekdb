@@ -28,7 +28,6 @@ namespace sql
 class ObKillStmt : public ObCMDStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::SessionKill; }
   ObKillStmt() : ObCMDStmt(stmt::T_KILL) {}
 
   void bind(rust::Box<command::SessionKillBinding> request, ObRawExpr *target)

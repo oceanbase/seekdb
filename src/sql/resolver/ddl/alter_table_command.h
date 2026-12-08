@@ -26,7 +26,6 @@ namespace oceanbase::sql
 class AlterTableCommandStmt final : public ObAlterTableStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::AlterTable; }
   void set_alteration_request(rust::Box<command::TableAlterationBinding> request)
   {
     request_.emplace(std::move(request));

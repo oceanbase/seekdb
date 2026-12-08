@@ -23,7 +23,6 @@ namespace oceanbase::sql
 class TableCopyStmt : public DdlCommandStmt<command::TableCopyBinding>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::TableCopy; }
   TableCopyStmt() : DdlCommandStmt(stmt::T_NONE) {}
   bool cause_implicit_commit() const override
   {

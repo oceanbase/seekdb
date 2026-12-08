@@ -51,7 +51,6 @@ inline share::schema::ObObjectType access_privilege_object(command::AccessObject
 class PrivilegeChangeStmt final : public DdlCommandStmt<command::PrivilegeChangeBinding, obcall::ObGrantArg>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::PrivilegeChange; }
   PrivilegeChangeStmt() : DdlCommandStmt(stmt::T_GRANT) {}
   obcall::ObDDLArg &get_ddl_arg() override
   {

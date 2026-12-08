@@ -34,7 +34,6 @@ struct RoutineDefinitionBinding;
 class ObCreateRoutineStmt : public ObDDLStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override;
   explicit ObCreateRoutineStmt(common::ObIAllocator *name_pool);
   ObCreateRoutineStmt();
   ~ObCreateRoutineStmt() override;

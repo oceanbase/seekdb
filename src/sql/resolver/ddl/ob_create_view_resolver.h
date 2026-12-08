@@ -46,7 +46,6 @@ struct ViewDefinitionAdapter;
 class CreateViewStmt final : public ObCreateTableStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override;
   CreateViewStmt();
   ~CreateViewStmt() override;
 

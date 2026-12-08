@@ -48,44 +48,6 @@ use std::time::Duration;
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
 
-    enum ColumnTypeKind {
-        Other,
-        Integer,
-        Float,
-        Double,
-        Decimal,
-        UnsignedDecimal,
-        DecimalInt,
-        Date,
-        DateTime,
-        MySqlDate,
-        MySqlDateTime,
-        Time,
-        Timestamp,
-        Year,
-        Bit,
-        Char,
-        Varchar,
-        TinyText,
-        Text,
-        MediumText,
-        LongText,
-        Enum,
-        Set,
-        Json,
-        Geometry,
-        Collection,
-        CollectionUnsupported,
-        CollectionVarcharLength,
-        InvalidCollection,
-        CharacterLengthTooLarge,
-        InvalidParameter,
-        DisplayWidthTooLarge,
-        InvalidFloatingPrecision,
-        PrecisionTooLarge,
-        ScaleTooLarge,
-        ScaleExceedsPrecision,
-    }
     #[derive(Clone, Copy)]
     struct ColumnTypeOptions {
         enable_decimal_int: bool,
@@ -93,14 +55,6 @@ mod ffi {
         mysql_compatible_dates: bool,
         for_pl: bool,
     }
-    enum IntegerColumnSize {
-        Tiny,
-        Small,
-        Medium,
-        Regular,
-        Big,
-    }
-
     enum ForeignKeyStorageClass {
         Float,
         Double,
@@ -676,42 +630,6 @@ mod ffi {
         member: usize,
         warnings: Vec<usize>,
         display_length: i32,
-    }
-
-    enum DefaultBindStatus {
-        Valid,
-        IllegalType,
-        InvalidPoint,
-        InvalidSign,
-        Unsupported,
-        Service,
-    }
-
-    enum DefaultDiagnostic {
-        None,
-        ColumnReference,
-        Concatenation,
-        Date,
-        Time,
-        Timestamp,
-    }
-
-    enum DefaultValueKind {
-        Keep,
-        Signed,
-        Unsigned,
-        Boolean,
-        Null,
-        Float,
-        Text,
-        Binary,
-        Decimal,
-        Date,
-        MySqlDate,
-        Time,
-        DateTime,
-        CurrentTimestamp,
-        Expression,
     }
 
     struct TimestampDefaultFacts {
@@ -2603,34 +2521,6 @@ mod ffi {
         code: i32,
         slot: usize,
         max_length: i64,
-    }
-
-    enum DispatchRoute {
-        None = 0,
-        CreateTableOrView,
-        AlterTable,
-        TableMutation,
-        GlobalVariables,
-        CreateIndex,
-        TableCopy,
-        TableMerge,
-        Database,
-        CreateUser,
-        RoleActivation,
-        AccountManagement,
-        PasswordChange,
-        AccountLock,
-        RoleMembership,
-        PrivilegeChange,
-        Management,
-        SessionKill,
-        TableLock,
-        Outline,
-        CreateRoutine,
-        RoutineMutation,
-        Package,
-        Trigger,
-        Analyze,
     }
 
     struct IndexColumnName<'a> {

@@ -22,7 +22,6 @@ namespace oceanbase::sql
 class AccountManagementStmt : public DdlCommandStmt<command::AccountMutationBinding>
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::AccountManagement; }
   AccountManagementStmt() : DdlCommandStmt(stmt::T_NONE) {}
 };
 } // namespace oceanbase::sql

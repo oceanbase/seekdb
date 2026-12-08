@@ -30,7 +30,6 @@ namespace sql
 class ObLockTableStmt : public ObDMLStmt, public ObICmd
 {
 public:
-  command::DispatchRoute dispatch_route() const override { return command::DispatchRoute::TableLock; }
   ObLockTableStmt() : ObDMLStmt(stmt::T_LOCK_TABLE) {}
   int get_cmd_type() const override { return get_stmt_type(); }
   int check_is_simple_lock_stmt(bool &is_valid) const override

@@ -41,7 +41,6 @@ struct GlobalVariableBinding;
 class ObVariableSetStmt : public ObDDLStmt
 {
 public:
-  command::DispatchRoute dispatch_route() const override;
   class VariableSetNode
   {
   public:

@@ -23,11 +23,6 @@ namespace oceanbase
 using namespace oceanbase::common;
 namespace sql
 {
-command::DispatchRoute ObCreateIndexStmt::dispatch_route() const
-{
-  return command::DispatchRoute::CreateIndex;
-}
-
 ObCreateIndexStmt::ObCreateIndexStmt(ObIAllocator *name_pool)
     : ObPartitionedStmt(name_pool, stmt::T_CREATE_INDEX), create_index_arg_() ,table_id_(OB_INVALID_ID)
 {
