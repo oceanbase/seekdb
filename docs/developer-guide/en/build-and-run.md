@@ -172,3 +172,36 @@ python3 tools/deploy/sdb.py destroy --base-dir "$PWD/build/dev-instance"
 ```
 
 `destroy` removes the entire managed instance directory. Only use it for disposable data. See [Running mysqltest](mysqltest.md) for SQL regression tests with a separate disposable instance.
+
+## Reload named time zones
+
+On the primary, update `oceanbase.__all_time_zone_name`,
+`oceanbase.__all_time_zone_transition` and
+`oceanbase.__all_time_zone_transition_type` in a single transaction. Commit,
+then run the following command with the `ALTER SYSTEM` privilege.
+
+```sql
+ALTER SYSTEM RELOAD TIME ZONE;
+```
+
+The command schedules a local reload. An OK response means the request was
+accepted. An overlapping request returns an error. The running instance accepts
+new zone names and appended transitions. A change to an existing transition
+date or offset rejects the whole reload. Names omitted from the import retain
+their previous rules until restart. If loading fails, queries continue to use
+the previous rules and the server log records the error.
+Each statement that starts after a successful reload sees the updated rules,
+including statements on existing connections.
+
+On each standby, first verify the imported rows are readable, then run the
+same command locally. On each instance, check a named zone and an instant
+affected by your import. For example, replace the zone and instant below with
+ones from the rules you imported and compare the result with the expected time.
+
+```sql
+SELECT CONVERT_TZ('2030-07-01 00:00:00', '+00:00', 'Europe/London');
+```
+
+At startup each instance loads its locally visible committed rules, including
+changes committed before restart. A new database with empty time zone tables
+can use numeric UTC offsets immediately.

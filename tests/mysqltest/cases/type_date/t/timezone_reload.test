@@ -1,0 +1,63 @@
+--disable_query_log
+CREATE USER tz_reload_unpriv;
+connect (unpriv,$OBMYSQL_MS0,tz_reload_unpriv,,*NO-ONE*,$OBMYSQL_PORT);
+connection unpriv;
+--disable_result_log
+--error 1227
+ALTER SYSTEM RELOAD TIME ZONE;
+--enable_result_log
+disconnect unpriv;
+connection default;
+DROP USER tz_reload_unpriv;
+SET @zone_id = (SELECT COALESCE(MAX(time_zone_id), 0) + 1 FROM oceanbase.__all_time_zone_name);
+START TRANSACTION;
+INSERT INTO oceanbase.__all_time_zone_name (name, time_zone_id) VALUES ('Test/LocalReload', @zone_id), ('Test/ZeroReload', @zone_id + 1);
+INSERT INTO oceanbase.__all_time_zone_transition_type
+  (time_zone_id, transition_type_id, `offset`, is_dst, abbreviation)
+  VALUES (@zone_id, 0, 3600, 0, 'STD'), (@zone_id + 1, 0, 0, 0, 'UTC');
+COMMIT;
+SELECT CONVERT_TZ('2030-07-01 00:00:00', '+00:00', '+01:30') AS fixed_offset;
+SELECT CONVERT_TZ('2030-07-01 00:00:00', '+00:00', 'Test/LocalReload') AS before_reload;
+ALTER SYSTEM RELOAD TIME ZONE;
+--let $wait_condition = SELECT CONVERT_TZ('2030-07-01 00:00:00', '+00:00', 'Test/LocalReload') = '2030-07-01 01:00:00'
+--source include/wait_condition.inc
+SET time_zone = 'Test/LocalReload';
+PREPARE tz_stmt FROM 'SELECT FROM_UNIXTIME(1909094400) AS local_time';
+EXECUTE tz_stmt;
+
+START TRANSACTION;
+INSERT INTO oceanbase.__all_time_zone_name (name, time_zone_id) VALUES ('Test/AliasReload', @zone_id);
+INSERT INTO oceanbase.__all_time_zone_transition_type
+  (time_zone_id, transition_type_id, `offset`, is_dst, abbreviation)
+  VALUES (@zone_id, 1, 7200, 1, 'DST');
+INSERT INTO oceanbase.__all_time_zone_transition
+  (time_zone_id, transition_time, transition_type_id) VALUES (@zone_id, 1893456000, 1);
+COMMIT;
+EXECUTE tz_stmt;
+connect (reload_conn,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection reload_conn;
+SELECT GET_LOCK('tz_reload_gate', 0) AS gate;
+connection default;
+--send SELECT GET_LOCK('tz_reload_started', 0) AS started, GET_LOCK('tz_reload_gate', 30) AS released, FROM_UNIXTIME(1909094400) AS in_flight;
+connection reload_conn;
+--let $wait_condition = SELECT IS_USED_LOCK('tz_reload_started') IS NOT NULL
+--source include/wait_condition.inc
+ALTER SYSTEM RELOAD TIME ZONE;
+--let $wait_condition = SELECT CONVERT_TZ('2030-07-01 00:00:00', '+00:00', 'Test/AliasReload') = '2030-07-01 02:00:00'
+--source include/wait_condition.inc
+SELECT RELEASE_LOCK('tz_reload_gate') AS released;
+connection default;
+--reap
+EXECUTE tz_stmt;
+SELECT RELEASE_LOCK('tz_reload_started') AS released, RELEASE_LOCK('tz_reload_gate') AS released_gate;
+disconnect reload_conn;
+SELECT CONVERT_TZ('2030-07-01 00:00:00', name, 'Test/ZeroReload') AS converted_utc
+  FROM oceanbase.__all_time_zone_name WHERE name LIKE 'Test/LocalReload';
+DEALLOCATE PREPARE tz_stmt;
+SET time_zone = '+00:00';
+START TRANSACTION;
+DELETE FROM oceanbase.__all_time_zone_transition WHERE time_zone_id IN (@zone_id, @zone_id + 1);
+DELETE FROM oceanbase.__all_time_zone_transition_type WHERE time_zone_id IN (@zone_id, @zone_id + 1);
+DELETE FROM oceanbase.__all_time_zone_name WHERE time_zone_id IN (@zone_id, @zone_id + 1);
+COMMIT;
+--enable_query_log

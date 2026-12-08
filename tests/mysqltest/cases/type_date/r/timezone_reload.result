@@ -1,0 +1,20 @@
+fixed_offset
+2030-07-01 01:30:00.000000
+before_reload
+NULL
+local_time
+2030-07-01 01:00:00
+local_time
+2030-07-01 01:00:00
+gate
+1
+released
+1
+started	released	in_flight
+1	1	2030-07-01 01:00:00
+local_time
+2030-07-01 02:00:00
+released	released_gate
+1	1
+converted_utc
+2030-06-30 22:00:00.000000
