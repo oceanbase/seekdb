@@ -14,6 +14,7 @@
 
 //! Catalog relation metadata and historical record interpretation.
 
+pub mod change;
 pub mod column_history;
 pub mod grants;
 pub mod integer_defaults;

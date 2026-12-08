@@ -531,7 +531,7 @@ fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
 
 pub(crate) fn backfill_native_index(
     statement: &mut SavepointStatement<'_>, definition: &NativeCreateTable,
-    id: u64, tablet: u64, version: i64,
+    catalog_version: i64, id: u64, tablet: u64, version: i64,
 ) -> table_access::Result<()> {
     let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
     let layout = &definition.index_base_layout;
@@ -539,7 +539,7 @@ pub(crate) fn backfill_native_index(
     let index = NativeRowLayout { columns: vec![layout.columns[slot].clone(), layout.columns[0].clone()], key_columns: 2 };
     let scan = ScanRequest {
         table_id: definition.index_base_id, tablet_id: definition.index_base_tablet,
-        catalog_version: definition.catalog_version, table_version: definition.index_base_version,
+        catalog_version, table_version: definition.index_base_version,
         scan: Scan::All,
     };
     let mut code = 0;
@@ -559,7 +559,7 @@ pub(crate) fn backfill_native_index(
         };
         let cells = [field(slot)?, field(0)?];
         let request = NativeRowWrite {
-            table_id: id, tablet_id: tablet, catalog_version: definition.catalog_version, table_version: version,
+            table_id: id, tablet_id: tablet, catalog_version, table_version: version,
             local_index: true, creating_index: true, mutation: NativeMutation::Insert,
             before: &[], after: &cells, updated_columns: &[],
         };

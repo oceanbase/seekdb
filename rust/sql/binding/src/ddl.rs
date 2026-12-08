@@ -78,6 +78,10 @@ fn validate_table_options(ddl: &parser::CreateTableSyntax<'_>) -> Result<(), Col
 }
 
 pub fn bind_columns(elements: &[Node]) -> Result<Vec<Column>, ColumnError> {
+    bind_column_elements(elements)
+}
+
+pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<Column>, ColumnError> {
     let mut columns: Vec<Column> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
