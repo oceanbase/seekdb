@@ -31,17 +31,17 @@ pub enum QueryError<E> {
     Evaluation(scalar::Error),
 }
 
-impl<E> From<codegen::ProgramError> for QueryError<E> {
-    fn from(error: codegen::ProgramError) -> Self {
+impl<E> From<planner::ProgramError> for QueryError<E> {
+    fn from(error: planner::ProgramError) -> Self {
         match error {
-            codegen::ProgramError::Unsupported => Self::Unsupported,
-            codegen::ProgramError::Evaluation(error) => Self::Evaluation(error),
+            planner::ProgramError::Unsupported => Self::Unsupported,
+            planner::ProgramError::Evaluation(error) => Self::Evaluation(error),
         }
     }
 }
 
-impl<E> From<optimizer::Unsupported> for QueryError<E> {
-    fn from(_: optimizer::Unsupported) -> Self {
+impl<E> From<planner::Unsupported> for QueryError<E> {
+    fn from(_: planner::Unsupported) -> Self {
         Self::Unsupported
     }
 }
@@ -67,6 +67,6 @@ pub fn prepare_point<T, M, E>(
 ) -> Result<(physical_plan::PreparedPoint<T>, M), QueryError<E>> {
     let shape = binding::prepared_point(statement).ok_or(QueryError::Unsupported)?;
     let (table, output, metadata) = resolve(shape)?;
-    let point = codegen::prepare_point(table, 1, output).map_err(|_| QueryError::Unsupported)?;
+    let point = planner::prepare_point(table, 1, output).map_err(|_| QueryError::Unsupported)?;
     Ok((point, metadata))
 }

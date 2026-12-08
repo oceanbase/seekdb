@@ -1,0 +1,58 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Assign input slots and lower optimized SQL reads to physical operators.
+
+//! Select access paths and construct executable SQL plans.
+
+mod codegen;
+mod optimizer;
+
+pub use codegen::{prepare_point, GeneratedQuery, ProgramError, WriteColumn};
+pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
+
+use logical_plan::{BoundQuery, LogicalWrite};
+use physical_plan::{write::PhysicalWrite, RowSelection};
+
+pub fn plan_table<'sql, C: TableIndexes>(
+    query: BoundQuery<'sql>, input: (C::Table, &[u64]), primary: Option<u64>,
+    policy: IndexPolicy, parallel: bool, indexes: &mut C,
+) -> Result<GeneratedQuery<'sql, C::Table, C::Storage>, C::Error>
+where
+    C::Error: From<ProgramError>,
+{
+    let plan = optimizer::optimize_native_table(query, &input.0, primary, policy, parallel, indexes)?;
+    Ok(codegen::generate(plan, [input])?)
+}
+
+pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
+    query: BoundQuery<'sql>, inputs: [(T, &[u64]); 2], primary: u64,
+    find_index: impl FnOnce(&T, u64, u64) -> Result<Option<I>, E>,
+) -> Result<GeneratedQuery<'sql, T, I>, E> {
+    let plan = optimizer::optimize_join(query, primary, |key, column| {
+        find_index(&inputs[1].0, key, column)
+    })?;
+    Ok(codegen::generate(plan, inputs)?)
+}
+
+pub fn plan_write(write: LogicalWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, ProgramError> {
+    let selection = match &write {
+        LogicalWrite::Insert(_) => RowSelection::Full,
+        LogicalWrite::Update { filter, .. } | LogicalWrite::Delete { filter } => {
+            optimizer::primary_key_lookup(filter, columns.first().map(|column| column.id))
+                .map_or(RowSelection::Full, RowSelection::PrimaryKey)
+        }
+    };
+    codegen::generate_write(write, columns, selection)
+}

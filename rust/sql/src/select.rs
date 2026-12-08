@@ -17,9 +17,9 @@ use std::{marker::PhantomData, num::NonZeroUsize};
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext};
 use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
 use executor::{RowEncoder, StatementReader};
-use logical_plan::{Expression, BoundQuery, Predicate, RelationId, Source, ValueRef};
+use logical_plan::{Expression, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
-use optimizer::{IndexPolicy, TableIndexes};
+use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
 use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
 use row_data::{ColumnDesc, RowLayout, Value};
@@ -257,7 +257,6 @@ fn resolve<C: ReadCatalog>(
 
 struct AuthorizedIndexes<'a, C: ReadCatalog, F> {
     catalog: &'a mut C,
-    table: &'a C::Table,
     ann_indexes: Vec<AnnIndex>,
     ordinary_columns: bool,
     fulltext_columns: bool,
@@ -265,6 +264,7 @@ struct AuthorizedIndexes<'a, C: ReadCatalog, F> {
 }
 
 impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_, C, F> {
+    type Table = C::Table;
     type Storage = C::Index;
     type Error = QueryError<C::Error>;
 
@@ -272,26 +272,24 @@ impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_
         Ok(std::mem::take(&mut self.ann_indexes))
     }
 
-    fn fulltext(&mut self) -> Result<Vec<FulltextIndex>, Self::Error> {
+    fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error> {
         if !self.fulltext_columns {
             return Err(QueryError::Unsupported);
         }
-        self.catalog.fulltext_indexes(self.table).map_err(QueryError::Catalog)
+        self.catalog.fulltext_indexes(table).map_err(QueryError::Catalog)
     }
 
-    fn ordinary(&mut self) -> Result<(), Self::Error> {
+    fn ordinary(&mut self, table: &Self::Table) -> Result<(), Self::Error> {
         if !self.ordinary_columns {
             return Err(QueryError::Unsupported);
         }
-        self.catalog.require_base_storage(self.table).map_err(QueryError::Catalog)
+        self.catalog.require_base_storage(table).map_err(QueryError::Catalog)
     }
 
-    fn secondary(&mut self, filter: &[Predicate], primary: u64)
-        -> Result<Option<(Self::Storage, Value)>, Self::Error>
-    {
-        self.catalog.find_index(self.table, primary, &self.allowed, |column| {
-            optimizer::index_search_key(filter, column)
-        }).map_err(QueryError::Catalog)
+    fn secondary(
+        &mut self, table: &Self::Table, primary: u64, match_column: impl FnMut(u64) -> Option<Value>,
+    ) -> Result<Option<(Self::Storage, Value)>, Self::Error> {
+        self.catalog.find_index(table, primary, &self.allowed, match_column).map_err(QueryError::Catalog)
     }
 }
 
@@ -316,34 +314,33 @@ fn plan_table<C: ReadCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
-    let optimized = optimizer::optimize_native_table(
-        bound, table.primary_key, policy, parallel, &mut AuthorizedIndexes {
-            catalog, table: &table.handle, ann_indexes: table.ann_indexes, ordinary_columns: table.ordinary_columns,
+    let generated = planner::plan_table(
+        bound, (table.handle, &table.slots), table.primary_key, policy, parallel, &mut AuthorizedIndexes {
+            catalog, ann_indexes: table.ann_indexes, ordinary_columns: table.ordinary_columns,
             fulltext_columns: table.fulltext_columns, allowed,
         },
     )?;
     let origin = (table.database, alias, table.name);
-    make_plan(codegen::generate(optimized, [(table.handle, &table.slots)])?, |_| Some(&origin))
+    make_plan(generated, |_| Some(&origin))
 }
 
 fn plan_join<C: ReadCatalog>(
     catalog: &mut C, [outer, inner]: [Input<C::Table>; 2], bound: BoundQuery<'_>,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
-    let optimized = optimizer::optimize_join(
-        bound, inner.table.primary_key.ok_or(QueryError::Unsupported)?, |primary, column| {
-            catalog.find_index(&inner.table.handle, primary, |_| true, |key| (key == column).then_some(()))
-                .map(|found| found.map(|(index, ())| index))
-                .map_err(QueryError::Catalog)
-        },
-    )?;
     let origins = [
         (outer.table.database, outer.alias, outer.table.name),
         (inner.table.database, inner.alias, inner.table.name),
     ];
-    let generated = codegen::generate(optimized, [
-        (outer.table.handle, &outer.table.slots),
-        (inner.table.handle, &inner.table.slots),
-    ])?;
+    let generated = planner::plan_join(
+        bound,
+        [(outer.table.handle, &outer.table.slots), (inner.table.handle, &inner.table.slots)],
+        inner.table.primary_key.ok_or(QueryError::Unsupported)?,
+        |table, primary, column| {
+            catalog.find_index(table, primary, |_| true, |key| (key == column).then_some(()))
+                .map(|found| found.map(|(index, ())| index))
+                .map_err(QueryError::Catalog)
+        },
+    )?;
     make_plan(generated, |expr| match expr {
         Expression::Column(ValueRef::Column(column)) => {
             Some(&origins[usize::from(column.relation != RelationId(0))])
@@ -355,7 +352,7 @@ fn plan_join<C: ReadCatalog>(
 type ColumnOrigin = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 fn make_plan<'a, T, I, E>(
-    codegen::GeneratedQuery { root, projection }: codegen::GeneratedQuery<'_, T, I>,
+    planner::GeneratedQuery { root, projection }: planner::GeneratedQuery<'_, T, I>,
     origin: impl Fn(&Expression) -> Option<&'a ColumnOrigin>,
 ) -> Result<SelectPlan<T, I>, QueryError<E>> {
     let columns = projection.into_iter().enumerate().map(|(slot, item)| {

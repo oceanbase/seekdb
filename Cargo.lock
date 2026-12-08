@@ -310,18 +310,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
-name = "codegen"
-version = "0.1.0"
-dependencies = [
- "logical-plan",
- "optimizer",
- "physical-plan",
- "row-data",
- "scalar",
- "sql-types",
-]
-
-[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1286,16 +1274,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "optimizer"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "logical-plan",
- "row-data",
- "sql-types",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1429,6 +1407,18 @@ dependencies = [
  "scalar",
  "sql-decimal",
  "type-rules",
+]
+
+[[package]]
+name = "planner"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "logical-plan",
+ "physical-plan",
+ "row-data",
+ "scalar",
+ "sql-types",
 ]
 
 [[package]]
@@ -1989,13 +1979,12 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog-metadata",
- "codegen",
  "executor",
  "fulltext",
  "logical-plan",
- "optimizer",
  "parser",
  "physical-plan",
+ "planner",
  "row-data",
  "scalar",
  "sql-types",

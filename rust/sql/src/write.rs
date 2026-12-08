@@ -20,7 +20,7 @@ use physical_plan::write::PhysicalWrite;
 use crate::QueryError;
 
 pub use binding::WriteKind;
-pub use codegen::WriteColumn;
+pub use planner::WriteColumn;
 
 pub struct WriteTable<T, C> {
     pub handle: T,
@@ -49,7 +49,7 @@ where
         safe_updates: false,
     };
     let bound = target.bind(node, source, context, &table.catalog)?.ok_or(QueryError::Unsupported)?;
-    let write = codegen::generate_write(bound, &table.columns)?;
+    let write = planner::plan_write(bound, &table.columns)?;
     Ok(MutationPlan { table: table.handle, kind: target.kind, write })
 }
 

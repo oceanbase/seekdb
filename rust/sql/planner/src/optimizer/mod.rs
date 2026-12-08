@@ -33,12 +33,12 @@ use sql_types::{CollationCoercibility, TextCollation, TextType};
 #[derive(Debug)]
 pub struct Unsupported;
 
-pub struct OptimizedQuery<'sql, I> {
+pub(super) struct OptimizedQuery<'sql, I> {
     pub query: BoundQuery<'sql>,
     pub strategy: ReadStrategy<I>,
 }
 
-pub enum ReadStrategy<I> {
+pub(super) enum ReadStrategy<I> {
     Table {
         relation: RelationId,
         access: AccessStrategy<I>,
@@ -51,7 +51,7 @@ pub enum ReadStrategy<I> {
     },
 }
 
-pub enum AccessStrategy<I> {
+pub(super) enum AccessStrategy<I> {
     Full,
     PrimaryKey(i64),
     Index { storage: I, value: Value },
@@ -62,14 +62,16 @@ pub enum AccessStrategy<I> {
 
 /// Catalog and storage facts for selecting one access path on an authorized table.
 pub trait TableIndexes {
+    type Table;
     type Storage;
     type Error: From<Unsupported>;
 
     fn ann(&mut self) -> Result<Vec<AnnIndex>, Self::Error>;
-    fn fulltext(&mut self) -> Result<Vec<FulltextIndex>, Self::Error>;
-    fn ordinary(&mut self) -> Result<(), Self::Error>;
-    fn secondary(&mut self, filter: &[Predicate], primary: u64)
-        -> Result<Option<(Self::Storage, Value)>, Self::Error>;
+    fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
+    fn ordinary(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
+    fn secondary(
+        &mut self, table: &Self::Table, primary: u64, match_column: impl FnMut(u64) -> Option<Value>,
+    ) -> Result<Option<(Self::Storage, Value)>, Self::Error>;
 }
 
 fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
@@ -85,8 +87,8 @@ fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
     Ok(())
 }
 
-pub fn optimize_native_table<'sql, C: TableIndexes>(
-    query: BoundQuery<'sql>, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
+pub(super) fn optimize_native_table<'sql, C: TableIndexes>(
+    query: BoundQuery<'sql>, table: &C::Table, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
     indexes: &mut C,
 ) -> Result<OptimizedQuery<'sql, C::Storage>, C::Error> {
     check_native_query(&query)?;
@@ -101,11 +103,11 @@ pub fn optimize_native_table<'sql, C: TableIndexes>(
         }
         Ok(optimize_ann(query, indexes.ann()?)?)
     } else if fulltext::match_predicate(&query.filter).is_some() {
-        Ok(optimize_fulltext(query, indexes.fulltext()?)?)
+        Ok(optimize_fulltext(query, indexes.fulltext(table)?)?)
     } else {
-        indexes.ordinary()?;
+        indexes.ordinary(table)?;
         optimize_table(query, base_key, policy, parallel, |filter, primary| {
-            indexes.secondary(filter, primary)
+            indexes.secondary(table, primary, |column| index_search_key(filter, column))
         })
     }
 }
@@ -163,7 +165,7 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
         })
 }
 
-pub fn primary_key_lookup(filter: &[Predicate], key_id: Option<u64>) -> Option<i64> {
+pub(super) fn primary_key_lookup(filter: &[Predicate], key_id: Option<u64>) -> Option<i64> {
     key_id.and_then(|id| {
         equalities(filter, id).find_map(|(_, expression)| match expression {
             Expression::SignedInteger { value, .. } => Some(*value),
@@ -172,7 +174,7 @@ pub fn primary_key_lookup(filter: &[Predicate], key_id: Option<u64>) -> Option<i
     })
 }
 
-pub fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
+fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         Expression::SignedInteger { value, .. } => Some(Value::Signed(*value)),
         Expression::Literal(literal)
@@ -226,7 +228,7 @@ fn optimize_table<I, E: From<Unsupported>>(
     })
 }
 
-pub fn optimize_join<I, E: From<Unsupported>>(
+pub(super) fn optimize_join<I, E: From<Unsupported>>(
     mut query: BoundQuery<'_>,
     primary_key: u64,
     find_index: impl FnOnce(u64, u64) -> Result<Option<I>, E>,

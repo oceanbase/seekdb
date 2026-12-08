@@ -1,13 +1,13 @@
 [package]
-name = "codegen"
+name = "planner"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
+catalog-metadata = { path = "../../catalog/metadata" }
+logical-plan = { path = "../logical-plan" }
 physical-plan = { path = "../physical-plan" }
 row-data = { path = "../../shared/row-data" }
-logical-plan = { path = "../logical-plan" }
-optimizer = { path = "../optimizer" }
 scalar = { path = "../expr" }
 sql-types = { path = "../../shared/sql-types" }

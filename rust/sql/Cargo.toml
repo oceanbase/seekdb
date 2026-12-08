@@ -7,10 +7,9 @@ publish = false
 [dependencies]
 binding = { path = "binding" }
 catalog-metadata = { path = "../catalog/metadata" }
-codegen = { path = "codegen" }
 executor = { path = "executor" }
 logical-plan = { path = "logical-plan" }
-optimizer = { path = "optimizer" }
+planner = { path = "planner" }
 parser = { path = "parser" }
 physical-plan = { path = "physical-plan" }
 row-data = { path = "../shared/row-data" }

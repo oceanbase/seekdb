@@ -19,7 +19,7 @@ use physical_plan::{
 use logical_plan::{AssignmentValue, Expression, LogicalWrite};
 use sql_types::SqlType;
 
-use crate::{Lowering, ProgramError};
+use super::{Lowering, ProgramError};
 
 pub struct WriteColumn {
     pub id: u64,
@@ -30,6 +30,7 @@ pub struct WriteColumn {
 pub fn generate_write(
     write: LogicalWrite,
     columns: &[WriteColumn],
+    selection: RowSelection,
 ) -> Result<PhysicalWrite, ProgramError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
@@ -55,7 +56,7 @@ pub fn generate_write(
             filter,
             assignments,
         } => {
-            let rows = select_rows(&mut lowering, &filter, ids.first().copied())?;
+            let rows = select_rows(&mut lowering, &filter, selection)?;
             let mut seen = std::collections::HashSet::new();
             let mut updates = Vec::with_capacity(assignments.len());
             for assignment in assignments {
@@ -71,7 +72,7 @@ pub fn generate_write(
             }
         }
         LogicalWrite::Delete { filter } => {
-            WriteOperation::Delete(select_rows(&mut lowering, &filter, ids.first().copied())?)
+            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
         }
     };
     Ok(PhysicalWrite {
@@ -83,10 +84,8 @@ pub fn generate_write(
 fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[logical_plan::Predicate],
-    primary_key: Option<u64>,
+    selection: RowSelection,
 ) -> Result<WriteRows, ProgramError> {
-    let selection = optimizer::primary_key_lookup(filter, primary_key)
-        .map_or(RowSelection::Full, RowSelection::PrimaryKey);
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))

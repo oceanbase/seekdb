@@ -19,7 +19,7 @@ use logical_plan::{Expression, BoundQuery, OutputColumn, RelationId, Source, Val
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
-use crate::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
+use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
 
 /// Select from the ready HNSW L2 indexes exposed by the catalog adapter.
 pub(crate) fn optimize_ann<'sql, I>(

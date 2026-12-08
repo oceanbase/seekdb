@@ -23,7 +23,7 @@ use physical_plan::{
 };
 use row_data::{ColumnDesc, RowLayout};
 use logical_plan::{Expression, BoundQuery, Predicate};
-use optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
+use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{
     BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
@@ -35,7 +35,7 @@ pub struct GeneratedQuery<'sql, T, I> {
     pub projection: Vec<logical_plan::OutputColumn<'sql>>,
 }
 
-pub fn generate<'sql, T, I, const N: usize>(
+pub(super) fn generate<'sql, T, I, const N: usize>(
     plan: OptimizedQuery<'sql, I>,
     inputs: [(T, &[u64]); N],
 ) -> Result<GeneratedQuery<'sql, T, I>, ProgramError> {

@@ -16,7 +16,7 @@ use catalog_metadata::FulltextIndex;
 use logical_plan::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::{column::ScalarType, IntegerType};
 
-use crate::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
+use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
 
 pub(crate) fn optimize_fulltext<'sql, I>(
     mut query: BoundQuery<'sql>,
