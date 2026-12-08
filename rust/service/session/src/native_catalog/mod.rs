@@ -252,6 +252,16 @@ impl Catalog<'_, EngineSnapshot> {
         Ok((database, name, occupied))
     }
 
+    pub(crate) fn authorize_index_create(&mut self, database: u64, base: u64) -> Result<(), CatalogError> {
+        let target = self.snapshot.tables(database)?.into_iter()
+            .find(|table| table.id == base).ok_or(CatalogError::StaleCatalog)?;
+        let database = self.snapshot.databases()?.into_iter()
+            .find(|candidate| candidate.id == database && !candidate.recycled)
+            .ok_or(CatalogError::StaleCatalog)?;
+        self.resolve(Some(&database.name), &target.name, Access::Index)?;
+        Ok(())
+    }
+
     pub(crate) fn ddl_identity(&self) -> (u64, u64, i32) {
         (self.stamp.tenant_id, self.session.identity.user_id, self.snapshot.case_mode)
     }
@@ -557,6 +567,7 @@ fn one_match<T>(mut matches: impl Iterator<Item = T>, missing: CatalogError) -> 
 }
 
 pub struct EngineSnapshot {
+    catalog: table_access::snapshot::CatalogSnapshot,
     stamp: SnapshotStamp,
     case_mode: i32,
 }
@@ -564,12 +575,12 @@ pub struct EngineSnapshot {
 impl EngineSnapshot {
     fn open() -> Result<Self, CatalogError> {
         use crate::runtime_settings::RuntimeSettingsHistory;
-        use table_access::{CatalogTable, Error, catalog::committed_schema_version, read_transaction};
+        use table_access::{CatalogTable, Error, read_transaction, snapshot::CatalogSnapshot};
 
         const CATALOG_INTEGER_TYPE: i64 = 5;
-        let (version, case_mode) = read_transaction(|statement| {
-            let version = committed_schema_version(statement)?;
-            let mut history = RuntimeSettingsHistory::new(version);
+        let (catalog, case_mode) = read_transaction(|statement| {
+            let catalog = CatalogSnapshot::capture(statement)?;
+            let mut history = RuntimeSettingsHistory::new(catalog.version());
             statement.scan_text_prefix(
                 CatalogTable::SystemVariableHistory,
                 b"lower_case_table_names",
@@ -584,16 +595,16 @@ impl EngineSnapshot {
                     Ok(())
                 },
             )?;
-            Ok((version, history.name_case_mode()))
+            Ok((catalog, history.name_case_mode()))
         })
         .map_err(|error| CatalogError::Engine(error.code()))?;
         let case_mode = case_mode.ok_or(CatalogError::InvalidSnapshot)?;
         let stamp = SnapshotStamp {
             tenant_id: LOCAL_TENANT_ID,
-            version,
+            version: catalog.version(),
             case_sensitive: case_mode == 0,
         };
-        Ok(Self { stamp, case_mode })
+        Ok(Self { catalog, stamp, case_mode })
     }
 }
 
@@ -612,9 +623,9 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn databases(&mut self) -> Result<Vec<DatabaseDefinition>, CatalogError> {
-        table_access::read_transaction(|statement| {
+        self.catalog.read(|statement, version| {
             let mut rows = Vec::new();
-            table_access::catalog::visit_databases(statement, self.stamp.version, None, |database| {
+            table_access::catalog::visit_databases(statement, version, None, |database| {
                 rows.push(DatabaseDefinition {
                     id: database.id, version: database.version,
                     name: database.name.to_vec(), recycled: database.recycled,
@@ -626,9 +637,9 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn tables(&mut self, database_id: u64) -> Result<Vec<TableDefinition>, CatalogError> {
-        table_access::read_transaction(|statement| {
+        self.catalog.read(|statement, version| {
             let mut rows = Vec::new();
-            table_access::tables::visit_definitions(statement, self.stamp.version, None, |table| {
+            table_access::tables::visit_definitions(statement, version, None, |table| {
                 if table.database == database_id {
                     rows.push(TableDefinition {
                         id: table.id,

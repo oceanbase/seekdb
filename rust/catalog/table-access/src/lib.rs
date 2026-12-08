@@ -32,6 +32,8 @@ mod read;
 pub mod relations;
 pub mod schema_versions;
 pub mod table_create;
+pub mod publication;
+pub mod snapshot;
 pub mod tables;
 pub mod timezone;
 mod vector_catalog;

@@ -14,6 +14,7 @@
 
 //! Directory tuples for the native single-table DDL path.
 
+use catalog_metadata::change::{ColumnKind, RelationDefinition};
 use sql_types::IntegerWidth;
 use std::borrow::Cow;
 
@@ -24,81 +25,58 @@ use crate::CatalogTable::*;
 use crate::FieldValue::{Bytes, Integer, Null, TimestampMicros, Unsigned};
 use crate::{checked, CatalogTable, Error, FieldValue, Result, Statement};
 
-pub const FIRST_USER_COLUMN_ID: u64 = 16;
-
-pub enum ColumnKind {
-    Signed(IntegerWidth),
-    Varbinary,
-    Utf8mb4,
-}
-
-impl ColumnKind {
-    fn catalog_type(&self) -> (i64, i64) {
-        const BINARY: i64 = 63;
-        const UTF8MB4_GENERAL_CI: i64 = 45;
-        const VARCHAR: i64 = 22;
-        match self {
-            Self::Signed(width) => {
-                let kind = match width {
-                    IntegerWidth::Bits8 => 1,
-                    IntegerWidth::Bits16 => 2,
-                    IntegerWidth::Bits24 => 3,
-                    IntegerWidth::Bits32 => 4,
-                    IntegerWidth::Bits64 => 5,
-                };
-                (kind, BINARY)
-            }
-            Self::Varbinary => (VARCHAR, BINARY),
-            Self::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
+fn catalog_type(kind: &ColumnKind) -> (i64, i64) {
+    const BINARY: i64 = 63;
+    const UTF8MB4_GENERAL_CI: i64 = 45;
+    const VARCHAR: i64 = 22;
+    match kind {
+        ColumnKind::Signed(width) => {
+            let kind = match width {
+                IntegerWidth::Bits8 => 1,
+                IntegerWidth::Bits16 => 2,
+                IntegerWidth::Bits24 => 3,
+                IntegerWidth::Bits32 => 4,
+                IntegerWidth::Bits64 => 5,
+            };
+            (kind, BINARY)
         }
+        ColumnKind::Varbinary => (VARCHAR, BINARY),
+        ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
     }
 }
 
-pub struct Column<'a> {
-    pub id: u64,
-    pub name: &'a [u8],
-    pub kind: ColumnKind,
-    pub length: u32,
-    pub key: bool,
-    pub nullable: bool,
-}
-
-pub struct Relation<'a> {
+pub struct StagedRelation<'a, 'sql> {
     pub table_id: u64,
     pub tablet_id: u64,
     pub revision: i64,
-    pub database_id: u64,
-    pub user_id: u64,
-    pub name: &'a [u8],
-    pub source_sql: &'a [u8],
     pub index_base_id: Option<u64>,
-    pub columns: &'a [Column<'a>],
+    pub new_base_tablet_id: Option<u64>,
+    pub definition: &'a RelationDefinition<'sql>,
 }
-
-impl Relation<'_> {
+impl StagedRelation<'_, '_> {
     pub fn catalog_name(&self) -> Cow<'_, [u8]> {
         if let Some(base) = self.index_base_id {
             let mut name = format!("__idx_{base}_").into_bytes();
-            name.extend_from_slice(self.name);
+            name.extend_from_slice(self.definition.name);
             Cow::Owned(name)
         } else {
-            Cow::Borrowed(self.name)
+            Cow::Borrowed(self.definition.name)
         }
     }
 }
 
 /// Write the table and column definitions before the caller creates the tablet.
-/// The caller owns the savepoint, the tablet write and the final catalog marker.
-pub fn stage(statement: &mut Statement<'_>, relation: &Relation<'_>) -> Result<()> {
+/// The publication owns the transaction and final catalog marker.
+pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_, '_>) -> Result<()> {
     let name = relation.catalog_name();
     let table_id = integer_id(relation.table_id)?;
-    let database_id = integer_id(relation.database_id)?;
-    let user_id = integer_id(relation.user_id)?;
+    let database_id = integer_id(relation.definition.database_id)?;
+    let user_id = integer_id(relation.definition.user_id)?;
     let data_table_id = integer_id(relation.index_base_id.unwrap_or(0))?;
     let tablet_id = integer_id(relation.tablet_id)?;
     let revision = Integer(relation.revision);
     let is_index = relation.index_base_id.is_some();
-    let max_column_id = relation
+    let max_column_id = relation.definition
         .columns
         .iter()
         .map(|column| column.id)
@@ -197,8 +175,8 @@ pub fn stage(statement: &mut Statement<'_>, relation: &Relation<'_>) -> Result<(
     insert_fields(statement, &table_history, &table_fields)?;
 
     let mut previous = zero;
-    for (slot, column) in relation.columns.iter().enumerate() {
-        let (data_type, collation) = column.kind.catalog_type();
+    for (slot, column) in relation.definition.columns.iter().enumerate() {
+        let (data_type, collation) = catalog_type(&column.kind);
         let length = match column.kind {
             ColumnKind::Signed(_) => 0,
             ColumnKind::Varbinary | ColumnKind::Utf8mb4 => i64::from(column.length),
@@ -262,7 +240,7 @@ pub fn stage(statement: &mut Statement<'_>, relation: &Relation<'_>) -> Result<(
             database: database_id,
             table: table_id,
             table_name: &name,
-            sql: relation.source_sql,
+            sql: relation.definition.source_sql,
             ..Default::default()
         }],
     )?;
@@ -308,49 +286,4 @@ fn insert_fields(
             .as_mut()
             .insert_catalog_fields(layouts, &fields),
     )
-}
-
-/// Commit the catalog relation and its tablet before refreshing the runtime snapshot.
-pub fn publish_relation(
-    deadline: i64,
-    lock_base: Option<impl FnOnce(&mut transactions::SavepointStatement<'_>) -> Result<()>>,
-    stage_relation: impl FnOnce(&mut transactions::SavepointStatement<'_>, u64, u64) -> Result<()>,
-    before_commit: impl FnOnce() -> Result<()>,
-    refresh: impl FnOnce(i64) -> Result<()>,
-) -> Result<()> {
-    // Keep the base tablet locked until the committed index is visible to writers.
-    let barrier = if let Some(lock_base) = lock_base {
-        let mut transaction = transactions::WriteTransaction::begin(deadline)?;
-        let mut statement = transaction.savepoint_statement()?;
-        let result = lock_base(&mut statement);
-        let finished = statement.finish(result.is_ok());
-        // Preserve the lock error when cleanup of an aborted statement also fails.
-        result?;
-        finished?;
-        Some(transaction)
-    } else {
-        None
-    };
-    // A queued tablet cleanup can outlive a failed publish. Reserve fresh IDs first.
-    let mut identifiers = transactions::WriteTransaction::begin(deadline)?;
-    let (id, tablet) = crate::catalog::reserve_relation_ids(
-        &mut Statement::from_handle(identifiers.statement()?),
-    )?;
-    identifiers.commit()?;
-    let mut transaction = transactions::WriteTransaction::begin(deadline)?;
-    let mut statement = transaction.savepoint_statement()?;
-    let result = stage_relation(&mut statement, id, tablet);
-    statement.finish(result.is_ok())?;
-    result?;
-    if let Err(error) = before_commit() {
-        transaction.rollback()?;
-        return Err(error);
-    }
-    transaction.commit()?;
-    let published = crate::read_transaction(crate::catalog::committed_schema_version)?;
-    let result = refresh(published);
-    if let Some(barrier) = barrier {
-        barrier.rollback()?;
-    }
-    result
 }

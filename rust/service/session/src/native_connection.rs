@@ -197,7 +197,7 @@ impl NativeConnection {
                 }
             }
             let Some(request) = request else { return reply(Code::Ok); };
-            let code = ddl::publish_native_table(&request, ddl_timeout_us, self.closed.as_deref());
+            let code = ddl::publish_native_table(&self.session, &request, ddl_timeout_us, self.closed.as_deref());
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };
         }
