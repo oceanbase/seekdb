@@ -15,7 +15,6 @@
 use std::borrow::Cow;
 
 use sql_types::cast::CastTarget;
-use parser::LiteralKind;
 use parser::{FrameBound, FrameIntervalUnit, FrameUnit};
 use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
@@ -553,16 +552,6 @@ impl CastOutput {
 }
 
 impl TemporalKind {
-    pub fn from_literal(kind: LiteralKind, mysql_dates: bool) -> Option<Self> {
-        Some(match kind {
-            LiteralKind::Date if mysql_dates => Self::MysqlDate,
-            LiteralKind::Date => Self::Date,
-            LiteralKind::Time => Self::Time,
-            LiteralKind::Timestamp if mysql_dates => Self::MysqlDateTime,
-            LiteralKind::Timestamp => Self::DateTime,
-            _ => return None,
-        })
-    }
 }
 
 impl BoundTemporalLiteral {

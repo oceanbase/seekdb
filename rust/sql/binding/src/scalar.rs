@@ -227,7 +227,7 @@ impl<'sql> OperandInput<'sql> {
             if literal.kind == LiteralKind::Boolean {
                 return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
             }
-            if let Some(kind) = TemporalKind::from_literal(literal.kind, context.mysql_dates) {
+            if let Some(kind) = crate::temporal::literal_kind(literal.kind, context.mysql_dates) {
                 return Some(Self::TemporalLiteral(kind, literal.text));
             }
             let charset = if literal.kind == LiteralKind::NationalString && !literal.concatenated && literal.charset.is_empty() {

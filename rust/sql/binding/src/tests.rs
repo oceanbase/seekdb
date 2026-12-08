@@ -159,13 +159,13 @@ fn access_path_hints_preserve_qualified_names_prefix_and_order() {
     let [AccessPath(index), Timeout(400000), AccessPath(das)] = query.hints.items.as_slice() else {
         panic!("expected the hints in source order");
     };
-    assert!(index.kind == NodeKind::IndexDesc);
+    assert!(index.kind == bound_statement::AccessPathKind::IndexDesc);
     assert_eq!(index.query_block, Some(b"Q".as_slice()));
     assert_eq!(index.table_query_block, Some(b"INNER".as_slice()));
     assert_eq!(index.database, Some(b"db".as_slice()));
     assert_eq!(index.table, b"s");
     assert_eq!(index.index, Some((b"n_idx".as_slice(), -2)));
-    assert!(das.kind == NodeKind::NoUseDas);
+    assert!(das.kind == bound_statement::AccessPathKind::NoUseDas);
     assert_eq!(das.query_block, None);
     assert_eq!(das.index, None);
 }
@@ -1066,10 +1066,11 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
 
 #[test]
 fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
-    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
+    let sql = b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
         first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(\
         value_col INT PATH '$', NESTED PATH '$' COLUMNS(deep_col FOR ORDINALITY)),\
-        tail_col INT PATH '$')) j");
+        tail_col INT PATH '$')) j";
+    let parsed = parse_query(sql);
     let table = &parsed.root().as_query().unwrap().sources()[0];
     let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
     let layout: Vec<_> = columns.iter().map(|column| {
@@ -1079,6 +1080,9 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
         (1, 0, 0, 1, false), (2, 0, 1, 5, true), (3, 2, 1, 3, false),
         (4, 2, 2, 5, true), (5, 4, 2, 5, false), (6, 0, 3, 6, false),
     ]);
+    assert_eq!(&sql[columns[1].source.clone()], b"'$'");
+    assert!(columns[1].ty.is_none());
+    assert!(matches!(columns[2].ty.unwrap().scalar, ScalarType::Integer(Signed(Bits32))));
 }
 
 #[test]
@@ -2133,13 +2137,17 @@ fn binds_csv_headers_in_order_before_attributes_and_sizes() {
     let Some(OutputTarget::File(file)) = bound.output_target else {
         panic!("expected a file destination");
     };
-    assert!(matches!(file.csv.as_slice(), [
+    let [
         CsvSetting::Defaults,
-        CsvSetting::FieldTerminator(_),
+        CsvSetting::FieldTerminator(expr),
         CsvSetting::SkipHeader(1),
         CsvSetting::ParseHeader(true),
         CsvSetting::Error(CsvError::SkipParseHeaderConflict),
-    ]));
+    ] = file.csv.as_slice() else {
+        panic!("expected the bound CSV options in source order");
+    };
+    assert_eq!(&sql[expr.expression.clone()], b"'|'");
+    assert_eq!(expr.origin, expr.expression);
     assert!(matches!(file.options.as_slice(), [
         FileSetting::BufferSize(FileSize::Capacity(b"1M")),
         FileSetting::Single(true),

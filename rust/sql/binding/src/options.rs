@@ -14,6 +14,7 @@
 
 use parser::{IndexHintKind, Node, NodeKind, query};
 
+use bound_statement::{AccessPathHint, AccessPathKind};
 pub use bound_statement::{Sampling, TableIndexHints, QueryHints, QueryHint, SelectOptions};
 
 pub(crate) enum SamplingError {
@@ -64,11 +65,26 @@ pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
     }
 }
 
-pub(crate) fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Option<query::AccessPathHint<'_>> {
-    let mut bound = query::access_path_hint(hint)?;
-    bound.query_block = bound.query_block.filter(|name| name.len() <= maximum_length);
-    bound.table_query_block = bound.table_query_block.filter(|name| name.len() <= maximum_length);
-    Some(bound)
+fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Option<AccessPathHint<'_>> {
+    let syntax = query::access_path_hint(hint)?;
+    let kind = match syntax.kind {
+        NodeKind::FullScan => AccessPathKind::FullScan,
+        NodeKind::UseDas => AccessPathKind::UseDas,
+        NodeKind::NoUseDas => AccessPathKind::NoUseDas,
+        NodeKind::IndexScan => AccessPathKind::IndexScan,
+        NodeKind::NoIndex => AccessPathKind::NoIndex,
+        NodeKind::IndexAsc => AccessPathKind::IndexAsc,
+        NodeKind::IndexDesc => AccessPathKind::IndexDesc,
+        _ => return None,
+    };
+    Some(AccessPathHint {
+        kind,
+        query_block: syntax.query_block.filter(|name| name.len() <= maximum_length),
+        table_query_block: syntax.table_query_block.filter(|name| name.len() <= maximum_length),
+        database: syntax.database,
+        table: syntax.table,
+        index: syntax.index,
+    })
 }
 
 pub(crate) fn bind_query_hints(

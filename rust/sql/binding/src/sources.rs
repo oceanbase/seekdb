@@ -109,7 +109,8 @@ pub(crate) fn bind_json_table_columns(
                 (name, identifier_is_quoted(identifier), status)
             };
             layout.push(JsonTableColumn {
-                syntax: if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax },
+                source: crate::source_range(if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax }),
+                ty: (kind != JsonColumnKind::Nested).then(|| json_table_column_type(kind, syntax)),
                 id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
             });
             if kind == JsonColumnKind::Nested {
@@ -953,29 +954,28 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     check_table_alias(scope, &[], name, context)?;
     let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
     let columns = layout.iter()
-        .filter(|column| column.kind != parser::JsonColumnKind::Nested)
-        .map(|column| Column {
+        .filter_map(|column| column.ty.map(|ty| Column {
             id: column.output as u64,
             name: column.name.to_vec(),
             visibility: ColumnVisibility::Visible,
             not_null_for_read: false,
             auto_increment: false,
             generated: false,
-            ty: json_table_column_type(column),
-        })
+            ty,
+        }))
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
     frame.deferred_child_checks.set(true);
     Ok(Some(ScopedTable {
         id: RelationId(scope.len()),
-        relation: BoundRelation::JsonTable(BoundJsonTable { name, document, path: table.path, columns: layout }),
+        relation: BoundRelation::JsonTable(BoundJsonTable { name, document, path: crate::source_range(table.path), columns: layout }),
         columns,
         has_triggers: false,
         null_extended: false,
     }))
 }
 
-fn json_table_column_type(column: &JsonTableColumn<'_>) -> ColumnType {
+fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnType {
     use parser::{JsonColumnKind, TypeName};
     use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
 
@@ -988,14 +988,14 @@ fn json_table_column_type(column: &JsonTableColumn<'_>) -> ColumnType {
         collation: crate::types::BINARY_COLLATION,
         length_in_characters: false,
     };
-    if column.kind == JsonColumnKind::Ordinality {
+    if kind == JsonColumnKind::Ordinality {
         ty.scalar = ScalarType::Integer(Signed(Bits64));
         ty.precision = crate::types::integer_display_precision(Signed(Bits32));
         ty.scale = 0;
         ty.length = i32::from(ty.precision);
         return ty;
     }
-    let syntax = parser::expression::type_syntax(parser::expression::json_column_type(column.syntax));
+    let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
     let width = match syntax.name {
         TypeName::TinyInteger | TypeName::Boolean => Bits8,
         TypeName::SmallInteger => Bits16,

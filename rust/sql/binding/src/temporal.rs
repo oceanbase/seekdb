@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use bound_statement::TemporalKind;
+use parser::LiteralKind;
+
+pub use bound_statement::{BoundTemporalLiteral, TemporalKind, TemporalLiteralValue};
 
 pub enum TemporalValue {
     Valid { value: i64, scale: i16 },
@@ -30,6 +32,13 @@ pub enum TemporalConversionError {
     System(i32),
 }
 
-pub use bound_statement::TemporalLiteralValue;
-
-pub use bound_statement::BoundTemporalLiteral;
+pub(crate) fn literal_kind(kind: LiteralKind, mysql_dates: bool) -> Option<TemporalKind> {
+    Some(match kind {
+        LiteralKind::Date if mysql_dates => TemporalKind::MysqlDate,
+        LiteralKind::Date => TemporalKind::Date,
+        LiteralKind::Time => TemporalKind::Time,
+        LiteralKind::Timestamp if mysql_dates => TemporalKind::MysqlDateTime,
+        LiteralKind::Timestamp => TemporalKind::DateTime,
+        _ => return None,
+    })
+}

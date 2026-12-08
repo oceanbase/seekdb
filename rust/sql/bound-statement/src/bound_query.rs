@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use catalog_metadata::Column;
-use parser::{Node, SampleMethod, SampleScope, SetOperator, query};
+use parser::{SampleMethod, SampleScope, SetOperator};
 use sql_types::column::ColumnType;
 
 use crate::{AnnOrder, BoundLimit, BoundOrder, Expression, OutputColumn, Predicate, Sources, ValueRef};
@@ -192,7 +192,27 @@ pub struct QueryHints<'sql> {
 
 pub enum QueryHint<'sql> {
     Timeout(i64),
-    AccessPath(query::AccessPathHint<'sql>),
+    AccessPath(AccessPathHint<'sql>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessPathKind {
+    FullScan,
+    UseDas,
+    NoUseDas,
+    IndexScan,
+    NoIndex,
+    IndexAsc,
+    IndexDesc,
+}
+
+pub struct AccessPathHint<'sql> {
+    pub kind: AccessPathKind,
+    pub query_block: Option<&'sql [u8]>,
+    pub table_query_block: Option<&'sql [u8]>,
+    pub database: Option<&'sql [u8]>,
+    pub table: &'sql [u8],
+    pub index: Option<(&'sql [u8], i64)>,
 }
 
 #[derive(Default)]
@@ -220,7 +240,8 @@ pub enum JsonTableName {
 }
 
 pub struct JsonTableColumn<'sql> {
-    pub syntax: &'sql Node,
+    pub source: Range<usize>,
+    pub ty: Option<ColumnType>,
     pub id: i32,
     pub parent: i32,
     pub output: usize,
@@ -234,7 +255,7 @@ pub struct JsonTableColumn<'sql> {
 pub struct BoundJsonTable<'sql> {
     pub name: &'sql [u8],
     pub document: Expression,
-    pub path: &'sql Node,
+    pub path: Range<usize>,
     pub columns: Vec<JsonTableColumn<'sql>>,
 }
 
@@ -276,11 +297,11 @@ pub enum FileSize<'sql> {
 pub enum CsvSetting<'sql> {
     Encoding(&'sql [u8]),
     Defaults,
-    FieldTerminator(CsvExpression<'sql>),
-    LineTerminator(CsvExpression<'sql>),
-    Escape(CsvExpression<'sql>),
-    Enclosure { value: CsvExpression<'sql>, optional: bool },
-    NullIf { values: &'sql [Node], origin: &'sql Node },
+    FieldTerminator(CsvExpression),
+    LineTerminator(CsvExpression),
+    Escape(CsvExpression),
+    Enclosure { value: CsvExpression, optional: bool },
+    NullIf { values: Vec<Range<usize>>, origin: Range<usize> },
     SkipHeader(u64),
     ParseHeader(bool),
     SkipBlankLines(bool),
@@ -294,9 +315,9 @@ pub enum CsvSetting<'sql> {
     Error(CsvError<'sql>),
 }
 
-pub struct CsvExpression<'sql> {
-    pub expression: &'sql Node,
-    pub origin: &'sql Node,
+pub struct CsvExpression {
+    pub expression: Range<usize>,
+    pub origin: Range<usize>,
 }
 
 pub enum CsvError<'sql> {

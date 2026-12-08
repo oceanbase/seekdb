@@ -116,6 +116,11 @@ pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
 
+fn source_range(node: &Node) -> std::ops::Range<usize> {
+    let span = node.span();
+    span.start..span.end
+}
+
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
 impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 

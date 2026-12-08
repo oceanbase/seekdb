@@ -212,7 +212,10 @@ fn bind_csv(options: &[Node]) -> Option<Vec<CsvSetting<'_>>> {
     let mut parse_header = false;
     for node in options {
         let option = external_format_option(node);
-        let expression = || CsvExpression { expression: option.value, origin: node };
+        let expression = || CsvExpression {
+            expression: crate::source_range(option.value),
+            origin: crate::source_range(node),
+        };
         let flag = || Some(option.value.literal()?.integer != 0);
         let value = match option.kind {
             Kind::Type | Kind::Encoding => continue,
@@ -222,7 +225,10 @@ fn bind_csv(options: &[Node]) -> Option<Vec<CsvSetting<'_>>> {
             Kind::Enclosed | Kind::OptionallyEnclosed => CsvSetting::Enclosure {
                 value: expression(), optional: option.kind == Kind::OptionallyEnclosed,
             },
-            Kind::NullIf => CsvSetting::NullIf { values: option.values, origin: node },
+            Kind::NullIf => CsvSetting::NullIf {
+                values: option.values.iter().map(crate::source_range).collect(),
+                origin: crate::source_range(node),
+            },
             Kind::SkipHeader => {
                 let literal = option.value.literal()?;
                 skip_header = literal.integer;
