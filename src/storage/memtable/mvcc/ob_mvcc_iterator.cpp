@@ -49,11 +49,7 @@ int ObMvccValueIterator::init(ObMvccAccessCtx &ctx,
       is_inited_ = true;
     }
   }
-#ifdef ENABLE_DEBUG_LOG
-  TRANS_LOG(TRACE, "value_iter.init", K(ret),
-#else
   TRANS_LOG(DEBUG, "value_iter.init", K(ret),
-#endif
             KPC(value),
             KPC_(version_iter),
             K(query_flag.is_read_latest()),

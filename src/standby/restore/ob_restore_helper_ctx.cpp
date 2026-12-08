@@ -29,6 +29,7 @@ namespace restore
 {
 ObRestoreHelperLSViewCtx::ObRestoreHelperLSViewCtx()
   : ls_meta_fetched_(false),
+    tablet_list_finished_(false),
     ls_view_reader_()
 {
 }
@@ -51,6 +52,7 @@ bool ObRestoreHelperLSViewCtx::is_valid() const
 void ObRestoreHelperLSViewCtx::reset()
 {
   ls_meta_fetched_ = false;
+  tablet_list_finished_ = false;
   int ret = OB_SUCCESS;
   if (ls_view_reader_) {
     ls_view_reader_->cancel();

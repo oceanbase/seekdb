@@ -32,7 +32,7 @@ namespace oceanbase
 namespace observer
 {
 template<class Op>
-int ObExpVisitor::add_row(const Op &cur_op)
+int ObExpVisitor::add_row(const Op &cur_op, int64_t depth)
 {
   int ret = OB_SUCCESS;
   ObObj *cells = NULL;
@@ -51,12 +51,12 @@ int ObExpVisitor::add_row(const Op &cur_op)
       }
       case ObPlanCachePlanExplain::OP_NAME_COL: {
         char *buf = NULL;
-        int64_t buf_len = cur_op.get_plan_depth() + strlen(cur_op.get_name()) + 1;
+        int64_t buf_len = depth + strlen(cur_op.get_name()) + 1;
         int64_t pos = 0;
         if (OB_ISNULL(buf = static_cast<char *> (allocator_.alloc(buf_len)))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
-          int64_t j = cur_op.get_plan_depth();
+          int64_t j = depth;
           while (j > 0 && pos < buf_len) {
             BUF_PRINTF(" ");
             --j;
@@ -101,7 +101,7 @@ int ObExpVisitor::add_row(const Op &cur_op)
         break;
       }
       case ObPlanCachePlanExplain::PLAN_DEPTH_COL: {
-        cells[i].set_int(cur_op.get_plan_depth());
+        cells[i].set_int(depth);
         break;
       }
       case ObPlanCachePlanExplain::PLAN_LINE_ID_COL: {
@@ -132,9 +132,9 @@ int ObExpVisitor::add_row(const Op &cur_op)
   return ret;
 }
 
-int ObOpSpecExpVisitor::add_row(const sql::ObOpSpec &op)
+int ObOpSpecExpVisitor::pre_visit(const sql::ObOpSpec &spec)
 {
-  return ObExpVisitor::add_row(op);
+  return add_row(spec, depth_++);
 }
 
 template<>
@@ -214,34 +214,23 @@ int ObExpVisitor::get_property<ObOpSpec>(const ObOpSpec &cur_op,
                                          common::ObString &property)
 {
   int ret = OB_SUCCESS;
-  char *buf = NULL;
-  int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *> (allocator_.alloc(OB_MAX_OPERATOR_PROPERTY_LENGTH)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SERVER_LOG(WARN, "failed to allocate memory", K(ret));
-  } else {
-    switch (cur_op.get_type()) {
-    case PHY_TABLE_SCAN: {
-      if (OB_FAIL(static_cast<const ObTableScanSpec &>(cur_op).explain_index_selection_info(
-                  buf, OB_MAX_OPERATOR_PROPERTY_LENGTH, pos))) {
-        if (ret == OB_SIZE_OVERFLOW) {
-          ret = OB_SUCCESS;
-          SERVER_LOG(INFO,
-                     "The properties of ObTableScanSpec exceed "
-                     "OB_MAX_OPERATOR_PROPERTY_LENGTH and have been truncated.",
-                     K(ret), K(OB_MAX_OPERATOR_PROPERTY_LENGTH));
-        } else {
-          SERVER_LOG(WARN, "fail to gen property", K(ret));
-        }
-      } else {
-        property.assign_ptr(buf, pos);
+  property = ObString::make_string("NULL");
+  if (PHY_TABLE_SCAN == cur_op.get_type()) {
+    if (!plan_properties_loaded_) {
+      plan_properties_loaded_ = true;
+      const ObPhysicalPlan *plan = cur_op.get_phy_plan();
+      const ObLogicalPlanRawData *raw_plan = nullptr == plan ? nullptr : plan->get_logical_plan();
+      if (nullptr != raw_plan && OB_FAIL(raw_plan->uncompress_logical_plan(
+                                          plan_properties_allocator_, plan_items_))) {
       }
-      break;
     }
-    default: {
-      property = ObString::make_string("NULL");
-      break;
-    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < plan_items_.count(); ++i) {
+      const ObSqlPlanItem &item = *plan_items_.at(i);
+      if (item.id_ == cur_op.get_id() && item.optimizer_len_ > 0) {
+        property.assign_ptr(item.optimizer_,
+                            std::min<int64_t>(item.optimizer_len_, OB_MAX_OPERATOR_PROPERTY_LENGTH - 1));
+        break;
+      }
     }
   }
   return ret;

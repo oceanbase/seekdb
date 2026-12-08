@@ -35,6 +35,12 @@ public:
 
   virtual ~ObExprBaseLRpad();
 
+  virtual int calc_result_type3(ObExprResType &type,
+                                ObExprResType &text,
+                                ObExprResType &len,
+                                ObExprResType &pad_text,
+                                common::ObExprTypeCtx &type_ctx) const override;
+
   int calc_type(ObExprResType &type,
                 ObExprResType &text,
                 ObExprResType &len,
@@ -110,11 +116,6 @@ public:
   explicit ObExprLpad(common::ObIAllocator &alloc);
   virtual ~ObExprLpad();
 
-  virtual int calc_result_type3(ObExprResType &type,
-                                ObExprResType &text,
-                                ObExprResType &len,
-                                ObExprResType &pad_text,
-                                common::ObExprTypeCtx &type_ctx) const override;
 
   // for engine 3.0
   virtual int cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
@@ -134,11 +135,6 @@ public:
 
   virtual ~ObExprRpad();
 
-  virtual int calc_result_type3(ObExprResType &type,
-                                ObExprResType &text,
-                                ObExprResType &len,
-                                ObExprResType &pad_text,
-                                common::ObExprTypeCtx &type_ctx) const override;
 
   // for engine 3.0
   virtual int cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,

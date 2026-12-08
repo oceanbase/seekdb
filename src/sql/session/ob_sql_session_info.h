@@ -250,10 +250,7 @@ public:
         } else if (!pl_cursor_map_.created() &&
                    OB_FAIL(pl_cursor_map_.create(common::hash::cal_next_prime(32),
                                                  ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create cursor map failed", K(ret));
         } else if (!pl_non_session_cursor_map_.created() &&
                    OB_FAIL(pl_non_session_cursor_map_.create(common::hash::cal_next_prime(32),
@@ -261,10 +258,7 @@ public:
           if (pl_cursor_map_.created()) {
             pl_cursor_map_.destroy();
           }
-          if (NULL != mem_context_) {
-            DESTROY_CONTEXT(mem_context_);
-            mem_context_ = NULL;
-          }
+          lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create pl_non_session_cursor_map_ failed", K(ret));
         } else { /*do nothing*/ }
         return ret;
@@ -311,10 +305,7 @@ public:
         pl_cursor_map_.reuse();
         pl_non_session_cursor_map_.reuse();
         next_cursor_id_ = 1LL << 31;
-        if (NULL != mem_context_) {
-          DESTROY_CONTEXT(mem_context_);
-          mem_context_ = NULL;
-        }
+        lib::destroy_and_reset_context(mem_context_);
       }
       inline int64_t gen_cursor_id() { return __sync_add_and_fetch(&next_cursor_id_, 1); }
     public:
@@ -386,7 +377,6 @@ public:
   };
 
   class ApplicationInfo {
-    OB_UNIS_VERSION(1);
   public:
     common::ObString module_name_;  // name as set by the dbms_application_info(set_module)
     common::ObString action_name_;  // action as set by the dbms_application_info(set_action)
@@ -431,11 +421,6 @@ public:
   void set_db_priv_set(const ObPrivSet priv_set) { db_priv_set_ = priv_set; }
   void set_show_warnings_buf(int error_code);
   void update_show_warnings_buf();
-  void set_global_sessid(const int64_t global_sessid)
-  {
-    global_sessid_ = global_sessid;
-  }
-  int64_t get_global_sessid() const { return global_sessid_; }
   void set_read_uncommited(bool read_uncommited) { read_uncommited_ = read_uncommited; }
   bool get_read_uncommited() const { return read_uncommited_; }
   void set_version_provider(const common::ObVersionProvider *version_provider)
@@ -491,7 +476,6 @@ public:
   void set_affected_rows(const int64_t count) { affected_rows_ = count; }
   int64_t get_affected_rows() const { return affected_rows_; }
   bool has_user_super_privilege() const;
-  bool has_user_process_privilege() const;
   int check_read_only_privilege(const bool read_only,
                                 const ObSqlTraits &sql_traits);
   int check_global_read_only_privilege(const bool read_only,
@@ -544,7 +528,6 @@ public:
 
   bool has_pl_implicit_savepoint();
   void clear_pl_implicit_savepoint();
-  void set_has_pl_implicit_savepoint(bool v);
 
   inline pl::ObPLContext *get_pl_context() { return pl_context_; }
   inline const pl::ObPLContext *get_pl_context() const { return pl_context_; }
@@ -645,8 +628,6 @@ public:
   // This method will retrieve some session data that can be obtained and will not change during the retry process
   // Field initialization
   ObSessionStat &get_session_stat() { return session_stat_; }
-  void update_stat_from_exec_record();
-  void update_stat_from_exec_timestamp();
 
   int save_session(StmtSavedValue &saved_value);
   int save_sql_session(StmtSavedValue &saved_value);
@@ -900,7 +881,6 @@ private:
   int64_t found_rows_;
   // Record affected_row in dml operations, for use by row_count()
   int64_t affected_rows_;
-  int64_t global_sessid_;
   bool read_uncommited_; // record whether the current statement reads uncommitted modifications
   common::ObTraceEventRecorder *trace_recorder_;
   // Mark whether there is a write operation in a transaction, used to determine if the commit statement can succeed when setting read_only
@@ -909,8 +889,6 @@ private:
   // in_transaction_ has been merged into trans_flags_.
 //  int64_t has_write_stmt_in_trans_;
   bool inner_flag_; // whether it is a virtual session for an internal request
-  // After version 2.2, this variable is no longer used
-  bool is_max_availability_mode_;
   typedef common::hash::ObHashMap<ObPsStmtId, ObPsSessionInfo *,
                                   common::hash::SpinReadWriteDefendMode> PsSessionInfoMap;
   PsSessionInfoMap ps_session_info_map_;

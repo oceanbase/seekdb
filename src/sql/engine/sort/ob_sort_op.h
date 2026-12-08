@@ -43,7 +43,12 @@ public:
     K_(prescan_enabled), K_(enable_encode_sortkey_opt), K_(part_cnt),
     K_(compress_type), K_(pd_topn_filter_info));
 
-  inline bool enable_pd_topn_filter() const { return pd_topn_filter_info_.enabled_; }
+  ~ObSortSpec() { release_pd_topn_filter(); }
+  int init_pd_topn_filter();
+  bool enable_pd_topn_filter() const
+  { return pd_topn_filter_info_ != nullptr && pd_topn_filter_info_->enabled_; }
+private:
+  void release_pd_topn_filter();
 public:
   ObExpr *topn_expr_;
   ObExpr *topk_limit_expr_;
@@ -66,7 +71,7 @@ public:
   bool enable_encode_sortkey_opt_;
   // if use, all_exprs_ is : hash(part_by) + part_by + order_by.
   int64_t part_cnt_;
-  ObPushDownTopNFilterInfo pd_topn_filter_info_;
+  ObPushDownTopNFilterInfo *pd_topn_filter_info_;
 };
 
 class ObSortOp : public ObOperator

@@ -519,22 +519,6 @@ struct ObStoreCtx
 };
 
 
-//const double CPU_MERGE_COST = 0.05;
-//const double IO_ONCE_COST = 100;
-//const double BASE_TEST_ROW_SIZE = 64;
-//const double CPU_TUPLE_IN_CACHE_COST = 0.15;
-//const double CPU_TUPLE_IN_DISK_COST = 0.3;
-//const double CPU_TUPLE_GET_IN_CACHE = 30;
-//const double CPU_TUPLE_GET_NOT_IN_CACHE = 35;
-//const double CPU_TUPLE_READ_COST = 2;
-//const double CPU_TUPLE_COST = 0.05;
-//const double CPU_UPS_TUPLE_COST = 0.05;
-//const double CPU_PROJECT_COST = 0.05;
-//const double UPS_TUPLE_SEL = 1.0 / 5.0;
-//const double MERGE_TUPLE_RATIO = 19.0 / 20.0;
-//const double INSERT_TUPLE_RATIO = 1.0 / 10.0;
-//const double CACHE_MISS_SEL = 6.0 / 10.0;
-
 OB_INLINE bool ObStoreRow::is_valid() const
 {
   bool bool_ret = true;

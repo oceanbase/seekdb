@@ -137,11 +137,9 @@ public:
   int append_batch(const int64_t batch_idx, const ObDatumVector &datum_vec, const int64_t offset,
                    const int64_t size) override
   {
-    if (datum_vec.is_batch()) {
-      _append_batch<false>(batch_idx, datum_vec.datums_, offset, size);
-    } else {
-      _append_batch<true>(batch_idx, datum_vec.datums_, offset, size);
-    }
+    copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+      _append_batch<decltype(is_constant)::value>(batch_idx, datums, offset, size);
+    });
     return data_vector_.append_batch(batch_idx, datum_vec, offset, size);
   }
   int append_selective(const int64_t batch_idx, const ObDDLVector &src,
@@ -192,11 +190,9 @@ public:
   int append_selective(const int64_t batch_idx, const ObDatumVector &datum_vec,
                        const uint16_t *selector, const int64_t size) override
   {
-    if (datum_vec.is_batch()) {
-      _append_selective<false>(batch_idx, datum_vec.datums_, selector, size);
-    } else {
-      _append_selective<true>(batch_idx, datum_vec.datums_, selector, size);
-    }
+    copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+      _append_selective<decltype(is_constant)::value>(batch_idx, datums, selector, size);
+    });
     return data_vector_.append_selective(batch_idx, datum_vec, selector, size);
   }
 
@@ -256,11 +252,9 @@ public:
   }
   int shallow_copy(const ObDatumVector &datum_vec, const int64_t batch_size) override
   {
-    if (datum_vec.is_batch()) {
-      _shallow_copy<false>(datum_vec.datums_, batch_size);
-    } else {
-      _shallow_copy<true>(datum_vec.datums_, batch_size);
-    }
+    copy_datum_vector(datum_vec, [&](auto *datums, auto is_constant) {
+      _shallow_copy<decltype(is_constant)::value>(datums, batch_size);
+    });
     return data_vector_.shallow_copy(datum_vec, batch_size);
   }
 

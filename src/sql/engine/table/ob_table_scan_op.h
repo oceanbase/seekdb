@@ -18,6 +18,7 @@
 #define OCEANBASE_TABLE_OB_TABLE_SCAN_OP_H_
 
 #include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/fts/ob_fts_parser_config.h"
 #include "sql/engine/ob_operator.h"
 #include "sql/engine/ob_operator_reg.h"
 #include "sql/optimizer/ob_join_order.h"
@@ -86,7 +87,7 @@ public:
       column_count_(0),
       record_count_(0),
       domain_column_idx_(-1),
-      alloc_()
+      alloc_(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   ~ObDomainIndexCache() { alloc_.reset();  };
   ObDomainIndexRow *dom_rows_;
@@ -280,6 +281,27 @@ class ObTableScanSpec : public ObOpSpec
   OB_UNIS_VERSION_V(1);
 public:
   ObTableScanSpec(common::ObIAllocator &alloc, const ObPhyOperatorType type);
+  ~ObTableScanSpec() override;
+
+  struct PartitionRangePruning
+  {
+    OB_UNIS_VERSION(1);
+  public:
+    explicit PartitionRangePruning(common::ObIAllocator &alloc);
+    share::schema::ObPartitionLevel part_level_;
+    share::schema::ObPartitionFuncType part_type_;
+    share::schema::ObPartitionFuncType subpart_type_;
+    ObExpr *part_expr_;
+    ObExpr *subpart_expr_;
+    // Map the columns in the partition expressions to values in a scan range.
+    common::ObFixedArray<int64_t, common::ObIAllocator> part_range_pos_;
+    common::ObFixedArray<int64_t, common::ObIAllocator> subpart_range_pos_;
+    ExprFixedArray part_dep_cols_;
+    ExprFixedArray subpart_dep_cols_;
+  };
+
+  int init_partition_range_pruning(PartitionRangePruning *&pruning);
+  const PartitionRangePruning *get_partition_range_pruning() const { return partition_range_pruning_; }
 
   uint64_t get_scan_source_table_id() const { return tsc_ctdef_.scan_ctdef_.ref_table_id_; }
   common::ObTableID get_ref_table_id() const { return ref_table_id_; }
@@ -293,19 +315,6 @@ public:
    * We must change this id before send this range to storage layer.
    */
   inline uint64_t get_scan_key_id() const { return tsc_ctdef_.scan_ctdef_.ref_table_id_; }
-  int set_pruned_index_name(
-      const common::ObIArray<common::ObString> &pruned_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_unstable_index_name(
-      const common::ObIArray<common::ObString> &unstable_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_available_index_name(
-      const common::ObIArray<common::ObString> &available_index_name,
-      common::ObIAllocator &phy_alloc);
-  int set_est_row_count_record(const common::ObIArray<common::ObEstRowCountRecord> &est_records);
-
-  int explain_index_selection_info(char *buf, int64_t buf_len, int64_t &pos) const;
-
   virtual bool is_table_scan() const override { return true; }
   inline const ObQueryRangeProvider &get_query_range_provider() const { return tsc_ctdef_.get_query_range_provider(); }
   inline uint64_t get_table_ref_id() const { return table_ref_id_; }
@@ -320,12 +329,8 @@ public:
   inline bool is_multivalue_ddl() const { return is_multivalue_ddl_; }
   inline void set_spiv_ddl(bool is_spiv_ddl) { is_spiv_ddl_ = is_spiv_ddl; }
   inline bool is_spiv_ddl() const { return is_spiv_ddl_; }
-  void set_est_cost_simple_info(const ObCostTableScanSimpleInfo &info)
-  {
-    est_cost_simple_info_ = info;
-  }
-  ObCostTableScanSimpleInfo& get_est_cost_simple_info() { return est_cost_simple_info_; }
-  const ObCostTableScanSimpleInfo& get_est_cost_simple_info() const { return est_cost_simple_info_; }
+  int set_est_cost_simple_info(const ObCostTableScanSimpleInfo &info);
+  const ObCostTableScanSimpleInfo &get_est_cost_simple_info() const;
   ObQueryFlag get_query_flag() const { return tsc_ctdef_.scan_flags_; }
 
   DECLARE_VIRTUAL_TO_STRING;
@@ -344,33 +349,6 @@ public:
   ObExpr *offset_;
   int64_t frozen_version_; // from hint
 
-  //
-  // for dynamic query range prune
-  // part_expr_ and subpart_expr_ are partition expressions,
-  // part_dep_cols_ and subpart_dep_cols_ are the cols dependent on the partition expression,
-  // Before calculating the partition expression, these cols corresponding datum will be set, data source from
-  // The value of this col corresponds to the value in the primary key query range; the specific mapping relationship is recorded by part_range_pos_
-  share::schema::ObPartitionLevel part_level_;
-  share::schema::ObPartitionFuncType part_type_;
-  share::schema::ObPartitionFuncType subpart_type_;
-  ObExpr *part_expr_;
-  ObExpr *subpart_expr_;
-  common::ObFixedArray<int64_t, common::ObIAllocator> part_range_pos_;
-  common::ObFixedArray<int64_t, common::ObIAllocator> subpart_range_pos_;
-  ExprFixedArray part_dep_cols_;
-  ExprFixedArray subpart_dep_cols_;
-  //
-  // for plan explain
-  //
-  int64_t table_row_count_;
-  int64_t output_row_count_;
-  int64_t phy_query_range_row_count_;
-  int64_t query_range_row_count_;
-  int64_t index_back_row_count_;
-  common::ObFixedArray<common::ObEstRowCountRecord, common::ObIAllocator> est_records_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> available_index_name_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> pruned_index_name_;
-  common::ObFixedArray<common::ObString, common::ObIAllocator> unstable_index_name_;
   common::ObFixedArray<common::ObTableID, common::ObIAllocator> ddl_output_cids_; //ddl output column ids
 
   /**
@@ -411,9 +389,7 @@ public:
       uint64_t is_fts_ddl_                      : 1; // mark if ddl table is the fts index or fts doc word aux table.
       uint64_t is_fts_index_aux_                : 1; // mark if ddl table is the fts index aux table.
       uint64_t is_multivalue_ddl_               : 1;
-      uint64_t can_be_paused_                   : 1;
       uint64_t is_spiv_ddl_                     : 1;
-      uint64_t is_scan_resumable_               : 1; // FARM COMPAT WHITELIST, compact with can_be_paused_
       uint64_t need_check_outrow_lob_           : 1; // mark if need check outrow lob
       uint64_t reserved_                        : 52;
     };
@@ -421,10 +397,12 @@ public:
   int64_t id_col_idx_;
   int64_t partition_id_calc_type_;
 
-  common::ObString parser_name_; // word segment for ddl.
-  common::ObString parser_properties_;
-  ObCostTableScanSimpleInfo est_cost_simple_info_;
+  storage::FtsParserConfig *fts_parser_config_;
   int64_t lob_inrow_threshold_;
+private:
+  void release_partition_range_pruning();
+  ObCostTableScanSimpleInfo *est_cost_simple_info_;
+  PartitionRangePruning *partition_range_pruning_;
 };
 
 // for random batch_size & skip
@@ -495,6 +473,12 @@ public:
   int do_diagnosis(ObExecContext &exec_ctx, ObBitVector &skip) override;
 
 protected:
+  int open_block_sample_scan(const common::SampleInfo &sample_info);
+  void set_block_sample_info(const common::SampleInfo &sample_info, bool enabled)
+  {
+    tsc_rtdef_.scan_rtdef_.sample_info_ = enabled ? &sample_info : nullptr;
+  }
+
   // Get GI task then update tablet_access_idx and $cur_access_tablet_
   // NOTE: set $iter_end_ if no task found.
   int get_access_tablet_access(ObGranuleTaskInfo &info);
@@ -525,7 +509,8 @@ protected:
   int set_stmt_allocator(ObDASBaseRtDef *rtdef, ObIAllocator *alloc);
 
   int cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op);
-  int can_prune_by_tablet_id(const common::ObTabletID &tablet_id,
+  int can_prune_by_tablet_id(const ObTableScanSpec::PartitionRangePruning &pruning,
+                             const common::ObTabletID &tablet_id,
                                 const common::ObNewRange &scan_range,
                                 bool &can_prune);
   int construct_partition_range(ObArenaAllocator &allocator,
@@ -603,7 +588,6 @@ protected:
   int create_one_das_task(DASRuntimeTabletAccess *tablet_access);
   int pushdown_normal_lookup_to_das(ObDASScanOp &target_op);
   int pushdown_attach_task_to_das(ObDASScanOp &target_op);
-  int attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef);
   int do_table_scan();
   int get_next_row_with_das();
   bool need_init_checksum();
@@ -700,11 +684,11 @@ private:
   int inner_get_next_batch_for_tsc(const int64_t max_row_cnt);
   int inner_rescan_for_tsc();
 
+  void destroy_index_caches();
   int inner_get_next_fts_index_row();
   int fetch_next_fts_index_rows();
   int fill_generated_fts_cols(blocksstable::ObDatumRow *row);
   int get_output_fts_col_expr_by_type(const ObExprOperatorType &type, ObExpr *&expr);
-  bool is_resume_point_saved();
 protected:
   DASOpResultIter scan_result_;
   ObTableScanRtDef tsc_rtdef_;
@@ -732,8 +716,8 @@ protected:
   bool ddl_checksum_accumulated_;
   bool report_checksum_;
   bool in_rescan_;
-  ObDomainIndexCache domain_index_;
-  ObFTIndexRowCache fts_index_;
+  ObDomainIndexCache *domain_index_;
+  ObFTIndexRowCache *fts_index_;
 
   // output_ is used to output data, TSC operator directly invokes output_::get_next_row(s),
   // it points to fold_iter_ in group rescan and iter_tree_ in normal scan.

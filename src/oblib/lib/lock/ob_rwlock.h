@@ -17,8 +17,6 @@
 #ifndef OB_RW_LOCK_H
 #define OB_RW_LOCK_H
 
-#include <pthread.h>
-
 // Windows winspool.h defines NO_PRIORITY macro, undefine it
 #ifdef _WIN32
 #ifdef NO_PRIORITY
@@ -26,10 +24,16 @@
 #endif
 #endif
 
+#include <errno.h>
+#include <shared_mutex>
+
 namespace oceanbase
 {
 namespace obsys
 {
+
+typedef std::shared_mutex rwlock_type_t;
+
 template <class T>
 class ObLockGuardBase
 {
@@ -61,25 +65,25 @@ enum LockMode
 class ObRLock
 {
 public:
-  explicit ObRLock(pthread_rwlock_t* lock) : rlock_(lock) {}
+  explicit ObRLock(rwlock_type_t* lock) : rlock_(lock) {}
   ~ObRLock() {}
   int lock() const;
   int trylock() const;
   int unlock() const;
 private:
-  mutable pthread_rwlock_t* rlock_;
+  mutable rwlock_type_t* rlock_;
 };
 
 class ObWLock
 {
 public:
-  explicit ObWLock(pthread_rwlock_t* lock) : wlock_(lock) {}
+  explicit ObWLock(rwlock_type_t* lock) : wlock_(lock) {}
   ~ObWLock() {}
   int lock() const;
   int trylock() const;
   int unlock() const;
 private:
-  mutable pthread_rwlock_t* wlock_;
+  mutable rwlock_type_t* wlock_;
 };
 
 class ObRWLock
@@ -90,7 +94,7 @@ public:
   ObRLock* rlock() const { return const_cast<ObRLock*>(&rlock_); }
   ObWLock* wlock() const { return const_cast<ObWLock*>(&wlock_); }
 private:
-  pthread_rwlock_t rwlock_;
+  rwlock_type_t rwlock_;
   ObRLock rlock_;
   ObWLock wlock_;
 };

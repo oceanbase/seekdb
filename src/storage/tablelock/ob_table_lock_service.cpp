@@ -165,17 +165,7 @@ int ObTableLockService::ObTableLockCtx::set_by_lock_req(const ObLockRequest &arg
       ret = OB_INVALID_ARGUMENT;
     }
   }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(set_by_lock_req_common_part(arg))) {
-  } else if (is_obj_lock_task()) {
-    for (int64_t i = 0; i < obj_list_.count(); ++i) {
-      if (ObLockOBJType::OBJ_TYPE_RUNTIME == obj_list_.at(i).obj_type_) {
-        // Waiting serial DDL must not be bypassed by later parallel DDL.
-        is_enable_lock_priority_ = true;
-        lock_priority_ = ObTableLockPriority::NORMAL;
-        break;
-      }
-    }
+  if (FAILEDx(set_by_lock_req_common_part(arg))) {
   }
   return ret;
 }
@@ -367,12 +357,6 @@ int ObTableLockService::ObTableLockCtx::set_lock_id(const common::ObIArray<ObLoc
 bool ObTableLockService::ObTableLockCtx::is_timeout() const
 {
   return ObTimeUtility::current_time() >= abs_timeout_ts_;
-}
-
-int64_t ObTableLockService::ObTableLockCtx::remain_timeoutus() const
-{
-  int64_t remain_us = abs_timeout_ts_ - ObTimeUtility::current_time();
-  return remain_us > 0 ? remain_us : 0;
 }
 
 int64_t ObTableLockService::ObTableLockCtx::get_tablet_cnt() const
@@ -764,16 +748,6 @@ int ObTableLockService::garbage_collect_right_now()
   return ret;
 }
 
-int ObTableLockService::get_obj_lock_garbage_collector(ObOBJLockGarbageCollector *&obj_lock_garbage_collector)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    obj_lock_garbage_collector = &obj_lock_garbage_collector_;
-  }
-  return ret;
-}
 int ObTableLockService::process_lock_task_(ObTableLockCtx &ctx)
 {
   int ret = OB_SUCCESS;

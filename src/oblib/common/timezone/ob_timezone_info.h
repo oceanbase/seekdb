@@ -217,21 +217,6 @@ struct ObOTimestampTinyData {
 static_assert(sizeof(ObOTimestampTinyData) == 10, "size of ObOTimestampTinyData is not 10");
 
 class ObTimeZoneInfoManager;
-struct ObTimeZoneName
-{
-  ObString  name_;
-  int32_t   lower_idx_;   // index of ObTimeZoneTrans array.
-  int32_t   upper_idx_;   // index of ObTimeZoneTrans array.
-  int32_t   tz_id;        // tmp members, will be removed later.
-};
-
-struct ObTimeZoneTrans
-{
-  int64_t   trans_;
-  int32_t   offset_;
-  int32_t   tz_id;        // tmp members, will be removed later.
-};
-
 static const int32_t INVALID_TZ_OFF = INT32_MAX;
 
 class ObTZInfoMap;
@@ -288,10 +273,6 @@ public:
     tz_map_wrap_.set_tz_map(NULL);
   }
   TO_STRING_KV(N_ID, tz_id_, N_OFFSET, offset_, N_ERROR_ON_OVERLAP_TIME, error_on_overlap_time_);
-
-private:
-  static ObTimeZoneName TIME_ZONE_NAMES[];
-  static ObTimeZoneTrans TIME_ZONE_TRANS[];
 
 protected:
   bool error_on_overlap_time_;

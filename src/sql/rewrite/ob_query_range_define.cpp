@@ -404,15 +404,30 @@ void ObPreRangeGraph::reset()
   column_metas_.reset();
   range_map_.expr_final_infos_.reset();
   range_map_.in_params_.reset();
-  range_exprs_.reset();
-  unprecise_range_exprs_.reset();
-  total_range_sizes_.reset();
+  release_optimizer_info();
+  fast_final_pos_arr_.reset();
   flags_ = 0;
 }
 
 int ObPreRangeGraph::deep_copy(const ObPreRangeGraph &other)
 {
   int ret = OB_SUCCESS;
+  if (OB_FAIL(copy_for_execution(other))) {
+  } else if (nullptr != other.optimizer_info_) {
+    const OptimizerInfo &info = *other.optimizer_info_;
+    OZ(init_optimizer_info());
+    OZ(optimizer_info_->range_exprs_.assign(info.range_exprs_));
+    OZ(optimizer_info_->unprecise_range_exprs_.assign(info.unprecise_range_exprs_));
+    OZ(optimizer_info_->total_range_sizes_.assign(info.total_range_sizes_));
+    OZ(optimizer_info_->range_expr_max_offsets_.assign(info.range_expr_max_offsets_));
+  }
+  return ret;
+}
+
+int ObPreRangeGraph::copy_for_execution(const ObPreRangeGraph &other)
+{
+  int ret = OB_SUCCESS;
+  release_optimizer_info();
   table_id_ = other.table_id_;
   column_count_ = other.column_count_;
   range_size_ = other.range_size_;
@@ -423,10 +438,7 @@ int ObPreRangeGraph::deep_copy(const ObPreRangeGraph &other)
   is_get_ = other.is_get_;
   contain_exec_param_ = other.contain_exec_param_;
   flags_ = other.flags_;
-  if (OB_FAIL(range_exprs_.assign(other.range_exprs_))) {
-  } else if (OB_FAIL(unprecise_range_exprs_.assign(other.unprecise_range_exprs_))) {
-  } else if (OB_FAIL(total_range_sizes_.assign(other.total_range_sizes_))) {
-  } else if (OB_FAIL(fast_final_pos_arr_.assign(other.fast_final_pos_arr_))) {
+  if (OB_FAIL(fast_final_pos_arr_.assign(other.fast_final_pos_arr_))) {
   } else if (OB_FAIL(deep_copy_range_graph(other.node_head_))) {
   } else if (OB_FAIL(deep_copy_column_metas(other.column_metas_))) {
   } else if (OB_FAIL(deep_copy_range_map(other.range_map_))) {
@@ -861,7 +873,7 @@ int ObPreRangeGraph::get_prefix_info(const ObRangeNode *range_node,
   ObSEArray<int64_t, 8> new_range_idx;
   for (const ObRangeNode *cur_node = range_node; OB_SUCC(ret) && cur_node != NULL; cur_node = cur_node->or_next_) {
     if (cur_node->min_offset_ >= 0 &&
-        OB_FAIL(get_new_equal_idx(cur_node, equals, new_equal_idx))) {
+        OB_FAIL(ObRangeGraphGenerator::get_new_equal_idx(cur_node, equals, new_equal_idx))) {
       LOG_WARN("failed to get new idx");
     } else if (cur_node->min_offset_ >= 0 &&
         OB_FAIL(get_new_range_idx(cur_node, extract_ranges, new_range_idx))) {
@@ -893,22 +905,6 @@ int ObPreRangeGraph::get_prefix_info(const ObRangeNode *range_node,
       extract_ranges[new_range_idx.at(j)] = false;
     }
     new_range_idx.reuse();
-  }
-  return ret;
-}
-
-int ObPreRangeGraph::get_new_equal_idx(const ObRangeNode *range_node,
-                                       bool* equals,
-                                       ObIArray<int64_t> &new_idx) const
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = range_node->min_offset_; OB_SUCC(ret) && i <= range_node->max_offset_; ++i) {
-    if (!equals[i] && range_node->start_keys_[i] == range_node->end_keys_[i] &&
-        (range_node->start_keys_[i] < OB_RANGE_EXTEND_VALUE || range_node->start_keys_[i] == OB_RANGE_NULL_VALUE)) {
-      equals[i] = true;
-      if (OB_FAIL(new_idx.push_back(i))) {
-      }
-    }
   }
   return ret;
 }
@@ -1070,6 +1066,7 @@ OB_DEF_SERIALIZE(ObPreRangeGraph)
 OB_DEF_DESERIALIZE(ObPreRangeGraph)
 {
   int ret = OB_SUCCESS;
+  release_optimizer_info();
   OB_UNIS_DECODE(table_id_);
   OB_UNIS_DECODE(column_count_);
   OB_UNIS_DECODE(range_size_);
@@ -1194,20 +1191,95 @@ int64_t ObPreRangeGraph::range_graph_to_string(char *buf,
   return pos;
 }
 
-int64_t ObPreRangeGraph::set_total_range_sizes(uint64_t* total_range_sizes, int64_t count)
+namespace
+{
+const ObFixedArray<ObRawExpr*, ObIAllocator> EMPTY_RANGE_EXPRS;
+const ObFixedArray<int64_t, ObIAllocator> EMPTY_RANGE_EXPR_OFFSETS;
+const ObFixedArray<uint64_t, ObIAllocator> EMPTY_RANGE_SIZES;
+}
+
+int ObPreRangeGraph::init_optimizer_info()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(total_range_sizes_.prepare_allocate(count))) {
-  } else {
-    for (int64_t i = 0; i < count; ++i) {
-      total_range_sizes_.at(i) = total_range_sizes[i];
+  if (nullptr == optimizer_info_) {
+    optimizer_info_ = OB_NEWx(OptimizerInfo, &allocator_, allocator_);
+    if (OB_ISNULL(optimizer_info_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   }
   return ret;
 }
-int ObPreRangeGraph::get_total_range_sizes(common::ObIArray<uint64_t> &total_range_sizes) const
+
+void ObPreRangeGraph::release_optimizer_info()
 {
-  return total_range_sizes.assign(total_range_sizes_);
+  if (nullptr != optimizer_info_) {
+    optimizer_info_->~OptimizerInfo();
+    allocator_.free(optimizer_info_);
+    optimizer_info_ = nullptr;
+  }
+}
+
+void ObPreRangeGraph::reset_range_exprs()
+{
+  if (nullptr != optimizer_info_) {
+    optimizer_info_->range_exprs_.reset();
+  }
+}
+
+const ObIArray<ObRawExpr*> &ObPreRangeGraph::get_range_exprs() const
+{
+  return nullptr == optimizer_info_ ? EMPTY_RANGE_EXPRS : optimizer_info_->range_exprs_;
+}
+
+const ObIArray<ObRawExpr*> &ObPreRangeGraph::get_unprecise_range_exprs() const
+{
+  return nullptr == optimizer_info_ ? EMPTY_RANGE_EXPRS : optimizer_info_->unprecise_range_exprs_;
+}
+
+const ObIArray<int64_t> &ObPreRangeGraph::get_range_expr_max_offsets() const
+{
+  return nullptr == optimizer_info_ ? EMPTY_RANGE_EXPR_OFFSETS : optimizer_info_->range_expr_max_offsets_;
+}
+
+int ObPreRangeGraph::get_total_range_sizes(ObIArray<uint64_t> &total_range_sizes) const
+{
+  return total_range_sizes.assign(nullptr == optimizer_info_ ?
+      EMPTY_RANGE_SIZES : optimizer_info_->total_range_sizes_);
+}
+
+int ObPreRangeGraph::set_range_exprs(const ObIArray<ObRawExpr*> &range_exprs)
+{
+  int ret = OB_SUCCESS;
+  OZ(init_optimizer_info());
+  OZ(optimizer_info_->range_exprs_.assign(range_exprs));
+  return ret;
+}
+
+int ObPreRangeGraph::set_unprecise_range_exprs(const ObIArray<ObRawExpr*> &range_exprs)
+{
+  int ret = OB_SUCCESS;
+  OZ(init_optimizer_info());
+  OZ(optimizer_info_->unprecise_range_exprs_.assign(range_exprs));
+  return ret;
+}
+
+int ObPreRangeGraph::set_range_expr_max_offsets(const ObIArray<int64_t> &max_offsets)
+{
+  int ret = OB_SUCCESS;
+  OZ(init_optimizer_info());
+  OZ(optimizer_info_->range_expr_max_offsets_.assign(max_offsets));
+  return ret;
+}
+
+int ObPreRangeGraph::set_total_range_sizes(const uint64_t *total_range_sizes, int64_t count)
+{
+  int ret = OB_SUCCESS;
+  OZ(init_optimizer_info());
+  OZ(optimizer_info_->total_range_sizes_.prepare_allocate(count));
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    optimizer_info_->total_range_sizes_.at(i) = total_range_sizes[i];
+  }
+  return ret;
 }
 
 int ObPreRangeGraph::get_range_exprs(ObRawExprFactory &expr_factory,

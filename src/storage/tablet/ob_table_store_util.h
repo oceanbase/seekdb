@@ -37,6 +37,10 @@ class ObTabletTablesSet;
 class ObStorageMetaMemMgr;
 class ObITableArray;
 
+bool contains_memtable_with_end_scn(
+    ObIMemtable *const *memtables, const int64_t count,
+    const ObITable *table, const share::SCN &end_scn);
+
 class ObSSTableWrapper
 {
 public:
@@ -82,6 +86,7 @@ public:
   int64_t get_serialize_size() const;
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
@@ -90,8 +95,6 @@ public:
   blocksstable::ObSSTable *at(const int64_t pos) const;
   ObITable *get_boundary_table(const bool is_last) const;
   int get_table(const ObITable::TableKey &table_key, ObSSTableWrapper &wrapper) const;
-  int inc_macro_ref(bool &is_success) const;
-  void dec_macro_ref() const;
 
   OB_INLINE bool is_valid() const
   {
@@ -102,22 +105,20 @@ public:
   TO_STRING_KV(K_(cnt), KP_(sstable_array), K_(is_inited));
 private:
   int get_all_tables(ObIArray<ObITable *> &tables) const;
-  int inc_meta_ref_cnt(bool &inc_success) const;
-  int inc_data_ref_cnt(bool &inc_success) const;
-  void dec_meta_ref_cnt() const;
-  void dec_data_ref_cnt() const;
   int inner_init(
       ObArenaAllocator &allocator,
       const ObIArray<ObITable *> &tables,
       const int64_t start_pos,
       const int64_t end_pos);
   int inner_deserialize_tables(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
       int64_t &pos);
   template <class T = blocksstable::ObSSTable>
   int deserialize_table(
+      storage_io::BlockOwner &block_file,
       ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
@@ -152,7 +153,6 @@ public:
   int assign(ObMemtableArray &dst_array) const;
   TO_STRING_KV(K_(count));
 private:
-  bool exist_memtable_with_end_scn(const ObITable *table, const share::SCN &end_scn);
   ObIMemtable *memtable_array_[MAX_MEMSTORE_CNT];
   int64_t count_;
 private:
@@ -265,6 +265,7 @@ struct ObCacheSSTableHelper
 public:
   // Load sstable with @addr, loaded object lifetime guaranteed by @handle
   static int load_sstable(
+    storage_io::BlockOwner &block_file,
     const ObMetaDiskAddr &addr,
     ObStorageMetaHandle &handle);
 

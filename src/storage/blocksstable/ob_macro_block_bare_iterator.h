@@ -43,12 +43,6 @@ public:
       const bool need_check_data_integrity = false,
       const bool need_deserialize = true);
 
-  // whole macro block scan for micro_index_info
-  //      Only after calling this interface can the get_next function retrieve micro_index_info.
-  int open_for_whole_range(
-      const char *macro_block_buf,
-      const int64_t macro_block_buf_size,
-      const bool need_deserialize);
       
   // scan by range
   int open(
@@ -60,15 +54,13 @@ public:
       const bool is_right_border,
       const bool need_deserialize = true);
   ObRowStoreType get_row_type() { return ObRowStoreType(macro_block_header_.fixed_header_.row_store_type_); }
-  int set_end_iter_idx(const bool is_start);
-  int get_curr_start_row_offset(int64_t &row_offset);
   int get_next_micro_block_data(ObMicroBlockData &micro_block);
   int get_next_micro_block_data_and_offset(ObMicroBlockData &micro_block, int64_t &offset);
   int get_next_micro_block_desc(ObMicroBlockDesc &micro_block_desc,
                                 const ObDataStoreDesc &data_store_desc,
                                 ObIAllocator &allocator,
                                 const bool need_check_sum);
-  int get_next_micro_block_desc(ObMicroBlockDesc &uncompressed_micro_block_desc,
+  int get_next_micro_block_desc(ObMicroBlockData &expanded_block,
                                 ObMicroBlockDesc &micro_block_desc,
                                 ObIAllocator &allocator);
   int get_next_micro_block_desc(
@@ -77,8 +69,7 @@ public:
       ObIAllocator &rowkey_allocator);
   int get_macro_block_header(ObSSTableMacroBlockHeader &macro_header);
   int get_micro_block_count(int64_t &micro_block_count);
-  int get_index_block(ObMicroBlockData &micro_block, const bool force_deserialize, const bool is_macro_meta_block = false);
-  int get_macro_meta_block(ObMicroBlockData &micro_block);
+  int get_index_block(ObMicroBlockData &micro_block, const bool force_deserialize);
   bool is_left_border() const { return iter_idx_ == begin_idx_; }
   bool is_right_border() const { return iter_idx_ == end_idx_; }
   TO_STRING_KV(KP_(macro_block_buf), K_(macro_block_buf_size), K_(common_header),
@@ -93,12 +84,7 @@ protected:
       const bool is_right_border);
   int set_reader(const ObRowStoreType store_type);
 private:
-  int generate_uncompressed_micro_block(
-    const ObDatumRowkey &rowkey,
-    const ObMicroBlockHeader *header,
-    const ObMicroBlockData &micro_block,
-    ObIAllocator &allocator,
-    ObMicroBlockDesc &micro_block_desc);
+  int next_record(ObMicroBlockData &micro_block, int64_t &offset, ObMicroBlockHeader &header);
   int generate_micro_block(
     const ObDatumRowkey &rowkey,
     const ObMicroBlockHeader *header,
@@ -111,7 +97,9 @@ private:
     const ObMicroBlockHeader *header,
     ObIAllocator &allocator,
     ObMicroBlockDesc &micro_block_desc);
-  int get_micro_block_header(const char *buf, int64_t buf_len, ObMicroBlockHeader *&header) const;
+  int read_stored_record(const int64_t offset, ObMicroBlockHeader &header) const;
+  int expand_record(ObMacroBlockReader &reader, const ObMicroBlockHeader &header,
+      const bool need_copy, ObMicroBlockData &block);
 protected:
   ObArenaAllocator allocator_;
   const char *macro_block_buf_;
@@ -147,7 +135,7 @@ public:
       const bool need_check_integrity = false);
   int get_next_row(const ObDatumRow *&row);
   // switch to iterate leaf index block in data macro block
-  int open_leaf_index_micro_block(const bool is_macro_meta = false);
+  int open_leaf_index_micro_block();
   int open_next_micro_block();
 
   int get_macro_block_header(ObSSTableMacroBlockHeader &macro_header);

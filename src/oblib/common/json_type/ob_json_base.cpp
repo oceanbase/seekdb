@@ -64,49 +64,6 @@ bool ObIJsonBase::is_json_scalar(ObJsonNodeType json_type) const
   return ret_bool;
 }
 
-bool ObIJsonBase::is_json_string(ObJsonNodeType json_type) const 
-{
-  bool ret_bool = false;
-  switch (json_type) {
-    case ObJsonNodeType::J_STRING:
-    case ObJsonNodeType::J_OBINARY:
-    case ObJsonNodeType::J_OOID:
-    case ObJsonNodeType::J_ORAWHEX:
-    case ObJsonNodeType::J_ORAWID:
-    case ObJsonNodeType::J_ODAYSECOND:
-    case ObJsonNodeType::J_OYEARMONTH: {
-      ret_bool = true;
-      break;
-    }
-    default: {
-      ret_bool = false;
-    }
-  }
-  return ret_bool;
-}
-
-bool ObIJsonBase::is_json_date(ObJsonNodeType json_type) const 
-{
-  bool ret_bool = false;
-  switch (json_type) {
-    case ObJsonNodeType::J_DATE:
-    case ObJsonNodeType::J_DATETIME:
-    case ObJsonNodeType::J_MYSQL_DATE:
-    case ObJsonNodeType::J_MYSQL_DATETIME:
-    case ObJsonNodeType::J_TIMESTAMP:
-    case ObJsonNodeType::J_JSON_DATE_EXT:
-    case ObJsonNodeType::J_OTIMESTAMP:
-    case ObJsonNodeType::J_ODATE: {
-      ret_bool = true;
-      break;
-    }
-    default: {
-      ret_bool = false;
-    }
-  }
-  return ret_bool;
-}
-
 bool ObIJsonBase::is_real_json_null(const ObIJsonBase *value) const
 {
   return value->json_type() == ObJsonNodeType::J_NULL;
@@ -1628,21 +1585,6 @@ int ObJsonBaseFactory::get_json_base(ObIAllocator *allocator, const char *ptr, u
 
 
 
-bool ObJsonBaseUtil::is_time_type(ObJsonNodeType j_type)
-{
-  bool bool_ret = (j_type == ObJsonNodeType::J_DATETIME
-                  || j_type == ObJsonNodeType::J_DATE
-                  || j_type == ObJsonNodeType::J_MYSQL_DATE
-                  || j_type == ObJsonNodeType::J_MYSQL_DATETIME
-                  || j_type == ObJsonNodeType::J_TIME 
-                  || j_type == ObJsonNodeType::J_TIMESTAMP
-                  || j_type == ObJsonNodeType::J_JSON_DATE_EXT
-                  || j_type == ObJsonNodeType::J_ODATE
-                  || j_type == ObJsonNodeType::J_OTIMESTAMP
-                  || j_type == ObJsonNodeType::J_OTIMESTAMPTZ);
-  return bool_ret;
-}
-
 ObObjType ObJsonBaseUtil::get_time_type(ObJsonNodeType json_type)
 {
   ObObjType type = ObMaxType;
@@ -1905,62 +1847,6 @@ int ObJsonBaseUtil::string_to_bit(ObString &str, uint64_t &value)
     value = bit;
   }
 
-  return ret;
-}
-
-int ObJsonBaseUtil::str_low_to_up(ObIAllocator* allocator, const ObString &src, ObString &dst)
-{
-  int ret = OB_SUCCESS;
-  const ObString::obstr_size_t src_len = src.length();
-  const char *src_ptr = src.ptr();
-  char *dst_ptr = NULL;
-  void *ptr = NULL;
-  char letter='\0';
-  if (OB_ISNULL(src_ptr) || OB_UNLIKELY(0 >= src_len)) {
-    dst.assign(NULL, 0);
-  } else if (NULL == (ptr = allocator->alloc(src_len))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LIB_LOG(ERROR, "allocate memory failed", K(ret), "size", src_len);
-  } else {
-    dst_ptr = static_cast<char *>(ptr);
-    for(ObString::obstr_size_t i = 0; i < src_len; ++i) {
-      letter = src_ptr[i];
-      if (letter >= 'a' && letter <= 'z') {
-        dst_ptr[i] = static_cast<char>(letter - 32);
-      } else{
-        dst_ptr[i] = letter;
-      }
-    }
-    dst.assign_ptr(dst_ptr, src_len);
-  }
-  return ret;
-}
-
-int ObJsonBaseUtil::str_up_to_low(ObIAllocator* allocator, const ObString &src, ObString &dst)
-{
-  int ret = OB_SUCCESS;
-  const ObString::obstr_size_t src_len = src.length();
-  const char *src_ptr = src.ptr();
-  char *dst_ptr = NULL;
-  void *ptr = NULL;
-  char letter='\0';
-  if (OB_ISNULL(src_ptr) || OB_UNLIKELY(0 >= src_len)) {
-    dst.assign(NULL, 0);
-  } else if (NULL == (ptr = allocator->alloc(src_len))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LIB_LOG(ERROR, "allocate memory failed", K(ret), "size", src_len);
-  } else {
-    dst_ptr = static_cast<char *>(ptr);
-    for(ObString::obstr_size_t i = 0; i < src_len; ++i) {
-      letter = src_ptr[i];
-      if (letter >= 'A' && letter <= 'Z') {
-        dst_ptr[i] = static_cast<char>(letter + 32);
-      } else{
-        dst_ptr[i] = letter;
-      }
-    }
-    dst.assign_ptr(dst_ptr, src_len);
-  }
   return ret;
 }
 

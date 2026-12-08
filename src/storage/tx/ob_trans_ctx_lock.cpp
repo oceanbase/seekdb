@@ -58,7 +58,7 @@ void CtxLock::after_unlock(CtxLockArg &arg)
   }
 }
 
-thread_local pid_t lock_thread_id_ = 0;
+thread_local int lock_thread_id_ = 0;
 
 static inline void init_lock_thread_id()
 {
@@ -66,13 +66,13 @@ static inline void init_lock_thread_id()
 #ifdef __APPLE__
     uint64_t thread_id = 0;
     pthread_threadid_np(NULL, &thread_id);
-    lock_thread_id_ = (pid_t)thread_id;
+    lock_thread_id_ = (int)thread_id;
 #elif defined(__EMSCRIPTEN__)
-    lock_thread_id_ = static_cast<pid_t>(lib::ob_get_thread_id());
+    lock_thread_id_ = static_cast<int>(lib::ob_get_thread_id());
 #elif defined(_WIN32)
-    lock_thread_id_ = (pid_t)GetCurrentThreadId();
+    lock_thread_id_ = (int)GetCurrentThreadId();
 #else
-    lock_thread_id_ = (pid_t)syscall(__NR_gettid);
+    lock_thread_id_ = (int)syscall(__NR_gettid);
 #endif
   }
 }

@@ -18,10 +18,10 @@ on:
         description: Package version (empty uses the source or reused binary version)
         type: string
       formats:
-        description: Linux system packages (all choices also export the binary archive)
+        description: Package formats for the selected platform (always exports the binary archive)
         type: choice
         default: all
-        options: [all, binary, rpm, deb]
+        options: [all, binary, rpm, deb, tgz, pkg, msi]
       binary_run_id:
         description: Existing run ID to reuse Linux binaries for RPM/DEB (empty builds binaries)
         type: string
@@ -86,7 +86,6 @@ jobs:
       PACKAGE_OS: ${{ matrix.os }}
       PACKAGE_ARCH: ${{ matrix.arch }}
       PACKAGE_GLIBC: ${{ matrix.glibc }}
-      LINUX_PROFILE: ${{ matrix.profile }}
       PACKAGE_APPLE_SDK: ${{ matrix.sdk }}
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
       PACKAGE_RELEASE: ${{ needs.prepare.outputs.release }}
@@ -111,21 +110,8 @@ jobs:
       - name: Install Linux build utilities
         if: runner.os == 'Linux'
         run: |
-          packages=(rpm2cpio cpio make binutils patchelf)
-          if [[ "$LINUX_PROFILE" == el7 ]]; then
-            # EL7 Clang needs libtinfo.so.5, which Ubuntu 24 no longer ships.
-            archive=https://archive.ubuntu.com/ubuntu
-            if [[ "$RUNNER_ARCH" == ARM64 ]]; then archive=https://ports.ubuntu.com/ubuntu-ports; fi
-            for suite in jammy jammy-updates jammy-security; do
-              echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $archive $suite universe"
-            done | sudo tee /etc/apt/sources.list.d/seekdb-compat.list >/dev/null
-            # Allow only libtinfo5 from the older release.
-            printf 'Package: *\nPin: release n=jammy\nPin-Priority: -1\n\nPackage: libtinfo5\nPin: release n=jammy\nPin-Priority: 500\n' |
-              sudo tee /etc/apt/preferences.d/seekdb-compat >/dev/null
-            packages+=(libtinfo5)
-          fi
           sudo apt-get update -qq
-          sudo apt-get install -y "${packages[@]}"
+          sudo apt-get install -y make binutils patchelf
       - name: Set up Conda sysroot
         id: conda
         if: matrix.os == 'linux'
@@ -156,9 +142,8 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            deps/3rd
             deps/prebuilt
-            deps/android
+            ${{ matrix.os == 'windows' && 'deps/3rd' || '' }}
           key: package-sdk-v2-${{ matrix.id }}-${{ steps.keys.outputs.sdk }}
           # Use exact cache keys for iOS to keep Xcode and SDK versions separate.
           restore-keys: ${{ matrix.os != 'ios' && format('package-sdk-v2-{0}-', matrix.id) || '' }}
@@ -168,7 +153,7 @@ jobs:
           python - <<'PY'
           import shutil
           from pathlib import Path
-          for path in (Path('deps/3rd'), Path('deps/prebuilt'), Path('deps/android')):
+          for path in (Path('deps/3rd'), Path('deps/prebuilt')):
               if path.exists():
                   shutil.rmtree(path)
           PY
@@ -181,9 +166,8 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            deps/3rd
             deps/prebuilt
-            deps/android
+            ${{ matrix.os == 'windows' && 'deps/3rd' || '' }}
           key: ${{ steps.sdk.outputs.cache-primary-key }}
       - name: Compile seekdb once
         id: build
@@ -200,6 +184,7 @@ jobs:
           name: binary-${{ matrix.id }}
           path: |
             dist/seekdb-binary-*
+            dist/seekdb-relink-sources-*
             dist/seekdb-framework-*
             dist/obshell.tar.gz
           if-no-files-found: error
@@ -209,6 +194,40 @@ jobs:
         with:
           name: debug-info-${{ matrix.id }}
           path: dist/seekdb-debug-info-*
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build and check the macOS TGZ
+        id: tgz
+        if: matrix.os == 'macos' && (inputs.formats == 'all' || inputs.formats == 'tgz')
+        run: |
+          python package/package.py tgz --layout macos --binary-package dist/seekdb-binary-*.tar.gz \
+            --version "$PACKAGE_VERSION" --package-timestamp "$PACKAGE_RELEASE" --output dist/packages
+          mkdir "$RUNNER_TEMP/tgz-check"
+          tar -xzf dist/packages/*.tar.gz -C "$RUNNER_TEMP/tgz-check"
+          "$RUNNER_TEMP/tgz-check/opt/seekdb/bin/seekdb" --version
+      - name: Build and check the macOS PKG
+        id: pkg
+        if: matrix.os == 'macos' && (inputs.formats == 'all' || inputs.formats == 'pkg')
+        run: |
+          package/pkg/seekdb-pkg-build.sh seekdb "$PACKAGE_VERSION" "$PACKAGE_RELEASE"
+          mkdir -p dist/packages
+          mv package/pkg/seekdb-*.pkg dist/packages/
+          pkgutil --expand-full dist/packages/*.pkg "$RUNNER_TEMP/pkg-check"
+          "$RUNNER_TEMP/pkg-check"/*/Payload/opt/seekdb/bin/seekdb --version
+      - name: Build and check the Windows MSI
+        id: msi
+        if: matrix.os == 'windows' && (inputs.formats == 'all' || inputs.formats == 'msi')
+        shell: pwsh
+        run: ./.github/scripts/package_msi.ps1
+      - name: Upload desktop packages
+        if: success() && (steps.tgz.outcome == 'success' || steps.pkg.outcome == 'success' || steps.msi.outcome == 'success')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: system-packages-${{ matrix.id }}
+          path: |
+            dist/packages/*.tar.gz
+            dist/packages/*.pkg
+            dist/packages/*.msi
           if-no-files-found: error
           compression-level: 0
       - name: Preserve completed Windows build after packaging failure

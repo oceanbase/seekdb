@@ -27,7 +27,7 @@ using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::transaction;
-using namespace oceanbase::palf;
+using namespace oceanbase::wal;
 using namespace oceanbase::memtable;
 using namespace oceanbase::obcall;
 
@@ -60,9 +60,6 @@ int ObTabletCreateDeleteHelper::get_tablet(
     ObTabletHandle &handle,
     const int64_t timeout_us)
 {
-#ifdef ENABLE_DEBUG_LOG
-  ObTimeGuard tg("ObTabletCreateDeleteHelper::get_tablet", 10000);
-#endif
   int ret = OB_SUCCESS;
   static const int64_t SLEEP_TIME_US = 10;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
@@ -418,6 +415,7 @@ int ObTabletCreateDeleteHelper::acquire_tablet_from_pool(
 }
 
 int ObTabletCreateDeleteHelper::create_empty_sstable(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const ObStorageSchema &storage_schema,
     const common::ObTabletID &tablet_id,
@@ -431,7 +429,7 @@ int ObTabletCreateDeleteHelper::create_empty_sstable(
   if (OB_UNLIKELY(!storage_schema.is_valid() || snapshot_version < 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(param.init_for_empty_major_sstable(tablet_id, storage_schema, snapshot_version))) {
-  } else if (OB_FAIL(create_sstable(param, allocator, table_handle))) {
+  } else if (OB_FAIL(create_sstable(block_file, param, allocator, table_handle))) {
   }
 
   if (OB_FAIL(ret)) {
@@ -440,11 +438,5 @@ int ObTabletCreateDeleteHelper::create_empty_sstable(
   return ret;
 }
 
-bool ObTabletCreateDeleteHelper::is_pure_hidden_tablets(const ObCreateTabletInfo &info)
-{
-  const ObTabletID &data_tablet_id = info.data_tablet_id_;
-  const ObSArray<ObTabletID> &tablet_ids = info.tablet_ids_;
-  return tablet_ids.count() >= 1 && !is_contain(tablet_ids, data_tablet_id) && info.is_create_bind_hidden_tablets_;
-}
 } // namespace storage
 } // namespace oceanbase

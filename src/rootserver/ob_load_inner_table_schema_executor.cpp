@@ -126,7 +126,6 @@ int ObLoadInnerTableSchemaExecutor::init_args_(ObIArray<share::schema::ObTableSc
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  int64_t rpc_count = 0;
   hash::ObHashSet<uint64_t> all_table_ids;
   ObArray<int64_t> insert_idx;
 

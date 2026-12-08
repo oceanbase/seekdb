@@ -44,19 +44,7 @@ int ObTabletDDLCompleteReplayExecutor::init(
     const share::SCN &scn,
     const ObTabletDDLCompleteMdsUserData &user_data)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-    LOG_WARN("tablet create replay executor init twice", KR(ret), K_(is_inited));
-  } else if (OB_UNLIKELY(!scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    user_ctx_ = &user_ctx;
-    scn_ = scn;
-    is_inited_ = true;
-    user_data_ = &user_data;
-  }
-  return ret;
+  return init_mds_status_replay(user_ctx, scn, user_data, user_ctx_, scn_, user_data_);
 }
 
 int ObTabletDDLCompleteReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)

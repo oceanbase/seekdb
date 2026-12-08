@@ -17,7 +17,6 @@
 #ifndef OCEANBASE_SHARE_OB_REENTRANT_THREAD_H_
 #define OCEANBASE_SHARE_OB_REENTRANT_THREAD_H_
 
-#include <pthread.h>
 #include "lib/container/ob_se_array.h"
 #include "lib/lock/ob_thread_cond.h"
 #include "lib/thread/thread_pool.h"
@@ -79,7 +78,6 @@ protected:
   common::ObThreadCond &get_cond()
   { return cond_; }
   int idle_wait(const int64_t idle_time_ms);
-  int idle_wait_us(const int64_t idle_time_us);
 private:
   void run1() final;
 

@@ -23,7 +23,9 @@
 #include "lib/container/ob_array_wrap.h"
 #include "index_block/ob_index_block_row_struct.h"
 #include "index_block/ob_index_block_aggregator.h"
-#include "ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
+#include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "ob_macro_block_checker.h"
 #include "ob_macro_block_reader.h"
 #include "ob_macro_block.h"
@@ -73,16 +75,18 @@ public:
       const ObDataStoreDesc &data_store_desc,
       common::ObIAllocator &allocator);
   int compress_micro_block(ObMicroBlockDesc &micro_block_desc);
-  int dump_micro_block_writer_buffer(const char *buf, const int64_t size);
+  int dump_micro_block_writer_buffer(const char *buf, const int64_t size, ObRowStoreType row_store_type);
   void reset();
 private:
   int prepare_micro_block_reader(
       const char *buf,
       const int64_t size,
+      ObRowStoreType row_store_type,
       ObIMicroBlockReader *&micro_reader);
   int check_micro_block_checksum(
       const char *buf,
       const int64_t size,
+      ObRowStoreType row_store_type,
       const int64_t checksum/*check this checksum*/);
   int check_micro_block(
       const char *compressed_buf,
@@ -100,6 +104,7 @@ private:
   ObMicroBlockChecksumHelper checksum_helper_;
   blocksstable::ObDatumRow check_datum_row_;
   compaction::ObLocalArena allocator_;
+  compaction::ObLocalArena seal_allocator_;
 };
 
 class ObMicroBlockAdaptiveSplitter
@@ -199,7 +204,6 @@ public:
                            const ObMacroBlockDesc *curr_macro_desc = nullptr);
   int append_macro_block(const ObDataMacroBlockMeta &macro_meta);
   int get_estimate_meta_block_size(const ObDataMacroBlockMeta &macro_meta, int64_t &estimate_size);
-  int check_data_macro_block_need_merge(const ObMacroBlockDesc &macro_desc, bool &need_merge) const;
   int check_meta_macro_block_need_rewrite(bool &need_rewrite) const;
   int close();
   void dump_block_and_writer_buffer();
@@ -251,20 +255,21 @@ private:
   int check_order(const ObDatumRow &row);
   int init_macro_seq_generator(const blocksstable::ObMacroSeqParam &macro_seq_param);
   int init_hash_index_builder();
-  int append_row_and_hash_index(const ObDatumRow &row);
+  int append_row_to_micro_block(const ObDatumRow &row);
   int append_batch_to_micro_block(const ObBatchDatumRows &datum_rows, const int64_t start, const int64_t write_row_count);
   int init_pre_agg_util(const ObDataStoreDesc &data_store_desc);
   void release_pre_agg_util();
   int agg_micro_block(const ObMicroIndexData &micro_index_data);
   int agg_micro_block(const ObMicroIndexInfo &micro_index_info);
+  struct RewriteBuffer;
   int build_micro_block_desc(
       const ObMicroBlock &micro_block,
       ObMicroBlockDesc &micro_block_desc,
-      ObMicroBlockHeader &header_for_rewrite);
+      RewriteBuffer &rewrite);
   int build_micro_block_desc_with_rewrite(
       const ObMicroBlock &micro_block,
       ObMicroBlockDesc &micro_block_desc,
-      ObMicroBlockHeader &header);
+      RewriteBuffer &rewrite);
   int build_micro_block_desc_with_reuse(const ObMicroBlock &micro_block, ObMicroBlockDesc &micro_block_desc);
   int write_micro_block(ObMicroBlockDesc &micro_block_desc, const bool need_pre_warm);
   int check_micro_block_need_merge(const ObMicroBlock &micro_block, bool &need_merge);
@@ -274,7 +279,7 @@ private:
                                  ObIMacroBlockFlusher *&final_flusher);
   int prepare_default_macro_block_flusher(const bool is_close_flush);
   int post_flush_normal_macro_block(const ObMacroBlock &macro_block,
-                                    const MacroBlockId &macro_block_id);
+                                    const ObStorageObjectHandle &handle);
   int post_flush_small_sstable_data_macro_block(const ObBlockInfo &block_info);
   int try_active_flush_macro_block();
   int wait_io_finish(ObStorageObjectHandle &macro_handle, ObMacroBlock *macro_block);
@@ -316,7 +321,6 @@ private:
   ObMicroBlockBufferHelper micro_helper_;
   blocksstable::ObMacroSeqGenerator *macro_seq_generator_; // set by sstable layer;
   int64_t last_micro_size_;
-  int64_t last_micro_expand_pct_;
   ObMacroBlocksWriteCtx block_write_ctx_;
   ObStorageObjectHandle macro_handles_[2];
   ObDatumRowkey last_key_;

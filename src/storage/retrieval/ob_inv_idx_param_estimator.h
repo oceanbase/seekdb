@@ -39,7 +39,7 @@ struct ObTextAvgDocLenEstimator
   ObTextAvgDocLenEstimator(const int64_t total_doc_cnt, ObBlockStatScanParam &doc_length_est_param)
     : total_doc_cnt_(total_doc_cnt),
       doc_length_est_param_(doc_length_est_param) {}
-  int estimate_avg_doc_len(sql::ObExpr &avg_doc_token_cnt_expr, sql::ObEvalCtx &eval_ctx, double &result);
+  int estimate_avg_doc_len(double &result);
   int cast_number_to_double(const number::ObNumber &num, double &result);
   int64_t total_doc_cnt_;
   ObBlockStatScanParam &doc_length_est_param_;
@@ -54,12 +54,11 @@ struct ObBM25ParamEstCtx
   int assign(const ObBM25ParamEstCtx &other);
   void reset();
   TO_STRING_KV(K_(estimated_total_doc_cnt), KP_(total_doc_cnt_iter),
-      KP_(total_doc_cnt_expr), KP_(avg_doc_token_cnt_expr), KP_(doc_length_est_param),
+      KP_(total_doc_cnt_expr), KP_(doc_length_est_param),
       K_(can_est_by_sum_skip_index), K_(need_est_avg_doc_token_cnt));
   int64_t estimated_total_doc_cnt_;
   sql::ObDASScanIter *total_doc_cnt_iter_;
   sql::ObExpr *total_doc_cnt_expr_;
-  sql::ObExpr *avg_doc_token_cnt_expr_;
   ObBlockStatScanParam *doc_length_est_param_;
   bool can_est_by_sum_skip_index_;
   bool need_est_avg_doc_token_cnt_;

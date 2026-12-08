@@ -17,10 +17,25 @@
 #ifndef OB_STORAGE_COMPACTION_UTIL_H_
 #define OB_STORAGE_COMPACTION_UTIL_H_
 #include "stdint.h"
+#include "lib/ob_errno.h"
 namespace oceanbase
 {
 namespace compaction
 {
+
+template <typename Array, typename Entry>
+int read_compaction_snapshot_entry(const bool is_opened, Array &entries, int64_t &index, Entry &entry)
+{
+  if (!is_opened) {
+    return common::OB_NOT_INIT;
+  } else if (index >= entries.count()) {
+    return common::OB_ITER_END;
+  }
+  entry = entries.at(index);
+  ++index;
+  return common::OB_SUCCESS;
+}
+
 enum ObMergeType : uint8_t
 {
   INVALID_MERGE_TYPE = 0,

@@ -37,7 +37,7 @@ public:
   ObLinkedMacroBlockWriter(const ObLinkedMacroBlockWriter &) = delete;
   ObLinkedMacroBlockWriter &operator=(const ObLinkedMacroBlockWriter &) = delete;
 
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   int write_block(
       char *buf, const int64_t buf_len,
       blocksstable::ObMacroBlockCommonHeader &common_header,
@@ -46,12 +46,12 @@ public:
   int close(blocksstable::MacroBlockId &pre_block_id);
   const blocksstable::MacroBlockId &get_entry_block() const;
   ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
-  int64_t get_meta_block_cnt() const;
 
   void reset();
   void reuse_for_next_round();
 
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
   blocksstable::ObMacroBlocksWriteCtx write_ctx_;
   blocksstable::ObStorageObjectHandle handle_;
@@ -65,7 +65,7 @@ public:
   ~ObLinkedMacroBlockItemWriter() = default;
   ObLinkedMacroBlockItemWriter(const ObLinkedMacroBlockItemWriter &) = delete;
   ObLinkedMacroBlockItemWriter &operator=(const ObLinkedMacroBlockItemWriter &) = delete;
-  int init(const bool need_disk_addr, const ObMemAttr &mem_attr);
+  int init(storage_io::BlockOwner &blocks, const bool need_disk_addr, const ObMemAttr &mem_attr);
   int write_item(const char *item_buf, const int64_t item_buf_len, int64_t *item_idx = nullptr);
   int close();
   inline bool is_closed() const { return is_closed_; };
@@ -74,7 +74,6 @@ public:
 
   int get_entry_block(blocksstable::MacroBlockId &entry_block) const;
   common::ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
-  int64_t get_item_disk_addr(const int64_t item_idx, ObMetaDiskAddr &addr) const;
 private:
   void inner_reset();
   int write_block();

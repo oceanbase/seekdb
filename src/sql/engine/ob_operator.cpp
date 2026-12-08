@@ -18,6 +18,7 @@
 
 #include "ob_operator.h"
 #include "ob_operator_factory.h"
+#include "ob_physical_plan.h"
 #include "query/runtime/ob_query_runtime_environment.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 
@@ -28,7 +29,6 @@ namespace sql
 {
 
 OB_SERIALIZE_MEMBER(ObDynamicParamSetter, param_idx_, src_, dst_);
-OB_SERIALIZE_MEMBER(ObOpSchemaObj, obj_type_, is_not_null_, order_type_);
 
 int ObDynamicParamSetter::set_dynamic_param(ObEvalCtx &eval_ctx) const
 {
@@ -113,15 +113,10 @@ ObOpSpec::ObOpSpec(ObIAllocator &alloc, const ObPhyOperatorType type)
     child_cnt_(0),
     left_(NULL),
     right_(NULL),
-    output_(&alloc),
-    startup_filters_(&alloc),
-    filters_(&alloc),
-    calc_exprs_(&alloc),
     cost_(0),
     rows_(0),
     width_(0),
     px_est_size_factor_(),
-    plan_depth_(0),
     max_batch_size_(0),
     need_check_output_datum_(false),
     compress_type_(NONE_COMPRESSOR)
@@ -132,20 +127,108 @@ ObOpSpec::~ObOpSpec()
 {
 }
 
-OB_SERIALIZE_MEMBER(ObOpSpec,
-                    id_,
-                    output_,
-                    startup_filters_,
-                    filters_,
-                    calc_exprs_,
-                    cost_,
-                    rows_,
-                    width_,
-                    px_est_size_factor_,
-                    plan_depth_,
-                    max_batch_size_,
-                    need_check_output_datum_,
-                    compress_type_);
+int OpExprArray::allocate(ObIAllocator &allocator, int64_t count)
+{
+  int ret = OB_SUCCESS;
+  reset();
+  if (OB_UNLIKELY(count < 0 || count > UINT32_MAX)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (count > 0) {
+    if (OB_ISNULL(data_ = static_cast<ObExpr **>(allocator.alloc(count * sizeof(ObExpr *))))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      std::fill_n(data_, count, nullptr);
+      count_ = count;
+    }
+  }
+  return ret;
+}
+
+int OpExprArray::at(int64_t idx, ObExpr *&expr) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(idx < 0 || idx >= count_)) {
+    ret = OB_ARRAY_OUT_OF_RANGE;
+  } else {
+    expr = data_[idx];
+  }
+  return ret;
+}
+
+int OpExprArray::serialize(char *buf, int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  OB_UNIS_ENCODE_ARRAY(data_, count_);
+  return ret;
+}
+
+int OpExprArray::deserialize(ObIAllocator &allocator, const char *buf,
+                             int64_t data_len, int64_t &pos)
+{
+  int64_t count = 0;
+  int ret = serialization::decode(buf, data_len, pos, count);
+  if (OB_FAIL(ret)) {
+  } else if (OB_UNLIKELY(count < 0 || count > (data_len - pos) / static_cast<int64_t>(sizeof(uint32_t)))) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else if (OB_FAIL(allocate(allocator, count))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+      ret = serialization::decode(buf, data_len, pos, data_[i]);
+    }
+  }
+  if (OB_FAIL(ret)) {
+    reset();
+  }
+  return ret;
+}
+
+int64_t OpExprArray::get_serialize_size() const
+{
+  int64_t len = 0;
+  OB_UNIS_ADD_LEN_ARRAY(data_, count_);
+  return len;
+}
+
+#define OP_SPEC_PROPERTIES cost_, rows_, width_, px_est_size_factor_, \
+  max_batch_size_, need_check_output_datum_, compress_type_
+
+OB_DEF_SERIALIZE(ObOpSpec)
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, id_, output_, startup_filters_, filters_, calc_exprs_,
+              OP_SPEC_PROPERTIES);
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObOpSpec)
+{
+  int ret = OB_SUCCESS;
+  OB_UNIS_DECODE(id_);
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(plan_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ObIAllocator &allocator = plan_->get_allocator();
+    if (OB_FAIL(output_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(startup_filters_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(filters_.deserialize(allocator, buf, data_len, pos))) {
+    } else if (OB_FAIL(calc_exprs_.deserialize(allocator, buf, data_len, pos))) {
+    } else {
+      LST_DO_CODE(OB_UNIS_DECODE, OP_SPEC_PROPERTIES);
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObOpSpec)
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, id_, output_, startup_filters_, filters_, calc_exprs_,
+              OP_SPEC_PROPERTIES);
+  return len;
+}
+
+#undef OP_SPEC_PROPERTIES
 
 DEF_TO_STRING(ObOpSpec)
 {
@@ -166,26 +249,26 @@ DEF_TO_STRING(ObOpSpec)
   return pos;
 }
 
-int ObOpSpec::set_children_pointer(ObOpSpec **children, const uint32_t child_cnt)
+template <typename Node>
+static int assign_operator_children(
+    Node **children, const uint32_t child_cnt,
+    Node **&stored_children, uint32_t &stored_child_cnt, Node *&first, Node *&right)
 {
   int ret = OB_SUCCESS;
-  if (child_cnt > 0 && NULL == children) {
+  if (child_cnt > 0 && nullptr == children) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    children_ = children;
-    child_cnt_ = child_cnt;
-    if (child_cnt > 0) {
-      child_ = children[0];
-    } else {
-      child_ = NULL;
-    }
-    if (child_cnt > 1) {
-      right_ = children[1];
-    } else {
-      right_ = NULL;
-    }
+    stored_children = children;
+    stored_child_cnt = child_cnt;
+    first = child_cnt > 0 ? children[0] : nullptr;
+    right = child_cnt > 1 ? children[1] : nullptr;
   }
   return ret;
+}
+
+int ObOpSpec::set_children_pointer(ObOpSpec **children, const uint32_t child_cnt)
+{
+  return assign_operator_children(children, child_cnt, children_, child_cnt_, child_, right_);
 }
 
 int ObOpSpec::set_child(const uint32_t idx, ObOpSpec *child)
@@ -329,8 +412,7 @@ int ObOpSpec::create_operator_recursive(ObExecContext &exec_ctx, ObOperator *&op
         op->get_monitor_info().set_op(op);
         op->get_monitor_info().set_operator_id(id_);
         op->get_monitor_info().set_operator_type(type_);
-        op->get_monitor_info().set_plan_depth(plan_depth_);
-        
+
         op->get_monitor_info().open_time_ = oceanbase::common::ObClockGenerator::getClock();
         op->get_monitor_info().set_plan_hash_value(plan_->get_plan_hash_value());
         if (OB_FAIL(op->get_monitor_info().set_sql_id(plan_->get_sql_id_string()))) {
@@ -454,10 +536,6 @@ ObOperator::ObOperator(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput 
     batch_reach_end_(false),
     row_reach_end_(false),
     output_batches_b4_rescan_(0),
-    #ifdef ENABLE_DEBUG_LOG
-    dummy_mem_context_(nullptr),
-    dummy_ptr_(nullptr),
-    #endif
     check_stack_overflow_(false)
 {
   eval_ctx_.max_batch_size_ = spec.max_batch_size_;
@@ -471,24 +549,7 @@ ObOperator::~ObOperator()
 
 int ObOperator::set_children_pointer(ObOperator **children, const uint32_t child_cnt)
 {
-  int ret = OB_SUCCESS;
-  if (child_cnt > 0 && NULL == children) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    children_ = children;
-    child_cnt_ = child_cnt;
-    if (child_cnt > 0) {
-      child_ = children[0];
-    } else {
-      child_ = NULL;
-    }
-    if (child_cnt > 1) {
-      right_ = children[1];
-    } else {
-      right_ = NULL;
-    }
-  }
-  return ret;
+  return assign_operator_children(children, child_cnt, children_, child_cnt_, child_, right_);
 }
 
 int ObOperator::set_child(const uint32_t idx, ObOperator *child)
@@ -530,7 +591,7 @@ int ObOperator::output_expr_decint_datum_len_check()
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < spec_.output_.count(); ++i) {
     ObDatum *datum = NULL;
-    const ObExpr *expr = spec_.output_[i];
+    const ObExpr *expr = spec_.output_.at(i);
     if (OB_ISNULL(expr)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (!ob_is_decimal_int(expr->datum_meta_.get_type())) {
@@ -552,7 +613,7 @@ int ObOperator::output_expr_decint_datum_len_check_batch()
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < spec_.output_.count(); ++i) {
-    const ObExpr *expr = spec_.output_[i];
+    const ObExpr *expr = spec_.output_.at(i);
     if (OB_ISNULL(expr)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (!ob_is_decimal_int(expr->datum_meta_.get_type())) {
@@ -630,13 +691,6 @@ int ObOperator::open()
         if (OB_FAIL(init_evaluated_flags())) {
         } else if (OB_FAIL(init_skip_vector())) {
         }
-        #ifdef ENABLE_DEBUG_LOG
-        else if (OB_FAIL(init_dummy_mem_context())) {
-        } else if (OB_LIKELY(nullptr == dummy_ptr_)
-                && OB_ISNULL(dummy_ptr_ = static_cast<char *>(dummy_mem_context_->get_malloc_allocator().alloc(sizeof(char))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        }
-        #endif
         else if (OB_FAIL(inner_open())) {
           if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
           }
@@ -832,14 +886,6 @@ int ObOperator::close()
   }
   op_monitor_info_.close_time_ = oceanbase::common::ObClockGenerator::getClock();
   IGNORE_RETURN setup_op_feedback_info();
-  #ifdef ENABLE_DEBUG_LOG
-    if (nullptr != dummy_mem_context_) {
-      if (nullptr != dummy_ptr_) {
-        dummy_mem_context_->get_malloc_allocator().free(dummy_ptr_);
-        dummy_ptr_ = nullptr;
-      }
-    }
-  #endif
   return ret;
 }
 
@@ -1330,25 +1376,6 @@ inline int ObOperator::get_next_row_vectorizely()
   return ret;
 }
 
-#ifdef ENABLE_DEBUG_LOG
-inline int ObOperator::init_dummy_mem_context()
-{
-  int ret = common::OB_SUCCESS;
-  if (OB_LIKELY(NULL == dummy_mem_context_)) {
-    lib::ContextParam param;
-    param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-      .set_mem_attr("ObSqlOp",
-                     common::ObCtxIds::DEFAULT_CTX_ID);
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(dummy_mem_context_, param))) {
-      SQL_ENG_LOG(WARN, "create entity failed", K(ret));
-    } else if (OB_ISNULL(dummy_mem_context_)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_ENG_LOG(WARN, "mem entity is null", K(ret));
-    }
-  }
-  return ret;
-}
-#endif
 
 int ObBatchRowIter::get_next_row()
 {

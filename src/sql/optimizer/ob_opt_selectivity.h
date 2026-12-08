@@ -448,8 +448,6 @@ public:
            const ObTablePartitionInfo *table_partition_info,
            const ObTableMetaInfo *base_meta_info);
 
-  // int update_stat(const double rows, const bool can_reduce, const bool can_enlarge);                    
-  int add_column_meta_no_dup(const ObIArray<uint64_t> &column_id, const OptSelectivityCtx &ctx);
   
   const OptColumnMeta* get_column_meta(const uint64_t column_id) const;
   OptColumnMeta* get_column_meta(const uint64_t column_id);
@@ -972,15 +970,6 @@ public:
                                     ObIArray<ColumnItem> &column_items,
                                     ObIAllocator &alloc,
                                     ObQueryRangeArray &ranges);
-  // @brief Detect the mutual exclusivity of expr for the index-th sub-expression in OR, only detect the case of c1 = v,
-  // And only consider this layer.
-  // @param ref_expr OR expression
-  // @param index The index of the expression to be checked in the ref_expr sub-nodes
-  // @param is_mutex return value, whether it is mutually exclusive
-  // @breif Determine and extract the column contained in the equality condition of a single column from an expression
-  // @param qual expression to extract
-  // @param column return value, extraction result, NULL if extraction fails
-  static int get_simple_mutex_column(const ObRawExpr *qual, const ObRawExpr *&column);
 
   static int filter_column_by_equal_set(const OptTableMetas &table_metas,
                                         const OptSelectivityCtx &ctx,
@@ -1026,9 +1015,6 @@ public:
                               const uint64_t column_id,
                               OptSelInfo *&sel_info);
 
-  static bool get_qual_selectivity(ObIArray<ObExprSelPair> &all_predicate_sel,
-                                   const ObRawExpr *qual,
-                                   double &selectivity);
 
   static int extract_equal_count(const ObRawExpr &qual, uint64_t &equal_count);
 
@@ -1038,9 +1024,6 @@ public:
                                 double &rows);
 
 
-  static int calc_selectivity_by_dynamic_sampling(const OptSelectivityCtx &ctx,
-                                                  const OptSelectivityDSParam &ds_param,
-                                                  ObIArray<ObExprSelPair> &all_predicate_sel);
 
   static int resursive_extract_valid_predicate_for_ds(const OptTableMetas &table_metas,
                                                       const OptSelectivityCtx &ctx,
@@ -1058,18 +1041,6 @@ public:
   static int add_valid_ds_qual(const ObRawExpr *qual,
                                const OptTableMetas &table_metas,
                                ObIArray<OptSelectivityDSParam> &ds_params);
-
-  // static int calculate_join_selectivity_by_dynamic_sampling(const OptTableMetas &table_metas,
-  //                                                           const OptSelectivityCtx &ctx,
-  //                                                           const ObIArray<ObRawExpr*> &predicates,
-  //                                                           double &selectivity,
-  //                                                           bool &is_calculated);
-
-  // static int collect_ds_join_param(const OptTableMetas &table_metas,
-  //                                  const OptSelectivityCtx &ctx,
-  //                                  const ObIArray<ObRawExpr*> &predicates,
-  //                                  ObOptDSJoinParam &ds_join_param);
-
 
   static int get_column_min_max(ObRawExpr *expr, OptSelInfo &sel_info);
 

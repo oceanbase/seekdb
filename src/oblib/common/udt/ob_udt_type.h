@@ -177,10 +177,8 @@ public:
   virtual ~ObSqlUDT() {}
 
   void set_data(const ObString data) { udt_data_ = data; }
-  int init_null_bitmap();
   int set_null_bitmap(uint32_t index, bool is_null);
   int set_attribute_offset(uint32_t index, int32_t offset);
-  int append_attribute(uint32_t index, const ObString &attr_value);
   static inline uint32_t get_null_bitmap_len(uint32_t attr_cnt) { return (attr_cnt + 7) / 8; }
   void set_udt_meta(const ObSqlUDTMeta &udt_meta) {
     udt_meta_ = udt_meta;
@@ -190,12 +188,10 @@ public:
 
   // int update_attribute();
 
-  int access_attribute(uint32_t index, ObString &attr_value, bool is_varray_element = false);
 
   int get_null_bitmap(ObString &null_bitmap);
 
   uint32_t get_varray_element_count();
-  static int get_null_bitmap_pos(const char *bitmap_start, uint32_t bitmap_len, uint32_t pos, bool &is_set);
   static inline void increase_varray_null_count(char *null_count) { (*reinterpret_cast<int32_t *>(null_count))++; }
 
   TO_STRING_KV(KP_(allocator), K_(udt_meta), K_(udt_data));

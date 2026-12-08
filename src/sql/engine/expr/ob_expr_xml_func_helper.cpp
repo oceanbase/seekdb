@@ -25,19 +25,6 @@ namespace oceanbase
 namespace sql
 {
 
-int ObXMLExprHelper::set_string_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res, ObString &res_str)
-{
-  int ret = OB_SUCCESS;
-  ObTextStringDatumResult text_result(expr.datum_meta_.type_, &expr, &ctx, &res);
-  int64_t res_len = res_str.length();
-  if (OB_FAIL(text_result.init(res_len))) {
-  } else if (OB_FAIL(text_result.append(res_str))) {
-  } else {
-    text_result.set_result();
-  }
-  return ret;
-}
-
 int ObXMLExprHelper::get_str_from_expr(const ObExpr *expr, 
                                        ObEvalCtx &ctx, 
                                        ObString &res,

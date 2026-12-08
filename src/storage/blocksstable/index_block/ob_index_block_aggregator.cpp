@@ -18,9 +18,7 @@
 
 #include "ob_index_block_aggregator.h"
 #include "storage/blocksstable/ob_data_store_desc.h"
-#include "storage/blocksstable/encoding/ob_encoding_hash_util.h"
-#include "storage/blocksstable/encoding/ob_column_datum_iter.h"
-#include "query/engine/expr/ob_expr_bm25.h"
+#include "rust/fulltext.h"
 #include "query/engine/expr/ob_expr_util.h"
 
 namespace oceanbase
@@ -140,7 +138,6 @@ int ObIColAggregator::copy_inrow_string_prefix(
     ObStorageDatum &prefix_datum)
 {
   int ret = OB_SUCCESS;
-  int64_t prefix_len = 0;
   if (OB_UNLIKELY(!prefix_datum.is_local_buf()
       || max_prefix_byte_len > ObSkipIndexColMeta::MAX_SKIP_INDEX_COL_LENGTH
       || orig_datum.is_null())) {
@@ -261,11 +258,6 @@ int ObColNullCountAggregator::get_result(const ObStorageDatum *&result)
   return ret;
 }
 
-int ObColNullCountAggregator::eval(ObIDatumIter &datum_iter)
-{
-  return OB_NOT_SUPPORTED;
-}
-
 int ObColMaxAggregator::init(
     const bool is_major,
     const ObColDesc &col_desc,
@@ -313,59 +305,24 @@ int ObColMaxAggregator::eval(const ObStorageDatum &datum, const ObSkipIndexDatum
   return ret;
 }
 
-int ObColMaxAggregator::eval(ObIDatumIter &datum_iter)
+int ObIColAggregator::get_min_max_result(
+    const bool data_evaluated, const ObStorageDatum *&result)
 {
   int ret = OB_SUCCESS;
-  ObDatum tmp_result;
   if (OB_ISNULL(result_)) {
     ret = OB_NOT_INIT;
-  } else if (!can_aggregate_) {
-    // skip
   } else {
-    tmp_result = *result_;
-    const ObDatum *iter_datum = nullptr;
-    while (OB_SUCC(ret) && can_aggregate_) {
-      int cmp_res = 0;
-      if (OB_FAIL(datum_iter.get_next(iter_datum))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (need_set_not_aggregate(col_desc_.col_type_.get_type(), *iter_datum)) {
-        set_not_aggregate();
-      } else if (iter_datum->is_nop()) {
-        process_nop_for_loose_agg(is_major_);
-      } else if (FALSE_IT(data_evaluated_ = true)) {
-      } else if (OB_FAIL(cmp_with_prefix(*iter_datum, tmp_result, false, result_attr_->is_min_max_prefix_, cmp_res))) {
-      } else if (cmp_res > 0) {
-        tmp_result = *iter_datum;
-      }
+    if (!can_aggregate_ || !data_evaluated) {
+      result_->set_nop();
     }
-
-    if (!can_aggregate_) {
-    } else if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    } else {
-      ret = OB_SUCCESS;
-      if (data_evaluated_) {
-        ObSkipIndexDatumAttr attr(true, false);
-        if (OB_FAIL(copy_agg_datum_for_min_max(tmp_result, attr))) {
-        }
-      }
-    }
+    result = result_;
   }
   return ret;
 }
 
 int ObColMaxAggregator::get_result(const ObStorageDatum *&result)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (!can_aggregate_ || !data_evaluated_) {
-      result_->set_nop();
-    }
-    result = result_;
-  }
-  return ret;
+  return get_min_max_result(data_evaluated_, result);
 }
 
 // Logically, we recognize a prefix as 'prefix + $MAX_CHARACTER' in max aggregation
@@ -483,57 +440,9 @@ int ObColMinAggregator::eval(const ObStorageDatum &datum, const ObSkipIndexDatum
   return ret;
 }
 
-int ObColMinAggregator::eval(ObIDatumIter &datum_iter)
-{
-  int ret = OB_SUCCESS;
-  ObDatum tmp_result;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else if (!can_aggregate_) {
-    // skip
-  } else {
-    tmp_result = *result_;
-    const ObDatum *iter_datum = nullptr;
-    while (OB_SUCC(ret) && can_aggregate_) {
-      int cmp_res = 0;
-      if (OB_FAIL(datum_iter.get_next(iter_datum))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (iter_datum->is_nop()) {
-        process_nop_for_loose_agg(is_major_);
-      } else if (need_set_not_aggregate(col_desc_.col_type_.get_type(), *iter_datum)) {
-        set_not_aggregate();
-      } else if (FALSE_IT(data_evaluated_ = true)) {
-      } else if (OB_FAIL(cmp_with_prefix(*iter_datum, tmp_result, false, result_attr_->is_min_max_prefix_, cmp_res))) {
-      } else if (cmp_res < 0) {
-        tmp_result = *iter_datum;
-      }
-    }
-
-    if (!can_aggregate_ || !data_evaluated_) {
-    } else if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    } else {
-      ret = OB_SUCCESS;
-      ObSkipIndexDatumAttr attr(true, false);
-      if (OB_FAIL(copy_agg_datum_for_min_max(tmp_result, attr))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObColMinAggregator::get_result(const ObStorageDatum *&result)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (!can_aggregate_ || !data_evaluated_) {
-      result_->set_nop();
-    }
-    result = result_;
-  }
-  return ret;
+  return get_min_max_result(data_evaluated_, result);
 }
 
 int ObColMinAggregator::cmp_with_prefix(
@@ -601,45 +510,6 @@ int ObColSumAggregator::eval(const ObStorageDatum &datum, const ObSkipIndexDatum
       set_not_aggregate();
       ret = OB_SUCCESS;
     } else {
-    }
-  }
-  return ret;
-}
-
-int ObColSumAggregator::eval(ObIDatumIter &datum_iter)
-{
-  int ret = OB_SUCCESS;
-  ObDatum tmp_result;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else if (!can_aggregate_) {
-    // skip
-  } else if (OB_FAIL(choose_eval_func(true))) {
-  } else {
-    tmp_result = *result_;
-    const ObDatum *iter_datum = nullptr;
-    while (OB_SUCC(ret) && can_aggregate_) {
-      int cmp_res = 0;
-      if (OB_FAIL(datum_iter.get_next(iter_datum))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (iter_datum->is_nop()) {
-        // sum pre-agg on nop data not supported
-        set_not_aggregate();
-      } else if (OB_FAIL((this->*eval_func_)(*iter_datum))) {
-        if (OB_INTEGER_PRECISION_OVERFLOW == ret || OB_DECIMAL_PRECISION_OVERFLOW == ret || OB_NUMERIC_OVERFLOW == ret) {
-          // sum precision overflow set not aggregate.
-          set_not_aggregate();
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-    }
-
-    if (!can_aggregate_) {
-    } else if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    } else {
-      ret = OB_SUCCESS;
     }
   }
   return ret;
@@ -964,43 +834,6 @@ int ObBM25ParamAggregator::eval(const ObDatumRow &datum_row)
   return ret;
 }
 
-int ObBM25ParamAggregator::eval(const ObIMicroBlockWriter &data_micro_writer)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObMicroDataPreAggParam token_freq_param;
-    ObMicroDataPreAggParam doc_length_param;
-    const int64_t token_freq_data_idx = col_agg_metas_.at(TOKEN_FREQ_IDX).col_idx_;
-    const int64_t doc_length_data_idx = col_agg_metas_.at(DOC_LENGTH_IDX).col_idx_;
-    if (OB_FAIL(data_micro_writer.get_pre_agg_param(token_freq_data_idx, token_freq_param))) {
-    } else if (OB_FAIL(data_micro_writer.get_pre_agg_param(doc_length_data_idx, doc_length_param))) {
-    } else {
-      ObColumnDatumIter token_freq_iter(*token_freq_param.col_datums_);
-      ObColumnDatumIter doc_length_iter(*doc_length_param.col_datums_);
-      const ObDatum *token_freq_datum = nullptr;
-      const ObDatum *doc_length_datum = nullptr;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(token_freq_iter.get_next(token_freq_datum))) {
-          if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          } else if (OB_ITER_END != doc_length_iter.get_next(doc_length_datum)) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        } else if (OB_FAIL(doc_length_iter.get_next(doc_length_datum))) {
-        } else if (OB_FAIL(do_max_score_agg(*token_freq_datum, *doc_length_datum))) {
-        }
-      }
-
-      if (OB_UNLIKELY(OB_ITER_END != ret)) {
-      } else {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObBM25ParamAggregator::eval(const ObSkipIndexAggResult &agg_row)
 {
   int ret = OB_SUCCESS;
@@ -1045,7 +878,7 @@ int ObBM25ParamAggregator::do_max_score_agg(const ObDatum &token_freq_datum, con
   } else {
     const uint64_t token_freq = token_freq_datum.get_uint();
     const uint64_t doc_length = doc_length_datum.get_uint();
-    const double tf_score = sql::ObExprBM25::doc_token_weight(token_freq, get_norm_len(doc_length));
+    const double tf_score = fulltext::bm25_document_weight(token_freq, get_norm_len(doc_length));
     if (tf_score > curr_max_score_) {
       curr_max_score_ = tf_score;
       const int64_t token_freq_result_idx = result_idxes_.at(TOKEN_FREQ_IDX);
@@ -1533,146 +1366,6 @@ int ObSkipIndexDataAggregator::eval(const ObDatumRow &datum_row)
   return ret;
 }
 
-int ObSkipIndexDataAggregator::eval(const ObIMicroBlockWriter &data_micro_writer)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!need_aggregate_) {
-  } else {
-    ObMicroDataPreAggParam pre_agg_param;
-    ObStorageDatum tmp_result;
-    for (int64_t i = 0; OB_SUCC(ret) && i < full_agg_metas_->count(); ++i) {
-      const ObSkipIndexColMeta &idx_col_meta = full_agg_metas_->at(i);
-      bool evaluated = false;
-      const int32_t single_col_agg_idx = single_col_agg_idxes_.at(i);
-      if (!full_agg_metas_->at(i).is_single_col_agg()) {
-        // skip
-      } else if (OB_FAIL(data_micro_writer.get_pre_agg_param(idx_col_meta.col_idx_, pre_agg_param))) {
-      } else if (OB_ISNULL(pre_agg_param.col_datums_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        if (ObSkipIndexColType::SK_IDX_NULL_COUNT == idx_col_meta.col_type_) {
-          tmp_result.set_int(pre_agg_param.null_cnt_);
-          ObSkipIndexDatumAttr agg_datum_attr;
-          if (OB_FAIL(col_aggs_.at(single_col_agg_idx)->eval(tmp_result, agg_datum_attr))) {
-          }
-        } else if (can_use_pre_agg_integer(idx_col_meta) && pre_agg_param.is_integer_aggregated_) {
-          if (OB_FAIL(do_col_agg_with_pre_agg_integer(single_col_agg_idx, idx_col_meta, pre_agg_param))) {
-          }
-        } else if (can_agg_with_dict(static_cast<ObSkipIndexColType>(idx_col_meta.col_type_))) {
-          // try aggregate with dict
-          if (pre_agg_param.is_all_null_column()) {
-            tmp_result.set_null();
-            if (OB_FAIL(col_aggs_.at(single_col_agg_idx)->eval(tmp_result, false))) {
-            }
-          } else if (pre_agg_param.use_encoding_ht()) {
-            if (OB_FAIL(do_col_agg(single_col_agg_idx, *pre_agg_param.encoding_ht_))) {
-            }
-          } else if (OB_FAIL(do_col_agg(single_col_agg_idx, *pre_agg_param.col_datums_))) {
-          }
-        } else if (OB_FAIL(do_col_agg(single_col_agg_idx, *pre_agg_param.col_datums_))) {
-        }
-      }
-    }
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < multi_col_aggs_.count(); ++i) {
-      if (OB_FAIL(multi_col_aggs_.at(i)->eval(data_micro_writer))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      evaluated_ = true;
-    }
-  }
-  return ret;
-}
-
-bool ObSkipIndexDataAggregator::can_use_pre_agg_integer(const ObSkipIndexColMeta &col_meta)
-{
-  const ObObjTypeClass type_class = full_col_descs_->at(col_meta.col_idx_).col_type_.get_type_class();
-  const ObSkipIndexColType idx_type = static_cast<ObSkipIndexColType>(col_meta.col_type_);
-
-  const bool data_type_valid = (ObIntTC == type_class || ObUIntTC == type_class);
-  const bool idx_type_valid = (SK_IDX_MIN == idx_type || SK_IDX_MAX == idx_type);
-
-  return data_type_valid && idx_type_valid;
-}
-
-int ObSkipIndexDataAggregator::do_col_agg_with_pre_agg_integer(
-    const int64_t agg_idx,
-    const ObSkipIndexColMeta &col_meta,
-    const ObMicroDataPreAggParam &agg_param)
-{
-  int ret = OB_SUCCESS;
-  uint64_t pre_agg_result = 0;
-  const ObObjTypeClass type_class = full_col_descs_->at(col_meta.col_idx_).col_type_.get_type_class();
-  const ObSkipIndexColType idx_type = static_cast<ObSkipIndexColType>(col_meta.col_type_);
-  const ObObjDatumMapType datum_type =
-      ObDatum::get_obj_datum_map_type(full_col_descs_->at(col_meta.col_idx_).col_type_.get_type());
-  ObStorageDatum tmp_result;
-  if (SK_IDX_MIN == idx_type) {
-    pre_agg_result = agg_param.min_integer_;
-  } else if (SK_IDX_MAX == idx_type) {
-    pre_agg_result = agg_param.max_integer_;
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (agg_param.is_all_null_column()) {
-    tmp_result.set_null();
-  } else if (type_class == ObIntTC) {
-    switch (datum_type) {
-      case OBJ_DATUM_8BYTE_DATA: {
-        tmp_result.set_int(static_cast<int64_t>(pre_agg_result));
-        break;
-      }
-      case OBJ_DATUM_4BYTE_DATA: {
-        tmp_result.set_int32(static_cast<int32_t>(pre_agg_result));
-        break;
-      }
-      default:
-        ret = OB_ERR_UNEXPECTED;
-    }
-  } else if (type_class == ObUIntTC) {
-    switch (datum_type) {
-      case OBJ_DATUM_8BYTE_DATA: {
-        tmp_result.set_uint(pre_agg_result);
-        break;
-      }
-      case OBJ_DATUM_4BYTE_DATA: {
-        tmp_result.set_uint32(static_cast<uint32_t>(pre_agg_result));
-        break;
-      }
-      default:
-        ret = OB_ERR_UNEXPECTED;
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  ObSkipIndexDatumAttr agg_datum_attr;
-  if (FAILEDx(col_aggs_.at(agg_idx)->eval(tmp_result, agg_datum_attr))) {
-  }
-  return ret;
-}
-
-template <typename IterParamType>
-struct SkipIndexDatumIterTypeTrait { typedef void IterType; };
-template<> struct SkipIndexDatumIterTypeTrait<ObPodFix2dArray<ObDatum, 1 << 20, common::OB_MALLOC_NORMAL_BLOCK_SIZE>> { typedef ObColumnDatumIter IterType; };
-template<> struct SkipIndexDatumIterTypeTrait<ObEncodingHashTable> { typedef ObEncodingHashTableDatumIter IterType; };
-
-template<typename IterParamType>
-int ObSkipIndexDataAggregator::do_col_agg(const int64_t agg_idx, const IterParamType &iter_param)
-{
-  int ret = OB_SUCCESS;
-  typedef typename SkipIndexDatumIterTypeTrait<IterParamType>::IterType DatumIterType;
-  DatumIterType datum_iter(iter_param);
-  if (OB_FAIL(col_aggs_.at(agg_idx)->eval(datum_iter))) {
-  }
-  return ret;
-}
-
 /* ------------------------------------ObAggregateInfo-------------------------------------*/
 ObAggregateInfo::ObAggregateInfo()
   : row_count_(0), row_count_delta_(0), max_merged_trans_version_(0), macro_block_count_(0),
@@ -1836,27 +1529,6 @@ int ObIndexBlockAggregator::get_index_agg_result(ObIndexBlockRowDesc &row_desc)
              && OB_FAIL(skip_index_aggregator_.get_aggregated_row(row_desc.aggregated_row_))) {
   } else {
     aggregate_info_.get_agg_result(row_desc);
-  }
-  return ret;
-}
-
-int ObIndexBlockAggregator::get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info,
-                                                   ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  const ObSkipIndexAggResult *agg_row = nullptr;
-  index_row_agg_info.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (need_data_aggregate()) {
-    if (OB_FAIL(skip_index_aggregator_.get_aggregated_row(agg_row))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.init(agg_row->get_agg_col_cnt(), allocator))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.deep_copy(*agg_row, allocator))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    index_row_agg_info.aggregate_info_ = aggregate_info_;
-    index_row_agg_info.need_data_aggregate_ = need_data_aggregate_;
   }
   return ret;
 }

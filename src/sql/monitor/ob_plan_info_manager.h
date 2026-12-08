@@ -16,6 +16,7 @@
  
 #ifndef SRC_OBSERVER_PLAN_INFO_MGR_H_
 #define SRC_OBSERVER_PLAN_INFO_MGR_H_
+#include <atomic>
 #include "lib/allocator/ob_allocator.h"
 #include "lib/container/ob_iarray.h"
 
@@ -113,19 +114,35 @@ struct ObLogicalPlanHead
   PlanItemPos *plan_item_pos_;    //operator data position in buffer
 };
 
+struct ObExecFeedbackNode;
+
 struct ObLogicalPlanRawData
 {
   ObLogicalPlanRawData();
-  virtual ~ObLogicalPlanRawData();
   void reset();
   bool is_valid() const;
   int compress_logical_plan(ObIAllocator &allocator, ObIArray<ObSqlPlanItem*> &plan_items);
-  int uncompress_logical_plan(ObIAllocator &allocator, ObIArray<ObSqlPlanItem*> &plan_items);
+  int uncompress_logical_plan(ObIAllocator &allocator, ObIArray<ObSqlPlanItem*> &plan_items) const;
+  int record_feedback(ObIAllocator &allocator, const ObIArray<ObExecFeedbackNode> &nodes);
   char *logical_plan_;        //serialize and compress data
   int64_t logical_plan_len_;  //compress data length
   //uncompress data length, used for uncompress function
   //if values is -1, logical plan not be compressed
-  int64_t uncompress_len_;    
+  int64_t uncompress_len_;
+  int64_t plan_item_count_;
+
+private:
+  struct OperatorFeedback
+  {
+    int64_t row_count_;
+    int64_t elapsed_time_;
+    int64_t db_time_;
+    int64_t block_time_;
+    int32_t op_id_;
+    int32_t worker_count_;
+  };
+
+  std::atomic<const OperatorFeedback *> feedback_;
 };
 
 } // end of namespace sql

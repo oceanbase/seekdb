@@ -1,6 +1,14 @@
 {
   "platforms": {
     "android-arm64-v8a-api26": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-android-arm64-v8a-api26-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "17a66d11504dca93d4d3fd1496a2839bc71948a67ac474f57c1d1c649287e30b"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-android-arm64-v8a-api26-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "a00059f94dabd56ab39a97fc5e5215ab3487177adac1d1003a5da23ea6642486"
+      },
       "jemalloc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-android-arm64-v8a-api26-20261113T092920%2B0000-4c3512459ecc.tar.gz",
         "sha256": "1c56becb2d54655fdc79f3edf3a78e1ea2705f700481f58d8a9c1c5cc261e9b1"
@@ -19,6 +27,14 @@
       }
     },
     "ios-arm64-device-min18": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-ios-arm64-device-min18-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "6769ccbf835b09b20d8d4df63d2de33360aa42753227948d9cd33c349bf27fff"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-ios-arm64-device-min18-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "128b7ffd9f3fa93c7f2f8db8ac5ad809b0b591b1bdf6dfa7d7c27b25245d0b70"
+      },
       "libcurl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-ios-arm64-device-min18-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
         "sha256": "d25e4d0036e8bbe06060b41c588067f22bf28ff4d0ee77ca70bbbb60c77cf56c"
@@ -33,6 +49,14 @@
       }
     },
     "ios-arm64-simulator-min18": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-ios-arm64-simulator-min18-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "05183332be0a1d75b6153365f44618ed3320333d2fa46170a26b187ac81ed7f0"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-ios-arm64-simulator-min18-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "f78629f8c1ae389e4a4a24ca309b500412a57733992b0c137880e87f3ccde819"
+      },
       "libcurl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-ios-arm64-simulator-min18-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
         "sha256": "016840289d6a03ddc646f8da109220fd9a53d0292fb2424178b19e0eaf6fc40f"
@@ -47,6 +71,14 @@
       }
     },
     "linux-aarch64-glibc217": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-linux-aarch64-glibc217-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "8fa11735a9bd296efd20e5dcb15d8c3a01ccd3be98ad92c0d1e5cf2077f945ce"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-linux-aarch64-glibc217-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "0f1745c1619aea434f10132735e46789e3a1c08e02e94657bd06cfcca62c9bb8"
+      },
       "gcc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/gcc-12.3.0/gcc-12.3.0-bin-linux-aarch64-glibc217-20261123T063139%2B0000-812180f4fe02.tar.gz",
         "sha256": "cc14c38a900696e7cbecf84038b4aa98887f015dfa5e35796dc86c225a5fe9a8"
@@ -58,6 +90,10 @@
       "jemalloc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-linux-aarch64-glibc217-20261113T092920%2B0000-4c3512459ecc.tar.gz",
         "sha256": "80343fd4b97c62c9689007d3229f0ea05f8d062b10136a6f094787e154d678ee"
+      },
+      "libaio": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libaio-0.3.112/libaio-0.3.112-bin-linux-aarch64-glibc217-20261125T094819%2B0000-288530f8bce6.tar.gz",
+        "sha256": "636300c78ff82ad28b3975abdf9a16fc44874a1862835e19f463746c3f1cda2d"
       },
       "libcurl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-linux-aarch64-glibc217-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
@@ -71,6 +107,10 @@
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/ob-sanity-1.0.0/ob-sanity-1.0.0-bin-linux-aarch64-glibc217-20261124T035858%2B0000-6be1041e42be.tar.gz",
         "sha256": "34bb80df4fe905db3eac9f52efac1e7da250634e0f164986034f409f993cad09"
       },
+      "obshell": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/obshell-4.5.1.3/obshell-4.5.1.3-bin-linux-aarch64-glibc217-20261125T091939%2B0000-73a01a73c509.tar.gz",
+        "sha256": "49e4654480d33e525173d471af2b02d4d2c16fd5ca6cc34458d76272e3ed428f"
+      },
       "openssl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/openssl-3.5.9/openssl-3.5.9-bin-linux-aarch64-glibc217-20261120T071231%2B0000-c79e60669ad8.tar.gz",
         "sha256": "4ed1c5b31af2ac66b0fae861f7520e840297b58845b2d7e500b52d948bbdc9ed"
@@ -81,6 +121,14 @@
       }
     },
     "linux-x86_64-glibc217": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-linux-x86_64-glibc217-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "547dd84a450bab7e4d9cd1d22ad2a70f67ee0eb57f37604ca5a809b2b9686aec"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-linux-x86_64-glibc217-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "a9a2b2f6b9c01f4685203a9cdd73d25059d50e536a00fd3ddf9496022ba0584a"
+      },
       "gcc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/gcc-12.3.0/gcc-12.3.0-bin-linux-x86_64-glibc217-20261123T063139%2B0000-812180f4fe02.tar.gz",
         "sha256": "a2a9e2e04457a6dd4d5a17c3ff04bbf38cf37a998266abf29cc713cf45f1bade"
@@ -92,6 +140,10 @@
       "jemalloc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-linux-x86_64-glibc217-20261113T092920%2B0000-4c3512459ecc.tar.gz",
         "sha256": "041ae2dce281770af17c18bec4dbcb3b0524e88366217eca38c0f797c15e64d9"
+      },
+      "libaio": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libaio-0.3.112/libaio-0.3.112-bin-linux-x86_64-glibc217-20261125T094819%2B0000-288530f8bce6.tar.gz",
+        "sha256": "9411e04ce782a0db070c53db8f6827f90f7bfeb302743eec3b1f7f4bbc43858e"
       },
       "libcurl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-linux-x86_64-glibc217-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
@@ -105,6 +157,10 @@
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/ob-sanity-1.0.0/ob-sanity-1.0.0-bin-linux-x86_64-glibc217-20261124T035858%2B0000-6be1041e42be.tar.gz",
         "sha256": "e1fb2435364b10a923eb90f8ce0059f9fbef6605d02e87cea49994715ab0f966"
       },
+      "obshell": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/obshell-4.5.1.3/obshell-4.5.1.3-bin-linux-x86_64-glibc217-20261125T091939%2B0000-73a01a73c509.tar.gz",
+        "sha256": "105a7ea92edce6720f1432eb0cb2f0a4d0780a9011bf0fb21651181fe6660605"
+      },
       "openssl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/openssl-3.5.9/openssl-3.5.9-bin-linux-x86_64-glibc217-20261120T071231%2B0000-c79e60669ad8.tar.gz",
         "sha256": "dc2b745ce912ccff3359c1beb3418111acfcd19d696d4cf269b5965e7cd43d6e"
@@ -115,6 +171,14 @@
       }
     },
     "macos-arm64-min13": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-macos-arm64-min13-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "c8b881cd1a7b2cb83be675bdae96e127dd6c1998c6ac9ab80a9f2555d69a8aae"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-macos-arm64-min13-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "cebfc54757751cdf3732af34eb8705ee45ad951f127ab4f1f29bbe0758f5b679"
+      },
       "jemalloc": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-macos-arm64-min13-20261113T092920%2B0000-4c3512459ecc.tar.gz",
         "sha256": "9acb925380fdb1c326513f1fe2a718cbccefa196bc12cf7e36aaa02d131c3473"
@@ -137,6 +201,14 @@
       }
     },
     "wasm32-emscripten": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-wasm32-emscripten-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "19c0233f5cc21b3b86bb41ccc99f932f376b6835deff39e0580dcc0ff7830fbc"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-wasm32-emscripten-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "d213af833df2d5e5e9b6a7481a1a3093318fba391f189e95ed5f69dcf8403077"
+      },
       "openssl": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/openssl-3.5.9/openssl-3.5.9-bin-wasm32-emscripten-20261120T071231%2B0000-c79e60669ad8.tar.gz",
         "sha256": "8e3983d9e4db79cb93f47fb9ce64f3405f0baaf524b9c5f04f1c52aaff02abe5"
@@ -146,26 +218,38 @@
         "sha256": "bed161ba48217216dea31d3750abc992302457f2e3b69e0b5fd076d3a81ec3a2"
       }
     },
-    "windows-x86_64-md": {
+    "windows-x86_64-mt": {
+      "boost": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/boost-1.74.0/boost-1.74.0-bin-windows-x86_64-mt-20261124T113146%2B0000-68177a7d117d.tar.gz",
+        "sha256": "a3fea352b5e72051ee6721a5443bb82da00dd1ccf3df6413a0918427ec61cb63"
+      },
+      "croaring": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/croaring-3.0.0/croaring-3.0.0-bin-windows-x86_64-mt-20261124T113152%2B0000-68177a7d117d.tar.gz",
+        "sha256": "4ad0e3ccfbfcf5323552707f7481421bc018f5c2acfc078ca12c141a06a00279"
+      },
       "jemalloc": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-windows-x86_64-md-20261114T020301%2B0000-845c8920ddfb.tar.gz",
-        "sha256": "c4613853aabe251fa5abf12dec68bd468cf47551735185f1270ae228bd9cef49"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/jemalloc-5.3.1/jemalloc-5.3.1-bin-windows-x86_64-mt-20261113T092920%2B0000-4c3512459ecc.tar.gz",
+        "sha256": "c11ba1a8e94a15f10f7120cc0b2c04e84a6640f2789afaa40eae5332717c0e92"
       },
       "libcurl": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-windows-x86_64-md-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
-        "sha256": "634e632830e7d4509b3d3b80a638cf93c3ed84a239c791b94dc0a8976c513774"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-windows-x86_64-mt-20261203T062547%2B0000-ad3180169484.tar.gz",
+        "sha256": "8de5edb75fa9162b0180cd0666df2e59b28423133da7676cd2643a8a74e3ca9f"
       },
       "llvm": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/llvm-18.1.8/llvm-18.1.8-bin-windows-x86_64-mt-20261124T030119%2B0000-6be1041e42be.tar.gz",
         "sha256": "31fd132a87c1c52e7ba61a1f8a8952792d209d9a72e273a7f88a40cedeb99cbb"
       },
+      "openssl": {
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/openssl-3.5.9/openssl-3.5.9-bin-windows-x86_64-mt-20261120T071231%2B0000-c79e60669ad8.tar.gz",
+        "sha256": "c544bc6f275338ae28363c285771e90ce561fc94928aa058294114f12ec81b32"
+      },
       "vsag": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-windows-x86_64-md-20261116T070344%2B0000-97588f036a3a.tar.gz",
-        "sha256": "e1f27d782f614caad7a24ae19a2fcb40f64a63405b1ae9ea1cfd427b7c8191aa"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-windows-x86_64-mt-20261116T070344%2B0000-97588f036a3a.tar.gz",
+        "sha256": "43cf2e948723b2c737733d8ddc748595f930cae73b5eb803d510c782a5033c0f"
       },
       "zlib": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/zlib-1.4/zlib-1.4-bin-windows-x86_64-md-20261105-011c485ba4bf.tar.gz",
-        "sha256": "dcb67fdba7ab3c827329bf90f11cdcca57ae5d30fa8482a3804c4b2c1fecd681"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/zlib-1.4/zlib-1.4-bin-windows-x86_64-mt-20261203T062547%2B0000-ad3180169484.tar.gz",
+        "sha256": "03d05edc3dd187191782f6cc411e66df95e90fd45d1e91505db91cc7ea0ae836"
       }
     }
   }

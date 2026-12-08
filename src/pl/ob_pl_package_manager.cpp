@@ -393,45 +393,6 @@ int ObPLPackageManager::load_sys_package(ObMySQLProxy &sql_proxy,
   return ret;
 }
 
-int ObPLPackageManager::load_sys_package(ObMySQLProxy &sql_proxy,
-                                         ObString &package_name,
-                                         bool from_file)
-{
-  int ret = OB_SUCCESS;
-  const ObSysPackageFile *pack_file_info = nullptr;
-
-#define SEARCH_SYSPACK_FILE_BY_NAME(syspack_file_list)                                      \
-  do {                                                                                      \
-    if (pack_file_info == nullptr) {                                                        \
-      int sys_package_count = SIZE_OF_SYSPACK_LST(syspack_file_list);                       \
-      for (int64_t i = 0; OB_SUCC(ret) && i < sys_package_count; ++i) {                     \
-        if (0 == package_name.case_compare(ObString(syspack_file_list[i].package_name))) {  \
-          pack_file_info = &syspack_file_list[i];                                           \
-          break;                                                                            \
-        }                                                                                   \
-      }                                                                                     \
-    }                                                                                       \
-  } while (0)
-
-  {
-    SEARCH_SYSPACK_FILE_BY_NAME(mysql_syspack_file_list);
-    SEARCH_SYSPACK_FILE_BY_NAME(mysql_special_syspack_file_list);
-  }
-#undef SEARCH_SYSPACK_FILE_BY_NAME
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(pack_file_info)) {
-    ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
-    LOG_USER_ERROR(OB_ERR_PACKAGE_DOSE_NOT_EXIST,
-                   "PACKAGE",
-                   ObString("oceanbase").length(), ObString("oceanbase").ptr(),
-                   package_name.length(), package_name.ptr());
-  } else {
-    OZ (load_sys_package(sql_proxy, *pack_file_info, from_file));
-  }
-  return ret;
-}
-
 int ObPLPackageManager::load_sys_package_list(ObMySQLProxy &sql_proxy,
                                               const ObSysPackageFile *sys_package_list,
                                               int sys_package_count,
@@ -743,30 +704,6 @@ int ObPLPackageManager::get_package_cursor(const ObPLResolveCtx &resolve_ctx,
     OZ (package_body->get_cursor(
       cursor->get_package_id(), cursor->get_routine_id(), cursor->get_index(), cursor));
   }
-  return ret;
-}
-
-int ObPLPackageManager::get_package_condition(const ObPLResolveCtx &resolve_ctx,
-                                              uint64_t package_id,
-                                              const ObString &condition_name,
-                                              const ObPLCondition *&value)
-{
-  int ret = OB_SUCCESS;
-  ObPLPackage *package_spec = NULL;
-  ObPLPackage *package_body = NULL;
-  ObPLPackage *tmp_package = NULL;
-  value = NULL;
-  CK (package_id != OB_INVALID_ID);
-  CK (!condition_name.empty());
-  OZ (get_cached_package(resolve_ctx, package_id, package_spec, package_body, true));
-  OX (tmp_package = (package_spec != NULL && package_spec->get_id() == package_id) ? package_spec :
-    (package_body != NULL && package_body->get_id() == package_id) ? package_body :
-    NULL);
-  if (OB_SUCC(ret) && OB_ISNULL(tmp_package)) {
-    ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
-  }
-  CK (OB_NOT_NULL(tmp_package));
-  OZ (tmp_package->get_condition(condition_name, value));
   return ret;
 }
 
@@ -1473,27 +1410,6 @@ int ObPLPackageManager::get_package_from_plan_cache(const ObPLResolveCtx &resolv
         }
       }
     //}
-  }
-  return ret;
-}
-
-int ObPLPackageManager::destory_package_state(sql::ObSQLSessionInfo &session_info, uint64_t package_id)
-{
-  int ret = OB_SUCCESS;
-  ObPLPackageState *package_state;
-  if (OB_FAIL(session_info.get_package_state(package_id, package_state))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else if (OB_ISNULL(package_state)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(session_info.del_package_state(package_id))) {
-  } else {
-    package_state->reset(&session_info);
-    package_state->~ObPLPackageState();
-    session_info.get_package_allocator().free(package_state);
-    package_state = NULL;
   }
   return ret;
 }

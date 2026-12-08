@@ -397,6 +397,11 @@ struct ObCharsetInfo
 };
 
 
+static inline bool ob_is_ascii_whitespace(char c)
+{
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
 #define	ob_isascii(c)	(0 == ((c) & ~0177))
 #define	ob_toascii(c)	((c) & 0177)
 #define ob_tocntrl(c)	((c) & 31)

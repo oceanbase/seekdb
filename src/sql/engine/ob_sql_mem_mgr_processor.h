@@ -20,7 +20,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql_memory_manager.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 
 namespace oceanbase {
 namespace sql {
@@ -104,6 +103,8 @@ public:
 
   double get_data_ratio() const { return profile_.data_ratio_; }
   void set_data_ratio(double ratio) { profile_.data_ratio_ = ratio; }
+
+  static int init_work_area_context(lib::MemoryContext &context, const lib::ObLabel &label);
 
   void unregister_profile();
   void set_default_usable_mem_size(int64_t max_usable_mem_size)
@@ -196,20 +197,14 @@ private:
   {
     if (0 != delta) {
       ATOMIC_FAA(&profile_.profile_total_used_, delta);
-      if (OB_NOT_NULL(sql_mem_mgr_) && profile_.is_registered()) {
-        sql_mem_mgr_->adjust_active_profile_used(delta);
-      }
     }
   }
   void release_memory_accounting()
   {
     const int64_t data_used = ATOMIC_TAS(&profile_.profile_data_used_, 0);
-    const int64_t total_used = ATOMIC_TAS(&profile_.profile_total_used_, 0);
+    ATOMIC_STORE(&profile_.profile_total_used_, 0);
     if (data_used > 0 && OB_NOT_NULL(mem_callback_)) {
       mem_callback_->free(data_used);
-    }
-    if (0 != total_used && OB_NOT_NULL(sql_mem_mgr_) && profile_.is_registered()) {
-      sql_mem_mgr_->adjust_active_profile_used(-total_used);
     }
     mem_callback_ = nullptr;
     sql_mem_mgr_ = nullptr;

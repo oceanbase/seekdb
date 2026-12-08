@@ -1662,170 +1662,6 @@ int ObNumber::round_scale_v3_(const int64_t scale, const bool using_floating_sca
   return ret;
 }
 
-int ObNumber::round_precision(const int64_t precision)
-{
-  static const uint64_t ROUND_POWS[] = {
-      1000000000,
-      100000000,
-      10000000,
-      1000000,
-      100000,
-      10000,
-      1000,
-      100,
-      10,
-      1000000000,
-  };
-
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(precision < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("precision is neg, it should not happened", KPC(this), K(precision));
-  } else if (is_zero()) {
-    //do nothing
-  } else {
-    const int64_t digit_0_len = get_digit_len_v2(digits_[0]);
-    const int64_t expr_value = get_decode_exp(d_);
-    //xxx_length means xx digit array length
-    const int64_t integer_length = (expr_value >= 0 ? (expr_value + 1) : 0);
-    //e.g. 1,000000000,000000000,   digits=[1], expr_value=2, len_=1, integer_length=3, valid_integer_length=1
-    const int64_t valid_integer_length = (d_.len_ > integer_length ? integer_length : d_.len_);
-    //xxx_count means xx digit count
-    const int64_t integer_count = (valid_integer_length > 0 ? (digit_0_len + (integer_length - 1) * DIGIT_LEN) : 0);
-
-    //len_ > integer_length means have decimal
-    const int64_t valid_decimal_length = (d_.len_ > integer_length ? (d_.len_ - integer_length) : 0);
-    //e.g. 0.000000000 000000001, digits=[1], expr_value=-2, len_=1, decimal_length=2, valid_decimal_length=1
-    const int64_t decimal_length = valid_decimal_length + ((0 == integer_length) ? (0 - expr_value - 1) : 0);
-
-    const int64_t decimal_prefix_zero_count = ((0 == integer_length) ? (0 - expr_value - 1 + DIGIT_LEN - digit_0_len) : 0);
-    int64_t decimal_non_zero_count = 0;
-    int64_t tail_decimal_zero_count = 0;
-    if (valid_decimal_length > 0) {
-      remove_back_zero(digits_[d_.len_ - 1], tail_decimal_zero_count);
-      decimal_non_zero_count = (DIGIT_LEN * valid_decimal_length
-          - (0 == integer_length ? (DIGIT_LEN - digit_0_len) : 0)
-          - tail_decimal_zero_count);
-    }
-    const int64_t decimal_count = decimal_length * DIGIT_LEN - tail_decimal_zero_count;
-    int64_t floating_scale = 0;
-    if (integer_count > 0) {
-      floating_scale = precision + 1 - integer_count;
-    } else {
-      floating_scale = (precision + 1) + (decimal_count - decimal_non_zero_count);
-    }
-
-
-
-    int32_t digit_id = OB_INVALID_INDEX;
-    int32_t pow_id = OB_INVALID_INDEX;
-    if (floating_scale > 0) {
-      //round decimal
-      const int64_t round_length = floating_scale / DIGIT_LEN;
-      if (round_length >= decimal_length) {
-        // do nothing
-//        LOG_DEBUG("with no round", K(decimal_length), K(round_length), K(valid_decimal_length));
-      } else if (decimal_length > valid_decimal_length
-                 && round_length < (decimal_length - valid_decimal_length)) {
-        //e.g. value = 0.000000000 000000000 000000001 000000002, digits=[1,2], expr_value=-3, len_=2,
-        //     decimal_length=4, valid_decimal_length=2
-        //round(value, 8), round(value, 9), round(value, 17)
-        set_zero();
-      } else {
-        //e.g. value = 1.000000000 000000000 000000001 000000002, digits=[1,0,0,1,2], expr_value=0, len_=5,
-        //     decimal_length=4, valid_decimal_length=4
-        const int64_t round = floating_scale - round_length * DIGIT_LEN;
-        d_.len_ -= (decimal_length - (round_length + 1));
-        digit_id = d_.len_ - 1;
-        pow_id = round;
-      }
-    } else if (floating_scale < 0) {
-      floating_scale = 0 - floating_scale;
-      const int64_t round_length = floating_scale / DIGIT_LEN;
-      const int64_t round = floating_scale - round_length * DIGIT_LEN;
-      int64_t round_integer_length = round_length + (0 == round ? 0 : 1);
-      if (integer_length < round_integer_length) {
-        set_zero();
-      } else if (integer_length > valid_integer_length
-                 && round_integer_length <= (integer_length - valid_integer_length)) {
-        //e.g. 123,000000456, 000000000,000000000,
-        //     digits=[123, 456], expr_value=3, len_=2, integer_length=4, valid_integer_length=2
-        //round(value, -8),round(value, -18),
-        //do nothing
-      } else {
-        d_.len_ = integer_length - round_integer_length + 1;
-        digit_id = d_.len_ - 1;
-        pow_id = 9 - round;
-      }
-    } else {
-      if (0 == decimal_length) {
-        //do nothing
-      } else if (valid_integer_length > 0) {
-        d_.len_ = valid_integer_length;
-        digit_id = valid_integer_length;
-        pow_id = 0;
-      } else {
-        uint32_t &digit_round = *(digits_ + 0);
-        if (digit_round >= (BASE / 2) && get_decode_exp(d_) == -1) {
-          set_one();
-        } else {
-          set_zero();
-        }
-      }
-    }
-
-    if (digit_id != OB_INVALID_INDEX && pow_id != OB_INVALID_INDEX) {
-      uint32_t &digit_value = *(digits_ + digit_id);
-      const uint64_t tmp_round_pows = ROUND_POWS[pow_id];
-      const uint32_t residue = digit_value % tmp_round_pows;
-      bool need_normalize = false;
-      if (residue >= tmp_round_pows / 2) {
-        digit_value += (ROUND_POWS[pow_id] - residue);
-        need_normalize = (digit_value == BASE);
-      } else {
-        digit_value -= residue;
-        if (digit_value == 0) {
-          uint32_t *tmp_digit = digits_ + d_.len_ - 1;
-          while (tmp_digit >= digits_ && 0 == *tmp_digit) {
-            --tmp_digit;
-          }
-          if (tmp_digit < digits_) {
-            set_zero();
-          } else {
-            d_.len_ = tmp_digit - digits_ + 1;
-          }
-        }
-      }
-
-      if (need_normalize) {
-        --digit_id;
-        while (digit_id >= 0) {
-          uint32_t &tmp_digit = digits_[digit_id];
-          if (tmp_digit == MAX_VALUED_DIGIT) {
-            --digit_id;
-          } else {
-            ++tmp_digit;
-            break;
-          }
-        }
-        if (digit_id < 0) {
-          digits_[0] = 1;
-          d_.len_ = 1;
-          // check exp overflow ... ?
-          if (NEGATIVE == d_.sign_) {
-            --d_.exp_;
-          } else {
-            ++d_.exp_;
-          }
-        } else {
-          d_.len_ = digit_id + 1;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 
 
 //if number=x.5  number.round_even_number() = nearest even number
@@ -2627,158 +2463,6 @@ int ObNumber::format_v2(
       LOG_ERROR("calc size is too litter", "write_len", pos - orig_pos,
                 K(max_need_size), K(buf_len), KPC(this), K(scale), K(ret));
       OB_ASSERT(pos - orig_pos <= max_need_size);
-    }
-  }
-  return ret;
-}
-
-int ObNumber::to_sci_str_(ObString &num_str, char *buf,
-                          const int64_t buf_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  const int64_t COSNT_BUF_SIZE = 256;
-  char ptr[COSNT_BUF_SIZE];
-  int64_t origin = pos;
-  int64_t str_len = num_str.length();
-  if (OB_UNLIKELY(pos > buf_len || buf_len < 0 || pos < 0 || OB_ISNULL(buf))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(buf_len - pos < SCI_NUMBER_LENGTH || str_len >= COSNT_BUF_SIZE)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMCPY(ptr, num_str.ptr(), str_len);
-    int64_t raw_pos = 0;
-    // exponent part of the str
-    char pow_str[6];
-    int64_t pow_pos = 0;
-    // exponent value
-    int64_t pow_size = 0;
-    bool pre_dot = false;
-    bool is_negative = false;
-    // exponent value str width
-    int64_t width_count = 0;
-    pow_str[pow_pos++] = 'E';
-    pow_str[pow_pos++] = '+';
-    if ('-' == ptr[raw_pos]) {
-      raw_pos++;
-      buf[pos++] = '-';
-      is_negative = true;
-    }
-    if ('.' == ptr[raw_pos]) {
-      raw_pos++;
-      pre_dot = true;
-      pow_str[pow_pos - 1] = '-';
-    }
-    int64_t zero_count = 0;
-    //find the first non-zero number
-    while ('0' == ptr[raw_pos] && raw_pos < str_len) {
-      raw_pos++;
-      zero_count++;
-    }
-    buf[pos++] = ptr[raw_pos++];
-    buf[pos++] = '.';
-    // determine the exponent part and the number part according to
-    // whether a decimal point appears in the front
-    if (pre_dot) {
-      pow_size = zero_count + 1;
-      if (pow_size >= 0 && pow_size <= 9) {
-        width_count = 1;
-      } else if (pow_size >= 10 && pow_size <= 99) {
-        width_count = 2;
-      } else {
-        width_count = 3;
-      }
-      // fill 0 if the sci number is less than 40 bytes
-      while (pos < SCI_NUMBER_LENGTH - width_count - pow_pos + origin) {
-        if (raw_pos >= str_len) {
-          buf[pos++] = '0';
-        } else {
-          buf[pos++] = ptr[raw_pos++];
-        }
-      }
-    } else if (!pre_dot && 0 == zero_count) {
-      int64_t count = 0;
-      // if the number is greater than 10, always need to traverse the number string array
-      // to get the final exponent value. stop traversing when the decimal point appears.
-      // the exponent value will affect the number of bytes
-      for (int64_t i = raw_pos; i < str_len && ptr[i] != '.'; ++i) {
-        count++;
-      }
-      if (count >= 0 && count <= 9) {
-        width_count = 1;
-      } else if (count >= 10 && count <= 99) {
-        width_count = 2;
-      } else {
-        width_count = 3;
-      }
-      while (pos < SCI_NUMBER_LENGTH - pow_pos - width_count + origin) {
-        if (raw_pos >= str_len) {
-          buf[pos++] = '0';
-        } else if ('.' == ptr[raw_pos]) {
-          raw_pos++;
-        } else {
-          buf[pos++] = ptr[raw_pos++];
-        }
-      }
-      pow_size = count;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    // round to the last digit and handle the carry
-    if (OB_SUCC(ret)) {
-      int64_t carry = 0;
-      int64_t carry_pos = pos;
-      // if it is a negative number, need to ignore the leading '-'
-      int64_t digit_start_pos = is_negative ? origin + 1 : origin;
-      if (raw_pos < str_len && ptr[raw_pos] >= '5' && ptr[raw_pos] <= '9') {
-        carry = 1;
-        carry_pos--;
-        while (carry && carry_pos >= digit_start_pos && OB_SUCC(ret)) {
-          if (buf[carry_pos] >= '0' && buf[carry_pos] <= '8') {
-            buf[carry_pos] = (char)((int)buf[carry_pos] + carry);
-            carry = 0;
-            carry_pos--;
-          } else if ('9' == buf[carry_pos]) {
-            carry = 1;
-            buf[carry_pos--] = '0';
-          } else if ('.' == buf[carry_pos]) {
-            carry_pos--;
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-        // if there is a carry in the last digit, move one byte to the right
-        // eg: 10.000000000000000000000000000000000E+1 --> 1.0000000000000000000000000000000000E+2
-        if (1 == carry && digit_start_pos - 1 == carry_pos && OB_SUCC(ret)) {
-          for (int64_t i = pos - 1; i >= digit_start_pos + 1; --i) {
-            if (buf[i - 1] != '.') {
-              buf[i] = buf[i - 1];
-            }
-          }
-          buf[digit_start_pos] = '1';
-          buf[digit_start_pos + 1] = '.';
-          if ('-' == pow_str[1]) {
-            --pow_size;
-          } else {
-            ++pow_size;
-          }
-        }
-      }
-    }
-    // fill exponent part
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(databuff_printf(pow_str, sizeof(pow_str), pow_pos, "%" PRId64 "", pow_size))) {
-      } else {
-        for (int i = 0; i < pow_pos; ++i) {
-          buf[pos++] = pow_str[i];
-        }
-      }
-    }
-    // check pos
-    if (OB_SUCC(ret)) {
-      if (str_len > SCI_NUMBER_LENGTH && pos - origin != SCI_NUMBER_LENGTH) {
-        ret = OB_INVALID_ARGUMENT;
-        buf[pos] = '\0';
-      }
     }
   }
   return ret;
@@ -4419,63 +4103,6 @@ int ObNumber::mul_v3(const ObNumber &other, ObNumber &value, ObIAllocator &alloc
 }
 
 
-//int ObNumber::div_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const
-//{
-//  int ret = OB_SUCCESS;
-//  ObNumber res;
-//  Desc dividend_desc;
-//  Desc divisor_desc;
-//  dividend_desc.desc_ = d_.desc_;
-//  divisor_desc.desc_ = other.d_.desc_;
-//  if (OB_UNLIKELY(other.is_zero())) {
-//    ObCStringHelper helper;
-//    _OB_LOG(ERROR, "[%s] div zero [%s]", helper.convert(*this), helper.convert(other));
-//    ret = OB_DIVISION_BY_ZERO;
-//  } else if (is_zero()) {
-//    res.set_zero();
-//  } else {
-//    ObCalcVector dividend;
-//    ObCalcVector divisor;
-//    int64_t shift = get_extend_length_remainder_(dividend_desc, divisor_desc);
-//    shift = (MAX_STORE_LEN <= shift) ? shift : (MAX_STORE_LEN - shift);
-//    shift += get_decimal_extend_length_(dividend_desc);
-//    exp_shift_(shift, dividend_desc);
-//    if (OB_FAIL(dividend.init(dividend_desc.desc_, digits_))) {
-//      LOG_WARN("fail to assign values", K(ret));
-//    } else if (OB_FAIL(divisor.init(divisor_desc.desc_, other.digits_))) {
-//      LOG_WARN("fail to assign values", K(ret));
-//    } else {
-//      ObCalcVector quotient;
-//      ObCalcVector remainder;
-//      int64_t quotient_size = dividend.size() - divisor.size() + 1;
-//      int64_t remainder_size = divisor.size();
-//      if (OB_FAIL(quotient.ensure(quotient_size))) {
-//        LOG_WARN("quotient.ensure(quotient_size) fails", K(ret));
-//      } else if (OB_FAIL(remainder.ensure(remainder_size))) {
-//        LOG_WARN("remainder.ensure(remainder_size) fails", K(ret));
-//      } else if (OB_FAIL(poly_poly_div(dividend, divisor, quotient, remainder))) {
-//        ObCStringHelper helper;
-//        _OB_LOG(WARN, "[%s] div [%s] fail ret=%d", helper.convert(*this), helper.convert(other), ret);
-//      } else {
-//        Desc res_desc = exp_div_(dividend_desc, divisor_desc);
-//        for (int64_t i = 0; i < quotient.size(); ++i) {
-//          if (0 != quotient.at(i)) {
-//            break;
-//          }
-//          ++shift;
-//        }
-//        exp_shift_(-shift, res_desc);
-//        ret = res.from_v2_(res_desc.desc_, quotient, allocator);
-//      }
-//    }
-//  }
-//  if (OB_SUCC(ret)) {
-//    value = res;
-//  }
-//  _OB_LOG(DEBUG, "div: [%s] / [%s], ret=%d [%s]", this->format(), other.format(), ret, res.format());
-//  return ret;
-//}
-
 int ObNumber::div_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator, const int32_t qscale,
                       const bool do_rounding/*true*/) const
 {
@@ -4638,101 +4265,62 @@ int ObNumber::div_v3(const ObNumber &other, ObNumber &value, ObIAllocator &alloc
 
 //tanh(x)= sinh(x) / cosh(x) = (e^x - e^(-x)) / (e^x + e^(-x))
 
-//int ObNumber::rem_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const
-//{
-//  int ret = OB_SUCCESS;
-//  ObNumber res;
-//  Desc dividend_desc;
-//  Desc divisor_desc;
-//  dividend_desc.desc_ = d_.desc_;
-//  divisor_desc.desc_ = other.d_.desc_;
-//  int cmp_ret = 0;
-//  if (OB_UNLIKELY(other.is_zero())) {
-//    ObCStringHelper helper;
-//    _OB_LOG(ERROR, "[%s] div zero [%s]", helper.convert(*this), helper.convert(other));
-//    ret = OB_DIVISION_BY_ZERO;
-//  } else if (is_zero()) {
-//    res.set_zero();
-//  } else if (0 >= (cmp_ret = abs_compare(other))) {
-//    if (0 == cmp_ret) {
-//      res.set_zero();
-//    } else {
-//      res.from(*this, allocator);
-//    }
-//  } else {
-//    int64_t shift = std::max(get_decimal_extend_length_(dividend_desc),
-//                             get_decimal_extend_length_(divisor_desc));
-//    exp_shift_(shift, dividend_desc);
-//    exp_shift_(shift, divisor_desc);
-//
-//    ObCalcVector dividend;
-//    ObCalcVector divisor;
-//    if (OB_FAIL(dividend.init(dividend_desc.desc_, digits_))) {
-//      LOG_WARN("fail to assign values", K(ret));
-//    } else if (OB_FAIL(divisor.init(divisor_desc.desc_, other.digits_))) {
-//      LOG_WARN("fail to assign values", K(ret));
-//    } else {
-//      ObCalcVector dividend_amplify;
-//      ObCalcVector *dividend_ptr = NULL;
-//      if (dividend.size() < divisor.size()) {
-//        _OB_LOG(WARN, "dividend_size=%lld must not less than divisor_size=%lld", dividend.size(),
-//                divisor.size());
-//        ret = OB_ERR_UNEXPECTED;
-//      } else if (dividend.size() > divisor.size()) {
-//        dividend_ptr = &dividend;
-//      } else {
-//        ObCalcVector divisor_amplify;
-//        if (OB_FAIL(divisor_amplify.ensure(divisor.size() + 1))) {
-//          LOG_WARN("divisor_amplify.ensure() fails", K(ret));
-//        } else if (OB_FAIL(poly_mono_mul(divisor, BASE - 1, divisor_amplify))) {
-//          ObCStringHelper helper;
-//          _OB_LOG(WARN, "[%s] mul [%llu] fail, ret=%d", helper.convert(divisor), BASE - 1, ret);
-//        } else {
-//          int64_t sum_size = std::max(dividend.size(), divisor_amplify.size()) + 1;
-//          if (OB_FAIL(dividend_amplify.ensure(sum_size))) {
-//            LOG_WARN("ensure() fails", K(ret));
-//          } else if (OB_FAIL(poly_poly_add(dividend, divisor_amplify, dividend_amplify))) {
-//            ObCStringHelper helper;
-//            _OB_LOG(WARN, "[%s] add [%s] fail, ret=%d",
-//                    helper.convert(dividend), helper.convert(divisor_amplify), ret);
-//          } else {
-//            dividend_ptr = &dividend_amplify;
-//          }
-//        }
-//      }
-//      if (OB_SUCC(ret)) {
-//        ObCalcVector quotient;
-//        ObCalcVector remainder;
-//        int64_t quotient_size = dividend_ptr->size() - divisor.size() + 1;
-//        int64_t remainder_size = divisor.size();
-//        if (OB_FAIL(quotient.ensure(quotient_size))) {
-//          LOG_WARN("ensure() fails", K(ret));
-//        } else if (OB_FAIL(remainder.ensure(remainder_size))) {
-//          LOG_WARN("ensure() fails", K(ret));
-//        } else if (OB_FAIL(poly_poly_div(*dividend_ptr, divisor, quotient, remainder))) {
-//          ObCStringHelper helper;
-//          _OB_LOG(WARN, "[%s] div [%s] fail ret=%d",
-//                  helper.convert(*dividend_ptr), helper.convert(divisor), ret);
-//        } else {
-//          Desc res_desc = exp_rem_(dividend_desc, divisor_desc);
-//          for (int64_t i = 0; i < remainder.size() - 1; ++i) {
-//            if (0 != remainder.at(i)) {
-//              break;
-//            }
-//            ++shift;
-//          }
-//          exp_shift_(-shift, res_desc);
-//          ret =  res.from_v2_(res_desc.desc_, remainder, allocator);
-//        }
-//      }
-//    }
-//  }
-//  if (OB_SUCC(ret)) {
-//    value = res;
-//  }
-//  _OB_LOG(DEBUG, "[%s] %% [%s], ret=%d [%s]", this->format(), other.format(), ret, res.format());
-//  return ret;
-//}
+template <typename Allocator>
+int ObNumber::calculate_nonzero_remainder(const ObNumber &other, const Desc &dividend_desc,
+    const Desc &divisor_desc, Allocator &allocator, ObNumber &res) const
+{
+  int ret = OB_SUCCESS;
+  ObDivArray dividend, divisor, rem;
+  int32_t dividend_move = d_.len_ - 1;
+  int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
+  int32_t divisor_move = other.d_.len_ - 1;
+  int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
+  dividend_move += std::max(0, dividend_exp - divisor_exp);
+  divisor_move += std::max(0, divisor_exp - dividend_exp);
+
+  dividend.from(digits_, d_.len_, dividend_move + 1);
+  divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
+
+  dividend.rem(divisor, rem);
+
+  if (rem.is_zero()) {
+    res.set_zero();
+  } else {
+    int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
+    uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
+    rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
+    int32_t offset = 0;
+    int32_t sum_len = rem.len_;
+    while (offset < rem.len_ && sum_digits[offset] == 0) {
+      ++offset;
+      --sum_exp;
+      --sum_len;
+    }
+    if (sum_len > OB_MAX_DECIMAL_DIGIT) {
+      sum_len = OB_MAX_DECIMAL_DIGIT;
+    }
+    int32_t end = offset + sum_len - 1;
+    while (sum_digits[end] == 0) {
+      --end;
+      --sum_len;
+    }
+    uint32_t *digit_mem = NULL;
+    Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
+    if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
+      if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
+        res.set_zero();
+        ret = OB_SUCCESS;
+      }
+    } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
+    } else {
+      MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
+      res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
+    }
+  }
+  return ret;
+}
 
 int ObNumber::rem_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const
 {
@@ -4754,57 +4342,7 @@ int ObNumber::rem_v2_(const ObNumber &other, ObNumber &value, IAllocator &alloca
       res.from(*this, allocator);
     }
   } else { // promise : dividend > divisor
-    // remove ObCalcVector
-    ObDivArray dividend, divisor, rem;
-    int32_t dividend_move = d_.len_ - 1;
-    int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
-    int32_t divisor_move = other.d_.len_ - 1;
-    int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
-    dividend_move += std::max(0, dividend_exp - divisor_exp);
-    divisor_move += std::max(0, divisor_exp - dividend_exp);
-
-    dividend.from(digits_, d_.len_, dividend_move + 1);
-    divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
-
-    dividend.rem(divisor, rem);
-
-    if (rem.is_zero()) {
-      res.set_zero();
-    } else {
-      int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
-      uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
-      rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
-      int32_t offset = 0;
-      int32_t sum_len = rem.len_;
-      while (offset < rem.len_ && sum_digits[offset] == 0) {
-        ++offset;
-        --sum_exp;
-        --sum_len;
-      }
-      if (sum_len > OB_MAX_DECIMAL_DIGIT) {
-        sum_len = OB_MAX_DECIMAL_DIGIT;
-//        normalize_digit_(sum_digits + offset, OB_MAX_DECIMAL_DIGIT);
-      }
-      int32_t end = offset + sum_len - 1;
-      while (sum_digits[end] == 0) {
-        --end;
-        --sum_len;
-      }
-      uint32_t *digit_mem = NULL;
-      Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
-      if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
-        if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
-          res.set_zero();
-          ret = OB_SUCCESS;
-        }
-      } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
-      } else {
-        MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
-        res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
-      }
-    }
+    ret = calculate_nonzero_remainder(other, dividend_desc, divisor_desc, allocator, res);
   }
   if (OB_SUCC(ret)) {
     value = res;
@@ -4836,56 +4374,7 @@ int ObNumber::rem_v3(const ObNumber &other, ObNumber &value, ObIAllocator &alloc
       res.deep_copy_v3(*this, allocator);
     }
   } else { // promise : dividend > divisor
-    // remove ObCalcVector
-    ObDivArray dividend, divisor, rem;
-    int32_t dividend_move = d_.len_ - 1;
-    int32_t dividend_exp = get_decode_exp(dividend_desc.desc_) - dividend_move;
-    int32_t divisor_move = other.d_.len_ - 1;
-    int32_t divisor_exp = get_decode_exp(divisor_desc.desc_) - divisor_move;
-    dividend_move += std::max(0, dividend_exp - divisor_exp);
-    divisor_move += std::max(0, divisor_exp - dividend_exp);
-
-    dividend.from(digits_, d_.len_, dividend_move + 1);
-    divisor.from(other.digits_, other.d_.len_, divisor_move + 1);
-
-    dividend.rem(divisor, rem);
-    if (rem.is_zero()) {
-      res.set_zero();
-    } else {
-      int64_t sum_exp = get_decode_exp(divisor_desc.desc_);
-      uint32_t sum_digits[OB_REM_BUFFER_SIZE] = {};
-      rem.get_uint32_digits(sum_digits, OB_REM_BUFFER_SIZE);
-      int32_t offset = 0;
-      int32_t sum_len = rem.len_;
-      while (offset < rem.len_ && sum_digits[offset] == 0) {
-        ++offset;
-        --sum_exp;
-        --sum_len;
-      }
-      if (sum_len > OB_MAX_DECIMAL_DIGIT) {
-        sum_len = OB_MAX_DECIMAL_DIGIT;
-//        normalize_digit_(sum_digits + offset, OB_MAX_DECIMAL_DIGIT);
-      }
-      int32_t end = offset + sum_len - 1;
-      while (sum_digits[end] == 0) {
-        --end;
-        --sum_len;
-      }
-      uint32_t *digit_mem = NULL;
-      Desc sum_desc = exp_rem_(dividend_desc, divisor_desc);
-      if (OB_FAIL(calc_desc_and_check(sum_desc.desc_, sum_exp, (uint8_t)sum_len, sum_desc))) {
-        if (OB_DECIMAL_PRECISION_OVERFLOW == ret) {
-          res.set_zero();
-          ret = OB_SUCCESS;
-        }
-      } else if (OB_ISNULL(digit_mem = (uint32_t *)allocator.alloc(sizeof(uint32_t) * sum_len))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("failed to alloc mem", "size", sizeof(uint32_t) * sum_len, K(ret));
-      } else {
-        MEMCPY(digit_mem, sum_digits + offset, sizeof(uint32_t) * sum_len);
-        res.assign(sum_desc.desc_, (uint32_t*)digit_mem);
-      }
-    }
+    ret = calculate_nonzero_remainder(other, dividend_desc, divisor_desc, allocator, res);
   }
   if (OB_SUCC(ret)) {
     value = res;
@@ -6213,83 +5702,6 @@ int ObNumberBuilder::find_point_(
     }
   }
 
-  return ret;
-}
-
-int ObNumberBuilder::find_point_v2_(
-    const char *str,
-    int64_t &length,
-    int64_t &integer_start,
-    int64_t &integer_end,
-    int64_t &decimal_start,
-    bool &negative,
-    bool &integer_zero,
-    bool &decimal_zero,
-    int &warning)
-{
-  int ret = OB_SUCCESS;
-  int64_t i_integer_start = -2;
-  int64_t dot_idx = -1;
-  bool b_negative = false;
-  bool b_integer_zero = true;
-  bool b_decimal_zero = true;
-  int64_t i = 0;
-  if (OB_ISNULL(str)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_ERROR("the str pointer is null", K(ret));
-  } else {
-    for (i = 0; i < length && isspace(str[i]); ++i);
-    for (; i + 1 < length && isspace(str[length - 1]); --length);
-    if (OB_UNLIKELY(i == length)) {
-      if (0 == i) {
-        ret = OB_INVALID_NUMERIC;
-      } else {
-        //empty string is enabled
-        warning = OB_INVALID_NUMERIC;
-      }
-    } else {
-      if ('-' == str[i]) {
-        b_negative = true;
-        ++i;
-      } else if ('+' == str[i]) {
-        ++i;
-      }
-      if (i == length) {
-        dot_idx = length;
-      } else {
-        const char *dot_pos = static_cast<const char *>(memchr(str + i, '.', length - i));
-        if (NULL == dot_pos) {
-          dot_idx = length;
-          i_integer_start = i;
-          b_integer_zero = false;
-          b_decimal_zero = true;
-        } else {
-          dot_idx = dot_pos - str;
-          i_integer_start = (i == dot_idx) ? -1 : i;
-          //todo can be used
-          b_integer_zero = ((dot_idx == i
-                             || ((dot_idx - i) == static_cast<int64_t>(strspn(str + i, "0"))))
-                            ? true
-                            : false);
-          b_decimal_zero = (((dot_idx == length - 1)
-                              || ((length - 1 - dot_idx) == static_cast<int64_t>(strspn(str + dot_idx + 1, "0"))))
-                            ? true
-                            : false);
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      negative = b_negative;
-      integer_zero = b_integer_zero;
-      decimal_zero = b_decimal_zero;
-      integer_start = i_integer_start;
-      integer_end   = dot_idx - 1;
-      decimal_start = dot_idx + 1;
-//      ObString tmp_str(length, str);
-//      LOG_DEBUG("find v2", K(tmp_str), K(negative), K(integer_zero),
-//          K(decimal_zero), K(integer_start), K(dot_idx), K(i), K(length));
-    }
-  }
   return ret;
 }
 

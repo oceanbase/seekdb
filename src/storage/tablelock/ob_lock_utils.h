@@ -38,31 +38,8 @@ public:
   // please think carefully about circular dependencies before adding inner table into the white list
   static bool in_inner_table_lock_white_list(const uint64_t inner_table_id)
   {
-    bool b_ret = share::OB_FT_DICT_IK_UTF8_TID == inner_table_id
-              || share::OB_FT_STOPWORD_IK_UTF8_TID == inner_table_id
-              || share::OB_FT_QUANTIFIER_IK_UTF8_TID == inner_table_id
-              || share::OB_ALL_AI_MODEL_ENDPOINT_TID == inner_table_id;
-    return b_ret;
+    return share::OB_ALL_AI_MODEL_ENDPOINT_TID == inner_table_id;
   }
-  /*
-   * lock an inner table in the current transaction
-   *
-   * @param[in] trans:           ObMySQLTransaction
-   * @param[in] inner_table_id:  inner table id which you want to lock
-   * @param[in] lock_mode:       table lock mode
-   * @param[in] timeout_us:      lock timeout passed to the table-lock request
-   * @param[in] is_from_sql:     is from sql table_lock can retry
-   * @return
-   * - OB_SUCCESS:               lock inner table successfully
-   * - OB_TRY_LOCK_ROW_CONFLICT: lock conflict
-   * - other:                    lock failed
-   */
-  static int lock_inner_table_in_trans(
-      common::ObMySQLTransaction &trans,
-      const uint64_t inner_table_id,
-      const ObTableLockMode &lock_mode,
-      const int64_t timeout_us,
-      const bool is_from_sql);
 };
 
 } // end namespace tablelock

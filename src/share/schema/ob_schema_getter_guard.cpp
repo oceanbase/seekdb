@@ -1136,11 +1136,21 @@ int ObSchemaGetterGuard::get_column_schema(
 // for readonly
 int ObSchemaGetterGuard::verify_read_only(const ObStmtNeedPrivs &stmt_need_privs)
 {
+  return verify_read_only_impl(stmt_need_privs.need_privs_);
+}
+
+int ObSchemaGetterGuard::verify_read_only(const ObCachedStmtNeedPrivs &stmt_need_privs)
+{
+  return verify_read_only_impl(stmt_need_privs.need_privs_);
+}
+
+template <typename T>
+int ObSchemaGetterGuard::verify_read_only_impl(const ObIArray<T> &need_privs)
+{
   int ret = OB_SUCCESS;
-  const ObStmtNeedPrivs::NeedPrivs &need_privs = stmt_need_privs.need_privs_;
   {
     for (int i = 0; OB_SUCC(ret) && i < need_privs.count(); ++i) {
-      const ObNeedPriv &need_priv = need_privs.at(i);
+      const ObNeedPrivView &need_priv = need_privs.at(i);
       switch (need_priv.priv_level_) {
         case OB_PRIV_USER_LEVEL: {
           //we do not check user priv level only check table and db
@@ -1177,7 +1187,7 @@ int ObSchemaGetterGuard::verify_read_only(const ObStmtNeedPrivs &stmt_need_privs
   return ret;
 }
 
-int ObSchemaGetterGuard::verify_db_read_only(const ObNeedPriv &need_priv)
+int ObSchemaGetterGuard::verify_db_read_only(const ObNeedPrivView &need_priv)
 {
   int ret = OB_SUCCESS;
   const ObString &db_name = need_priv.db_;
@@ -1195,7 +1205,7 @@ int ObSchemaGetterGuard::verify_db_read_only(const ObNeedPriv &need_priv)
   return ret;
 }
 
-int ObSchemaGetterGuard::verify_table_read_only(const ObNeedPriv &need_priv)
+int ObSchemaGetterGuard::verify_table_read_only(const ObNeedPrivView &need_priv)
 {
   int ret = OB_SUCCESS;
   const ObString &db_name = need_priv.db_;
@@ -2641,14 +2651,6 @@ int ObSchemaGetterGuard::get_table_schemas_in_runtime(common::ObIArray<const ObT
 {
   int ret = OB_SUCCESS;
   bool only_view_schema = false;
-  ret = get_table_schemas_in_runtime_(only_view_schema, table_schemas);
-  return ret;
-}
-
-int ObSchemaGetterGuard::get_view_schemas_in_runtime(ObIArray<const ObTableSchema *> &table_schemas)
-{
-  int ret = OB_SUCCESS;
-  bool only_view_schema = true;
   ret = get_table_schemas_in_runtime_(only_view_schema, table_schemas);
   return ret;
 }

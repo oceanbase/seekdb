@@ -288,11 +288,6 @@ private:
       const int64_t main_table_rowkey_size,
       int64_t &total_column_cnt, 
       int64_t &index_column_cnt);
-  static int get_spiv_column_cnt(
-      const ObIndexType index_type,
-      const int64_t main_table_rowkey_size,
-      int64_t &total_column_cnt,
-      int64_t &index_column_cnt);
   static int push_back_rowkey_col(
       ObIArray<const ObColumnSchemaV2 *> &cols,
       const ObTableSchema &data_schema,
@@ -415,10 +410,7 @@ private:
       const ObTableSchema &data_schema,
       const obcall::ObCreateIndexArg *index_arg,
       const ObColumnSchemaV2 *&chunk_col);
-  static int push_back_gen_col(
-      ObIArray<const ObColumnSchemaV2 *> &cols,
-      const ObColumnSchemaV2 *existing_col,
-      ObColumnSchemaV2 *generated_col);
+
   static int generate_vid_column(
       const obcall::ObCreateIndexArg *index_arg,
       const uint64_t col_id,
@@ -479,55 +471,6 @@ private:
       char *col_name_buf,
       const int64_t buf_len,
       int64_t &name_pos);
-  static int construct_type_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_spiv_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos,
-      bool is_dim_col);
-  static int construct_vector_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_scn_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_key_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_data_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_chunk_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
-  static int construct_embedded_vector_col_name(
-      const obcall::ObCreateIndexArg *index_arg,
-      const ObTableSchema &data_schema,
-      char *col_name_buf,
-      const int64_t buf_len,
-      int64_t &name_pos);
   static int adjust_vec_arg(
       obcall::ObCreateIndexArg *index_arg,
       const ObTableSchema &data_schema,
@@ -547,6 +490,13 @@ private:
   static bool is_column_exist(
       const ObTableSchema &index_schema,
       const ObColumnSchemaV2 &col);
+  static int populate_aux_table_columns(
+      const obcall::ObCreateIndexArg &arg,
+      const ObTableSchema &data_schema,
+      ObVectorIndexParam &index_param,
+      ObTableSchema &index_schema,
+      int ret,
+      const char *success_message);
   static int set_part_key_columns(
       const ObTableSchema &data_schema,
       ObTableSchema &index_schema);

@@ -34,7 +34,7 @@ int ObJoinOp::inner_rescan()
   return ObOperator::inner_rescan();
 }
 
-int ObJoinOp::blank_row(const ExprFixedArray &exprs)
+int ObJoinOp::blank_row(const ObExprPtrIArray &exprs)
 {
   int ret = OB_SUCCESS;
   // clear evaluated flag first to make sure expression evaluated with the null values.
@@ -47,7 +47,7 @@ int ObJoinOp::blank_row(const ExprFixedArray &exprs)
   return ret;
 }
 
-void ObJoinOp::blank_row_batch(const ExprFixedArray &exprs, int64_t batch_size)
+void ObJoinOp::blank_row_batch(const ObExprPtrIArray &exprs, int64_t batch_size)
 {
   for (int64_t col_idx = 0; col_idx < exprs.count(); col_idx++) {
     ObExpr *e = exprs.at(col_idx);
@@ -64,7 +64,7 @@ void ObJoinOp::blank_row_batch(const ExprFixedArray &exprs, int64_t batch_size)
   }
 }
 
-void ObJoinOp::blank_row_batch_one(const ExprFixedArray &exprs)
+void ObJoinOp::blank_row_batch_one(const ObExprPtrIArray &exprs)
 {
   clear_datum_eval_flag();
   for (int64_t i = 0; i < exprs.count(); i++) {

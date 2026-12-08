@@ -17,7 +17,11 @@
 #pragma once
 
 #include "common/datum/ob_datum.h"
+#include "query/engine/vector/ob_continuous_base.h"
+#include "query/engine/vector/ob_discrete_base.h"
 #include "query/engine/vector/ob_i_vector.h"
+#include "query/engine/vector/ob_uniform_base.h"
+#include <type_traits>
 #include "common/object/ob_object.h"
 
 namespace oceanbase
@@ -89,6 +93,48 @@ public:
   static int create_vector(const common::ObObjMeta &col_type, bool is_nullable,
                            const int64_t max_batch_size, ObIAllocator &allocator,
                            ObDDLVector *&vector);
+
+protected:
+  template <typename CopyDatums>
+  static decltype(auto) copy_datum_vector(const ObDatumVector &source, CopyDatums copy_datums)
+  {
+    if (source.is_batch()) {
+      return copy_datums(source.datums_, std::false_type{});
+    } else {
+      return copy_datums(source.datums_, std::true_type{});
+    }
+  }
+
+  template <typename CopyVector, typename CopyDatums>
+  static int copy_varlen_vector(ObIVector *src, CopyVector copy_vector, CopyDatums copy_datums)
+  {
+    switch (src->get_format()) {
+      case VEC_CONTINUOUS:
+        return copy_vector(static_cast<ObContinuousBase *>(src));
+      case VEC_DISCRETE:
+        return copy_vector(static_cast<ObDiscreteBase *>(src));
+      case VEC_UNIFORM:
+        return copy_datums(static_cast<ObUniformBase *>(src)->get_datums(), std::false_type{});
+      case VEC_UNIFORM_CONST:
+        return copy_datums(static_cast<ObUniformBase *>(src)->get_datums(), std::true_type{});
+      default:
+        return OB_ERR_UNEXPECTED;
+    }
+  }
+};
+
+template <typename Derived, typename Storage>
+class VarlenDDLVector : public ObDDLVector
+{
+public:
+  int append_batch(int64_t batch_idx, const ObDDLVector &src, int64_t offset, int64_t size) override;
+  int append_batch(int64_t batch_idx, ObIVector *src, int64_t offset, int64_t size) override;
+  int append_batch(int64_t batch_idx, const ObDatumVector &src, int64_t offset, int64_t size) override;
+  int append_selective(int64_t batch_idx, const ObDDLVector &src, const uint16_t *selector, int64_t size) override;
+  int append_selective(int64_t batch_idx, ObIVector *src, const uint16_t *selector, int64_t size) override;
+  int append_selective(int64_t batch_idx, const ObDatumVector &src, const uint16_t *selector, int64_t size) override;
+  int shallow_copy(ObIVector *src, int64_t batch_size) override;
+  int shallow_copy(const ObDatumVector &src, int64_t batch_size) override;
 };
 
 } // namespace storage

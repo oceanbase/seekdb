@@ -159,21 +159,7 @@ int ObArrayBinary::get_data_binary(char *res_buf, int64_t buf_len)
 
 int ObArrayBinary::get_raw_binary(char *res_buf, int64_t buf_len)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(OB_ISNULL(res_buf))) {
-    ret = OB_ERR_UNEXPECTED;
-    OB_LOG(WARN, "res_buf is null", K(ret));
-  } else if (get_raw_binary_len() > buf_len) {
-    ret = OB_ERR_UNEXPECTED;
-    OB_LOG(WARN, "buf len isn't enough", K(ret), K(buf_len));
-  } else {
-    int64_t pos = 0;
-    MEMCPY(res_buf + pos, &length_, sizeof(length_));
-    pos += sizeof(length_);
-    if (OB_FAIL(get_data_binary(res_buf + pos,  buf_len - pos))) {
-    }
-  }
-  return ret;
+  return write_length_prefixed(res_buf, buf_len, length_);
 }
 
 int ObArrayBinary::hash(uint64_t &hash_val) const
@@ -219,18 +205,7 @@ int ObArrayBinary::init()
 
 int ObArrayBinary::init(ObString &raw_data)
 {
-  int ret = OB_SUCCESS;
-  char *raw_str = raw_data.ptr();
-  if (raw_data.length() < sizeof(length_)) {
-    ret = OB_ERR_UNEXPECTED;
-    OB_LOG(WARN, "raw data len is invalid", K(ret), K(raw_data.length()));
-  } else {
-    length_ = *reinterpret_cast<uint32_t *>(raw_str);
-    ObString data_str(raw_data.length() - sizeof(length_), raw_data.ptr() + sizeof(length_));
-    if (OB_FAIL(init(length_, data_str))) {
-    }
-  }
-  return ret;
+  return init_length_prefixed(raw_data, length_);
 }
 
 int ObArrayBinary::init(uint32_t length, ObString &data_binary)

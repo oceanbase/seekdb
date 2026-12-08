@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 #define OCEANBASE_SQL_PLAN_CACHE_OB_PLAN_CACHE_UTIL_
 
+#include "lib/atomic/ob_atomic.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -25,9 +26,11 @@
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_print_utils.h"
 #include "common/object/ob_object.h"
+#include "data_plane/access/ob_tablet_scan.h"
 #include "sql/ob_sql_define.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/parser/parse_node.h"
+#include "sql/syntax.h"
+#include "sql/plan_cache/literal_token.h"
 #include "sql/plan_cache/ob_pre_calc_expr_handler.h"
 #include "sql/das/ob_das_define.h"
 #include "lib/utility/serialization.h"
@@ -59,6 +62,14 @@ class ObPlanCacheCtx;
 class DASRelatedTabletMap;
 
 typedef uint64_t ObCacheObjID;
+
+inline int lift_cached_runtime_schema_version(int64_t &cached_version, const int64_t new_version)
+{
+  if (new_version > cached_version) {
+    ATOMIC_STORE(&cached_version, new_version);
+  }
+  return common::OB_SUCCESS;
+}
 
 #define SERIALIZE_VERSION(arr, allocator, str)\
 do {                                      \
@@ -228,6 +239,9 @@ struct ObPCMemPctConf
   int64_t high_pct_;  // eviction high water mark percentage of plan cache memory limit
   int64_t low_pct_; // eviction low water level percentage of plan cache memory upper limit
 
+  int load_from_global_variables(common::ObIAllocator &alloc);
+  void apply_to(int64_t &mem_limit_pct, int64_t &mem_high_pct, int64_t &mem_low_pct) const;
+
   ObPCMemPctConf() : limit_pct_(common::OB_PLAN_CACHE_PERCENTAGE),
                      high_pct_(common::OB_PLAN_CACHE_EVICT_HIGH_PERCENTAGE),
                      low_pct_(common::OB_PLAN_CACHE_EVICT_LOW_PERCENTAGE)
@@ -246,13 +260,12 @@ enum ParamProperty
 
 struct ObPCParam
 {
-  ParseNode *node_;
-  ParamProperty flag_;
+  const LiteralToken *literal_ = nullptr;
+  int64_t source_offset_ = 0;
+  int64_t sql_position_ = 0;
+  ParamProperty flag_ = INVALID_PARAM;
 
-  ObPCParam() : node_(NULL), flag_(INVALID_PARAM)
-  {
-  }
-  TO_STRING_KV(KP_(node), K_(flag));
+  TO_STRING_KV(KP_(literal), K_(source_offset), K_(sql_position), K_(flag));
 };
 
 struct ObPCParseInfo
@@ -325,81 +338,6 @@ struct ObPCPrivInfo
   }
 };
 
-struct ObOperatorStat
-{
-  int64_t plan_id_;
-  int64_t operation_id_;  //operator_id
-  int64_t execute_times_;        // execution times
-
-  int64_t input_rows_; // accumulated input rows
-  int64_t rescan_times_; // rescan times
-  int64_t output_rows_; //output rows total
-  // Due to modifying stat without locking, the recorded data from the last execution may not belong to a single execution result,
-  // No longer record the execution result of last
-  //int64_t last_input_rows_; //last input rows
-  //int64_t last_rescan_times_; //rescan times
-  //int64_t last_output_rows_; //output rows in last execution
-  // Temporarily not supporting the following statistics items.
-  //int64_t last_cr_buffer_gets_; //last logical read execution count
-  //int64_t cr_buffer_gets_; //cumulative logical read count
-  //int64_t last_disk_reads_; //last physical read count
-  //int64_t disk_reads_; //cumulative physical read count
-  //int64_t last_disk_writes_; //last physical write count
-  //int64_t disk_writes_; //cumulative physical write count
-  //int64_t last_elapsed_time_; //last execution time of this op
-  //int64_t elapsed_time_; //cumulative execution time
-  ObOperatorStat() : plan_id_(-1),
-    operation_id_(-1),
-    execute_times_(0),
-    input_rows_(0),
-    rescan_times_(0),
-    output_rows_(0)
-  {
-  }
-  ObOperatorStat(const ObOperatorStat &other)
-      : plan_id_(other.plan_id_),
-      operation_id_(other.operation_id_),
-      execute_times_(other.execute_times_),
-      input_rows_(other.input_rows_),
-      rescan_times_(other.rescan_times_),
-      output_rows_(other.output_rows_)
-  {
-  }
-  void init()
-  {
-    input_rows_ = 0;
-    rescan_times_ = 0;
-    output_rows_ = 0;
-  }
-  TO_STRING_KV(K_(plan_id),
-               K_(operation_id),
-               K_(execute_times),
-               K_(input_rows),
-               K_(rescan_times),
-               K_(output_rows));
-
-};
-
-struct ObAcsIdxSelRange
-{
-  ObAcsIdxSelRange()
-   : index_name_(),
-     low_bound_sel_(0.0),
-     high_bound_sel_(1.0)
-  { }
-  ObAcsIdxSelRange(const ObAcsIdxSelRange &rhs)
-   : index_name_(rhs.index_name_),
-     low_bound_sel_(rhs.low_bound_sel_),
-     high_bound_sel_(rhs.high_bound_sel_)
-  { }
-  ObString index_name_;
-  double low_bound_sel_;
-  double high_bound_sel_;
-  TO_STRING_KV(K_(index_name),
-               K_(low_bound_sel),
-               K_(high_bound_sel));
-};
-
 struct ObTableScanStat
 {
   ObTableScanStat()
@@ -428,14 +366,7 @@ struct ObTableScanStat
   int64_t block_cache_miss_cnt_;
   void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
   TO_STRING_KV(K_(query_range_row_count),
                K_(indexback_row_count),
@@ -457,8 +388,6 @@ struct ObTableRowCount
   ObTableRowCount() : op_id_(OB_INVALID_ID), row_count_(0) {}
   ObTableRowCount(int64_t op_id, int64_t row_count) : op_id_(op_id), row_count_(row_count) {}
   TO_STRING_KV(K_(op_id), K_(row_count));
-
-  OB_UNIS_VERSION(1);
 };
 
 struct ObVecIndexExecCtx {
@@ -491,8 +420,6 @@ enum ObPlanExpiredStat  {
 
 struct ObPlanStat
 {
-  static const int32_t STMT_MAX_LEN = 4096;
-  static const int32_t MAX_SCAN_STAT_SIZE = 100;
   static const int64_t CACHE_POLICY_UPDATE_INTERVAL = 60 * 1000 * 1000; // 1 min
  // static const int64_t CACHE_POLICY_UPDATE_INTERVAL = 30L * 60 * 1000 * 1000; // 30 min
   static const int64_t CACHE_POLICY_UDPATE_THRESHOLD = (1L << 20) - 1;
@@ -501,11 +428,7 @@ struct ObPlanStat
   static constexpr double ENABLE_ROW_CACHE_THRESHOLD = 0.06;
   static const int64_t ROW_CACHE_GROWTH_SLOPE = common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM / ENABLE_ROW_CACHE_THRESHOLD;
 
-  char exact_mode_sql_id_[common::OB_MAX_SQL_ID_LENGTH + 1]; // sql id for exact mode
-  uint64_t plan_id_;              // plan id
-  //uint64_t hash_;                 // plan hash value
   int64_t  gen_time_;             // plan generated time
-  int64_t  schema_version_;       // plan schema version when generated
   int64_t  last_active_time_;     // plan last hit time
   uint64_t hit_count_;            // plan hit count
   uint64_t mem_used_;             // plan memory size
@@ -513,7 +436,6 @@ struct ObPlanStat
   int64_t  slowest_exec_time_;    // plan execution slowest time
   uint64_t slowest_exec_usec_;    // plan execution slowest usec
   common::ObString stmt_;       //  sql stmt
-  ObPhysicalPlan *plan_;          // used in explain
 
   int64_t execute_times_;        // Execution count under SUCC
   int64_t disk_reads_;           // physical read count
@@ -524,33 +446,19 @@ struct ObPlanStat
   int64_t user_io_wait_time_;     // user io class wait event total wait time, mainly block cache miss
   int64_t rows_processed_;        // return row count
   int64_t elapsed_time_;          // execution time rt
-  int64_t total_process_time_;    // Total process time
   int64_t cpu_time_;              // CPU time, which can currently be obtained by subtracting the total wait time of all wait events from the execution time
   int64_t delayed_px_querys_;    // px query retries after being put back in the queue
   int64_t expected_worker_count_;  // px expected worker count
   int64_t minimal_worker_count_;  // minimal threads required for query
-  int64_t outline_version_;
-  int64_t outline_id_;
   bool is_last_exec_succ_;        // record whether last execute success
   common::ObString sp_info_str_; // record non-parameter constant information
   common::ObString param_infos_;  // record all parameterized parameter data types
-  common::ObString sys_vars_str_;
-  common::ObString config_str_;
   common::ObString raw_sql_; // record the original sql when generating plan
   common::ObCollationType sql_cs_type_;
   // SQL identity retained with the cached plan for diagnostics and outline matching.
   uint64_t  db_id_;
-  common::ObString constructed_sql_;
   common::ObString sql_id_;
   common::ObString format_sql_id_;
-  // ***** for acs
-  bool is_bind_sensitive_;
-  bool is_bind_aware_;
-  char plan_sel_info_str_[STMT_MAX_LEN];
-  int32_t plan_sel_info_str_len_;
-  common::ObSEArray<ObAcsIdxSelRange*, 4> plan_sel_info_array_;
-  ObTableScanStat table_scan_stat_[MAX_SCAN_STAT_SIZE];
-  // ***** for acs end ****
 
   int64_t timeout_count_; // Timeout count
   int64_t ps_stmt_id_;// Prepare stmt id
@@ -570,8 +478,7 @@ struct ObPlanStat
   // Temporary table plan's sessid indicates the corresponding session id, non-temporary table sessid is 0
   uint64_t sessid_;
   // Temporary table names included in the temporary table plan
-  char plan_tmp_tbl_name_str_[STMT_MAX_LEN];
-  int32_t plan_tmp_tbl_name_str_len_;
+  common::ObString plan_tmp_tbl_name_str_;
   // Does plan use jit compiled expression
   // The following fields are used for storing the self-selection of layer cache access policy
   bool enable_bf_cache_; // indicates whether the bloomfilter cache access is enabled
@@ -591,7 +498,6 @@ struct ObPlanStat
 
   // following fields will be used for plan set memory management
   PreCalcExprHandler* pre_cal_expr_handler_; //the handler that pre-calculable expression holds
-  uint64_t plan_hash_value_;
   common::ObString outline_data_;
   common::ObString hints_info_;
   bool hints_all_worked_;
@@ -601,17 +507,13 @@ struct ObPlanStat
 
 
   ObPlanStat()
-    : plan_id_(0),
-      //hash_(0),
-      gen_time_(0),
-      schema_version_(0),
+    : gen_time_(0),
       last_active_time_(0),
       hit_count_(0),
       mem_used_(0),
       slow_count_(0),
       slowest_exec_time_(0),
       slowest_exec_usec_(0),
-      plan_(NULL),
       execute_times_(0),
       disk_reads_(0),
       direct_writes_(0),
@@ -621,23 +523,15 @@ struct ObPlanStat
       user_io_wait_time_(0),
       rows_processed_(0),
       elapsed_time_(0),
-      total_process_time_(0),
       cpu_time_(0),
       delayed_px_querys_(0),
       expected_worker_count_(-1),
       minimal_worker_count_(-1),
-      outline_version_(common::OB_INVALID_VERSION),
-      outline_id_(common::OB_INVALID_ID),
       is_last_exec_succ_(true),
       sql_cs_type_(common::CS_TYPE_INVALID),
       db_id_(common::OB_INVALID_ID),
-      constructed_sql_(),
       sql_id_(),
       format_sql_id_(),
-      is_bind_sensitive_(false),
-      is_bind_aware_(false),
-      plan_sel_info_str_len_(0),
-      plan_sel_info_array_(),
       timeout_count_(0),
       ps_stmt_id_(common::OB_INVALID_ID),
       table_row_count_first_exec_(NULL),
@@ -650,7 +544,7 @@ struct ObPlanStat
       sample_exec_row_count_(0),
       sample_exec_usec_(0),
       sessid_(0),
-      plan_tmp_tbl_name_str_len_(0),
+      plan_tmp_tbl_name_str_(),
       enable_bf_cache_(true),
       enable_fuse_row_cache_(true),
       enable_row_cache_(true),
@@ -666,20 +560,14 @@ struct ObPlanStat
       block_cache_miss_cnt_(0),
       in_row_cache_threshold_(common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM),
       pre_cal_expr_handler_(NULL),
-      plan_hash_value_(0),
       hints_all_worked_(true),
       is_inner_(false),
       is_use_auto_dop_(false),
       vec_index_exec_ctx_()
-{
-  exact_mode_sql_id_[0] = '\0';
-}
+  {}
 
   ObPlanStat(const ObPlanStat &rhs)
-    : plan_id_(rhs.plan_id_),
-      //hash_(rhs.hash_),
-      gen_time_(rhs.gen_time_),
-      schema_version_(rhs.schema_version_),
+    : gen_time_(rhs.gen_time_),
       last_active_time_(rhs.last_active_time_),
       hit_count_(rhs.hit_count_),
       mem_used_(rhs.mem_used_),
@@ -687,7 +575,6 @@ struct ObPlanStat
       slowest_exec_time_(rhs.slowest_exec_time_),
       slowest_exec_usec_(rhs.slowest_exec_usec_),
       stmt_(rhs.stmt_),
-      plan_(rhs.plan_),
       execute_times_(rhs.execute_times_),
       disk_reads_(rhs.disk_reads_),
       direct_writes_(rhs.direct_writes_),
@@ -697,20 +584,13 @@ struct ObPlanStat
       user_io_wait_time_(rhs.user_io_wait_time_),
       rows_processed_(rhs.rows_processed_),
       elapsed_time_(rhs.elapsed_time_),
-      total_process_time_(rhs.total_process_time_),
       cpu_time_(rhs.cpu_time_),
       delayed_px_querys_(rhs.delayed_px_querys_),
       expected_worker_count_(rhs.expected_worker_count_),
       minimal_worker_count_(rhs.minimal_worker_count_),
-      outline_version_(rhs.outline_version_),
-      outline_id_(rhs.outline_id_),
       is_last_exec_succ_(rhs.is_last_exec_succ_),
       sql_cs_type_(rhs.sql_cs_type_),
       db_id_(rhs.db_id_),
-      is_bind_sensitive_(rhs.is_bind_sensitive_),
-      is_bind_aware_(rhs.is_bind_aware_),
-      plan_sel_info_str_len_(rhs.plan_sel_info_str_len_),
-      plan_sel_info_array_(rhs.plan_sel_info_array_),
       timeout_count_(rhs.timeout_count_),
       ps_stmt_id_(rhs.ps_stmt_id_),
       table_row_count_first_exec_(NULL),
@@ -723,7 +603,7 @@ struct ObPlanStat
       sample_exec_row_count_(rhs.sample_exec_row_count_),
       sample_exec_usec_(rhs.sample_exec_usec_),
       sessid_(rhs.sessid_),
-      plan_tmp_tbl_name_str_len_(rhs.plan_tmp_tbl_name_str_len_),
+      plan_tmp_tbl_name_str_(rhs.plan_tmp_tbl_name_str_),
       enable_bf_cache_(rhs.enable_bf_cache_),
       enable_fuse_row_cache_(rhs.enable_fuse_row_cache_),
       enable_row_cache_(rhs.enable_row_cache_),
@@ -739,47 +619,12 @@ struct ObPlanStat
       block_cache_miss_cnt_(rhs.block_cache_miss_cnt_),
       in_row_cache_threshold_(rhs.in_row_cache_threshold_),
       pre_cal_expr_handler_(rhs.pre_cal_expr_handler_),
-      plan_hash_value_(rhs.plan_hash_value_),
       hints_all_worked_(rhs.hints_all_worked_),
       is_inner_(rhs.is_inner_),
       is_use_auto_dop_(rhs.is_use_auto_dop_),
       vec_index_exec_ctx_(rhs.vec_index_exec_ctx_)
-  {
-    exact_mode_sql_id_[0] = '\0';
-    MEMCPY(plan_sel_info_str_, rhs.plan_sel_info_str_, rhs.plan_sel_info_str_len_);
-    MEMCPY(table_scan_stat_, rhs.table_scan_stat_, sizeof(rhs.table_scan_stat_));
-    MEMCPY(plan_tmp_tbl_name_str_, rhs.plan_tmp_tbl_name_str_, rhs.plan_tmp_tbl_name_str_len_);
-  }
+  {}
 
-  int to_str_acs_sel_info()
-  {
-   int ret = OB_SUCCESS;
-   int64_t pos = 0;
-   for (int64_t i = 0; OB_SUCC(ret) && i < plan_sel_info_array_.count(); i++) {
-     if (OB_ISNULL(plan_sel_info_array_.at(i))) {
-       ret = OB_ERR_UNEXPECTED;
-       SQL_PC_LOG(WARN, "null plan sel info", K(ret));
-     } else if (OB_ISNULL(plan_sel_info_str_)) {
-       ret = OB_ERR_UNEXPECTED;
-       SQL_PC_LOG(WARN, "null plan sel info str", K(ret));
-     } else if (OB_FAIL(databuff_printf(plan_sel_info_str_, STMT_MAX_LEN, pos, "{%.*s%s%f%s%f%s}",
-                                        plan_sel_info_array_.at(i)->index_name_.length(),
-                                        plan_sel_info_array_.at(i)->index_name_.ptr(), "[",
-                                        plan_sel_info_array_.at(i)->low_bound_sel_, ",",
-                                        plan_sel_info_array_.at(i)->high_bound_sel_, "]"))) {
-       if (OB_SIZE_OVERFLOW == ret) {
-         ret = OB_SUCCESS;
-         break;
-       } else {
-         SQL_PC_LOG(WARN, "failed to write plan sel info", K(plan_sel_info_array_.at(i)), K(ret));
-       }
-     }
-   }
-   if (OB_SUCC(ret)) {
-     plan_sel_info_str_len_ = static_cast<int32_t>(pos);
-   }
-   return ret;
-  }
   // Include the execution count of timeout and SUCC
   int64_t get_execute_count()
   {
@@ -843,11 +688,9 @@ struct ObPlanStat
   /* XXX: support printing maxium 30 class members.
    * if you want to print more members, remove some first
    */
-  TO_STRING_KV(K_(plan_id),
-               "sql_text", stmt_,
+  TO_STRING_KV("sql_text", stmt_,
                K_(raw_sql),
                K_(gen_time),
-               K_(schema_version),
                K_(last_active_time),
                K_(hit_count),
                K_(mem_used),
@@ -864,14 +707,9 @@ struct ObPlanStat
                K_(rows_processed),
                K_(elapsed_time),
                K_(cpu_time),
-               K_(outline_version),
-               K_(outline_id),
                K_(is_last_exec_succ),
-               K_(is_bind_sensitive),
-               K_(is_bind_aware),
                K_(is_last_exec_succ),
                K_(timeout_count),
-               K_(plan_hash_value),
                K_(hints_all_worked),
                K_(vec_index_exec_ctx));
 };
@@ -972,7 +810,6 @@ public:
     is_strict_defensive_check_(true),
     px_join_skew_minfreq_(30),
     enable_spf_batch_rescan_(false),
-    enable_distributed_das_scan_(false),
     enable_das_batch_rescan_flag_(0),
     enable_var_assign_use_das_(false),
     enable_das_keep_order_(false),
@@ -983,7 +820,6 @@ public:
     hash_rollup_policy_(0),
     ndv_runtime_bloom_filter_size_(false),
     enable_topn_runtime_filter_(false),
-    enable_px_task_rebalance_(false),
     min_const_integer_precision_(1),
     cluster_config_version_(-1),
     runtime_config_version_(-1)
@@ -1023,7 +859,6 @@ public:
   bool is_strict_defensive_check_;
   int8_t px_join_skew_minfreq_;
   bool enable_spf_batch_rescan_;
-  bool enable_distributed_das_scan_;
   int64_t enable_das_batch_rescan_flag_;
   bool enable_var_assign_use_das_;
   bool enable_das_keep_order_;
@@ -1034,7 +869,6 @@ public:
   int hash_rollup_policy_;
   bool ndv_runtime_bloom_filter_size_;
   bool enable_topn_runtime_filter_;
-  bool enable_px_task_rebalance_;
   int8_t min_const_integer_precision_;
 
 private:

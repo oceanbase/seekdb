@@ -357,37 +357,8 @@ int ObPlanSet::match_multi_stmt_info(const ParamStore &params,
   }
   return ret;
 }
-// Determine whether all parameters in the same column across multiple groups are true/false, and return the first parameter that is true/false
-
-/*//Determine if each obj in the array parameter of param store is always true/false*/
-//int ObPlanSet::check_array_bind_same_bool_param(const Ob2DArray<ObParamInfo,
-                                                //OB_MALLOC_BIG_BLOCK_SIZE,
-                                                //ObWrapperAllocator, false> &param_infos,
-                                                //const ParamStore &param_store,
-                                                //bool &same_bool_param)
-//{
-  //int ret = OB_SUCCESS;
-  //bool first_val = false;
-  //same_bool_param = true;
-  //for (int64_t i = 0; OB_SUCC(ret) && same_bool_param && i < param_store.count(); ++i) {
-    //if (param_infos.at(i).flag_.need_to_check_bool_value_
-        //&& param_store.at(i).is_ext()) {
-      ////Check the result of each group of parameters is true/false
-      //if (OB_FAIL(check_vector_param_same_bool(param_store.at(i),
-                                               //first_val,
-                                               //same_bool_param))) {
-        //LOG_WARN("fail to check vector param same bool", K(ret));
-      //}
-    //}
-  //} //for end
-
-  //return ret;
-/*}*/
-
 //used for add plan
-int ObPlanSet::match_params_info(const Ob2DArray<ObParamInfo,
-                                         OB_MALLOC_BIG_BLOCK_SIZE,
-                                         ObWrapperAllocator, false> &infos,
+int ObPlanSet::match_params_info(const ObIArray<ObParamInfo> &infos,
                                  const ObPlanCacheCtx &pc_ctx,
                                  bool &is_same)
 {
@@ -566,10 +537,10 @@ int ObPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
     //add param info
     params_info_.reset();
     if (OB_FAIL(init_pre_calc_exprs(plan, pc_alloc_))) {
-    } else if (OB_FAIL(params_info_.reserve(plan.get_params_info().count()))) {
+    } else if (OB_FAIL(params_info_.reserve(pc_ctx.compiled_param_infos_.count()))) {
     }
-    for (int64_t i = 0; OB_SUCC(ret) && i < plan.get_params_info().count(); ++i) {
-      if (OB_FAIL(params_info_.push_back(plan.get_params_info().at(i)))) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < pc_ctx.compiled_param_infos_.count(); ++i) {
+      if (OB_FAIL(params_info_.push_back(pc_ctx.compiled_param_infos_.at(i)))) {
       }
     }
     need_match_all_params_ = sql_ctx.need_match_all_params_;
@@ -1048,17 +1019,8 @@ int ObSqlPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
   } else if (OB_ISNULL(pc_malloc_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObPlanSet::init_new_set(pc_ctx, plan, pc_malloc_))) {
-  } else if (OB_FAIL(table_access_plans_.prepare_allocate_and_keep_count(sql_ctx.get_partition_info_count(),
-                                                        *plan_cache_value_->get_pcv_set()->get_allocator()))) {
   } else if (OB_FAIL(dist_plans_.init(this))) {
   } else {
-    //if (pc_ctx.sql_ctx_.multi_stmt_rowkey_pos_.empty()) {
-      //for (int64_t i = 0; i < plan.get_params_info().count(); ++i) {
-        //if (ObExtendType == plan.get_params_info().at(i).type_) {
-          //has_array_binding_ = true;
-        //}
-      //}
-    //}
     for (int64_t i = 0; !is_contain_virtual_table_ && i < plan.get_dependency_table().count(); i++) {
       const ObSchemaObjVersion &schema_obj = plan.get_dependency_table().at(i);
       if (TABLE_SCHEMA == schema_obj.get_schema_type()
@@ -1074,7 +1036,6 @@ int ObSqlPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
     } // for end
   }
 
-  bool has_index_access_plan = false;
   if (OB_FAIL(ret)) {
     // do nothing
   } else if (NS_CRSR != plan.get_ns()) {
@@ -1082,24 +1043,8 @@ int ObSqlPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
   } else {
     const ObPhysicalPlan &sql_plan = dynamic_cast<const ObPhysicalPlan &>(plan);
     enable_inner_part_parallel_exec_ = sql_plan.get_px_dop() > 1;
-    has_index_access_plan = sql_plan.has_index_access_plan();
   }
-  if (OB_SUCC(ret) && (!has_index_access_plan || is_multi_stmt_plan())) {
-    const ObTablePartitionInfoArray &partition_infos = sql_ctx.get_partition_infos();
-    int64_t N = partition_infos.count();
-    //copy table access
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-      if (NULL == partition_infos.at(i)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(table_access_plans_.push_back(partition_infos.at(i)->get_table_access_plan()))) {
-      } else if (is_all_non_partition_
-                 && partition_infos.at(i)->get_table_access_plan().is_partitioned()) {
-        is_all_non_partition_ = false;
-      }
-    } // for end
-  }
-
- return ret;
+  return ret;
 }
 
 int ObSqlPlanSet::select_plan(ObPlanCacheCtx &pc_ctx, ObPlanCacheObject *&cache_obj)
@@ -1245,13 +1190,11 @@ int64_t ObSqlPlanSet::get_mem_size()
 
 void ObSqlPlanSet::reset()
 {
-  is_all_non_partition_ = true;
   need_try_plan_ = 0;
   //has_array_binding_ = false;
   is_contain_virtual_table_ = false;
   is_contain_inner_table_ = false;
   enable_inner_part_parallel_exec_ = false;
-  table_access_plans_.reset();
   if (OB_ISNULL(plan_cache_value_)
       || OB_ISNULL(plan_cache_value_->get_pc_alloc())) {
     //do nothing
@@ -1259,7 +1202,6 @@ void ObSqlPlanSet::reset()
   }
   array_binding_plan_ = NULL;
   direct_local_plan_ = NULL;
-  local_plans_.reset();
   dist_plans_.reset();
   //partition_key_.reset();
   ObPlanSet::reset();
@@ -1391,13 +1333,10 @@ ObPhysicalPlan *ObSqlPlanSet::get_local_plan()
 int ObSqlPlanSet::add_local_plan(ObPhysicalPlan &plan)
 {
   int ret = OB_SUCCESS;
-  if (local_plans_.count() != 0) {
+  if (direct_local_plan_ != nullptr) {
     ret = OB_SQL_PC_PLAN_DUPLICATE;
   } else {
     direct_local_plan_ = &plan;
-    if (OB_FAIL(local_plans_.push_back(&plan))) {
-      direct_local_plan_ = nullptr;
-    }
   }
   return ret;
 }
@@ -1405,13 +1344,7 @@ int ObSqlPlanSet::add_local_plan(ObPhysicalPlan &plan)
 
 int64_t ObSqlPlanSet::get_local_plan_mem_size()
 {
-  int64_t mem_size = 0;
-  for (int64_t i = 0; i < local_plans_.count(); ++i) {
-    if (nullptr != local_plans_.at(i)) {
-      mem_size += local_plans_.at(i)->get_mem_size();
-    }
-  }
-  return mem_size;
+  return direct_local_plan_ == nullptr ? 0 : direct_local_plan_->get_mem_size();
 }
 
 

@@ -79,6 +79,9 @@ int ObExprFuncPartHashBase::calc_value_for_mysql(const T &input, T &output,
   return ret;
 }
 
+template int ObExprFuncPartHashBase::calc_value_for_mysql<ObObj>(
+    const ObObj &input, ObObj &output, ObObjType input_type);
+
 ObExprFuncPartHash::ObExprFuncPartHash(ObIAllocator &alloc)
     : ObExprFuncPartHashBase(alloc, T_FUN_SYS_PART_HASH, N_PART_HASH, MORE_THAN_ZERO, NOT_ROW_DIMENSION)
 {
@@ -111,60 +114,6 @@ int ObExprFuncPartHash::calc_result_typeN(ObExprResType &type,
     type.set_int();
     type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObIntType].precision_);
     type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
-  }
-  return ret;
-}
-
-int ObExprFuncPartHash::calc_hash_value_with_seed(const ObObj &obj, int64_t seed, uint64_t &res)
-{
-  int ret = OB_SUCCESS;
-  ObObjType type = obj.get_type();
-  // Fixed-length types need to remove trailing spaces, see
-  if (ObCharType == type) {
-    ObObj obj_trimmed;
-    int32_t val_len = obj.get_val_len();
-    const char* obj1_str = obj.get_string_ptr();
-    char* real_end = NULL;
-    // Keep partition hash stable by trimming fixed-length character padding.
-    if (OB_FAIL(common::ObCharset::trim_end_of_str(obj1_str, val_len, real_end,
-                                                   ObCharset::charset_type_by_coll(obj.get_collation_type())))){
-    } else if (OB_ISNULL(real_end)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      val_len = real_end - obj1_str;
-      if (val_len < 0) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("unexpected length", K(val_len));
-      } else {
-        obj_trimmed.set_collation_type(obj.get_collation_type());
-        obj_trimmed.set_string(ObCharType, obj.get_string_ptr(), val_len);
-        if (OB_FAIL(obj_trimmed.hash_murmur(res, seed))) {
-        }
-      }
-    }
-  } else if (obj.is_decimal_int()) {
-    ret = wide::PartitionHash<ObMurmurHash, ObObj>::calculate(obj, seed, res);
-  } else {
-    if (OB_FAIL(obj.hash_murmur(res, seed))) {
-    }
-  }
-  return ret;
-}
-int ObExprFuncPartHash::calc_value(
-    ObExprCtx &expr_ctx,
-    const ObObj *objs_stack,
-    int64_t param_num,
-    ObObj &result)
-{
-  int ret = OB_SUCCESS;
-  //DO not change this function's result.
-  //This will influence data.
-  //If you need to do, remember TableAccessPlan has the same code!!!
-  // mysql mode only allows one parameter, syntax already restricts
-  if (OB_ISNULL(objs_stack) || 1 != param_num) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = calc_value_for_mysql(objs_stack[0], result, objs_stack[0].get_type());
   }
   return ret;
 }

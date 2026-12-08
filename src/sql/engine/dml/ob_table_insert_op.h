@@ -82,7 +82,6 @@ protected:
   virtual int inner_rescan() override;
   virtual int inner_close() override;
 protected:
-  int inner_open_with_das();
   int insert_row_to_das();
   virtual int write_row_to_das_buffer() override;
   virtual int write_rows_post_proc(int last_errno) override;

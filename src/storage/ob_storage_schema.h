@@ -126,7 +126,6 @@ public:
       const int64_t data_len,
       int64_t &pos);
   int64_t get_serialize_size() const;
-  void update_column_cnt(const int64_t input_col_cnt);
 
   // for new mds
   int assign(common::ObIAllocator &allocator, const ObStorageSchema &other);
@@ -205,10 +204,8 @@ private:
   template <typename T>
   int serialize_schema_array(
       char *buf, const int64_t data_len, int64_t &pos, const common::ObIArray<T> &array) const;
-  int serialize_column_array(char *buf, const int64_t data_len, int64_t &pos) const;
   int deserialize_rowkey_column_array(const char *buf, const int64_t data_len, int64_t &pos);
   int deserialize_column_array(ObIAllocator &allocator, const char *buf, const int64_t data_len, int64_t &pos);
-  int64_t get_column_array_serialize_length(const common::ObIArray<ObStorageColumnSchema> &array) const;
   int deserialize_skip_idx_attr_array(const char *buf, const int64_t data_len, int64_t &pos);
   template <typename T>
   int64_t get_array_serialize_length(const common::ObIArray<T> &array) const;

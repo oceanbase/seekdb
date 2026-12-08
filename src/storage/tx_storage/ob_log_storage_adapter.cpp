@@ -18,7 +18,6 @@
 #include "storage/tx_storage/ob_log_storage_adapter.h"
 
 #include "logservice/ob_log_handler.h"
-#include "logservice/replayservice/ob_replay_status.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
@@ -65,62 +64,26 @@ void ObLogStorageAdapter::destroy()
   memstore_freezer_ = nullptr;
 }
 
-int ObLogStorageAdapter::replay(logservice::ObLogReplayTask *replay_task)
+int ObLogStorageAdapter::replay(const int16_t type, const char *payload, const int64_t size,
+                                const wal::LSN &lsn, const share::SCN &scn)
 {
   int ret = OB_SUCCESS;
   ObLS *ls = nullptr;
   const int64_t start_ts = common::ObTimeUtility::fast_current_time();
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-    LOG_ERROR("log storage adapter not initialized", K(ret));
-  } else if (OB_ISNULL(replay_task)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("replay task is null", K(ret));
   } else if (OB_FAIL(ls_service_->get_ls(ls))) {
-  } else if (logservice::ObLogBaseType::PADDING_LOG_BASE_TYPE ==
-             replay_task->log_type_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("padding log entry cannot be replayed", K(ret),
-        KPC(replay_task));
-  } else if (OB_FAIL(ls->replay(replay_task->log_type_,
-                                replay_task->get_replay_payload(),
-                                replay_task->get_replay_payload_size(),
-                                replay_task->lsn_,
-                                replay_task->scn_))) {
+  } else {
+    ret = ls->replay(static_cast<logservice::ObLogBaseType>(type), payload, size, lsn, scn);
   }
 
-  if (OB_EAGAIN == ret) {
-    if (common::OB_INVALID_TIMESTAMP == replay_task->first_handle_ts_) {
-      replay_task->first_handle_ts_ = start_ts;
-      replay_task->print_error_ts_ = start_ts;
+  const int64_t replay_cost = common::ObTimeUtility::fast_current_time() - start_ts;
+  if (replay_cost > MAX_SINGLE_REPLAY_WARNING_TIME_THRESHOLD) {
+    if (replay_cost > MAX_SINGLE_REPLAY_ERROR_TIME_THRESHOLD
+        && !get_replay_is_writing_throttling() && !lib::is_mini_mode()) {
+      LOG_ERROR_RET(OB_ERR_TOO_MUCH_TIME, "replay handler is slow", K(type), K(lsn), K(scn), K(replay_cost));
     } else {
-      replay_task->retry_cost_ = start_ts - replay_task->first_handle_ts_;
-      if (start_ts - replay_task->print_error_ts_ >
-          MAX_SINGLE_RETRY_WARNING_TIME_THRESHOLD) {
-        if (replay_task->retry_cost_ > 100 * 1000 * 1000 &&
-            REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-          LOG_ERROR("single replay task retry cost too much time",
-              K(ret), KPC(replay_task));
-        } else {
-          LOG_WARN("single replay task retry cost too much time",
-              K(ret), KPC(replay_task));
-        }
-        replay_task->print_error_ts_ = start_ts;
-      }
-    }
-  }
-
-  replay_task->replay_cost_ =
-      common::ObTimeUtility::fast_current_time() - start_ts;
-  if (replay_task->replay_cost_ > MAX_SINGLE_REPLAY_WARNING_TIME_THRESHOLD) {
-    if (replay_task->replay_cost_ > MAX_SINGLE_REPLAY_ERROR_TIME_THRESHOLD &&
-        !get_replay_is_writing_throttling() &&
-        !lib::is_mini_mode()) {
-      LOG_ERROR_RET(OB_ERR_TOO_MUCH_TIME,
-          "single replay task cost too much time", KPC(replay_task));
-    } else {
-      LOG_WARN_RET(OB_ERR_TOO_MUCH_TIME,
-          "single replay task cost too much time", KPC(replay_task));
+      LOG_WARN_RET(OB_ERR_TOO_MUCH_TIME, "replay handler is slow", K(type), K(lsn), K(scn), K(replay_cost));
     }
   }
   return ret;
@@ -141,11 +104,10 @@ int ObLogStorageAdapter::wait_append_sync()
   return ret;
 }
 
-bool ObLogStorageAdapter::is_replay_pending_log_too_large(
-    const int64_t pending_size)
+int64_t ObLogStorageAdapter::replay_memstore_headroom()
 {
-  return !is_inited_ || OB_ISNULL(memstore_freezer_) ||
-      memstore_freezer_->is_replay_pending_log_too_large(pending_size);
+  return !is_inited_ || OB_ISNULL(memstore_freezer_)
+      ? 0 : memstore_freezer_->replay_memstore_headroom();
 }
 
 int ObLogStorageAdapter::get_log_handler(
@@ -174,8 +136,8 @@ int ObLogStorageAdapter::get_unrecyclable_log_disk_size(
   } else if (OB_FAIL(ls_service_->get_ls(ls))) {
   } else {
     logservice::ObLogHandler *log_handler = ls->get_log_handler();
-    palf::LSN end_lsn;
-    const palf::LSN base_lsn = ls->get_clog_base_lsn();
+    wal::LSN end_lsn;
+    const wal::LSN base_lsn = ls->get_clog_base_lsn();
     if (OB_ISNULL(log_handler)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(log_handler->get_end_lsn(end_lsn))) {

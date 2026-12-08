@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/join/ob_nested_loop_join_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
@@ -90,6 +91,7 @@ int ObNestedLoopJoinOp::inner_open()
       const int64_t mem_limit = 8 * 1024 * 1024; //8M;
       param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
                          ObCtxIds::WORK_AREA)
+        .set_malloc_backing(get_workarea_backing_allocator())
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(batch_mem_ctx_, param))) {
       } else if (OB_ISNULL(batch_mem_ctx_)) {
@@ -445,6 +447,7 @@ int ObNestedLoopJoinOp::group_read_left_operate()
           lib::ContextParam param;
           param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
                              ObCtxIds::WORK_AREA)
+            .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
           if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
           } else if (OB_ISNULL(mem_context_)) {
@@ -661,6 +664,7 @@ int ObNestedLoopJoinOp::group_get_left_batch(const ObBatchRows *&group_left_brs)
           lib::ContextParam param;
           param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
                              ObCtxIds::WORK_AREA)
+            .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
           if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
           } else if (OB_ISNULL(mem_context_)) {

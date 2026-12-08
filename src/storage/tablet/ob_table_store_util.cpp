@@ -242,6 +242,7 @@ int ObSSTableArray::serialize(char *buf, const int64_t buf_len, int64_t &pos) co
 }
 
 int ObSSTableArray::deserialize(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -259,7 +260,7 @@ int ObSSTableArray::deserialize(
     ret = OB_ERR_UNEXPECTED;
   }
   if (OB_FAIL(ret) || cnt_ <= 0) {
-  } else if (OB_FAIL(inner_deserialize_tables(allocator, buf, data_len, pos))) {
+  } else if (OB_FAIL(inner_deserialize_tables(block_file, allocator, buf, data_len, pos))) {
   }
 
   if (OB_FAIL(ret)) {
@@ -271,6 +272,7 @@ int ObSSTableArray::deserialize(
 }
 
 int ObSSTableArray::inner_deserialize_tables(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -287,7 +289,7 @@ int ObSSTableArray::inner_deserialize_tables(
     sstable_array_ = reinterpret_cast<ObSSTable **>(tmp_buf);
 
     for (int64_t i = 0; OB_SUCC(ret) && i < cnt_; ++i) {
-      if (OB_FAIL(deserialize_table(allocator, buf, data_len, pos, sstable_array_[i]))) {
+      if (OB_FAIL(deserialize_table(block_file, allocator, buf, data_len, pos, sstable_array_[i]))) {
       }
     }
   }
@@ -296,6 +298,7 @@ int ObSSTableArray::inner_deserialize_tables(
 
 template<class T>
 int ObSSTableArray::deserialize_table(
+    storage_io::BlockOwner &block_file,
     ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -309,6 +312,7 @@ int ObSSTableArray::deserialize_table(
   } else {
     T *table = nullptr;
     table = new (tmp_buf) T;
+    table->bind_block_file(block_file);
     if (OB_FAIL(table->deserialize(allocator, buf, data_len, pos))) {
     } else {
       sstable = table;
@@ -452,201 +456,6 @@ int ObSSTableArray::get_table(
   return ret;
 }
 
-int ObSSTableArray::inc_macro_ref(bool &is_success) const
-{
-  int ret = OB_SUCCESS;
-  is_success = false;
-  bool inc_data_success = false;
-  bool inc_meta_success = false;
-  if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inc_data_ref_cnt(inc_data_success))) {
-  } else if (OB_FAIL(inc_meta_ref_cnt(inc_meta_success))) {
-  }
-
-  if (OB_FAIL(ret)) {
-    if (inc_data_success) {
-      dec_data_ref_cnt();
-    }
-    if (inc_meta_success) {
-      dec_meta_ref_cnt();
-    }
-  } else {
-    is_success = true;
-  }
-  return ret;
-}
-
-void ObSSTableArray::dec_macro_ref() const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_NOT_INIT;
-  } else {
-    dec_data_ref_cnt();
-    dec_meta_ref_cnt();
-  }
-}
-
-int ObSSTableArray::inc_meta_ref_cnt(bool &inc_success) const
-{
-  int ret = OB_SUCCESS;
-  inc_success = false;
-  ObITable *table = nullptr;
-  int64_t sstable_cnt = 0;
-  ObMetaDiskAddr addr;
-  MacroBlockId macro_id;
-  int64_t offset = 0;
-  int64_t size = 0;
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < cnt_; i++) {
-    table = sstable_array_[i];
-    if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("table is invalid", K(ret), KPC(table));
-    } else {
-      ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-      addr = sstable->get_addr();
-      if (addr.is_memory()) {
-        // full/old tablet, skip increase
-        sstable_cnt++;
-      } else if (OB_UNLIKELY(!addr.is_block() || !addr.is_valid())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
-      } else {
-        sstable_cnt++;
-      }
-    }
-  }
-
-  if (OB_FAIL(ret) && 0 != sstable_cnt) {
-    int tmp_ret = OB_SUCCESS;
-    for (int64_t i = 0; i < sstable_cnt; i++) {
-      table = sstable_array_[i];
-      if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-        tmp_ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("table is invalid", K(tmp_ret), KPC(table));
-      } else {
-        ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-        addr = sstable->get_addr();
-        if (addr.is_memory()) {
-          // full/old tablet, skip increase
-        } else if (OB_UNLIKELY(!addr.is_block() || !addr.is_valid())) {
-          tmp_ret = OB_ERR_UNEXPECTED;
-          LOG_ERROR("addr is invalid", K(tmp_ret), K(addr));
-        } else if (OB_TMP_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-        }
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    inc_success = true;
-  }
-
-  LOG_DEBUG("the number of sstables that increase meta ref cnt", K(ret), K(sstable_cnt), K(lbt()));
-
-  return ret;
-}
-
-int ObSSTableArray::inc_data_ref_cnt(bool &inc_success) const
-{
-  int ret = OB_SUCCESS;
-  inc_success = false;
-  ObITable *table = nullptr;
-  int64_t sstable_cnt = 0;
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < cnt_; i++) {
-    bool inc_data_block_success = false;
-    table = sstable_array_[i];
-    if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("table is invalid", K(ret), KPC(table));
-    } else {
-      ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-      if (OB_FAIL(sstable->inc_macro_ref(inc_data_block_success))) {
-      } else {
-        sstable_cnt++;
-      }
-    }
-  }
-
-  if (OB_FAIL(ret) && 0 != sstable_cnt) {
-    int tmp_ret = OB_SUCCESS;
-    for (int64_t i = 0; i < sstable_cnt; i++) {
-      table = sstable_array_[i];
-      if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-        tmp_ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("table is invalid", K(tmp_ret), KPC(table));
-      } else {
-        ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-        sstable->dec_macro_ref();
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    inc_success = true;
-  }
-
-  return ret;
-}
-
-void ObSSTableArray::dec_meta_ref_cnt() const
-{
-  int ret = OB_SUCCESS;
-  ObITable *table = nullptr;
-  ObMetaDiskAddr addr;
-  MacroBlockId macro_id;
-  int64_t offset = 0;
-  int64_t size = 0;
-  int64_t sstable_cnt = 0;
-
-  for (int64_t i = 0; i < cnt_; i++) {
-    table = sstable_array_[i];
-    if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("table is invalid", K(ret), KPC(table));
-    } else {
-      ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-      addr = sstable->get_addr();
-      if (addr.is_memory()) {
-        // full/old tablet, skip decrease
-      } else if (OB_UNLIKELY(!addr.is_block() || !addr.is_valid())) {
-        LOG_ERROR("addr is invalid", K(ret), K(addr));
-      } else if (OB_FAIL(addr.get_block_addr(macro_id, offset, size))) {
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-      } else {
-        sstable_cnt++;
-      }
-    }
-  }
-
-  LOG_DEBUG("the number of sstables that decrease meta ref cnt", K(ret), K(sstable_cnt), K(lbt()));
-}
-
-void ObSSTableArray::dec_data_ref_cnt() const
-{
-  int ret = OB_SUCCESS;
-  ObITable *table = nullptr;
-  int64_t sstable_cnt = 0;
-
-  for (int64_t i = 0; i < cnt_; i++) {
-    table = sstable_array_[i];
-    if (OB_ISNULL(table) || OB_UNLIKELY(!table->is_sstable())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("table is invalid", K(ret), KPC(table));
-    } else {
-      sstable_cnt++;
-      ObSSTable *sstable = reinterpret_cast<ObSSTable *>(table);
-      sstable->dec_macro_ref();
-    }
-  }
-}
-
 int ObMemtableArray::assign(ObMemtableArray &dst_array) const
 {
   int ret = OB_SUCCESS;
@@ -706,7 +515,7 @@ int ObMemtableArray::rebuild(const common::ObIArray<ObITable *> &table_array)
     } else if (memtable->is_empty()) {
       FLOG_INFO("Empty memtable discarded", KPC(memtable));
     } else if (table->get_end_scn() < endscn) {
-    } else if (exist_memtable_with_end_scn(table, endscn)) {
+    } else if (contains_memtable_with_end_scn(memtable_array_, count_, table, endscn)) {
       FLOG_INFO("duplicated memtable with same end_scn discarded", KPC(table), K(endscn));
     } else if (OB_UNLIKELY(count_ == MAX_MEMSTORE_CNT)) {
       ret = OB_SIZE_OVERFLOW;
@@ -779,26 +588,19 @@ int ObMemtableArray::find(
   return ret;
 }
 
-bool ObMemtableArray::exist_memtable_with_end_scn(const ObITable *table, const SCN &end_scn)
+bool oceanbase::storage::contains_memtable_with_end_scn(
+    ObIMemtable *const *memtables, const int64_t count, const ObITable *table, const SCN &end_scn)
 {
-  // when frozen memtable's log was not committed, its right boundary is open (end_scn == MAX)
-  // the right boundary would be refined asynchronuously
-  // we need to make sure duplicate memtable was not added to tablet,
-  // and ensure active memtable could be added to tablet
-  bool is_exist = false;
-  if (0 >= count_) {
-  } else if (table->get_end_scn() == end_scn || end_scn.is_max()) {
-    // Pay Attention!!!
-    // The end scn of memtable can only be max or a certain value.
-    for (int64_t i = count_ - 1; i >= 0 ; --i) {
-      const ObITable *memtable = memtable_array_[i];
-      if (memtable == table) {
-        is_exist = true;
-        break;
+  // A frozen memtable's right boundary can remain open until its log is committed.
+  // In that case compare identity even if the exact end SCN has changed.
+  if (count > 0 && (table->get_end_scn() == end_scn || end_scn.is_max())) {
+    for (int64_t i = count - 1; i >= 0; --i) {
+      if (memtables[i] == table) {
+        return true;
       }
     }
   }
-  return is_exist;
+  return false;
 }
 
 int ObDDLKVArray::init(
@@ -1049,6 +851,7 @@ bool ObTableStoreUtil::check_intersect_by_scn_range(const ObITable &a, const ObI
 
 
 int ObCacheSSTableHelper::load_sstable(
+    storage_io::BlockOwner &block_file,
     const ObMetaDiskAddr &addr,
     ObStorageMetaHandle &handle)
 {
@@ -1059,7 +862,7 @@ int ObCacheSSTableHelper::load_sstable(
   } else {
     ObStorageMetaCache &meta_cache = OB_STORE_CACHE.get_storage_meta_cache();
     ObStorageMetaKey meta_key(addr);
-    if (OB_FAIL(meta_cache.get_meta(ObStorageMetaValue::MetaType::SSTABLE, meta_key, handle, nullptr))) {
+    if (OB_FAIL(meta_cache.get_meta(block_file, ObStorageMetaValue::MetaType::SSTABLE, meta_key, handle, nullptr))) {
     }
   }
   return ret;
@@ -1076,7 +879,7 @@ int ObCacheSSTableHelper::load_sstable_on_demand(
     // sstable is already loaded, life time guaranteed by table store.
     loaded_sstable = &orig_sstable;
     loaded_sstable_handle = table_store_handle;
-  } else if (OB_FAIL(load_sstable(orig_sstable.get_addr(), loaded_sstable_handle))) {
+  } else if (OB_FAIL(load_sstable(orig_sstable.block_file(), orig_sstable.get_addr(), loaded_sstable_handle))) {
   } else if (OB_FAIL(loaded_sstable_handle.get_sstable(loaded_sstable))) {
   }
   return ret;
@@ -1104,7 +907,7 @@ int ObCacheSSTableHelper::try_cache_local_sstable_meta(
         ret = OB_ERR_UNEXPECTED;
       } else if (array_sstable->is_loaded()) {
         // sstable is already loaded to memory
-      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(array_sstable->get_addr(), sstable_handle))) {
+      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(array_sstable->block_file(), array_sstable->get_addr(), sstable_handle))) {
       } else if (OB_FAIL(sstable_handle.get_sstable(loaded_sstable))) {
       } else if (OB_FAIL(ObCacheSSTableHelper::cache_local_sstable_meta(
           allocator,
@@ -1221,7 +1024,7 @@ int ObCacheSSTableHelper::batch_cache_sstable_meta(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(0 == cache_keys.count())) {
     } else if (OB_FAIL(OB_STORE_CACHE.get_storage_meta_cache().batch_get_meta_and_bypass_cache(
-        meta_types, cache_keys, safe_allocator, cache_handles))) {
+        sstables.at(0)->block_file(), meta_types, cache_keys, safe_allocator, cache_handles))) {
     } else if (OB_FAIL(batch_cache_sstable_meta_(allocator, remain_size, sstables, cache_handles))) {
     }
   }

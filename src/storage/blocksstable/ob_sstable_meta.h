@@ -125,6 +125,8 @@ public:
   int decode_fields(const char *buf, const int64_t data_len, int64_t &pos);
 
   void set_upper_trans_version(const int64_t upper_trans_version);
+  static int64_t calculate_upper_trans_version(int64_t upper_trans_version,
+                                               int64_t max_merged_trans_version);
   void set_filled_tx_scn(const share::SCN &filled_tx_scn);
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(const char *buf, const int64_t data_len, int64_t& pos);
@@ -192,6 +194,7 @@ public:
   ObSSTableMeta();
   ~ObSSTableMeta();
   int init(
+      storage_io::BlockOwner &block_file,
       const storage::ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator &allocator);
   void reset();
@@ -271,13 +274,14 @@ public:
   OB_INLINE int64_t get_progressive_merge_step() const { return basic_meta_.progressive_merge_step_; }
   OB_INLINE const ObRootBlockInfo &get_root_info() const { return data_root_info_; }
   OB_INLINE const ObSSTableMacroInfo &get_macro_info() const { return macro_info_; }
-  int load_root_block_data(common::ObArenaAllocator &allocator); //TODO:@jinzhu remove me after using kv cache.
+  int load_root_block_data(storage_io::BlockOwner &block_file, common::ObArenaAllocator &allocator); //TODO:@jinzhu remove me after using kv cache.
   inline int transform_root_block_extra_buf(common::ObArenaAllocator &allocator)
   {
     return data_root_info_.transform_root_block_extra_buf(allocator);
   }
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(
+      storage_io::BlockOwner &block_file,
       common::ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,
@@ -296,7 +300,7 @@ public:
   int get_column_checksums(common::ObIArray<int64_t> &column_checksums) const;
   TO_STRING_KV(K_(basic_meta), K_(column_ckm_struct), K_(data_root_info), K_(macro_info), K_(tx_ctx), K_(is_inited));
 private:
-  int fsync_block(const ObTabletCreateSSTableParam &param);
+  int fsync_block(const storage_io::BlockOwner &block_file, const ObTabletCreateSSTableParam &param);
   bool check_meta() const;
   int init_base_meta(const ObTabletCreateSSTableParam &param, common::ObArenaAllocator &allocator);
   int init_data_index_tree_info(
@@ -304,6 +308,7 @@ private:
       common::ObArenaAllocator &allocator);
   int serialize_(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize_(
+      storage_io::BlockOwner &block_file,
       common::ObArenaAllocator &allocator,
       const char *buf,
       const int64_t data_len,

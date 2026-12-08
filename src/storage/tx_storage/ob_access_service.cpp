@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include <new>
 #include "ob_access_service.h"
 #include "storage/tablelock/ob_table_lock_rpc_struct.h"
@@ -147,15 +148,8 @@ ObAccessService::~ObAccessService()
   destroy();
 }
 
-int ObAccessService::server_module_init(ObAccessService* &access_service)
-{
-  int ret = OB_SUCCESS;
-
-  return access_service->init(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>());
-}
-
 int ObAccessService::init(
-    ObLSService *ls_service)
+    ObLSService *ls_service, storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -164,6 +158,7 @@ int ObAccessService::init(
     ret = OB_INVALID_ARGUMENT;
   } else {
     ls_svr_ = ls_service;
+    blocks_ = &blocks;
     is_inited_ = true;
   }
   return ret;
@@ -173,6 +168,7 @@ void ObAccessService::destroy()
 {
   if (IS_INIT) {
     ls_svr_ = nullptr;
+    blocks_ = nullptr;
     is_inited_ = false;
   }
 }
@@ -1254,10 +1250,17 @@ int ObAccessService::run_io_benchmark(
       1024L * 1024L * 1024L / OB_DEFAULT_MACRO_BLOCK_SIZE;
   const int64_t max_calibration_block_count =
       20LL * 1024LL * 1024LL * 1024LL / OB_DEFAULT_MACRO_BLOCK_SIZE;
-  const int64_t free_block_count =
-      OB_STORAGE_OBJECT_MGR.get_free_macro_block_count();
-  const int64_t total_block_count =
-      OB_STORAGE_OBJECT_MGR.get_total_macro_block_count();
+  if (blocks_ == nullptr) { return OB_NOT_INIT; }
+  storage_io::BlockStats stats{};
+  const bool has_stats = common::convert_block_status(blocks_->block_stats(stats)) == OB_SUCCESS;
+  const int64_t free_block_count = has_stats ? stats.free_blocks : 0;
+  const int64_t total_block_count = has_stats ? stats.total_blocks : 0;
+  const auto read_block = [&](const blocksstable::MacroBlockId &id, int64_t offset, int64_t size) {
+    const auto request = common::make_request_options(
+        descriptor, storage_io::RequestMode::Read, offset, size, MAX_IO_WAIT_TIME_MS);
+    return common::accept_io_request(blocks_->submit_block(
+        {static_cast<uint64_t>(id.block_index()), id.write_seq()}, request, {}, nullptr), io_handle);
+  };
   int64_t benchmark_block_count = free_block_count * 0.2;
   const int64_t max_random_read_offset =
       OB_DEFAULT_MACRO_BLOCK_SIZE - load_size;
@@ -1276,11 +1279,8 @@ int ObAccessService::run_io_benchmark(
   }
 
   for (int64_t i = 0; OB_SUCC(ret) && i < benchmark_block_count; ++i) {
-    blocksstable::ObStorageObjectOpt object_opt;
-    object_opt.set_data_macro_object_opt();
     blocksstable::ObStorageObjectHandle block_handle;
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.alloc_object(
-            object_opt, block_handle))) {
+    if (OB_FAIL(block_handle.allocate(*blocks_))) {
     } else if (OB_FAIL(block_handles.push_back(block_handle))) {
     }
   }
@@ -1292,8 +1292,7 @@ int ObAccessService::run_io_benchmark(
                        benchmark_block_count - 1);
     const int64_t offset = ObRandom::rand(0, max_random_read_offset);
     const int64_t begin_ts = ObTimeUtility::fast_current_time();
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_read(block_handles[block_idx].get_macro_id(), offset, load_size,
-        descriptor, MAX_IO_WAIT_TIME_MS, nullptr, io_handle))) {
+    if (OB_FAIL(read_block(block_handles[block_idx].get_macro_id(), offset, load_size))) {
     } else if (OB_FAIL(io_handle.wait())) {
     } else {
       ++io_count;
@@ -1315,8 +1314,7 @@ int ObAccessService::run_io_benchmark(
     io_handle.reset();
     const int64_t block_idx = io_count;
     const int64_t begin_ts = ObTimeUtility::fast_current_time();
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.submit_read(block_handles[block_idx].get_macro_id(), 0, OB_DEFAULT_MACRO_BLOCK_SIZE,
-        descriptor, MAX_IO_WAIT_TIME_MS, nullptr, io_handle))) {
+    if (OB_FAIL(read_block(block_handles[block_idx].get_macro_id(), 0, OB_DEFAULT_MACRO_BLOCK_SIZE))) {
     } else if (OB_FAIL(io_handle.wait())) {
     } else {
       ++io_count;
@@ -1417,21 +1415,6 @@ int ObAccessService::split_multi_ranges(
   } else if (OB_FAIL(tablet_service->split_multi_ranges(
       tablet_id, timeout_us, ranges,
       expected_task_count, allocator, multi_range_split_array))) {
-  }
-  return ret;
-}
-
-int ObAccessService::inner_tablet_scan(
-    const common::ObTabletID &tablet_id,
-    ObTableScanParam &param,
-    ObNewRowIterator *&result)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (!tablet_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(do_table_scan_(tablet_id, param, result))) {
   }
   return ret;
 }

@@ -245,6 +245,11 @@ int ObMinPhyResourceResult::inc_update(const ObMinPhyResourceResult &res)
   return ret;
 }
 
+int ObMinPhyResourceResult::assign(const ObMinPhyResourceResult &other)
+{
+  return min_phy_resource_value_.assign(other.min_phy_resource_value_);
+}
+
 OB_SERIALIZE_MEMBER(ObMinPhyResourceResult, min_phy_resource_value_);
 
 DEF_TO_STRING(ObMinPhyResourceResult)

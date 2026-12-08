@@ -24,6 +24,8 @@
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_imicro_block_reader.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace storage
@@ -34,6 +36,23 @@ class ObLinkedMacroBlockItemWriter;
 namespace blocksstable
 {
 
+template <typename Meta>
+int serialize_sstable_meta_payload(
+    char *buf, const int64_t buf_len, int64_t &pos, const int64_t len,
+    const Meta &meta, int (Meta::*serialize_payload)(char *, int64_t, int64_t &) const)
+{
+  int64_t tmp_pos = 0;
+  int ret = (meta.*serialize_payload)(buf + pos, buf_len, tmp_pos);
+  if (OB_SUCC(ret)) {
+    if (OB_UNLIKELY(len != tmp_pos)) {
+      ret = common::OB_ERR_UNEXPECTED;
+    } else {
+      pos += tmp_pos;
+    }
+  }
+  return ret;
+}
+
 class ObRootBlockInfo final
 {
 public:
@@ -43,6 +62,7 @@ public:
   void reset();
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta,
       const char *buf,
@@ -55,6 +75,7 @@ public:
       const ObMicroBlockData &block_data,
       const common::ObRowStoreType row_store_type);
   int load_root_block_data(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta);
   int transform_root_block_extra_buf(common::ObArenaAllocator &allocator);
@@ -79,11 +100,13 @@ public:
 private:
   static const int64_t ROOT_BLOCK_INFO_VERSION = 1;
   static int read_block_data(
+      storage_io::BlockOwner &blocks,
       const storage::ObMetaDiskAddr &addr,
       char *buf,
       const int64_t buf_len);
   int serialize_(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize_(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta,
       const char *buf,
@@ -94,8 +117,7 @@ private:
       const char *src_buf,
       const int64_t src_buf_len,
       char *dst_buf,
-      const int64_t dst_buf_len,
-      bool need_deserialize_header = true) const;
+      const int64_t dst_buf_len) const;
 
 private:
   storage::ObMetaDiskAddr addr_;
@@ -116,7 +138,7 @@ public:
   ObMacroIdIterator();
   ~ObMacroIdIterator() { reset(); }
   bool is_valid() const { return is_inited_ && count_ >= 0; }
-  int init(const Type type, const MacroBlockId &entry_id, const int64_t pos = 0);
+  int init(storage_io::BlockOwner &blocks, const Type type, const MacroBlockId &entry_id, const int64_t pos = 0);
   int init(MacroBlockId *ptr, const int64_t count, const int64_t pos = 0);
   void reset();
   int get_next_macro_id(MacroBlockId &macro_id);
@@ -135,15 +157,18 @@ public:
   ObSSTableMacroInfo();
   ~ObSSTableMacroInfo();
   int init_macro_info(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const storage::ObTabletCreateSSTableParam &param);
   int load_root_block_data(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta);
   bool is_valid() const;
   void reset();
   int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta,
       const char *buf,
@@ -203,6 +228,7 @@ public:
     return nested_size_;
   }
   static int read_block_ids(
+      storage_io::BlockOwner &blocks,
       const MacroBlockId &entry_id,
       common::ObArenaAllocator &allocator,
       MacroBlockId *&data_block_ids,
@@ -217,6 +243,7 @@ public:
 private:
   int serialize_(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize_(
+      storage_io::BlockOwner &blocks,
       common::ObArenaAllocator &allocator,
       const ObMicroBlockDesMeta &des_meta,
       const char *buf,
@@ -243,7 +270,6 @@ private:
   int save_linked_block_list(
       const common::ObIArray<MacroBlockId> &list,
       common::ObArenaAllocator &allocator);
-  void dec_linked_block_ref_cnt();
   static int deserialize_block_ids(
       common::ObArenaAllocator &allocator,
       const char *buf,
@@ -266,6 +292,7 @@ private:
   static const int64_t MACRO_INFO_VERSION = 1;
   static const int64_t BLOCK_CNT_THRESHOLD = 15000; // 15000 ids, represents 30G data + metadata
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObRootBlockInfo macro_meta_info_;
   MacroBlockId *data_block_ids_;
   MacroBlockId *other_block_ids_;

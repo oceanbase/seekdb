@@ -44,12 +44,12 @@ _ROOTSERVER_COMPOSITION_HEADERS = (
 
 
 _ROOTSERVER_NATIVE_DEPS = [
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_base",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:data_plane_api_interface",
     "//src/data_plane:disk_report",
+    "//src/data_plane:index_block_interface",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
     "//src/pl:pl_interface",
@@ -62,7 +62,6 @@ _ROOTSERVER_NATIVE_DEPS = [
     "//src/query:root_command_service",
     "//src/share:local_ddl_serial_call",
     "//src/query:scheduler_interface",
-    "//src/query:split_range_sampler_interface",
     "//src/query:vector_index_interface",
     "//src/share:_generated_inner_table_headers",
     "//src/share:autoincrement_runtime",
@@ -79,9 +78,9 @@ _ROOTSERVER_NATIVE_DEPS = [
     "//src/share:delegate_interface",
     "//src/share:diagnostics",
     "//src/share:error_codes",
-    "//src/share:external_storage",
     "//src/share:freeze_coordination",
     "//src/share:inner_table_schema_io",
+    "//src/share:io_request",
     "//src/share:max_id_allocation",
     "//src/share:rpc_dispatch",
     "//src/share:rpc_message_types",
@@ -94,16 +93,14 @@ _ROOTSERVER_NATIVE_DEPS = [
     "//src/share:schema_registry",
     "//src/share:schema_transaction_control",
     "//src/share:scn_interface",
-    "//src/share:sequence_runtime",
     "//src/share:sql_persistence_support",
-    "//src/share:storage_cache_policy",
     "//src/share:table_runtime",
     "//src/share:tablet_autoincrement_admin_interface",
     "//src/share:tablet_metadata",
     "//src/share:tablet_replica_types",
+    "//src/share:task_control",
     "//src/share:tenant_runtime",
     "//src/share:timezone_runtime",
-    "//src/share:unit_topology",
     "//src/share:utility_types",
     "//src/share:vector",
     "//src/share:worker_runtime",
@@ -123,8 +120,6 @@ _ROOTSERVER_RUNTIME_ONLY_SHARE_DEPS = [
     "//src/share:inner_table_schema_io",
     "//src/share:rpc_dispatch",
     "//src/share:schema_transaction_control",
-    "//src/share:sequence_runtime",
-    "//src/share:storage_cache_policy",
     "//src/share:table_runtime",
     "//src/share:tablet_autoincrement_admin_interface",
     "//src/share:timezone_runtime",
@@ -241,6 +236,7 @@ _ROOTSERVER_RUNTIME_COMMON_DEPS = [
 
 cc_library(
     name = "rootserver_interface",
+    includes = [".."],
     hdrs = [
         header
         for header in ROOTSERVER_PUBLIC_HEADERS
@@ -264,6 +260,7 @@ cc_library(
 
 cc_library(
     name = "debug_sync_local_runtime_interface",
+    includes = [".."],
     hdrs = _DEBUG_SYNC_LOCAL_RUNTIME_HEADERS,
     features = ["layering_check"],
     tags = ["manual"],
@@ -272,6 +269,7 @@ cc_library(
 
 cc_library(
     name = "major_freeze_coordinator_adapter",
+    includes = [".."],
     hdrs = _MAJOR_FREEZE_ADAPTER_HEADERS,
     deps = ["//src/data_plane:major_freeze_coordinator_interface"],
     features = ["layering_check"],
@@ -281,6 +279,7 @@ cc_library(
 
 cc_library(
     name = "max_id_cache_adapter",
+    includes = [".."],
     hdrs = _MAX_ID_CACHE_ADAPTER_HEADERS,
     deps = ["//src/share:max_id_allocation"],
     features = ["layering_check"],
@@ -290,6 +289,7 @@ cc_library(
 
 cc_library(
     name = "debug_sync_broadcaster_adapter",
+    includes = [".."],
     hdrs = _DEBUG_SYNC_BROADCASTER_ADAPTER_HEADERS,
     deps = [
         ":debug_sync_local_runtime_interface",
@@ -302,6 +302,7 @@ cc_library(
 
 cc_library(
     name = "rootserver_internal_headers",
+    includes = [".."],
     hdrs = glob(["**/*.h"], exclude = ROOTSERVER_PUBLIC_HEADERS),
     deps = [":rootserver_interface"] + _ROOTSERVER_HEADER_COMMON_DEPS,
     implementation_deps = (
@@ -356,7 +357,6 @@ grouped_unity_cc_library(
         "//src/share:admin_job_storage_interface",
         "//src/share:autoincrement_runtime",
         "//src/share:cache",
-        "//src/share:catalog_access",
         "//src/share:checksum_persistence",
         "//src/share:cluster_metadata_persistence",
         "//src/share:cluster_topology",
@@ -376,7 +376,6 @@ grouped_unity_cc_library(
         "//src/share:diagnostics",
         "//src/share:error_codes",
         "//src/share:execution_contracts",
-        "//src/share:external_storage",
         "//src/share:freeze_coordination",
         "//src/share:geo_cast_interface",
         "//src/share:geo_types",
@@ -406,12 +405,10 @@ grouped_unity_cc_library(
         "//src/share:schema_transaction_control",
         "//src/share:scn_interface",
         "//src/share:runtime_foundation",
-        "//src/share:sequence_runtime",
         "//src/share:session_state",
         "//src/share:sql_persistence_support",
         "//src/share:srs_provider_interface",
         "//src/share:statement_type",
-        "//src/share:storage_cache_policy",
         "//src/share:system_variable_metadata",
         "//src/share:table_lock_priority",
         "//src/share:table_runtime",
@@ -425,7 +422,6 @@ grouped_unity_cc_library(
         "//src/share:time_wheel",
         "//src/share:timezone_runtime",
         "//src/share:transaction_id",
-        "//src/share:unit_topology",
         "//src/share:utility_types",
         "//src/share:vector",
         "//src/share:worker_runtime",

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_search_method_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
@@ -336,7 +337,8 @@ int ObBreadthFirstSearchBulkOp::init_mem_context()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr("CTESearchBulk", ObCtxIds::WORK_AREA);
+  param.set_mem_attr("CTESearchBulk", ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator());
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
   } else if (OB_ISNULL(mem_context_)) {
     ret = OB_ERR_UNEXPECTED;

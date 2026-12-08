@@ -39,7 +39,6 @@ inline int usleep(useconds_t usec) {
 }
 #endif
 
-#include "easy_define.h"
 #include "lib/allocator/ob_allocator.h"
 #include "lib/lock/ob_spin_lock.h"
 #include "lib/utility/ob_print_utils.h"
@@ -289,68 +288,6 @@ int double_expand_storage(T *&oldp, const int64_t old_size,
 extern bool str_isprint(const char *str, const int64_t length);
 extern int replace_str(char *src_str, const int64_t src_str_buf_size,
                        const char *match_str, const char *replace_str);
-
-bool ez2ob_addr(ObAddr &addr, easy_addr_t& ez);
-
-inline const char *get_peer_ip(char *buffer, size_t n, easy_request_t *req)
-{
-  static char mess[8] = "unknown";
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    return easy_inet_addr_to_str(&req->ms->c->addr, buffer, (int)n);
-  } else {
-    return mess;
-  }
-}
-
-inline const char *get_peer_ip(char *buffer, size_t n, easy_connection_t *c)
-{
-  static char mess[8] = "unknown";
-  if (OB_LIKELY(NULL != c)) {
-    return easy_inet_addr_to_str(&c->addr, buffer, (int)n);
-  } else {
-    return mess;
-  }
-}
-
-inline int get_fd(const easy_request_t *req)
-{
-  int fd = -1;
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    fd = req->ms->c->fd;
-  }
-  return fd;
-}
-
-inline void init_easy_buf(easy_buf_t *buf, char *data, easy_request_t *req, uint64_t size)
-{
-  if (NULL != buf && NULL != data) {
-    buf->pos = data;
-    buf->last = data;
-    buf->end = data + size;
-    buf->cleanup = NULL;
-    if (NULL != req && NULL != req->ms) {
-      buf->args = req->ms->pool;
-    }
-    buf->flags = 0;
-    easy_list_init(&buf->node);
-  }
-}
-
-inline easy_addr_t get_easy_addr(easy_request_t *req)
-{
-  static easy_addr_t empty = {0, 0, {0}, 0};
-  if (OB_LIKELY(NULL != req
-                && NULL != req->ms
-                && NULL != req->ms->c)) {
-    return req->ms->c->addr;
-  } else {
-    return empty;
-  }
-}
 
 inline int extract_int(const ObString &str, int n, int64_t &pos, int64_t &value)
 {
@@ -1084,7 +1021,6 @@ public:
   int init(const int64_t rate);
   int set_rate(const int64_t rate);
   int get_rate(int64_t &rate);
-  int limit_in_and_sleep(const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time);
   int limit_out_and_sleep(const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time, int64_t *need_sleep_us = nullptr);
   void destroy();
 
@@ -1098,6 +1034,9 @@ template<bool, typename T> struct __has_assign__;
 template <typename T>
 struct __has_assign__<true, T>
 {
+  // Exact assign(const T &) match. Do not use expression SFINAE here: public
+  // wrappers like ObSEArray inherit assign(const Base &) and must keep using
+  // their copy ctor in construct_assign so allocator/block_size are preserved.
   typedef int (T::*Sign)(const T &);
   typedef char yes[1];
   typedef char no[2];
@@ -1115,23 +1054,10 @@ struct __has_assign__<false, T>
 };
 
 template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, FalseType)
-{
-  UNUSED(dest);
-  return OB_SUCCESS;
-}
-
-template <typename T>
-inline int get_copy_assign_ret_wrap(T &dest, TrueType)
-{
-  return dest.get_copy_assign_ret();
-}
-
-template <typename T>
 inline int copy_assign_wrap(T &dest, const T &src, FalseType)
 {
   dest = src;
-  return get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>());
+  return OB_SUCCESS;
 }
 
 template <typename T>
@@ -1160,9 +1086,11 @@ inline void set_member_allocator(T &dest, common::ObIAllocator *alloc)
 }
 
 template <typename T>
-inline int construct_assign_wrap(T &dest, const T &src, TrueType)
+inline int construct_assign_wrap(T &dest, const T &src, TrueType /*has_assign*/)
 {
   int ret = OB_SUCCESS;
+  // Default-construct then assign(). Do not copy-construct here:
+  // DISALLOW_COPY_AND_ASSIGN often leaves a declared-but-undefined copy ctor.
   new(&dest) T();
   if (OB_FAIL(dest.assign(src))) {
     dest.~T();
@@ -1171,24 +1099,16 @@ inline int construct_assign_wrap(T &dest, const T &src, TrueType)
 }
 
 template <typename T>
-inline int construct_assign_wrap(T &dest, const T &src, FalseType)
+inline int construct_assign_wrap(T &dest, const T &src, FalseType /*no_assign*/)
 {
-  int ret = OB_SUCCESS;
   new(&dest) T(src);
-  if (OB_FAIL(get_copy_assign_ret_wrap(dest, BoolType<HAS_MEMBER(T, get_copy_assign_ret)>()))) {
-    dest.~T();
-  }
-  return ret;
+  return OB_SUCCESS;
 }
 
 // This function is used for copy assignment
 // -If T has a member function int assign(const T &), call dest.assign(src),
 //   And take the return value of the assign function as the return value;
-// -If T is class && without member function int assign(const T &), then:
-//    -If T has a member function get_copy_assign_ret(), call dest=src,
-//      And get the return value through dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), call dest=src,
-//      And return OB_SUCCESS.
+// -Otherwise, call dest=src and return OB_SUCCESS.
 template <typename T>
 inline int copy_assign(T &dest, const T &src)
 {
@@ -1196,17 +1116,13 @@ inline int copy_assign(T &dest, const T &src)
 }
 
 // This function is used for copy construction
-// -If T has a member function int assign(const T &) and no get_copy_assign_ret(),
-//   Call new(&dest) T() and dest.assign(src), and use the return value of the assign function as the return value;
-// -Otherwise, call new(&dest) T(src), and at the same time:
-//    -If T has a member function get_copy_assign_ret(), then
-//      Obtain the return value through the dest.get_copy_assign_ret() function;
-//    -If T has no member function get_copy_assign_ret(), it returns OB_SUCCESS.
+// -If T has assign(const T &), call new(&dest) T() then dest.assign(src);
+// -Otherwise, call new(&dest) T(src) and return OB_SUCCESS.
 template <typename T>
 inline int construct_assign(T &dest, const T &src)
 {
   return construct_assign_wrap(dest, src,
-      BoolType<__has_assign__<__is_class(T), T>::value && !HAS_MEMBER(T, get_copy_assign_ret)>());
+      BoolType<__has_assign__<__is_class(T), T>::value>());
 }
 
 template <typename T>

@@ -97,7 +97,6 @@ private:
   int get_memtables_(ObTableHdlArray &handle, const int64_t start_point, const bool include_active_memtable);
   int add_tables_(const int64_t start_pos, const bool include_active_memtable, ObTableHdlArray &handle);
   int find_start_pos_(const int64_t start_point, int64_t &start_pos);
-  int find_last_data_memtable_pos_(int64_t &last_pos);
   int get_first_frozen_memtable_(ObTableHandleV2 &handle);
   int get_last_frozen_memtable_(ObTableHandleV2 &handle);
   int try_resolve_boundary_on_create_memtable_for_leader_(ObITabletMemtable *last_frozen_tablet_memtable,

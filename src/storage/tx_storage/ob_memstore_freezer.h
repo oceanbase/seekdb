@@ -158,15 +158,13 @@ public:
   void report_freezer_source_events();
 
   // used for replay to check whether can enqueue another replay task
-  bool is_replay_pending_log_too_large(const int64_t pending_size);
+  int64_t replay_memstore_headroom();
   // If the runtime's freeze process is slowed, we will only freeze one time every
   // SLOW_FREEZE_INTERVAL.
   // set the global freeze process slowed. used while the tablet's max memtable
   // number meet.
   // @param[in] tablet_id, which tablet slow the freeze process.
-  // @param[in] retire_clock, the memtable's retire clock.
-  int set_slow_freeze(const common::ObTabletID &tablet_id,
-                             const int64_t retire_clock);
+  int set_slow_freeze(const common::ObTabletID &tablet_id);
   // uset the slow freeze flag.
   // if the global freeze process is slowed by this tablet, then unset it.
   // @param[in] tablet_id, the tablet who want to unset the slow freeze flag.
@@ -183,11 +181,6 @@ public:
   // @param[in] upper_limit, the max memory limit will be set.
   int set_memory_limit(const int64_t lower_limit,
                            const int64_t upper_limit);
-  // get the runtime mem limit, both min and max memory limit.
-  // @param[out] lower_limit, the min memory limit set now.
-  // @param[out] upper_limit, the max memory limit set now.
-  int get_server_mem_limit(int64_t &lower_limit,
-                           int64_t &upper_limit) const;
   // get the memstore info.
   int get_memstore_condition(int64_t &active_memstore_used,
                                int64_t &total_memstore_used,
@@ -225,7 +218,6 @@ public:
   static int64_t get_freeze_trigger_interval() { return FREEZE_TRIGGER_INTERVAL; }
   bool exist_ls_freezing();
   bool exist_ls_throttle_is_skipping();
-  bool memstore_remain_memory_is_exhausting();
 
   // freezer stat collector and generator
   void add_merge_event(const compaction::ObMergeType type, const int64_t cost)

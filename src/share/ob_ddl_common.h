@@ -173,7 +173,6 @@ enum ObDDLTaskStatus { // FARM COMPAT WHITELIST
   WAIT_CENTROID_TABLE_COMPLEMENT = 43,
   GENERATE_PQ_CENTROID_TABLE_SCHEMA = 44,
   WAIT_PQ_CENTROID_TABLE_COMPLEMENT = 45,
-  LOAD_DICTIONARY = 46,
   BUILD_DATA = 48,
   WAIT_DATA_COMPLEMENT = 49,
 
@@ -289,9 +288,6 @@ inline const char *ddl_task_status_to_str(const ObDDLTaskStatus &task_status)
       break;
     case ObDDLTaskStatus::GENERATE_ROWKEY_DOC_SCHEMA:
       str = "GENERATE_ROWKEY_DOC_SCHEMA";
-      break;
-    case ObDDLTaskStatus::LOAD_DICTIONARY:
-      str = "LOAD_DICTIONARY";
       break;
     case ObDDLTaskStatus::GENERATE_DOC_AUX_SCHEMA:
       str = "GENERATE_DOC_AUX_SCHEMA";
@@ -638,7 +634,7 @@ public:
    * The caller can not obtain the schema via the hold_buf_src_tenant_schema_guard.
    *
    * This interface provides the schema guard for the source and destination,
-   * to avoid using two different versions of the guard caused by the parallel ddl.
+   * to avoid using two different versions of the guard while a schema change is being published.
    *
    * @param [in] hold_buf_src_tenant_schema_guard: hold buf.
    * @param [in] hold_buf_dst_tenant_schema_guard: hold buf.
@@ -651,7 +647,6 @@ public:
   */
   static int check_schema_version_refreshed(schema::ObMultiVersionSchemaService &schema_service,
                                             const int64_t target_schema_version);
-  static bool reach_time_interval(const int64_t i, volatile int64_t &last_time);
   static int check_table_compaction_checksum_error(common::ObISQLClient &sql_client,
                                                    const uint64_t table_id);
   static int get_temp_store_compress_type(const ObCompressorType schema_compr_type,
@@ -688,7 +683,6 @@ public:
     }
     return res;
   }
-  static int get_global_index_table_ids(const schema::ObTableSchema &table_schema, ObIArray<uint64_t> &global_index_table_ids, share::schema::ObSchemaGetterGuard &schema_guard);
   static bool use_idempotent_mode();
   static int get_tablet_ids(
       schema::ObMultiVersionSchemaService &schema_service,
@@ -701,7 +695,6 @@ public:
       const ObTableSchema *index_table_schema,
       bool &need_acquire);
 
-  static int get_table_lob_col_idx(const ObTableSchema &table_schema, ObIArray<uint64_t> &lob_col_idxs);
 
   static bool need_reshape(const ObObjMeta &col_type);
   static bool is_vector_index_complement(const ObIndexType index_type);

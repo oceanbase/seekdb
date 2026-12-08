@@ -1,0 +1,17 @@
+{
+  "name": "OpenSSL 3",
+  "version": "3.5.9",
+  "source": "https://github.com/openssl/openssl/tree/openssl-3.5.9",
+  "packaged_as": "Static libcrypto.lib and libssl.lib with public headers on Windows x86_64 (seekdb-deps release openssl-3.5.9, target windows-x86_64-mt)",
+  "license": "Apache-2.0",
+  "modified": "No seekdb patch; third-party build published by seekdb-deps",
+  "license_files": [
+    "LICENSE.txt",
+    "AUTHORS.txt"
+  ],
+  "redistribution": "Retain the Apache-2.0 text and the AUTHORS list shipped with the binaries.",
+  "evidence": "deps.lock.json openssl package (windows-x86_64-mt); bazel/third_party/targets.bzl _windows_libraries libcrypto and libssl static imports; locked SDK include/openssl/opensslv.h OPENSSL_VERSION_STR \"3.5.9\"; licenses/openssl-3/LICENSE.txt and AUTHORS.txt",
+  "shipped_in": [
+    "engine"
+  ]
+}

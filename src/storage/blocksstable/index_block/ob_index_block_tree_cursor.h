@@ -156,7 +156,6 @@ public:
   int pull_up(const bool cascade, const bool is_reverse_scan);
   int pull_up_to_root();
   int move_forward(const bool is_reverse_scan);
-  int move_forward_micro(const uint64_t step);
 
   TO_STRING_KV(K_(cursor_path), K_(curr_path_item));
 public:
@@ -265,6 +264,7 @@ private:
   ObDatumRowkey vector_endkey_;
   ObIndexBlockRowParser idx_row_parser_;
   const ObITableReadInfo *read_info_;
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObSSTableMetaHandle sstable_meta_handle_;
   bool is_inited_;
 };

@@ -6,7 +6,6 @@ load(
     "MODULE_ROOTS",
     "UNITTEST_ALLOWED_DIRECT_MODULE_DEPS",
     "UNITTEST_MODULE_ROOTS",
-    "UNITTEST_RUNTIME_DEPS",
 )
 
 def _validate_policy():
@@ -129,9 +128,6 @@ def _targets_in_attribute(value):
 def _check_dependency(consumer_label, producer_label, attribute):
     unittest_consumer = _unittest_module_for_label(consumer_label)
     if unittest_consumer != None:
-        if _main_repo_label(producer_label) in UNITTEST_RUNTIME_DEPS:
-            return
-
         producer = _module_for_label(producer_label)
         if producer == None:
             producer = _unittest_module_for_label(producer_label)

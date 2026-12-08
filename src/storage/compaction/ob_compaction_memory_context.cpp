@@ -141,14 +141,6 @@ void* ObCompactionMemoryContext::local_alloc(const int64_t size)
   return buf;
 }
 
-void ObCompactionMemoryContext::local_free(void *ptr)
-{
-  if (OB_NOT_NULL(ptr)) {
-    ObSpinLockGuard guard(free_lock_);
-    free_alloc_.free(ptr);
-  }
-}
-
 void ObCompactionMemoryContext::mem_click()
 {
   int64_t mem_total = 0;

@@ -287,10 +287,13 @@ impl Completion {
         self.operation.as_ref().map(|o| o.buffer().as_slice())
     }
     pub fn data(&self) -> Option<&[u8]> {
-        let buffer = self.buffer()?;
-        let end = self.window.end.min(self.transferred);
-        Some(&buffer[self.window.start.min(end)..end])
+        Some(completion_data(self.buffer()?, &self.window, self.transferred))
     }
+}
+
+fn completion_data<'a>(buffer: &'a [u8], window: &Range<usize>, transferred: usize) -> &'a [u8] {
+    let end = window.end.min(transferred);
+    &buffer[window.start.min(end)..end]
 }
 
 pub(crate) trait RequestCompletion: Send + Sync + 'static {

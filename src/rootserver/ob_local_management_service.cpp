@@ -35,28 +35,22 @@
 #include "rootserver/ob_bootstrap.h"
 #include "rootserver/ob_ddl_operator.h"
 #include "rootserver/ob_partition_exchange.h"
-#include "rootserver/ob_schema2ddl_sql.h"
 #include "rootserver/ob_index_builder.h"
 #include "rootserver/ob_ddl_sql_generator.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
 #include "rootserver/ddl_task/ob_constraint_task.h"
 #include "rootserver/ob_admin_job_table_operator.h"
-#include "share/ob_ddl_sim_point.h"
-#include "rootserver/ob_control_event.h"
+#include "share/ob_structured_event_logger.h"
 
 #include "rootserver/freeze/ob_major_freeze_helper.h"
 #include "share/ob_ddl_common.h" // for ObDDLUtil
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "share/ob_local_ddl_serial_call.h"
-#include "parallel_ddl/ob_create_table_helper.h" // ObCreateTableHelper
-#include "parallel_ddl/ob_create_table_like_helper.h" // ObCreateTableLikeHelper
-#include "rootserver/parallel_ddl/ob_create_view_helper.h"  // ObCreateViewHelper
-#include "parallel_ddl/ob_set_comment_helper.h" //ObCommentHelper
-#include "parallel_ddl/ob_create_index_helper.h" // ObCreateIndexHelper
-#include "parallel_ddl/ob_update_index_status_helper.h" // ObUpdateIndexStatusHelper
+#include "rootserver/ddl/ob_create_table_helper.h" // ObCreateTableHelper
+#include "rootserver/ddl/ob_create_table_like_helper.h" // ObCreateTableLikeHelper
+#include "rootserver/ddl/ob_create_view_helper.h"  // ObCreateViewHelper
 #include "pl_ddl/ob_pl_ddl_service.h"
-#include "parallel_ddl/ob_drop_table_helper.h" // ObDropTableHelper
 #include "rootserver/ob_ai_model_ddl_service.h"
 #include "lib/utility/ob_print_utils.h"     // databuff_printf
 #include "share/ob_ex_rpc.h"
@@ -83,17 +77,9 @@ int ObLocalManagementService::check_partition_exchange_schema_for_user(
       exchange_part_level);
 }
 
-#define PUSH_BACK_TO_ARRAY_AND_SET_RET(array, msg)                              \
-  do {                                                                          \
-    if (OB_FAIL(array.push_back(msg))) {                                        \
-      LOG_WARN("push reason array error", KR(ret), K(array), K(msg));           \
-    }                                                                           \
-  } while(0)
-
 ObLocalManagementService::ObLocalManagementService()
 : inited_(false), need_bootstrap_(false), service_started_(false),
     local_services_ready_(false),
-    debug_(false),
     self_addr_(), config_mgr_(NULL),
     sql_proxy_(),
     schema_service_(NULL),
@@ -108,7 +94,6 @@ ObLocalManagementService::ObLocalManagementService()
     deadlock_event_clear_task_(*this),
     purge_recyclebin_task_(*this),
     snapshot_manager_(),
-    core_meta_table_version_(0),
     baseline_schema_version_(0),
     max_id_cache_mgr_()
 {
@@ -264,9 +249,6 @@ int ObLocalManagementService::start_runtime_dependent_services()
     } else if (OB_FAIL(start_local_services_())) {
       FLOG_WARN("failed to start runtime dependent local services", KR(ret));
     }
-    if (OB_SUCC(ret) && debug_ && OB_FAIL(init_debug_database())) {
-      FLOG_WARN("init_debug_database failed", KR(ret));
-    }
   }
   return ret;
 }
@@ -380,11 +362,7 @@ int ObLocalManagementService::schedule_load_ddl_task()
   int ret = OB_SUCCESS;
   const bool did_repeat = true;
   bool task_exist = false;
-#ifdef ERRSIM
-  const int64_t delay = 1000L * 1000L; //1s
-#else
   const int64_t delay = 5L * 1000L * 1000L; //5s
-#endif
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else if (FALSE_IT(task_exist = load_ddl_task_timer_.task_exist(load_ddl_task_))) {
@@ -425,9 +403,8 @@ int ObLocalManagementService::execute_bootstrap()
       // load all sys packages after local schema and DDL services are ready
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
-    } else if (debug_ && OB_FAIL(init_debug_database())) {
     } else if (OB_FAIL(check_ddl_allowed())) {
-    } else if (OB_FAIL(local_command_service_->load_all_special_system_packages())) {
+    } else if (OB_FAIL(local_command_service_->load_all_system_packages())) {
     } else if (OB_FAIL(finish_bootstrap())) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
     } else if (OB_FAIL(global_proxy.get_baseline_schema_version(
@@ -617,50 +594,6 @@ int ObLocalManagementService::alter_database(const ObAlterDatabaseArg &arg)
   return ret;
 }
 
-int ObLocalManagementService::parallel_ddl_pre_check_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!schema_service_->is_runtime_schema_refreshed()) {
-    // use this err to trigger DDL retry and release current thread.
-    ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-  }
-  return ret;
-}
-
-int ObLocalManagementService::parallel_create_table(const ObCreateTableArg &arg, ObCreateTableRes &res)
-{
-  int64_t begin_time = ObTimeUtility::current_time();
-  int ret = OB_SUCCESS;
-  bool is_parallel = arg.is_parallel_;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
-  } else if (arg.schema_.is_view_table()) {
-    ObCreateViewHelper create_view_helper(schema_service_, arg, res, nullptr /*external trans*/,is_parallel);
-    if (OB_FAIL(create_view_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_view_helper.execute())) {
-    }
-  } else {
-    ObCreateTableHelper create_table_helper(schema_service_, arg, res);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(create_table_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_table_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "parallel create table",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "table_id", res.table_id_,
-                        "schema_version", res.schema_version_,
-                        K(cost));
-  return ret;
-}
-
 int ObLocalManagementService::create_table(const ObCreateTableArg &arg, ObCreateTableRes &res)
 {
   int64_t begin_time = ObTimeUtility::current_time();
@@ -669,14 +602,13 @@ int ObLocalManagementService::create_table(const ObCreateTableArg &arg, ObCreate
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
   } else if (arg.schema_.is_view_table()) {
-    ObCreateViewHelper create_view_helper(schema_service_, arg, res, nullptr/*external trans*/, false /*is_parallel*/);
+    ObCreateViewHelper create_view_helper(schema_service_, arg, res);
     if (OB_FAIL(create_view_helper.init(ddl_service_))) {
     } else if (OB_FAIL(create_view_helper.execute())) {
     }
   } else {
-    ObCreateTableHelper create_table_helper(schema_service_, arg, res, nullptr/*external trans*/, false /*is_parallel*/);
+    ObCreateTableHelper create_table_helper(schema_service_, arg, res);
     if (OB_FAIL(create_table_helper.init(ddl_service_))) {
     } else if (OB_FAIL(create_table_helper.execute())) {
     }
@@ -809,30 +741,20 @@ int ObLocalManagementService::execute_ddl_task(const obcall::ObAlterTableArg &ar
 int ObLocalManagementService::create_table_like(const ObCreateTableLikeArg &arg)
 {
   int ret = OB_SUCCESS;
-  obcall::ObCreateTableRes res;
-  if (OB_FAIL(parallel_create_table_like(arg,res))) {
-  }
-  return ret;
-}
-
-int ObLocalManagementService::parallel_create_table_like(const obcall::ObCreateTableLikeArg &arg, obcall::ObCreateTableRes &res)
-{
-  int ret = OB_SUCCESS;
+  ObCreateTableRes res;
   int64_t begin_time = ObTimeUtility::current_time();
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else if (!arg.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObCreateTableLikeHelper create_table_like_helper(schema_service_, arg, res,
-                                                     false /*enable ddl parallel*/, nullptr);
+    ObCreateTableLikeHelper create_table_like_helper(schema_service_, arg, res);
     if (OB_FAIL(create_table_like_helper.init(ddl_service_))) {
     } else if (OB_FAIL(create_table_like_helper.execute())) {
     }
   }
   int64_t cost = ObTimeUtility::current_time() - begin_time;
-  const char* ddl_type = (true == arg.is_parallel_) ? "parallel create table like" : "create table like";
-  MANAGEMENT_EVENT_ADD("ddl scheduler", ddl_type,
+  MANAGEMENT_EVENT_ADD("ddl scheduler", "create table like",
                         "ret", ret,
                         "trace_id", *ObCurTraceId::get_trace_id(),
                         "table_id", res.table_id_,
@@ -862,8 +784,6 @@ int ObLocalManagementService::abort_redef_table(const obcall::ObAbortRedefTableA
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, ABORT_REDEF_TABLE_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, ABORT_REDEF_TABLE_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::abort_redef_table(ObDDLTaskID(task_id)))) {
   }
   MANAGEMENT_EVENT_ADD("ddl scheduler", "abort redef table",
@@ -882,8 +802,6 @@ int ObLocalManagementService::finish_redef_table(const obcall::ObFinishRedefTabl
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, FINISH_REDEF_TABLE_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, FINISH_REDEF_TABLE_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::finish_redef_table(ObDDLTaskID(task_id)))) {
   }
   MANAGEMENT_EVENT_ADD("ddl scheduler", "finish redef table",
@@ -908,8 +826,6 @@ int ObLocalManagementService::copy_table_dependents(const obcall::ObCopyTableDep
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, COPY_TABLE_DEPENDENTS_RPC_FAILED))) {
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, COPY_TABLE_DEPENDENTS_RPC_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::copy_table_dependents(ObDDLTaskID(task_id),
                                                           is_copy_constraints,
                                                           is_copy_indexes,
@@ -947,29 +863,6 @@ int ObLocalManagementService::start_redef_table(const obcall::ObStartRedefTableA
   return ret;
 }
 
-int ObLocalManagementService::set_comment(const obcall::ObSetCommentArg &arg, obcall::ObParallelDDLRes &res)
-{
-  int64_t begin_time = ObTimeUtility::current_time();
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
-  } else {
-    ObSetCommentHelper comment_helper(schema_service_, arg, res);
-    if (OB_FAIL(comment_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(comment_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "parallel set comment",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "schema_version", res.schema_version_);
-  return ret;
-}
-
 int ObLocalManagementService::alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res)
 {
   int ret = OB_SUCCESS;
@@ -982,7 +875,7 @@ int ObLocalManagementService::alter_table(const obcall::ObAlterTableArg &arg, ob
   } else {
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(ddl_service_.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-    } else if (OB_FAIL(check_parallel_ddl_conflict(schema_guard, arg))) {
+    } else if (OB_FAIL(check_based_schema_objects(schema_guard, arg))) {
     } else if (OB_FAIL(table_allow_ddl_operation(arg))) {
     } else if (nonconst_arg.is_add_to_scheduler_) {
       ObDDLTaskRecord task_record;
@@ -1069,7 +962,7 @@ int ObLocalManagementService::exchange_partition(const obcall::ObExchangePartiti
   } else if (!arg.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ddl_service_.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-  } else if (OB_FAIL(check_parallel_ddl_conflict(schema_guard, arg))) {
+  } else if (OB_FAIL(check_based_schema_objects(schema_guard, arg))) {
   } else {
     ObPartitionExchange partition_exchange(ddl_service_);
     if (OB_FAIL(partition_exchange.check_and_exchange_partition(arg, res, schema_guard))) {
@@ -1111,7 +1004,7 @@ int ObLocalManagementService::create_index(const ObCreateIndexArg &arg, obcall::
   } else {
     ObIndexBuilder index_builder(ddl_service_);
     if (OB_FAIL(ddl_service_.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-    } else if (OB_FAIL(check_parallel_ddl_conflict(schema_guard, arg))) {
+    } else if (OB_FAIL(check_based_schema_objects(schema_guard, arg))) {
     } else if (OB_FAIL(index_builder.create_index(arg, res))) {
     }
   }
@@ -1125,38 +1018,6 @@ int ObLocalManagementService::create_index(const ObCreateIndexArg &arg, obcall::
                         "table_id", table_id_buffer,
                         "schema_version", res.schema_version_);
   LOG_INFO("finish create index ddl", K(ret), K(arg), K(res), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-  return ret;
-}
-
-int ObLocalManagementService::parallel_create_index(const ObCreateIndexArg &arg, obcall::ObAlterTableRes &res)
-{
-  int ret = OB_SUCCESS;
-  int64_t begin_time = ObTimeUtility::current_time();
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
-  } else if (share::schema::is_fts_or_multivalue_index(arg.index_type_)
-            || share::schema::is_vec_index(arg.index_type_)) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    ObCreateIndexHelper create_index_helper(schema_service_, ddl_service_, arg, res);
-    if (OB_FAIL(create_index_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_index_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  char table_id_buffer[256];
-  snprintf(table_id_buffer, sizeof(table_id_buffer), "data_table_id:%" PRIu64 ", index_table_id:%" PRIu64,
-            arg.data_table_id_, arg.index_table_id_);
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "parallel create index",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "task_id", res.task_id_,
-                        "table_id", table_id_buffer,
-                        "schema_version", res.schema_version_);
-  LOG_TRACE("finish parallel create index", KR(ret), K(arg), K(cost), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   return ret;
 }
 
@@ -1255,33 +1116,6 @@ int ObLocalManagementService::drop_table(const obcall::ObDropTableArg &arg, obca
                         "session_id", arg.session_id_,
                         "schema_version", res.schema_id_);
   LOG_INFO("finish drop table ddl", K(ret), K(arg), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-  return ret;
-}
-
-int ObLocalManagementService::parallel_drop_table(const ObDropTableArg &arg, ObDropTableRes &res)
-{
-  int ret = OB_SUCCESS;
-
-  int64_t begin_time = ObTimeUtility::current_time();
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
-  } else {
-    ObDropTableHelper drop_table_helper(schema_service_, arg, res);
-    if (OB_FAIL(drop_table_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(drop_table_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "drop table",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "task_id", res.task_id_,
-                        "session_id", arg.session_id_,
-                        "schema_version", res.schema_version_);
-  LOG_INFO("finish parallel drop table ddl", KR(ret), K(arg), K(cost), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   return ret;
 }
 
@@ -1489,42 +1323,6 @@ int ObLocalManagementService::truncate_table(const obcall::ObTruncateTableArg &a
   return ret;
 }
 
-/*
- * new parallel truncate table
- */
-int ObLocalManagementService::truncate_table_v2(const obcall::ObTruncateTableArg &arg, obcall::ObDDLRes &res)
-{
-  int ret = OB_SUCCESS;
-  // Parallel truncate generates schema versions in batch (gen_batch_new_schema_versions),
-  // which requires an explicit batch schema-version context on the runtime ReqWorker.
-  struct BatchGenSchemaVersionGuard {
-    bool saved_;
-    BatchGenSchemaVersionGuard() : saved_(ob_batch_generate_schema_version())
-    { ob_batch_generate_schema_version() = true; }
-    ~BatchGenSchemaVersionGuard() { ob_batch_generate_schema_version() = saved_; }
-  } batch_gen_schema_version_guard;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SCN frozen_scn;
-    if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn))) {
-    } else if (OB_FAIL(ddl_service_.new_truncate_table(arg, res, frozen_scn))) {
-    }
-    MANAGEMENT_EVENT_ADD("ddl scheduler", "truncate table new",
-                          "tid", 1UL,
-                          "ret", ret,
-                          "trace_id", *ObCurTraceId::get_trace_id(),
-                          "task_id", res.task_id_,
-                          "table_name", arg.table_name_,
-                          "schema_version", res.schema_id_,
-                          frozen_scn);
-    LOG_INFO("finish new truncate table ddl", K(ret), K(arg), K(res), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-  }
-  return ret;
-}
-
 /**
  * recyclebin related
  */
@@ -1640,7 +1438,6 @@ int ObLocalManagementService::calc_column_checksum_repsonse(const obcall::ObCalc
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, PROCESS_COLUMN_CHECKSUM_RESPONSE_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::on_column_checksum_calc_reply(
               arg.tablet_id_, ObDDLTaskKey(arg.target_table_id_, arg.schema_version_), arg.ret_code_))) {
   }
@@ -1705,92 +1502,7 @@ int ObLocalManagementService::update_index_status(const obcall::ObUpdateIndexSta
                         "ret", ret,
                         "trace_id", *ObCurTraceId::get_trace_id(),
                         "task_id", arg.task_id_,
-                        "index_table_id", arg.index_table_id_,
-                        "data_table_id", arg.data_table_id_);
-  return ret;
-}
-
-int ObLocalManagementService::parallel_update_index_status(const obcall::ObUpdateIndexStatusArg &arg, obcall::ObParallelDDLRes &res)
-{
-  int64_t begin_time = ObTimeUtility::current_time();
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid() || OB_INVALID_ID == arg.data_table_id_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parallel_ddl_pre_check_())) {
-  } else {
-    ObUpdateIndexStatusHelper update_index_status_helper(schema_service_, arg, res);
-    if (OB_FAIL(update_index_status_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(update_index_status_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "parallel update index status",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "task_id", arg.task_id_,
-                        "index_table_id", arg.index_table_id_,
-                        "data_table_id", arg.data_table_id_);
-
-  return ret;
-}
-
-int ObLocalManagementService::init_debug_database()
-{
-  const schema_create_func *creator_ptr_array[] = {
-    core_table_schema_creators,
-    sys_table_schema_creators,
-    NULL};
-
-  int ret = OB_SUCCESS;
-  HEAP_VAR(char[OB_MAX_SQL_LENGTH], sql) {
-    if (!inited_) {
-      ret = OB_NOT_INIT;
-    }
-
-    ObTableSchema table_schema;
-    ObSqlString create_func_sql;
-    ObSqlString del_sql;
-    for (const schema_create_func **creator_ptr_ptr = creator_ptr_array;
-         OB_SUCCESS == ret && NULL != *creator_ptr_ptr; ++creator_ptr_ptr) {
-      for (const schema_create_func *creator_ptr = *creator_ptr_ptr;
-           OB_SUCCESS == ret && NULL != *creator_ptr; ++creator_ptr) {
-        table_schema.reset();
-        create_func_sql.reset();
-        del_sql.reset();
-        if (OB_FAIL((*creator_ptr)(table_schema))) {
-          ret = OB_SCHEMA_ERROR;
-        } else {
-          int64_t affected_rows = 0;
-          // ignore create function result
-          int temp_ret = OB_SUCCESS;
-          if (OB_SUCCESS != (temp_ret = create_func_sql.assign(
-                      "create function time_to_usec(t timestamp) "
-                      "returns bigint(20) deterministic begin return unix_timestamp(t); end;"))) {
-          } else if (OB_SUCCESS != (temp_ret = sql_proxy_.write(
-                      create_func_sql.ptr(), affected_rows))) {
-          } else if (OB_SUCCESS != (temp_ret = create_func_sql.assign(
-                      "create function usec_to_time(u bigint(20)) "
-                      "returns timestamp deterministic begin return from_unixtime(u); end;"))) {
-          } else if (OB_SUCCESS != (temp_ret = sql_proxy_.write(
-                      create_func_sql.ptr(), affected_rows))) {
-          }
-
-          memset(sql, 0, sizeof(sql));
-          if (OB_FAIL(del_sql.assign_fmt(
-                      "DROP table IF EXISTS %s", table_schema.get_table_name()))) {
-          } else if (OB_FAIL(sql_proxy_.write(del_sql.ptr(), affected_rows))) {
-          } else if (OB_FAIL(ObSchema2DDLSql::convert(
-                      table_schema, sql, sizeof(sql)))) {
-          } else if (OB_FAIL(sql_proxy_.write(sql, affected_rows))) {
-          }
-        }
-      }
-    }
-
-    LOG_INFO("init debug database finish.", K(ret));
-  }
+                        "index_table_id", arg.index_table_id_);
   return ret;
 }
 
@@ -1872,8 +1584,6 @@ int ObLocalManagementService::start_local_services_()
     local_services_ready_ = true;
     root_minor_freeze_.start();
     FLOG_INFO("root_minor_freeze_ started");
-    int64_t now = ObTimeUtility::current_time();
-    core_meta_table_version_ = now;
   }
 
   FLOG_INFO("finish starting local services", KR(ret));
@@ -1948,11 +1658,11 @@ int ObLocalManagementService::retire_obsolete_io_tables_()
   return ret;
 }
 
-int ObLocalManagementService::check_parallel_ddl_conflict(
+int ObLocalManagementService::check_based_schema_objects(
     share::schema::ObSchemaGetterGuard &schema_guard,
     const obcall::ObDDLArg &arg)
 {
-  return ddl_service_.check_parallel_ddl_conflict(schema_guard, arg);
+  return ddl_service_.check_based_schema_objects(schema_guard, arg);
 }
 
 ERRSIM_POINT_DEF(ERROR_DEADLOCK_EVENT_CLEAR_INTERVAL);
@@ -2003,9 +1713,9 @@ int ObLocalManagementService::stop_timer_tasks()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-    load_ddl_task_timer_.cancel_task(load_ddl_task_);
-    deadlock_event_clear_task_timer_.cancel_task(deadlock_event_clear_task_);
-    purge_recyclebin_task_timer_.cancel_task(purge_recyclebin_task_);
+    load_ddl_task_timer_.cancel(load_ddl_task_);
+    deadlock_event_clear_task_timer_.cancel(deadlock_event_clear_task_);
+    purge_recyclebin_task_timer_.cancel(purge_recyclebin_task_);
   }
 
   //stop other timer tasks here
@@ -2327,16 +2037,6 @@ int ObLocalManagementService::drop_trigger(const obcall::ObDropTriggerArg &arg)
 ////////////////////////////////////////////////////////////////
 // schema revise
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::schema_revise(const obcall::ObSchemaReviseArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ddl_service_.do_schema_revise(arg))) {
-  }
-  return ret;
-}
-
 ////////////////////////////////////////////////////////////////
 // system admin command (alter system ...)
 ////////////////////////////////////////////////////////////////
@@ -2387,20 +2087,6 @@ int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
   return ret;
 }
 
-int ObLocalManagementService::apply_ds_action(const obcall::ObDebugSyncActionArg &arg)
-{
-  LOG_INFO("apply debug sync action", K(arg));
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ex_rpc::sync_call(
-                 [&]{ return local_command_service_->set_ds_action(arg); }))) {
-  }
-  return ret;
-}
-
 int ObLocalManagementService::refresh_schema(const bool load_frozen_status)
 {
   int ret = OB_SUCCESS;
@@ -2431,26 +2117,6 @@ int ObLocalManagementService::refresh_schema(const bool load_frozen_status)
   return ret;
 }
 
-int ObLocalManagementService::request_time_zone_info(const ObRequestTZInfoArg &arg, ObRequestTZInfoResult &result)
-{
-  UNUSED(arg);
-  int ret = OB_SUCCESS;
-
-  ObTZMapWrap tz_map_wrap;
-  ObTimeZoneInfoManager *tz_info_mgr = NULL;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(OTTZ_MGR.get_timezone(tz_map_wrap, tz_info_mgr))) {
-  } else if (OB_ISNULL(tz_info_mgr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(tz_info_mgr->response_time_zone_info(result))) {
-  } else {
-    LOG_INFO("local management service responded with the latest time-zone info",
-             "server", arg.obs_addr_, "last_version", result.last_version_);
-  }
-  return ret;
-}
-
 bool ObLocalManagementService::check_config(const char *name, const char *value, const char *&err_info)
 {
   bool bret = true;
@@ -2473,7 +2139,7 @@ void ObLocalManagementService::ObLoadDDLTask::runTimerTask()
   int ret = ObSysDDLSchedulerUtil::recover_task();
   if (OB_FAIL(ret)) {
   } else {
-    local_management_service_.load_ddl_task_timer_.cancel_task(*this);
+    local_management_service_.load_ddl_task_timer_.cancel(*this);
   }
 }
 
@@ -2592,21 +2258,6 @@ int ObLocalManagementService::set_config_pre_hook(obcall::ObAdminSetConfigArg &a
       } else if (!valid) {
         ret = OB_INVALID_ARGUMENT;
       }
-    } else if (0 == STRCMP(item->name_.ptr(), LOG_DISK_UTILIZATION_LIMIT_THRESHOLD)) {
-      // check log_disk_utilization_limit_threshold
-      valid = ObConfigLogDiskLimitThresholdIntChecker::check(*item);
-      if (!valid) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "log_disk_utilization_limit_threshold should be greater than log_disk_throttling_percentage "
-                      "when log_disk_throttling_percentage is not equal to 100");
-      }
-    } else if (0 == STRCMP(item->name_.ptr(), LOG_DISK_THROTTLING_PERCENTAGE)) {
-      // check log_disk_throttling_percentage
-      valid = ObConfigLogDiskThrottlingPercentageIntChecker::check(*item);
-      if (!valid) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "log_disk_throttling_percentage should be equal to 100 or smaller than log_disk_utilization_limit_threshold");
-      }
     }
   }
   return ret;
@@ -2684,11 +2335,6 @@ int ObLocalManagementService::check_data_disk_usage_limit_(obcall::ObAdminSetCon
 #undef CHECK_CONFIG_WITH_FUNC
 
 //ensure execute on DDL thread
-int ObLocalManagementService::force_create_sys_table(const obcall::ObForceCreateSysTableArg &arg)
-{
-  return OB_NOT_SUPPORTED;
-}
-
 int ObLocalManagementService::clear_special_cluster_schema_status()
 {
   int ret = OB_SUCCESS;
@@ -2721,7 +2367,6 @@ int ObLocalManagementService::handle_ddl_local_build_response(const obcall::ObDD
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(arg.task_id_, PROCESS_BUILD_SSTABLE_RESPONSE_SLOW))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::on_sstable_complement_job_reply(
           arg.tablet_id_/*source tablet id*/,
           ObDDLTaskKey(arg.dest_schema_id_, arg.dest_schema_version_),
@@ -2799,20 +2444,6 @@ int ObLocalManagementService::purge_recyclebin_objects(int64_t purge_each_time)
         }
       }
     }
-  }
-  return ret;
-}
-
-int ObLocalManagementService::flush_opt_stat_monitoring_info(const obcall::ObFlushOptStatArg &arg)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (OB_FAIL(ex_rpc::sync_call([&]{
-          return local_command_service_->update_opt_stat_monitoring_info(arg);
-        }))) {
-    } else { /*do nothing*/}
   }
   return ret;
 }

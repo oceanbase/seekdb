@@ -447,6 +447,14 @@ public:
       const int64_t create_timestamp,
       const int64_t create_schema_version);
   bool is_valid() const;
+  int assign_if_valid(const ObTableLockOp &other)
+  {
+    if (OB_UNLIKELY(!other.is_valid())) {
+      return OB_INVALID_ARGUMENT;
+    }
+    *this = other;
+    return OB_SUCCESS;
+  }
   bool is_out_trans_lock_op() const
   { return is_out_trans_op_type(op_type_); }
   bool need_register_callback() const

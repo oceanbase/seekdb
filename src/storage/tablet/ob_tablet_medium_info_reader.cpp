@@ -203,14 +203,7 @@ int ObTabletMediumInfoReader::get_next_mds_kv(
     ObIAllocator &allocator,
     mds::MdsDumpKV *&kv)
 {
-  int ret = OB_SUCCESS;
-  kv = nullptr;
-  if (OB_FAIL(iter_.get_next_mds_kv(allocator, kv))) {
-    if (OB_ITER_END == ret) {
-    } else {
-    }
-  }
-  return ret;
+  return iter_.get_next_mds_kv(allocator, kv);
 }
 
 } // namespace storage

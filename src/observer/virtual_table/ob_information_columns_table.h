@@ -110,6 +110,9 @@ private:
       const int16_t default_length_semantics, int64_t &pos,
       const uint64_t sub_type = static_cast<uint64_t>(common::ObGeoType::GEOMETRY),
       const bool is_string_lob = false);
+  int fill_column_privileges(const common::ObString &database_name,
+                             const share::schema::ObTableSchema *table_schema,
+                             common::ObObj &cell);
   int fill_col_privs(
       const ObSessionPrivInfo &session_priv,
       const common::ObIArray<uint64_t> &enable_role_id_array,
@@ -130,10 +133,8 @@ private:
   int64_t column_type_str_len_;
   bool is_filter_db_;
   int64_t last_filter_table_idx_;
-  int64_t last_filter_column_idx_;
   common::ObSEArray<const share::schema::ObDatabaseSchema *, 8> database_schema_array_;
   common::ObSEArray<const share::schema::ObTableSchema *, 16> filter_table_schema_array_;
-  ObArenaAllocator view_resolve_alloc_;
   lib::MemoryContext mem_context_;
   int64_t iter_cnt_;
 };

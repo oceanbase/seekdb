@@ -1469,56 +1469,6 @@ int ObPrivMgr::get_obj_privs_in_grantor_ur_obj_id(const ObObjPrivSortKey &obj_ke
   return ret;
 }
 
-int ObPrivMgr::get_obj_privs_in_ur_and_obj(const ObObjPrivSortKey &obj_key,
-    ObPackedObjPriv &obj_privs) const
-{
-  int ret = OB_SUCCESS;
-  const uint64_t grantee_id = obj_key.grantee_id_;
-  const uint64_t obj_id = obj_key.obj_id_;
-  const uint64_t obj_type = obj_key.obj_type_;
-  const uint64_t col_id = obj_key.col_id_;
-  obj_privs = 0;
-
-  ObUrObjId ur_obj_id(grantee_id, obj_id, obj_type, col_id);
-  ConstObjPrivIter obj_priv_begin =
-      obj_privs_.lower_bound(ur_obj_id, ObObjPriv::cmp_ur_obj_id);
-  bool is_stop = false;
-  for (ConstObjPrivIter iter = obj_priv_begin;
-      OB_SUCC(ret) && iter != obj_privs_.end() && !is_stop; ++iter) {
-    const ObObjPriv *obj_priv = *iter;
-    if (OB_ISNULL(obj_priv)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (grantee_id != obj_priv->get_grantee_id()
-               || obj_id != obj_priv->get_obj_id()
-               || obj_type != obj_priv->get_objtype()
-               || col_id != obj_priv->get_col_id()) {
-      is_stop = true;
-    } else {
-      obj_privs |= obj_priv->get_obj_privs();
-    }
-  }
-  return ret;
-}
-
-int ObPrivMgr::get_sys_privs_in_runtime(ObIArray<const ObSysPriv *> &sys_privs) const
-{
-  int ret = OB_SUCCESS;
-  sys_privs.reset();
-
-  ConstSysPrivIter sys_priv_begin =
-      sys_privs_.begin();
-  for (ConstSysPrivIter iter = sys_priv_begin;
-      OB_SUCC(ret) && iter != sys_privs_.end(); ++iter) {
-    const ObSysPriv *sys_priv = NULL;
-    if (OB_ISNULL(sys_priv = *iter)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(sys_privs.push_back(sys_priv))) {
-    }
-  }
-
-  return ret;
-}
-
 int ObPrivMgr::get_sys_priv_in_grantee(const uint64_t grantee_id,
                                        ObSysPriv *&sys_priv) const
 {
@@ -1631,18 +1581,6 @@ int ObPrivMgr::add_obj_mysql_privs(const common::ObIArray<ObObjMysqlPriv> &obj_m
 
   FOREACH_CNT_X(obj_mysql_priv, obj_mysql_privs, OB_SUCC(ret)) {
     if (OB_FAIL(add_obj_mysql_priv(*obj_mysql_priv))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObPrivMgr::del_obj_mysql_privs(const common::ObIArray<ObObjMysqlPrivSortKey> &obj_mysql_priv_keys)
-{
-  int ret = OB_SUCCESS;
-
-  FOREACH_CNT_X(obj_mysql_priv, obj_mysql_priv_keys, OB_SUCC(ret)) {
-    if (OB_FAIL(del_obj_mysql_priv(*obj_mysql_priv))) {
     }
   }
 

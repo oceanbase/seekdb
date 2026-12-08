@@ -43,7 +43,6 @@
 #include "rootserver/ob_debug_sync_broadcaster_adapter.h"
 #include "rootserver/freeze/ob_major_freeze_coordinator_adapter.h"
 
-#include "observer/mysql/ob_diag.h"
 
 #include "observer/omt/ob_server_runtime_controller.h"
 #include "observer/omt/ob_worker_processor.h"
@@ -73,7 +72,6 @@
 #include "storage/ob_disk_usage_reporter.h"
 #include "storage/tx_storage/ob_access_service.h"
 #include "logservice/ob_server_log_block_mgr.h"
-#include "logservice/palf/log_io_adapter.h"
 #include "rust/storage_io.h"
 
 
@@ -166,6 +164,7 @@ class ObSSTableMergeInfoMgr;
 class ObLobManager;
 class ObMemstoreFreezer;
 class ObCompactionMemPool;
+class ObDDLMergeBucketLock;
 class ObFreezeInfoMgr;
 class ObAccessService;
 class ObEmptyReadBucket;
@@ -245,7 +244,6 @@ class ObServer : public share::ObIMemstoreRuntime,
 {
 public:
   static const int64_t DEFAULT_ETHERNET_SPEED = 10000LL / 8 * 1024 * 1024;
-  static const int64_t DISK_USAGE_REPORT_INTERVAL = 1000L * 1000L * 60L; // 1min
   static const uint64_t DEFAULT_CPU_FREQUENCY = 2500 * 1000; // 2500 * 1000 khz
   static ObServer &get_instance();
 
@@ -261,12 +259,11 @@ public:
   int start();
   int wait();
   void prepare_stop();
-  bool is_prepare_stopped();
   void set_stop();
   bool is_stopped();
   int wait_until_refreshed(
       int64_t abs_timeout_us) override;
-  int get_min_dep_lsn(palf::LSN &min_dep_lsn) override;
+  int get_min_dep_lsn(wal::LSN &min_dep_lsn) override;
 
 public:
   //Refer to ObPurgeCompletedMonitorInfoTask
@@ -325,7 +322,6 @@ public:
     DISALLOW_COPY_AND_ASSIGN(ObCTASCleanUp);
   };
   share::schema::ObMultiVersionSchemaService &get_schema_service() { return schema_service_; }
-  ObInOutBandwidthThrottle &get_bandwidth_throttle() { return bandwidth_throttle_; }
   uint64_t get_cpu_frequency_khz() { return cpu_frequency_; }
   int64_t get_network_speed() const { return ethernet_speed_; }
   const common::ObAddr &get_self() const { return self_addr_; }
@@ -337,10 +333,8 @@ public:
   bool is_log_dir_empty() const { return is_log_dir_empty_; }
   sql::ObSQLSessionMgr &get_sql_session_mgr() { return session_mgr_; }
   sql::ObSql &get_sql_engine() { return sql_engine_; }
-  rootserver::ObLocalManagementService &get_local_management_service() { return local_management_service_; }
   common::ObMySQLProxy &get_mysql_proxy() { return sql_proxy_; }
   int64_t get_start_time() const { return start_time_; }
-  sql::ObConnectResourceMgr& get_conn_res_mgr() { return conn_res_mgr_; }
 private:
   int stop();
   int wait_no_client();
@@ -362,12 +356,11 @@ private:
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
+  int start_block_file(int64_t reserved_size);
   int init_schema();
-  int init_inner_table_monitor();
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
   int init_global_kvcache();
-  int init_global_session_info();
   int init_ob_service(bool need_bootstrap);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
@@ -378,11 +371,8 @@ private:
   int init_px_target_mgr();
   int init_storage();
   int init_tx_data_cache();
-  int init_gc_partition_adapter();
   int init_loaddata_global_stat();
   int init_bandwidth_throttle();
-  int start_log_mgr();
-  int stop_log_mgr();
   int refresh_cpu_frequency();
   int clean_up_invalid_tables();
   int init_ctas_clean_up_task(); //Regularly clean up the residuals related to querying and building tables and temporary tables
@@ -395,7 +385,6 @@ private:
   int check_if_schema_ready();
   int check_if_timezone_usable();
   int parse_mode();
-  void deinit_fts();
 
 public:
 public:
@@ -413,7 +402,6 @@ private:
 
   // self addr
   common::ObAddr self_addr_;
-  bool prepare_stop_;
   bool stop_;
   bool need_bootstrap_;
   volatile bool has_stopped_;
@@ -429,6 +417,8 @@ private:
 
   common::ObMySQLProxy sql_proxy_;
   common::ObMySQLProxy ddl_sql_proxy_;
+
+  rust::Box<storage_io::BlockOwner> block_file_ = storage_io::new_block_owner();
 
   // The OceanBase configuration relating to.
   ObServerReloadConfig reload_config_;
@@ -481,7 +471,6 @@ private:
   //observer start time
   int64_t start_time_;
   int64_t warm_up_start_time_;
-  obmysql::ObDiag diag_;
   common::ObMysqlRandom scramble_rand_;
   common::ObTimer server_gtimer_;
   common::ObTimer sql_mem_timer_;
@@ -497,7 +486,6 @@ private:
   sql::ObConnectResourceMgr conn_res_mgr_;
   ObDiskUsageReportTask disk_usage_report_task_;
 
-  share::StartupResult startup_result_;
   logservice::ObServerLogBlockMgr log_block_mgr_;
 
   // This handler is used to process tasks during startup. it can speed up the startup process.
@@ -555,7 +543,6 @@ public:
   compaction::ObDiagnoseTabletMgr * diagnose_tablet_mgr() { return mods_diagnose_tablet_mgr_; }
   storage::ObLobManager * lob_manager() { return mods_lob_manager_; }
   common::ObILobReadService * lob_read_service();
-  int get_lower_bound_freeze_info(const int64_t snapshot_version, share::ObFreezeInfo &freeze_info);
   share::detector::ObDeadLockDetectorMgr * dead_lock_detector_mgr() { return mods_dead_lock_detector_mgr_; }
   transaction::ObTimestampService * timestamp_service() { return mods_timestamp_service_; }
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
@@ -577,7 +564,6 @@ public:
   storage::ObCompactionMemPool * compaction_mem_pool() { return mods_compaction_mem_pool_; }
   share::ObDagScheduler * dag_scheduler() { return mods_dag_scheduler_; }
   storage::ObFreezeInfoMgr * freeze_info_mgr() { return mods_freeze_info_mgr_; }
-  transaction::ObTxLoopWorker * tx_loop_worker() { return mods_tx_loop_worker_; }
   storage::ObAccessService * access_service() { return mods_access_service_; }
   data_plane::ObIOptimizerStorageService * optimizer_storage_service()
   {
@@ -620,7 +606,6 @@ public:
   int get_current_tenant_min_worker_count(int64_t &worker_count) const override;
   int get_current_worker_unit_min_cpu(double &min_cpu) const override;
   int64_t current_query_start_time() const override;
-  int submit_current_tenant_request(rpc::ObRequest &request) const override;
   int submit_px_task(
       int64_t group_id,
       const std::function<void(bool)> &task) const override;
@@ -739,6 +724,7 @@ private:
   compaction::ObTabletScheduler * mods_tablet_scheduler_ = nullptr;
   compaction::ObMediumChecker * mods_medium_checker_ = nullptr;
   storage::ObCompactionMemPool * mods_compaction_mem_pool_ = nullptr;
+  storage::ObDDLMergeBucketLock * mods_ddl_merge_bucket_lock_ = nullptr;
   share::ObDagScheduler * mods_dag_scheduler_ = nullptr;
   storage::ObFreezeInfoMgr * mods_freeze_info_mgr_ = nullptr;
   transaction::ObTxLoopWorker * mods_tx_loop_worker_ = nullptr;

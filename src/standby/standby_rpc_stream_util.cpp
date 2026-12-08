@@ -34,19 +34,19 @@ using storage::ObICopySSTableMacroRangeObProducer;
 
 int StandbyRpcStreamUtil::build_tablet_sstable_info(
     const obcall::ObCopyTabletSSTableInfoArg &tablet_arg,
-    storage::ObLS *ls,
+    const storage::ObTabletHandle &tablet,
     const rpc::Writer *writer)
 {
   int ret = OB_SUCCESS;
 
-  if (OB_ISNULL(ls) || OB_ISNULL(writer)) {
+  if (OB_ISNULL(writer)) {
     ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(ret), KP(ls), KP(writer));
+    LOG_WARN("invalid argument", K(ret), KP(writer));
   } else {
     ObCopySSTableInfoObProducer producer;
     obcall::ObCopyTabletSSTableHeader header;
     rpc::Message header_response;
-    if (OB_FAIL(producer.init(tablet_arg, ls))) {
+    if (OB_FAIL(producer.init(tablet_arg, tablet))) {
       LOG_WARN("failed to init copy sstable info ob producer", K(ret), K(tablet_arg));
     } else if (OB_FAIL(producer.get_copy_tablet_sstable_header(header))) {
       LOG_WARN("failed to get copy tablet sstable header", K(ret), K(tablet_arg));
@@ -90,6 +90,7 @@ int StandbyRpcStreamUtil::build_tablet_sstable_info(
 int StandbyRpcStreamUtil::build_sstable_macro_info(
     const obcall::ObCopySSTableMacroRangeInfoHeader &header,
     const obcall::ObCopySSTableMacroRangeInfoArg &arg,
+    const storage::ObTabletHandle &tablet,
     const rpc::Writer *writer)
 {
   int ret = OB_SUCCESS;
@@ -110,7 +111,7 @@ int StandbyRpcStreamUtil::build_sstable_macro_info(
     } else if (header.macro_range_count_ > 0) {
       ObCopySSTableMacroRangeObProducer producer;
       if (OB_FAIL(producer.init(arg.ls_id_, arg.tablet_id_,
-              header, arg.macro_range_max_marco_count_))) {
+              header, arg.macro_range_max_marco_count_, tablet))) {
         LOG_WARN("failed to init sstable macro range producer", K(ret), K(arg), K(header));
       }
       if (OB_SUCC(ret)) {

@@ -23,7 +23,7 @@ namespace oceanbase
 namespace common
 {
 
-class ObGeoToTreeVisitor : public ObEmptyGeoVisitor
+class ObGeoToTreeVisitor : public WkbLinearRingLeafVisitor
 {
 public:
   ObGeoToTreeVisitor(ObIAllocator *allocator)
@@ -63,14 +63,9 @@ public:
   int visit(ObIWkbGeogCollection *geo) override;
   int visit(ObIWkbGeomCollection *geo) override;
  
-  bool is_end(ObIWkbGeogLineString *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomLineString *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeogMultiPoint *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomMultiPoint *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeogLinearRing *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomLinearRing *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeogPolygon *geo) override { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomPolygon *geo) override { UNUSED(geo); return true; }
+  using WkbLinearRingLeafVisitor::is_end;
+  bool is_end(ObIWkbGeogMultiPoint *) override { return true; }
+  bool is_end(ObIWkbGeomMultiPoint *) override { return true; }
 
   int finish(ObIWkbGeogMultiLineString *geo) override { UNUSED(geo); parent_.pop_back(); return OB_SUCCESS; }
   int finish(ObIWkbGeomMultiLineString *geo) override { UNUSED(geo); parent_.pop_back(); return OB_SUCCESS; }

@@ -102,41 +102,6 @@ enum PreCalcPolicy {
   PRE_CALC_CHECK      = 1 << 0,
 };
 
-struct ObParamInfo
-{
-  ObParamInfo()
-  : scale_(0),
-    type_(common::ObNullType),
-    ext_real_type_(common::ObNullType),
-    is_typed_null_value_(false),
-    col_type_(common::CS_TYPE_INVALID),
-    precision_(PRECISION_UNKNOWN_YET)
-  {}
-  virtual ~ObParamInfo() {}
-  void reset();
-
-  TO_STRING_KV(K_(flag),
-               K_(scale),
-               K_(type),
-               K_(ext_real_type),
-               K_(is_typed_null_value),
-               K_(col_type),
-               K_(precision));
-
-  static const int64_t MAX_STR_DES_LEN = 17;
-  // Store whether to check type and bool value, as well as the expected bool value
-  common::ParamFlag flag_;
-  common::ObScale scale_;
-  common::ObObjType type_;
-  common::ObObjType ext_real_type_; // use as high 4 bytes of udt id if type is sql udt
-  // Process typed null value matching in plan cache.
-  bool is_typed_null_value_;
-  common::ObCollationType col_type_;
-  common::ObPrecision precision_;
-
-  OB_UNIS_VERSION_V(1);
-};
-
 class ObPlanCacheObject : public ObILibCacheObject
 {
 friend class ::test::MockCacheObjectFactory;
@@ -156,10 +121,6 @@ public:
   inline ObOutlineState &get_outline_state() { return outline_state_; }
   inline const ObOutlineState &get_outline_state() const { return outline_state_; }
   inline void set_outline_state(const ObOutlineState &state) { outline_state_ = state; }
-  int set_params_info(const ParamStore &params);
-  const common::Ob2DArray<ObParamInfo,
-                          common::OB_MALLOC_BIG_BLOCK_SIZE,
-                          common::ObWrapperAllocator, false> &get_params_info() const { return params_info_; }
   inline void set_is_contain_virtual_table(bool is_contain_virtual_table) { is_contain_virtual_table_ = is_contain_virtual_table; }
   inline void set_is_contain_inner_table(bool is_contain_inner_table) { is_contain_inner_table_ = is_contain_inner_table; }
   inline bool is_contain_virtual_table() const { return is_contain_virtual_table_; }
@@ -215,7 +176,6 @@ public:
                        K_(sys_schema_version),
                        K_(dependency_tables),
                        K_(outline_state),
-                       K_(params_info),
                        K_(is_contain_virtual_table),
                        K_(is_contain_inner_table),
                        K_(fetch_cur_time));
@@ -229,10 +189,6 @@ protected:
   ObOutlineState outline_state_;//TODO:check this need to be
   // store the expressions need to be calculated when plan beginning
   common::ObDList<ObPreCalcExprFrameInfo> pre_calc_frames_;
-  // Store the information of parameterized parameters and the result values of calculable expressions
-  common::Ob2DArray<ObParamInfo,
-                    common::OB_MALLOC_BIG_BLOCK_SIZE,
-                    common::ObWrapperAllocator, false> params_info_;
   bool is_contain_virtual_table_;//for virtual table service, if it is determined that the statement involves a virtual table
   bool is_contain_inner_table_;//for internal table service, if it is determined that the statement involves an internal table
   bool fetch_cur_time_;

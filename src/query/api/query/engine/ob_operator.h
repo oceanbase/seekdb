@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ENGINE_OB_OPERATOR_H_
 #define OCEANBASE_ENGINE_OB_OPERATOR_H_
 
+#include <algorithm>
 #include "lib/time/ob_tsc_timestamp.h"
 #include "lib/container/ob_fixed_array.h"
 #include "query/engine/basic/ob_batch_result_holder.h"
@@ -45,17 +46,8 @@ class ObOperator;
 class ObOpInput;
 class ObExecFeedbackNode;
 
-struct ObPhyOpSeriCtx
-{
-  public:
-  ObPhyOpSeriCtx() : row_id_list_(NULL), exec_ctx_(NULL) {}
-  const void *row_id_list_;
-  const ObExecContext *exec_ctx_;
-};
-
 class ObOpSchemaObj
 {
-  OB_UNIS_VERSION(1);
 public:
   ObOpSchemaObj()
     : obj_type_(common::ObMaxType),
@@ -80,9 +72,6 @@ public:
 public:
   common::ObObjType obj_type_;
   bool is_not_null_;
-  // Because ObSortColumn is serializable, but ObSortColumn does not use the serialization framework for information
-  // Adding any field inside ObSortColumn will have compatibility issues
-  // So we put the null first last information here
   ObOrderDirection order_type_;
 };
 
@@ -223,6 +212,32 @@ public:
 };
 
 class ObOpSpecVisitor;
+
+// The plan arena owns the elements. Code generation and decoding fill an exact-sized list.
+class OpExprArray final : public ObExprPtrIArray
+{
+public:
+  using ObExprPtrIArray::at;
+
+  int allocate(common::ObIAllocator &allocator, int64_t count);
+  int serialize(char *buf, int64_t buf_len, int64_t &pos) const;
+  int deserialize(common::ObIAllocator &allocator, const char *buf, int64_t data_len, int64_t &pos);
+  int64_t get_serialize_size() const;
+  int at(int64_t idx, ObExpr *&expr) const override;
+  void extra_access_check() const override {}
+
+private:
+  int push_back(ObExpr *const &) override { return common::OB_NOT_SUPPORTED; }
+  void pop_back() override {}
+  int pop_back(ObExpr *&) override { return common::OB_NOT_SUPPORTED; }
+  int remove(int64_t) override { return common::OB_NOT_SUPPORTED; }
+  void reset() override { data_ = nullptr; count_ = 0; }
+  void reuse() override { reset(); }
+  void destroy() override { reset(); }
+  int reserve(int64_t) override { return common::OB_NOT_SUPPORTED; }
+  int assign(const ObExprPtrIArray &) override { return common::OB_NOT_SUPPORTED; }
+  int prepare_allocate(int64_t) override { return common::OB_NOT_SUPPORTED; }
+};
 // Physical operator specification, immutable in execution.
 // (same with the old ObPhyOperator)
 class ObOpSpec
@@ -281,23 +296,12 @@ public:
   int accept(ObOpSpecVisitor &visitor) const;
   int64_t get_rows() const { return rows_; }
   int64_t get_cost() const { return cost_; }
-  int64_t get_plan_depth() const { return plan_depth_; }
 
   // find all specs of the DFO (stop when reach receive)
   template <typename T, typename FILTER>
   static int find_target_specs(T &spec, const FILTER &f, common::ObIArray<T *> &res);
 
   bool is_vectorized() const { return 0 != max_batch_size_; }
-  virtual int serialize(char *buf, int64_t buf_len, int64_t &pos, ObPhyOpSeriCtx &seri_ctx) const
-  {
-    UNUSED(seri_ctx);
-    return serialize(buf, buf_len, pos);
-  }
-  virtual int64_t get_serialize_size(const ObPhyOpSeriCtx &seri_ctx) const
-  {
-    UNUSED(seri_ctx);
-    return get_serialize_size();
-  }
 private:
   int create_operator_recursive(ObExecContext &exec_ctx, ObOperator *&op) const;
   int create_op_input_recursive(ObExecContext &exec_ctx) const;
@@ -328,21 +332,20 @@ protected:
 public:
 
   // Operator output expressions
-  ExprFixedArray output_;
+  OpExprArray output_;
   // Startup filter expressions
-  ExprFixedArray startup_filters_;
+  OpExprArray startup_filters_;
   // Filter expressions
-  ExprFixedArray filters_;
+  OpExprArray filters_;
   // All expressions used in this operator but not exists in children's output.
   // Need to reset those expressions' evaluated_ flag after fetch row from child.
-  ExprFixedArray calc_exprs_;
+  OpExprArray calc_exprs_;
 
   // Optimizer estimated info
   int64_t cost_;
   int64_t rows_;
   int64_t width_;
   PxOpSizeFactor px_est_size_factor_;
-  int64_t plan_depth_;
   int64_t max_batch_size_;
   bool need_check_output_datum_;
   ObCompressorType compress_type_;
@@ -494,6 +497,19 @@ public:
 protected:
   virtual int do_drain_exch();
   int init_skip_vector();
+
+  template <typename FetchRows>
+  int fetch_limited_batch(const int64_t max_row_cnt, FetchRows fetch_rows)
+  {
+    int ret = fetch_rows(std::min(max_row_cnt, spec_.max_batch_size_));
+    if (common::OB_ITER_END == ret) {
+      brs_.size_ = 0;
+      brs_.end_ = true;
+      ret = common::OB_SUCCESS;
+    }
+    return ret;
+  }
+
   // Execute filter
   // Calc buffer does not reset internally, you need to reset it appropriately.
   int filter(const common::ObIArray<ObExpr *> &exprs, bool &filtered);
@@ -625,9 +641,6 @@ protected:
       total_time_ += (rdtsc() - cpu_begin_time_);
     }
   }
-  #ifdef ENABLE_DEBUG_LOG
-  inline int init_dummy_mem_context();
-  #endif
 public:
   uint64_t cpu_begin_time_; // start of counting cpu time
   uint64_t cpu_begin_level_; // level of counting cpu time
@@ -640,10 +653,6 @@ protected:
   //has been closed && destroyed in test mode. We apply for a small
   //memory for each operator in open. If there is
   //no close, mem_context will release it and give an alarm
-  #ifdef ENABLE_DEBUG_LOG
-  lib::MemoryContext dummy_mem_context_;
-  char *dummy_ptr_;
-  #endif
   bool check_stack_overflow_;
   DISALLOW_COPY_AND_ASSIGN(ObOperator);
 };
@@ -689,12 +698,6 @@ int ObOpSpec::find_target_specs(T &spec, const FILTER &f, common::ObIArray<T *> 
 
 inline void ObOperator::destroy()
 {
-  #ifdef ENABLE_DEBUG_LOG
-   if (OB_LIKELY(nullptr != dummy_mem_context_)) {
-    DESTROY_CONTEXT(dummy_mem_context_);
-    dummy_mem_context_ = nullptr;
-  }
-  #endif
 }
 
 OB_INLINE void ObOperator::clear_evaluated_flag()

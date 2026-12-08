@@ -69,29 +69,6 @@ void ObAggCellBase::reuse()
   skip_index_datum_is_prefix_ = false;
 }
 
-int ObAggCellBase::reserve_bitmap(const int64_t count)
-{
-  int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(count <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_NOT_NULL(bitmap_)) {
-    if (OB_FAIL(bitmap_->reserve(count))) {
-    } else {
-      bitmap_->reuse(); // all false
-    }
-  } else {
-    if (OB_ISNULL(buf = allocator_.alloc(sizeof(ObBitmap)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(bitmap_ = new (buf) ObBitmap(allocator_))) {
-    } else if (OB_FAIL(bitmap_->init(count))) {
-    }
-  }
-  return ret;
-}
-
 ObGroupByCellBase::ObGroupByCellBase(const int64_t batch_size, common::ObIAllocator &allocator)
   : batch_size_(batch_size),
     row_capacity_(batch_size),

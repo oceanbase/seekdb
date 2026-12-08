@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "rust/config.h"
 #include "sql/engine/window_function/ob_window_function_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_expr_truncate.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 
@@ -1341,6 +1342,7 @@ int ObWindowFunctionOp::init_mem_context()
     
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_SQL_WINDOW_ROW_STORE, ObCtxIds::WORK_AREA)
+         .set_malloc_backing(get_workarea_backing_allocator())
          .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {
@@ -2419,7 +2421,6 @@ int ObWindowFunctionOp::get_whole_msg(bool is_end,
     piece.thread_id_ = GETTID();
     piece.source_dfo_id_ = proxy.get_dfo_id();
     piece.target_dfo_id_ = proxy.get_dfo_id();
-    piece.is_datum_ = true;
     piece.col_count_ = res_row ? res_row->cnt_ : 0;
     if (is_end) {
       piece.is_end_ = true;
@@ -3526,6 +3527,36 @@ int ObWindowFunctionOp::output_batch_rows(const int64_t output_row_cnt)
 int ObWindowFunctionOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
   int ret = OB_SUCCESS;
+  if (!MY_SPEC.single_part_parallel_ && !MY_SPEC.range_dist_parallel_
+      && ObWindowFunctionSpec::NORMAL == MY_SPEC.get_role_type()
+      && MY_SPEC.wf_infos_.count() == 1) {
+    const WinFuncInfo &info = MY_SPEC.wf_infos_.at(0);
+    if (T_WIN_FUN_ROW_NUMBER == info.func_type_ && info.partition_exprs_.empty()
+        && info.upper_.is_unbounded_ && info.upper_.is_preceding_
+        && info.lower_.is_unbounded_ && !info.lower_.is_preceding_
+        && info.expr_->is_batch_result()) {
+      // The next row number depends only on the count of preceding rows.
+      clear_evaluated_flag();
+      const ObBatchRows *child_rows = nullptr;
+      if (OB_SUCC(ret = child_->get_next_batch(max_row_cnt, child_rows))) {
+        brs_.size_ = child_rows->size_;
+        brs_.end_ = child_rows->end_;
+        brs_.all_rows_active_ = child_rows->all_rows_active_;
+        brs_.skip_->deep_copy(*child_rows->skip_, brs_.size_);
+        ObEvalCtx::BatchInfoScopeGuard guard(eval_ctx_);
+        guard.set_batch_size(brs_.size_);
+        for (int64_t i = 0; i < brs_.size_; ++i) {
+          if (!brs_.skip_->at(i)) {
+            guard.set_batch_idx(i);
+            info.expr_->locate_datum_for_write(eval_ctx_).set_int(++last_output_row_idx_ + 1);
+          }
+        }
+        info.expr_->get_eval_info(eval_ctx_).cnt_ = brs_.size_;
+        info.expr_->set_evaluated_projected(eval_ctx_);
+      }
+      return ret;
+    }
+  }
   do {
     switch (stat_) {
       case ProcessStatus::PARTIAL: {

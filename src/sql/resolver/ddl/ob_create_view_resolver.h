@@ -37,25 +37,13 @@ namespace sql
 {
 class ObCreateViewResolver : public ObCreateTableResolverBase
 {
-  static const int64_t VIEW_NODE = 0;
-  static const int64_t VIEW_COLUMNS_NODE = 1;
-  static const int64_t SELECT_STMT_NODE = 3;
-  static const int64_t IF_NOT_EXISTS_NODE = 4;
-  static const int64_t WITH_OPT_NODE = 5;
-  static const int64_t FORCE_VIEW_NODE = 6;
-  static const int64_t ROOT_NUM_CHILD = 7;
 
 public:
   explicit ObCreateViewResolver(ObResolverParams &params);
   virtual ~ObCreateViewResolver();
 
-  virtual int resolve(const ParseNode &parse_tree);
-  static int resolve_select_node_for_force_view(bool &add_undefined_columns,
-                                                ParseNode *select_stmt_node,
-                                                ObIArray<SelectItem> &select_items);
-  static int add_undefined_column_infos(ObIArray<SelectItem> &select_items,
-                                        ObTableSchema &table_schema,
-                                        const common::ObIArray<ObString> &column_list);
+  virtual int resolve(const peg::Node &statement);
+
   static int add_column_infos(ObSelectStmt &select_stmt,
                               ObTableSchema &table_schema,
                               common::ObIAllocator &alloc,
@@ -73,25 +61,23 @@ public:
                                         common::ObIAllocator &alloc,
                                         sql::ObSQLSessionInfo &session_info);
 private:
+  struct CtePrivileges
+  {
+    common::ObSEArray<ObSelectStmt *, 4> visited_stmts_;
+    common::ObSEArray<share::schema::ObNeedPriv, 4> need_privs_;
+  };
+
   int check_privilege(ObCreateTableStmt *stmt,
                       ObSelectStmt *select_stmt);
-  int resolve_column_list(ParseNode *view_columns_node,
+  int resolve_column_list(rust::Slice<const peg::Node> view_columns,
                           common::ObIArray<common::ObString> &column_list);
 
   int check_view_stmt_col_name(ObSelectStmt &select_stmt,
                                ObArray<int64_t> &index_array,
                                common::hash::ObHashSet<ObString> &view_col_names);
   int check_view_columns(ObSelectStmt &select_stmt,
-                         ParseNode *view_columns_node,
-                         share::schema::ObErrorInfo &error_info,
-                         const bool is_force_view,
-                         bool &can_expand_star,
-                         bool &add_undefined_columns);
-  int check_privilege_needed(ObCreateTableStmt &stmt,
-                             ObSelectStmt &select_stmt,
-                             const bool is_force_view);
-  int try_add_error_info(const uint64_t error_number,
-                         share::schema::ObErrorInfo &error_info);
+                         rust::Slice<const peg::Node> view_columns);
+  int check_privilege_needed(ObCreateTableStmt &stmt, ObSelectStmt &select_stmt);
   int create_alias_names_auto(
       ObArray<int64_t> &index_array,
       ObSelectStmt *select_stmt,
@@ -106,10 +92,15 @@ private:
   int collect_dependency_infos(ObQueryCtx *query_ctx,
                                obcall::ObCreateTableArg &create_arg);
   int get_sel_priv_tables_in_subquery(const ObSelectStmt *child_stmt,
-                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables);
+                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                      CtePrivileges &cte_privs);
+  int get_sel_priv_tables_in_children(const ObSelectStmt &stmt,
+                                      hash::ObHashMap<int64_t, const TableItem *> &select_tables,
+                                      CtePrivileges &cte_privs);
   int get_need_priv_tables(ObSelectStmt &select_stmt,
                            hash::ObHashMap<int64_t, const TableItem *> &select_tables,
-                           hash::ObHashMap<int64_t, const TableItem *> &any_tables);
+                           hash::ObHashMap<int64_t, const TableItem *> &any_tables,
+                           CtePrivileges &cte_privs);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObCreateViewResolver);
 };

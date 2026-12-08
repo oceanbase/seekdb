@@ -867,12 +867,6 @@ public:
   void set_width(double width) { width_ = width; }
   virtual int est_width();
 
-  /**
-   * The depth of the operator in the plan tree, with top-level operators being 0
-   */
-  inline int64_t get_plan_depth() const { return plan_depth_; }
-  void set_plan_depth(int64_t plan_depth) { plan_depth_ = plan_depth; }
-
   PxOpSizeFactor get_px_est_size_factor() const { return px_est_size_factor_; }
   PxOpSizeFactor &get_px_est_size_factor() { return px_est_size_factor_; }
 
@@ -1282,6 +1276,7 @@ public:
 
   int re_est_cost(EstimateCostInfo &param, double &card, double &cost);
   virtual int do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost);
+  int set_estimated_cost_from_reestimate();
 
   virtual int est_ambient_card();
   int inner_est_ambient_card_by_child(int64_t child_idx);
@@ -1551,8 +1546,7 @@ public:
   }
   inline bool is_distributed() const
   {
-    return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-            || !weak_sharding_.empty();
+    return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
   }
   inline bool is_sharding() const
   {
@@ -1564,13 +1558,7 @@ public:
   }
   inline ObShardingInfo* get_sharding() const
   {
-    ObShardingInfo *ret_sharding = NULL;
-    if (NULL != strong_sharding_) {
-      ret_sharding = strong_sharding_;
-    } else if (!weak_sharding_.empty()) {
-      ret_sharding = weak_sharding_.at(0);
-    }
-    return ret_sharding;
+    return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
   }
   int get_part_column_exprs(const uint64_t table_id,
                             const uint64_t ref_table_id,
@@ -1677,6 +1665,13 @@ public:
   ObSEArray<ObPCConstParamInfo, 4, common::ModulePageAllocator, true> const_param_constraints_;
   ObSEArray<ObExprConstraint, 4, common::ModulePageAllocator, true> expr_constraints_;
 protected:
+  uint64_t hash_named_table(const common::ObString &table_name, uint64_t seed) const;
+  int compute_values_parallel_info();
+  int compute_partition_wise_parallel_info(const bool &is_push_down);
+  int limit_partition_wise_parallelism(const bool is_push_down);
+  int get_width_estimate_output_exprs(ObIArray<ObRawExpr *> &output_exprs);
+  int append_explicit_table_columns(const uint64_t table_id, ObIArray<ObRawExpr *> &access_exprs);
+  int allocate_table_access_exprs_post(ObIArray<ObRawExpr *> &access_exprs, ObAllocExprContext &ctx);
   enum TraverseType
   {
     JOIN_METHOD,
@@ -1886,7 +1881,6 @@ protected:
   ObPhyPlanType access_shape_;
   bool is_partition_wise_;
   PxOpSizeFactor px_est_size_factor_;
-  int64_t plan_depth_;
   bool contain_fake_cte_;
   bool contain_pw_merge_op_;
   bool contain_das_op_;

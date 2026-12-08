@@ -70,40 +70,40 @@ void ObGeographPoint::set<1>(double d)
   return y(d);
 }
 
+template <typename Ring, typename InnerRings>
+static int append_polygon_ring(Ring &exterior, InnerRings &inner_rings, const ObLinearring &ring)
+{
+  if (exterior.empty() && inner_rings.size() == 0) {
+    exterior = static_cast<const Ring &>(ring);
+    return OB_SUCCESS;
+  }
+  return inner_rings.push_back(static_cast<const Ring &>(ring));
+}
+
+template <typename InnerRings>
+static int reserve_polygon_rings(InnerRings &inner_rings, const int64_t capacity)
+{
+  return capacity > 0 ? inner_rings.reserve(capacity - 1) : OB_SUCCESS;
+}
+
 int ObCartesianPolygon::push_back(const ObLinearring &ring)
 {
-  INIT_SUCC(ret);
-  if (exterior_.empty() && inner_rings_.size() == 0) {
-    exterior_ = static_cast<const ObCartesianLinearring &>(ring);
-  } else {
-    if(OB_FAIL(inner_rings_.push_back(static_cast<const ObCartesianLinearring &>(ring)))) {
-    }
-  }
-  return ret;
+  return append_polygon_ring(exterior_, inner_rings_, ring);
 }
 
 int ObCartesianPolygon::reserve(int64_t capacity)
 {
-  int ret = capacity > 0 ? inner_rings_.reserve(capacity - 1) : OB_SUCCESS;
-  return ret;
+  return reserve_polygon_rings(inner_rings_, capacity);
 }
 
 int ObGeographPolygon::push_back(const ObLinearring &ring)
 {
-  INIT_SUCC(ret);
-  if (exterior_.empty() && inner_rings_.size() == 0) {
-    exterior_ = static_cast<const ObGeographLinearring &>(ring);
-  } else {
-    if(OB_FAIL(inner_rings_.push_back(static_cast<const ObGeographLinearring &>(ring)))) {
-    }
-  }
-  return ret;
+  return append_polygon_ring(exterior_, inner_rings_, ring);
 }
 
 int ObGeographPolygon::reserve(int64_t capacity)
 {
-  int ret = capacity > 0 ? inner_rings_.reserve(capacity - 1) : OB_SUCCESS;
-  return ret;
+  return reserve_polygon_rings(inner_rings_, capacity);
 }
 
 template <typename GeometryT,
@@ -154,62 +154,6 @@ template int ObGeoTreeUtil::create_geometry<ObGeographMultipoint>(uint32_t srid,
 template int ObGeoTreeUtil::create_geometry<ObGeographMultilinestring>(uint32_t srid, ObIAllocator &allocator, ObGeographMultilinestring*& output);
 template int ObGeoTreeUtil::create_geometry<ObGeographMultipolygon>(uint32_t srid, ObIAllocator &allocator, ObGeographMultipolygon*& output);
 template int ObGeoTreeUtil::create_geometry<ObGeographGeometrycollection>(uint32_t srid, ObIAllocator &allocator, ObGeographGeometrycollection*& output);
-
-int ObLineString::create_linestring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObLineString*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObLineString,
-                                        ObCartesianLineString,
-                                        ObGeographLineString>(crs, srid, allocator, output);
-}
-
-int ObLinearring::create_linearring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObLinearring*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObLinearring,
-                                        ObCartesianLinearring,
-                                        ObGeographLinearring>(crs, srid, allocator, output);
-}
-
-int ObPolygon::create_polygon(ObGeoCRS crs, uint32_t srid,
-                              ObIAllocator &allocator, ObPolygon*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObPolygon,
-                                        ObCartesianPolygon,
-                                        ObGeographPolygon>(crs, srid, allocator, output);
-}
-
-int ObGeometrycollection::create_collection(ObGeoCRS crs, uint32_t srid,
-                                            ObIAllocator &allocator, ObGeometrycollection*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObGeometrycollection,
-                                        ObCartesianGeometrycollection,
-                                        ObGeographGeometrycollection>(crs, srid, allocator, output);
-}
-
-int ObMultipoint::create_multipoint(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObMultipoint*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultipoint,
-                                        ObCartesianMultipoint,
-                                        ObGeographMultipoint>(crs, srid, allocator, output);
-}
-
-int ObMultilinestring::create_multilinestring(ObGeoCRS crs, uint32_t srid,
-                                              ObIAllocator &allocator, ObMultilinestring*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultilinestring,
-                                        ObCartesianMultilinestring,
-                                        ObGeographMultilinestring>(crs, srid, allocator, output);
-}
-
-int ObMultipolygon::create_multipolygon(ObGeoCRS crs, uint32_t srid,
-                                        ObIAllocator &allocator, ObMultipolygon*& output)
-{
-  return ObGeoTreeUtil::create_geometry<ObMultipolygon,
-                                        ObCartesianMultipolygon,
-                                        ObGeographMultipolygon>(crs, srid, allocator, output);
-}
 
 int ObCartesianPoint::do_visit(ObIGeoVisitor &visitor)
 {
@@ -277,6 +221,28 @@ int ObGeoTreeVisitorImplement::collection_do_visit(T_GEO *geo, ObIGeoVisitor &vi
         }
       }
     }
+  }
+  return ret;
+}
+
+int ObGeoTreeVisitorImplement::visit_and_compact_collection(
+    ObCartesianGeometrycollection &geo, ObIGeoVisitor &visitor)
+{
+  int ret = OB_SUCCESS;
+  int32_t valid_geo = 0;
+  for (int32_t i = 0; i < geo.size() && OB_SUCC(ret); i++) {
+    if (OB_FAIL(geo[i].do_visit(visitor))) {
+    } else if (!geo[i].is_empty()) {
+      if (valid_geo != i) {
+        geo[valid_geo] = geo[i];
+      }
+      ++valid_geo;
+    }
+  }
+  if (valid_geo) {
+    geo.resize(valid_geo);
+  } else {
+    geo.clear();
   }
   return ret;
 }
@@ -359,10 +325,7 @@ int ObCartesianGeometrycollection::do_visit(ObIGeoVisitor &visitor)
 
 ObCartesianBox::ObCartesianBox(double min_x, double min_y, double max_x, double max_y)
 {
-  min_p_.set<0>(min_x);
-  min_p_.set<1>(min_y);
-  max_p_.set<0>(max_x);
-  max_p_.set<1>(max_y);
+  set_box(min_x, min_y, max_x, max_y);
 }
 
 void ObCartesianBox::set_box(double min_x, double min_y, double max_x, double max_y)
@@ -373,52 +336,49 @@ void ObCartesianBox::set_box(double min_x, double min_y, double max_x, double ma
   max_p_.set<1>(max_y);
 }
 
-int ObCartesianGeometrycollection::set(uint32_t index, ObGeometry *geo)
+static int set_geometry_collection(ObArray<ObGeometry *> &geoms, uint32_t index, ObGeometry *geo)
 {
   int ret = OB_SUCCESS;
-  if (index >= geoms_.size()) {
+  if (index >= geoms.size()) {
     ret = OB_ERR_ARGUMENT_OUT_OF_RANGE;
   } else {
-    geoms_[index] = geo;
+    geoms[index] = geo;
   }
   return ret;
+}
+
+int ObCartesianGeometrycollection::set(uint32_t index, ObGeometry *geo)
+{
+  return set_geometry_collection(geoms_, index, geo);
 }
 
 int ObGeographGeometrycollection::set(uint32_t index, ObGeometry *geo)
 {
-  int ret = OB_SUCCESS;
-  if (index >= geoms_.size()) {
-    ret = OB_ERR_ARGUMENT_OUT_OF_RANGE;
-  } else {
-    geoms_[index] = geo;
-  }
-  return ret;
+  return set_geometry_collection(geoms_, index, geo);
 }
 
-int ObCartesianGeometrycollection::resize(int64_t size) {
+static int resize_geometry_collection(ObArray<ObGeometry *> &geoms, int64_t size)
+{
   int ret = OB_SUCCESS;
-  if (size > geoms_.size()) {
-    if (OB_FAIL(geoms_.prepare_allocate(size))) {
+  if (size > geoms.size()) {
+    if (OB_FAIL(geoms.prepare_allocate(size))) {
     }
   } else {
-    while (size != geoms_.size()) {
-      geoms_.pop_back();
+    while (size != geoms.size()) {
+      geoms.pop_back();
     }
   }
   return ret;
 }
 
-int ObGeographGeometrycollection::resize(int64_t size) {
-  int ret = OB_SUCCESS;
-  if (size > geoms_.size()) {
-    if (OB_FAIL(geoms_.prepare_allocate(size))) {
-    }
-  } else {
-    while (size != geoms_.size()) {
-      geoms_.pop_back();
-    }
-  }
-  return ret;
+int ObCartesianGeometrycollection::resize(int64_t size)
+{
+  return resize_geometry_collection(geoms_, size);
+}
+
+int ObGeographGeometrycollection::resize(int64_t size)
+{
+  return resize_geometry_collection(geoms_, size);
 }
 
 bool ObCartesianBox::Contains(ObCartesianBox &other)

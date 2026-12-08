@@ -31,20 +31,7 @@ namespace observer
 
 int ObMPStmtClose::deserialize()
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(req_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(req_->get_type() != ObRequest::OB_MYSQL)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObMySQLRawPacket &pkt = reinterpret_cast<const ObMySQLRawPacket&>(req_->get_packet());
-    if (OB_UNLIKELY(ObMySQLCommandLayout::U32 != pkt.get_command_layout())) {
-      ret = OB_INVALID_DATA;
-    } else {
-      stmt_id_ = static_cast<uint32_t>(pkt.get_command_scalar0());
-    }
-  }
-  return ret;
+  return deserialize_stmt_id(stmt_id_);
 }
 
 int ObMPStmtClose::process()

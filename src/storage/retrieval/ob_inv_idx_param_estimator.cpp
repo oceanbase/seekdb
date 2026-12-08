@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "query/engine/expr/ob_expr_bm25.h"
+#include "rust/fulltext.h"
 #include "query/engine/expr/ob_expr_util.h"
 #include "query/das/ob_das_iter_access.h"
 #include "share/rc/ob_server_runtime.h"
@@ -28,10 +28,7 @@ namespace oceanbase
 namespace storage
 {
 
-int ObTextAvgDocLenEstimator::estimate_avg_doc_len(
-    sql::ObExpr &avg_doc_token_cnt_expr,
-    sql::ObEvalCtx &eval_ctx,
-    double &result)
+int ObTextAvgDocLenEstimator::estimate_avg_doc_len(double &result)
 {
   int ret = OB_SUCCESS;
   result = 0.0;
@@ -81,15 +78,12 @@ int ObTextAvgDocLenEstimator::estimate_avg_doc_len(
       // use DEFAULT_AVG_DOC_TOKEN_CNT
     } else if (OB_FAIL(doc_cnt_num.from(total_doc_cnt_, tmp_alloc))) {
     } else if (OB_FAIL(doc_len_num.div_v3(doc_cnt_num, result_num, tmp_alloc))) {
-    } else if (OB_UNLIKELY(avg_doc_token_cnt_expr.datum_meta_.get_type() != ObDoubleType)) {
-      ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(cast_number_to_double(result_num, avg_doc_token_cnt))) {
     }
     
     if (OB_SUCC(ret)) {
-      const double default_avg_doc_token_cnt = sql::ObExprBM25::DEFAULT_AVG_DOC_TOKEN_CNT;
+      const double default_avg_doc_token_cnt = fulltext::bm25_default_average_length();
       result = avg_doc_token_cnt > default_avg_doc_token_cnt ? avg_doc_token_cnt : default_avg_doc_token_cnt;
-      avg_doc_token_cnt_expr.locate_datum_for_write(eval_ctx).set_double(result);
     }
   }
 
@@ -115,7 +109,6 @@ ObBM25ParamEstCtx::ObBM25ParamEstCtx()
   : estimated_total_doc_cnt_(0),
     total_doc_cnt_iter_(nullptr),
     total_doc_cnt_expr_(nullptr),
-    avg_doc_token_cnt_expr_(nullptr),
     doc_length_est_param_(nullptr),
     can_est_by_sum_skip_index_(false),
     need_est_avg_doc_token_cnt_(false)
@@ -124,10 +117,9 @@ ObBM25ParamEstCtx::ObBM25ParamEstCtx()
 
 bool ObBM25ParamEstCtx::is_valid() const
 {
-  bool bret = (estimated_total_doc_cnt_ > 0 || total_doc_cnt_expr_ != nullptr)
-      && (!need_est_avg_doc_token_cnt_ || avg_doc_token_cnt_expr_ != nullptr)
-      && doc_length_est_param_ != nullptr;
-  return bret;
+  return (estimated_total_doc_cnt_ > 0
+          || (total_doc_cnt_iter_ != nullptr && total_doc_cnt_expr_ != nullptr))
+      && (!need_est_avg_doc_token_cnt_ || !can_est_by_sum_skip_index_ || doc_length_est_param_ != nullptr);
 }
 
 int ObBM25ParamEstCtx::assign(const ObBM25ParamEstCtx &other)
@@ -139,7 +131,6 @@ int ObBM25ParamEstCtx::assign(const ObBM25ParamEstCtx &other)
     estimated_total_doc_cnt_ = other.estimated_total_doc_cnt_;
     total_doc_cnt_iter_ = other.total_doc_cnt_iter_;
     total_doc_cnt_expr_ = other.total_doc_cnt_expr_;
-    avg_doc_token_cnt_expr_ = other.avg_doc_token_cnt_expr_;
     doc_length_est_param_ = other.doc_length_est_param_;
     can_est_by_sum_skip_index_ = other.can_est_by_sum_skip_index_;
     need_est_avg_doc_token_cnt_ = other.need_est_avg_doc_token_cnt_;
@@ -152,7 +143,6 @@ void ObBM25ParamEstCtx::reset()
   estimated_total_doc_cnt_ = 0;
   total_doc_cnt_iter_ = nullptr;
   total_doc_cnt_expr_ = nullptr;
-  avg_doc_token_cnt_expr_ = nullptr;
   doc_length_est_param_ = nullptr;
   can_est_by_sum_skip_index_ = false;
   need_est_avg_doc_token_cnt_ = false;
@@ -193,9 +183,6 @@ int ObBM25ParamEstimator::init(const ObBM25ParamEstCtx &est_ctx)
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!est_ctx.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(est_ctx.need_est_avg_doc_token_cnt_
-      && est_ctx.avg_doc_token_cnt_expr_->type_ != T_PSEUDO_COLUMN)) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(est_ctx_.assign(est_ctx))) {
   } else {
     is_inited_ = true;
@@ -211,41 +198,29 @@ int ObBM25ParamEstimator::do_estimation(sql::ObEvalCtx &eval_ctx)
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (!estimated_) {
-    // skip repeated estimation
-    if (est_ctx_.estimated_total_doc_cnt_ <= 0) {
-      if (OB_ISNULL(est_ctx_.total_doc_cnt_iter_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
+    int64_t documents = est_ctx_.estimated_total_doc_cnt_;
+    if (documents <= 0) {
+      if (OB_FAIL(query::das_scan_next_row(est_ctx_.total_doc_cnt_iter_))) {
+      } else {
+        const auto &count = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0);
+        if (count.is_null() || count.get_int() < 0) {
+          ret = OB_ERR_UNEXPECTED;
         } else {
-          total_doc_cnt_ = 0;
+          documents = count.get_int();
         }
-      } else {
-        total_doc_cnt_ = est_ctx_.total_doc_cnt_expr_->locate_expr_datum(eval_ctx, 0).get_int();
       }
-    } else if (OB_ISNULL(est_ctx_.total_doc_cnt_expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObDatum &total_doc_cnt = est_ctx_.total_doc_cnt_expr_->locate_datum_for_write(eval_ctx);
-      total_doc_cnt.set_int(est_ctx_.estimated_total_doc_cnt_);
-      total_doc_cnt_ = est_ctx_.estimated_total_doc_cnt_;
     }
 
-    if (OB_FAIL(ret)) {
-    } else if (est_ctx_.need_est_avg_doc_token_cnt_) {
-      if (est_ctx_.can_est_by_sum_skip_index_) {
-        ObTextAvgDocLenEstimator avg_doc_len_estimator(total_doc_cnt_, *est_ctx_.doc_length_est_param_);
-        if (OB_FAIL(avg_doc_len_estimator.estimate_avg_doc_len(*est_ctx_.avg_doc_token_cnt_expr_, eval_ctx, avg_doc_token_cnt_))) {
-        }
-      } else {
-        est_ctx_.avg_doc_token_cnt_expr_->locate_datum_for_write(eval_ctx).set_double(sql::ObExprBM25::DEFAULT_AVG_DOC_TOKEN_CNT);
-        avg_doc_token_cnt_ = sql::ObExprBM25::DEFAULT_AVG_DOC_TOKEN_CNT;
+    double average_length = fulltext::bm25_default_average_length();
+    if (OB_SUCC(ret) && est_ctx_.need_est_avg_doc_token_cnt_
+        && est_ctx_.can_est_by_sum_skip_index_ && documents > 0) {
+      ObTextAvgDocLenEstimator estimator(documents, *est_ctx_.doc_length_est_param_);
+      if (OB_FAIL(estimator.estimate_avg_doc_len(average_length))) {
       }
-    } else {
-      avg_doc_token_cnt_ = sql::ObExprBM25::DEFAULT_AVG_DOC_TOKEN_CNT;
     }
-
     if (OB_SUCC(ret)) {
+      total_doc_cnt_ = documents;
+      avg_doc_token_cnt_ = average_length;
       estimated_ = true;
     }
   }

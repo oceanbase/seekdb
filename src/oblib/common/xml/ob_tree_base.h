@@ -73,7 +73,6 @@ public:
 
   int get_key(ObString& key);
 
-  int insert_prev(ObLibTreeNodeBase* new_node);
   // Return the specific type of the node
   // For example: json returns jsonInt, jsonDouble
   // xml returns xmlElment, XmlAttribute

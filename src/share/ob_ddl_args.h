@@ -33,8 +33,7 @@ public:
       sync_from_primary_(false),
       based_schema_object_infos_(),
       parallelism_(0),
-      task_id_(0),
-      is_parallel_(false)
+      task_id_(0)
    { }
   virtual ~ObDDLArg() = default;
   bool is_need_check_based_schema_objects() const
@@ -58,7 +57,6 @@ public:
     based_schema_object_infos_.reset();
     parallelism_ = 0;
     task_id_ = 0;
-    is_parallel_ = false;
   }
   DECLARE_TO_STRING;
 
@@ -67,8 +65,6 @@ public:
   common::ObSArray<share::schema::ObBasedSchemaObjectInfo> based_schema_object_infos_;
   int64_t parallelism_;
   int64_t task_id_;
-  //some parallel ddl is effect before 4220, this member is valid after 4220
-  bool is_parallel_;
 };
 
 } // namespace obcall

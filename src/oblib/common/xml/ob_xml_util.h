@@ -75,12 +75,6 @@ struct ObIMulModeBaseUnique {
   }
 };
 
-struct ObXmlKeyCompare {
-  int operator()(const ObString& left_key, const ObString& right_key) {
-    return left_key.compare(right_key);
-  }
-};
-
 class ObNsPair final
 {
 public:
@@ -162,14 +156,9 @@ public:
   static const char* get_charset_name(ObCharsetType charset_type);
 
   static bool is_container_tc(ObMulModeNodeType type);
-  static bool is_node(ObMulModeNodeType type);
   static bool is_text(ObMulModeNodeType type);
-  static bool is_comment(ObMulModeNodeType type);
   static bool is_element(ObMulModeNodeType type);
   static bool is_pi(ObMulModeNodeType type);
-  static bool use_text_serializer(ObMulModeNodeType type);
-  static bool use_attribute_serializer(ObMulModeNodeType type);
-  static bool use_element_serializer(ObMulModeNodeType type);
 
   static int append_newline_and_indent(ObStringBuffer &j_buf, uint64_t level, uint64_t size);
 

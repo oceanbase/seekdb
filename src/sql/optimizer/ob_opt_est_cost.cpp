@@ -622,38 +622,6 @@ int ObOptEstCost::calculate_filter_selectivity(AccessPath &path)
   return ret;
 }
 
-int ObOptEstCost::stat_estimate_single_range_rc(const ObCostTableScanInfo &est_cost_info,
-                                                const ObNewRange &range,
-                                                double &count)
-{
-  int ret = OB_SUCCESS;
-  const ObTableMetaInfo *table_meta_info = est_cost_info.table_meta_info_;
-  const ObIndexMetaInfo &index_meta_info = est_cost_info.index_meta_info_;
-  double range_selectivity = 1.0;
-  count = -1;
-  if (OB_ISNULL(est_cost_info.table_metas_) || OB_ISNULL(est_cost_info.sel_ctx_) ||
-      OB_ISNULL(table_meta_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 == index_meta_info.index_part_count_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObOptSelectivity::get_single_newrange_selectivity(*est_cost_info.table_metas_,
-                                                                       *est_cost_info.sel_ctx_,
-                                                                       est_cost_info.range_columns_,
-                                                                       range,
-                                                                       range_selectivity))) {
-  } else {
-    if (range.empty() && fabs(1.0 - est_cost_info.prefix_filter_sel_) < OB_DOUBLE_EPSINON) {
-      //defend code: user may enter a query without predicates on index prefix, but with
-      //empty range on index postfix(such as when they are experimenting), leading optimizer to
-      //think that this index has a very small scan cost. such plan will cause following
-      //query with correct ranges to timeout.
-      range_selectivity = 1.0;
-    }
-    count = static_cast<double>(table_meta_info->table_row_count_) * range_selectivity;
-  }
-  return ret;
-}
-
 double ObOptEstCost::calc_pred_cost_per_row(const ObRawExpr *expr,
                                             double card,
                                             double &cost,

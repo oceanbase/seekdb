@@ -43,8 +43,9 @@
 #include "storage/tx/ob_trans_id_service.h"
 #include "storage/tx/ob_unique_id_service.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
+#include "storage/ddl/ob_direct_load_struct.h"
 #include "storage/tx_storage/ob_checkpoint_service.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "storage/tx_storage/ob_memory_printer.h"
 #include "storage/compaction/ob_compaction_progress.h"
 #include "storage/compaction/ob_server_compaction_event_history.h"
@@ -54,7 +55,6 @@
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "storage/compaction/ob_sstable_merge_info_mgr.h" // ObSSTableMergeInfoMgr
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/freeze/ob_major_freeze_service.h"
 #include "observer/omt/ob_srs_service.h"
 #include "rootserver/ddl_task/ob_ddl_scheduler.h" // ObDDLScheduler
@@ -77,7 +77,6 @@
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
 // Single-runtime resource bring-up and refresh dependencies.
 #include "share/resource/ob_server_resource_config.h"
-#include "logservice/ob_log_allocator_mgr.h"        // LOG_ALLOCATOR_MGR_INSTANCE
 #include "logservice/ob_server_log_block_mgr.h"
 
 using namespace oceanbase;
@@ -117,46 +116,28 @@ ObServerRuntimeController::ObServerRuntimeController()
   }
 }
 
-static ObLogRuntimeConfig current_log_runtime_config()
-{
-  return {
-      config::log_disk_utilization_threshold(),
-      config::log_disk_utilization_limit_threshold(),
-      config::log_disk_throttling_percentage(),
-      config::log_disk_throttling_maximum_duration(),
-      config::log_storage_warning_tolerance_time(),
-      config::_enable_log_cache(),
-  };
-}
-
 static int init_log_service(
     ObLogService *&log_service,
     storage::ObLogStorageAdapter *log_storage_adapter,
-    ObServerLogBlockMgr &log_block_mgr,
-    const storage_io::NamedOwnerHandle *log_files)
+    ObServerLogBlockMgr &log_block_mgr)
 {
   int ret = OB_SUCCESS;
   const auto *runtime = share::server_runtime();
   const share::ObServerModuleInitCtx *module_init_ctx =
       OB_ISNULL(runtime) ? nullptr : runtime->get_module_init_ctx();
-  if (OB_ISNULL(module_init_ctx) || OB_ISNULL(GCTX.local_store_)
-      || OB_ISNULL(log_files)) {
+  if (OB_ISNULL(module_init_ctx)) {
     ret = OB_ERR_UNEXPECTED;
     SERVER_LOG(WARN, "log service composition is incomplete", KR(ret),
-        KP(module_init_ctx), KP(log_files));
+        KP(module_init_ctx));
   } else if (OB_FAIL(ObLogService::server_module_init(
       log_service,
-      module_init_ctx->palf_options_,
-      *GCTX.local_store_,
+      module_init_ctx->wal_disk_soft_target_,
       module_init_ctx->clog_dir_,
       OB_FILE_SYSTEM_ROUTER.get_clog_dir(),
       GCTX.self_addr(),
       log_storage_adapter,
-      &log_block_mgr,
-      log_files,
       false,
-      config::cpu_quota_concurrency(),
-      current_log_runtime_config()))) {
+      config::cpu_quota_concurrency()))) {
   } else {
     log_block_mgr.bind_log_service(*log_service);
   }
@@ -327,9 +308,6 @@ int ObServerRuntimeController::activate_runtime(const ObServerRuntimeConfig &run
   return ret;
 }
 
-#ifdef ENABLE_DEBUG_LOG
-ERRSIM_POINT_DEF(ERRSIM_CREATE_RUNTIME_FAILURE)
-#endif
 
 int ObServerRuntimeController::create_runtime(const ObServerRuntimeMeta &meta)
 {
@@ -379,9 +357,6 @@ int ObServerRuntimeController::create_runtime(const ObServerRuntimeMeta &meta)
   if (OB_TMP_FAIL(update_server_config())) {
   }
 
-#ifdef ENABLE_DEBUG_LOG
-  ret = ERRSIM_CREATE_RUNTIME_FAILURE ? ERRSIM_CREATE_RUNTIME_FAILURE : ret;
-#endif
 
   if (OB_FAIL(ret)) {
     do {
@@ -544,8 +519,6 @@ int ObServerRuntimeController::update_server_config()
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  if (OB_TMP_FAIL(update_palf_config())) {
-  }
   if (OB_TMP_FAIL(update_dag_scheduler_config())) {
   }
   if (OB_TMP_FAIL(update_freezer_config_())) {
@@ -553,19 +526,6 @@ int ObServerRuntimeController::update_server_config()
   if (OB_TMP_FAIL(update_throttle_config_())) {
   }
   LOG_INFO("update_server_config success");
-  return ret;
-}
-
-int ObServerRuntimeController::update_palf_config()
-{
-  int ret = OB_SUCCESS;
-  ObLogService *log_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
-  if (NULL == log_service) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = log_service->update_palf_options_except_disk_usage_limit_size(
-        current_log_runtime_config());
-  }
   return ret;
 }
 
@@ -858,8 +818,12 @@ int ObServerRuntimeController::refresh_server_config_()
   } else {
     FLOG_INFO("refresh runtime resource config", K(runtime_config), KR(ret));
     if (OB_SUCC(ret)) {
-      // Keep the log allocator sizing aligned with the current runtime memory budget.
-      IGNORE_RETURN LOG_ALLOCATOR_MGR_INSTANCE.update_memory_limit(runtime_config);
+      SERVER_MODULE_SCOPE {
+        auto *memstore = share::server_service<share::ObIMemstoreRuntime>();
+        if (nullptr != memstore) {
+          IGNORE_RETURN memstore->set_memstore_threshold();
+        }
+      }
     }
     FLOG_INFO("refresh runtime config", K(ret));
   }
@@ -982,7 +946,7 @@ int ObSharedTimer::schedule(common::ObTimerTask &task, const int64_t delay,
 
 int ObSharedTimer::cancel_task(const common::ObTimerTask &task)
 {
-  return timer_.cancel_task(task);
+  return timer_.cancel(task);
 }
 
 int ObSharedTimer::wait_task(const common::ObTimerTask &task)
@@ -1007,7 +971,6 @@ int ObServerRuntimeController::inc_ddl_count(const int64_t cpu_quota_concurrency
       ret = OB_DDL_RESOURCE_NOT_ENOUGH;
       LOG_WARN("runtime ddl task larger than limit, need retry", KR(ret), K(runtime->cur_ddl_thread_count()));
     } else {
-      lib::Thread::set_doing_ddl(true);
       runtime->inc_ddl_thread_count();
     }
   }
@@ -1022,7 +985,6 @@ int ObServerRuntimeController::dec_ddl_count()
   } else if (OB_ISNULL(runtime)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    lib::Thread::set_doing_ddl(false);
     runtime->dec_ddl_thread_count();
     if (runtime->cur_ddl_thread_count() < 0) {
       LOG_ERROR("runtime ddl count is less than 0, please check", K(runtime->cur_ddl_thread_count()));
@@ -1071,7 +1033,7 @@ int ObServer::obs_construct_modules()
   int ret = OB_SUCCESS;
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_shared_timer_))) { SERVER_LOG(WARN, "mods_shared_timer_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_shared_macro_block_mgr_))) { SERVER_LOG(WARN, "mods_shared_macro_block_mgr_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObStorageMetaMemMgr::server_module_new(mods_storage_meta_mem_mgr_))) { SERVER_LOG(WARN, "mods_storage_meta_mem_mgr_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(ObStorageMetaMemMgr::server_module_new(*block_file_, mods_storage_meta_mem_mgr_))) { SERVER_LOG(WARN, "mods_storage_meta_mem_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_mds_service_))) { SERVER_LOG(WARN, "mods_mds_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_shared_mem_alloc_mgr_))) { SERVER_LOG(WARN, "mods_shared_mem_alloc_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_trans_service_))) { SERVER_LOG(WARN, "mods_trans_service_ fail", KR(ret)); }
@@ -1113,6 +1075,7 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_tablet_scheduler_))) { SERVER_LOG(WARN, "mods_tablet_scheduler_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_medium_checker_))) { SERVER_LOG(WARN, "mods_medium_checker_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_compaction_mem_pool_))) { SERVER_LOG(WARN, "mods_compaction_mem_pool_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_ddl_merge_bucket_lock_))) { SERVER_LOG(WARN, "mods_ddl_merge_bucket_lock_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_dag_scheduler_))) { SERVER_LOG(WARN, "mods_dag_scheduler_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_freeze_info_mgr_))) { SERVER_LOG(WARN, "mods_freeze_info_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_tx_loop_worker_))) { SERVER_LOG(WARN, "mods_tx_loop_worker_ fail", KR(ret)); }
@@ -1162,6 +1125,7 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(dead_lock_detector_mgr, share::detector::ObDeadLockDetectorMgr);
     BIND_SERVICE(shared_mem_alloc_mgr, share::ObSharedMemAllocMgr);
     BIND_SERVICE(access_service, storage::ObAccessService);
+    ::oceanbase::share::bind_server_service(mods_ddl_merge_bucket_lock_);
     BIND_SERVICE(dag_scheduler, share::ObDagScheduler);
     BIND_SERVICE(memstore_freezer, storage::ObMemstoreFreezer);
     BIND_SERVICE(plugin_vector_index_service, share::ObPluginVectorIndexService);
@@ -1249,7 +1213,7 @@ int ObServer::obs_init_modules()
 {
   int ret = OB_SUCCESS;
   if (OB_SUCC(ret) && OB_FAIL(ObSharedTimer::server_module_init(mods_shared_timer_))) { SERVER_LOG(WARN, "mods_shared_timer_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(server_module_init_default(mods_shared_macro_block_mgr_))) { SERVER_LOG(WARN, "mods_shared_macro_block_mgr_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_shared_macro_block_mgr_->init(*block_file_))) { SERVER_LOG(WARN, "mods_shared_macro_block_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_init_default(mods_storage_meta_mem_mgr_))) { SERVER_LOG(WARN, "mods_storage_meta_mem_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(storage::mds::ObMdsService::server_module_init(mods_mds_service_))) { SERVER_LOG(WARN, "mods_mds_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(share::ObSharedMemAllocMgr::server_module_init(mods_shared_mem_alloc_mgr_))) { SERVER_LOG(WARN, "mods_shared_mem_alloc_mgr_ fail", KR(ret)); }
@@ -1259,11 +1223,11 @@ int ObServer::obs_init_modules()
     SERVER_LOG(WARN, "mods_log_storage_adapter_ fail", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(init_log_service(
-      mods_log_service_, mods_log_storage_adapter_, log_block_mgr_, &log_block_mgr_.physical_owner()))) {
+      mods_log_service_, mods_log_storage_adapter_, log_block_mgr_))) {
     SERVER_LOG(WARN, "mods_log_service_ fail", KR(ret));
   }
-  if (OB_SUCC(ret) && OB_FAIL(ObLSService::server_module_init(mods_ls_service_))) { SERVER_LOG(WARN, "mods_ls_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObLocalStorageMetaService::server_module_init(mods_local_storage_meta_service_))) { SERVER_LOG(WARN, "mods_local_storage_meta_service_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_ls_service_->init(*block_file_))) { SERVER_LOG(WARN, "mods_ls_service_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(ObLocalStorageMetaService::server_module_init(mods_local_storage_meta_service_, *block_file_))) { SERVER_LOG(WARN, "mods_local_storage_meta_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(tmp_file::ObTmpFileManager::server_module_init(mods_tmp_file_manager_))) { SERVER_LOG(WARN, "mods_tmp_file_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(compaction::ObCompactionProgressMgr::server_module_init(mods_compaction_progress_mgr_))) { SERVER_LOG(WARN, "mods_compaction_progress_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(compaction::ObServerCompactionEventHistory::server_module_init(mods_server_compaction_event_history_))) { SERVER_LOG(WARN, "mods_server_compaction_event_history_ fail", KR(ret)); }
@@ -1316,14 +1280,15 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObMemstoreFreezer::server_module_init(mods_memstore_freezer_))) { SERVER_LOG(WARN, "mods_memstore_freezer_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObCheckPointService::server_module_init(mods_check_point_service_))) { SERVER_LOG(WARN, "mods_check_point_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObTabletGCService::server_module_init(mods_tablet_gc_service_))) { SERVER_LOG(WARN, "mods_tablet_gc_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(compaction::ObTabletScheduler::server_module_init(mods_tablet_scheduler_))) { SERVER_LOG(WARN, "mods_tablet_scheduler_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_tablet_scheduler_->init(*block_file_))) { SERVER_LOG(WARN, "mods_tablet_scheduler_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(compaction::ObMediumChecker::server_module_init(mods_medium_checker_))) { SERVER_LOG(WARN, "mods_medium_checker_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(storage::ObCompactionMemPool::server_module_init(mods_compaction_mem_pool_))) { SERVER_LOG(WARN, "mods_compaction_mem_pool_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(server_module_init_default(mods_ddl_merge_bucket_lock_))) { SERVER_LOG(WARN, "mods_ddl_merge_bucket_lock_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObDagScheduler::server_module_init(mods_dag_scheduler_))) { SERVER_LOG(WARN, "mods_dag_scheduler_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObFreezeInfoMgr::server_module_init(mods_freeze_info_mgr_))) { SERVER_LOG(WARN, "mods_freeze_info_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObTxLoopWorker::server_module_init(mods_tx_loop_worker_))) { SERVER_LOG(WARN, "mods_tx_loop_worker_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObAccessService::server_module_init(mods_access_service_))) { SERVER_LOG(WARN, "mods_access_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObMultiVersionGarbageCollector::server_module_init(mods_multi_version_garbage_collector_))) { SERVER_LOG(WARN, "mods_multi_version_garbage_collector_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_access_service_->init(mods_ls_service_, *block_file_))) { SERVER_LOG(WARN, "mods_access_service_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_multi_version_garbage_collector_->init(*block_file_))) { SERVER_LOG(WARN, "mods_multi_version_garbage_collector_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObEmptyReadBucket::server_module_init(mods_empty_read_bucket_))) { SERVER_LOG(WARN, "mods_empty_read_bucket_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(rootserver::ObDBMSSchedService::server_module_init(mods_dbms_sched_service_))) { SERVER_LOG(WARN, "mods_dbms_sched_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObOptStatMonitorManager::server_module_init(mods_opt_stat_monitor_manager_))) { SERVER_LOG(WARN, "mods_opt_stat_monitor_manager_ fail", KR(ret)); }
@@ -1369,7 +1334,7 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObAiService::server_module_init(mods_ai_service_))) { SERVER_LOG(WARN, "mods_ai_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObChangeStreamMgr::server_module_init(
       mods_change_stream_mgr_,
-      *mods_log_service_->get_palf_env(),
+      *mods_log_service_->get_wal_env(),
       schema_publish_signal_,
       share::server_runtime()))) {
     SERVER_LOG(WARN, "mods_change_stream_mgr_ fail", KR(ret));
@@ -1402,7 +1367,6 @@ int ObServer::obs_start_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_trans_service_))) { SERVER_LOG(WARN, "mods_trans_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_log_service_))) { SERVER_LOG(WARN, "mods_log_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_ls_service_))) { SERVER_LOG(WARN, "mods_ls_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_tmp_file_manager_))) { SERVER_LOG(WARN, "mods_tmp_file_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_lock_wait_mgr_))) { SERVER_LOG(WARN, "mods_lock_wait_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_table_lock_service_))) { SERVER_LOG(WARN, "mods_table_lock_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_primary_major_freeze_service_))) { SERVER_LOG(WARN, "mods_primary_major_freeze_service_ fail", KR(ret)); }
@@ -1459,7 +1423,6 @@ void ObServer::obs_stop_modules()
   server_module_stop_default(mods_table_lock_service_);
   server_module_stop_default(mods_lock_wait_mgr_);
   server_module_stop_default(mods_tablet_stat_mgr_);
-  server_module_stop_default(mods_tmp_file_manager_);
   server_module_stop_default(mods_ls_service_);
   server_module_stop_default(mods_log_service_);
   server_module_stop_default(mods_trans_service_);
@@ -1498,7 +1461,6 @@ void ObServer::obs_wait_modules()
   server_module_wait_default(mods_table_lock_service_);
   server_module_wait_default(mods_lock_wait_mgr_);
   server_module_wait_default(mods_tablet_stat_mgr_);
-  server_module_wait_default(mods_tmp_file_manager_);
   // Deferred memtable GC reads the LS log handler until all metadata is released.
   // Drain it before ObLSService::wait() frees the LS and its log handler.
   server_module_wait_default(mods_storage_meta_mem_mgr_);
@@ -1533,6 +1495,7 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_tx_loop_worker_);
   server_module_destroy_default(mods_freeze_info_mgr_);
   server_module_destroy_default(mods_dag_scheduler_);
+  server_module_destroy_default(mods_ddl_merge_bucket_lock_);
   server_module_destroy_default(mods_compaction_mem_pool_);
   server_module_destroy_default(mods_medium_checker_);
   server_module_destroy_default(mods_tablet_scheduler_);
@@ -1606,6 +1569,7 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(share::ObSharedMemAllocMgr);
   UNBIND_SERVICE(storage::ObAccessService);
   UNBIND_SERVICE(share::ObDagScheduler);
+  UNBIND_SERVICE(storage::ObDDLMergeBucketLock);
   UNBIND_SERVICE(storage::ObMemstoreFreezer);
   UNBIND_SERVICE(share::ObPluginVectorIndexService);
   UNBIND_SERVICE(memtable::ObLockWaitMgr);

@@ -377,17 +377,15 @@ public:
     contain_exec_param_(false),
     column_metas_(alloc),
     range_map_(alloc),
-    range_exprs_(alloc),
-    unprecise_range_exprs_(alloc),
-    total_range_sizes_(alloc),
-    range_expr_max_offsets_(alloc),
+    optimizer_info_(nullptr),
     fast_final_pos_arr_(alloc),
     flags_(0) {}
 
   virtual ~ObPreRangeGraph() { reset(); }
 
   void reset();
-  virtual int deep_copy(const ObPreRangeGraph &other);
+  int deep_copy(const ObPreRangeGraph &other);
+  int copy_for_execution(const ObPreRangeGraph &other);
 
   int deep_copy_range_graph(ObRangeNode *src_node);
   int inner_deep_copy_range_graph(ObRangeNode *range_node,
@@ -441,24 +439,20 @@ public:
   virtual bool has_exec_param() const { return contain_exec_param_; }
   virtual inline bool has_range() const { return column_count_ > 0; }
   virtual bool is_contain_geo_filters() const { return contain_geo_filters_; }
-  inline void reset_range_exprs() { range_exprs_.reset(); }
-  virtual const common::ObIArray<ObRawExpr*> &get_range_exprs() const { return range_exprs_; }
-  virtual const common::ObIArray<ObRawExpr*> &get_unprecise_range_exprs() const { return unprecise_range_exprs_; }
+  void reset_range_exprs();
+  const common::ObIArray<ObRawExpr*> &get_range_exprs() const override;
+  const common::ObIArray<ObRawExpr*> &get_unprecise_range_exprs() const override;
   virtual int get_prefix_info(int64_t &equal_prefix_count,
                               int64_t &range_prefix_count,
                               bool &contain_always_false) const;
   virtual int get_total_range_sizes(common::ObIArray<uint64_t> &total_range_sizes) const;
 
-  const ObIArray<uint64_t>& get_range_sizes() const { return total_range_sizes_; }
   virtual bool is_fast_nlj_range() const { return fast_nlj_range_ | general_nlj_range_; }
   int get_prefix_info(const ObRangeNode *range_node,
                       bool* equals,
                       bool* extract_ranges,
                       int64_t &equal_prefix_count,
                       int64_t &range_prefix_count) const;
-  int get_new_equal_idx(const ObRangeNode *range_node,
-                        bool* equals,
-                        ObIArray<int64_t> &new_idx) const;
   int get_new_range_idx(const ObRangeNode *range_node,
                         bool* extract_ranges,
                         ObIArray<int64_t> &new_idx) const;
@@ -483,8 +477,8 @@ public:
   void set_is_equal_range(const bool v) { is_equal_range_ = v; }
   void set_is_get(const bool v) { is_get_ = v; }
   void set_contain_exec_param(const bool v) { contain_exec_param_ = v; }
-  int set_range_exprs(ObIArray<ObRawExpr*> &range_exprs) { return range_exprs_.assign(range_exprs); }
-  int set_unprecise_range_exprs(ObIArray<ObRawExpr*> &range_exprs) { return unprecise_range_exprs_.assign(range_exprs); }
+  int set_range_exprs(const ObIArray<ObRawExpr*> &range_exprs);
+  int set_unprecise_range_exprs(const ObIArray<ObRawExpr*> &range_exprs);
   void set_fast_nlj_range(bool v) { fast_nlj_range_ = v; }
   
   int serialize_range_graph(ObRangeNode *range_node, char *buf,
@@ -495,10 +489,10 @@ public:
   DECLARE_TO_STRING;
   int64_t range_graph_to_string(char *buf, const int64_t buf_len,
                                 ObRangeNode *range_node) const;
-  int64_t set_total_range_sizes(uint64_t* total_range_sizes, int64_t count);
+  int set_total_range_sizes(const uint64_t *total_range_sizes, int64_t count);
   void set_contain_geo_filters(bool v) { contain_geo_filters_ = v; }
-  int64_t set_range_expr_max_offsets(const ObIArray<int64_t> &max_offsets) { return range_expr_max_offsets_.assign(max_offsets); }
-  const ObIArray<int64_t>& get_range_expr_max_offsets() const { return range_expr_max_offsets_; }
+  int set_range_expr_max_offsets(const ObIArray<int64_t> &max_offsets);
+  const ObIArray<int64_t> &get_range_expr_max_offsets() const;
   int get_range_exprs(ObRawExprFactory &expr_factory,
                       const ObIArray<ColumnItem> &range_columns,
                       const ObIArray<ObRawExpr*> &root_exprs,
@@ -546,8 +540,24 @@ public:
   static common::ObDomainOpType get_geo_relation(ObItemType type);
   static common::ObDomainOpType get_domain_op_type(ObItemType type);
 private:
+  struct OptimizerInfo
+  {
+    explicit OptimizerInfo(common::ObIAllocator &allocator)
+      : range_exprs_(allocator),
+        unprecise_range_exprs_(allocator),
+        total_range_sizes_(allocator),
+        range_expr_max_offsets_(allocator)
+    {}
+    common::ObFixedArray<ObRawExpr*, common::ObIAllocator> range_exprs_;
+    common::ObFixedArray<ObRawExpr*, common::ObIAllocator> unprecise_range_exprs_;
+    common::ObFixedArray<uint64_t, common::ObIAllocator> total_range_sizes_;
+    common::ObFixedArray<int64_t, common::ObIAllocator> range_expr_max_offsets_;
+  };
+
+  int init_optimizer_info();
+  void release_optimizer_info();
   DISALLOW_COPY_AND_ASSIGN(ObPreRangeGraph);
-private:
+
   common::ObIAllocator &allocator_;
   uint64_t table_id_;
   int64_t column_count_;
@@ -565,11 +575,8 @@ private:
   bool contain_exec_param_;
   common::ObFixedArray<ObRangeColumnMeta*, common::ObIAllocator> column_metas_;
   ObRangeMap range_map_;
-  // only used by optimizer, don't need to serialize it
-  common::ObFixedArray<ObRawExpr*, common::ObIAllocator> range_exprs_;
-  common::ObFixedArray<ObRawExpr*, common::ObIAllocator> unprecise_range_exprs_;
-  common::ObFixedArray<uint64_t, common::ObIAllocator> total_range_sizes_;
-  common::ObFixedArray<int64_t, common::ObIAllocator> range_expr_max_offsets_;
+  // Only optimizer copies retain this metadata.
+  OptimizerInfo *optimizer_info_;
   common::ObFixedArray<ObFastFinalPos, common::ObIAllocator> fast_final_pos_arr_;
   union {
     uint32_t flags_;

@@ -62,6 +62,17 @@ public:
   uint32_t zero_init_size_;
 };
 
+struct ObConstExprFrames
+{
+  ObConstExprFrames() = default;
+  explicit ObConstExprFrames(common::ObIAllocator &allocator)
+    : pointers_(allocator), layout_(allocator)
+  {}
+
+  common::ObFixedArray<char *, common::ObIAllocator> pointers_;
+  common::ObFixedArray<ObFrameInfo, common::ObIAllocator> layout_;
+};
+
 struct ObExprFrameInfo
 {
   OB_UNIS_VERSION_V(1);
@@ -69,33 +80,20 @@ public:
   static const int64_t EXPR_CNT_PER_FRAME =
       common::MAX_FRAME_SIZE / (sizeof(ObDatum) + sizeof(ObEvalInfo));
 
-  ObExprFrameInfo(common::ObIAllocator &allocator) :
-      _rt_exprs_(0, common::ModulePageAllocator(allocator)),
-      need_ctx_cnt_(0),
-      rt_exprs_(_rt_exprs_),
-      const_frame_ptrs_(allocator),
-      const_frame_(allocator),
-      param_frame_(allocator),
-      dynamic_frame_(allocator),
-      datum_frame_(allocator),
-      ser_expr_marks_(allocator),
-      allocator_(allocator)
-  {
-  }
+  ObExprFrameInfo(common::ObIAllocator &allocator)
+    : ObExprFrameInfo(allocator, nullptr)
+  {}
 
-  ObExprFrameInfo(common::ObIAllocator &allocator, common::ObArray<ObExpr> &rt_exprs) :
-      _rt_exprs_(0, common::ModulePageAllocator(allocator)),
-      need_ctx_cnt_(0),
-      rt_exprs_(rt_exprs),
-      const_frame_ptrs_(allocator),
-      const_frame_(allocator),
-      param_frame_(allocator),
-      dynamic_frame_(allocator),
-      datum_frame_(allocator),
-      ser_expr_marks_(allocator),
-      allocator_(allocator)
+  virtual ~ObExprFrameInfo();
+
+  int ensure_const_frames();
+  const ObConstExprFrames &get_const_frames() const;
+  int64_t get_const_frame_count() const
   {
+    return const_frames_ == nullptr ? 0 : const_frames_->layout_.count();
   }
+  ObConstExprFrames *get_const_frames_for_write() { return const_frames_; }
+  const common::ObIArray<bool> &get_serialize_marks() const;
 
   virtual int assign(const ObExprFrameInfo &other, common::ObIAllocator &allocator);
   // Pre-allocate memory needed during execution, including frame memory and expr_ctx memory
@@ -116,26 +114,34 @@ public:
 
   TO_STRING_KV(K_(need_ctx_cnt),
                "rt_expr_cnt", rt_exprs_.count(),
-               K_(const_frame_ptrs),
-               K_(const_frame),
+               "const_frames", get_const_frames().layout_,
                K_(param_frame),
                K_(dynamic_frame),
-               K_(datum_frame),
-               K_(ser_expr_marks));
-
+               K_(datum_frame));
 
 private:
-  common::ObArray<ObExpr> _rt_exprs_;
+  friend struct ObPartialExprFrameInfo;
+  DISALLOW_COPY_AND_ASSIGN(ObExprFrameInfo);
+
+  ObExprFrameInfo(common::ObIAllocator &allocator, common::ObIArray<ObExpr> *rt_exprs)
+    : _rt_exprs_(allocator),
+      const_frames_(nullptr),
+      need_ctx_cnt_(0),
+      rt_exprs_(rt_exprs == nullptr ? _rt_exprs_ : *rt_exprs),
+      param_frame_(allocator),
+      dynamic_frame_(allocator),
+      datum_frame_(allocator),
+      allocator_(allocator)
+  {}
+
+  common::ObFixedArray<ObExpr, common::ObIAllocator> _rt_exprs_;
+  ObConstExprFrames *const_frames_;
 
 public:
   // All physical expressions, the number of expression-level contexts needed, exec_ctx allocates specific memory size usage
   int64_t need_ctx_cnt_;
   // Expression cg generates all physical expressions
-  common::ObArray<ObExpr> &rt_exprs_;
-  // All const frame pointers
-  common::ObFixedArray<char *, common::ObIAllocator> const_frame_ptrs_;
-  // All const frame information
-  common::ObFixedArray<ObFrameInfo, common::ObIAllocator> const_frame_;
+  common::ObIArray<ObExpr> &rt_exprs_;
   // All param frame information
   common::ObFixedArray<ObFrameInfo, common::ObIAllocator> param_frame_;
   // All dynamic frame information
@@ -143,9 +149,16 @@ public:
   // All datum frame information
   common::ObFixedArray<ObFrameInfo, common::ObIAllocator> datum_frame_;
 
-  // mark need serialize exrps in mark serialization
-  common::ObFixedArray<bool, common::ObIAllocator> ser_expr_marks_;
   common::ObIAllocator &allocator_;
+};
+
+struct ObPartialExprFrameInfo final : public ObExprFrameInfo
+{
+  ObPartialExprFrameInfo(common::ObIAllocator &allocator, common::ObIArray<ObExpr> &rt_exprs)
+    : ObExprFrameInfo(allocator, &rt_exprs), ser_expr_marks_(allocator)
+  {}
+
+  common::ObFixedArray<bool, common::ObIAllocator> ser_expr_marks_;
 };
 
 // Empty struct, for unused expr serialization.
@@ -175,7 +188,6 @@ struct ObPreCalcExprFrameInfo
   INHERIT_TO_STRING_KV("frame_info", ObExprFrameInfo, K_(pre_calc_rt_exprs));
 private:
   int do_normal_eval(ObExecContext &exec_ctx, common::ObIArray<ObDatumObjParam> &res_datum_params);
-  int do_batch_stmt_eval(ObExecContext &exec_ctx, common::ObIArray<ObDatumObjParam> &res_datum_params);
   void clear_datum_evaluted_flags(char **frames);
 public:
   common::ObFixedArray<ObExpr *, common::ObIAllocator> pre_calc_rt_exprs_;

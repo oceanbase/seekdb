@@ -128,13 +128,11 @@ public:
       const uint64_t p1, const uint64_t p2, const uint64_t p3);
   int add(const ObWaitEventHistory &other);
   int get_iter(ObWaitEventHistoryIter &iter);
-  int get_last_wait(ObWaitEventDesc *&item);
   int get_curr_wait(ObWaitEventDesc *&item);
   int get_accord_event(ObWaitEventDesc *&event_desc);
   int calc_wait_time(ObWaitEventDesc *&event_desc);
   void reset();
 private:
-  int get_next_and_compare(int64_t &iter_1, int64_t &iter_2, int64_t &cnt, const ObWaitEventHistory &other, ObWaitEventDesc *tmp);
 private:
   int64_t curr_pos_;
   int64_t item_cnt_;
@@ -243,7 +241,6 @@ public:
   int record_wait_event(const int64_t event_no, const int64_t wait_time,
       const uint64_t timeout_ms);
   int merge_wait_event(const int64_t event_no, const ObWaitEventStat &other);
-  int get_runtime_info(ObDiagnoseRuntimeInfo &runtime_info) const;
   void reset();
 private:
   ObDIGlobalRuntimeCache() = default;

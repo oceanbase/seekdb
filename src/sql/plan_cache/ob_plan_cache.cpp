@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_PC
 #include "rust/config.h"
+#include <vector>
 #include "ob_plan_cache.h"
 #include "share/ob_truncated_string.h"
 #include "sql/plan_cache/ob_plan_cache_callback.h"
@@ -34,6 +35,53 @@ namespace oceanbase
 {
 namespace sql
 {
+
+int ObPlanCacheEnvironment::create(ObPlanCache &cache, const ObString &sys_vars,
+                                   const ObString &config, ObPlanCacheEnvironment *&env)
+{
+  int ret = OB_SUCCESS;
+  env = nullptr;
+  if (!sys_vars.empty() || !config.empty()) {
+    const int64_t bytes = sizeof(ObPlanCacheEnvironment) +
+                         static_cast<int64_t>(sys_vars.length()) + config.length();
+    void *buffer = ob_malloc(bytes, cache.get_mem_attr());
+    if (OB_ISNULL(buffer)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      env = new (buffer) ObPlanCacheEnvironment(cache, sys_vars.length(), config.length());
+      char *data = reinterpret_cast<char *>(env + 1);
+      if (!sys_vars.empty()) {
+        MEMCPY(data, sys_vars.ptr(), sys_vars.length());
+      }
+      if (!config.empty()) {
+        MEMCPY(data + sys_vars.length(), config.ptr(), config.length());
+      }
+      cache.inc_managed_used(bytes);
+    }
+  }
+  return ret;
+}
+
+void ObPlanCacheEnvironment::release()
+{
+  if (0 == ATOMIC_SAF(&ref_count_, 1)) {
+    const int64_t bytes = sizeof(*this) + static_cast<int64_t>(sys_vars_len_) + config_len_;
+    cache_.dec_managed_used(bytes);
+    this->~ObPlanCacheEnvironment();
+    ob_free(this);
+  }
+}
+
+static int copy_cache_node_key(ObILibCacheNode &node, const ObILibCacheKey &source, ObILibCacheKey &dest)
+{
+  if (source.namespace_ == NS_CRSR) {
+    const auto &pcv_set = static_cast<const ObPCVSet &>(node);
+    return static_cast<ObPlanCacheKey &>(dest).deep_copy(
+        node.get_allocator_ref(), static_cast<const ObPlanCacheKey &>(source),
+        pcv_set.get_cache_environment());
+  }
+  return dest.deep_copy(node.get_allocator_ref(), source);
+}
 
 struct ObGetKVEntryByNsOp : public ObKVEntryTraverseOp
 {
@@ -75,23 +123,13 @@ struct ObGetKVEntryBySQLIDOp : public ObKVEntryTraverseOp
       ObPCVSet *node = static_cast<ObPCVSet*>(entry.second);
       if (db_id_ != common::OB_INVALID_ID && db_id_ != key->db_id_) {
         // skip entry that has non-matched db_id
-      } else if (!contain_sql_id(node->get_sql_id())) {
+      } else if (!common::is_contain(node->get_sql_id(), sql_id_)) {
         // skip entry which not contains same sql_id
       } else {
         is_match = true;
       }
     }
     return ret;
-  }
-  bool contain_sql_id(common::ObIArray<common::ObString> &sql_ids)
-  {
-    bool contains = false;
-    for (int64_t i = 0; !contains && i < sql_ids.count(); i++) {
-      if (sql_ids.at(i) == sql_id_) {
-        contains = true;
-      }
-    }
-    return contains;
   }
 
   uint64_t db_id_;
@@ -372,30 +410,6 @@ int ObPlanCache::init(
   return ret;
 }
 
-int ObPlanCache::get_normalized_pattern_digest(const ObPlanCacheCtx &pc_ctx, uint64_t &pattern_digest)
-{
-  int ret = OB_SUCCESS;
-  pattern_digest = 0;
-  if (pc_ctx.mode_ == PC_PS_MODE || pc_ctx.mode_ == PC_PL_MODE || pc_ctx.fp_result_.pc_key_.name_.empty()) {
-    ObFastParserResult fp_result;
-    ObSQLMode sql_mode = pc_ctx.sql_ctx_.session_info_->get_sql_mode();
-    ObCharsets4Parser charsets4parser = pc_ctx.sql_ctx_.session_info_->get_charsets4parser();
-    FPContext fp_ctx(charsets4parser);
-    fp_ctx.enable_batched_multi_stmt_ = pc_ctx.sql_ctx_.handle_batched_multi_stmt();
-    fp_ctx.sql_mode_ = sql_mode;
-    if (OB_FAIL(ObSqlParameterization::fast_parser(pc_ctx.allocator_,
-                                                   fp_ctx,
-                                                   pc_ctx.raw_sql_,
-                                                   fp_result))) {
-    } else {
-      pattern_digest = fp_result.pc_key_.name_.hash();
-    }
-  } else {
-    pattern_digest = pc_ctx.fp_result_.pc_key_.name_.hash();
-  }
-  return ret;
-}
-
 int ObPlanCache::check_after_get_plan(int tmp_ret,
                                       ObILibCacheCtx &ctx,
                                       ObILibCacheObject *cache_obj)
@@ -469,7 +483,7 @@ int ObPlanCache::get_plan(common::ObIAllocator &allocator,
             && !pc_ctx.sql_ctx_.session_info_->is_user_session();
         const bool is_write_enabled = share::server_is_write_enabled();
         const bool is_standby_control_stmt = !is_write_enabled
-            && ObSQLUtils::is_allowed_on_standby(pc_ctx.sql_traits_.stmt_type_);
+            && pc_ctx.sql_traits_.allowed_on_standby_;
         MEMCPY(pc_ctx.sql_ctx_.sql_id_,
                plan->stat_.sql_id_.ptr(),
                plan->stat_.sql_id_.length());
@@ -479,7 +493,7 @@ int ObPlanCache::get_plan(common::ObIAllocator &allocator,
         if (!is_internal_maintenance
             && !is_write_enabled
                    && !pc_ctx.sql_traits_.is_readonly_stmt_
-                   && !ObSQLUtils::is_allowed_on_standby(pc_ctx.sql_traits_.stmt_type_)) {
+                   && !pc_ctx.sql_traits_.allowed_on_standby_) {
           ret = OB_STANDBY_DATABASE_READ_ONLY;
           LOG_WARN("standby server is read only", KR(ret), K(pc_ctx.sql_traits_));
          } else if (!is_internal_maintenance
@@ -572,7 +586,6 @@ int ObPlanCache::construct_fast_parser_result(common::ObIAllocator &allocator,
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObSQLMode sql_mode = pc_ctx.sql_ctx_.session_info_->get_sql_mode();
-    ObCharsets4Parser charsets4parser = pc_ctx.sql_ctx_.session_info_->get_charsets4parser();
     // if exact mode is on, not needs to do fast parser
     bool enable_exact_mode = pc_ctx.sql_ctx_.session_info_->get_enable_exact_mode();
     fp_result.cache_params_ =
@@ -583,7 +596,7 @@ int ObPlanCache::construct_fast_parser_result(common::ObIAllocator &allocator,
     } else if (enable_exact_mode) {
       (void)fp_result.pc_key_.name_.assign_ptr(raw_sql.ptr(), raw_sql.length());
     } else {
-      FPContext fp_ctx(charsets4parser);
+      FPContext fp_ctx;
       fp_ctx.enable_batched_multi_stmt_ = pc_ctx.sql_ctx_.handle_batched_multi_stmt();
       fp_ctx.sql_mode_ = sql_mode;
       bool can_do_batch_insert = false;
@@ -633,87 +646,47 @@ int ObPlanCache::construct_fast_parser_result(common::ObIAllocator &allocator,
   return ret;
 }
 
-// For insert into t1 values(1,1),(2,2),(3,3); After parameterization,
-// the SQL will become insert into t1 values(?,?),(?,?),(?,?);
-// After inspection, it is found that insert multi-values ​​batch optimization can be done,
-// and the SQL is truncated to insert into t1 values(?,?); If the SQL does not hit the plan from plan_cache,
-// hard parsing is required, then insert into t1 values(?,?); Revert to insert into t1 values(1,1);
-// This function is to complete the parameter reduction in parameterless SQL,
-// so that the original SQL can be used as a parser later
-// replace into statement and insert_up statement are same
 int ObPlanCache::restore_param_to_truncated_sql(ObPlanCacheCtx &pc_ctx)
 {
   int ret = OB_SUCCESS;
-  char *buf = NULL;
-  int32_t pos = 0;
-  int64_t idx = 0;
   const ObIArray<ObPCParam *> *raw_params = nullptr;
-  int64_t buff_len = pc_ctx.raw_sql_.length();
-  int64_t ins_params_count = pc_ctx.insert_batch_opt_info_.insert_params_count_;
-  ObString &no_param_sql = pc_ctx.fp_result_.pc_key_.name_;
+  const ObString &sql = pc_ctx.fp_result_.pc_key_.name_;
+  std::vector<peg::RestoreParameter> parameters;
   if (pc_ctx.insert_batch_opt_info_.multi_raw_params_.empty()) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(raw_params = pc_ctx.insert_batch_opt_info_.multi_raw_params_.at(0))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = (char *)pc_ctx.allocator_.alloc(pc_ctx.raw_sql_.length()))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (raw_params->count() < ins_params_count) {
+  } else if (raw_params->count() < pc_ctx.insert_batch_opt_info_.insert_params_count_) {
     ret = OB_ERR_UNEXPECTED;
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < raw_params->count(); i++) {
-    ObPCParam *pc_param = nullptr;
-    if (OB_ISNULL(pc_param = raw_params->at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      int32_t len = (int32_t)pc_param->node_->pos_ - idx;
-      LOG_TRACE("print raw_params", K(i), K(buff_len), K(len), K(idx), K(pc_param->node_->pos_),
-          K(ObString(pc_param->node_->text_len_, pc_param->node_->raw_text_)));
-      if (len == 0) {
-        // insert into t1 values(2-1,2-2); becomes insert into t1 values(??,??); after parameterization
-        // So this scenario len == 0 is needed
-        if (pc_param->node_->text_len_ > buff_len - pos) {
-          ret = OB_BUF_NOT_ENOUGH;
-        } else {
-          MEMCPY(buf + pos, pc_param->node_->raw_text_, pc_param->node_->text_len_);
-          pos += (int32_t)pc_param->node_->text_len_;
-          idx = (int32_t)pc_param->node_->pos_ + 1;
-        }
-      } else if (len > 0) {
-        if (len > buff_len - pos) {
-          ret = OB_BUF_NOT_ENOUGH;
-        } else if (pc_param->node_->text_len_ > (buff_len - pos - len)) {
-          ret = OB_BUF_NOT_ENOUGH;
-        } else {
-          // copy sql text
-          // insert into t1 values(?,?);
-          // first times, it copy 'insert into t1 values('
-          MEMCPY(buf + pos, no_param_sql.ptr() + idx, len);
-          idx = (int32_t)pc_param->node_->pos_ + 1;
-          pos += len;
-          //copy raw param
-          MEMCPY(buf + pos, pc_param->node_->raw_text_, pc_param->node_->text_len_);
-          pos += (int32_t)pc_param->node_->text_len_;
+  } else {
+    parameters.reserve(raw_params->count());
+    for (int64_t i = 0; OB_SUCC(ret) && i < raw_params->count(); ++i) {
+      const ObPCParam *parameter = raw_params->at(i);
+      if (OB_ISNULL(parameter) || OB_ISNULL(parameter->literal_)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        const ObString &source = parameter->literal_->source;
+        parameters.push_back({static_cast<size_t>(parameter->sql_position_), 0,
+            rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(source.ptr()), source.length())});
+      }
+    }
+    if (OB_SUCC(ret)) {
+      const auto restored = peg::restore_parameter_sql(
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(sql.ptr()), sql.length()),
+          rust::Slice<const peg::RestoreParameter>(parameters.data(), parameters.size()), true);
+      if (restored.error != peg::ParameterError::None) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        ret = ob_write_string(pc_ctx.allocator_,
+            ObString(restored.sql.size(), reinterpret_cast<const char *>(restored.sql.data())),
+            pc_ctx.insert_batch_opt_info_.new_reconstruct_sql_);
+        if (OB_SUCC(ret)) {
+          for (size_t i = 0; i < restored.parameters.size(); ++i) {
+            raw_params->at(i)->source_offset_ = restored.parameters[i].source_offset;
+          }
         }
       }
     }
-  }
-
-  if (OB_SUCCESS == ret) {
-    int32_t len = no_param_sql.length() - idx;
-    if (len > buff_len - pos) {
-      ret = OB_BUF_NOT_ENOUGH;
-    } else if (len > 0) {
-      MEMCPY(buf + pos, no_param_sql.ptr() + idx, len);
-      idx += len;
-      pos += len;
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    buf[pos] = ';';
-    pos++;
-    pc_ctx.insert_batch_opt_info_.new_reconstruct_sql_.assign_ptr(buf, pos);
   }
   return ret;
 }
@@ -752,7 +725,7 @@ int ObPlanCache::rebuild_raw_params(common::ObIAllocator &allocator,
     ObPCParam *pc_param = fp_result.raw_params_.at(i);
     if (OB_ISNULL(pc_param)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(pc_param->node_->pos_ = pc_param->node_->pos_ - sql_delta_length)) {
+    } else if (FALSE_IT(pc_param->sql_position_ = pc_param->sql_position_ - sql_delta_length)) {
       // For the parameters of the update part, pos_ needs to subtract the length of the truncated part
     } else if (OB_FAIL(update_raw_params.push_back(pc_param))) {
     }
@@ -827,14 +800,7 @@ int ObPlanCache::check_can_do_insert_opt(common::ObIAllocator &allocator,
     int64_t ins_params_count = 0;
     int64_t upd_params_count = 0;
     int64_t delta_length = 0;
-    ObSQLMode sql_mode = pc_ctx.sql_ctx_.session_info_->get_sql_mode();
-    ObCharsets4Parser charsets4parser = pc_ctx.sql_ctx_.session_info_->get_charsets4parser();
-    FPContext fp_ctx(charsets4parser);
-    fp_ctx.enable_batched_multi_stmt_ = pc_ctx.sql_ctx_.handle_batched_multi_stmt();
-    fp_ctx.sql_mode_ = sql_mode;
-    ObFastParserMysql fp(allocator, fp_ctx);
-
-    if (OB_FAIL(fp.parser_insert_str(allocator,
+    if (OB_FAIL(ObFastParser::compress_insert(allocator,
                                      fp_result.values_token_pos_,
                                      fp_result.pc_key_.name_,
                                      first_truncated_sql,
@@ -842,7 +808,7 @@ int ObPlanCache::check_can_do_insert_opt(common::ObIAllocator &allocator,
                                      ins_params_count,
                                      upd_params_count,
                                      delta_length,
-                                     batch_count))) {
+                                     batch_count, is_insert_values))) {
     } else if (!can_do_batch || ins_params_count <= 0) {
       can_do_batch = false;
       // Only the insert ... values ​​... statement will print this,after trying to do insert batch optimization failure
@@ -857,10 +823,6 @@ int ObPlanCache::check_can_do_insert_opt(common::ObIAllocator &allocator,
       pc_ctx.insert_batch_opt_info_.update_params_count_ = upd_params_count;
       pc_ctx.insert_batch_opt_info_.sql_delta_length_ = delta_length;
       pc_ctx.is_batch_insert_opt_ = true;
-    }
-    // if batch_count >= 1, then sql is a insert into .. values ()...;
-    if (batch_count >= 1) {
-      is_insert_values = true;
     }
   }
 
@@ -977,8 +939,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
                                                         cache_key))) {
       cache_node->dec_ref_count();//cache node dec ref in alloc
       SQL_PC_LOG(WARN, "failed to create lib cache key", K(ret));
-    } else if (OB_FAIL(cache_key->deep_copy(cache_node->get_allocator_ref(),
-                                            static_cast<ObILibCacheKey&>(*key)))) {
+    } else if (OB_FAIL(copy_cache_node_key(*cache_node, *key, *cache_key))) {
       cache_node->dec_ref_count();//cache node dec ref in alloc
       SQL_PC_LOG(WARN, "failed to deep copy cache key", K(ret), KPC(key));
     }
@@ -1017,7 +978,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
          * is still cached in the lib cache.
          *
          */
-        if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj))) {
+        if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj, *cache_node))) {
           ObILibCacheNode *del_node = NULL;
           int tmp_ret = cache_key_node_map_.erase_refactored(cache_key, &del_node);
           if (OB_UNLIKELY(tmp_ret != OB_SUCCESS)
@@ -1056,7 +1017,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
       ctx.need_destroy_node_ = true;
     } else if (OB_FAIL(cache_node->add_cache_obj(ctx, key, cache_obj))) {
     } else if (OB_FAIL(cache_node->update_node_stat(ctx))) {
-    } else if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj))) {
+    } else if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj, *cache_node))) {
     }
     if (OB_FAIL(ret)) {
       if (!ctx.need_destroy_node_ && ret != OB_SQL_PC_PLAN_DUPLICATE) {
@@ -1586,72 +1547,23 @@ int ObPlanCache::create_node_and_add_cache_obj(ObILibCacheKey *cache_key,
 
 int ObPlanCache::set_mem_conf(const ObPCMemPctConf &conf)
 {
-  int ret = OB_SUCCESS;
-
-  if (conf.limit_pct_ != get_mem_limit_pct()) {
-    set_mem_limit_pct(conf.limit_pct_);
-    LOG_INFO("update ob_plan_cache_percentage",
-             "new value", conf.limit_pct_,
-             "old value", get_mem_limit_pct());
-  }
-  if (conf.high_pct_ != get_mem_high_pct()) {
-    set_mem_high_pct(conf.high_pct_);
-    LOG_INFO("update ob_plan_cache_evict_high_percentage",
-             "new value", conf.high_pct_,
-             "old value", get_mem_high_pct());
-  }
-  if (conf.low_pct_ != get_mem_low_pct()) {
-    set_mem_low_pct(conf.low_pct_);
-    LOG_INFO("update ob_plan_cache_evict_low_percentage",
-             "new value", conf.low_pct_,
-             "old value", get_mem_low_pct());
-  }
-
-  return ret;
+  conf.apply_to(mem_limit_pct_, mem_high_pct_, mem_low_pct_);
+  return OB_SUCCESS;
 }
 
 int ObPlanCache::update_memory_conf()
 {
   int ret = OB_SUCCESS;
   ObPCMemPctConf pc_mem_conf;
-  const char* conf_names[3] =
-      {
-        "ob_plan_cache_percentage",
-        "ob_plan_cache_evict_low_percentage",
-        "ob_plan_cache_evict_high_percentage"
-      };
-  int64_t *conf_values[3] =
-      {
-        &pc_mem_conf.limit_pct_,
-        &pc_mem_conf.low_pct_,
-        &pc_mem_conf.high_pct_
-      };
   ObArenaAllocator alloc;
-  ObObj obj_val;
-
-  {
-    for (int32_t i = 0; i < 3 && OB_SUCC(ret); ++i) {
-    if (OB_FAIL(ObBasicSessionInfo::get_global_sys_variable(alloc,
-                                                            ObDataTypeCastParams(),
-                                                            ObString(conf_names[i]), obj_val))) {
-      } else if (OB_FAIL(obj_val.get_int(*conf_values[i]))) {
-      } else if (*conf_values[i] < 0 || *conf_values[i] > 100) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid value of plan cache conf", K(obj_val));
-      }
-    }  // end for
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(set_mem_conf(pc_mem_conf))) {
-      }
-    }
+  if (OB_FAIL(pc_mem_conf.load_from_global_variables(alloc))) {
+  } else if (OB_FAIL(set_mem_conf(pc_mem_conf))) {
   }
 
   LOG_INFO("update plan cache memory config",
             "ob_plan_cache_percentage", pc_mem_conf.limit_pct_,
             "ob_plan_cache_evict_high_percentage", pc_mem_conf.high_pct_,
             "ob_plan_cache_evict_low_percentage", pc_mem_conf.low_pct_);
-
   return ret;
 }
 
@@ -1694,46 +1606,6 @@ void ObPlanCache::release_cache_node_memory_account(ObILibCacheNode &cache_node)
 // 3.Get pcv through plan cache key:
 //     If get pcv successfully: then add plan to pcv
 //     If getting pcv fails: then generate a new pcv; add plan to this pcv; finally add this pcv to the key->pcv map,
-// template<class T>
-// int ObPlanCache::add_ps_plan(T *plan, ObPlanCacheCtx &pc_ctx)
-// {
-//   int ret = OB_SUCCESS;
-//   query::check_plan_cache_access();
-//   if (OB_ISNULL(plan)) {
-//     ret = OB_INVALID_ARGUMENT;
-//     SQL_PC_LOG(WARN, "invalid physical plan", K(ret));
-//   } else if (is_reach_memory_limit()) {
-//     ret = OB_REACH_MEMORY_LIMIT;
-//     SQL_PC_LOG(DEBUG, "plan cache memory used reach the high water mark",
-//     K(mem_used_), K(get_mem_limit()), K(ret));
-//   } else if (plan->get_mem_size() >= get_mem_high()) {
-//     // plan mem is too big to reach memory highwater, do not add plan
-//   } else if (OB_FAIL(construct_plan_cache_key(pc_ctx, ObLibCacheNameSpace::NS_CRSR))) {
-//     LOG_WARN("fail to construct plan cache key", K(ret));
-//   } else if (OB_FAIL(add_plan_cache(pc_ctx, plan))) {
-//     if (OB_FAIL(deal_add_ps_plan_result(ret, pc_ctx, *plan))) {
-//       LOG_WARN("fail to deal result code", K(ret));
-//     }
-//   } else {
-//     (void)inc_mem_used(plan->get_mem_size());
-//   }
-//   // Add plan cache with sql as key
-//   if (OB_SUCC(ret) && !pc_ctx.sql_ctx_.is_remote_sql_) {
-//     // Remote sql uses the ps to cache plans, but there are some differences from
-//     // the normal ps protocol. remote sql does not use stmt_id to map plans
-//     if (OB_ISNULL(pc_ctx.raw_sql_.ptr())) {
-//       ret = OB_ERR_UNEXPECTED;
-//       SQL_PC_LOG(WARN, "pc_ctx.raw_sql_.ptr() is NULL, cannot add plan to plan cache by sql", K(ret));
-//     } else {
-//       pc_ctx.fp_result_.pc_key_.name_ = pc_ctx.raw_sql_;
-//       if (OB_FAIL(add_exists_cache_obj_by_sql(pc_ctx, plan))) {
-//         SQL_PC_LOG(WARN, "failed to add exists cache obj by sql", K(ret));
-//       }
-//     }
-//   }
-//   return ret;
-// }
-
 template<class T>
 int ObPlanCache::add_ps_plan(T *plan, ObPlanCacheCtx &pc_ctx)
 {
@@ -1768,99 +1640,6 @@ int ObPlanCache::add_ps_plan(T *plan, ObPlanCacheCtx &pc_ctx)
 
 template int ObPlanCache::add_ps_plan<ObPhysicalPlan>(ObPhysicalPlan *plan, ObPlanCacheCtx &pc_ctx);
 template int ObPlanCache::add_ps_plan<ObPLFunction>(ObPLFunction *plan, ObPlanCacheCtx &pc_ctx);
-
-// int ObPlanCache::get_ps_plan(ObCacheObjGuard& guard,
-//                              const ObPsStmtId stmt_id,
-//                              ObPlanCacheCtx &pc_ctx)
-// {
-//   int ret = OB_SUCCESS;
-//   query::check_plan_cache_access();
-//   UNUSED(stmt_id);
-//   ObSqlTraits sql_traits;
-//   pc_ctx.handle_id_ = guard.ref_handle_;
-//   int64_t original_param_cnt = 0;
-
-//   if (OB_ISNULL(pc_ctx.sql_ctx_.session_info_)
-//       || OB_ISNULL(pc_ctx.sql_ctx_.schema_guard_)
-//       || OB_ISNULL(pc_ctx.exec_ctx_.get_physical_plan_ctx())) {
-//     ret = OB_INVALID_ARGUMENT;
-//     SQL_PC_LOG(WARN, "invalid argument",
-//                K(pc_ctx.sql_ctx_.session_info_),
-//                K(pc_ctx.sql_ctx_.schema_guard_),
-//                K(pc_ctx.exec_ctx_.get_physical_plan_ctx()),
-//                K(ret));
-//   } else if (FALSE_IT(pc_ctx.fp_result_.cache_params_ =
-//     &(pc_ctx.exec_ctx_.get_physical_plan_ctx()->get_param_store_for_update()))) {
-//     //do nothing
-//   } else if (FALSE_IT(original_param_cnt = pc_ctx.fp_result_.cache_params_->count())) {
-//     // do nothing
-//   } else if (OB_FAIL(construct_plan_cache_key(pc_ctx, ObLibCacheNameSpace::NS_CRSR))) {
-//     LOG_WARN("fail to construnct plan cache key", K(ret));
-//   } else if (OB_FAIL(get_plan_cache(pc_ctx, guard))) {
-//     SQL_PC_LOG(DEBUG, "fail to get plan", K(ret));
-//   } else if (OB_ISNULL(guard.cache_obj_) || OB_UNLIKELY(!guard.cache_obj_->is_valid_cache_obj())) {
-//     ret = OB_ERR_UNEXPECTED;
-//     LOG_WARN("cache obj is invalid", K(ret), KPC(guard.cache_obj_));
-//   }
-
-//   if (OB_SUCC(ret)) {
-//     // successfully retrieve plan via ps params
-//   } else if (OB_SQL_PC_NOT_EXIST == ret && !pc_ctx.sql_ctx_.is_remote_sql_) {
-//     // use sql as the key to find the plan from the plan cache
-//     ObPsStmtId new_stmt_id = pc_ctx.fp_result_.pc_key_.key_id_;
-//     pc_ctx.fp_result_.pc_key_.key_id_ = OB_INVALID_ID;
-//     pc_ctx.fp_result_.pc_key_.name_ = pc_ctx.raw_sql_;
-//     pc_ctx.exec_ctx_.get_physical_plan_ctx()->restore_param_store(original_param_cnt);
-//     SQL_PC_LOG(DEBUG, "start to get plan by sql",
-//                        K(new_stmt_id), K(pc_ctx.fp_result_.pc_key_), K(cache_key_node_map_.size()));
-//     if (OB_FAIL(get_plan_cache(pc_ctx, guard))) {
-//       if (OB_OLD_SCHEMA_VERSION == ret) {
-//         SQL_PC_LOG(DEBUG, "get cache obj by sql failed because of old_schema_version",
-//         K(ret), K(pc_ctx.raw_sql_), K(new_stmt_id), K(cache_key_node_map_.size()));
-//       } else {
-//         SQL_PC_LOG(WARN, "get cache obj by sql failed",
-//         K(ret), K(pc_ctx.raw_sql_), K(new_stmt_id), K(cache_key_node_map_.size()));
-//       }
-//     } else {
-//       // The plan is found with sql as the key, and now it is added to the plan cache with stmt_id as the key
-//       pc_ctx.fp_result_.pc_key_.name_.reset();
-//       pc_ctx.fp_result_.pc_key_.key_id_ = new_stmt_id;
-//       SQL_PC_LOG(DEBUG, "get cache obj by sql succeed, will add kv pair by new stmt_id",
-//                          K(new_stmt_id), K(pc_ctx.fp_result_.pc_key_));
-//       if (OB_FAIL(add_exists_cache_obj_by_stmt_id(pc_ctx, guard.cache_obj_))) {
-//         SQL_PC_LOG(WARN, "add cache obj by new stmt_id failed", K(ret), K(stmt_id));
-//       } else {
-//         SQL_PC_LOG(DEBUG, "add_exists_pcv_set succeed", K(pc_ctx.fp_result_.pc_key_));
-//       }
-//     }
-//     // reset pc_ctx
-//     pc_ctx.fp_result_.pc_key_.name_.reset();
-//     pc_ctx.fp_result_.pc_key_.key_id_ = new_stmt_id;
-//   } else {
-//     // failed to retrieve plan via sql.
-//   }
-//   if (OB_SUCC(ret) && ObLibCacheNameSpace::NS_CRSR == guard.cache_obj_->get_ns()) {
-//     ObPhysicalPlan *sql_plan = static_cast<ObPhysicalPlan *>(guard.cache_obj_);
-//     MEMCPY(pc_ctx.sql_ctx_.sql_id_,
-//            sql_plan->stat_.sql_id_.ptr(),
-//            sql_plan->stat_.sql_id_.length());
-//   }
-//   //check read only privilege
-//   if (OB_SUCC(ret) && config::enable_perf_event()) {
-//     bool read_only = false;
-//     if (OB_FAIL(pc_ctx.sql_ctx_.schema_guard_->get_tenant_read_only(read_only))) {
-//       SQL_PC_LOG(WARN, "fail to get tenant read only attribute", K(ret));
-//     } else if (OB_FAIL(pc_ctx.sql_ctx_.session_info_->check_read_only_privilege(read_only,
-//                                                                                 sql_traits))) {
-//       SQL_PC_LOG(WARN, "failed to check read_only privilege", K(ret));
-//     }
-//   }
-//   if (OB_FAIL(ret) && OB_NOT_NULL(guard.cache_obj_)) {
-//     co_mgr_.free(guard.cache_obj_, guard.ref_handle_);
-//     guard.cache_obj_ = NULL;
-//   }
-//   return ret;
-// }
 
 int ObPlanCache::get_ps_plan(ObCacheObjGuard& guard,
                              const ObPsStmtId stmt_id,
@@ -1961,14 +1740,20 @@ OB_INLINE int ObPlanCache::construct_plan_cache_key(ObSQLSessionInfo &session,
   return ret;
 }
 
-int ObPlanCache::add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj)
+int ObPlanCache::add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj,
+                                           const ObILibCacheNode &cache_node)
 {
   int ret = OB_SUCCESS;
   bool need_real_add = true;
   if (OB_ISNULL(cache_obj)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(cache_obj->check_need_add_cache_obj_stat(ctx, need_real_add))) {
-  } else if (need_real_add && OB_FAIL(add_cache_obj_stat(ctx, cache_obj))) {
+  } else if (need_real_add) {
+    if (cache_obj->is_sql_crsr()) {
+      const auto &pcv_set = static_cast<const ObPCVSet &>(cache_node);
+      static_cast<ObPhysicalPlan *>(cache_obj)->set_cache_environment(pcv_set.get_cache_environment());
+    }
+    ret = add_cache_obj_stat(ctx, cache_obj);
   }
   return ret;
 }

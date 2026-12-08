@@ -43,21 +43,17 @@ public:
 #ifdef __APPLE__
     uint64_t thread_id = 0;
     pthread_threadid_np(NULL, &thread_id);
-    thread_id_ = (pid_t)thread_id;
+    thread_id_ = (int)thread_id;
 #elif defined(__EMSCRIPTEN__)
-    thread_id_ = static_cast<pid_t>(lib::ob_get_thread_id());
+    thread_id_ = static_cast<int>(lib::ob_get_thread_id());
 #elif defined(_WIN32)
-    thread_id_ = (pid_t)GetCurrentThreadId();
+    thread_id_ = (int)GetCurrentThreadId();
 #else
-    thread_id_ = (pid_t)syscall(__NR_gettid); // only called by thread self
+    thread_id_ = (int)syscall(__NR_gettid); // only called by thread self
 #endif
     run3();
   }
   virtual void run3() = 0;
-
-  virtual bool need_monitor_check() const;
-  virtual int64_t get_schedule_interval() const
-  { return -1; }
 
   int64_t get_last_run_timestamp() const;
   void update_last_run_timestamp();
@@ -68,8 +64,7 @@ public:
   int start();
   void stop();
   void wait();
-  void reset_last_run_timestamp() { ATOMIC_STORE(&last_run_timestamp_, 0); }
-  pid_t get_thread_id() const { return thread_id_; }
+  int get_thread_id() const { return thread_id_; }
   TO_STRING_KV("name", get_thread_name());
 
 private:
@@ -77,12 +72,7 @@ private:
   // =0 :pause check thread;
   // =-1 :close check thread;
   int64_t last_run_timestamp_;
-  pid_t thread_id_;
-#ifdef ERRSIM   //for obtest
-  static const int64_t MAX_THREAD_SCHEDULE_OVERRUN_TIME = 5LL * 1000LL * 1000LL;
-#else
-  static const int64_t MAX_THREAD_SCHEDULE_OVERRUN_TIME = 10LL * 60LL * 1000LL * 1000LL;
-#endif
+  int thread_id_;
 };
 
 }//ns rootserver

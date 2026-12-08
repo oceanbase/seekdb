@@ -323,52 +323,6 @@ void ObSchemaMemMgr::dump_without_lock_() const
             "ptrs", ptrs_[1 - pos_]);
 }
 
-int ObSchemaMemMgr::check_can_release(bool &can_release) const
-{
-  int ret = OB_SUCCESS;
-  can_release = false;
-
-  SpinRLockGuard guard(schema_mem_rwlock_);
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else {
-    can_release = (0 != allocator_[1 - pos_].used()
-                   || 0 != allocator_[pos_].used());
-  }
-  return ret;
-}
-
-int ObSchemaMemMgr::try_reset_allocator()
-{
-  int ret = OB_SUCCESS;
-
-  SpinWLockGuard guard(schema_mem_rwlock_);
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (0 != ptrs_[pos_].count()) {
-    LOG_INFO("allocator is not empty, just skip");
-    dump_without_lock_();
-  } else {
-    all_ptrs_[pos_] = 0;
-    allocator_[pos_].reset();
-    FLOG_INFO("[SCHEMA_RELEASE] reset schema_mem_mgr");
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (0 != ptrs_[1 - pos_].count()) {
-    LOG_INFO("another allocator is not empty, just skip");
-    dump_without_lock_();
-  } else {
-    all_ptrs_[1 - pos_] = 0;
-    allocator_[1 - pos_].reset();
-    FLOG_INFO("[SCHEMA_RELEASE] reset another schema_mem_mgr");
-  }
-  return ret;
-}
-
 int ObSchemaMemMgr::try_reset_another_allocator()
 {
   int ret = OB_SUCCESS;

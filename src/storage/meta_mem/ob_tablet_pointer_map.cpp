@@ -25,8 +25,8 @@ using namespace blocksstable;
 namespace storage
 {
 
-ObTabletPointerMap::ObTabletPointerMap()
-    : ObResourceMap<ObTabletMapKey, ObTabletPointer>(), max_count_(0)
+ObTabletPointerMap::ObTabletPointerMap(ObStorageMetaMemMgr &meta_mem_mgr)
+    : ObResourceMap<ObTabletMapKey, ObTabletPointer>(), meta_mem_mgr_(meta_mem_mgr), max_count_(0)
 {
 }
 
@@ -298,7 +298,6 @@ int ObTabletPointerMap::load_and_hook_meta_obj(
   uint64_t hash_val = 0;
   ObUpdateTabletPointerParam update_pointer_param;
   ObTabletPointer *meta_pointer = ptr_hdl.get_resource_ptr();
-  bool need_update_addr = false;
 
   if (OB_FAIL(ret)) {
     // do nothing
@@ -393,6 +392,7 @@ int ObTabletPointerMap::load_meta_obj(
       } else if (OB_FAIL(t->assign_pointer_handle(tmp_ptr_hdl))) {
       } else {
         t->tablet_addr_ = load_addr;
+        t->block_group_ = meta_pointer->block_group_;
         if (OB_FAIL(meta_pointer->deserialize(allocator, buf, buf_len, t))) {
         }
       }
@@ -463,6 +463,7 @@ int ObTabletPointerMap::load_meta_obj(
       } else if (OB_FAIL(t->assign_pointer_handle(tmp_ptr_hdl))) {
       } else {
         t->tablet_addr_ = load_addr;
+        t->block_group_ = meta_pointer->block_group_;
         if (OB_FAIL(meta_pointer->deserialize(buf, buf_len, t))) {
         } else if (OB_FAIL(t->get_updating_tablet_pointer_param(update_pointer_param))) {
         }
@@ -525,12 +526,12 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
     } else {
       bool need_free_obj = false;
       ObTablet *t = new (buf) ObTablet(true /*is_external_tablet*/);
+      t->bind_block_file(meta_mem_mgr_.block_file());
       do {
         t->reset();
         if (CLICK_FAIL(load_meta_obj(key, t_ptr, allocator, disk_addr, t))) {
           STORAGE_LOG(WARN, "load obj from disk fail", K(ret), K(key), KPC(t_ptr), K(lbt()));
         } else {
-          ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
           ObTabletPointerHandle tmp_ptr_hdl(*this);
           common::ObBucketHashWLockGuard lock_guard(ResourceMap::bucket_lock_, hash_val);
           // some other thread finish loading
@@ -559,17 +560,14 @@ int ObTabletPointerMap::get_meta_obj_with_external_memory(
             }
           } else if (CLICK_FAIL(t->deserialize_post_work(allocator))) {
             STORAGE_LOG(WARN, "fail to deserialize post work", K(ret), KP(t));
-          } else if (CLICK_FAIL(t3m->inc_external_tablet_cnt(t->get_tablet_id().id()))) {
+          } else if (CLICK_FAIL(meta_mem_mgr_.inc_external_tablet_cnt(t->get_tablet_id().id()))) {
             // TODO FEIDU t->pointer_hdl_.reset(); (external tablet should not hold tablet_pointer)
             // !CAUTION: t3m->inc_external_tablet_cnt must be the last step which can modify ret; or, we have to dec_external_tablet_cnt in the failure process
             STORAGE_LOG(WARN, "fail to inc external tablet cnt", K(ret), KP(t), KPC(t));
           } else {
-            guard.set_obj(t, &allocator, t3m);
+            guard.set_obj(t, &allocator, &meta_mem_mgr_);
           }
         }  // write lock end
-        if ((CLICK_FAIL(ret) && OB_NOT_NULL(t)) || need_free_obj) {
-          t->dec_macro_ref_cnt();
-        }
       } while (OB_ITEM_NOT_MATCH == ret);
       if ((CLICK_FAIL(ret) && OB_NOT_NULL(t)) || need_free_obj) {
         t->~ObTablet();
@@ -684,6 +682,7 @@ int ObTabletPointerMap::compare_and_swap_addr_and_object(
       if (OB_SUCC(ret)) {
         t_ptr->set_addr_with_reset_obj(new_addr);
         t_ptr->set_obj(new_guard);
+        t_ptr->block_group_ = new_addr.is_block() ? new_guard.get_obj()->block_group_ : nullptr;
       }
     }
   }
@@ -696,7 +695,8 @@ int ObTabletPointerMap::compare_and_swap_address_without_object(
     const ObMetaDiskAddr &old_addr,
     const ObMetaDiskAddr &new_addr,
     const bool set_pool /* whether to set pool */,
-    ObIStorageMetaObjPool *pool)
+    ObIStorageMetaObjPool *pool,
+    const std::shared_ptr<TabletBlockGroup> &block_group)
 {
   int ret = common::OB_SUCCESS;
   uint64_t hash_val = 0;
@@ -721,6 +721,7 @@ int ObTabletPointerMap::compare_and_swap_address_without_object(
       STORAGE_LOG(WARN, "old address has changed, need to get again", K(ret), KPC(t_ptr), K(old_addr));
     } else {
       t_ptr->set_addr_with_reset_obj(new_addr);
+      t_ptr->block_group_ = block_group;
       if (set_pool) {
         t_ptr->set_obj_pool(*pool);
       }

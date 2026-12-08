@@ -18,7 +18,7 @@
 #include "ob_dml_cg_service.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/optimizer/ob_log_for_update.h"
 #include "sql/optimizer/ob_log_insert.h"
 #include "sql/optimizer/ob_log_update.h"
@@ -406,11 +406,14 @@ int ObDmlCgService::generate_update_ctdef(ObLogDelUpd &op,
   if (OB_SUCC(ret)) {
     //the updated row may not be changed, so need to generate das lock op
     ObDMLCtDefAllocator<ObDASLockCtDef> dlock_allocator(cg_.phy_plan_->get_allocator());
-    if (OB_ISNULL(upd_ctdef.dlock_ctdef_ = dlock_allocator.alloc())) {
+    const data_plane::ObDmlTablePlan &update_table = upd_ctdef.dupd_ctdef_.table_param_;
+    const data_plane::ObDmlTablePlan *schema_source = update_table.is_valid() ? &update_table : nullptr;
+    if (OB_ISNULL(upd_ctdef.dlock_ctdef_ = dlock_allocator.alloc(schema_source))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(generate_das_lock_ctdef(op, index_dml_info,
                                                *upd_ctdef.dlock_ctdef_,
-                                               old_row))) {
+                                               old_row,
+                                               schema_source != nullptr))) {
     }
   }
 
@@ -818,6 +821,7 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
   // The index_tid_ and ref_table_id_ of the main table are the same
   scan_ctdef.ref_table_id_ = ref_table_id;
   
+  DASScanDomainInfo *domain_info = nullptr;
   if (OB_ISNULL(op.get_plan()) ||
       OB_ISNULL(schema_guard = op.get_plan()->get_optimizer_context().get_sql_schema_guard()) ||
       OB_ISNULL(schema_guard->get_schema_guard())) {
@@ -843,13 +847,14 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
                                            scan_ctdef.pd_expr_spec_.access_exprs_))) {
   } else if (OB_FAIL(cg_.generate_rt_exprs(domain_id_raw_expr, domain_id_expr))) {
   } else if (OB_FAIL(scan_ctdef.access_column_ids_.init(access_exprs.count()))) {
-  } else if (OB_FAIL(scan_ctdef.domain_id_idxs_.prepare_allocate(domain_id_col_ids.count()))) {
-  } else if (OB_FAIL(scan_ctdef.domain_types_.assign(domain_types))) {
-  } else if (OB_FAIL(scan_ctdef.domain_tids_.assign(domain_tids))) {
+  } else if (!domain_types.empty() && OB_FAIL(scan_ctdef.init_domain_info(domain_info))) {
   } else {
-    // prepare domain_id_idxs_
-    ARRAY_FOREACH(scan_ctdef.domain_id_idxs_, i) {
-      if (OB_FAIL(scan_ctdef.domain_id_idxs_.at(i).prepare_allocate(domain_id_col_ids.at(i).count()))) {
+    if (nullptr != domain_info) {
+      OZ(domain_info->id_idxs_.prepare_allocate(domain_id_col_ids.count()));
+      OZ(domain_info->types_.assign(domain_types));
+      OZ(domain_info->tids_.assign(domain_tids));
+      ARRAY_FOREACH(domain_info->id_idxs_, i) {
+        OZ(domain_info->id_idxs_.at(i).prepare_allocate(domain_id_col_ids.at(i).count()));
       }
     }
     ARRAY_FOREACH(index_dml_info.column_exprs_, i) {
@@ -871,7 +876,7 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
       } else {
         for (int64_t j = 0; OB_SUCC(ret) && j < domain_id_col_ids.count(); ++j) {
           if (has_exist_in_array(domain_id_col_ids.at(j), base_cid, &idx)) {
-            scan_ctdef.domain_id_idxs_.at(j).at(idx) = tsc_col_ids.count() - 1;
+            domain_info->id_idxs_.at(j).at(idx) = tsc_col_ids.count() - 1;
             need_push = false;
           }
         }
@@ -1219,26 +1224,6 @@ int ObDmlCgService::append_time_type_column_id(const ObTableSchema *table_schema
       }
     }
   }
-  return ret;
-}
-
-int ObDmlCgService::append_udt_hidden_column_id(const ObTableSchema *table_schema,
-                                                const uint64_t column_id,
-                                                const uint64_t udt_set_id,
-                                                ObIArray<uint64_t> &minimal_column_ids)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObColumnSchemaV2 *, 1> hidden_cols;
-  if (OB_FAIL(table_schema->get_column_schema_in_same_col_group(column_id,
-                                                                udt_set_id,
-                                                                hidden_cols))) {
-  } else {
-    for (int j = 0; OB_SUCC(ret) && j < hidden_cols.count(); j++) {
-      if (OB_FAIL(add_var_to_array_no_dup(minimal_column_ids, hidden_cols.at(j)->get_column_id()))) {
-      }
-    }
-  }
-
   return ret;
 }
 
@@ -1989,7 +1974,8 @@ int ObDmlCgService::generate_related_upd_ctdef(ObLogDelUpd &op,
 int ObDmlCgService::generate_das_lock_ctdef(ObLogicalOperator &op,
                                             const IndexDMLInfo &index_dml_info,
                                             ObDASLockCtDef &das_lock_ctdef,
-                                            const ObIArray<ObRawExpr*> &old_row)
+                                            const ObIArray<ObRawExpr*> &old_row,
+                                            bool shared_table_schema)
 {
   int ret = OB_SUCCESS;
   ObArray<ObRawExpr*> empty_new_row;
@@ -2002,7 +1988,9 @@ int ObDmlCgService::generate_das_lock_ctdef(ObLogicalOperator &op,
   } else if (OB_FAIL(get_table_schema_version(op,
                                               index_dml_info.ref_table_id_,
                                               das_lock_ctdef.schema_version_))) {
-  } else if (OB_FAIL(convert_table_dml_param(op, das_lock_ctdef))) {
+  } else if (shared_table_schema
+             && OB_FAIL(das_lock_ctdef.table_param_.build_shared_projection(das_lock_ctdef.column_ids_))) {
+  } else if (!shared_table_schema && OB_FAIL(convert_table_dml_param(op, das_lock_ctdef))) {
   } else if (OB_FAIL(generate_dml_column_ids(op, index_dml_info.column_exprs_, dml_column_ids))) {
   } else if (OB_FAIL(generate_das_projector(dml_column_ids,
                                             das_lock_ctdef.column_ids_,
@@ -2218,7 +2206,7 @@ int ObDmlCgService::convert_triggers(ObLogDelUpd &log_op,
   return ret;
 }
 
-int ObDmlCgService::add_trigger_arg(const ObTriggerInfo &trigger_info, ObDMLBaseCtDef &dml_ctdef)
+int ObDmlCgService::add_trigger_arg(const ObTriggerInfo &trigger_info, ObTrigDMLCtDef &trig_ctdef)
 {
   int ret = OB_SUCCESS;
   ObTriggerArg trigger_arg;
@@ -2226,16 +2214,16 @@ int ObDmlCgService::add_trigger_arg(const ObTriggerInfo &trigger_info, ObDMLBase
   trigger_arg.set_trigger_events(trigger_info.get_trigger_events());
   trigger_arg.set_timing_points(trigger_info.get_timing_points());
   trigger_arg.set_analyze_flag(trigger_info.get_analyze_flag());
-  if (OB_FAIL(dml_ctdef.trig_ctdef_.tg_args_.push_back(trigger_arg))) {
+  if (OB_FAIL(trig_ctdef.tg_args_.push_back(trigger_arg))) {
   } else {
-    dml_ctdef.trig_ctdef_.all_tm_points_.merge(trigger_arg.get_timing_points());
+    trig_ctdef.all_tm_points_.merge(trigger_arg.get_timing_points());
   }
   return ret;
 }
 
 int ObDmlCgService::convert_trigger_rowid(ObLogDelUpd &log_op,
                                           const IndexDMLInfo &dml_info,
-                                          ObDMLBaseCtDef &dml_ctdef)
+                                          ObTrigDMLCtDef &trig_ctdef)
 {
   int ret = OB_SUCCESS;
   bool is_merge_insert = false;
@@ -2245,7 +2233,7 @@ int ObDmlCgService::convert_trigger_rowid(ObLogDelUpd &log_op,
     if (OB_ISNULL(dml_info.old_rowid_expr_)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(cg_.generate_rt_expr(*dml_info.old_rowid_expr_,
-                                            dml_ctdef.trig_ctdef_.rowid_old_expr_))) {
+                                            trig_ctdef.rowid_old_expr_))) {
     }
   }
   if (OB_SUCC(ret) &&
@@ -2254,7 +2242,7 @@ int ObDmlCgService::convert_trigger_rowid(ObLogDelUpd &log_op,
     if (OB_ISNULL(dml_info.new_rowid_expr_)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(cg_.generate_rt_expr(*dml_info.new_rowid_expr_,
-                                            dml_ctdef.trig_ctdef_.rowid_new_expr_))) {
+                                            trig_ctdef.rowid_new_expr_))) {
     }
   }
   return ret;
@@ -2271,7 +2259,6 @@ int ObDmlCgService::convert_normal_triggers(ObLogDelUpd &log_op,
   ObSchemaGetterGuard *schema_guard = NULL;
   const ObTableSchema *table_schema = NULL;
   ObDASDMLBaseCtDef &das_ctdef = dml_ctdef.das_base_ctdef_;
-  ObTrigDMLCtDef &trig_ctdef = dml_ctdef.trig_ctdef_;
   if (OB_ISNULL(log_plan) ||
       OB_ISNULL(schema_guard = log_plan->get_optimizer_context().get_schema_guard())) {
     ret = OB_ERR_UNEXPECTED;
@@ -2284,11 +2271,6 @@ int ObDmlCgService::convert_normal_triggers(ObLogDelUpd &log_op,
     ObSEArray<const ObTriggerInfo *, 2> trigger_infos;
     uint64_t trigger_id = OB_INVALID_ID;
     bool need_fire = false;
-    if (NULL != dml_info.new_rowid_expr_ || NULL != dml_info.old_rowid_expr_) {
-      if (OB_FAIL(convert_trigger_rowid(log_op, dml_info, dml_ctdef))) {
-      }
-    }
-
     for (int64_t i = 0; OB_SUCC(ret) && i < trigger_list.count(); i++) {
       trigger_id = trigger_list.at(i);
       if (OB_FAIL(schema_guard->get_trigger_info( trigger_id, trigger_info))) {
@@ -2303,7 +2285,13 @@ int ObDmlCgService::convert_normal_triggers(ObLogDelUpd &log_op,
         OX (LOG_DEBUG("TRIGGER", K(trigger_info->get_trigger_name()), K(need_fire)));
       }
     }
-    if (OB_SUCC(ret) && trigger_infos.count() > 0) {
+    ObTrigDMLCtDef *trigger_def = nullptr;
+    if (OB_FAIL(ret) || trigger_infos.empty()) {
+    } else if (OB_FAIL(dml_ctdef.init_trigger_ctdef(trigger_def))) {
+    } else if ((dml_info.new_rowid_expr_ != nullptr || dml_info.old_rowid_expr_ != nullptr)
+               && OB_FAIL(convert_trigger_rowid(log_op, dml_info, *trigger_def))) {
+    } else {
+      ObTrigDMLCtDef &trig_ctdef = *trigger_def;
       int64_t expectd_col_cnt = table_schema->get_column_count();
       trig_ctdef.tg_event_ = dml_event;
       ObTriggerInfo::ActionOrderComparator action_order_com;
@@ -2314,7 +2302,7 @@ int ObDmlCgService::convert_normal_triggers(ObLogDelUpd &log_op,
       OZ (trig_ctdef.trig_col_info_.init(expectd_col_cnt));
       OZ (trig_ctdef.tg_args_.init(trigger_infos.count()));
       for (int64_t i = 0; OB_SUCC(ret) && i < trigger_infos.count(); i++) {
-        OZ (add_trigger_arg(*trigger_infos.at(i), dml_ctdef));
+        OZ (add_trigger_arg(*trigger_infos.at(i), trig_ctdef));
         OX (LOG_DEBUG("TRIGGER", K(trigger_infos.at(i)->get_trigger_name())));
       }
       // need skip all hidden columns, see build_record_type_by_table_schema().
@@ -2569,9 +2557,12 @@ int ObDmlCgService::convert_check_constraint(ObLogDelUpd &log_op,
     LOG_DEBUG("skip convert constraint",
               "table_id", table_schema->get_table_name_str(),
               "table_type", table_schema->get_table_type());
-  } else {
-    OZ(cg_.generate_rt_exprs(index_dml_info.ck_cst_exprs_, dml_base_ctdef.check_cst_exprs_));
-    OZ(cg_.generate_rt_exprs(log_op.get_view_check_exprs(), dml_base_ctdef.view_check_exprs_));
+  } else if (!index_dml_info.ck_cst_exprs_.empty() || !log_op.get_view_check_exprs().empty()) {
+    ObDMLBaseCtDef::ConstraintChecks *checks = nullptr;
+    if (OB_FAIL(dml_base_ctdef.ensure_constraint_checks(checks))) {
+    } else if (OB_FAIL(cg_.generate_rt_exprs(index_dml_info.ck_cst_exprs_, checks->check_exprs_))) {
+    } else if (OB_FAIL(cg_.generate_rt_exprs(log_op.get_view_check_exprs(), checks->view_check_exprs_))) {
+    }
   }
 
   return ret;
@@ -2731,14 +2722,15 @@ int ObDmlCgService::need_foreign_key_handle(const ObForeignKeyArg &fk_arg,
   return ret;
 }
 
-int ObDmlCgService::generate_fk_arg(ObForeignKeyArg &fk_arg,
+int ObDmlCgService::generate_fk_arg(const ObForeignKeyArg &initial_arg,
                                     bool check_parent_table,
                                     const IndexDMLInfo &index_dml_info,
                                     const ObForeignKeyInfo &fk_info,
                                     const ObLogDelUpd &op,
                                     ObRawExpr* fk_part_id_expr,
                                     ObSchemaGetterGuard &schema_guard,
-                                    ObDMLBaseCtDef &dml_ctdef)
+                                    ObDMLBaseCtDef &dml_ctdef,
+                                    const int64_t fk_capacity)
 {
   int ret = OB_SUCCESS;
   bool need_handle = true;
@@ -2749,14 +2741,13 @@ int ObDmlCgService::generate_fk_arg(ObForeignKeyArg &fk_arg,
   const ObDASDMLBaseCtDef &das_ctdef = dml_ctdef.das_base_ctdef_;
   ObArray<uint64_t> column_ids;
   ObArray<uint64_t> updated_column_ids;
-  fk_arg.use_das_scan_ = check_parent_table;
   const ObIArray<uint64_t> &value_column_ids = check_parent_table ? fk_info.child_column_ids_ : fk_info.parent_column_ids_;
   const ObIArray<uint64_t> &name_column_ids = check_parent_table ? fk_info.parent_column_ids_ : fk_info.child_column_ids_;
   uint64_t name_table_id = check_parent_table ? fk_info.parent_table_id_ : fk_info.child_table_id_;
 
   if (OB_FAIL(generate_dml_column_ids(op, index_dml_info.column_exprs_, column_ids))) {
   } else if (OB_FAIL(generate_updated_column_ids(op, index_dml_info.assignments_, column_ids, updated_column_ids))) {
-  } else if (OB_FAIL(need_foreign_key_handle(fk_arg, updated_column_ids,
+  } else if (OB_FAIL(need_foreign_key_handle(initial_arg, updated_column_ids,
                                       value_column_ids, das_ctdef.op_type_,
                                       need_handle))) {
   } else if (!need_handle) {
@@ -2768,19 +2759,32 @@ int ObDmlCgService::generate_fk_arg(ObForeignKeyArg &fk_arg,
                                                       database_schema))) {
   } else if (OB_ISNULL(database_schema)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(deep_copy_ob_string(allocator,
+  }
+  if (OB_FAIL(ret) || !need_handle) {
+    return ret;
+  }
+  ObDMLBaseCtDef::ConstraintChecks *checks = nullptr;
+  if (OB_FAIL(dml_ctdef.ensure_constraint_checks(checks))) {
+    return ret;
+  }
+  ObForeignKeyArgArray &foreign_keys = checks->foreign_keys_;
+  if (foreign_keys.empty() && OB_FAIL(foreign_keys.init(fk_capacity))) {
+    return ret;
+  } else if (OB_FAIL(foreign_keys.push_back(initial_arg))) {
+    return ret;
+  }
+  ObForeignKeyArg &fk_arg = foreign_keys.at(foreign_keys.count() - 1);
+  fk_arg.use_das_scan_ = check_parent_table && fk_info.is_ref_unique_index();
+  fk_arg.table_id_ = name_table_id;
+  if (OB_FAIL(deep_copy_ob_string(allocator,
                                          database_schema->get_database_name(),
                                          fk_arg.database_name_))) {
   } else if (OB_FAIL(deep_copy_ob_string(allocator,
                                          table_schema->get_table_name(),
                                          fk_arg.table_name_))) {
-  } else if (FALSE_IT(fk_arg.columns_.reset())) {
   } else if (OB_FAIL(fk_arg.columns_.reserve(name_column_ids.count()))) {
   }
-  if ( OB_SUCC(ret) && need_handle) {
-    fk_arg.table_id_ = name_table_id;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && need_handle && i < name_column_ids.count(); i++) {
+  for (int64_t i = 0; OB_SUCC(ret) && i < name_column_ids.count(); ++i) {
     ObForeignKeyColumn fk_column;
     if (OB_ISNULL(column_schema = (table_schema->get_column_schema(name_column_ids.at(i))))) {
       ret = OB_ERR_UNEXPECTED;
@@ -2814,36 +2818,19 @@ int ObDmlCgService::generate_fk_arg(ObForeignKeyArg &fk_arg,
     }
   }
 
-  // if need use das scan to perform foreign key check, create fk_check_ctdef for fk_arg
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (need_handle) {
-    /* For non-unique indexes, we do not use das scan, and use inner SQL. */
-    if (!fk_info.is_ref_unique_index()) {
-      fk_arg.use_das_scan_ = false;
+  if (OB_SUCC(ret) && fk_arg.use_das_scan_) {
+    ObDMLCtDefAllocator<ObForeignKeyCheckerCtdef> fk_allocator(allocator);
+    if (OB_ISNULL(fk_arg.fk_ctdef_ = fk_allocator.alloc())) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(generate_fk_check_ctdef(op, name_table_id,
+                                              fk_part_id_expr,
+                                              name_column_ids,
+                                              schema_guard,
+                                              *fk_arg.fk_ctdef_))) {
     }
-    /* For non-unique indexes, we do not generate das scan parameters */
-    if (check_parent_table && fk_arg.use_das_scan_) {
-      ObDMLCtDefAllocator<ObForeignKeyCheckerCtdef> fk_allocator(cg_.phy_plan_->get_allocator());
-      if (OB_ISNULL(fk_arg.fk_ctdef_ = fk_allocator.alloc())) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(generate_fk_check_ctdef(op, name_table_id,
-                                                fk_part_id_expr,
-                                                name_column_ids,
-                                                schema_guard,
-                                                *fk_arg.fk_ctdef_))) {
-      } else if (OB_FAIL(dml_ctdef.fk_args_.push_back(fk_arg))) {
-      } else {
-        cg_.phy_plan_->set_has_nested_sql(true);
-      }
-    } else {
-      if (OB_FAIL(dml_ctdef.fk_args_.push_back(fk_arg))) {
-      } else {
-        cg_.phy_plan_->set_has_nested_sql(true);
-      }
-    }
-  } else if (!need_handle) {
-    fk_arg.use_das_scan_ = false;
+  }
+  if (OB_SUCC(ret)) {
+    cg_.phy_plan_->set_has_nested_sql(true);
   }
   return ret;
 }
@@ -3002,8 +2989,8 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
               "table_type", table_schema->get_table_type());
   } else if (OB_ISNULL(fk_infos = &table_schema->get_foreign_key_infos())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(dml_ctdef.fk_args_.init(table_schema->get_foreign_key_real_count()))) {
   } else {
+    const int64_t fk_capacity = table_schema->get_foreign_key_real_count();
     for (int64_t i = 0; OB_SUCC(ret) && i < fk_infos->count(); i++) {
       const ObForeignKeyInfo &fk_info = fk_infos->at(i);
       ObForeignKeyArg fk_arg(cg_.phy_plan_->get_allocator());
@@ -3041,7 +3028,7 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
                    OB_FAIL(generate_fk_arg(fk_arg, check_parent_table, index_dml_info, fk_info, op,
                                           index_dml_info.fk_lookup_part_id_expr_.at(i),
                                           *schema_guard->get_schema_guard(),
-                                          dml_ctdef))) {
+                                          dml_ctdef, fk_capacity))) {
         }
       }
       if (OB_SUCC(ret) && fk_info.table_id_ == fk_info.parent_table_id_) {
@@ -3059,7 +3046,7 @@ int ObDmlCgService::convert_foreign_keys(ObLogDelUpd &op,
                                                             fk_info, op,
                                                             nullptr, // fk_lookup_part_id_expr_, for parent table, don't use scan task to perform foreign key check
                                                             *schema_guard->get_schema_guard(),
-                                                            dml_ctdef))) {
+                                                            dml_ctdef, fk_capacity))) {
         }
       }
     } // for
@@ -3112,68 +3099,6 @@ int ObDmlCgService::check_need_domain_id_merge_iter(
     if (OB_SUCC(ret)
         && OB_FAIL(ObDomainIdUtils::resort_domain_info_by_base_cols(
             *sql_schema_guard, *table_schema, base_col_ids, domain_types, domain_tids))) {
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_doc_id_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASDocIdMergeCtDef *doc_id_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_doc_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_DOC_ID_MERGE, cg_.phy_plan_->get_allocator(),
-          doc_id_merge_ctdef))) {
-  } else if (OB_ISNULL(doc_id_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_doc_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    doc_id_merge_ctdef->children_cnt_ = 2;
-    doc_id_merge_ctdef->children_[0] = &scan_ctdef;
-    doc_id_merge_ctdef->children_[1] = rowkey_doc_scan_ctdef;
-    if (OB_FAIL(doc_id_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(doc_id_merge_ctdef);
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_vec_vid_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASVIdMergeCtDef *vec_vid_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_vid_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_VID_MERGE, cg_.phy_plan_->get_allocator(),
-          vec_vid_merge_ctdef))) {
-  } else if (OB_ISNULL(vec_vid_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_vid_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vec_vid_merge_ctdef->children_cnt_ = 2;
-    vec_vid_merge_ctdef->children_[0] = &scan_ctdef;
-    vec_vid_merge_ctdef->children_[1] = rowkey_vid_scan_ctdef;
-    if (OB_FAIL(vec_vid_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(vec_vid_merge_ctdef);
     }
   }
   return ret;

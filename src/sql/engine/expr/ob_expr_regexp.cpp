@@ -66,9 +66,7 @@ int ObExprRegexp::calc_result_type2(ObExprResType &type,
   ObCollationLevel res_cs_level = CS_LEVEL_INVALID; 
   CK(NULL != type_ctx.get_raw_expr());
   if (type1.is_null() || type2.is_null()) {
-    type.set_int32();
-    type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-    type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+    type.set_int32_bool();
   } else if (OB_UNLIKELY(!is_type_valid_regexp(type1.get_type()) || !is_type_valid_regexp(type2.get_type()))) {
     ret = OB_INVALID_ARGUMENT;
   } else if ((ObExprRegexContext::is_binary_string(type1) || ObExprRegexContext::is_binary_string(type2))
@@ -87,9 +85,7 @@ int ObExprRegexp::calc_result_type2(ObExprResType &type,
                                               res_cs_type,
                                               OB_COLL_ALLOW_CONV))) {
   } else {
-    type.set_int32();
-    type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-    type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+    type.set_int32_bool();
     //why we set the calc collation type is utf16, because the ICU regexp engine is used uft16,
     //we need convert it the need collation in advance, and no need to think about in regexp.
     bool is_case_sensitive = ObCharset::is_bin_sort(res_cs_type);
@@ -115,9 +111,6 @@ int ObExprRegexp::calc_result_type2(ObExprResType &type,
   return ret;
 }
 
-
-OB_SERIALIZE_MEMBER((ObExprRegexp, ObFuncExprOperator),
-                    regexp_idx_, pattern_is_const_, value_is_const_);
 
 
 int ObExprRegexp::cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr, ObExpr &rt_expr) const

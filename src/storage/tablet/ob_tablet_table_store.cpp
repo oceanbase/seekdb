@@ -113,11 +113,11 @@ int ObTabletTableStore::deserialize(
   } else if (OB_UNLIKELY(version_ != TABLE_STORE_VERSION)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(serialization::decode_i64(buf, data_len, pos, &serialized_length))) {
-  } else if (pos - start_pos < serialized_length && OB_FAIL(major_tables_.deserialize(allocator, buf, data_len, pos))) {
-  } else if (pos - start_pos < serialized_length && OB_FAIL(minor_tables_.deserialize(allocator, buf, data_len, pos))) {
-  } else if (pos - start_pos < serialized_length && OB_FAIL(ddl_sstables_.deserialize(allocator, buf, data_len, pos))) {
-  } else if (pos - start_pos < serialized_length && OB_FAIL(meta_major_tables_.deserialize(allocator, buf, data_len, pos))) {
-  } else if (pos - start_pos < serialized_length && OB_FAIL(mds_sstables_.deserialize(allocator, buf, data_len, pos))) {
+  } else if (pos - start_pos < serialized_length && OB_FAIL(major_tables_.deserialize(tablet.block_file(), allocator, buf, data_len, pos))) {
+  } else if (pos - start_pos < serialized_length && OB_FAIL(minor_tables_.deserialize(tablet.block_file(), allocator, buf, data_len, pos))) {
+  } else if (pos - start_pos < serialized_length && OB_FAIL(ddl_sstables_.deserialize(tablet.block_file(), allocator, buf, data_len, pos))) {
+  } else if (pos - start_pos < serialized_length && OB_FAIL(meta_major_tables_.deserialize(tablet.block_file(), allocator, buf, data_len, pos))) {
+  } else if (pos - start_pos < serialized_length && OB_FAIL(mds_sstables_.deserialize(tablet.block_file(), allocator, buf, data_len, pos))) {
   } else if (OB_FAIL(build_memtable_array(tablet))) {
   } else if (OB_FAIL(pull_ddl_memtables(allocator, tablet))) {
   } else if (pos - start_pos < serialized_length) {
@@ -420,69 +420,6 @@ void ObTabletTableStore::try_cache_local_sstables(common::ObArenaAllocator &allo
 }
 #undef TRY_CACHE_SSTABLE_META
 
-int ObTabletTableStore::inc_macro_ref() const
-{
-  int ret = OB_SUCCESS;
-  bool major_success = false;
-  bool meta_major_success = false;
-  bool minor_success = false;
-  bool ddl_success = false;
-  bool mds_success = false;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!major_tables_.empty()
-      && OB_FAIL(major_tables_.inc_macro_ref(major_success))) {
-  } else if (!minor_tables_.empty()
-      && OB_FAIL(minor_tables_.inc_macro_ref(minor_success))) {
-  } else if (!ddl_sstables_.empty()
-      && OB_FAIL(ddl_sstables_.inc_macro_ref(ddl_success))) {
-  } else if (!meta_major_tables_.empty()
-      && OB_FAIL(meta_major_tables_.inc_macro_ref(meta_major_success))) {
-  } else if (!mds_sstables_.empty()
-      && OB_FAIL(mds_sstables_.inc_macro_ref(mds_success))) {
-  }
-
-  if (OB_FAIL(ret)) {
-    if (major_success) {
-      major_tables_.dec_macro_ref();
-    }
-    if (minor_success) {
-      minor_tables_.dec_macro_ref();
-    }
-    if (ddl_success) {
-      ddl_sstables_.dec_macro_ref();
-    }
-    if (meta_major_success) {
-      meta_major_tables_.dec_macro_ref();
-    }
-    if (mds_success) {
-      mds_sstables_.dec_macro_ref();
-    }
-  }
-
-  return ret;
-}
-
-void ObTabletTableStore::dec_macro_ref() const
-{
-  if (!major_tables_.empty()) {
-    major_tables_.dec_macro_ref();
-  }
-  if (!minor_tables_.empty()) {
-    minor_tables_.dec_macro_ref();
-  }
-  if (!ddl_sstables_.empty()) {
-    ddl_sstables_.dec_macro_ref();
-  }
-  if (!meta_major_tables_.empty()) {
-    meta_major_tables_.dec_macro_ref();
-  }
-  if (!mds_sstables_.empty()) {
-    mds_sstables_.dec_macro_ref();
-  }
-}
-
 bool ObTabletTableStore::check_read_tables(
     const ObTablet &tablet,
     const int64_t snapshot_version,
@@ -665,6 +602,7 @@ int ObTabletTableStore::get_table(
     ObStorageMetaHandle sst_handle;
     ObSSTable *sstable = nullptr;
     if (OB_FAIL(ObCacheSSTableHelper::load_sstable(
+        static_cast<ObSSTable *>(table)->block_file(),
         static_cast<ObSSTable *>(table)->get_addr(), sst_handle))) {
     } else if (OB_FAIL(sst_handle.get_sstable(sstable))) {
     } else if (OB_FAIL(handle.set_sstable(sstable, sst_handle))) {
@@ -2041,6 +1979,29 @@ ObPrintTableStore::ObPrintTableStore(const ObTabletTableStore &table_store)
 {
 }
 
+template <typename Array>
+void ObPrintTableStore::print_arr(
+    const Array &tables,
+    const char* table_arr,
+    char *buf,
+    const int64_t buf_len,
+    int64_t &pos,
+    bool &is_print) const
+{
+  for (int64_t i = 0; i < tables.count(); ++i) {
+    if (is_print && 0 == i) {
+      J_NEWLINE();
+    }
+    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
+    if (i < tables.count() - 1) {
+      J_NEWLINE();
+    }
+  }
+  if (tables.count() > 0) {
+    is_print = true;
+  }
+}
+
 int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
@@ -2070,8 +2031,8 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
       bool is_print = false;
       print_arr(major_tables_, "MAJOR", buf, buf_len, pos, is_print);
       print_arr(minor_tables_, "MINOR", buf, buf_len, pos, is_print);
-      print_ddl_mem(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
-      print_mem(memtables_, "MEM", buf, buf_len, pos, is_print);
+      print_arr(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
+      print_arr(memtables_, "MEM", buf, buf_len, pos, is_print);
       print_arr(ddl_sstables_, "DDL_SSTABLES", buf, buf_len, pos, is_print);
       print_arr(meta_major_tables_, "META_MAJOR", buf, buf_len, pos, is_print);
       print_arr(mds_sstables_, "MDS", buf, buf_len, pos, is_print);
@@ -2082,71 +2043,6 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
     J_OBJ_END();
   }
   return pos;
-}
-
-void ObPrintTableStore::print_mem(
-    const ObMemtableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-void ObPrintTableStore::print_ddl_mem(
-    const ObDDLKVArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    ddl_kv_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-
-void ObPrintTableStore::print_arr(
-    const ObSSTableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
 }
 
 void ObPrintTableStore::table_to_string(
@@ -2182,7 +2078,7 @@ void ObPrintTableStore::table_to_string(
   }
 }
 
-void ObPrintTableStore::ddl_kv_to_string(
+void ObPrintTableStore::table_to_string(
      ObDDLKV *table,
      const char* table_arr,
      char *buf,
@@ -2211,32 +2107,5 @@ void ObPrintTableStore::ddl_kv_to_string(
   }
 }
 
-int ObTabletTableStore::adjust_sstable_start_scn_(
-    ObSSTable &sstable,
-    ObArenaAllocator &allocator,
-    const share::SCN start_scn,
-    ObSSTable *&copied_sstable)
-{
-  int ret = OB_SUCCESS;
-  ObStorageMetaHandle sstable_handle;
-  ObSSTable *src = NULL;
-  if (sstable.is_loaded()) {
-    src = &sstable;
-  } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable.get_addr(), sstable_handle))) {
-  } else if (OB_FAIL(sstable_handle.get_sstable(src))) {
-  }
-  ObMetaDiskAddr addr;
-  addr.set_mem_addr(0, sizeof(ObSSTable));
-  if (FAILEDx(ObSSTable::copy_from_old_sstable(*src, allocator, copied_sstable))) {
-  } else if (OB_FAIL(copied_sstable->set_addr(addr))) {
-  } else {
-    copied_sstable->get_scn_range().start_scn_ = start_scn;
-    FLOG_INFO("adjust sstable's start_scn equals to new table's end_scn to avoid range crossing",
-              "table_key", sstable.get_key(),
-              "orig_scn_range", sstable.get_scn_range(),
-              "new_scn_range", copied_sstable->get_scn_range());
-  }
-  return ret;
-}
 } // namespace storage
 } // namespace oceanbase

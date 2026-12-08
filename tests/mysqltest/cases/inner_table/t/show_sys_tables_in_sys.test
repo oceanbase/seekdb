@@ -1,0 +1,7 @@
+USE oceanbase;
+--echo table oceanbase.__all_table column_count 69 table_id 3
+select column_id id, column_name field, data_type type, data_length length, data_precision `precision`, nullable from __all_virtual_core_column_table where table_id=3 order by column_id;
+--echo table oceanbase.__all_table_history column_count 70 table_id 12
+select column_id id, column_name field, data_type type, data_length length, data_precision `precision`, nullable from __all_virtual_core_column_table where table_id=12 order by column_id;
+--echo table oceanbase.__all_virtual_core_all_table column_count 67 table_id 11035
+select column_id id, column_name field, data_type type, data_length length, data_precision `precision`, nullable from __all_column where table_id=11035 order by column_id;

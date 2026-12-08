@@ -20,15 +20,6 @@
 namespace oceanbase {
 namespace common {
 
-bool ObGeoVertexCollectVisitor::prepare(ObGeometry *geo)
-{
-  bool bret = true;
-  if (OB_ISNULL(geo)) {
-    bret = false;
-  }
-  return bret;
-}
-
 int ObGeoVertexCollectVisitor::visit(ObIWkbPoint *geo)
 {
   int ret = OB_SUCCESS;

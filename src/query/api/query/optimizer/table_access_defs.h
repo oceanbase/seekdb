@@ -30,38 +30,6 @@ namespace sql
 // Runtime access data shared by SQL planning, plan cache, and execution.
 // These value types intentionally live outside the Optimizer implementation
 // target so consumers do not need an Optimizer header just to hold its output.
-class ObPartIdRowMapManager
-{
-public:
-  ObPartIdRowMapManager()
-    : manager_(), part_idx_(common::OB_INVALID_INDEX) {}
-  typedef common::ObSEArray<int64_t, 12> ObRowIdList;
-  struct MapEntry
-  {
-  public:
-    MapEntry(): list_() { }
-    TO_STRING_KV(K_(list));
-    int assign(const MapEntry &entry);
-  public:
-    ObRowIdList list_;
-  };
-  typedef common::ObSEArray<MapEntry, 1> ObPartRowManager;
-  const ObRowIdList* get_row_id_list(int64_t part_index);
-  void reset() { manager_.reset(); part_idx_ = common::OB_INVALID_INDEX; }
-  int64_t get_part_count() const { return manager_.count(); }
-  int64_t get_part_idx() const { return part_idx_; }
-  void set_part_idx(int64_t part_idx) { part_idx_ = part_idx; }
-  const MapEntry &at(int64_t i) const { return manager_.at(i); }
-  common::ObNewRow &get_part_row() { return part_row_; }
-  TO_STRING_KV(K_(manager), K_(part_idx));
-private:
-  ObPartRowManager manager_;
-  int64_t part_idx_; // Used for parameter passing only.
-  common::ObNewRow part_row_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObPartIdRowMapManager);
-};
-
 struct TableAccessKey
 {
   uint64_t table_id_;

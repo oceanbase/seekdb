@@ -21,7 +21,7 @@
 #include "storage/blocksstable/ob_micro_block_reader_helper.h"
 #include "storage/blocksstable/ob_imicro_block_reader.h"
 #include "storage/blocksstable/ob_macro_block_reader.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
+#include "data_plane/tmp_file/ob_tmp_file.h"
 
 namespace oceanbase
 {
@@ -89,9 +89,8 @@ private:
                                     ObDataMacroBlockMeta &macro_meta);
 
 private:
-  int64_t dir_id_;
-  tmp_file::ObTmpFileIOInfo io_;
-  tmp_file::ObTmpFileIOHandle io_handle_;
+  data_plane::ObTmpFileIOInfo io_;
+  data_plane::ObTmpFileIOHandle io_handle_;
   ObSelfBufferWriter buffer_;
   ObArenaAllocator allocator_; // micro block reader, lifecycle in get_macro_meta_from_block_buf
   ObArenaAllocator datum_allocator_; // io buffer to temp file, lifecycle in inner_append
@@ -121,7 +120,7 @@ private:
   static const int64_t META_TEMP_STORE_INITIAL_READ_SIZE = 64 * 1024;
 
 private:
-  tmp_file::ObTmpFileIOInfo io_info_;
+  data_plane::ObTmpFileIOInfo io_info_;
   int64_t meta_store_file_length_;
   ObArenaAllocator io_allocator_;
   ObMacroMetaTempStore::StoreItem curr_read_item_;

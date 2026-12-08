@@ -129,8 +129,7 @@ ObPxTransmitOp::ObPxTransmitOp(ObExecContext &exec_ctx, const ObOpSpec &spec, Ob
   sample_stores_(),
   cur_transmit_sampled_rows_(NULL),
   batch_param_remain_(false),
-  receive_channel_ready_(false),
-  data_msg_type_(dtl::ObDtlMsgType::PX_DATUM_ROW)
+  receive_channel_ready_(false)
 {
   MEMSET(rand48_buf_, 0, sizeof(rand48_buf_));
 }
@@ -484,7 +483,7 @@ int ObPxTransmitOp::send_eof_row()
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObTransmitEofAsynSender eof_asyn_sender(task_channels_,
-        phy_plan_ctx->get_timeout_timestamp(), &eval_ctx_, data_msg_type_);
+        phy_plan_ctx->get_timeout_timestamp(), &eval_ctx_);
     if (OB_FAIL(eof_asyn_sender.asyn_send())) {
     } else {
       op_monitor_info_.otherstat_2_id_ = ObSqlMonitorStatIds::EXCHANGE_EOF_TIMESTAMP;
@@ -561,7 +560,7 @@ int ObPxTransmitOp::send_row_normal(int64_t slice_idx,
     if (NULL != spec.tablet_id_expr_) {
       update_row(spec.tablet_id_expr_, tablet_id);
     }
-    ObPxNewRow px_row(get_spec().output_, data_msg_type_);
+    ObPxNewRow px_row(get_spec().output_);
     if (OB_FAIL(ch->send(px_row, phy_plan_ctx->get_timeout_timestamp(), &eval_ctx_))) {
       if (OB_ITER_END != ret) {
       }
@@ -578,8 +577,6 @@ int ObPxTransmitOp::broadcast_eof_row()
           "ch_cnt", task_channels_.count(),
           K(ret));
   ObPxNewRow px_eof_row;
-  px_eof_row.set_eof_row();
-  px_eof_row.set_data_type(data_msg_type_);
   if (OB_FAIL(chs_agent_.broadcast_row(px_eof_row, &eval_ctx_, true))) {
   } else if (OB_FAIL(chs_agent_.flush())) {
   } else {
@@ -681,7 +678,7 @@ ERRSIM_POINT_DEF(ERRSIM_DYNAMIC_SAMPLE_FAIL)
 int ObPxTransmitOp::do_datahub_dynamic_sample(int64_t op_id, ObDynamicSamplePieceMsg &piece_msg)
 {
   int ret = OB_SUCCESS;
-  LOG_TRACE("before dynamic sample", K(ctx_.get_partition_ranges()));
+  LOG_TRACE("before dynamic sample", KPC(ctx_.get_partition_ranges()));
   ObPxSqcHandler *handler = ctx_.get_sqc_handler();
   if (OB_ISNULL(handler)) {
     ret = OB_NOT_SUPPORTED;
@@ -752,8 +749,12 @@ int ObPxTransmitOp::build_object_sample_piece_msg(
   piece_msg.source_dfo_id_ = proxy.get_dfo_id();
   piece_msg.target_dfo_id_ = proxy.get_dfo_id();
   piece_msg.op_id_ = get_spec().id_;
-  iter_end_ = ctx_.get_partition_ranges().empty();
-  OZ(piece_msg.part_ranges_.assign(ctx_.get_partition_ranges()));
+  const auto *ranges = ctx_.get_partition_ranges();
+  iter_end_ = nullptr == ranges || ranges->empty();
+  if (nullptr == ranges) {
+    piece_msg.part_ranges_.reset();
+  } else if (OB_FAIL(piece_msg.part_ranges_.assign(*ranges))) {
+  }
   return ret;
 }
 

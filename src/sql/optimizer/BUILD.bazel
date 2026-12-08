@@ -41,6 +41,7 @@ _OPTIMIZER_PRIVATE_HEADERS = glob(
 # mutual textual includes across the root/Optimizer package seam.
 cc_library(
     name = "optimizer_public_headers",
+    includes = ["../.."],
     hdrs = _OPTIMIZER_PUBLIC_ROOTS,
     textual_hdrs = _OPTIMIZER_INTERFACE_CLOSURE,
     deps = ["//rust:config_headers"],
@@ -50,6 +51,7 @@ cc_library(
 
 cc_library(
     name = "optimizer_internal_headers",
+    includes = ["../.."],
     hdrs = _OPTIMIZER_PRIVATE_HEADERS,
     deps = ["//rust:config_headers"],
     tags = ["manual"],
@@ -58,6 +60,7 @@ cc_library(
 
 cc_library(
     name = "_textual_optimizer_map_inputs",
+    includes = ["../.."],
     textual_hdrs = ["ob_join_property.map"],
 )
 
@@ -76,6 +79,7 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_textual_optimizer_map_inputs",
         ":optimizer_internal_headers",
+        "//rust:fulltext_headers",
         "//rust:config_headers",
         "//src/data_plane:optimizer_storage_service",
         "//src/data_plane:parallel_range_task_planner",
@@ -95,7 +99,6 @@ grouped_unity_cc_library(
         "//src/share:ai_endpoint_interface",
         "//src/share:autoincrement_runtime",
         "//src/share:cache",
-        "//src/share:catalog_access",
         "//src/share:cluster_metadata_persistence",
         "//src/share:cluster_topology",
         "//src/share:cluster_version_interface",
@@ -109,7 +112,6 @@ grouped_unity_cc_library(
         "//src/share:debug_sync_interface",
         "//src/share:error_codes",
         "//src/share:est_row_count_record",
-        "//src/share:external_storage",
         "//src/share:geo_cast_interface",
         "//src/share:geo_serialization",
         "//src/share:geo_types",
@@ -136,13 +138,10 @@ grouped_unity_cc_library(
         "//src/share:schema_registry",
         "//src/share:schema_transaction_control",
         "//src/share:scn_interface",
-        "//src/share:sequence_option",
-        "//src/share:sequence_runtime",
         "//src/share:session_state",
         "//src/share:sql_persistence_support",
         "//src/share:srs_provider_interface",
         "//src/share:statement_type",
-        "//src/share:storage_cache_policy",
         "//src/share:system_variable_metadata",
         "//src/share:table_lock_priority",
         "//src/share:tablet_autoincrement_types",
@@ -151,8 +150,6 @@ grouped_unity_cc_library(
         "//src/share:tenant_runtime",
         "//src/share:timezone_runtime",
         "//src/share:transaction_id",
-        "//src/share:unit_config_interface",
-        "//src/share:unit_topology",
         "//src/share:utility_types",
         "//src/share:vector",
         "//src/share:worker_runtime",

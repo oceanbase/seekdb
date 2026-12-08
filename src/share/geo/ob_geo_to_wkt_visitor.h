@@ -24,7 +24,7 @@ namespace oceanbase
 namespace common
 {
 
-class ObGeoToWktVisitor : public ObEmptyGeoVisitor
+class ObGeoToWktVisitor : public WkbLinearRingLeafVisitor
 {
 public:
   static const int MAX_DIGITS_IN_DOUBLE = 25;
@@ -61,13 +61,6 @@ public:
   int visit(ObIWkbGeogCollection *geo);
   int visit(ObIWkbGeomCollection *geo);
  
-  bool is_end(ObIWkbGeogLineString *geo) { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomLineString *geo) { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeogLinearRing *geo) { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomLinearRing *geo) { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeogPolygon *geo) { UNUSED(geo); return true; }
-  bool is_end(ObIWkbGeomPolygon *geo) { UNUSED(geo); return true; }
-
   virtual int finish(ObIWkbGeogMultiPoint *geo) override;
   virtual int finish(ObIWkbGeomMultiPoint *geo) override;
   virtual int finish(ObIWkbGeogMultiLineString *geo) override;

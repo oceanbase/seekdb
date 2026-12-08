@@ -45,16 +45,6 @@ int ob_pthread_create(void **ptr, void *(*start_routine) (void *), void *arg)
   }
   return ret;
 }
-void ob_pthread_join(void *ptr)
-{
-  if (OB_NOT_NULL(ptr)) {
-    ObPThread *thread = (ObPThread*) ptr;
-    thread->wait();
-    OB_LOG(INFO, "ob_pthread_join succeed", KP(thread));
-    OB_DELETE(ObPThread, "PThread", thread);
-  }
-}
-
 int ob_pthread_tryjoin_np(void *ptr)
 {
   int ret = OB_SUCCESS;
@@ -66,19 +56,5 @@ int ob_pthread_tryjoin_np(void *ptr)
     }
   }
   return ret;
-}
-
-pthread_t ob_pthread_get_pth(void *ptr)
-{
-#ifdef _WIN32
-  pthread_t pth = pthread_null();
-#else
-  pthread_t pth = 0;
-#endif
-  if (OB_NOT_NULL(ptr)) {
-    ObPThread *thread = (ObPThread*) ptr;
-    pth = thread->get_pthread(0);
-  }
-  return pth;
 }
 } /* extern "C" */

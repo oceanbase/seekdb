@@ -3,7 +3,7 @@ name = "standby-rpc"
 version = "0.1.0"
 edition = "2021"
 publish = false
-[dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 cxx = "1"
 tonic = { version = "=0.14.6", default-features = false, features = ["transport", "codegen"] }
 tonic-prost = "=0.14.6"

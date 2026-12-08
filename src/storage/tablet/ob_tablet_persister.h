@@ -24,7 +24,6 @@
 #include "storage/blockstore/ob_object_reader_writer.h"
 #include "storage/tablet/ob_tablet_complex_addr.h"
 #include "storage/tablet/ob_tablet_dumped_medium_info.h"
-#include "storage/blocksstable/ob_object_manager.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
 
 namespace oceanbase
@@ -256,12 +255,10 @@ public:
       ObBlockInfoSet &block_info_set);
   static int transform_empty_shell(const ObTabletPersisterParam &param, const ObTablet &old_tablet, ObTabletHandle &new_handle);
 private:
-  void build_async_write_start_opt_(blocksstable::ObStorageObjectOpt &start_opt) const;
   static int inner_persist_and_transform_tablet(
     const ObTabletPersisterParam &param,
     const ObTablet &old_tablet,
     ObTabletHandle &new_handle);
-  static int inc_ref_with_macro_iter(ObTablet &tablet, ObMacroInfoIterator &macro_iter);
   static int do_copy_ids(
       blocksstable::ObMacroIdIterator &iter,
       ObBlockInfoSet::TabletMacroSet &id_set);
@@ -327,9 +324,6 @@ private:
     ObArenaAllocator &allocator,
     ObITable *table,
     ObSSTablePersistCtx &sstable_persist_ctx);
-  int sync_write_ctx_to_total_ctx_if_failed(
-    common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
-    common::ObIArray<ObObjectsWriteCtx> &total_write_ctxs);
   int batch_write_sstable_info(
     common::ObIArray<ObObjectWriteInfo> &write_infos,
     common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
@@ -347,12 +341,6 @@ private:
       const ObTablet &tablet,
       common::ObArenaAllocator &allocator,
       common::ObIArray<ObObjectWriteInfo> &write_infos);
-  int link_write_medium_info_list(
-      const ObTabletDumpedMediumInfo *medium_info_list,
-      common::ObIArray<ObObjectsWriteCtx> &meta_write_ctxs,
-      ObMetaDiskAddr &addr,
-      int64_t &total_tablet_meta_size,
-      ObBlockInfoSet::TabletMacroSet &meta_block_id_set);
   template <typename T>
   int fill_write_info(
       common::ObArenaAllocator &allocator,

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL
 
 #include "ob_pl_interpreter.h"
+#include "ob_pl_exception_handling.h"
 #include "ob_pl.h"
 #include "sql/ob_spi.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
@@ -93,25 +94,6 @@ static bool loop_should_stop(CtrlState &ctrl, const ObPLStmt *loop)
   return stop;
 }
 
-// Classify a sqlstate into its condition class (mirrors ObPLEH::eh_classify_exception):
-// '00'->none, '01'->warning, '02'->not found, anything else->exception.
-static ObPLConditionType classify_sqlstate(const char *sql_state)
-{
-  ObPLConditionType type = INVALID_TYPE;
-  if (NULL != sql_state) {
-    if ('0' == sql_state[0] && '0' == sql_state[1]) {
-      type = INVALID_TYPE;
-    } else if ('0' == sql_state[0] && '1' == sql_state[1]) {
-      type = SQL_WARNING;
-    } else if ('0' == sql_state[0] && '2' == sql_state[1]) {
-      type = NOT_FOUND;
-    } else {
-      type = SQL_EXCEPTION;
-    }
-  }
-  return type;
-}
-
 // Recover the *effective* raised condition (MySQL errno + SQLSTATE) from a
 // propagated OB error code, mirroring ObPLEH::eh_convert_exception (MySQL mode).
 // A MySQL SIGNAL/RESIGNAL with a SQLSTATE surfaces as OB_ERR_SIGNAL_EXCEPTION
@@ -170,15 +152,15 @@ static int64_t match_condition(const ObPLConditionValue &action, const ObPLCondi
     // continue to accept the condition's actual errno/state.
     case SQL_EXCEPTION:
       precedence = (OB_SUCCESS != ob_err
-                    && classify_sqlstate(exception.sql_state_) == SQL_EXCEPTION
+                    && ObPLEH::eh_classify_exception(exception.sql_state_) == SQL_EXCEPTION
                     && !is_internal_err(ob_err)) ? SQL_EXCEPTION : INVALID_TYPE;
       break;
     case SQL_WARNING:
-      precedence = (is_warning || classify_sqlstate(exception.sql_state_) == SQL_WARNING)
+      precedence = (is_warning || ObPLEH::eh_classify_exception(exception.sql_state_) == SQL_WARNING)
                    ? SQL_WARNING : INVALID_TYPE;
       break;
     case NOT_FOUND:
-      precedence = (classify_sqlstate(exception.sql_state_) == NOT_FOUND) ? NOT_FOUND : INVALID_TYPE;
+      precedence = (ObPLEH::eh_classify_exception(exception.sql_state_) == NOT_FOUND) ? NOT_FOUND : INVALID_TYPE;
       break;
     case OTHERS:
       precedence = is_internal_err(ob_err) ? INVALID_TYPE : OTHERS;
@@ -385,7 +367,7 @@ static int exec_block(ObPLExecCtx *ctx, const ObPLStmtBlock *block, CtrlState &c
           int eff_errno = -1;
           const char *eff_sql_state = NULL;
           effective_raised_condition(sret, eff_errno, eff_sql_state);
-          const ObPLConditionType cls = classify_sqlstate(eff_sql_state);
+          const ObPLConditionType cls = ObPLEH::eh_classify_exception(eff_sql_state);
           const bool completion = (NOT_FOUND == cls || SQL_WARNING == cls)
                                   && PL_SQL == stmts.at(i)->get_type();
           if (!completion) {

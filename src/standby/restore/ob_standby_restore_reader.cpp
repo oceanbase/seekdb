@@ -224,11 +224,10 @@ int ObCopyMacroBlockObProducer::init(
     const ObCopyMacroRangeInfo &copy_macro_range_info,
     const int64_t data_version,
     const share::SCN backfill_tx_scn,
-    const int64_t io_timeout_ms)
+    const int64_t io_timeout_ms,
+    const ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  ObLSService *ls_service = nullptr;
-  ObLS *ls = nullptr;
   ObTablet* tablet = nullptr;
   const bool is_reverse_scan = false;
   ObSSTableMetaHandle meta_handle;
@@ -237,23 +236,16 @@ int ObCopyMacroBlockObProducer::init(
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("cannot init twice", K(ret));
-  } else if (!ls_id.is_valid() || !table_key.is_valid()
+  } else if (!handle.is_valid() || !ls_id.is_valid() || !table_key.is_valid()
       || !copy_macro_range_info.is_valid()
       || data_version < obcall::ObCopyMacroBlockRangeArg::DISABLE_MACRO_BLOCK_REUSE_DATA_VERSION
       || !backfill_tx_scn.is_valid() || io_timeout_ms <= 0) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid args", K(ret), K(ls_id), K(table_key),
         K(copy_macro_range_info), K(data_version), K(backfill_tx_scn));
-  } else if (OB_ISNULL(ls_service = share::server_service<ObLSService>())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ls service should not be null", K(ret), KP(ls_service));
-  } else if (OB_FAIL(ls_service->get_ls(ls))) {
-    LOG_WARN("fail to get log stream", KR(ret), K(ls_id));
-  } else if (OB_UNLIKELY(nullptr == ls)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("log stream should not be NULL", KR(ret), K(ls_id), KPC(ls));
-  } else if (OB_FAIL(ls->get_tablet(table_key.get_tablet_id(), tablet_handle_))) {
-    LOG_WARN("failed to get tablet", K(ret), K(table_key));
+  } else if (handle.get_obj()->get_tablet_meta().tablet_id_ != table_key.get_tablet_id()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (FALSE_IT(tablet_handle_ = handle)) {
   } else if (OB_UNLIKELY(nullptr == (tablet = tablet_handle_.get_obj()))) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("tablet not be NULL", KR(ret), K(ls_id), KPC(tablet));
@@ -470,8 +462,7 @@ int ObCopyMacroBlockObProducer::prefetch_()
 
       if (OB_FAIL(get_read_info_(macro_meta, read_info))) {
         LOG_WARN("failed to build macro block read info", K(ret), K(macro_meta));
-      } else if (OB_FAIL(ObObjectManager::async_read_object(
-          read_info, copy_macro_block_handle_[handle_idx_].read_handle_))) {
+      } else if (OB_FAIL(copy_macro_block_handle_[handle_idx_].read_handle_.async_read(sstable_->block_file(), read_info))) {
         STORAGE_LOG(ERROR, "Fail to async read block, ", K(ret), K(read_info), K(macro_meta));
       }
     }
@@ -642,50 +633,10 @@ ObCopySSTableInfoObProducer::ObCopySSTableInfoObProducer()
     status_(ObCopyTabletStatus::MAX_STATUS)
 {
 }
-#ifdef ERRSIM
-void errsim_copy_new_sstable_array(const ObTabletID &tablet_id, ObTableStoreIterator &iter)
-{
-  int ret = EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE ? : OB_SUCCESS;
-  if (OB_FAIL(ret) && tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID) {
-    ObTableStoreIterator tmp_iter;
-    ObITable *table = nullptr;
-    ObITable *old_major = nullptr;
-    ret = OB_SUCCESS;
-    while (OB_SUCC(ret)) { // loop all sstable to skip new version major
-      bool push_flag = true;
-      if (OB_FAIL(iter.get_next(table))) {
-        if (OB_ITER_END != ret) {
-          LOG_WARN("failed to get next table", K(ret), K(iter));
-        }
-      } else if (table->is_major_sstable()) {
-        if (NULL == old_major) {
-          old_major = table;
-        } else {
-          push_flag = false;
-          FLOG_INFO("ERRSIM EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE, skip copy major sstable", KR(ret), KPC(table));
-        }
-      }
-      if (OB_FAIL(ret) || !push_flag) {
-      } else if (OB_FAIL(tmp_iter.add_table(table))) {
-        LOG_WARN("failed to add table", KR(ret));
-      }
-    } // while
-    ret = (OB_ITER_END == ret ? OB_SUCCESS : ret);
-    if (OB_SUCC(ret)) {
-      iter.reset();
-      if (OB_FAIL(iter.assign(tmp_iter))) {
-        LOG_WARN("failed to assgin tablet store iter", KR(ret), K(tmp_iter));
-      } else {
-        FLOG_INFO("get copy sstable after ERRSIM EN_ONLY_COPY_OLD_VERSION_MAJOR_SSTABLE", KR(ret), K(iter));
-      }
-    }
-  }
-}
-#endif
 
 int ObCopySSTableInfoObProducer::init(
     const obcall::ObCopyTabletSSTableInfoArg &tablet_sstable_info,
-    ObLS *ls)
+    const ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
   ObTablet *tablet = nullptr;
@@ -693,17 +644,11 @@ int ObCopySSTableInfoObProducer::init(
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("copy sstable info ob producer init twice", K(ret));
-  } else if (!tablet_sstable_info.is_valid() || OB_ISNULL(ls)) {
+  } else if (!tablet_sstable_info.is_valid() || !handle.is_valid()
+             || handle.get_obj()->get_tablet_meta().tablet_id_ != tablet_sstable_info.tablet_id_) {
     ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("copy sstable info ob producer init get invalid argument",
-        K(ret), K(tablet_sstable_info), KP(ls));
-  } else if (OB_FAIL(ls->get_tablet(tablet_sstable_info.tablet_id_, tablet_handle_))) {
-    if (OB_TABLET_NOT_EXIST == ret) {
-      status_ = ObCopyTabletStatus::TABLET_NOT_EXIST;
-      ret = OB_SUCCESS;
-    } else {
-      LOG_WARN("failed to get tablet handle", K(ret), K(tablet_sstable_info));
-    }
+    LOG_WARN("invalid source tablet for sstable list", K(ret), K(tablet_sstable_info));
+  } else if (FALSE_IT(tablet_handle_ = handle)) {
   } else if (OB_ISNULL(tablet = tablet_handle_.get_obj())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("tablet should not be NULL", K(ret), K(tablet_sstable_info));
@@ -939,7 +884,6 @@ ObCopySSTableMacroObProducer::ObCopySSTableMacroObProducer()
     copy_table_key_array_(),
     sstable_index_(0),
     is_sstable_iter_init_(false),
-    ls_(nullptr),
     tablet_handle_(),
     macro_range_max_marco_count_(0)
 {
@@ -949,30 +893,22 @@ int ObCopySSTableMacroObProducer::init(
     const share::ObLSID & ls_id,
     const common::ObTabletID &tablet_id,
     const common::ObIArray<ObITable::TableKey> &copy_table_key_array,
-    const int64_t macro_range_max_marco_count)
+    const int64_t macro_range_max_marco_count,
+    const ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  ObLSService *ls_service = nullptr;
-  ObLS *ls = nullptr;
 
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("copy sstable macro ob producer init twice", K(ret));
-  } else if (!ls_id.is_valid() || !tablet_id.is_valid()
+  } else if (!handle.is_valid() || !ls_id.is_valid() || !tablet_id.is_valid()
       || copy_table_key_array.empty() || macro_range_max_marco_count <= 0) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("init copy sstable macro ob producer get invalid argument", K(ret),
         K(ls_id), K(tablet_id), K(copy_table_key_array), K(macro_range_max_marco_count));
-  } else if (OB_ISNULL(ls_service = share::server_service<ObLSService>())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ls service should not be null", K(ret), KP(ls_service));
-  } else if (OB_FAIL(ls_service->get_ls(ls_))) {
-    LOG_WARN("fail to get log stream", KR(ret), K(ls_id));
-  } else if (OB_UNLIKELY(nullptr == (ls = ls_))) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("log stream should not be NULL", KR(ret), K(ls_id));
-  } else if (OB_FAIL(ls->get_tablet(tablet_id, tablet_handle_))) {
-    LOG_WARN("failed to get tablet", K(ret), K(tablet_id));
+  } else if (handle.get_obj()->get_tablet_meta().tablet_id_ != tablet_id) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (FALSE_IT(tablet_handle_ = handle)) {
   } else if (OB_FAIL(copy_table_key_array_.assign(copy_table_key_array))) {
     LOG_WARN("failed to assign sstable array", K(ret), K(ls_id), K(tablet_id), K(copy_table_key_array));
   } else {
@@ -1071,11 +1007,10 @@ int ObCopySSTableMacroRangeObProducer::init(
     const share::ObLSID &ls_id,
     const common::ObTabletID &tablet_id,
     const obcall::ObCopySSTableMacroRangeInfoHeader &header,
-    const int64_t macro_range_max_marco_count)
+    const int64_t macro_range_max_marco_count,
+    const ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  ObLSService *ls_service = nullptr;
-  ObLS *ls = nullptr;
   ObTablet *tablet = nullptr;
   ObSSTable *sstable = nullptr;
   const bool is_reverse_scan = false;
@@ -1084,21 +1019,14 @@ int ObCopySSTableMacroRangeObProducer::init(
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("copy sstable macro range ob producer init twice", K(ret));
-  } else if (!ls_id.is_valid() || !tablet_id.is_valid()
+  } else if (!handle.is_valid() || !ls_id.is_valid() || !tablet_id.is_valid()
       || !header.is_valid() || macro_range_max_marco_count <= 0) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("init copy sstable macro range get invalid argument",
         K(ret), K(ls_id), K(tablet_id), K(header), K(macro_range_max_marco_count));
-  } else if (OB_ISNULL(ls_service = share::server_service<ObLSService>())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ls service should not be null", K(ret), KP(ls_service));
-  } else if (OB_FAIL(ls_service->get_ls(ls))) {
-    LOG_WARN("fail to get log stream", KR(ret), K(ls_id));
-  } else if (OB_UNLIKELY(nullptr == ls)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("log stream should not be NULL", KR(ret), K(ls_id));
-  } else if (OB_FAIL(ls->get_tablet(tablet_id, tablet_handle_))) {
-    LOG_WARN("failed to get tablet", K(ret), K(tablet_id));
+  } else if (handle.get_obj()->get_tablet_meta().tablet_id_ != tablet_id) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (FALSE_IT(tablet_handle_ = handle)) {
   } else if (OB_ISNULL(tablet = tablet_handle_.get_obj())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("tablet should not be NULL", K(ret), KP(tablet), K(ls_id), K(tablet_id), K(header));

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "rust/config.h"
 #include "rust/json.h"
 #include <memory>
@@ -1438,17 +1439,16 @@ int ObJsonExprHelper::get_sql_scalar_type(
   ObLengthSemantics& length_semantics)
 {
   int ret = OB_SUCCESS;
-  ParseNode parse_node;
-  parse_node.value_ = origin;
+  CastTypeDescriptor type_descriptor(origin);
 
-  scalar_type = static_cast<ObObjType>(parse_node.int16_values_[0]);
-  scalar_len = parse_node.int32_values_[OB_NODE_CAST_C_LEN_IDX];
+  scalar_type = static_cast<ObObjType>(type_descriptor.type());
+  scalar_len = type_descriptor.length();
 
   if (ob_is_string_tc(scalar_type) && OB_FAIL(ObJsonUtil::get_accuracy_internal(
     accuracy, ctx, scalar_type, origin, length_semantics))) {
   } else if (ob_is_number_or_decimal_int_tc(scalar_type)) {
-    precision = parse_node.int16_values_[OB_NODE_CAST_N_PREC_IDX];
-    scale = parse_node.int16_values_[OB_NODE_CAST_N_SCALE_IDX];
+    precision = type_descriptor.precision();
+    scale = type_descriptor.scale();
     
     if (ObNumberType == scalar_type && is_decimal_int_accuracy_valid(precision, scale)) {
       bool enable_decimalint = false;
@@ -1475,21 +1475,20 @@ int ObJsonExprHelper::get_cast_type(const ObExprResType param_type2,
     LOG_WARN("cast param type is unexpected", K(param_type2));
   } else {
     const ObObj &param = param_type2.get_param();
-    ParseNode parse_node;
-    parse_node.value_ = param.get_int();
-    ObObjType obj_type = static_cast<ObObjType>(parse_node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
-    dst_type.set_collation_type(static_cast<ObCollationType>(parse_node.int16_values_[OB_NODE_CAST_COLL_IDX]));
+    CastTypeDescriptor type_descriptor(param.get_int());
+    ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
+    dst_type.set_collation_type(static_cast<ObCollationType>(type_descriptor.collation()));
     dst_type.set_type(obj_type);
     if (ob_is_string_type(obj_type)) {
       // cast(x as char(10)) or cast(x as binary(10))
-      dst_type.set_full_length(parse_node.int32_values_[OB_NODE_CAST_C_LEN_IDX],
+      dst_type.set_full_length(type_descriptor.length(),
                                param_type2.get_accuracy().get_length_semantics());
     } else if (ObFloatType == dst_type.get_type()) {
       // Compatible with mysql. If the precision p is not specified, produces a result of type FLOAT. 
       // If p is provided and 0 <= < p <= 24, the result is of type FLOAT. If 25 <= p <= 53, 
       // the result is of type DOUBLE. If p < 0 or p > 53, an error is returned
       // however, ob use -1 as default precision, so it is a valid value
-      ObPrecision float_precision = parse_node.int16_values_[OB_NODE_CAST_N_PREC_IDX];
+      ObPrecision float_precision = type_descriptor.precision();
       if (float_precision < -1 || float_precision > OB_MAX_DOUBLE_FLOAT_PRECISION) {
         ret = OB_ERR_TOO_BIG_PRECISION;
         LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, float_precision, "CAST", OB_MAX_DOUBLE_FLOAT_PRECISION);
@@ -1499,12 +1498,12 @@ int ObJsonExprHelper::get_cast_type(const ObExprResType param_type2,
         dst_type.set_type(ObDoubleType);
       }
       dst_type.set_precision(-1);
-      dst_type.set_scale(parse_node.int16_values_[OB_NODE_CAST_N_SCALE_IDX]);
+      dst_type.set_scale(type_descriptor.scale());
     } else if (ObJsonType == dst_type.get_type()) {
       dst_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
     } else {
-      dst_type.set_precision(parse_node.int16_values_[OB_NODE_CAST_N_PREC_IDX]);
-      dst_type.set_scale(parse_node.int16_values_[OB_NODE_CAST_N_SCALE_IDX]);
+      dst_type.set_precision(type_descriptor.precision());
+      dst_type.set_scale(type_descriptor.scale());
       if (ObNumberType == dst_type.get_type()
           && is_decimal_int_accuracy_valid(dst_type.get_precision(), dst_type.get_scale())) {
         bool enable_decimalint = false;
@@ -1575,7 +1574,7 @@ int ObJsonExprHelper::set_dest_type(ObExprResType &type1,
         if (ObNumberTC == dst_type.get_type_class() && 0 == dst_type.get_precision()) {
           // A zero precision number uses the default accuracy for the current
           // compatibility mode.
-          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision());
+          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision());
         } else if (ObDecimalIntTC == dst_type.get_type_class() && 0 == dst_type.get_precision()) {
           ret = OB_ERR_UNEXPECTED;
         } else if (ObIntTC == dst_type.get_type_class() || ObUIntTC == dst_type.get_type_class()) {
@@ -1752,46 +1751,12 @@ int ObJsonExprHelper::get_cast_string_len(ObExprResType &type1,
   return ret;
 }
 
-int ObJsonExprHelper::parse_res_type(ObExprResType& type1,
-                                     ObExprResType& res_type,
-                                     ObExprResType& result_type,
-                                     ObExprTypeCtx& type_ctx)
-{
-  INIT_SUCC(ret);
-  const int32_t VARCHAR2_DEFAULT_LEN = 4000;
-  ObExprResType dst_type;
-  const ObObj &param = res_type.get_param();
-
-  if (param.get_int() == 0) {
-    //     result_type.set_type(type1.get_type());
-    //     result_type.set_collation_type(type1.get_collation_type());
-    //     result_type.set_accuracy(type1.get_accuracy());
-    //     ObObjType obj_type = type1.get_type();
-
-    ObObjType obj_type = ObJsonType;
-    result_type.set_type(ObJsonType);
-    result_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-    int16_t length_semantics = (OB_NOT_NULL(type_ctx.get_session())
-                ? type_ctx.get_session()->get_actual_length_semantics() : LS_BYTE);
-    result_type.set_length((ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]).get_length());
-
-    result_type.set_collation_level(CS_LEVEL_IMPLICIT);
-  } else if (OB_FAIL(ObJsonExprHelper::get_cast_type(res_type, dst_type, type_ctx))) {
-  } else if (OB_FAIL(ObJsonExprHelper::set_dest_type(type1, result_type, dst_type, type_ctx))) {
-  } else {
-    result_type.set_calc_collation_type(result_type.get_collation_type());
-  }
-
-  return ret;
-}
-
 int ObJsonExprHelper::eval_and_check_res_type(int64_t value, ObObjType& type, int32_t& dst_len)
 {
   INIT_SUCC(ret);
-  ParseNode node;
-  node.value_ = value;
-  ObObjType dst_type = static_cast<ObObjType>(node.int16_values_[0]);
-  dst_len = node.int32_values_[OB_NODE_CAST_C_LEN_IDX];
+  CastTypeDescriptor type_descriptor(value);
+  ObObjType dst_type = static_cast<ObObjType>(type_descriptor.type());
+  dst_len = type_descriptor.length();
   if (dst_type != ObVarcharType 
       && dst_type != ObLongTextType 
       && dst_type != ObJsonType) {
@@ -2016,61 +1981,6 @@ int ObJsonExprHelper::character2_ascii_string(common::ObIAllocator *allocator,
   } else {
     buf[length] = 0;
     result.assign_ptr(buf, length);
-  }
-  return ret;
-}
-
-int ObJsonExprHelper::pre_default_value_check(ObObjType dst_type, ObString val_str, ObObjType val_type, size_t length) {
-  INIT_SUCC(ret);
-  size_t len;
-  switch (dst_type) {
-    case ObTinyTextType:
-    case ObTextType:
-    case ObMediumTextType:
-    case ObLongTextType:
-    case ObVarcharType:
-    case ObCharType:
-    case ObHexStringType: {
-      break;
-    }
-    case ObNumberType:
-    case ObDecimalIntType: {
-      if (val_type == ObNumberType || val_type == ObDecimalIntType) {
-      } else {
-        len = val_str.length();
-        for(size_t i = 0; i < len; i++) {
-          if (val_str[i] == '-' || val_str[i] == '+') {
-          } else if (val_str[i] > '9' || val_str[i] < '0') {
-            ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-            LOG_WARN("number check fail");
-          }
-        }
-      }
-      break;
-    }
-    case ObDateType:
-    case ObDateTimeType: {
-      if (dst_type == val_type) {
-      } else if (val_type != ObCharType) {
-        ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-      } else {
-        len = val_str.length();
-        if(len >= 5 && val_str[4] != '-') {
-          ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-        } else if(len >= 8 && val_str[7] != '-') {
-          ret = OB_ERR_INVALID_DEFAULT_VALUE_PROVIDED;
-        }
-      }
-      break;
-    }
-    case ObJsonType: {
-      if (ob_is_number_tc(val_type)) {
-        ret = OB_ERR_DEFAULT_VALUE_NOT_MATCH;
-      }
-      break;
-    }
-    default:
-      break;
   }
   return ret;
 }

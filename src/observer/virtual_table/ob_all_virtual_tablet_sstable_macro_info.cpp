@@ -14,8 +14,11 @@
  * limitations under the License.
  */
 
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_all_virtual_tablet_sstable_macro_info.h"
+#include "observer/virtual_table/ob_virtual_table_tablet_iter.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 #include "storage/tablet/ob_mds_schema_helper.h"
@@ -118,8 +121,9 @@ void ObAllVirtualTabletSSTableMacroInfo::MacroInfo::reset()
   row_store_type_ = ObRowStoreType::MAX_ROW_STORE;
 }
 
-ObAllVirtualTabletSSTableMacroInfo::ObAllVirtualTabletSSTableMacroInfo()
+ObAllVirtualTabletSSTableMacroInfo::ObAllVirtualTabletSSTableMacroInfo(storage_io::BlockOwner &block_file)
   : ObVirtualTableScannerIterator(),
+    block_file_(block_file),
     tablet_iter_(nullptr),
     tablet_allocator_("VTTable"),
     tablet_handle_(),
@@ -166,21 +170,7 @@ void ObAllVirtualTabletSSTableMacroInfo::reset()
 }
 int ObAllVirtualTabletSSTableMacroInfo::init(common::ObIAllocator *allocator)
 {
-  int ret = OB_SUCCESS;
-  if (start_to_read_) {
-    ret = OB_INIT_TWICE;
-    SERVER_LOG(WARN, "cannot init twice", K(ret));
-  } else if (OB_ISNULL(allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-    SERVER_LOG(WARN, "invalid argument", K(ret), KP(allocator));
-  } else if (OB_ISNULL(iter_buf_ = allocator->alloc(sizeof(ObTabletIterator)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    SERVER_LOG(WARN, "fail to alloc tablet iter buf", K(ret));
-  } else {
-    allocator_ = allocator;
-    start_to_read_ = true;
-  }
-  return ret;
+  return ObVirtualTableTabletIter::init_iterator(allocator, start_to_read_, iter_buf_, allocator_);
 }
 
 int ObAllVirtualTabletSSTableMacroInfo::get_next_macro_info(MacroInfo &info)
@@ -237,14 +227,14 @@ int ObAllVirtualTabletSSTableMacroInfo::get_macro_info(
   macro_read_info.macro_block_id_ = macro_id;
   macro_read_info.io_desc_.set_mode(ObIOMode::READ);
   macro_read_info.offset_ = 0;
-  macro_read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  macro_read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   macro_read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
 
   if (OB_UNLIKELY(!macro_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     SERVER_LOG(WARN, "invalid argument", K(ret), K(macro_id));
-  } else if (OB_FAIL(ObObjectManager::read_object(macro_read_info, macro_handle))) {
+  } else if (OB_FAIL(macro_handle.read(block_file_, macro_read_info))) {
   } else {
     ObMacroBlockCommonHeader common_header;
     ObSSTableMacroBlockHeader macro_header;
@@ -571,7 +561,6 @@ int ObAllVirtualTabletSSTableMacroInfo::get_next_tablet()
 int ObAllVirtualTabletSSTableMacroInfo::get_next_sstable()
 {
   int ret = OB_SUCCESS;
-  bool need_ignore = false;
   clean_cur_sstable();
   blocksstable::ObDatumRange curr_range;
   ObITable *table = nullptr;

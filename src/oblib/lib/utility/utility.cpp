@@ -20,7 +20,6 @@
 #include <inttypes.h>
 #include "lib/utility/ob_printf.h"
 #include "lib/alloc/alloc_func.h"
-#include "dirent.h"
 #ifndef __EMSCRIPTEN__
 #include "rust/crypto.h"
 #include <limits>
@@ -441,6 +440,11 @@ void hex_dump(const void *data, const int32_t size,
   char addrstr[10] = {0};
   char hexstr[ 16 * 3 + 5] = {0};
   char charstr[16 * 1 + 5] = {0};
+#ifdef _WIN32
+  const int64_t cur_thread_id = static_cast<int64_t>(GetCurrentThreadId());
+#else
+  const int64_t cur_thread_id = static_cast<int64_t>(reinterpret_cast<uintptr_t>(pthread_self()));
+#endif
 
   for (n = 1; n <= size; n++) {
     if (n % 16 == 1) {
@@ -470,10 +474,10 @@ void hex_dump(const void *data, const int32_t size,
       /* line completed */
       if (char_type)
         _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s  %s\n",
-                          pthread_self(), addrstr, hexstr, charstr);
+                          cur_thread_id, addrstr, hexstr, charstr);
       else
         _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s\n",
-                          pthread_self(), addrstr, hexstr);
+                          cur_thread_id, addrstr, hexstr);
       hexstr[0] = 0;
       charstr[0] = 0;
     } else if (n % 8 == 0) {
@@ -488,10 +492,10 @@ void hex_dump(const void *data, const int32_t size,
     /* print rest of buffer if not empty */
     if (char_type)
       _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s  %s\n",
-                        pthread_self(), addrstr, hexstr, charstr);
+                        cur_thread_id, addrstr, hexstr, charstr);
     else
       _OB_NUM_LEVEL_LOG(log_level, OB_SUCCESS, "[%" PRId64 "] [%4.4s]   %-50.50s\n",
-                        pthread_self(), addrstr, hexstr);
+                        cur_thread_id, addrstr, hexstr);
   }
 }
 int32_t parse_string_to_int_array(const char *line,
@@ -1962,18 +1966,6 @@ int ObInOutBandwidthThrottle::get_rate(int64_t &rate)
   return ret;
 }
 
-int ObInOutBandwidthThrottle::limit_in_and_sleep(
-    const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time)
-{
-  int ret = OB_SUCCESS;
-  int64_t sleep_us = 0;
-
-  if (OB_FAIL(in_throttle_.limit_and_sleep(bytes, last_active_time, max_idle_time, sleep_us))) {
-  }
-
-  return ret;
-}
-
 int ObInOutBandwidthThrottle::limit_out_and_sleep(
     const int64_t bytes, const int64_t last_active_time, const int64_t max_idle_time, int64_t *need_sleep_us)
 {
@@ -2066,22 +2058,6 @@ int long_to_str10(int64_t val,char *dst, const int64_t buf_len, const bool is_si
     if (*(dst + length) != 0) {
       ret = OB_SIZE_OVERFLOW;
     }
-  }
-  return ret;
-}
-
-////////////////////////////////////////////////////////////////////////////////////////////////////
-
-bool ez2ob_addr(ObAddr &addr, easy_addr_t& ez)
-{
-  bool ret = false;
-  addr.reset();
-  if (AF_INET == ez.family && !(ret = addr.set_ipv4_addr(ntohl(ez.u.addr), ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv4 addr", K(addr));
-  } else if (AF_INET6 == ez.family && !(ret = addr.set_ipv6_addr(ez.u.addr6, ntohs(ez.port)))) {
-    LIB_LOG(WARN, "fail to set ipv6 addr", K(addr));
-  } else if (AF_UNIX == ez.family && !(ret = addr.set_unix_addr(ez.u.unix_path))) {
-    LIB_LOG(WARN, "fail to set unix addr", K(addr));
   }
   return ret;
 }

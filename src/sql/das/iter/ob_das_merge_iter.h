@@ -121,17 +121,14 @@ public:
       ref_table_id_(),
       is_vectorized_(false),
       das_ref_(nullptr),
-      iter_alloc_(nullptr),
       das_tasks_arr_(),
       get_next_row_(nullptr),
       get_next_rows_(nullptr),
       first_get_row_(true),
-      is_diagnosis_enabled_(false),
       seq_task_idx_(OB_INVALID_INDEX),
       group_id_idx_(OB_INVALID_INDEX),
       need_prepare_sort_merge_info_(false),
-      merge_state_arr_(),
-      merge_store_rows_arr_(),
+      sort_merge_state_(nullptr),
       used_for_keep_order_(false)
   {}
   virtual ~ObDASMergeIter() {}
@@ -150,12 +147,6 @@ public:
   int32_t get_das_task_cnt() const;
   DASTaskIter begin_task_iter();
   int rescan_das_task(ObDASScanOp *scan_op);
-  virtual int get_diagnosis_info(common::ObRowDiagnosisInfo *diagnosis_info) override {
-    int ret = OB_SUCCESS;
-    diagnosis_info->set_cur_line_number(diagnosis_mgr_.get_cur_line_number());
-    diagnosis_info->set_cur_file_url(diagnosis_mgr_.get_cur_file_url());
-    return ret;
-  };
   /********* DAS REF END *********/
 
 protected:
@@ -190,15 +181,11 @@ private:
   bool is_vectorized_;
   ObDASRef *das_ref_;
   char das_ref_buf_[sizeof(ObDASRef)];
-  common::ObArenaAllocator *iter_alloc_;
-  char iter_alloc_buf_[sizeof(common::ObArenaAllocator)];
   typedef common::ObSEArray<ObIDASTaskOp*, 8> DasTaskArray;
   DasTaskArray das_tasks_arr_;
   int (ObDASMergeIter::*get_next_row_)();
   int (ObDASMergeIter::*get_next_rows_)(int64_t&, int64_t);
   bool first_get_row_;
-  ObDiagnosisManager diagnosis_mgr_;
-  bool is_diagnosis_enabled_;
   /********* SEQUENTIAL MERGE BEGIN *********/
   int64_t seq_task_idx_;
   /********* SEQUENTIAL MERGE END *********/
@@ -223,10 +210,13 @@ private:
 
   int64_t group_id_idx_;
   bool need_prepare_sort_merge_info_;
-  typedef common::ObSEArray<MergeState, 8> MergeStateArray;
-  typedef common::ObSEArray<MergeStoreRows, 8> MergeStoreRowsArray;
-  MergeStateArray merge_state_arr_;
-  MergeStoreRowsArray merge_store_rows_arr_;
+  struct SortMergeState
+  {
+    common::ObArenaAllocator allocator_{common::ObMemAttr("ScanDASCtx")};
+    common::ObSEArray<MergeState, 8> states_;
+    common::ObSEArray<MergeStoreRows, 8> rows_;
+  };
+  SortMergeState *sort_merge_state_;
   bool used_for_keep_order_;
   /********* SORT MERGE END *********/
 };

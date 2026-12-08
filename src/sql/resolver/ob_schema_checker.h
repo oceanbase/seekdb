@@ -103,11 +103,6 @@ public:
                           const common::ObString &column_name,
                           bool &is_exist,
                           bool is_link = false);
-  int check_table_or_index_exists(const uint64_t database_id,
-                                  const common::ObString &table_name,
-                                  const bool with_hidden_flag,
-                                  const bool is_built_in_index,
-                                  bool &is_exist);
   int check_table_exists(const uint64_t database_id,
                          const common::ObString &table_name,
                          const bool is_index,

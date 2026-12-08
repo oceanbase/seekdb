@@ -80,9 +80,7 @@ int ObExprJoinFilter::calc_result_typeN(ObExprResType& type,
   UNUSED(type_ctx);
   UNUSED(types_stack);
   UNUSED(param_num);
-  type.set_int32();
-  type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-  type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+  type.set_int32_bool();
   return ret;
 }
 
@@ -131,13 +129,6 @@ int ObExprJoinFilter::check_rf_ready(
     if (join_filter_ctx->need_wait_ready()) {
       while (!join_filter_ctx->is_ready_ && OB_SUCC(exec_ctx.fast_check_status())) {
         if (OB_NOT_NULL(rf_msg)) {
-#ifdef ERRSIM
-          int ecode = EventTable::EN_PX_JOIN_FILTER_HOLD_MSG;
-          if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-            ob_usleep(80000000);
-            ret = ecode;
-          }
-#endif
           if (rf_msg->check_ready()) {
             break;
           }

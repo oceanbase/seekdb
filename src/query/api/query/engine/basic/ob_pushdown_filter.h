@@ -426,7 +426,6 @@ public:
   virtual OB_INLINE int set_op_type(const ObRawExpr &raw_expr);
   OB_INLINE ObWhiteFilterOperatorType get_op_type() const { return op_type_; }
   virtual int get_filter_val_meta(common::ObObjMeta &obj_meta) const;
-  int get_filter_in_val_meta(int64_t arg_idx, common::ObObjMeta &obj_meta) const;
   inline virtual ObObjType get_filter_arg_obj_type(int64_t arg_idx) const
   {
     const ObExpr *expr = WHITE_OP_IN == op_type_ ? expr_->args_[1] : expr_;
@@ -778,9 +777,6 @@ public:
       const common::ObIArray<share::schema::ObColumnParam *> &col_params,
       const common::ObIArray<int32_t> &output_projector,
       const bool need_padding);
-  int pull_up_common_node(
-      const common::ObIArray<uint32_t> &filter_indexes,
-      ObPushdownFilterExecutor *&common_filter_executor);
   virtual int init_evaluated_datums(bool &is_valid) { return common::OB_NOT_SUPPORTED; }
   virtual int execute_external_filter(ObExternalFilterExecutionContext &context)
   {
@@ -800,6 +796,7 @@ public:
   bool is_padding_mode() const { return is_padding_mode_; }
   DECLARE_VIRTUAL_TO_STRING;
 protected:
+  int init_children_evaluated_datums(bool &is_valid);
   int find_evaluated_datums(
       ObExpr *expr, const common::ObIArray<ObExpr*> &calc_exprs, common::ObIArray<ObExpr*> &eval_exprs);
   int find_evaluated_datums(
@@ -1117,7 +1114,6 @@ public:
   { return datum_params_.at(datum_params_.count() - 1); }
   OB_INLINE bool null_param_contained() const { return null_param_contained_; }
   virtual int exist_in_set(const common::ObDatum &datum, bool &is_exist) const;
-  int exist_in_datum_array(const common::ObDatum &datum, bool &is_exist, const int64_t offset = 0) const;
   // Evaluate one materialized datum with this white-filter predicate.  The
   // predicate owns comparison semantics; readers only materialize datums.
   int filter_datum(const common::ObDatum &datum, bool &filtered) const;
@@ -1326,15 +1322,12 @@ public:
   ~ObPushdownExprSpec() = default;
   TO_STRING_KV(K_(calc_exprs),
                K_(access_exprs),
-               K_(ext_file_column_exprs),
-               K_(ext_column_convert_exprs),
                K_(max_batch_size),
                K_(pushdown_filters),
                K_(pd_storage_flag),
-               KPC_(trans_info_expr),
-               K_(ext_tbl_filter_pd_level));
+               KPC_(trans_info_expr));
 
-  int set_calc_exprs(const ExprFixedArray &calc_exprs, int64_t max_batch_size)
+  int set_calc_exprs(const ObExprPtrIArray &calc_exprs, int64_t max_batch_size)
   {
     max_batch_size_ = max_batch_size;
     return calc_exprs_.assign(calc_exprs);
@@ -1351,11 +1344,7 @@ public:
   ObPushdownFilter pd_storage_filters_;
   // used to pushdown aggregate expression now.
   ExprFixedArray pd_storage_aggregate_output_;
-  // used by external table
-  ExprFixedArray ext_file_column_exprs_;
-  ExprFixedArray ext_column_convert_exprs_;
   ObExpr *trans_info_expr_;
-  int64_t ext_tbl_filter_pd_level_;
 };
 // Push down expression execution dependent op ctx
 class ObPushdownOperator

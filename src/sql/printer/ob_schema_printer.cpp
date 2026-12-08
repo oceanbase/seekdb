@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "sql/syntax.h"
 #include "sql/printer/ob_schema_printer.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
@@ -2289,64 +2290,8 @@ int ObSchemaPrinter::print_database_definiton(const uint64_t database_id,
   return ret;
 }
 
-int ObSchemaPrinter::print_package_definition(uint64_t package_id,
-                                              char* buf,
-                                              const int64_t& buf_len,
-                                              int64_t& pos) const
-{
-  int ret = OB_SUCCESS;
-  const ObPackageInfo *package_info = NULL;
-  const ObDatabaseSchema *database_schema = NULL;
-  ObString actully_package_body;
-  ObArenaAllocator allocator;
-  pl::ObPLParser parser(allocator, ObCharsets4Parser());
-  ObStmtNodeTree *package_stmt = NULL;
-  const ObStmtNodeTree *real_package_stmt = NULL;
-  OZ (schema_guard_.get_package_info( package_id, package_info));
-  if (OB_SUCC(ret) && OB_ISNULL(package_info)) {
-    ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
-    SHARE_SCHEMA_LOG(WARN, "Unknow package", K(ret), K(package_id));
-  }
-  OZ (schema_guard_.get_database_schema( package_info->get_database_id(), database_schema));
-  if (OB_SUCC(ret) && OB_ISNULL(database_schema)) {
-    ret = OB_ERR_BAD_DATABASE;
-    SHARE_SCHEMA_LOG(WARN, "Unknow database", K(ret), K(package_info->get_database_id()));
-  }
-  CK (false);
-  OZ (databuff_printf(buf, buf_len, pos, "CREATE OR REPLACE%s PACKAGE%s \"%.*s\".\"%.*s\"\n",
-                      package_info->is_noneditionable() ? " NONEDITIONABLE" : "",
-                      package_info->is_package() ? "" : " BODY",
-                      database_schema->get_database_name_str().length(),
-                      database_schema->get_database_name_str().ptr(),
-                      package_info->get_package_name().length(),
-                      package_info->get_package_name().ptr()));
-  CK (!package_info->get_source().empty());
-  OZ (parser.parse_package(package_info->get_source(),
-                           package_stmt,
-                           ObDataTypeCastParams(),
-                           NULL,
-                           false,
-                           nullptr));
-  CK (OB_NOT_NULL(package_stmt));
-  CK (T_STMT_LIST == package_stmt->type_);
-  CK (1 == package_stmt->num_child_);
-  CK (OB_NOT_NULL(package_stmt->children_[0]));
-  OX (real_package_stmt = package_stmt->children_[0]);
-  if (OB_FAIL(ret)) {
-  } else {
-    CK (package_info->is_package() ? T_PACKAGE_BLOCK == real_package_stmt->type_
-                                 : T_PACKAGE_BODY_BLOCK == real_package_stmt->type_);
-    OX (actully_package_body = ObString(real_package_stmt->str_len_, real_package_stmt->str_value_));
-  }
-  CK (!actully_package_body.empty());
-  OZ (databuff_printf(buf, buf_len, pos, "%.*s",
-                      actully_package_body.length(),
-                      actully_package_body.ptr()));
-  return ret;
-}
-
 int ObSchemaPrinter::print_routine_param_type(const ObRoutineParam *param,
-                                              const ObStmtNodeTree *param_type,
+                                              const peg::Node *param_type,
                                               char *buf,
                                               const int64_t &buf_len,
                                               int64_t &pos,
@@ -2441,7 +2386,7 @@ int ObSchemaPrinter::print_routine_param_type(const ObRoutineParam *param,
     MEMSET(type_str, 0, OB_MAX_SYS_PARAM_NAME_LENGTH);
     if (ObGeometryTC == param->get_param_type().get_type_class()) {
       CK (OB_NOT_NULL(param_type));
-      OX (sub_type = param_type->int32_values_[1]);
+      OX (sub_type = static_cast<uint64_t>(sql::ObResolverUtils::resolve_geometry_type(peg::type_syntax(*param_type).geometry)));
     }
     OZ (ob_sql_type_str(type_str,
                         OB_MAX_SYS_PARAM_NAME_LENGTH,
@@ -2459,7 +2404,6 @@ int ObSchemaPrinter::print_routine_param_type(const ObRoutineParam *param,
 }
 
 int ObSchemaPrinter::print_routine_definition_param_v1(const ObRoutineInfo &routine_info,
-                                                    const ObStmtNodeTree *param_list,
                                                     char* buf,
                                                     const int64_t& buf_len,
                                                     int64_t& pos,
@@ -2467,7 +2411,6 @@ int ObSchemaPrinter::print_routine_definition_param_v1(const ObRoutineInfo &rout
 {
   int ret = OB_SUCCESS;
   bool is_first_param = true;
-  UNUSED(param_list);
 
   for(int64_t i = 0; OB_SUCC(ret) && i < routine_info.get_param_count(); ++i) {
     ObRoutineParam *param = NULL;
@@ -2512,10 +2455,7 @@ int ObSchemaPrinter::print_routine_definition_param_v1(const ObRoutineInfo &rout
 }
 
 int ObSchemaPrinter::print_routine_definition_v1(const ObRoutineInfo *routine_info,
-                                              const ObStmtNodeTree *param_list,
-                                              const ObStmtNodeTree *return_type,
                                               const ObString &body,
-                                              const ObString &clause,
                                               char* buf,
                                               const int64_t& buf_len,
                                               int64_t &pos,
@@ -2548,7 +2488,7 @@ int ObSchemaPrinter::print_routine_definition_v1(const ObRoutineInfo *routine_in
   OZ (databuff_printf(buf, buf_len, pos, "\n"));
   if (OB_SUCC(ret) && routine_info->get_param_count() > 0) {
     OZ (databuff_printf(buf, buf_len, pos, "(\n"));
-    OZ (print_routine_definition_param_v1(*routine_info, param_list, buf, buf_len, pos, tz_info));
+    OZ (print_routine_definition_param_v1(*routine_info, buf, buf_len, pos, tz_info));
     OZ (databuff_printf(buf, buf_len, pos, "\n)"));
   } else {
     OZ (databuff_printf(buf, buf_len, pos, "()\n"));
@@ -2557,7 +2497,7 @@ int ObSchemaPrinter::print_routine_definition_v1(const ObRoutineInfo *routine_in
     const ObRoutineParam *routine_param = NULL;
     OZ (databuff_printf(buf, buf_len, pos, " RETURNS"));
     OX (routine_param = static_cast<const ObRoutineParam*>(routine_info->get_ret_info()));
-    OZ (print_routine_param_type(routine_param, return_type, buf, buf_len, pos, tz_info));
+    OZ (print_routine_param_type(routine_param, nullptr, buf, buf_len, pos, tz_info));
   }
   if (OB_SUCC(ret)) {
     if (routine_info->is_no_sql()) {
@@ -2577,7 +2517,6 @@ int ObSchemaPrinter::print_routine_definition_v1(const ObRoutineInfo *routine_in
       OZ (databuff_printf(buf, buf_len, pos, "\n"));
     }
   }
-  UNUSED(clause);
   OZ (databuff_printf(buf, buf_len, pos, " %.*s", body.length(), body.ptr()));
   return ret;
 }
@@ -2600,8 +2539,7 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
 
   if (OB_SUCC(ret)) {
     ObArenaAllocator allocator;
-    ObString routine_stmt;
-    ParseResult parse_result;
+    sql::ParsedSql parse_result;
     const ObString &routine_body = routine_info->get_routine_body();
     CK(!routine_body.empty());
 
@@ -2611,35 +2549,14 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
     } else if (routine_info->get_routine_body().prefix_match_ci("procedure")
                || routine_info->get_routine_body().prefix_match_ci("function")) {
       use_v1 = false;
-      ObSQLMode sql_mode = exec_env.get_sql_mode();
-
-      {
-        const char prefix[] = "CREATE\n";
-        int64_t prefix_len = STRLEN(prefix);
-        int64_t buf_sz = prefix_len + routine_body.length();
-        char *stmt_buf = static_cast<char *>(allocator.alloc(buf_sz));
-        if (OB_ISNULL(stmt_buf)) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-          LOG_WARN("failed to allocate memory for routine body buffer", K(buf_sz));
-        } else {
-          MEMCPY(stmt_buf, prefix, prefix_len);
-          MEMCPY(stmt_buf + prefix_len, routine_body.ptr(), routine_body.length());
-
-          routine_stmt.assign_ptr(stmt_buf, buf_sz);
-        }
-      }
-      CK(!routine_stmt.empty());
-
-      if (OB_SUCC(ret)) {
-        pl::ObPLParser parser(allocator, ObCharsets4Parser(), sql_mode);
-        OZ (parser.parse(routine_stmt, routine_stmt, parse_result, true));
-      }
+      sql::ObParser parser(allocator, exec_env.get_sql_mode());
+      OZ (parser.parse_routine_definition(routine_body, parse_result));
     }
 
     if (OB_SUCC(ret) && !use_v1) {
       if (OB_FAIL(print_routine_definition_v2_mysql(
                     *routine_info,
-                    parse_result.result_tree_,
+                    parse_result,
                     exec_env,
                     buf,
                     buf_len,
@@ -2652,15 +2569,14 @@ int ObSchemaPrinter::print_routine_definition(const uint64_t routine_id,
   if (OB_FAIL(ret) || !use_v1) {
     //do nothing
   } else {
-    ObString clause;
-    OZ (print_routine_definition_v1(routine_info, NULL, NULL, routine_info->get_routine_body(), clause, buf, buf_len, pos, tz_info));
+    OZ (print_routine_definition_v1(routine_info, routine_info->get_routine_body(), buf, buf_len, pos, tz_info));
   }
   return ret;
 }
 
 int ObSchemaPrinter::print_routine_definition_v2_mysql(
     const ObRoutineInfo &routine_info,
-    const ObStmtNodeTree *parse_tree,
+    const sql::ParsedSql &syntax,
     const ObExecEnv &exec_env,
     char* buf,
     const int64_t& buf_len,
@@ -2674,9 +2590,8 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
   ObString user_name;
   ObString host_name;
 
-  ParseNode *create_node = nullptr;
-  ParseNode *return_node = nullptr;
-  ParseNode *body_node = nullptr;
+  const peg::Node *create_node = syntax.statement();
+  ObString body;
 
   bool is_ansi_quote = false;
   IS_ANSI_QUOTES(exec_env.get_sql_mode(), is_ansi_quote);
@@ -2687,14 +2602,9 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
   // use quote or not is determined by SQL_QUOTE_SHOW_CREATE variable of the SHOW CREATE statement execution
   const char *quote = sql_quote_show_create_ ? quote_char : "";
 
-  CK (OB_NOT_NULL(parse_tree) && T_STMT_LIST == parse_tree->type_ && 1 == parse_tree->num_child_);
-  OX (create_node = parse_tree->children_[0]);
-  CK (OB_NOT_NULL(create_node)); 
-  CK (T_SP_CREATE == create_node->type_ || T_SF_CREATE == create_node->type_);
-  OX (body_node = routine_info.is_procedure() ? create_node->children_[4]
-                                              : create_node->children_[5]);
-  CK (OB_NOT_NULL(body_node));
-  CK (OB_NOT_NULL(body_node->raw_text_));
+  CK (OB_NOT_NULL(create_node));
+  CK (create_node->kind() == peg::NodeKind::CreateProcedure || create_node->kind() == peg::NodeKind::CreateFunction);
+  OX (body = syntax.source(peg::routine_body(*create_node)));
 
   OX (priv_user = routine_info.get_priv_user());
   OX (user_name = priv_user.split_on('@'));
@@ -2720,17 +2630,10 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
                       quote),
       K(buf), K(buf_len), K(routine_info));
 
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (create_node->children_[2] != nullptr) {
-    const ParseNode &param_node = *create_node->children_[2];
-    OZ (databuff_printf(buf, buf_len, pos, "(%.*s)",
-                        static_cast<int32_t>(param_node.str_len_),
-                        param_node.str_value_),
-        K(buf), K(buf_len), K(routine_info), K(param_node.str_value_), K(param_node.str_len_));
-  } else {
-    OZ (databuff_printf(buf, buf_len, pos, "()"),
-        K(buf), K(buf_len), K(routine_info));
+  if (OB_SUCC(ret)) {
+    const ObString parameters = peg::routine_parameters(*create_node).empty() ? ObString()
+        : syntax.source(peg::routine_parameter_list(*create_node));
+    OZ (databuff_printf(buf, buf_len, pos, "(%.*s)", parameters.length(), parameters.ptr()));
   }
 
   if (OB_SUCC(ret) && routine_info.is_function()) {
@@ -2738,9 +2641,7 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
     OZ (databuff_printf(buf, buf_len, pos, " RETURNS"));
     OX (return_type =
            static_cast<const ObRoutineParam *>(routine_info.get_ret_info()));
-    OX (return_node = create_node->children_[3]);
-    CK (OB_NOT_NULL(return_node));
-    OZ (print_routine_param_type(return_type, return_node, buf, buf_len, pos, tz_info),
+    OZ (print_routine_param_type(return_type, &peg::routine_return_type(*create_node), buf, buf_len, pos, tz_info),
         K(buf), K(buf_len), K(routine_info));
   }
 
@@ -2763,108 +2664,8 @@ int ObSchemaPrinter::print_routine_definition_v2_mysql(
     }
   }
 
-  OZ (databuff_printf(buf, buf_len, pos, "\n%.*s",
-                      static_cast<int32_t>(body_node->text_len_),
-                      body_node->raw_text_),
-      K(buf), K(buf_len), K(routine_info), K(body_node->raw_text_), K(body_node->text_len_));
+  OZ (databuff_printf(buf, buf_len, pos, "\n%.*s", body.length(), body.ptr()));
 
-  return ret;
-}
-
-int ObSchemaPrinter::print_foreign_key_definition(const ObForeignKeyInfo &foreign_key_info,
-    char *buf, int64_t buf_len, int64_t &pos) const
-{
-  /*
-    mysql
-    ALTER TABLE tbl_name ADD [CONSTRAINT [symbol]] FOREIGN KEY
-    [index_name] (col_name,...) reference_definition
-
-    ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s...) REFERENCES %s(%s...) %s...
-   */
-  int ret = OB_SUCCESS;
-  const ObDatabaseSchema *child_database_schema = NULL;
-  const ObDatabaseSchema *parent_database_schema = NULL;
-  const ObTableSchema *child_table_schema = NULL;
-  const ObTableSchema *parent_table_schema = NULL;
-  const ObMockFKParentTableSchema *mock_fk_parent_table_schema = NULL;
-  ObString foreign_key_name = foreign_key_info.foreign_key_name_;
-  ObString child_database_name;
-  ObString parent_database_name;
-  ObString child_table_name;
-  ObString parent_table_name;
-  ObString child_column_name;
-  ObString parent_column_name;
-  const char *update_action_str = NULL;
-  const char *delete_action_str = NULL;
-  uint64_t parent_database_id = OB_INVALID_ID;
-  OZ (schema_guard_.get_table_schema( foreign_key_info.child_table_id_, child_table_schema));
-  OV (OB_NOT_NULL(child_table_schema), OB_TABLE_NOT_EXIST, foreign_key_info.child_table_id_);
-
-  if (OB_SUCC(ret)) {
-    if (foreign_key_info.is_parent_table_mock_) {
-      if (OB_FAIL(schema_guard_.get_mock_fk_parent_table_schema_with_id(foreign_key_info.parent_table_id_, mock_fk_parent_table_schema))) {
-      } else if (OB_ISNULL(mock_fk_parent_table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      }
-    } else {
-      OZ (schema_guard_.get_table_schema( foreign_key_info.parent_table_id_, parent_table_schema));
-      OV (OB_NOT_NULL(parent_table_schema), OB_TABLE_NOT_EXIST, foreign_key_info.parent_table_id_);
-    }
-  }
-  OZ (schema_guard_.get_database_schema( child_table_schema->get_database_id(), child_database_schema));
-  OX (parent_database_id = foreign_key_info.is_parent_table_mock_ ? mock_fk_parent_table_schema->get_database_id() : parent_table_schema->get_database_id())
-  OZ (schema_guard_.get_database_schema( parent_database_id, parent_database_schema));
-  OV (OB_NOT_NULL(child_database_schema), OB_ERR_BAD_DATABASE, child_table_schema->get_database_id());
-  OV (OB_NOT_NULL(parent_database_schema), OB_ERR_BAD_DATABASE, parent_database_id);
-
-  OX (child_database_name = child_database_schema->get_database_name_str());
-  OX (parent_database_name = parent_database_schema->get_database_name_str());
-  OX (child_table_name = child_table_schema->get_table_name_str());
-  OX (parent_table_name = foreign_key_info.is_parent_table_mock_ ? mock_fk_parent_table_schema->get_mock_fk_parent_table_name() : parent_table_schema->get_table_name_str());
-  OV (!child_database_name.empty());
-  OV (!parent_database_name.empty());
-  OV (!child_table_name.empty());
-  OV (!parent_table_name.empty());
-
-  OX (BUF_PRINTF("ALTER TABLE "));
-  OZ (print_identifier(buf, buf_len, pos, child_database_name));
-  OX (BUF_PRINTF("."));
-  OZ (print_identifier(buf, buf_len, pos, child_table_name));
-  OX (BUF_PRINTF(" ADD CONSTRAINT "));
-
-  if (!foreign_key_name.empty()) {
-    OZ (print_identifier(buf, buf_len, pos, foreign_key_name));
-    OX (BUF_PRINTF(" "));
-  }
-  OX (BUF_PRINTF("FOREIGN KEY ("));
-  OX (print_column_list(*child_table_schema, foreign_key_info.child_column_ids_, buf, buf_len, pos));
-
-  OX (BUF_PRINTF(") REFERENCES "));
-  OZ (print_identifier(buf, buf_len, pos, parent_database_name));
-  OX (BUF_PRINTF("."));
-  OZ (print_identifier(buf, buf_len, pos, parent_table_name));
-  OX (BUF_PRINTF(" ("));
-
-  if (OB_SUCC(ret)) {
-    if (foreign_key_info.is_parent_table_mock_) {
-      OX (print_column_list(*mock_fk_parent_table_schema, foreign_key_info.parent_column_ids_, buf, buf_len, pos));
-    } else {
-      OX (print_column_list(*parent_table_schema, foreign_key_info.parent_column_ids_, buf, buf_len, pos));
-    }
-  }
-  OX (BUF_PRINTF(") "));
-  if (foreign_key_info.update_action_ != ACTION_RESTRICT &&
-      foreign_key_info.update_action_ != ACTION_NO_ACTION) {
-    OX (update_action_str = foreign_key_info.get_update_action_str());
-    OV (OB_NOT_NULL(update_action_str), OB_ERR_UNEXPECTED, foreign_key_info.update_action_);
-    OX (BUF_PRINTF("ON UPDATE %s ", update_action_str));
-  }
-  if (foreign_key_info.delete_action_ != ACTION_RESTRICT &&
-      foreign_key_info.delete_action_ != ACTION_NO_ACTION) {
-    OX (delete_action_str = foreign_key_info.get_delete_action_str());
-    OV (OB_NOT_NULL(delete_action_str), OB_ERR_UNEXPECTED, foreign_key_info.delete_action_);
-    OX (BUF_PRINTF("ON DELETE %s", delete_action_str));
-  }
   return ret;
 }
 
@@ -2883,103 +2684,6 @@ int ObSchemaPrinter::print_trigger_definition(const ObTriggerInfo &trigger_info,
   return ret;
 }
 
-
-// print unique constraint definition for dbms_metadata.get_ddl
-int ObSchemaPrinter::print_unique_cst_definition(
-    const ObDatabaseSchema &db_schema,
-    const ObTableSchema &table_schema, // data_table
-    const ObTableSchema &unique_index_schema,
-    char *buf, const int64_t &buf_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("PrintUkCstDef");
-  const ObString &db_name = db_schema.get_database_name_str();
-  const ObString &tb_name = table_schema.get_table_name_str();
-  ObString new_db_name;
-  ObString new_data_table_name;
-  ObSQLMode sql_mode = 0; // MySQL mode
-
-  if (OB_FAIL(sql::ObSQLUtils::generate_new_name_with_escape_character(allocator,
-              db_schema.get_database_name_str(), new_db_name))) {
-  } else if (OB_FAIL(sql::ObSQLUtils::generate_new_name_with_escape_character(allocator,
-             table_schema.get_table_name_str(), new_data_table_name))) {
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos,
-             "ALTER TABLE \"%.*s\".\"%.*s\" ADD",
-             new_db_name.length(), new_db_name.ptr(),
-             new_data_table_name.length(), new_data_table_name.ptr()))) {
-  } else if (OB_FAIL(print_single_index_definition(&unique_index_schema, table_schema, allocator,
-                     buf, buf_len, pos, true, true, sql_mode, NULL))) {
-  }
-
-  return ret;
-
-}
-
-// print pk/check/not null constraint definition
-int ObSchemaPrinter::print_constraint_definition(const ObDatabaseSchema &db_schema,
-                                                const ObTableSchema &table_schema,
-                                                uint64_t constraint_id,
-                                                char *buf,
-                                                const int64_t &buf_len,
-                                                int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  const ObConstraint *cst = NULL;
-  
-  ObArenaAllocator allocator("PrintConsDef");
-  ObTableSchema::const_constraint_iterator it_begin = table_schema.constraint_begin();
-  ObTableSchema::const_constraint_iterator it_end = table_schema.constraint_end();
-  const ObString &db_name = db_schema.get_database_name_str();
-  const ObString &tb_name = table_schema.get_table_name_str();
-  for (ObTableSchema::const_constraint_iterator it = it_begin;
-       OB_SUCC(ret) && it != it_end; it++) {
-    const ObConstraint *tmp_cst = *it;
-    if (constraint_id == tmp_cst->get_constraint_id()) {
-      cst = tmp_cst;
-      break;
-    }
-  }
-  ObString cst_name;
-  if (OB_ISNULL(cst)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(sql::ObSQLUtils::generate_new_name_with_escape_character(
-                     allocator,
-                     cst->get_constraint_name_str(),
-                     cst_name))) {
-  } else if (CONSTRAINT_TYPE_NOT_NULL == cst->get_constraint_type()) {
-    // can't add not null constraint with "alter table add constraint"
-    // Add not null constraint with "alter table modify c1".
-    // Definition of constraint is only printed in dbms_metadata.get_ddl, so it is not supported in MySQL mode.
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    const ObString &cst_expr = cst->get_check_expr_str();
-    OX (BUF_PRINTF("ALTER TABLE "));
-    OZ (print_identifier(buf, buf_len, pos, db_name));
-    OX (BUF_PRINTF("."));
-    OZ (print_identifier(buf, buf_len, pos, tb_name));
-    OX (BUF_PRINTF(" ADD CONSTRAINT "));
-    OZ (print_identifier(buf, buf_len, pos, cst_name));
-    OX (BUF_PRINTF(" "));
-    switch (cst->get_constraint_type()) {
-      case CONSTRAINT_TYPE_PRIMARY_KEY:
-        OX (BUF_PRINTF("PRIMARY KEY ("));
-        OZ (print_rowkey_info(table_schema, buf, buf_len, pos));
-        OX (BUF_PRINTF(")"));
-        break;
-      case CONSTRAINT_TYPE_CHECK:
-        if (OB_FAIL(databuff_printf(buf, buf_len, pos, "CHECK %.*s", cst_expr.length(), cst_expr.ptr()))) {
-        } else if (OB_FAIL(print_constraint_stat(cst->get_rely_flag(), cst->get_enable_flag(),
-                                                 cst->is_validated(), buf, buf_len, pos))) {
-        }
-        break;
-      default:
-        ret = OB_NOT_SUPPORTED;
-        SQL_RESV_LOG(WARN, "Not supported print constraint type", K(ret),
-                      K(cst->get_constraint_type()));
-    }
-  }
-  return ret;
-}
 
 int ObSchemaPrinter::print_user_definition(const ObUserInfo &user_info,
                                           char *buf,

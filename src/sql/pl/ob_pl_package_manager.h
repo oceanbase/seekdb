@@ -114,10 +114,6 @@ public:
                          const ObPLCursor *&cursor,
                          int64_t &cursor_idx);
 
-  int get_package_condition(const ObPLResolveCtx &resolve_ctx,
-                            uint64_t package_id,
-                            const common::ObString &condition_name,
-                            const ObPLCondition *&value);
 
   int get_package_routine(const ObPLResolveCtx &resolve_ctx, sql::ObExecContext &exec_ctx,
                           uint64_t package_id,
@@ -149,9 +145,6 @@ public:
                         ObPLPackageState *&package_state,
                         bool for_static_member = false);
 
-  static int load_sys_package(common::ObMySQLProxy &sql_proxy,
-                              common::ObString &package_name,
-                              bool from_file);
   static int load_all_common_sys_package(common::ObMySQLProxy &sql_proxy,
                                          bool from_file);
   static int load_all_special_sys_package(common::ObMySQLProxy &sql_proxy);
@@ -164,7 +157,6 @@ public:
                                      uint64_t package_id,
                                      const share::schema::ObPackageInfo *&package_spec_info,
                                      const share::schema::ObPackageInfo *&package_body_info);
-  static int destory_package_state(sql::ObSQLSessionInfo &session_info, uint64_t package_id);
   int get_cached_package(const ObPLResolveCtx &resolve_ctx, uint64_t package_id,
                                 ObPLPackage *&package_spec,
                                 ObPLPackage *&package_body,

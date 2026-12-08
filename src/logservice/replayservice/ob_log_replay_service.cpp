@@ -14,1161 +14,155 @@
  * limitations under the License.
  */
 
-#include "ob_log_replay_service.h"
+#define USING_LOG_PREFIX CLOG
+#include "logservice/replayservice/ob_log_replay_service.h"
+
+#include "lib/thread/ob_thread_name.h"
 #include "logservice/ob_i_log_storage.h"
+#include "logservice/wal_adapter/iterator.h"
 #include "share/config/ob_server_config.h"
-#include "lib/stat/ob_diagnostic_info_guard.h"
+#include "share/ob_define.h"
+#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
 {
-using namespace common;
-using namespace share;
-using namespace palf;
-using namespace storage;
 namespace logservice
 {
-//---------------ReplayProcessStat---------------//
-ReplayProcessStat::ReplayProcessStat()
-  : last_replayed_log_size_(-1),
-    last_submitted_log_size_(-1),
-    rp_sv_(NULL),
-    timer_(),
-    is_inited_(false)
-  {}
+using namespace common;
+using namespace wal::wal_rs;
 
-ReplayProcessStat::~ReplayProcessStat()
+ReplayExecutor::ReplayExecutor(::rust::Box<ReplayHandle> runtime, ObILogStorage &storage,
+                               const int64_t threads)
+  : lib::Threads(threads), runtime_(std::move(runtime)), storage_(storage)
 {
-  last_replayed_log_size_ = -1;
-  last_submitted_log_size_ = -1;
-  rp_sv_ = NULL;
-  is_inited_ = false;
+  set_run_wrapper(share::server_runtime());
 }
 
-int ReplayProcessStat::init(ObLogReplayService *rp_sv)
+ReplayExecutor::~ReplayExecutor()
 {
-  int ret = OB_SUCCESS;
-  if (is_inited_) {
-    ret = OB_INIT_TWICE;
-    CLOG_LOG(WARN, "ReplayProcessStat init twice", K(ret));
-  } else if (NULL == rp_sv) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "rp_sv is NULL", K(ret));
-  } else if (OB_FAIL(timer_.init("ReplayProcessStat", common::ObMemAttr("ReplayStat")))) {
-  } else {
-    last_replayed_log_size_ = -1;
-    rp_sv_ = rp_sv;
-    CLOG_LOG(INFO, "ReplayProcessStat init success", K(rp_sv_));
-    is_inited_ = true;
+  stop();
+  wait();
+}
+
+int ReplayExecutor::start()
+{
+  const int ret = lib::Threads::start();
+  if (OB_SUCCESS == ret) {
+    started_.store(true, std::memory_order_release);
   }
   return ret;
 }
 
-int ReplayProcessStat::start()
+void ReplayExecutor::stop()
+{
+  replay_stop_ffi(*runtime_);
+  lib::Threads::stop();
+}
+
+void ReplayExecutor::set_paused(const bool paused)
+{
+  replay_pause_ffi(*runtime_, paused);
+}
+
+int ReplayExecutor::raise_limit(const share::SCN &scn)
+{
+  return scn.is_valid()
+    ? wal::from_rust_code(replay_raise_limit_ffi(*runtime_, scn.get_val_for_logservice()))
+    : OB_INVALID_ARGUMENT;
+}
+
+ReplayProgress ReplayExecutor::progress() const
+{
+  return replay_progress_ffi(*runtime_);
+}
+
+static int replay_wait_result(const ReplayWait &result, const wal::LSN &target)
 {
   int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(timer_.schedule(*this, SCAN_TIMER_INTERVAL, true))) {
-  } else {
-    CLOG_LOG(INFO, "ReplayProcessStat start success", K(rp_sv_));
-  }
-  return ret;
-}
-
-void ReplayProcessStat::stop()
-{
-  if (IS_INIT) {
-    timer_.stop();
-    CLOG_LOG(INFO, "ReplayProcessStat stop finished", K(rp_sv_));
-  }
-}
-
-void ReplayProcessStat::wait()
-{
-  if (IS_INIT) {
-    timer_.wait();
-    CLOG_LOG(INFO, "ReplayProcessStat wait finished", K(rp_sv_));
-  }
-}
-
-void ReplayProcessStat::destroy()
-{
-  if (IS_INIT) {
-    CLOG_LOG(INFO, "ReplayProcessStat destroy finished", K(rp_sv_));
-    is_inited_ = false;
-    timer_.destroy();
-    rp_sv_ = NULL;
-    last_replayed_log_size_ = -1;
-  }
-}
-
-void ReplayProcessStat::runTimerTask()
-{
-  int ret = OB_SUCCESS;
-  int64_t submitted_log_size = 0;
-  int64_t unsubmitted_log_size = 0;
-  int64_t replayed_log_size = 0;
-  int64_t unreplayed_log_size = 0;
-  int64_t estimate_time = 0;
-  if (NULL == rp_sv_) {
-    CLOG_LOG(ERROR, "rp_sv_ is NULL, unexpected error");
-  } else if (OB_FAIL(rp_sv_->stat_replay_process(submitted_log_size, unsubmitted_log_size,
-                                                 replayed_log_size, unreplayed_log_size))) {
-  } else if (0 > submitted_log_size || 0 > unsubmitted_log_size
-            || 0 > replayed_log_size || 0 > unreplayed_log_size) {
-    CLOG_LOG(WARN, "stat_replay_process failed", K(ret));
-  } else if (-1 == last_replayed_log_size_) {
-    last_replayed_log_size_ = replayed_log_size;
-    last_submitted_log_size_ = submitted_log_size;
-  } else {
-    constexpr int64_t MB = 1024 * 1024;
-    int64_t round_cost_time = SCAN_TIMER_INTERVAL / 1000 / 1000; //second
-    int64_t last_submitted_log_size_MB = last_submitted_log_size_/MB;
-    int64_t last_replayed_log_size_MB = last_replayed_log_size_/MB;
-    int64_t submitted_log_size_MB = submitted_log_size/MB;
-    int64_t replayed_log_size_MB = replayed_log_size/MB;
-    int64_t unsubmitted_log_size_MB = unsubmitted_log_size/MB;
-    int64_t unreplayed_log_size_MB = unreplayed_log_size/MB;
-    int64_t round_replayed_log_size_MB = replayed_log_size_MB - last_replayed_log_size_MB;
-    int64_t pending_replay_log_size_MB = rp_sv_->get_pending_task_size()/MB;
-    last_submitted_log_size_ = submitted_log_size;
-    last_replayed_log_size_ = replayed_log_size;
-    if (0 == unreplayed_log_size) {
-      estimate_time = 0;
-    } else if (0 != round_replayed_log_size_MB) {
-      estimate_time = round_cost_time * unreplayed_log_size_MB / round_replayed_log_size_MB;
-    } else {
-      estimate_time = -1;
-    }
-
-    if (-1 == estimate_time) {
-      CLOG_LOG(INFO, "dump tenant replay process",
-               "unsubmitted_log_size(MB)", unsubmitted_log_size_MB,
-               "unreplayed_log_size(MB)", unreplayed_log_size_MB,
-               "submitted_log_size(MB)", submitted_log_size_MB,
-               "estimate_time(second)=INF, replayed_log_size(MB)", replayed_log_size_MB,
-               "last_submitted_log_size(MB)", last_submitted_log_size_MB,
-               "last_replayed_log_size(MB)", last_replayed_log_size_MB,
-               "round_cost_time(second)", round_cost_time,
-               "pending_replay_log_size(MB)", pending_replay_log_size_MB);
-    } else {
-      CLOG_LOG(INFO, "dump tenant replay process",
-               "unsubmitted_log_size(MB)", unsubmitted_log_size_MB,
-               "unreplayed_log_size(MB)", unreplayed_log_size_MB,
-               "estimate_time(second)", estimate_time,
-               "submitted_log_size(MB)", submitted_log_size_MB,
-               "replayed_log_size(MB)", replayed_log_size_MB,
-               "last_submitted_log_size(MB)", last_submitted_log_size_MB,
-               "last_replayed_log_size(MB)", last_replayed_log_size_MB,
-               "round_cost_time(second)", round_cost_time,
-               "pending_replay_log_size(MB)", pending_replay_log_size_MB);
-    }
-  }
-}
-
-//---------------ObLogReplayService---------------//
-ObLogReplayService::ObLogReplayService()
-  : common::ObLinkQueueThreadPool(),
-    is_inited_(false),
-    is_running_(false),
-    replay_stat_(),
-    log_storage_(NULL),
-    palf_env_(NULL),
-    allocator_(NULL),
-    status_lock_(),
-    replay_status_(nullptr),
-    wait_cost_stat_("[REPLAY STAT REPLAY TASK IN QUEUE TIME]", PALF_STAT_PRINT_INTERVAL_US),
-    replay_cost_stat_("[REPLAY STAT REPLAY TASK EXECUTE COST TIME]", PALF_STAT_PRINT_INTERVAL_US)
-{}
-
-ObLogReplayService::~ObLogReplayService()
-{
-  destroy();
-}
-
-int ObLogReplayService::init(PalfEnv *palf_env,
-                             ObILogStorage *log_storage,
-                             ObILogAllocator *allocator,
-                             const int64_t replay_thread_quota)
-{
-  int ret = OB_SUCCESS;
-  const int64_t thread_quota = std::max<int64_t>(1, replay_thread_quota);
-
-  if (is_inited_) {
-    ret = OB_INIT_TWICE;
-    CLOG_LOG(WARN, "ObLogReplayService init twice", K(ret));
-  } else if (OB_ISNULL(palf_env_= palf_env)
-             || OB_ISNULL(log_storage_ = log_storage)
-             || OB_ISNULL(allocator_ = allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(WARN, "invalid argument", K(ret), KP(palf_env),
-        KP(log_storage), KP(allocator), K(replay_thread_quota));
-  } else if (OB_FAIL(common::ObLinkQueueThreadPool::init(
-      1,
-      common::REPLAY_TASK_QUEUE_SIZE + 1,
-      "ReplaySrv"))) {
-  } else if (OB_FAIL(common::ObLinkQueueThreadPool::set_adaptive_thread(
-      0, thread_quota * share::server_cpu_count()))) {
-  } else if (OB_FAIL(replay_stat_.init(this))) {
-  } else {
-    is_inited_ = true;
-  }
-  if ((OB_FAIL(ret)) && (OB_INIT_TWICE != ret)) {
-    destroy();
-  }
-
-  if (OB_SUCC(ret)) {
-    CLOG_LOG(INFO, "replay service init success");
-  }
-  return ret;
-}
-
-int ObLogReplayService::start()
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(ERROR, "ObLogReplayService not inited!!!", K(ret));
-  } else if (common::ObLinkQueueThreadPool::get_thread_count() <= 0
-      && !common::ObLinkQueueThreadPool::try_expand_one(1)) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(ERROR, "start ObLogReplayService failed", K(ret));
-  } else {
-    is_running_ = true;
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = replay_stat_.start())) {
-    }
-    CLOG_LOG(INFO, "start ObLogReplayService success", K(ret));
-  }
-  return ret;
-}
-
-void ObLogReplayService::stop()
-{
-  CLOG_LOG(INFO, "replay service stop begin");
-  replay_stat_.stop();
-  ObReplayStatusGuard guard;
-  if (OB_SUCCESS == get_replay_status(guard)) {
-    ObReplayStatus *status = guard.get_replay_status();
-    int ret = status->stop_fetching();
-    if (OB_SUCCESS != ret) {
-      CLOG_LOG(WARN, "failed to unregister replay callback during stop", K(ret));
-    }
-    // Close every producer while workers can still drain and revoke task leases.
-    while (OB_EAGAIN == (ret = status->disable())) {
-      ob_usleep(1000);
-    }
-    while (!status->is_idle()) {
-      ob_usleep(1000);
-    }
-  }
-  is_running_ = false;
-  common::ObLinkQueueThreadPool::stop();
-  CLOG_LOG(INFO, "replay service stop finish");
-}
-
-void ObLogReplayService::wait()
-{
-  CLOG_LOG(INFO, "replay service wait begin");
-  replay_stat_.wait();
-  int64_t num = 0;
-
-  int ret = OB_SUCCESS;
-  while ((num = common::ObLinkQueueThreadPool::get_queue_num()) > 0) {
-    PAUSE();
+  switch (result.code) {
+    case ReplayWaitCode::Reached: break;
+    case ReplayWaitCode::Timeout: ret = OB_TIMEOUT; break;
+    case ReplayWaitCode::Stopped: ret = OB_NOT_RUNNING; break;
+    case ReplayWaitCode::RedoError: ret = result.redo_code; break;
+    case ReplayWaitCode::WalError: ret = wal::from_rust_code(result.wal_code); break;
+    case ReplayWaitCode::InvalidLog: ret = OB_INVALID_DATA; break;
   }
   if (OB_FAIL(ret)) {
-  }
-  CLOG_LOG(INFO, "replay service SimpleQueue empty");
-  common::ObLinkQueueThreadPool::wait();
-  CLOG_LOG(INFO, "replay service SimpleQueue destroy finish");
-  CLOG_LOG(INFO, "replay service wait finish");
-  return;
-}
-
-void ObLogReplayService::destroy()
-{
-  if (is_inited_) {
-    (void)remove_status();
-  }
-  is_inited_ = false;
-  is_running_ = false;
-  CLOG_LOG(INFO, "replay service destroy");
-  common::ObLinkQueueThreadPool::stop();
-  common::ObLinkQueueThreadPool::wait();
-  common::ObLinkQueueThreadPool::destroy();
-  replay_stat_.destroy();
-  allocator_ = NULL;
-  log_storage_ = NULL;
-  palf_env_ = NULL;
-}
-
-void ObLogReplayService::handle(common::LinkTask *task)
-{
-  int ret = OB_SUCCESS;
-  ObReplayServiceTask *task_to_handle = static_cast<ObReplayServiceTask *>(task);
-  ObReplayStatus *replay_status = NULL;
-  bool need_push_back = false;
-  // Tasks that do not need to be re-pushed into the thread pool must return the reference count of the replay status
-  if (OB_ISNULL(task_to_handle)) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "task is null", K(ret));
-    on_replay_error_();
-  } else if (OB_ISNULL(replay_status = task_to_handle->get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(ERROR, "replay status is NULL", K(ret), K(task_to_handle));
-    on_replay_error_();
-  } else if (OB_UNLIKELY(IS_NOT_INIT)) {
-    ret = OB_NOT_INIT;
-    revert_replay_status_(replay_status);
-    task_to_handle = NULL;
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      CLOG_LOG(ERROR, "replay service is not inited", K(ret));
-    }
-  } else if (!is_running_) {
-    CLOG_LOG(INFO, "replay service has been stopped, just ignore the task",
-             K(is_running_), KPC(replay_status));
-    revert_replay_status_(replay_status);
-    task_to_handle = NULL;
-  } else {
-    bool is_timeslice_run_out = false;
-    ObReplayServiceTaskType task_type = task_to_handle->get_type();
-    // Here check is_enable without locking, relying on the actual internal logic to hold lock for judgment
-    // Support reuse semantics, this task cannot be directly discarded, it needs to go through the normal push back process to advance the lease
-    if (!replay_status->is_active()) {
-      CLOG_LOG(INFO, "replay status is disabled, just ignore the task", KPC(replay_status));
-    } else if (OB_FAIL(pre_check_(*replay_status, *task_to_handle))) {
-      //print log in pre_check_
-    } else if (ObReplayServiceTaskType::REPLAY_LOG_TASK == task_type) {
-      ObReplayServiceReplayTask *replay_task = static_cast<ObReplayServiceReplayTask *>(task_to_handle);
-      ret = handle_replay_task_(replay_task, is_timeslice_run_out);
-    } else if (ObReplayServiceTaskType::SUBMIT_LOG_TASK == task_type) {
-      ObReplayServiceSubmitTask *submit_task = static_cast<ObReplayServiceSubmitTask *>(task_to_handle);
-      ret = handle_submit_task_(submit_task, is_timeslice_run_out);
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      CLOG_LOG(ERROR, "invalid task_type", K(ret), K(task_type), KPC(replay_status));
-    }
-
-    if (OB_FAIL(ret) || is_timeslice_run_out) {
-      //replay failed or timeslice is run out or failed to get lock
-      need_push_back = true;
-    } else if (task_to_handle->revoke_lease()) {
-      //success to set state to idle, no need to push back
-      revert_replay_status_(replay_status);
-    } else {
-      need_push_back = true;
-    }
-  }
-
-  if ((OB_FAIL(ret) || need_push_back) && NULL != task_to_handle) {
-    //the ret is not OB_SUCCESS  or revoke fails, or the count of logs replayed this time reaches the threshold,
-    //the task needs to be push back to the end of the queue
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = submit_task(task_to_handle))) {
-      CLOG_LOG(ERROR, "push task back after handle failed", K(tmp_ret), KPC(task_to_handle), KPC(replay_status), K(ret));
-      // simplethreadpool stop lock-free, concurrent push may fail
-      // On failure, just return the replay_status reference count, the task can be directly discarded
-      revert_replay_status_(replay_status);
-    } else {
-      //do nothing
-    }
-  }
-}
-
-int ObLogReplayService::create_status()
-{
-  int ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  ObMemAttr attr(ObModIds::OB_LOG_REPLAY_STATUS);
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (NULL == (replay_status = static_cast<ObReplayStatus*>(server_malloc(sizeof(ObReplayStatus), attr)))){
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    CLOG_LOG(WARN, "failed to alloc replay status", K(ret));
-  } else {
-    new (replay_status) ObReplayStatus();
-    if (OB_FAIL(replay_status->init(palf_env_, this))) {
-      server_free(replay_status);
-      replay_status = NULL;
-      CLOG_LOG(ERROR, "failed to init replay status", K(ret), K(palf_env_), K(this));
-    } else {
-      replay_status->inc_ref();
-      {
-        ObLockGuard<ObSpinLock> guard(status_lock_);
-        if (nullptr != replay_status_) {
-          ret = OB_ENTRY_EXIST;
-        } else {
-          replay_status_ = replay_status;
-          replay_status = nullptr;
-        }
-      }
-      if (OB_NOT_NULL(replay_status)) {
-        revert_replay_status_(replay_status);
-      }
-    }
+    CLOG_LOG(WARN, "replay did not reach target LSN", K(ret), K(target),
+             "failure_lsn", result.position.lsn, "failure_scn", result.position.scn);
   }
   return ret;
 }
-// Detach readers before disabling and releasing the executor status.
-int ObLogReplayService::remove_status()
+
+int ReplayExecutor::wait_through(const wal::LSN &target, const int64_t deadline_us)
 {
-  int ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not inited", K(ret));
-  } else {
-    {
-      ObLockGuard<ObSpinLock> guard(status_lock_);
-      replay_status = replay_status_;
-      replay_status_ = nullptr;
-    }
-    if (OB_NOT_NULL(replay_status)) {
-      while (OB_EAGAIN == (ret = replay_status->disable())) {
-        ob_usleep(1000);
-      }
-      revert_replay_status_(replay_status);
-    }
-  }
-  return ret;
+  const auto timeout_us = std::max<int64_t>(0, deadline_us - ObTimeUtility::current_time());
+  return replay_wait_result(replay_wait_ffi(*runtime_, target.val_, timeout_us), target);
 }
-int ObLogReplayService::finish(const int64_t deadline_us)
+
+int ReplayExecutor::seal_through(const wal::LSN &target)
 {
-  int ret = OB_SUCCESS;
-  {
-    ObReplayStatusGuard guard;
-    if (OB_FAIL(get_replay_status(guard))) {
-    } else if (OB_FAIL(guard.get_replay_status()->stop_fetching())) {
-    } else {
-      while (!guard.get_replay_status()->is_idle()) {
-        if (ObTimeUtility::current_time() >= deadline_us) {
-          ret = OB_TIMEOUT;
-          break;
-        }
-        ob_usleep(1000);
-      }
-    }
-  }
+  int ret = replay_wait_result(replay_seal_ffi(*runtime_, target.val_), target);
   if (OB_SUCC(ret)) {
-    replay_stat_.stop();
-    replay_stat_.wait();
-  }
-  if (OB_SUCC(ret)) {
-    // Keep status progress available until LogService hands it to apply.
-    is_running_ = false;
-    common::ObLinkQueueThreadPool::stop();
     wait();
+    ret = replay_wait_result(replay_wait_ffi(*runtime_, target.val_, 0), target);
   }
   return ret;
 }
 
-// base_lsn can be not completely corresponding to base_scn, filter and replay based on base_scn,
-// The caller should note that logs with log scn as base_scn need to be replayed
-int ObLogReplayService::enable(const LSN &base_lsn,
-                               const SCN &base_scn)
+void ReplayExecutor::run1()
 {
-  int ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  ObReplayStatusGuard guard;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_FAIL(get_replay_status(guard))) {
-  } else if (NULL == (replay_status = guard.get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "replay status is not exist", K(ret));
-  } else if (OB_FAIL(replay_status->enable(base_lsn, base_scn))) {
-  } else {
-    (void)update_replayable_point(SCN::max_scn());
+  lib::set_thread_name(REPLAY_SERVICE_THREAD_NAME);
+  // Threads::start joins partially created workers itself if creation fails.
+  // Delay blocking claims until that failure path can no longer run.
+  while (!started_.load(std::memory_order_acquire)
+         && !static_cast<const lib::Threads &>(*this).has_set_stop()) {
+    ob_usleep(1000);
   }
-  return ret;
-}
-
-int ObLogReplayService::block_submit_log()
-{
-  int ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  ObReplayStatusGuard guard;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_FAIL(get_replay_status(guard))) {
-  } else if (NULL == (replay_status = guard.get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "replay status is not exist", K(ret));
-  } else {
-    replay_status->block_submit();
+  if (!started_.load(std::memory_order_acquire)) {
+    return;
   }
-  return ret;
-}
 
-int ObLogReplayService::unblock_submit_log()
-{
-  int ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  ObReplayStatusGuard guard;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_FAIL(get_replay_status(guard))) {
-  } else if (NULL == (replay_status = guard.get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "replay status is not exist", K(ret));
-  } else {
-    replay_status->unblock_submit();
-  }
-  return ret;
-}
-
-//Generic interface, the final return value during controlled replay is the log_ts of the last log before the controlled replay point
-
-int ObLogReplayService::submit_task(ObReplayServiceTask *task)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_ISNULL(task)) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "task is NULL", K(ret));
-  } else {
-    task->set_enqueue_ts(ObTimeUtility::fast_current_time());
-    while (OB_FAIL(common::ObLinkQueueThreadPool::push(task)) && OB_EAGAIN == ret) {
-      //Expected not to fail
-      ob_throttle_usleep(1000, ret);
-      CLOG_LOG(ERROR, "failed to push", K(ret));
-    }
-  }
-  return ret;
-}
-
-void ObLogReplayService::free_replay_task(ObLogReplayTask *task)
-{
-  allocator_->free_replay_task(task);
-  task = NULL;
-}
-
-void ObLogReplayService::free_replay_task_log_buf(ObLogReplayTask *task)
-{
-  if (NULL != task && task->is_pre_barrier_) {
-    ObLogReplayBuffer *replay_buf = static_cast<ObLogReplayBuffer *>(task->read_log_buf_);
-    free_replay_log_buf_(replay_buf);
-    task->read_log_buf_ = NULL;
-  }
-}
-
-void ObLogReplayService::free_replay_log_buf_(ObLogReplayBuffer *&replay_log_buf)
-{
-  allocator_->free_replay_log_buf(replay_log_buf);
-  replay_log_buf = NULL;
-}
-
-int ObLogReplayService::update_replayable_point(const SCN &replayable_scn)
-{
-  int ret = OB_SUCCESS;
-  ObReplayStatusGuard guard;
-  ObReplayStatus *replay_status = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else {
-    if (OB_FAIL(get_replay_status(guard))) {
-    } else if (OB_ISNULL(replay_status = guard.get_replay_status())) {
-      ret = OB_ERR_UNEXPECTED;
-      CLOG_LOG(WARN, "replay status is null", K(ret));
-    } else if (FALSE_IT(replay_status->update_replayable_point(replayable_scn))) {
-    } else if (OB_FAIL(replay_status->trigger_fetch_log())) {
-    }
-  }
-  return ret;
-}
-
-int ObLogReplayService::stat_replay_process(int64_t &submitted_log_size,
-                                            int64_t &unsubmitted_log_size,
-                                            int64_t &replayed_log_size,
-                                            int64_t &unreplayed_log_size)
-{
-  int ret = OB_SUCCESS;
-  ObReplayStatusGuard guard;
-  ObReplayStatus *replay_status = NULL;
-  submitted_log_size = 0;
-  unsubmitted_log_size = 0;
-  replayed_log_size = 0;
-  unreplayed_log_size = 0;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not inited", K(ret));
-  } else if (OB_FAIL(get_replay_status(guard))) {
-  } else if (OB_ISNULL(replay_status = guard.get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "replay status is null", K(ret));
-  } else if (OB_FAIL(replay_status->get_replay_process(submitted_log_size,
-                                                       unsubmitted_log_size,
-                                                       replayed_log_size,
-                                                       unreplayed_log_size))) {
-  }
-  return ret;
-}
-
-int64_t ObLogReplayService::get_pending_task_size() const
-{
-  ObReplayStatusGuard guard;
-  return OB_SUCCESS == get_replay_status(guard)
-      ? guard.get_replay_status()->get_pending_size() : 0;
-}
-
-void *ObLogReplayService::alloc_replay_task(const int64_t size)
-{
-  return allocator_->alloc_replay_task(size);
-}
-
-int ObLogReplayService::get_replay_status(ObReplayStatusGuard &guard) const
-{
-  ObLockGuard<ObSpinLock> lock(status_lock_);
-  if (nullptr == replay_status_) {
-    return OB_ENTRY_NOT_EXIST;
-  }
-  guard.set_replay_status(replay_status_);
-  return OB_SUCCESS;
-}
-
-bool ObLogReplayService::is_tenant_out_of_memory_(const ObReplayStatus &replay_status) const
-{
-  bool bool_ret = true;
-  int64_t pending_size = replay_status.get_pending_size();
-  bool is_pending_too_large = log_storage_->is_replay_pending_log_too_large(pending_size);
-  bool_ret = (pending_size >= PENDING_TASK_MEMORY_LIMIT || is_pending_too_large);
-  return bool_ret;
-}
-
-void ObLogReplayService::process_replay_ret_code_(const int ret_code,
-                                                  ObReplayStatus &replay_status,
-                                                  ObReplayServiceReplayTask &task_queue,
-                                                  ObLogReplayTask &replay_task)
-{
-  if (OB_SUCCESS != ret_code) {
-    int64_t cur_ts = ObTimeUtility::fast_current_time();
-    if (replay_status.is_fatal_error(ret_code)) {
-      replay_status.set_err_info(replay_task.lsn_, replay_task.scn_, replay_task.log_type_,
-                                 replay_task.replay_hint_, false, cur_ts, ret_code);
-      LOG_DBA_ERROR(OB_LOG_REPLAY_ERROR, "msg", "replay task encountered fatal error", "ret", ret_code,
-                    K(replay_status), K(replay_task));
-      LOG_DBA_ERROR_V2(OB_LOG_REPLAY_FAIL, ret_code, "replay task encountered fatal error");
-    } else {/*do nothing*/}
-
-    if (OB_SUCCESS == task_queue.get_err_info_ret_code()) {
-      task_queue.set_simple_err_info(cur_ts, ret_code);
-    } else if (task_queue.get_err_info_ret_code() != ret_code) {
-      //just override ret_code
-      task_queue.override_err_info_ret_code(ret_code);
-    } else {/*do nothing*/}
-  }
-}
-
-int ObLogReplayService::pre_check_(ObReplayStatus &replay_status,
-                                   ObReplayServiceTask &task)
-{
-  int ret = OB_SUCCESS;
-  if (replay_status.try_rdlock()) {
-    int64_t cur_time = ObTimeUtility::fast_current_time();
-    int64_t enqueue_ts = task.get_enqueue_ts();
-    // replay log task has encounted fatal error, just exists directly
-    if (OB_UNLIKELY(replay_status.has_fatal_error() || task.has_fatal_error())) {
-      //encounted fatal error last round,set OB_EAGAIN here
-      if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-        CLOG_LOG(ERROR, "ReplayService has encountered a fatal error", K(replay_status), K(task), K(ret));
-      }
-      //set egain just to push back into thread_pool
-      ret = OB_EAGAIN;
-      ob_throttle_usleep(1000, ret); //1ms
-    } else if (!task.need_replay_immediately()) {
-      //Avoid retrying too frequently to prevent CPU from being maxed out
-      ob_throttle_usleep(10, ret); //10us
-    }
-    // Check the waiting time of the task in the global queue
-    if (OB_SUCC(ret) && (cur_time - enqueue_ts > TASK_QUEUE_WAIT_IN_GLOBAL_QUEUE_TIME_THRESHOLD)) {
-      CLOG_LOG_RET(WARN, OB_ERR_TOO_MUCH_TIME, "task queue has waited too much time in global queue, please check single replay task error",
-                   K(replay_status), K(task), K(ret));
-    }
-    //unlock
-    replay_status.unlock();
-  } else {
-    ret = OB_EAGAIN;
-    //At this time, the write lock is added, and the partition may be cleaning up
-    if (REACH_TIME_INTERVAL(1000 * 1000)) {
-      CLOG_LOG(INFO, "try lock failed in pre_check", K(replay_status), K(task), K(ret));
-    }
-  }
-  return ret;
-}
-
-int ObLogReplayService::do_replay_task_(ObLogReplayTask *replay_task,
-                                        ObReplayStatus *replay_status,
-                                        const int64_t replay_queue_idx)
-{
-  int ret = OB_SUCCESS;
-  get_replay_queue_index() = replay_queue_idx;
-  ObLogReplayBuffer *replay_log_buff = NULL;
-  bool need_replay = false;
-  replay_task->first_handle_ts_ = ObTimeUtility::fast_current_time();
-  replay_status->set_queue_first_handle_ts(replay_queue_idx, replay_task->first_handle_ts_);
-  if (OB_ISNULL(replay_status) || OB_ISNULL(replay_task)) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "invalid argument", KPC(replay_task), KPC(replay_status), KR(ret));
-  } else if (OB_ISNULL(log_storage_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(replay_status->check_replay_barrier(replay_task, replay_log_buff,
-                                                         need_replay, replay_queue_idx))) {
-    if (REACH_TIME_INTERVAL(1000 * 1000)) {
-      CLOG_LOG(INFO, "wait for barrier", K(ret), KPC(replay_status), KPC(replay_task));
-    }
-  } else if (!need_replay) {
-    //do nothing
-  } else if (replay_task->is_pre_barrier_) {
-    replay_task->read_log_buf_ = replay_log_buff->log_buf_;
-    if (OB_FAIL(log_storage_->replay(replay_task))) {
-      replay_log_buff->inc_replay_ref();
-      replay_task->read_log_buf_ = replay_log_buff;
-      CLOG_LOG(WARN, "ls do pre barrier replay failed", K(ret), K(replay_task), KPC(replay_task),
-               KPC(replay_status));
+  auto work = replay_work_ffi();
+  while (true) {
+    const auto claim = work->claim(*runtime_);
+    if (ReplayClaimCode::Done == claim.code) {
+      break;
+    } else if (ReplayClaimCode::RefreshBudget == claim.code) {
+      replay_budget_ffi(*runtime_, storage_.replay_memstore_headroom(),
+                        std::max<int64_t>(0, GMEMCONF.get_server_memory_budget()));
     } else {
-      //release log_buf memory
-      CLOG_LOG(INFO, "pre barrier log replay succ", KPC(replay_task), KPC(replay_status),
-               K(replay_queue_idx), K(ret));
-      replay_task->read_log_buf_ = replay_log_buff;
-      free_replay_task_log_buf(replay_task);
-      replay_status->dec_pending_task(replay_task->get_replay_payload_size());
-    }
-  } else if (OB_FAIL(log_storage_->replay(replay_task))) {
-  }
-  if (OB_SUCC(ret) && need_replay) {
-    if (replay_task->is_post_barrier_) {
-      if (OB_FAIL(replay_status->set_post_barrier_finished(replay_task->lsn_))) {
-        ret = OB_ERR_UNEXPECTED;
-        CLOG_LOG(ERROR, "unexpected barrier_status", KPC(replay_task), KPC(replay_status), K(ret));
-      } else {
-        CLOG_LOG(INFO, "post barrier log replay succ", KPC(replay_task),
-                 KPC(replay_status), K(ret));
+      const wal::LSN lsn(claim.position.lsn);
+      share::SCN scn;
+      int ret = scn.convert_for_logservice(claim.position.scn);
+      if (OB_SUCC(ret)) {
+        get_replay_queue_index() = claim.lane;
+        ret = storage_.replay(claim.log_type, reinterpret_cast<const char *>(claim.payload.data()),
+                              claim.payload.size(), lsn, scn);
+        get_replay_queue_index() = -1;
+        get_replay_is_writing_throttling() = false;
       }
-    }
-  }
-  get_replay_queue_index() = -1;
-  get_replay_is_writing_throttling() = false;
-  return ret;
-}
-
-void ObLogReplayService::revert_replay_status_(ObReplayStatus *replay_status)
-{
-  if (NULL != replay_status) {
-    if (0 == replay_status->dec_ref()) {
-      CLOG_LOG(INFO, "free replay status", KPC(replay_status));
-      replay_status->~ObReplayStatus();
-      server_free(replay_status);
-      replay_status = NULL;
-    }
-  }
-}
-
-int ObLogReplayService::check_can_submit_log_replay_task_(ObLogReplayTask *replay_task,
-                                                          ObReplayStatus *replay_status)
-{
-  int ret = OB_SUCCESS;
-
-  bool is_wait_barrier = false;
-  bool is_tenant_out_of_mem = false;
-  if (NULL == replay_task || NULL == replay_status) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "check_can_submit_log_replay_task_ invalid argument", KPC(replay_status), KPC(replay_task));
-  } else if (OB_FAIL(replay_status->check_submit_barrier())) {
-    if (OB_EAGAIN != ret) {
-      CLOG_LOG(ERROR, "failed to check_submit_barrier", K(ret), KPC(replay_status));
-    } else {
-      is_wait_barrier = true;
-    }
-  } else if (OB_UNLIKELY(is_tenant_out_of_memory_(*replay_status))) {
-    ret = OB_EAGAIN;
-    is_tenant_out_of_mem = true;
-  }
-  if (OB_EAGAIN == ret && REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-    CLOG_LOG(INFO, "submit replay task need retry", K(ret), KPC(replay_status), KPC(replay_task),
-             K(is_wait_barrier), K(is_tenant_out_of_mem), "pending_task_size", get_pending_task_size());
-  }
-  return ret;
-}
-
-// under replay status lock protection
-int ObLogReplayService::fetch_pre_barrier_log_(ObReplayStatus &replay_status,
-                                               ObReplayServiceSubmitTask *submit_task,
-                                               ObLogReplayTask *&replay_task,
-                                               const ObLogBaseHeader &header,
-                                               const char *log_buf,
-                                               const LSN &cur_lsn,
-                                               const SCN &cur_log_submit_scn,
-                                               const int64_t log_size)
-{
-  int ret = OB_SUCCESS;
-  const int64_t share_log_size = sizeof(ObLogReplayBuffer) + log_size;
-  const int64_t task_size = sizeof(ObLogReplayTask);
-  char *share_log_buf = NULL;
-  void *task_buf = NULL;
-  if (OB_UNLIKELY(NULL == (share_log_buf = static_cast<char *>(allocator_->alloc_replay_log_buf(share_log_size))))) {
-    ret = OB_EAGAIN;
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      CLOG_LOG(WARN, "failed to alloc log replay task buf", K(ret), K(cur_lsn));
-    }
-  } else if (OB_UNLIKELY(NULL == (task_buf = alloc_replay_task(task_size)))) {
-    ret = OB_EAGAIN;
-    allocator_->free_replay_log_buf(share_log_buf);
-    share_log_buf = NULL;
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      CLOG_LOG(WARN, "failed to alloc log replay task buf", K(ret), K(cur_lsn));
-    }
-  } else {
-    replay_task = new (task_buf) ObLogReplayTask(header, cur_lsn, cur_log_submit_scn, log_size);
-    ObLogReplayBuffer *replay_log_buffer = new (share_log_buf) ObLogReplayBuffer();
-    char *real_log_buf = share_log_buf + sizeof(ObLogReplayBuffer);
-    replay_log_buffer->log_buf_ = real_log_buf;
-    MEMCPY(real_log_buf, log_buf, log_size);
-    if (OB_FAIL(replay_task->init(replay_log_buffer))) {
-      free_replay_log_buf_(replay_log_buffer);
-      CLOG_LOG(ERROR, "init replay task failed", K(ret), K(cur_lsn), K(cur_log_submit_scn),
-               K(log_size), KP(replay_log_buffer), K(header));
-    } else {
-    }
-  }
-  return ret;
-}
-
-// under replay status lock protection
-int ObLogReplayService::fetch_and_submit_single_log_(ObReplayStatus &replay_status,
-                                                     ObReplayServiceSubmitTask *submit_task,
-                                                     LSN &cur_lsn,
-                                                     SCN &cur_log_submit_scn,
-                                                     int64_t &log_size)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  const char *log_buf = NULL;
-  bool need_skip = false;
-  bool need_iterate_next_log = false;
-  ObLogBaseHeader header;
-  int64_t header_pos = 0;
-  ObLogReplayTask *replay_task = NULL;
-  const SCN replayable_point = replay_status.get_replayable_point();
-  if (OB_UNLIKELY(OB_ISNULL(submit_task))) {
-    ret = OB_ERR_UNEXPECTED;
-    CLOG_LOG(WARN, "submit task is NULL when fetch log", K(replay_status), KPC(submit_task));
-  } else if (OB_FAIL(submit_task->get_log(log_buf, log_size, cur_log_submit_scn, cur_lsn))) {
-  } else if (OB_FAIL(submit_task->need_skip(cur_log_submit_scn, need_skip))) {
-  } else if (need_skip) {
-    need_iterate_next_log = true;
-  } else if (OB_FAIL(header.deserialize(log_buf, log_size, header_pos))) {
-  } else if (ObLogBaseType::PADDING_LOG_BASE_TYPE == header.get_log_type()) {
-    // For padding log entry, iterate next log directly.
-    need_iterate_next_log = true;
-    CLOG_LOG(INFO, "no need to replay padding log entry", KPC(submit_task), K(header));
-  } else if (header.need_pre_replay_barrier()) {
-    // Forward barrier log replay task and log buf need to be allocated memory separately
-    if (OB_FAIL(fetch_pre_barrier_log_(replay_status,
-                                       submit_task,
-                                       replay_task,
-                                       header,
-                                       log_buf,
-                                       cur_lsn,
-                                       cur_log_submit_scn,
-                                       log_size))) {
-      //print log inside
-    }
-  } else {
-    // Non-forward barrier log replay task allocates a block of memory
-    const int64_t task_size = sizeof(ObLogReplayTask) + log_size;
-    char *task_buf = NULL;
-    if (OB_UNLIKELY(NULL == (task_buf = static_cast<char *>(alloc_replay_task(task_size))))) {
-      ret = OB_EAGAIN;
-      if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-        CLOG_LOG(WARN, "failed to alloc log replay task buf", K(ret), K(cur_lsn));
+      ReplayOutcome outcome;
+      switch (ret) {
+        case OB_SUCCESS:
+          outcome = ReplayOutcome::Applied;
+          break;
+        case OB_ALLOCATE_MEMORY_FAILED:
+        case OB_EAGAIN:
+        case OB_NOT_RUNNING:
+        case OB_IO_ERROR:
+        case OB_DISK_HUNG:
+          outcome = ReplayOutcome::Retry;
+          break;
+        default:
+          outcome = ReplayOutcome::Fatal;
+          CLOG_LOG(ERROR, "fatal replay handler error", K(ret), K(lsn), K(scn),
+                   "log_type", claim.log_type);
+          break;
       }
-    } else {
-      replay_task = new (task_buf) ObLogReplayTask(header, cur_lsn, cur_log_submit_scn, log_size);
-      char *task_log_buf = task_buf + sizeof(ObLogReplayTask);
-      MEMCPY(task_log_buf, log_buf, log_size);
-      if (OB_FAIL(replay_task->init(task_log_buf))) {
-      }
+      work->report(outcome, ret);
     }
-  }
-  if (OB_SUCC(ret) && NULL != replay_task) {
-    if (OB_FAIL(check_can_submit_log_replay_task_(replay_task, &replay_status))) {
-      // do nothing
-    } else if (OB_FAIL(submit_log_replay_task_(*replay_task, replay_status))) {
-    } else {
-      need_iterate_next_log = true;
-    }
-  }
-
-  if (OB_FAIL(ret) && NULL != replay_task) {
-    if (OB_EAGAIN != ret) {
-      replay_status.set_err_info(cur_lsn, cur_log_submit_scn, replay_task->log_type_, replay_task->replay_hint_,
-                                 false, ObClockGenerator::getClock(), ret);
-    }
-    free_replay_task_log_buf(replay_task);
-    free_replay_task(replay_task);
-  } else if (OB_SUCC(ret) && need_iterate_next_log) {
-    bool unused_iterate_end_by_replayable_point = false;
-    // TODO by runlin: compatibility with LogEntryHeader
-    if (OB_FAIL(submit_task->update_submit_log_meta_info(cur_lsn + log_size + sizeof(LogEntryHeader),
-                                                         cur_log_submit_scn))) {
-      // log info fallback
-      CLOG_LOG(ERROR, "failed to update_submit_log_meta_info", KR(ret), K(cur_lsn),
-               K(log_size), K(cur_log_submit_scn));
-      replay_status.set_err_info(cur_lsn, cur_log_submit_scn, ObLogBaseType::INVALID_LOG_BASE_TYPE,
-                                 0, true, ObClockGenerator::getClock(), ret);
-    } else if (OB_FAIL(submit_task->next_log(replayable_point, unused_iterate_end_by_replayable_point))) {
-    }
-  }
-  return ret;
-}
-
-int ObLogReplayService::handle_submit_task_(ObReplayServiceSubmitTask *submit_task,
-                                            bool &is_timeslice_run_out)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  ObReplayStatus *replay_status = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_ISNULL(submit_task)) {
-    ret = OB_ERR_UNEXPECTED;
-    on_replay_error_();
-    CLOG_LOG(ERROR, "submit_log_task is NULL", KPC(submit_task), KR(ret));
-  } else if (OB_ISNULL(replay_status = submit_task->get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    on_replay_error_();
-    CLOG_LOG(ERROR, "replay status is NULL", KPC(submit_task), KPC(replay_status), KR(ret));
-  } else if (replay_status->try_rdlock()) {
-    const int64_t start_ts = ObClockGenerator::getClock();
-    bool need_submit_log = true;
-    int64_t count = 0;
-    LSN last_batch_to_submit_lsn;
-    bool iterate_end_by_replayable_point = false;
-    while (OB_SUCC(ret) && need_submit_log && (!is_timeslice_run_out)) {
-      int64_t log_size = 0;
-      LSN to_submit_lsn;
-      SCN to_submit_scn;
-      if (!replay_status->is_active_without_lock() || !replay_status->need_submit_log()) {
-        need_submit_log = false;
-      } else {
-#ifdef ERRSIM
-        int tmp_ret = OB_E(EventTable::EN_REPLAY_SERVICE_SUBMIT_TASK_SLEEP) OB_SUCCESS;
-        if (OB_SUCCESS != tmp_ret) {
-          usleep(300 * 1000);
-          CLOG_LOG(INFO, "sleep 300ms before read log", KPC(submit_task), KPC(replay_status), KR(tmp_ret));
-        }
-#endif
-        const SCN replayable_point = replay_status->get_replayable_point();
-        need_submit_log = submit_task->has_remained_submit_log(replayable_point,
-                                                               iterate_end_by_replayable_point);
-        if (!need_submit_log) {
-        } else if (OB_SUCC(fetch_and_submit_single_log_(*replay_status, submit_task, to_submit_lsn,
-                                                        to_submit_scn, log_size))) {
-          count++;
-          if (!last_batch_to_submit_lsn.is_valid()) {
-            last_batch_to_submit_lsn = to_submit_lsn;
-          } else if ((0 == (count & (BATCH_PUSH_REPLAY_TASK_COUNT_THRESOLD - 1)))
-                     || ((to_submit_lsn - last_batch_to_submit_lsn) > BATCH_PUSH_REPLAY_TASK_SIZE_THRESOLD)) {
-            if (OB_SUCCESS !=(tmp_ret = replay_status->batch_push_all_task_queue())) {
-            } else {
-              last_batch_to_submit_lsn = to_submit_lsn;
-            }
-          }
-          if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-            CLOG_LOG(INFO, "succ to submit log task to replay service", K(to_submit_lsn), K(to_submit_scn),
-                     KPC(replay_status));
-          }
-        } else if (OB_EAGAIN == ret) {
-          // do nothing
-        } else {
-          CLOG_LOG(ERROR, "failed to fetch and submit single log", K(to_submit_lsn), KPC(replay_status), K(ret));
-        }
-      }
-      if (OB_SUCCESS != ret) {
-        submit_task->set_simple_err_info(ret, ObClockGenerator::getClock());
-      } else {
-        submit_task->clear_err_info(ObClockGenerator::getClock());
-      }
-      //To avoid a single task occupying too much thread time, set the upper limit of single
-      //occupancy time to 10ms
-      int64_t used_time = ObClockGenerator::getClock() - start_ts;
-      if (OB_SUCC(ret) && used_time > MAX_SUBMIT_TIME_PER_ROUND) {
-        is_timeslice_run_out = true;
-      }
-      // end while
-    };
-    if (OB_SUCCESS !=(tmp_ret = replay_status->batch_push_all_task_queue())) {
-    }
-    replay_status->unlock();
-  } else {
-    //return OB_EAGAIN to avoid taking up worker threads
-    ret = OB_EAGAIN;
-    if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-      CLOG_LOG(INFO, "try lock failed", "replay_status", *replay_status, K(ret));
-    }
-  }
-  return ret;
-}
-
-int ObLogReplayService::handle_replay_task_(ObReplayServiceReplayTask *task_queue,
-                                            bool &is_timeslice_run_out)
-{
-  int ret = OB_SUCCESS;
-  bool is_queue_empty = false;
-  ObReplayStatus *replay_status = NULL;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    CLOG_LOG(WARN, "replay service not init", K(ret));
-  } else if (OB_ISNULL(task_queue)) {
-    ret = OB_ERR_UNEXPECTED;
-    on_replay_error_();
-    CLOG_LOG(ERROR, "replay task is NULL", KPC(task_queue), KR(ret));
-  } else if (OB_ISNULL(replay_status = task_queue->get_replay_status())) {
-    ret = OB_ERR_UNEXPECTED;
-    on_replay_error_();
-    CLOG_LOG(ERROR, "replay status is NULL", KPC(task_queue), KPC(replay_status), KR(ret));
-  } else {
-    int64_t start_ts = ObTimeUtility::fast_current_time();
-    do {
-      int64_t replay_task_used = 0;
-      int64_t destroy_task_used = 0;
-      ObLink *link = NULL;
-      ObLink *link_to_destroy = NULL;
-      ObLogReplayTask *replay_task = NULL;
-      ObLogReplayTask *replay_task_to_destroy = NULL;
-      if (replay_status->try_rdlock()) {
-        if (!replay_status->is_active_without_lock()) {
-          is_queue_empty = true;
-        } else if (NULL == (link = task_queue->top())) {
-          //queue is empty
-          ret = OB_SUCCESS;
-          is_queue_empty = true;
-          task_queue->clear_err_info();
-        } else if (OB_ISNULL(replay_task = static_cast<ObLogReplayTask *>(link))) {
-          ret = OB_ERR_UNEXPECTED;
-          CLOG_LOG(ERROR, "replay_task is NULL", KPC(replay_status), K(ret));
-        } else {
-          static const int64_t LOG_TYPE_STR_LEN = 64;
-          char log_type_str[LOG_TYPE_STR_LEN] = "";
-          log_base_type_to_string(replay_task->log_type_, log_type_str, LOG_TYPE_STR_LEN);
-          if (OB_FAIL(do_replay_task_(replay_task, replay_status, task_queue->idx()))) {
-            (void)process_replay_ret_code_(ret, *replay_status, *task_queue, *replay_task);
-          } else if (OB_FAIL(statistics_replay_cost_(replay_task->init_task_ts_, replay_task->first_handle_ts_))) {
-            ret = OB_ERR_UNEXPECTED;
-            CLOG_LOG(ERROR, "do statistics replay cost failed", KPC(replay_task), K(ret));
-          } else if (OB_ISNULL(link_to_destroy = task_queue->pop())) {
-          ret = OB_ERR_UNEXPECTED;
-            CLOG_LOG(ERROR, "failed to pop task after replay", KPC(replay_task), K(ret));
-            //It's impossible to get to this branch. Use on_replay_error to defend it.
-            on_replay_error_(*replay_task, ret);
-          } else if (OB_ISNULL(replay_task_to_destroy = static_cast<ObLogReplayTask *>(link_to_destroy))) {
-            ret = OB_ERR_UNEXPECTED;
-            CLOG_LOG(ERROR, "replay_task_to_destroy is NULL when pop after replay", KPC(replay_task), K(ret));
-            //It's impossible to get to this branch. Use on_replay_error to defend it.
-            on_replay_error_(*replay_task, ret);
-          } else {
-            task_queue->clear_err_info();
-            if (!replay_task->is_pre_barrier_) {
-              //The forward barrier log replay thread will release memory in advance
-              replay_status->dec_pending_task(replay_task->get_replay_payload_size());
-            }
-            free_replay_task(replay_task_to_destroy);
-            //To avoid a single task occupies too long thread time, the upper limit of
-            //single occupancy time is set to 10ms
-            int64_t used_time = ObTimeUtility::fast_current_time() - start_ts;
-            if (used_time > MAX_REPLAY_TIME_PER_ROUND) {
-              is_timeslice_run_out = true;
-            }
-          }
-        }
-        replay_status->unlock();
-      } else {
-        //write lock is locked, it may be that the parition is being cleaned up.
-        //Just return OB_EAGAIN to aviod occuping worker threads
-        ret = OB_EAGAIN;
-        if (REACH_TIME_INTERVAL(1 * 1000 * 1000)) {
-          CLOG_LOG(INFO, "try lock failed", KPC(replay_status), K(ret));
-        }
-      }
-    } while (OB_SUCC(ret) && (!is_queue_empty) && (!is_timeslice_run_out));
-  }
-  return ret;
-}
-
-int ObLogReplayService::submit_log_replay_task_(ObLogReplayTask &replay_task,
-                                                ObReplayStatus &replay_status)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  int64_t replay_hint = 0;
-  if (OB_UNLIKELY(!replay_task.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    CLOG_LOG(ERROR, "invalid arguemnts", K(replay_task), K(replay_status), K(ret));
-  } else {
-    // need reset info when push failed
-    replay_status.inc_pending_task(replay_task.get_replay_payload_size());
-    if (replay_task.is_post_barrier_) {
-      replay_status.set_post_barrier_submitted(replay_task.lsn_);
-    }
-    if (OB_SUCC(replay_status.push_log_replay_task(replay_task))) {
-    } else {
-      // push error, dec pending count now
-      if (replay_task.is_post_barrier_) {
-        if (OB_SUCCESS != (tmp_ret = replay_status.set_post_barrier_finished(replay_task.lsn_))) {
-          if (!replay_status.is_fatal_error(ret)) {
-            ret = tmp_ret;
-          }
-          CLOG_LOG(ERROR, "revoke post barrier failed", K(replay_task), K(replay_status), K(ret), K(tmp_ret));
-        }
-      }
-      replay_status.dec_pending_task(replay_task.get_replay_payload_size());
-    }
-  }
-  return ret;
-}
-
-int ObLogReplayService::statistics_replay_cost_(const int64_t init_task_time,
-                                                const int64_t first_handle_time)
-{
-  int ret = OB_SUCCESS;
-  int64_t handle_finish_time = ObTimeUtility::fast_current_time();
-  int64_t wait_cost_time = first_handle_time - init_task_time;
-  int64_t replay_cost_time = handle_finish_time - first_handle_time;
-  wait_cost_stat_.stat(wait_cost_time);
-  replay_cost_stat_.stat(replay_cost_time);
-  return ret;
-}
-
-void ObLogReplayService::on_replay_error_(ObLogReplayTask &replay_task, int ret_code)
-{
-  const int64_t error_moment = ObTimeUtility::fast_current_time();
-  while (is_inited_) {
-    if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-      CLOG_LOG_RET(ERROR, ret_code, "REPLAY_ERROR", K(ret_code), K(replay_task), K(error_moment));
-    }
-    ob_throttle_usleep(1 * 1000 * 1000, ret_code); // sleep 1s
   }
 }
-
-void ObLogReplayService::on_replay_error_()
-{
-  const int64_t error_moment = ObTimeUtility::fast_current_time();
-  while (is_inited_) {
-    if (REACH_TIME_INTERVAL(5 * 1000 * 1000)) {
-      CLOG_LOG_RET(ERROR, OB_ERROR, "REPLAY_ERROR", K(error_moment));
-    }
-    ob_throttle_usleep(1 * 1000 * 1000, OB_ERROR); // sleep 1s
-  }
 }
-
-} // namespace replayService
-} // namespace oceanbase
+}

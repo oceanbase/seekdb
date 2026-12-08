@@ -33,11 +33,12 @@ def output(name, value):
 def matrix():
     selected = os.environ["PACKAGE_PLATFORM"]
     glibc = os.environ["PACKAGE_GLIBC"]
+    package_format = os.environ["PACKAGE_FORMATS"]
     binary_run_id = os.environ.get("PACKAGE_BINARY_RUN_ID", "").strip()
     if binary_run_id:
         if not re.fullmatch(r"[1-9][0-9]*", binary_run_id):
             raise ValueError("binary_run_id must be a workflow run ID")
-        if selected not in ("linux-x86_64", "linux-aarch64") or os.environ["PACKAGE_FORMATS"] == "binary":
+        if selected not in ("linux-x86_64", "linux-aarch64") or package_format not in ("all", "rpm", "deb"):
             raise ValueError("binary reuse requires a Linux platform and RPM/DEB formats")
     version = os.environ.get("PACKAGE_VERSION") or ("" if binary_run_id else re.search(
         r'^VERSION = "([^"]+)"', (ROOT / "bazel/compile_config.bzl").read_text(), re.MULTILINE).group(1))
@@ -51,27 +52,31 @@ def matrix():
         for baseline in (("2.17", "2.28") if glibc == "both" else (glibc,)):
             targets.append(dict(id="linux-" + arch + "-glibc" + baseline, os="linux", arch=arch,
                                 platform="linux-" + arch, runner=runner, glibc=baseline,
-                                profile="el7" if baseline == "2.17" else "el8",
                                 conda_spec=CONFIG["linux_sysroots"][arch][baseline]["spec"],
                                 micromamba=CONFIG["micromamba"]))
     targets += [
-        dict(id="macos15-arm64", platform="macos-arm64", os="macos", arch="arm64", runner="macos-15", glibc="", profile=""),
-        dict(id="windows-x86_64-md", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc="", profile=""),
-        dict(id="android-arm64-api26", platform="android-arm64", os="android", arch="aarch64", runner="ubuntu-24.04", glibc="", profile=""),
+        dict(id="macos15-arm64", platform="macos-arm64", os="macos", arch="arm64", runner="macos-15", glibc=""),
+        dict(id="windows-x86_64-mt", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc=""),
+        dict(id="android-arm64-api26", platform="android-arm64", os="android", arch="aarch64", runner="ubuntu-24.04", glibc=""),
     ]
     for sdk, platform, variant in (("iphoneos", "ios-arm64", ""),
                                    ("iphonesimulator", "ios-simulator-arm64", "-simulator")):
         targets.append(dict(id="ios" + CONFIG["ios_minimum_os"] + variant + "-arm64",
                             platform=platform, os="ios", arch="arm64", runner="macos-15",
-                            glibc="", profile="", sdk=sdk))
+                            glibc="", sdk=sdk))
     targets = [target for target in targets if selected == "all" or target["platform"] == selected
                or (selected == "ios" and target["os"] == "ios")]
+    desktop_os = {"tgz": "macos", "pkg": "macos", "msi": "windows"}.get(package_format)
+    if desktop_os:
+        targets = [target for target in targets if target["os"] == desktop_os]
+        if not targets:
+            raise ValueError(f"{package_format} requires a {desktop_os} platform")
     if not targets:
         raise ValueError("unsupported package platform: " + selected)
     output("matrix", json.dumps({"include": targets}, separators=(",", ":")))
     linux = [target for target in targets if target["os"] == "linux"]
     packages = []
-    formats = ("rpm", "deb") if os.environ["PACKAGE_FORMATS"] == "all" else (os.environ["PACKAGE_FORMATS"],)
+    formats = ("rpm", "deb") if package_format == "all" else (package_format,)
     for arch in dict.fromkeys(target["arch"] for target in linux):
         for distribution, requirements in native.DISTRIBUTIONS.items():
             if requirements["format"] not in formats:
@@ -110,21 +115,8 @@ def matrix():
 def environment():
     CACHE.mkdir(parents=True, exist_ok=True)
     target = os.environ["PACKAGE_OS"]
-    arch = os.environ["PACKAGE_ARCH"]
-    if target == "linux":
-        profiles = ["oceanbase.%s.%s.deps" % (os.environ["LINUX_PROFILE"], arch)]
-    elif target == "ios":
-        profiles = ["oceanbase.ios-host.arm64.deps"]
-    elif target == "macos":
-        profiles = ["oceanbase.macos15.arm64.deps"]
-    elif target == "windows":
-        profiles = ["oceanbase.windows.x86_64.deps"]
-    else:
-        profiles = ["oceanbase.el9.x86_64.deps", "oceanbase.android.arm64.deps"]
     sdk = hashlib.sha256((ROOT / "deps/init/prepare.py").read_bytes())
     sdk.update((ROOT / "deps.lock.json").read_bytes())
-    for name in profiles:
-        sdk.update((ROOT / "deps/init" / name).read_bytes())
     if target == "ios":
         developer = os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
             ["xcode-select", "-p"], text=True).strip()
@@ -171,14 +163,11 @@ def initialize():
         import prepare
         simulator = os.environ["PACKAGE_APPLE_SDK"] == "iphonesimulator"
         prepare.prepare_rust("aarch64-apple-ios-sim" if simulator else "aarch64-apple-ios")
-        prepare.install(ROOT / "deps/init/oceanbase.ios-host.arm64.deps", ROOT / "deps/3rd", None)
         prepare.install_locked(ROOT / "deps.lock.json",
                                ROOT / "deps/prebuilt" / ("ios_simulator" if simulator else "ios"),
                                None, "iOSSimulator" if simulator else "iOSDevice", "arm64")
         return
     arguments = [sys.executable, "build.py", "init"]
-    if os.environ["PACKAGE_OS"] == "linux":
-        arguments += ["--linux-profile", os.environ["LINUX_PROFILE"]]
     if os.environ["PACKAGE_OS"] == "android":
         sdk = Path(os.environ["ANDROID_HOME"])
         manager = sdk / "cmdline-tools/latest/bin/sdkmanager"
@@ -252,7 +241,7 @@ def export():
             bundle, _ = binary_distribution.load(archives[0], Path(temporary) / "binary", os.environ["PACKAGE_VERSION"])
             run([bundle / "bin/seekdb", "--version"])
     if os.environ["PACKAGE_OS"] == "linux":
-        helper = ROOT / "deps/3rd/home/admin/oceanbase/bin/obshell"
+        helper = ROOT / "deps/prebuilt/native/bin/obshell"
         staged = CACHE / "obshell"
         staged.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(helper, staged / helper.name)
@@ -293,7 +282,7 @@ def system_packages():
         kind = os.environ["PACKAGE_FORMAT"]
         run([sys.executable, "package/package.py", kind, "--version", manifest["version"],
              "--package-timestamp", os.environ["PACKAGE_RELEASE"], "--distribution", distribution,
-             "--binary-package", bundle, "--obshell-bin", work / "obshell", "--output", ROOT / "dist"])
+             "--binary-package", archives[0], "--obshell-bin", work / "obshell", "--output", ROOT / "dist"])
     (ROOT / "dist/packaging-info.json").write_text(json.dumps({
         "binary_run_id": os.environ["BINARY_RUN_ID"],
         "binary_source_commit": manifest["source_commit"],

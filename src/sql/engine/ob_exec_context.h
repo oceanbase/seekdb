@@ -105,7 +105,6 @@ class ObIDdlExecutionLimiter;
 
 namespace sql
 {
-class ObIPhyOperatorInput;
 class ObSqlExecutorCtx;
 class ObSQLSessionInfo;
 class ObSQLSessionMgr;
@@ -122,7 +121,6 @@ class ObIPLSqlRuntime;
 class ObIPreparedStatementRuntime;
 class ObISqlExecutionIdProvider;
 struct ObEvalCtx;
-typedef  common::ObArray<const common::ObIArray<int64_t> *> ObRowIdListArray;
 struct ColumnContent;
 typedef common::ObFixedArray<ColumnContent, common::ObIAllocator> ColContentFixedArray;
 // Physical operator kit: operator specification, operator, operator input
@@ -447,10 +445,6 @@ public:
    */
   inline ObSQLSessionMgr *get_session_mgr() const;
 
-  /**
-   * @brief get execution stat collector on demand
-   */
-  int get_exec_stat_collector(ObExecStatCollector *&collector);
 
   /**
    * @brief mark whether px target was acquired for this query
@@ -465,7 +459,6 @@ public:
   /**
    * @brief get allocator.
    */
-  common::ObIAllocator &get_sche_allocator();
   common::ObIAllocator &get_allocator();
 
   int64_t to_string(char *buf, const int64_t buf_len) const { UNUSED(buf); UNUSED(buf_len); return 0; }
@@ -531,12 +524,8 @@ public:
   inline ObIAllocator* get_pl_expr_alloc() { return pl_expr_allocator_; }
   inline void set_pl_expr_alloc(ObIAllocator *alloc) { pl_expr_allocator_ = alloc; }
 
-  ObPartIdRowMapManager& get_part_row_manager() { return part_row_map_manager_; }
+  common::ObNewRow &get_partition_pruning_row() { return partition_pruning_row_; }
 
-  int reset_one_row_id_list(const common::ObIArray<int64_t> *row_id_list);
-  const ObRowIdListArray &get_row_id_list_array() const { return row_id_list_array_; }
-  void reset_row_id_list() { row_id_list_array_.reset(); total_row_count_ = 0;}
-  int64_t get_row_id_list_total_count() const { return total_row_count_; }
   void set_plan_start_time(int64_t t) { phy_plan_ctx_->set_plan_start_time(t); }
   int64_t get_plan_start_time() const { return phy_plan_ctx_->get_plan_start_time(); }
   void set_is_ps_prepare_stage(bool v) { is_ps_prepare_stage_ = v; }
@@ -613,7 +602,7 @@ public:
   int serialize_group_pwj_map(char *buf, const int64_t buf_len, int64_t &pos) const;
   int deserialize_group_pwj_map(const char *buf, const int64_t data_len, int64_t &pos);
 
-  const Ob2DArray<ObPxTabletRange> &get_partition_ranges() const { return part_ranges_; }
+  const Ob2DArray<ObPxTabletRange> *get_partition_ranges() const { return part_ranges_; }
   int set_partition_ranges(const Ob2DArray<ObPxTabletRange> &part_ranges,
                            char *buf = NULL, int64_t max_size = 0);
   int fill_px_batch_info(
@@ -641,7 +630,6 @@ public:
   }
   void set_mem_attr(const common::ObMemAttr& attr)
   {
-    sche_allocator_.set_attr(attr);
     eval_res_allocator_.set_attr(attr);
     eval_tmp_allocator_.set_attr(attr);
   }
@@ -743,7 +731,8 @@ public:
     return query_ctx;
   }
   
-  ObDiagnosisManager& get_diagnosis_manager() { return diagnosis_manager_; }
+  int get_diagnosis_manager(ObDiagnosisManager *&manager);
+  int add_diagnosis_warning(int warning, int64_t line_idx);
 
   void set_granule_type(ObGranuleType granule_type) { current_granule_type_ = granule_type; }
   bool is_block_granule_type() { return current_granule_type_ == OB_BLOCK_RANGE_GRANULE; }
@@ -768,11 +757,9 @@ protected:
    * execute alloc memory for executor
    * such as, create ObJob, split ObTask
    * ------------------------------------------------
-   * phy_op_ctx_store_ -> an array of dynamic size,
-   * the data type is void*, allocated by allocator_
+   * op_kit_store_ stores operator contexts and inputs by operator id.
    * ------------------------------------------------
-   * phy_plan_ctx_ -> an object of ObPhysicalPlanCtx
-   * allocated after phy_op_ctx_store_ by allocator_
+   * phy_plan_ctx_ is allocated by allocator_.
    * ------------------------------------------------
    * physical operator input parameter ->
    * is not necessary, corresonds with specified operator,
@@ -790,16 +777,8 @@ protected:
    * when operator is executed
    * ------------------------------------------------
    */
-  // Used for scheduling threads in distributed execution (allocator cannot concurrently alloc and free)
-  common::ObArenaAllocator sche_allocator_;
   common::ObIAllocator &allocator_;
-  /**
-   * @brief phy_op_size_, the physical operator size in physical plan
-   * phy_op_store_, an array of dynamic size
-   */
-  uint64_t  phy_op_size_;
-  void **phy_op_ctx_store_;
-  ObIPhyOperatorInput **phy_op_input_store_;
+  uint64_t phy_op_size_;
   ObPhysicalPlanCtx *phy_plan_ctx_;
   uint64_t expr_op_size_;
   ObExprOperatorCtx **expr_op_ctx_store_;
@@ -835,12 +814,7 @@ protected:
   pl::ObPLPackageGuard *package_guard_;
   ObIAllocator *pl_expr_allocator_;
 
-  ObPartIdRowMapManager part_row_map_manager_;
-  const common::ObIArray<int64_t> *row_id_list_;
-  // for px insert into values
-  ObRowIdListArray row_id_list_array_;
-  // Total number of row IDs stored in row_id_list_array_.
-  int64_t total_row_count_;
+  common::ObNewRow partition_pruning_row_;
   // Interminate result of index building is reusable, reused in build index retry with same snapshot.
   // Reusable intermediate result is not deleted in the close phase, deleted deliberately after
   // execution is completed.
@@ -892,7 +866,7 @@ protected:
   lib::MemoryContext mem_context_;
   GroupPWJTabletIdMap *group_pwj_map_;
   // sample result
-  Ob2DArray<ObPxTabletRange> part_ranges_;
+  Ob2DArray<ObPxTabletRange> *part_ranges_;
   int64_t check_status_times_;
   ObIVirtualTableIteratorFactory *vt_ift_;
   ObIVirtualTableFactoryProvider *vt_factory_provider_;
@@ -949,7 +923,7 @@ protected:
   share::ObResourceLimitCalculator *resource_limit_calculator_;
   AutoDopHashMap auto_dop_map_;
   bool force_local_plan_;
-  ObDiagnosisManager diagnosis_manager_;
+  ObDiagnosisManager *diagnosis_manager_;
   
   // Granule type for current GI task
   ObGranuleType current_granule_type_;

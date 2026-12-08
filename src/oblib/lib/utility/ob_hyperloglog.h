@@ -133,7 +133,8 @@ private:
     return std::min(static_cast<int32_t>(MAX_HASH_VALUE_LENGTH - n_bit_), static_cast<int32_t>(__builtin_clzll(hash_value << n_bit_))) + 1;
   }
 
-  inline double hll_alpha_multiple_m_square(const uint64_t m) const
+public:
+  static double hll_alpha_multiple_m_square(const uint64_t m)
   {
     double alpha = 0.0;
     switch (m) {

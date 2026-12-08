@@ -70,8 +70,6 @@ public:
   TO_STRING_KV(KP_(cluster_buf), K_(cell_end_pos), K_(column_cnt),
       K_(is_sparse_row), K_(offset_bytes), K_(col_idx_bytes), KP_(special_vals));
 private:
-  int sequence_deep_copy_datums_of_sparse(const int64_t start_idx, ObStorageDatum *datums);
-  int sequence_deep_copy_datums_of_dense(const int64_t start_idx, ObStorageDatum *datums);
   int read_8_bytes_column(
       const char *buf,
       const int64_t buf_len,
@@ -134,12 +132,6 @@ public:
       const int64_t row_len,
       const int64_t col_index,
       ObStorageDatum &datum);
-  int compare_meta_rowkey(
-      const ObDatumRowkey &rhs,
-      const blocksstable::ObStorageDatumUtils &datum_utils,
-      const char *buf,
-      const int64_t row_len,
-      int32_t &cmp_result);
   void reset();
   TO_STRING_KV(KP_(buf), K_(row_len), KPC_(row_header), K_(cluster_cnt),
       K_(cur_read_cluster_idx), K_(cluster_reader));
@@ -165,7 +157,6 @@ protected:
   uint32_t cur_read_cluster_idx_;
   uint32_t cluster_cnt_;
   bool rowkey_independent_cluster_;
-  bool is_setuped_;
 };
 
 template<class T>

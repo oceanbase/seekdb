@@ -30,6 +30,7 @@ namespace oceanbase
 {
 namespace standby
 {
+class IStandbyHost;
 struct StandbyConfig;
 }
 namespace storage
@@ -52,7 +53,7 @@ public:
       common::ObInOutBandwidthThrottle *bandwidth_throttle,
       const standby::StandbyConfig &config);
   const standby::StandbyConfig &get_config() const { return *config_; }
-  int check_restore_precondition();
+  int check_restore_precondition(const standby::IStandbyHost &host);
   int init_for_ls_view();
   int fetch_next_tablet_info(obcall::ObCopyTabletInfo &tablet_info);
   int fetch_ls_meta(storage::ObLSMeta &ls_meta, share::SCN &physical_checkpoint_scn);
@@ -70,8 +71,6 @@ public:
       const share::SCN &backfill_tx_scn,
       const int64_t data_version);
   int fetch_next_macro_block(storage::ObICopyMacroBlockReader::CopyMacroBlockReadData &read_data);
-  int init_for_fetch_tablet_meta(const common::ObIArray<common::ObTabletID> &tablet_id_array);
-  int fetch_tablet_meta(obcall::ObCopyTabletInfo &tablet_info);
   TO_STRING_KV(K_(is_inited), K_(task_id), K_(src));
 private:
   int create_ctx_(const ObRestoreHelperCtxType ctx_type);

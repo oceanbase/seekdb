@@ -286,6 +286,20 @@ public:
   }
   void destroy() { store_.reset(); }
   bool is_inited() const { return store_.has_value(); }
+  static int bind_initialized(LocalStore *store, LocalStore *&target)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_ISNULL(target = store)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (!target->is_inited()) {
+      ret = OB_NOT_INIT;
+    }
+    if (OB_FAIL(ret)) {
+      target = nullptr;
+    }
+    return ret;
+  }
+
   const local::Store &handle() const { return **store_; }
   int write(const std::function<int(LocalTransaction &)> &callback) const
   {

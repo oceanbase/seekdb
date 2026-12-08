@@ -70,19 +70,6 @@ int ObInterruptUtil::broadcast_dfo(ObDfo *dfo, int code)
   return ret;
 }
 
-int ObInterruptUtil::regenerate_interrupt_id(ObDfo &dfo)
-{
-  int ret = OB_SUCCESS;
-  ObIArray<ObPxSqcMeta> &sqcs = dfo.get_sqcs();
-  // Each time an interrupt is sent, the sequence number of the interrupt needs to be incremented by 1 and set in the sqc structure,
-  // Avoid misinterrupting retry of the sqc
-  ObDfoInterruptIdGen::inc_seqnum(dfo.get_interrupt_id().px_interrupt_id_);
-
-  ARRAY_FOREACH_X(sqcs, j, cnt, OB_SUCC(ret)) {
-    sqcs.at(j).set_interrupt_id(dfo.get_interrupt_id());
-  }
-  return ret;
-}
 // Fallback function, SQC notifies task to exit as soon as possible
 int ObInterruptUtil::interrupt_tasks(ObPxSqcMeta &sqc, int code)
 {

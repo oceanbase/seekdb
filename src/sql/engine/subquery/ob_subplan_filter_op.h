@@ -64,7 +64,7 @@ public:
   void set_onetime_plan() { onetime_plan_ = true; }
   void set_init_plan() { init_plan_ = true;}
 
-  const ExprFixedArray &get_output() const { return op_.get_spec().output_; }
+  const ObExprPtrIArray &get_output() const { return op_.get_spec().output_; }
   ObOperator &get_op() const { return op_; }
 
   int get_next_row();
@@ -177,9 +177,6 @@ public:
   common::ObFixedArray<bool, common::ObIAllocator> enable_px_batch_rescans_;
   bool enable_das_group_rescan_;
   ExprFixedArray filter_exprs_;
-  ExprFixedArray output_exprs_;
-  common::ObFixedArray<ObDynamicParamSetter, common::ObIAllocator> left_rescan_params_;
-  common::ObFixedArray<ObDynamicParamSetter, common::ObIAllocator> right_rescan_params_;
 };
 
 class ObSubPlanFilterOp : public ObOperator

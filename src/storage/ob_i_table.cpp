@@ -545,7 +545,7 @@ int ObTablesHandleArray::add_sstable(ObITable *table, const ObStorageMetaHandle 
       ObSSTable *sstable = nullptr;
       ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
 
-      if (OB_FAIL(meta_cache.get_meta(meta_type, meta_key, handle, nullptr))) {
+      if (OB_FAIL(meta_cache.get_meta(static_cast<ObSSTable *>(table)->block_file(), meta_type, meta_key, handle, nullptr))) {
       } else if (OB_FAIL(handle.get_sstable(sstable))) {
       } else if (OB_FAIL(table_handle.set_sstable(sstable, handle))) {
       }
@@ -645,15 +645,6 @@ int ObTablesHandleArray::get_all_minor_sstables(common::ObIArray<ObITable *> &ta
   return ret;
 }
 
-
-int ObTablesHandleArray::get_all_mds_sstables(common::ObIArray<ObITable *> &tables) const
-{
-  int ret = OB_SUCCESS;
-  tables.reset();
-  if (OB_FAIL(get_sstable_with_type_(ObITable::is_mds_sstable, tables))) {
-  }
-  return ret;
-}
 
 int ObTablesHandleArray::get_sstable_with_type_(
     IS_RIGH_SSTABLE_TYPE_FUNC is_right_sstable_type,

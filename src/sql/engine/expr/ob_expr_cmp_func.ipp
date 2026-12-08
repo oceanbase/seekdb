@@ -136,6 +136,13 @@ struct ObDatumCmpContextAdapter
   }
 };
 
+template <typename DatumCmp>
+inline int eval_relational_with_expr_op(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+{
+  ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
+  return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+}
+
 struct ObDummyRelationalFunc
 {
   inline static int eval(const ObExpr &, ObEvalCtx &, ObDatum &) { return 0;};
@@ -166,8 +173,7 @@ struct ObRelationalTypeFunc<true, L_T, R_T>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+    return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
 
 
@@ -211,8 +217,7 @@ struct ObRelationalStrFunc<true, CS_TYPE, WITH_END_SPACE>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    return def_relational_eval_func<DatumCmp>(expr, ctx, expr_datum, cmp_op);
+    return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
 
 
@@ -276,6 +281,20 @@ struct ObFixedDoubleRelationFunc
   static OB_NOINLINE int eval_batch(BATCH_EVAL_FUNC_ARG_DECL);
 };
 
+template <typename DatumCmp>
+static int eval_relational_with_datum_access(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
+{
+  int ret = OB_SUCCESS;
+  const ObDatumAccessContext *access_ctx = nullptr;
+  ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
+  if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
+  } else {
+    ret = def_relational_eval_func<DatumCmp>(
+        expr, ctx, expr_datum, access_ctx, cmp_op);
+  }
+  return ret;
+}
+
 template<bool, ObCollationType CS_TYPE, bool WITH_END_SPACE>
 struct ObRelationalTextFunc{};
 
@@ -298,15 +317,7 @@ struct ObRelationalTextFunc<true, CS_TYPE, WITH_END_SPACE>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    int ret = OB_SUCCESS;
-    const ObDatumAccessContext *access_ctx = nullptr;
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
-    } else {
-      ret = def_relational_eval_func<DatumCmp>(
-          expr, ctx, expr_datum, access_ctx, cmp_op);
-    }
-    return ret;
+    return eval_relational_with_datum_access<DatumCmp>(expr, ctx, expr_datum);
   }
 };
 
@@ -341,15 +352,7 @@ struct ObRelationalTextStrFunc<true, CS_TYPE, WITH_END_SPACE>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    int ret = OB_SUCCESS;
-    const ObDatumAccessContext *access_ctx = nullptr;
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
-    } else {
-      ret = def_relational_eval_func<DatumCmp>(
-          expr, ctx, expr_datum, access_ctx, cmp_op);
-    }
-    return ret;
+    return eval_relational_with_datum_access<DatumCmp>(expr, ctx, expr_datum);
   }
 };
 
@@ -385,15 +388,7 @@ struct ObRelationalStrTextFunc<true, CS_TYPE, WITH_END_SPACE>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    int ret = OB_SUCCESS;
-    const ObDatumAccessContext *access_ctx = nullptr;
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
-    } else {
-      ret = def_relational_eval_func<DatumCmp>(
-          expr, ctx, expr_datum, access_ctx, cmp_op);
-    }
-    return ret;
+    return eval_relational_with_datum_access<DatumCmp>(expr, ctx, expr_datum);
   }
 };
 
@@ -429,15 +424,7 @@ struct ObRelationalJsonFunc<true, HAS_LOB_HEADER>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    int ret = OB_SUCCESS;
-    const ObDatumAccessContext *access_ctx = nullptr;
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
-    } else {
-      ret = def_relational_eval_func<DatumCmp>(
-          expr, ctx, expr_datum, access_ctx, cmp_op);
-    }
-    return ret;
+    return eval_relational_with_datum_access<DatumCmp>(expr, ctx, expr_datum);
   }
 };
 
@@ -463,15 +450,7 @@ struct ObRelationalGeoFunc<true, HAS_LOB_HEADER>
 
   inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
   {
-    int ret = OB_SUCCESS;
-    const ObDatumAccessContext *access_ctx = nullptr;
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    if (OB_FAIL(ctx.get_datum_access_ctx(access_ctx))) {
-    } else {
-      ret = def_relational_eval_func<DatumCmp>(
-          expr, ctx, expr_datum, access_ctx, cmp_op);
-    }
-    return ret;
+    return eval_relational_with_datum_access<DatumCmp>(expr, ctx, expr_datum);
   }
 };
 
@@ -784,79 +763,6 @@ struct ObRelationalExtraFunc
           *access_ctx->lob_read_options_, cmp_op);
     }
     return ret;
-  }
-};
-
-struct ObRelationalVecFunc
-{
-  struct DatumCmp
-  {
-    int operator()(ObDatum &res, const ObDatum &l, const ObDatum &r, const ObExpr &expr,
-                   ObEvalCtx &ctx, const ObCmpOp cmp_op) const
-    {
-      int ret = OB_SUCCESS;
-      int cmp_ret = 0;
-      const ObExpr &left_expr = *expr.args_[0];
-      const ObExpr &right_expr = *expr.args_[1];
-      ObIArrayType *arr_l = NULL;
-      ObIArrayType *arr_r = NULL;
-      ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
-      common::ObArenaAllocator &tmp_allocator = tmp_alloc_g.get_allocator();
-      if (OB_FAIL(ObArrayExprUtils::get_type_vector(left_expr, l, ctx, tmp_allocator, arr_l))) {
-      } else if (OB_FAIL(ObArrayExprUtils::get_type_vector(right_expr, r, ctx, tmp_allocator, arr_r))) {
-      } else if (OB_ISNULL(arr_l) || OB_ISNULL(arr_r)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(arr_l->size() != arr_r->size())) {
-        ret = OB_ERR_INVALID_VECTOR_DIM;
-      } else if (arr_l->contain_null() || arr_r->contain_null()) {
-        ret = OB_ERR_NULL_VALUE;
-      } else {
-        const float *data_l = reinterpret_cast<const float*>(arr_l->get_data());
-        const float *data_r = reinterpret_cast<const float*>(arr_r->get_data());
-        const uint32_t size = arr_l->size();
-        for (int64_t i = 0; i < size && cmp_ret == 0; ++i) {
-          if (isnan(data_l[i]) || isnan(data_r[i])) {
-            if (isnan(data_l[i]) && isnan(data_r[i])) {
-              cmp_ret = 0;
-            } else if (isnan(data_l[i])) {
-              // l is nan, r is not nan:left always bigger than right
-              cmp_ret = 1;
-            } else {
-              // l is not nan, r is nan, left always less than right
-              cmp_ret = -1;
-            }
-          } else {
-            cmp_ret = data_l[i] == data_r[i] ? 0 : (data_l[i] < data_r[i] ? -1 : 1);
-          }
-        }
-        res.set_int(get_cmp_ret(cmp_op, cmp_ret));
-      }
-      return ret;
-    }
-  };
-
-  inline static int eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum)
-  {
-    int ret = OB_SUCCESS;
-    ObDatum *l = NULL;
-    ObDatum *r = NULL;
-    bool contain_null = false;
-    if (OB_FAIL(ObRelationalExprOperator::get_comparator_operands(
-                expr, ctx, l, r, expr_datum, contain_null))) {
-    } else if (!contain_null) {
-      if (OB_ISNULL(l) || OB_ISNULL(r)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ret = DatumCmp()(expr_datum, *l, *r, expr, ctx,
-                         ObExprCmpFuncsHelper::get_cmp_op(expr.type_));
-      }
-    }
-    return ret;
-  }
-  inline static int eval_batch(BATCH_EVAL_FUNC_ARG_DECL)
-  {
-    ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
-    return def_relational_eval_batch_func<DatumCmp>(BATCH_EVAL_FUNC_ARG_LIST, expr, ctx, cmp_op);
   }
 };
 

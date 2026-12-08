@@ -37,7 +37,8 @@ ObStaticDataStoreDesc::ObStaticDataStoreDesc()
 bool ObStaticDataStoreDesc::is_valid() const
 {
   bool is_valid = 
-         tablet_id_.is_valid()
+         blocks_ != nullptr
+         && tablet_id_.is_valid()
          && compressor_type_ > ObCompressorType::INVALID_COMPRESSOR
          && snapshot_version_ > 0
          && schema_version_ >= 0;
@@ -53,6 +54,7 @@ void ObStaticDataStoreDesc::reset()
 int ObStaticDataStoreDesc::assign(const ObStaticDataStoreDesc &desc)
 {
   int ret = OB_SUCCESS;
+  blocks_ = desc.blocks_;
   is_ddl_ = desc.is_ddl_;
   merge_type_ = desc.merge_type_;
   compressor_type_ = desc.compressor_type_;
@@ -75,7 +77,7 @@ int ObStaticDataStoreDesc::assign(const ObStaticDataStoreDesc &desc)
 void ObStaticDataStoreDesc::init_block_size(const ObMergeSchema &merge_schema)
 {
   const int64_t pct_free = merge_schema.get_pctfree();
-  macro_block_size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  macro_block_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (pct_free >= 0 && pct_free <= 50) {
     macro_store_size_ = macro_block_size_ * (100 - pct_free) / 100;
   } else {
@@ -88,6 +90,7 @@ void ObStaticDataStoreDesc::init_block_size(const ObMergeSchema &merge_schema)
 }
 
 int ObStaticDataStoreDesc::init(
+    storage_io::BlockOwner &blocks,
     const bool is_ddl,
     const ObMergeSchema &merge_schema,
     const common::ObTabletID tablet_id,
@@ -108,6 +111,7 @@ int ObStaticDataStoreDesc::init(
     STORAGE_LOG(WARN, "arguments is invalid", K(ret), K(merge_schema), K(snapshot_version), K(end_scn), K(data_format_version));
   } else {
     reset();
+    blocks_ = &blocks;
     is_ddl_ = is_ddl;
     merge_type_ = merge_type;
     tablet_id_ = tablet_id;
@@ -391,55 +395,6 @@ ObDataStoreDesc::~ObDataStoreDesc()
 }
 
 
-int ObDataStoreDesc::get_emergency_row_store_type()
-{
-  int ret = OB_SUCCESS;
-
-  const rust::String partition_id = config::_force_skip_encoding_partition_id();
-  if (partition_id.empty()) {
-    // no need check emergency row store type
-  } else {
-    char partition_key[OB_TMP_BUF_SIZE_256];
-    if (partition_id.size() >= sizeof(partition_key)) {
-      ret = OB_BUF_NOT_ENOUGH;
-    } else {
-      MEMCPY(partition_key, partition_id.data(), partition_id.size());
-      partition_key[partition_id.size()] = '\0';
-      char *endptr = nullptr;
-      ObTabletID emergency_tablet_id(std::strtoull(partition_key, &endptr, 0));
-      
-      if (OB_ISNULL(endptr)) {
-        ret = OB_INVALID_ARGUMENT;
-        STORAGE_LOG(WARN, "Invalid emergency tablet_id for skiping encoding", K(ret), K(partition_key));
-      } else {
-        // Skip spaces before tenant id.
-        while ('\0' != *endptr && isspace(*endptr)) {
-          endptr++;
-        }
-        if ('@' != *endptr) {
-          ret = OB_INVALID_ARGUMENT;
-          STORAGE_LOG(WARN, "Invalid emergency partition key for skiping encoding", K(ret), K(partition_key));
-        } else {
-          endptr++;
-          (void)(std::strtoull(endptr, &endptr, 0));
-          if (OB_SUCC(ret)) {
-            if (get_tablet_id() == emergency_tablet_id) {
-              STORAGE_LOG(INFO, "Succ to find specified emergency partition to skip encoding",
-                  K(emergency_tablet_id), K(*this));
-              row_store_type_ = FLAT_ROW_STORE;
-            } else {
-              STORAGE_LOG(INFO, "this partition is not the emergency partition to skip encoding",
-                  K(emergency_tablet_id), K(*this));
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObDataStoreDesc::cal_row_store_type(const ObRowStoreType row_store_type,
                                         const compaction::ObMergeType merge_type)
 {
@@ -451,9 +406,13 @@ int ObDataStoreDesc::cal_row_store_type(const ObRowStoreType row_store_type,
     if (!ObStoreFormat::is_row_store_type_valid(row_store_type_)) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(ERROR, "Unexpected row store type", K(row_store_type_), K_(row_store_type), K(ret));
-    } else if (OB_FAIL(get_emergency_row_store_type())) {
-    }
-    if (OB_SUCC(ret)) {
+    } else {
+      const int64_t skip_encoding_tablet_id = config::_force_skip_encoding_partition_id();
+      if (skip_encoding_tablet_id > 0 &&
+          get_tablet_id().id() == static_cast<uint64_t>(skip_encoding_tablet_id)) {
+        row_store_type_ = FLAT_ROW_STORE;
+        STORAGE_LOG(INFO, "skip row store encoding for configured tablet", K(skip_encoding_tablet_id));
+      }
       if (ObStoreFormat::is_row_store_type_with_encoding(row_store_type_)) {
         encoder_opt_.set_store_type(row_store_type_);
       }
@@ -631,6 +590,7 @@ int ObWholeDataStoreDesc::init(
 }
 
 int ObWholeDataStoreDesc::init(
+    storage_io::BlockOwner &blocks,
     const bool is_ddl,
     const ObMergeSchema &merge_schema,
     const common::ObTabletID tablet_id,
@@ -653,7 +613,7 @@ int ObWholeDataStoreDesc::init(
 
   }
 
-  if (OB_FAIL(static_desc_.init(is_ddl, merge_schema, tablet_id, merge_type,
+  if (OB_FAIL(static_desc_.init(blocks, is_ddl, merge_schema, tablet_id, merge_type,
                                 snapshot_version, end_scn, data_format_version,
                                 micro_index_clustered, concurrent_cnt,
                                 need_submit_io, encoding_granularity))) {

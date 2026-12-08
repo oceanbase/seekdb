@@ -17,7 +17,6 @@
 #ifndef OCEANBASE_COMMON_OB_TIMER_SERVICE_
 #define OCEANBASE_COMMON_OB_TIMER_SERVICE_
 
-#include <pthread.h>
 #include <typeinfo>
 #include "lib/lock/mutex.h"
 #include "lib/lock/ob_monitor.h"

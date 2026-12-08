@@ -59,7 +59,6 @@ namespace storage
 int ObTxDataMemtableScanIterator::TxData2DatumRowConverter::init(ObTxData *tx_data)
 {
   int ret = OB_SUCCESS;
-  int64_t need_ = 0;
   int64_t pos = 0;
   reset();
   if (OB_ISNULL(tx_data_ = tx_data)) {
@@ -514,7 +513,7 @@ int ObTxDataSingleRowGetter::get_row_from_sstables_(blocksstable::ObDatumRowkey 
       ret = OB_ERR_SYS;
       STORAGE_LOG(ERROR, "Unexpected null table", KR(ret), K(i), K(sstables));
     } else if (table->is_loaded()) {
-    } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(table->get_addr(), sstable_handle))) {
+    } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(table->block_file(), table->get_addr(), sstable_handle))) {
     } else if (OB_FAIL(sstable_handle.get_sstable(table))) {
     }
     if (FAILEDx(table->get(iter_param, access_context, row_key, row_iter))) {

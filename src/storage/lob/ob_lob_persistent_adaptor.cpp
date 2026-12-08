@@ -115,7 +115,8 @@ int ObPersistentLobApator::init_table_param()
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("alloc meta_table_param fail", KR(ret), "size", sizeof(ObTableParam));
     } else if (OB_FAIL(meta_table_param_->convert(meta_schema, meta_column_ids, sql::ObStoragePushdownFlag()))) {
-    } else if (OB_FALSE_IT(ATOMIC_STORE(&meta_table_dml_param_, OB_NEWx(ObTableDMLParam, &allocator_, allocator_)))) {
+    } else if (OB_FALSE_IT(ATOMIC_STORE(&meta_table_dml_param_,
+        OB_NEWx(ObTableDMLParam, &allocator_, allocator_, true /* needs_update_col_map */)))) {
     } else if (OB_ISNULL(meta_table_dml_param_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("alloc meta_table_param fail", KR(ret), "size", sizeof(ObTableDMLParam));
@@ -599,7 +600,7 @@ int ObPersistentLobApator::write_lob_meta(ObLobAccessParam &param, ObLobMetaInfo
 {
   int ret = OB_SUCCESS;
   ObDatumRow new_row;
-  ObLobPersistInsertSingleRowIter single_iter;
+  ObLobPersistSingleRowIter single_iter;
   if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
   } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
   } else if (OB_FAIL(single_iter.init(&param, &new_row))) {
@@ -612,7 +613,7 @@ int ObPersistentLobApator::erase_lob_meta(ObLobAccessParam &param, ObLobMetaInfo
 {
   int ret = OB_SUCCESS;
   ObDatumRow new_row;
-  ObLobPersistDeleteSingleRowIter single_iter;
+  ObLobPersistSingleRowIter single_iter;
   if (OB_FAIL(new_row.init(ObLobMetaUtil::LOB_META_COLUMN_CNT))) {
   } else if (FALSE_IT(set_lob_meta_row(new_row, row_info))) {
   } else if (OB_FAIL(single_iter.init(&param, &new_row))) {

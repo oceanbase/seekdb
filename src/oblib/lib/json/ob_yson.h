@@ -36,24 +36,6 @@ int databuff_print_elements(char *buf, const int64_t buf_len, int64_t &pos,
 }  // yson
 namespace common
 {
-struct ObYsonToString
-{
-  ObYsonToString(char* yson_buf, int64_t yson_buf_len)
-      :yson_buf_(yson_buf),
-       yson_buf_len_(yson_buf_len) {}
-  int64_t to_string(char *buf, const int64_t buf_len) const
-  {
-    int64_t pos = 0;
-    (void)::oceanbase::common::databuff_printf(buf, buf_len, pos, "{");
-    (void)::oceanbase::yson::databuff_print_elements(buf, buf_len, pos, yson_buf_, yson_buf_len_);
-    (void)::oceanbase::common::databuff_printf(buf, buf_len, pos, "}");
-    return pos;
-  }
-private:
-  char *yson_buf_;
-  int64_t yson_buf_len_;
-};
-
 // define template <...> databuff_print_id_value(buf, buf_len, pos, ...)
 #define PRINT_ID_VALUE_TEMPLATE_TYPE(N) CAT(typename T, N)
 #define PRINT_ID_VALUE_ARG_PAIR(N) oceanbase::yson::ElementKeyType CAT(key, N), const CAT(T, N) &CAT(obj, N)

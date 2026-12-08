@@ -90,14 +90,7 @@ inline int ObExprToSeconds::calc_result_type1(ObExprResType &type,
                                               common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  UNUSED(date);
-  type.set_int();
-  type.set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
-  if (ob_is_enumset_tc(date.get_type())) {
-    date.set_calc_type(common::ObVarcharType);
-  }
-  return common::OB_SUCCESS;
+  return calc_integer_result_type_with_enumset_arg(type, date);
 }
 
 class ObExprSecToTime: public ObFuncExprOperator
@@ -169,10 +162,6 @@ public:
                                 ObExprResType &date_arg,
                                 ObExprResType &time_arg,
                                 common::ObExprTypeCtx &type_ctx) const override;
-  virtual int calc_result2(common::ObObj &result,
-                           const common::ObObj &date_arg,
-                           const common::ObObj &time_arg,
-                           common::ObExprCtx &expr_ctx) const override;
   virtual int cg_expr(ObExprCGCtx &op_cg_ctx,
                       const ObRawExpr &raw_expr,
                       ObExpr &rt_expr) const override;

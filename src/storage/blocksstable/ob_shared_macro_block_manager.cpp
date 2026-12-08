@@ -16,9 +16,10 @@
 
 #define USING_LOG_PREFIX STORAGE_BLKMGR
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "storage/blocksstable/ob_shared_macro_block_manager.h"
+#include "storage/blocksstable/ob_macro_block_checker.h"
 #include "share/rc/ob_server_runtime.h"
 
 #include "storage/tablet/ob_mds_schema_helper.h"
@@ -88,6 +89,7 @@ void ObSharedMacroBlockMgr::destroy()
 {
   defragment_timer_.destroy();
   macro_handle_.reset();
+  blocks_ = nullptr;
   offset_ = OB_DEFAULT_MACRO_BLOCK_SIZE; // so we can init block automatically for first write
   header_size_ = 0;
   if (nullptr != common_header_buf_) {
@@ -99,17 +101,7 @@ void ObSharedMacroBlockMgr::destroy()
   is_inited_ = false;
 }
 
-int ObSharedMacroBlockMgr::module_init(ObSharedMacroBlockMgr* &shared_block_mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == shared_block_mgr)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(shared_block_mgr->init())) {
-  }
-  return ret;
-}
-
-int ObSharedMacroBlockMgr::init()
+int ObSharedMacroBlockMgr::init(storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   ObMacroBlockCommonHeader common_header;
@@ -127,6 +119,7 @@ int ObSharedMacroBlockMgr::init()
   } else if (OB_FAIL(defragment_timer_.init(
       "SSTableDefrag", ObMemAttr("SSTableDefrag")))) {
   } else {
+    blocks_ = &blocks;
     is_inited_ = true;
   }
 
@@ -174,7 +167,7 @@ int ObSharedMacroBlockMgr::write_block(
   } else if (OB_UNLIKELY(0 != size % DIO_READ_ALIGN_SIZE)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObMacroBlockWriteInfo write_info;
+    ObStorageObjectWriteInfo write_info;
     write_info.buffer_ = buf;
     write_info.size_ = size;
     write_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000;
@@ -190,7 +183,7 @@ int ObSharedMacroBlockMgr::write_block(
     if (OB_SUCC(ret)) {
       write_info.offset_ = offset_;
       write_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
-      if (OB_FAIL(do_write_block(macro_handle_.get_macro_id(), write_info, block_info))) {
+      if (OB_FAIL(do_write_block(macro_handle_, write_info, block_info))) {
       }
 
       // no matter success or failure, advance offset_
@@ -200,7 +193,7 @@ int ObSharedMacroBlockMgr::write_block(
         FLOG_INFO("successfully write small sstable",
           K(ret), K(block_info), K(offset_), "old_block", write_ctx.get_macro_block_list());
         write_ctx.reset();
-        if (OB_FAIL(write_ctx.add_macro_block_id(macro_handle_.get_macro_id()))) {
+        if (OB_FAIL(write_ctx.add_macro_block(macro_handle_))) {
         }
       }
     }
@@ -209,18 +202,17 @@ int ObSharedMacroBlockMgr::write_block(
   return ret;
 }
 
-/*static*/int ObSharedMacroBlockMgr::do_write_block(
-    const MacroBlockId& macro_id,
-    const ObMacroBlockWriteInfo &write_info,
+int ObSharedMacroBlockMgr::do_write_block(
+    const ObStorageObjectHandle &block,
+    const ObStorageObjectWriteInfo &write_info,
     ObBlockInfo &block_info)
 {
   int ret = OB_SUCCESS;
-  ObMacroBlockHandle write_macro_handle;
+  ObStorageObjectHandle write_macro_handle(block);
   const int64_t offset = write_info.offset_;
   const int64_t size = write_info.size_;
 
-  if (OB_FAIL(write_macro_handle.set_macro_block_id(macro_id))) {
-  } else if (OB_FAIL(write_macro_handle.async_write(write_info))) {
+  if (OB_FAIL(write_macro_handle.async_write(write_info))) {
   } else if (OB_FAIL(write_macro_handle.wait())) {
   }
 
@@ -233,30 +225,30 @@ int ObSharedMacroBlockMgr::write_block(
   }
 
   if (OB_SUCC(ret)) {
-    block_info.macro_id_ = macro_id;
+    block_info.macro_id_ = block.get_macro_id();
     block_info.nested_size_ = size;
     block_info.nested_offset_ = offset;
   }
   return ret;
 }
 
-/*static*/int ObSharedMacroBlockMgr::check_write_complete(
+int ObSharedMacroBlockMgr::check_write_complete(
   const MacroBlockId &macro_id,
   const int64_t offset,
   const int64_t size)
 {
   int ret = OB_SUCCESS;
-  ObMacroBlockReadInfo read_info;
+  ObStorageObjectReadInfo read_info;
   read_info.macro_block_id_ = macro_id;
   read_info.size_ = size;
   read_info.offset_ = offset;
   read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
   read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_WHOLE_SCANNER_IO);
-  ObMacroBlockHandle read_handle;
+  ObStorageObjectHandle read_handle;
   ObSSTableMacroBlockChecker macro_block_checker;
 
-  if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(ObBlockManager::async_read_block(read_info, read_handle))) {
+  if (OB_FAIL(convert_block_status(blocks_->sync_blocks()))) {
+  } else if (OB_FAIL(read_handle.async_read(*blocks_, read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else if (OB_FAIL(macro_block_checker.check(
       read_handle.get_buffer(),
@@ -272,38 +264,31 @@ int ObSharedMacroBlockMgr::try_switch_macro_block()
   int ret = OB_SUCCESS;
   const MacroBlockId &block_id = macro_handle_.get_macro_id();
   const int32_t used_size = offset_;
-  ObMacroBlockHandle new_macro_handle;
+  ObStorageObjectHandle new_macro_handle;
   // we add_block_size extraly to avoid defragmenting the previous block if some sstables haven't been inited
   if (block_id.is_valid() && OB_FAIL(add_block(block_id, used_size))) {
   } else if (FALSE_IT(macro_handle_.reset())) {
   } else if (FALSE_IT(offset_ = OB_DEFAULT_MACRO_BLOCK_SIZE /* invalid offset */)) {
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.alloc_block(new_macro_handle))) {
+  } else if (OB_FAIL(new_macro_handle.allocate(*blocks_))) {
   } else {
-    ObMacroBlockWriteInfo write_info;
+    ObStorageObjectWriteInfo write_info;
     ObBlockInfo block_info;
     write_info.buffer_ = common_header_buf_;
     write_info.size_ = header_size_;
     write_info.offset_ = 0;
     write_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
-    if (OB_FAIL(do_write_block(new_macro_handle.get_macro_id(), write_info, block_info))) {
+    if (OB_FAIL(do_write_block(new_macro_handle, write_info, block_info))) {
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(macro_handle_.set_macro_block_id(new_macro_handle.get_macro_id()))) {
-    } else {
-      offset_ = header_size_;
-    }
+    macro_handle_ = new_macro_handle;
+    offset_ = header_size_;
   }
 
   return ret;
 }
 
 
-void ObSharedMacroBlockMgr::get_cur_shared_block(MacroBlockId &macro_id)
-{
-  lib::ObMutexGuard guard(mutex_);
-  macro_id = macro_handle_.get_macro_id();
-}
 
 bool ObSharedMacroBlockMgr::is_recyclable(const MacroBlockId &macro_id, const int64_t &used_size) const
 {
@@ -587,7 +572,7 @@ int ObSharedMacroBlockMgr::rebuild_sstable(
   sstable_index_builder.reset();
   index_block_rebuilder.reset();
   ObDataMacroBlockMeta data_macro_meta;
-  ObMacroBlockHandle block_handle;
+  ObStorageObjectHandle block_handle;
   ObBlockInfo block_info;
   ObMacroBlocksWriteCtx write_ctx;
   ObSSTableMergeRes res;
@@ -644,6 +629,7 @@ int ObSharedMacroBlockMgr::create_new_sstable(
                                                   meta_handle.get_sstable_meta(), block_info))) {
   } else if (OB_UNLIKELY(!param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (FALSE_IT(new_sstable.bind_block_file(*blocks_))) {
   } else if (OB_FAIL(new_sstable.init(param, &allocator))) {
   }
 
@@ -668,7 +654,7 @@ int ObSharedMacroBlockMgr::prepare_data_desc(
     } else if (OB_UNLIKELY(!storage_schema->is_valid())) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(data_desc.init(
-          false/*is_ddl*/,
+          *blocks_, false/*is_ddl*/,
           *storage_schema,
           tablet.get_tablet_meta().tablet_id_,
           merge_type,
@@ -685,7 +671,7 @@ int ObSharedMacroBlockMgr::prepare_data_desc(
     }
 
     if (FAILEDx(data_desc.init(
-          false/*is_ddl*/,
+          *blocks_, false/*is_ddl*/,
           *storage_schema,
           tablet.get_tablet_meta().tablet_id_,
           merge_type,
@@ -745,10 +731,10 @@ int ObSharedMacroBlockMgr::alloc_for_tools(
 
 int ObSharedMacroBlockMgr::read_sstable_block(
     const ObSSTable &sstable,
-    ObMacroBlockHandle &block_handle)
+    ObStorageObjectHandle &block_handle)
 {
   int ret = OB_SUCCESS;
-  ObMacroBlockReadInfo read_info;
+  ObStorageObjectReadInfo read_info;
   ObSSTableMetaHandle meta_handle;
   ObMacroIdIterator id_iterator;
   MacroBlockId macro_id;
@@ -763,7 +749,8 @@ int ObSharedMacroBlockMgr::read_sstable_block(
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
     read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_WHOLE_SCANNER_IO);
 
-    if (OB_FAIL(ObBlockManager::read_block(read_info, block_handle))) {
+    if (OB_FAIL(block_handle.async_read(*blocks_, read_info))) {
+    } else if (OB_FAIL(block_handle.wait())) {
     } else if (OB_UNLIKELY(!block_handle.is_valid()
           || sstable.get_macro_read_size() != block_handle.get_data_size())) {
       ret = OB_ERR_UNEXPECTED;

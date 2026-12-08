@@ -402,24 +402,42 @@ struct ObDMLBaseCtDef
 {
   OB_UNIS_VERSION(1);
 public:
-  virtual ~ObDMLBaseCtDef() = default;
+  struct ConstraintChecks
+  {
+    explicit ConstraintChecks(common::ObIAllocator &alloc)
+      : check_exprs_(alloc), foreign_keys_(alloc), view_check_exprs_(alloc)
+    {}
+
+    ExprFixedArray check_exprs_;
+    ObForeignKeyArgArray foreign_keys_;
+    ExprFixedArray view_check_exprs_;
+  };
+
+  virtual ~ObDMLBaseCtDef();
+  int ensure_constraint_checks(ConstraintChecks *&checks);
+  const ConstraintChecks &get_constraint_checks() const
+  {
+    return constraint_checks_ == nullptr ? EMPTY_CONSTRAINT_CHECKS : *constraint_checks_;
+  }
+  int init_trigger_ctdef(ObTrigDMLCtDef *&ctdef);
+  const ObTrigDMLCtDef &get_trigger_ctdef() const
+  {
+    return trig_ctdef_ == nullptr ? EMPTY_TRIGGER_CTDEF : *trig_ctdef_;
+  }
   VIRTUAL_TO_STRING_KV(K_(dml_type),
-                       K_(check_cst_exprs),
-                       K_(fk_args),
-                       K_(trig_ctdef),
+                       "check_cst_exprs", get_constraint_checks().check_exprs_,
+                       "fk_args", get_constraint_checks().foreign_keys_,
+                       KPC_(trig_ctdef),
                        K_(column_ids),
                        K_(old_row),
                        K_(new_row),
                        K_(full_row),
-                       K_(view_check_exprs),
+                       "view_check_exprs", get_constraint_checks().view_check_exprs_,
                        K_(is_primary_index),
                        K_(is_table_without_pk),
                        KPC_(trans_info_expr));
 
   ObDMLOpType dml_type_;
-  ExprFixedArray check_cst_exprs_;
-  ObForeignKeyArgArray fk_args_;
-  ObTrigDMLCtDef trig_ctdef_; //trigger compile context definition
   //dml column ids, corresponding with old_row or new_row, mainly used for problem diagnosis
   UIntFixedArray column_ids_;
   ExprFixedArray old_row_;
@@ -432,31 +450,34 @@ public:
   // used by check_rowkey_whether_distinct
   static const int64_t MIN_ROWKEY_DISTINCT_BUCKET_NUM = 1 * 1024;
   static const int64_t MAX_ROWKEY_DISTINCT_BUCKET_NUM = 1 * 1024 * 1024;
-  ExprFixedArray view_check_exprs_;
   bool is_primary_index_;
   bool is_table_without_pk_;
-  bool reserved_advanced_trigger_;
   ObExpr *trans_info_expr_;
   bool is_vec_hnsw_index_vid_opt_;
+private:
+  DISALLOW_COPY_AND_ASSIGN(ObDMLBaseCtDef);
+  template <typename Array>
+  int deserialize_constraint_array(const char *buf, const int64_t data_len, int64_t &pos,
+                                   Array ConstraintChecks::*member);
+  static const ConstraintChecks EMPTY_CONSTRAINT_CHECKS;
+  static const ObTrigDMLCtDef EMPTY_TRIGGER_CTDEF;
+  ConstraintChecks *constraint_checks_ = nullptr;
+  ObTrigDMLCtDef *trig_ctdef_;
 protected:
   ObDMLBaseCtDef(common::ObIAllocator &alloc,
                  ObDASDMLBaseCtDef &das_base_ctdef,
                  ObDMLOpType dml_type)
     : dml_type_(dml_type),
-      check_cst_exprs_(alloc),
-      fk_args_(alloc),
-      trig_ctdef_(alloc),
       column_ids_(alloc),
       old_row_(alloc),
       new_row_(alloc),
       full_row_(alloc),
       das_base_ctdef_(das_base_ctdef),
-      view_check_exprs_(alloc),
       is_primary_index_(false),
       is_table_without_pk_(false),
-      reserved_advanced_trigger_(false),
       trans_info_expr_(nullptr),
-      is_vec_hnsw_index_vid_opt_(false)
+      is_vec_hnsw_index_vid_opt_(false),
+      trig_ctdef_(nullptr)
   { }
 };
 
@@ -966,15 +987,13 @@ struct ObDMLRtCtx
       das_task_status_(),
       op_(op),
       exec_ctx_(exec_ctx),
-      das_task_memory_size_(0),
-      das_parallel_task_size_(0)
+      das_task_memory_size_(0)
   { }
 
   void reuse()
   {
     das_ref_.reuse();
     das_task_memory_size_ = 0;
-    das_parallel_task_size_ = 0;
   }
 
   void cleanup()
@@ -993,8 +1012,6 @@ struct ObDMLRtCtx
   { return das_task_status_.need_non_sub_full_task(); }
   void add_das_task_memory_size(const int64_t row_size) { das_task_memory_size_ += row_size; }
   int64_t get_das_task_memory_size() const { return das_task_memory_size_; }
-  void add_das_parallel_task_size(const int64_t row_size) { das_parallel_task_size_ += row_size; }
-  int64_t get_das_parallel_task_size() const { return das_parallel_task_size_; }
 
   bool need_submit_all_tasks()
   {
@@ -1004,7 +1021,7 @@ struct ObDMLRtCtx
     if (OB_UNLIKELY(simulate_buffer_size > 0)) {
       buffer_size_limit = simulate_buffer_size;
     }
-    if ((das_task_memory_size_ - das_parallel_task_size_) >= buffer_size_limit) {
+    if (das_task_memory_size_ >= buffer_size_limit) {
       bret = true;
     }
     return bret;
@@ -1015,7 +1032,6 @@ struct ObDMLRtCtx
   ObTableModifyOp &op_;
   ObExecContext &exec_ctx_;
   int64_t das_task_memory_size_;
-  int64_t das_parallel_task_size_;
 };
 
 template <typename T>
@@ -1026,12 +1042,13 @@ public:
     : alloc_(alloc)
   { }
 
-  T *alloc()
+  template <typename... Args>
+  T *alloc(Args &&...args)
   {
     T *ctx = nullptr;
     void *buf = alloc_.alloc(sizeof(T));
     if (buf != nullptr) {
-      ctx = new(buf) T(alloc_);
+      ctx = new(buf) T(alloc_, std::forward<Args>(args)...);
     }
     return ctx;
   }

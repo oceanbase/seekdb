@@ -491,15 +491,6 @@ int ObPartitionMajorRowsMerger::check_row_iters_purge(
     // 
 
     // TODO we need add first dml to optimize the purge cost
-    //const ObDatumRow *tmp_row = nullptr;
-    //if (OB_ISNULL(tmp_row = minimum_iters.at(minimum_iters.count() - 1)->get_curr_row())) { // get the oldest iter
-    //ret = OB_ERR_UNEXPECTED;
-    //LOG_WARN("cur row of minor sstable row iter is unexpected null", K(ret), K(minimum_iters));
-    //} else if (tmp_row->row_flag_.is_insert() || tmp_row->row_flag_.is_insert_delete()) {
-    //// contain insert row, no need to check exist in major_sstable
-    //can_purged = true;
-    //LOG_DEBUG("merge check_row_iters_purge", K(can_purged), "flag", tmp_row->row_flag_);
-    //} else {
     bool need_open = false;
     if (OB_FAIL(base_item_.iter_->need_open_curr_range(*curr_row, need_open))) {
     } else if (!need_open) {
@@ -927,25 +918,8 @@ ObPartitionMergeIter *ObPartitionMinorMergeHelper::alloc_merge_iter(const ObMerg
       && !is_mini_merge(static_param.get_merge_type())
       && !static_param.is_full_merge_
       && static_param.sstable_logic_seq_ < ObMacroDataSeq::MAX_SSTABLE_SEQ) {
-    ObSSTableMetaHandle meta_handle;
-    bool reuse_uncommit_row = false;
-    //we only have the tx_id on sstable meta, without seq_no, the tuples in the macro block could still be abort
-    //open this flag when we support open empty macro block during reuse/rewrite processing
-
-    //if (!transaction::ObTransID(static_param.tx_id_).is_valid() || !static_cast<const ObSSTable *>(table)->contain_uncommitted_row()) {
-      //reuse_uncommit_row = false;
-    //} else if (OB_FAIL(static_cast<const ObSSTable *>(table)->get_meta(meta_handle))) {
-      //STORAGE_LOG(ERROR, "fail to get meta", K(ret), KPC(table));
-    //} else if (meta_handle.get_sstable_meta().get_tx_id_count() > 0) {
-      //const int64_t tx_id = meta_handle.get_sstable_meta().get_tx_ids(0);
-      //if (OB_UNLIKELY(meta_handle.get_sstable_meta().get_tx_id_count() != 1)) {
-        //ret = OB_ERR_UNEXPECTED;
-        //STORAGE_LOG(ERROR, "unexpected tx id count", K(ret), KPC(table), KPC(meta_handle.meta_));
-      //} else {
-        //reuse_uncommit_row = tx_id == static_param.tx_id_;
-      //}
-    //}
-    merge_iter = alloc_helper<ObPartitionMinorMacroMergeIter>(allocator_, allocator_, reuse_uncommit_row);
+    // The SSTable metadata lacks sequence numbers, so uncommitted rows may still abort.
+    merge_iter = alloc_helper<ObPartitionMinorMacroMergeIter>(allocator_, allocator_);
   } else {
     merge_iter = alloc_helper<ObPartitionMinorRowMergeIter>(allocator_, allocator_);
   }

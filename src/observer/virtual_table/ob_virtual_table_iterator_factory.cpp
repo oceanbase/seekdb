@@ -106,7 +106,6 @@
 #include "observer/virtual_table/ob_all_virtual_tablet_compaction_history.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_compaction_info.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_ddl_kv_info.h"
-#include "observer/virtual_table/ob_all_virtual_ddl_sim_point_stat.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_pointer_status.h"
 #include "observer/virtual_table/ob_all_virtual_storage_meta_memory_status.h"
 #include "observer/virtual_table/ob_all_virtual_tx_data.h"
@@ -181,7 +180,7 @@ namespace observer
           SERVER_LOG(WARN, "fail to set key ranges", K(ret), K(params));                \
       } else {                                                                          \
         vt_iter->set_session(session);                                                  \
-        vt_iter->set_schema_guard(&schema_guard);                                       \
+        vt_iter->set_schema_guard(schema_guard);                                        \
         vt_iter->set_table_schema(table_schema);                                        \
         vt_iter->set_index_schema(index_schema);                                        \
         vt_iter->set_scan_flag(params.scan_flag_);                                      \
@@ -214,9 +213,11 @@ ObVirtualTableIteratorFactory::ObVirtualTableIteratorFactory(ObVTIterCreator &vt
 }
 
 ObVirtualTableIteratorFactory::ObVirtualTableIteratorFactory(ObLocalManagementService &local_management_service,
-                                                             common::ObAddr &addr) :
+                                                             common::ObAddr &addr,
+                                                             ObService &ob_service,
+                                                             storage_io::BlockOwner &block_file) :
     ObIVirtualTableIteratorFactory(),
-    vt_iter_creator_(local_management_service, addr)
+    vt_iter_creator_(local_management_service, addr, ob_service, block_file)
 {
 }
 
@@ -277,34 +278,6 @@ int ObVTIterCreator::get_latest_expected_schema(
   return ret;
 }
 
-// %table.get_index_name() contain the name of table name, to simplify the check logic,
-// we only check if %index_name is a suffix of %table.get_index_name()
-int ObVTIterCreator::check_is_index(const share::schema::ObTableSchema &table,
-    const char *index_name, bool &is_index) const
-{
-  int ret = OB_SUCCESS;
-  if (NULL == index_name) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    is_index = false;
-    int64_t index_name_len = strlen(index_name);
-    if (table.is_index_table()) {
-      ObString name;
-      if (OB_FAIL(table.get_index_name(name))) {
-      } else {
-        if (name.case_compare(index_name) == 0) {
-          is_index = true;
-        } else if (name.length() > index_name_len + 1
-            && '_' == name.ptr()[name.length() - index_name_len - 1]) {
-          is_index = (0 == strncasecmp(name.ptr() + name.length() - index_name_len,
-              index_name, index_name_len));
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                                     ObVirtualTableIterator *&vt_iter)
 {
@@ -312,21 +285,22 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
   const ObTableSchema *table_schema = NULL;
   const ObTableSchema *index_schema = NULL;
 
-  ObSchemaGetterGuard &schema_guard = params.get_schema_guard();
+  ObSchemaGetterGuard *schema_guard = nullptr;
   // We also support index on virtual table.
   uint64_t index_id = params.index_id_;
   
   if (OB_UNLIKELY(OB_INVALID_ID == index_id)) {
      ret = OB_INVALID_ARGUMENT;
      SERVER_LOG(WARN, "invalid index_id", K(index_id), K(ret));
+  } else if (OB_FAIL(params.ensure_schema_guard(schema_guard))) {
   } else if (OB_FAIL(get_latest_expected_schema(index_id,
                                                 params.schema_version_,
-                                                schema_guard,
+                                                *schema_guard,
                                                 index_schema))) {
   } else {
     if (index_schema->is_index_table()) {
       // access via index
-      if (OB_FAIL(schema_guard.get_table_schema(
+      if (OB_FAIL(schema_guard->get_table_schema(
                   index_schema->get_data_table_id(),
                   table_schema))) {
       } else if (NULL == table_schema) {
@@ -366,7 +340,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                    K(ret), K(pure_tid));
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "access extended virtual table/sys view through mysql virtual table iterator");
       } else {
-        void *tmp_ptr = NULL;
         ObIAllocator &allocator = *params.scan_allocator_;
         ObSQLSessionInfo *session = params.op_->get_eval_ctx().exec_ctx_.get_my_session();
 
@@ -443,7 +416,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else if (OB_FAIL(core_all_table->init(*GCTX.sql_proxy_,
                                                     table_name,
                                                     pure_tid,
-                                                    &schema_guard))) {
+                                                    schema_guard))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(core_all_table);
             }
@@ -455,7 +428,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else if (OB_FAIL(core_column_table->init(*GCTX.sql_proxy_,
                                                        OB_ALL_COLUMN_HISTORY_TNAME,
                                                        pure_tid,
-                                                       &schema_guard))) {
+                                                       schema_guard))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(core_column_table);
             }
@@ -706,7 +679,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             if (OB_FAIL(NEW_VIRTUAL_TABLE(ObSessionVariables, session_variables))) {
             } else {
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -724,7 +697,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else {
               global_variables->set_sql_proxy(GCTX.sql_proxy_);
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -810,7 +783,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaSessionVariablesTable,
                                           session_variables))) {
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -1001,7 +974,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
           }
           case OB_ALL_VIRTUAL_DISK_STAT_TID: {
             ObInfoSchemaDiskStatTable *disk_stat_table = NULL;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaDiskStatTable, disk_stat_table))) {
+            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaDiskStatTable, disk_stat_table, block_file_))) {
               disk_stat_table->set_addr(addr_);
               vt_iter = static_cast<ObVirtualTableIterator *>(disk_stat_table);
             }
@@ -1016,10 +989,10 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             break;
           }
           case OB_ALL_VIRTUAL_LOG_STAT_TID: {
-            ObAllVirtualPalfStat *palf_stat = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualPalfStat, palf_stat))) {
+            ObAllVirtualWalStat *wal_stat = NULL;
+            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualWalStat, wal_stat))) {
             } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(palf_stat);
+              vt_iter = static_cast<ObVirtualTableIterator *>(wal_stat);
             }
             break;
           }
@@ -1044,7 +1017,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
         BEGIN_CREATE_VT_ITER_SWITCH_LAMBDA
           case OB_ALL_VIRTUAL_TABLET_SSTABLE_MACRO_INFO_TID: {
             ObAllVirtualTabletSSTableMacroInfo *sstable_macro_info = NULL;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualTabletSSTableMacroInfo, sstable_macro_info))) {
+            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualTabletSSTableMacroInfo, sstable_macro_info, block_file_))) {
               if (OB_FAIL(sstable_macro_info->init(&allocator))) {
               } else {
                 vt_iter = static_cast<ObVirtualTableIterator *>(sstable_macro_info);
@@ -1073,11 +1046,9 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
           case OB_ALL_VIRTUAL_MACRO_BLOCK_MARKER_STATUS_TID: {
             ObAllVirtualMacroBlockMarkerStatus *all_virtual_marker_status = NULL;
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualMacroBlockMarkerStatus, all_virtual_marker_status))) {
-              blocksstable::ObMacroBlockMarkerStatus marker_status;
-              if (OB_FAIL(OB_SERVER_BLOCK_MGR.get_marker_status(marker_status))) {
-              } else if (OB_FAIL(all_virtual_marker_status->init(marker_status))) {
+              if (OB_FAIL(all_virtual_marker_status->init(block_file_))) {
               } else {
-                vt_iter = static_cast<ObVirtualTableIterator *>(all_virtual_marker_status);
+                vt_iter = all_virtual_marker_status;
               }
             }
             break;
@@ -1140,7 +1111,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
           case OB_ALL_VIRTUAL_BAD_BLOCK_TABLE_TID: {
             ObVirtualBadBlockTable *bad_block_table = NULL;
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObVirtualBadBlockTable, bad_block_table))) {
-              if (OB_FAIL(bad_block_table->init(addr_))) {
+              if (OB_FAIL(bad_block_table->init(addr_, block_file_))) {
               } else {
                 vt_iter = static_cast<ObVirtualTableIterator *>(bad_block_table);
               }
@@ -1261,7 +1232,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
           }
           case OB_ALL_VIRTUAL_SERVER_STAT_TID: {
             ObAllVirtualServer *server = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualServer, server))) {
+            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualServer, server, ob_service_, block_file_))) {
             } else if (OB_FAIL(server->init(addr_))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(server);
@@ -1389,23 +1360,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
               if (OB_FAIL(io_stat->init(addr_))) {
               } else {
                 vt_iter = static_cast<ObVirtualTableIterator *>(io_stat);
-              }
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_DDL_SIM_POINT_TID: {
-            ObAllVirtualDDLSimPoint *ddl_sim_point = nullptr;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualDDLSimPoint, ddl_sim_point))) {
-              vt_iter = static_cast<ObVirtualTableIterator *>(ddl_sim_point);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_DDL_SIM_POINT_STAT_TID: {
-            ObAllVirtualDDLSimPointStat *ddl_sim_point_stat = nullptr;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualDDLSimPointStat, ddl_sim_point_stat))) {
-              if (OB_FAIL(ddl_sim_point_stat->init(addr_))) {
-              } else {
-                vt_iter = static_cast<ObVirtualTableIterator *>(ddl_sim_point_stat);
               }
             }
             break;
@@ -1640,21 +1594,22 @@ int ObVTIterCreator::check_can_create_iter(ObVTableScanParam &params)
   const ObTableSchema *table_schema = NULL;
   const ObTableSchema *index_schema = NULL;
 
-  ObSchemaGetterGuard &schema_guard = params.get_schema_guard();
+  ObSchemaGetterGuard *schema_guard = nullptr;
   // We also support index on virtual table.
   uint64_t index_id = params.index_id_;
   
   if (OB_UNLIKELY(OB_INVALID_ID == index_id)) {
      ret = OB_INVALID_ARGUMENT;
      SERVER_LOG(WARN, "invalid index_id", K(index_id), K(ret));
+  } else if (OB_FAIL(params.ensure_schema_guard(schema_guard))) {
   } else if (OB_FAIL(get_latest_expected_schema(index_id,
                                                 params.schema_version_,
-                                                schema_guard,
+                                                *schema_guard,
                                                 index_schema))) {
   } else {
     if (index_schema->is_index_table()) {
       // access via index
-      if (OB_FAIL(schema_guard.get_table_schema(
+      if (OB_FAIL(schema_guard->get_table_schema(
                   index_schema->get_data_table_id(),
                   table_schema))) {
       } else if (NULL == index_schema) {

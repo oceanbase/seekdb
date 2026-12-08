@@ -17,10 +17,17 @@
 #ifndef OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 #define OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+#include <signal.h>
+#include <time.h>
+
 #ifdef _WIN32
 #include <windows.h>
-#include "include/easy_define.h"
-#include "lib/ob_errno.h"
+
+using sigset_t = int;
+
 #ifndef SIGPIPE
 #define SIGPIPE   13
 #endif
@@ -49,8 +56,6 @@ static inline int sigtimedwait(const sigset_t*, void*, const struct timespec *ts
   Sleep(ms);
   return -1;
 }
-#else
-#include <signal.h>
 #endif
 #include "share/ob_thread_pool.h"
 
@@ -61,7 +66,11 @@ namespace observer
 class ObSignalHandle: public share::ObThreadPool
 {
 public:
+#ifdef __APPLE__
   ObSignalHandle() : thread_id_{} {}
+#else
+  ObSignalHandle() {}
+#endif
   ~ObSignalHandle() {
     stop();
 #ifdef __APPLE__
@@ -81,8 +90,9 @@ public:
   //deal signals. Called in the signal handle thread.
   static int deal_signals(int signum);
 
-  // Store thread id for macOS wakeup
+#ifdef __APPLE__
   pthread_t thread_id_;
+#endif
 };
 
 }

@@ -492,7 +492,7 @@ DEFINE_GET_SERIALIZE_SIZE(AlterTableSchema)
 
 bool ObSchemaService::is_formal_version(const int64_t schema_version)
 {
-  return schema_version % ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP == 0;
+  return schema_version % SCHEMA_VERSION_INC_STEP == 0;
 }
 
 

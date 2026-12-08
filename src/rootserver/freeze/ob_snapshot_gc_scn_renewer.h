@@ -55,7 +55,6 @@ public:
   int on_become_primary();
 
   int try_renew();
-  int64_t get_renew_interval() const { return RENEW_INTERVAL_US; }
 
 private:
   bool need_renew_(const int64_t now);

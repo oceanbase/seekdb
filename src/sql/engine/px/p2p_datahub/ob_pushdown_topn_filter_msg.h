@@ -44,7 +44,6 @@ public:
 
 struct ObTopNFilterCompare final
 {
-  OB_UNIS_VERSION_V(1);
 public:
   inline int compare_for_build(
       const ObDatum &l,
@@ -117,7 +116,6 @@ public:
 
 class ObPushDownTopNFilterMsg final : public ObP2PDatahubMsgBase
 {
-  OB_UNIS_VERSION_V(1);
 
 public:
   ObPushDownTopNFilterMsg();
@@ -187,7 +185,6 @@ private:
     return ret;
   }
 
-  int dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size);
   int adjust_cell_size();
 
   int do_filter_out_data_batch(const ObExpr &expr, ObEvalCtx &ctx, const ObBitVector &skip,

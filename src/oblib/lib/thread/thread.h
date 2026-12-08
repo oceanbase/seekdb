@@ -18,26 +18,14 @@
 #define CORO_THREAD_H
 
 #include <functional>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include "lib/time/ob_time_utility.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/lock/ob_latch.h"
 #include "lib/net/ob_addr.h"
-#include "io/easy_io_struct.h"   // easy_addr_t (RpcGuard); formerly via ob_call_packet.h
 namespace oceanbase { namespace obcall {} }  // fwd obcall ns (reduce deps; replaces rpc/frame header)
-
-// Windows PThreads4W: pthread_t is a struct, not an integer
-#ifdef _WIN32
-#include <pthread.h>
-#define PTHREAD_NULL_INITIALIZER {NULL, 0}
-inline pthread_t pthread_null() {
-  pthread_t pt = PTHREAD_NULL_INITIALIZER;
-  return pt;
-}
-inline bool pthread_is_null(pthread_t pt) { return pt.p == NULL; }
-#else
-#define pthread_null() 0
-inline bool pthread_is_null(pthread_t pt) { return pt == 0; }
-#endif
 
 namespace oceanbase {
 
@@ -73,8 +61,7 @@ public:
 class Thread {
 public:
   friend class ObPThread;
-  static constexpr int PATH_SIZE = 128;
-  Thread(Threads *threads, int64_t idx, int64_t stack_size);
+  Thread(Threads *threads, int64_t idx);
   ~Thread();
 
   int start();
@@ -82,8 +69,9 @@ public:
   void run();
   void wait();
   void destroy();
-  void dump_pth();
-  pthread_t get_pthread() { return pth_; }
+  // Mark the thread as reaped after a successful join, so wait() and destroy()
+  // never join the same pthread handle twice.
+  void reset_pth();
   int try_wait();
 
   /// \brief Get current thread object.
@@ -96,7 +84,6 @@ public:
   
   using ThreadListNode = common::ObDLinkNode<lib::Thread *>;
   ThreadListNode *get_thread_list_node() { return &thread_list_node_; }
-  int get_cpu_time_inc(int64_t &cpu_time_inc);
   int64_t get_tid() { return tid_; }
 
   OB_INLINE static int64_t update_loop_ts(int64_t t)
@@ -111,26 +98,24 @@ public:
     ObLatch::clear_lock();
     return 0;
   }
-  OB_INLINE static void set_doing_ddl(const bool v) { is_doing_ddl_ = v; }
-public:
-  static thread_local bool is_doing_ddl_;
 private:
   static void* __th_start(void *th);
-  void destroy_stack();
+#ifdef _WIN32
+  static unsigned __stdcall th_start_win(void *th);
+#endif
   static thread_local Thread* current_thread_;
 
 private:
   static int64_t total_thread_count_;
 private:
+#ifdef _WIN32
+  void *pth_;
+#else
   pthread_t pth_;
+#endif
   Threads *threads_;
   int64_t idx_;
-  void *stack_addr_;
-  int64_t stack_size_;
   bool stop_;
-  int64_t join_concurrency_;
-  pid_t pid_before_stop_;
-  pid_t tid_before_stop_;
   int64_t tid_;
   ThreadListNode thread_list_node_;
   int64_t cpu_time_;

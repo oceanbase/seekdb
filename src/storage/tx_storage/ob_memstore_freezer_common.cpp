@@ -88,7 +88,6 @@ ObMemstoreInfo::ObMemstoreInfo()
     freeze_cnt_(0),
     slow_freeze_(false),
     slow_freeze_timestamp_(0),
-    slow_freeze_mt_retire_clock_(0),
     freeze_interval_(0),
     last_freeze_timestamp_(0),
     mem_lower_limit_(0),
@@ -105,7 +104,6 @@ void ObMemstoreInfo::reset()
   freeze_cnt_ = 0;
   slow_freeze_ = false;
   slow_freeze_timestamp_ = 0;
-  slow_freeze_mt_retire_clock_ = 0;
   freeze_interval_ = 0;
   last_freeze_timestamp_ = 0;
   slow_tablet_.reset();
@@ -196,14 +194,12 @@ void ObMemstoreInfo::update_slow_freeze_interval()
 
 void ObMemstoreInfo::set_slow_freeze(
     const common::ObTabletID &tablet_id,
-    const int64_t retire_clock,
     const int64_t default_interval)
 {
   SpinWLockGuard guard(lock_);
   if (!slow_freeze_) {
     slow_freeze_ = true;
     slow_freeze_timestamp_ = ObTimeUtility::fast_current_time();
-    slow_freeze_mt_retire_clock_ = retire_clock;
     slow_tablet_ = tablet_id;
     last_freeze_timestamp_ = ObTimeUtility::fast_current_time();
     freeze_interval_ = default_interval;
@@ -216,7 +212,6 @@ void ObMemstoreInfo::unset_slow_freeze(const common::ObTabletID &tablet_id)
   if (slow_freeze_ && slow_tablet_ == tablet_id) {
     slow_freeze_ = false;
     slow_freeze_timestamp_ = 0;
-    slow_freeze_mt_retire_clock_ = 0;
     last_freeze_timestamp_ = 0;
     freeze_interval_ = 0;
     slow_tablet_.reset();

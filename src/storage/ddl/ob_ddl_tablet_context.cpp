@@ -166,6 +166,7 @@ int init_tablet_param(ObTablet *tablet, ObStorageSchema *storage_schema, const O
     const ObTabletMeta &tablet_meta = tablet->get_tablet_meta();
     tablet_param.is_micro_index_clustered_ = tablet_meta.micro_index_clustered_;
     tablet_param.storage_schema_ = storage_schema;
+    tablet_param.blocks_ = &tablet->block_file();
     if (OB_FAIL(tablet->get_ddl_kv_mgr(ddl_kv_mgr_handle, true /*try_create]*/))) {
     }
   }
@@ -272,22 +273,6 @@ void ObDDLTabletContext::reset()
   arena_.reset();
 }
 
-int ObDDLTabletContext::update_max_lob_id(const int64_t lob_id)
-{
-  int ret = OB_SUCCESS;
-  ObMutexGuard guard(mutex_);
-  last_lob_id_ = max(last_lob_id_, lob_id);
-  return ret;
-}
-
-int ObDDLTabletContext::update_max_autoinc_val(const int64_t val)
-{
-  int ret = OB_SUCCESS;
-  ObMutexGuard guard(mutex_);
-  last_autoinc_val_ = max(last_autoinc_val_, val);
-  return ret;
-}
-
 int ObDDLTabletContext::get_or_create_slice(const int64_t slice_idx, ObDDLSlice *&ddl_slice, bool &is_new_slice)
 {
   int ret = OB_SUCCESS;
@@ -326,47 +311,6 @@ int ObDDLTabletContext::get_or_create_slice(const int64_t slice_idx, ObDDLSlice 
         tmp_slice->~ObDDLSlice();
         ob_free(tmp_slice);
         tmp_slice = nullptr;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLTabletContext::remove_slice(const int64_t slice_idx)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(slice_idx < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObDDLSlice *ddl_slice = nullptr;
-    ObBucketWLockGuard guard(bucket_lock_, slice_idx % bucket_count_);
-    if (OB_FAIL(slice_map_.erase_refactored(slice_idx, &ddl_slice))) {
-    } else if (OB_ISNULL(ddl_slice)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ddl_slice->~ObDDLSlice();
-      ob_free(ddl_slice);
-    }
-  }
-  return ret;
-}
-
-int ObDDLTabletContext::get_all_slices(ObIArray<ObDDLSlice *> &ddl_slices)
-{
-  int ret = OB_SUCCESS;
-  ddl_slices.reuse();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ddl_slices.reserve(slice_map_.size()))) {
-  } else {
-    SLICE_MAP::iterator slice_iter = slice_map_.begin();
-    for (; slice_iter != slice_map_.end(); ++slice_iter) {
-      ObDDLSlice *ddl_slice = slice_iter->second;
-      if (OB_ISNULL(ddl_slice)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ddl_slices.push_back(ddl_slice))) {
       }
     }
   }

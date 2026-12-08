@@ -33,9 +33,20 @@ namespace sql
 {
 class ObLocalIndexLookupOp;
 
-struct ObDASScanCtDef : ObDASBaseCtDef
+struct DASScanDomainInfo
 {
   OB_UNIS_VERSION(1);
+public:
+  explicit DASScanDomainInfo(common::ObIAllocator &alloc)
+      : id_idxs_(alloc), types_(alloc), tids_(alloc) {}
+  ObFixedArray<share::DomainIdxs, common::ObIAllocator> id_idxs_;
+  ObFixedArray<int64_t, common::ObIAllocator> types_;
+  ObFixedArray<uint64_t, common::ObIAllocator> tids_;
+};
+
+struct ObDASScanCtDef : ObDASBaseCtDef
+{
+  OB_UNIS_VERSION(2);
 public:
   ObDASScanCtDef(common::ObIAllocator &alloc)
     : ObDASBaseCtDef(DAS_OP_TABLE_SCAN),
@@ -44,8 +55,6 @@ public:
       schema_version_(-1),
       table_param_(alloc),
       pd_expr_spec_(alloc),
-      aggregate_column_ids_(alloc),
-      group_by_column_ids_(alloc),
       group_id_expr_(nullptr),
       result_output_(alloc),
       is_get_(false),
@@ -59,12 +68,14 @@ public:
       multivalue_type_(0),
       index_merge_idx_(OB_INVALID_ID),
       flags_(0),
-      domain_id_idxs_(alloc),
-      domain_types_(alloc),
-      domain_tids_(alloc),
-      pre_range_graph_(alloc),
-      semantic_index_info_()
+      semantic_index_info_(),
+      domain_info_(nullptr),
+      pre_range_graph_(nullptr)
   { }
+  ~ObDASScanCtDef() override;
+  ObDASScanCtDef(const ObDASScanCtDef &) = delete;
+  ObDASScanCtDef &operator=(const ObDASScanCtDef &) = delete;
+
   //in das scan op, column described with column expr
   virtual bool has_expr() const override { return true; }
   virtual bool has_pdfilter_or_calc_expr() const override
@@ -81,16 +92,12 @@ public:
     }
     return has_pl_udf;
   }
-  const ObQueryRangeProvider& get_query_range_provider() const
-  {
-    return static_cast<const ObQueryRangeProvider&>(pre_range_graph_);
-  }
+  int copy_pre_range_graph(const ObPreRangeGraph &graph);
+  const ObQueryRangeProvider *get_query_range_provider() const { return pre_range_graph_; }
 
   INHERIT_TO_STRING_KV("ObDASBaseCtDef", ObDASBaseCtDef,
                        K_(ref_table_id),
                        K_(access_column_ids),
-                       K_(aggregate_column_ids),
-                       K_(group_by_column_ids),
                        K_(schema_version),
                        K_(table_param),
                        K_(pd_expr_spec),
@@ -105,14 +112,12 @@ public:
                        K_(vec_vid_idx),
                        K_(index_merge_idx),
                        K_(is_index_merge),
-                       K_(pre_range_graph));
+                       KPC_(pre_range_graph));
   common::ObTableID ref_table_id_;
   UIntFixedArray access_column_ids_;
   int64_t schema_version_;
   share::schema::ObTableParam table_param_;
   ObPushdownExprSpec pd_expr_spec_;
-  UIntFixedArray aggregate_column_ids_;
-  UIntFixedArray group_by_column_ids_;
   ObExpr *group_id_expr_;
   //different from access expr, since we may eliminate some exprs
   //which could not be output in access exprs,
@@ -135,17 +140,20 @@ public:
       uint64_t reserved_                     : 63;
     };
   };
-  ObFixedArray<share::DomainIdxs, common::ObIAllocator> domain_id_idxs_;
-  ObFixedArray<int64_t, common::ObIAllocator> domain_types_;
-  ObFixedArray<uint64_t, common::ObIAllocator> domain_tids_;
-  ObPreRangeGraph pre_range_graph_;
   share::ObDasSemanticIndexInfo semantic_index_info_;
+  int init_domain_info(DASScanDomainInfo *&info);
+  const DASScanDomainInfo *get_domain_info() const { return domain_info_; }
+private:
+  void release_domain_info();
+  DASScanDomainInfo *domain_info_;
+  int allocate_pre_range_graph();
+  void release_pre_range_graph();
+  ObPreRangeGraph *pre_range_graph_;
 };
 
 struct ObDASScanRtDef : ObDASBaseRtDef
 {
   friend class DASOpResultIter;
-  OB_UNIS_VERSION(2);
 public:
   ObDASScanRtDef()
     : ObDASBaseRtDef(DAS_OP_TABLE_SCAN),
@@ -172,7 +180,6 @@ public:
       scan_op_id_(common::OB_INVALID_ID),
       scan_rows_size_(common::OB_INVALID_ID),
       in_row_cache_threshold_(common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM),
-      scan_resume_point_(nullptr),
       row_scan_cnt_(0)
   { }
 
@@ -219,7 +226,6 @@ public:
   uint64_t scan_op_id_;
   int64_t scan_rows_size_;
   int64_t in_row_cache_threshold_;
-  storage::ScanResumePoint *scan_resume_point_;
   // row_scan_cnt_ indicates the total rows scanned during a table scan, for multi-partition tables, it sums rows
   // from all local partitions and retains its value even after rescan.
   uint64_t row_scan_cnt_;
@@ -237,7 +243,6 @@ class ObDASScanOp : public ObIDASTaskOp
 {
   friend class DASOpResultIter;
   friend class ObDASMergeIter;
-  OB_UNIS_VERSION(2);
 public:
   ObDASScanOp(common::ObIAllocator &op_alloc);
   virtual ~ObDASScanOp();
@@ -245,7 +250,6 @@ public:
   virtual int open_op() override;
   virtual int release_op() override;
   virtual int record_task_result_to_rtdef() override { return OB_SUCCESS; }
-  virtual int assign_task_result(ObIDASTaskOp *other) override { return OB_SUCCESS; }
   storage::ObTableScanParam &get_scan_param() { return scan_param_; }
   const storage::ObTableScanParam &get_scan_param() const { return scan_param_; }
   storage::ObTableScanParam *get_local_lookup_param();

@@ -32,6 +32,7 @@ class ObTxDesc;
 namespace blocksstable
 {
 struct ObDatumRange;
+struct ObStorageDatum;
 }
 namespace share
 {
@@ -43,44 +44,17 @@ class ObTableParam;
 namespace storage
 {
 
-class ObITableReadInfo;
 struct ObMdsReadInfoCollector;
 
-class ScanResumePoint
+// A point key already in the storage representation. The producer owns both
+// the cells and their payloads until the scan iterator is reused or released.
+struct DatumLookupKey
 {
-public:
-  int init(bool *is_paused);
-  void destroy()
-  {
-    reset_ranges();
-    allocator_.reset();
-  }
-  bool is_paused() const
-  {
-    return nullptr != is_paused_ && ATOMIC_LOAD(is_paused_);
-  }
-  void set_paused()
-  {
-    if (nullptr != is_paused_) {
-      ATOMIC_STORE(is_paused_, true);
-    }
-  }
-  void clear_paused()
-  {
-    if (nullptr != is_paused_) {
-      ATOMIC_STORE(is_paused_, false);
-    }
-  }
-  bool empty() const { return ranges_.empty(); }
-  int add_range(const ObITableReadInfo &read_info,
-                const blocksstable::ObDatumRange &datum_range);
-  void reset_ranges() { ranges_.reset(); }
-  common::ObSEArray<common::ObNewRange, 1> &get_ranges() { return ranges_; }
-
-private:
-  bool *is_paused_{nullptr};
-  common::ObSEArray<common::ObNewRange, 1> ranges_;
-  common::ObArenaAllocator allocator_;
+  blocksstable::ObStorageDatum *datums_ = nullptr;
+  int64_t count_ = 0;
+  int64_t group_id_ = 0;
+  bool is_valid() const { return nullptr != datums_ && count_ > 0; }
+  TO_STRING_KV(K_(count), K_(group_id), KP_(datums));
 };
 
 // Broad transitional scan request shared by DAS and the data plane.  Its
@@ -100,15 +74,14 @@ public:
       need_scn_(false),
       need_switch_param_(false),
       is_mds_query_(false),
-      is_thread_scope_(true),
       tx_seq_base_(-1),
       read_version_range_(),
       need_update_tablet_param_(false),
       in_row_cache_threshold_(common::DEFAULT_MAX_MULTI_GET_CACHE_AWARE_ROW_NUM),
-      scan_resume_point_(nullptr),
       mds_collector_(nullptr),
       row_scan_cnt_(nullptr),
-      enable_new_false_range_(false)
+      enable_new_false_range_(false),
+      datum_lookup_keys_(nullptr)
   {}
   virtual ~ObTableScanParam() {}
 
@@ -125,22 +98,25 @@ public:
   OB_INLINE virtual bool is_valid() const
   {
     return snapshot_.valid_ && ObVTableScanParam::is_valid()
-        && (!is_mds_query_ || nullptr != mds_collector_);
+        && (!is_mds_query_ || nullptr != mds_collector_)
+        && (nullptr == datum_lookup_keys_ || (is_get_ && key_ranges_.empty()));
   }
   void destroy() override
   {
+    datum_lookup_keys_ = nullptr;
     ObVTableScanParam::destroy();
   }
 
-  bool is_thread_scope_;
   int64_t tx_seq_base_;
   common::ObVersionRange read_version_range_;
   bool need_update_tablet_param_;
   int64_t in_row_cache_threshold_;
-  ScanResumePoint *scan_resume_point_;
   ObMdsReadInfoCollector *mds_collector_;
   uint64_t *row_scan_cnt_;
   bool enable_new_false_range_;
+  // Local point lookups use exactly one representation, never both this and
+  // key_ranges_. Null retains the existing range/virtual-table interface.
+  const common::ObIArray<DatumLookupKey> *datum_lookup_keys_;
 
   DECLARE_VIRTUAL_TO_STRING;
 private:

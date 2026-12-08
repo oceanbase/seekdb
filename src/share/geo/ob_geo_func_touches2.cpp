@@ -39,14 +39,16 @@ extern int ob_geo_func_touches_eval_tree_geog(const common::ObGeometry *g1, cons
 // handle ambiguous partial specializations
 OB_GEO_GEOG_BINARY_FUNC_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeogCollection, ObWkbGeogPoint, bool)
 {
-  return eval_touches_gc_other_geog<ObGeographGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObGeographGeometrycollection, is_part_joint_gc_other_geog<ObGeographGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_geog);
 }
 OB_GEO_FUNC_END;
 
 OB_GEO_GEOG_BINARY_FUNC_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeogPoint, ObWkbGeogCollection, bool)
 {
-  return eval_touches_gc_other_geog<ObGeographGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObGeographGeometrycollection, is_part_joint_gc_other_geog<ObGeographGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_geog);
 }
 OB_GEO_FUNC_END;
@@ -61,14 +63,16 @@ OB_GEO_FUNC_END;
 
 OB_GEO_GEOG_BINARY_FUNC_GEO2_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeogCollection, bool)
 {
-  return eval_touches_gc_other_geog<ObGeographGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObGeographGeometrycollection, is_part_joint_gc_other_geog<ObGeographGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_geog);
 }
 OB_GEO_FUNC_END;
 
 OB_GEO_GEOG_BINARY_FUNC_GEO1_BEGIN(ObGeoFuncTouchesImpl, ObWkbGeogCollection, bool)
 {
-  return eval_touches_gc_other_geog<ObGeographGeometrycollection>(g1, g2, context, result,
+  return eval_touches_gc_other<ObGeographGeometrycollection, is_part_joint_gc_other_geog<ObGeographGeometrycollection>>(
+      g1, g2, context, result,
       ob_geo_func_touches_eval_wkb_geog);
 }
 OB_GEO_FUNC_END;

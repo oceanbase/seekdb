@@ -65,7 +65,6 @@ private:
   ColumnHashMap &operator=(const ColumnHashMap &other);
 private:
   bool is_inited() const { return is_inited_; }
-  int find_node(const uint64_t key, HashNode *head, HashNode *&node) const;
 public:
   common::ObIAllocator &allocator_;
   int64_t bucket_num_;
@@ -273,14 +272,12 @@ public:
   inline bool &get_enable_lob_locator_v2() { return enable_lob_locator_v2_; }
   inline bool has_virtual_column() const { return has_virtual_column_; }
   inline const common::ObIArray<int32_t> &get_output_projector() const { return output_projector_; }
-  inline const common::ObIArray<int32_t> &get_aggregate_projector() const { return aggregate_projector_; }
-  inline const common::ObIArray<int32_t> &get_group_by_projector() const { return group_by_projector_; }
+  const common::ObIArray<int32_t> &get_aggregate_projector() const;
+  const common::ObIArray<int32_t> &get_group_by_projector() const;
   inline const common::ObIArray<bool> &get_output_sel_mask() const { return output_sel_mask_; }
   inline const common::ObIArray<int32_t> &get_pad_col_projector() const { return pad_col_projector_; }
   inline void disable_padding() { pad_col_projector_.reset(); }
   const storage::ObITableReadInfo &get_read_info() const;
-  inline const ObString &get_parser_name() const { return parser_name_; }
-  inline const ObString &get_parser_property() const { return parser_properties_; }
   inline int8_t get_access_virtual_col_cnt() const { return access_virtual_col_cnt_; }
   DECLARE_TO_STRING;
 
@@ -317,7 +314,6 @@ private:
                                   const Projector &access_projector,
                                   bool &use_lob_locator,
                                   bool is_use_lob_locator_v2);
-  int convert_fulltext_index_info(const ObTableSchema &table_schema);
 private:
   const static int64_t DEFAULT_COLUMN_MAP_BUCKET_NUM = 4;
   common::ObIAllocator &allocator_;
@@ -325,8 +321,16 @@ private:
 
   // projector from output columns to access main columns
   Projector output_projector_;
-  Projector aggregate_projector_;
-  Projector group_by_projector_;
+  struct AggregateProjectors
+  {
+    explicit AggregateProjectors(common::ObIAllocator &allocator)
+        : aggregate_(allocator), group_by_(allocator) {}
+    Projector aggregate_;
+    Projector group_by_;
+  };
+  AggregateProjectors *aggregate_projectors_;
+  int init_aggregate_projectors();
+  void release_aggregate_projectors();
   // Table access column exprs include columns in filters.
   // While in white box filters computing, these columns don't need to be in output projector.
   // output_sel_mask_ records whether each column is in table scan output(true)
@@ -341,8 +345,6 @@ private:
   bool has_virtual_column_;
   // specified to use lob locator or not
   bool use_lob_locator_;
-  ObString parser_name_;
-  ObString parser_properties_;
   // Select the LOB locator format once when the scan starts.
   // use enable_lob_locator_v2_ to avoid locator type sudden change while table scan is running
   bool enable_lob_locator_v2_;

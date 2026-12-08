@@ -24,6 +24,7 @@
 #include "share/scn.h"
 #include "ob_datum_range.h"
 #include "storage/ddl/ob_ddl_struct.h"
+#include <memory>
 
 namespace oceanbase
 {
@@ -38,6 +39,7 @@ namespace blocksstable
 {
 extern const char *DDL_EMPTY_SSTABLE_DUMMY_INDEX_DATA_BUF;
 extern const int64_t DDL_EMPTY_SSTABLE_DUMMY_INDEX_DATA_SIZE;
+class SSTableBlockHold;
 class ObSSTableIndexScanParam;
 class ObSSTableIndexScanner;
 class ObSSTableSecMetaIterator;
@@ -124,6 +126,8 @@ class ObSSTable : public ObITable, public ObIStorageMetaObj
 {
 public:
   ObSSTable();
+  void bind_block_file(storage_io::BlockOwner &block_file) { block_file_ = &block_file; }
+  storage_io::BlockOwner &block_file() const { return *block_file_; }
   virtual ~ObSSTable();
 
   // From 4.2, the SSTable object reference count will be abandoned. Otherwise, when SSTable
@@ -135,7 +139,6 @@ public:
   virtual int init(
       const ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator *allocator);
-  static int copy_from_old_sstable(const ObSSTable &old_sstable, common::ObArenaAllocator &allocator, ObSSTable *&sstable);
   void reset();
 
   // Query interfaces
@@ -197,10 +200,6 @@ public:
   int set_upper_trans_version(
       common::ObArenaAllocator &allocator,
       const int64_t upper_trans_version);
-  int backfill_commit_version(
-      common::ObArenaAllocator &allocator,
-      const int64_t commit_version,
-      const share::SCN &filled_tx_scn);
   virtual int64_t get_upper_trans_version() const override
   {
     return meta_cache_.upper_trans_version_;
@@ -270,8 +269,6 @@ public:
       get_key().get_end_scn().get_val_for_tx();
   }
   virtual int get_frozen_schema_version(int64_t &schema_version) const override;
-  virtual int inc_macro_ref(bool &inc_success) const;
-  virtual void dec_macro_ref() const;
   OB_INLINE bool is_valid() const { return valid_for_reading_; }
   OB_INLINE bool is_loaded() const { return nullptr != meta_; }
   int persist_linked_block_if_need(
@@ -290,7 +287,7 @@ public:
       common::ObIAllocator &allocator,
       ObDatumRowkey &endkey);
 
-  int deep_copy(common::ObIAllocator &allocator, ObSSTable *&dst, const bool move_macro_ref = false) const;
+  int deep_copy(common::ObIAllocator &allocator, ObSSTable *&dst) const;
   virtual int deep_copy(char *buf, const int64_t buf_len, ObIStorageMetaObj *&value) const override;
   virtual int64_t get_deep_copy_size() const override
   {
@@ -301,13 +298,6 @@ public:
     return size;
   }
 
-  /*
-   * Attention! this func will update TableKey::snapshot_version_ & ObSSTableBasicMeta::root_macro_seq_
-   * only call this func for update skip major tablet
-  */
-  int modify_snapshot_and_seq(
-    const int64_t new_major_snapshot,
-    const int64_t new_root_macro_seq);
 public:
   int dump2text(
       const char *dir_name,
@@ -343,10 +333,8 @@ public:
   // since we need atomic inst for upper_trans_version, need to align to 8 bytes on arm platform
   static const int64_t AARCH64_CP_BUF_ALIGN = 8;
 protected:
-  static bool ignore_ret(const int ret);
   int check_valid_for_reading();
-  int add_used_size() const;
-  int dec_used_size() const;
+  int hold_blocks(const ObTabletCreateSSTableParam &param);
     int init_sstable_meta(
         const ObTabletCreateSSTableParam &param,
         common::ObArenaAllocator *allocator);
@@ -355,7 +343,6 @@ protected:
   int deserialize_fixed_struct(const char *buf, const int64_t data_len, int64_t &pos);
   int64_t get_sstable_fix_serialize_size() const;
   int64_t get_sstable_fix_serialize_payload_size() const;
-  int inner_deep_copy_and_inc_macro_ref(common::ObIAllocator &allocator, ObSSTable *&sstable) const;
 protected:
   static const int64_t SSTABLE_VERSION = 2;
   struct StatusForSerialize
@@ -381,6 +368,8 @@ protected:
   // in-memory
   bool valid_for_reading_;
   bool is_tmp_sstable_;
+  std::unique_ptr<SSTableBlockHold> block_hold_;
+  storage_io::BlockOwner *block_file_ = nullptr;
   // serialized
   blocksstable::ObSSTableMeta *meta_;
   DISALLOW_COPY_AND_ASSIGN(ObSSTable);

@@ -5,6 +5,11 @@
 %global __requires_exclude ^(/bin/bash|/usr/bin/.*)$
 %define __strip @STRIP@
 %global debug_package %{nil}
+# package.py strips and verifies native files before recording source identities.
+# Preserve those bytes instead of running RPM's strip passes a second time.
+%global __brp_strip %{nil}
+%global __brp_strip_static_archive %{nil}
+%global __brp_strip_comment_note %{nil}
 Name: seekdb
 Version: @VERSION@
 Release: @RELEASE@%{?dist}
@@ -42,4 +47,6 @@ cp -a @PAYLOAD@/. %{buildroot}/
 /usr/libexec/seekdb/import*.py
 /usr/libexec/seekdb/scripts
 /usr/libexec/seekdb/lib
-/usr/share/seekdb
+/usr/share/seekdb/admin
+/usr/share/seekdb/srs
+%license /usr/share/seekdb/licenses/*

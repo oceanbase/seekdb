@@ -41,7 +41,6 @@ ObDMLRunningCtx::ObDMLRunningCtx(
     allocator_(allocator),
     dml_flag_(dml_flag),
     relative_table_(),
-    col_map_(nullptr),
     col_descs_(nullptr),
     column_ids_(nullptr),
     datum_row_(),
@@ -145,8 +144,6 @@ int ObDMLRunningCtx::prepare_column_info(const common::ObIArray<uint64_t> &colum
     col_descs_ = &(dml_param_.table_param_->get_col_descs());
     if (col_descs_->count() <= 0) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (ObDmlFlag::DF_UPDATE == dml_flag_) {
-      col_map_ = &(dml_param_.table_param_->get_col_map());
     }
     if (OB_SUCC(ret)) {
       for (int64_t i = 0; OB_SUCC(ret) && i < relative_table_.get_rowkey_column_num(); ++i) {
@@ -159,7 +156,6 @@ int ObDMLRunningCtx::prepare_column_info(const common::ObIArray<uint64_t> &colum
         if (OB_FAIL(main_table_rowkey_col_flag_.init(col_descs_->count()))) {
         }
         for (int64_t i = 0; OB_SUCC(ret) && i < col_descs_->count(); ++i) {
-          bool is_main_table_rowkey_col = false;
           const ObColumnParam *column = dml_param_.table_param_->get_data_table().get_column(col_descs_->at(i).col_id_);
           if (OB_ISNULL(column)) {
             ret = OB_ERR_UNEXPECTED;
@@ -210,8 +206,6 @@ int ObDMLRunningCtx::init_cmp_funcs()
     ObCmpFunc cmp_func;
     for (int64_t i = 0; OB_SUCC(ret) && i < col_descs.count(); i++) {
       const share::schema::ObColDesc &col_desc = col_descs.at(i);
-      //TODO @hanhui support desc rowkey
-      bool is_ascending = true || col_desc.col_order_ == ObOrderType::ASC;
       bool has_lob_header = is_lob_storage(col_desc.col_type_.get_type());
       ObPrecision precision = PRECISION_UNKNOWN_YET;
       if (col_desc.col_type_.is_decimal_int()) {
@@ -227,13 +221,8 @@ int ObDMLRunningCtx::init_cmp_funcs()
         ret = OB_ERR_SYS;
         STORAGE_LOG(ERROR, "Unexpected null basic funcs", K(ret), K(col_desc));
       } else {
-        if (is_ascending) {
-          cmp_func.cmp_func_ = basic_funcs->null_first_cmp_;
-          if (OB_FAIL(cmp_funcs_.push_back(ObStorageDatumCmpFunc(cmp_func)))) {
-          }
-        } else {
-          ret = OB_ERR_SYS;
-          STORAGE_LOG(WARN, "Unsupported desc column order", K(ret), K(col_desc), K(i));
+        cmp_func.cmp_func_ = basic_funcs->null_first_cmp_;
+        if (OB_FAIL(cmp_funcs_.push_back(ObStorageDatumCmpFunc(cmp_func)))) {
         }
       }
     }

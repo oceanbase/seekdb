@@ -32,44 +32,6 @@ ObMySQLResult::~ObMySQLResult()
 
 }
 
-int ObMySQLResult::varchar2datetime(const ObString &varchar, int64_t &datetime) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(varchar.length() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObTimeConvertCtx cvrt_ctx(NULL, false);
-    ret = ObTimeConverter::str_to_datetime(varchar, cvrt_ctx, datetime, NULL);
-  }
-  return ret;
-}
-
-int ObMySQLResult::get_single_int(const int64_t row_idx, const int64_t col_idx, int64_t &int_val)
-{
-  int ret = OB_SUCCESS;
-  if (row_idx < 0 || col_idx < 0) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid idx", K(row_idx), K(col_idx));
-  } else {
-    int64_t i = 0;
-    for (; i < row_idx && OB_SUCC(ret); ++i) {
-      ret = this->next();
-    }
-    if (OB_FAIL(ret)) {
-      if (OB_ITER_END == ret) {
-        LOG_WARN("too few result rows", K(row_idx), K(i));
-      }
-    } else {
-      // get the single row
-      if (OB_FAIL(this->next())) {
-      } else {
-        ret = get_int(col_idx, int_val);
-      }
-    }
-  }
-  return ret;
-}
-
 int ObMySQLResult::print_info() const
 {
   return OB_SUCCESS;

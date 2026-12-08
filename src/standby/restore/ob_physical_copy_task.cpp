@@ -261,18 +261,6 @@ int ObPhysicalCopyTask::fetch_macro_block_(
           K(copied_ctx.get_macro_block_count()), K(copied_ctx));
     }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_MIGRATE_FETCH_MACRO_BLOCK) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        if (retry_times == 0) {
-        } else {
-          ret = OB_SUCCESS;
-        }
-        STORAGE_LOG(ERROR, "fake EN_MIGRATE_FETCH_MACRO_BLOCK", K(ret));
-      }
-    }
-#endif
 
     if (FAILEDx(index_block_rebuilder.close())) {
       LOG_WARN("failed to close index block builder", K(ret), K(copied_ctx));
@@ -344,7 +332,7 @@ int ObPhysicalCopyTask::get_macro_block_writer_(
     if (OB_ISNULL(tmp_writer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_WARN("failed to alloc memory", K(ret));
-    } else if (OB_FAIL(tmp_writer->init(copy_ctx_->tenant_id_, copy_ctx_->ls_id_, copy_ctx_->tablet_id_,
+    } else if (OB_FAIL(tmp_writer->init(finish_task_->block_file(), copy_ctx_->tenant_id_, copy_ctx_->ls_id_, copy_ctx_->tablet_id_,
         copy_ctx_->copy_id_, sstable_param, reader, index_block_rebuilder, copy_ctx_->extra_info_,
         copy_ctx_->helper_->get_config().io_timeout_ms_))) {
       STORAGE_LOG(WARN, "failed to init macro block writer", K(ret), KPC(copy_ctx_));

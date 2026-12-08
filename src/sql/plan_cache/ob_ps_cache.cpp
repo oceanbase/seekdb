@@ -65,10 +65,7 @@ void ObPsCache::destroy()
   if (stmt_info_map_.created()) {
     stmt_info_map_.destroy();
   }
-  if (NULL != mem_context_) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
+  lib::destroy_and_reset_context(mem_context_);
 }
 
 ObPsCache::~ObPsCache()
@@ -143,10 +140,7 @@ int ObPsCache::init(const int64_t hash_bucket)
     if (stmt_info_map_.created()) {
       stmt_info_map_.destroy();
     }
-    if (NULL != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = NULL;
-    }
+    lib::destroy_and_reset_context(mem_context_);
     inner_allocator_ = NULL;
     bucket_charge_ = 0;
   }
@@ -255,27 +249,8 @@ int ObPsCache::deref_ps_stmt(const ObPsStmtId stmt_id)
 
 int ObPsCache::set_mem_conf(const ObPCMemPctConf &conf)
 {
-  int ret = OB_SUCCESS;
-  if (conf.limit_pct_ != get_mem_limit_pct()) {
-    set_mem_limit_pct(conf.limit_pct_);
-    LOG_INFO("update ob_plan_cache_percentage",
-             "new value", conf.limit_pct_,
-             "old value", get_mem_limit_pct());
-  }
-  if (conf.high_pct_ != get_mem_high_pct()) {
-    set_mem_high_pct(conf.high_pct_);
-    LOG_INFO("update ob_plan_cache_evict_high_percentage",
-             "new value", conf.high_pct_,
-             "old value", get_mem_high_pct());
-  }
-  if (conf.low_pct_ != get_mem_low_pct()) {
-    set_mem_low_pct(conf.low_pct_);
-    LOG_INFO("update ob_plan_cache_evict_low_percentage",
-             "new value", conf.low_pct_,
-             "old value", get_mem_low_pct());
-  }
-
-  return ret;
+  conf.apply_to(mem_limit_pct_, mem_high_pct_, mem_low_pct_);
+  return OB_SUCCESS;
 }
 
 int ObPsCache::get_stmt_info_guard(const ObPsStmtId ps_stmt_id,
@@ -600,7 +575,7 @@ int ObPsCache::fill_ps_stmt_info(const ObResultSet &result,
       ps_stmt_info.set_item_and_info_size(item_size + info_size);
     }
   }
-  LOG_INFO("fill ps stmt info", KPC(columns), KPC(params), K(result), K(ps_stmt_info), K(param_cnt));
+  LOG_INFO("fill ps stmt info", K(ret), K(param_cnt), K(ps_stmt_info));
   return ret;
 }
 
@@ -724,38 +699,6 @@ int ObPsCache::deref_stmt_info(const ObPsStmtId stmt_id)
   }
   return ret;
 }
-
-struct ObDumpPsItem
-{
-  int operator()(common::hash::HashMapPair<ObPsSqlKey, ObPsStmtItem *>&entry)
-  {
-    int ret = common::OB_SUCCESS;
-
-    if (OB_ISNULL(entry.second)) {
-      LOG_INFO("ps item is null", "stmt_key", entry.first);
-    } else {
-      LOG_INFO("dump ps item", "ps_item", *entry.second);
-    }
-
-    return ret;
-  }
-};
-
-struct ObDumpPsInfo
-{
-  int operator()(common::hash::HashMapPair<ObPsStmtId, ObPsStmtInfo *>&entry)
-  {
-    int ret = common::OB_SUCCESS;
-
-    if (OB_ISNULL(entry.second)) {
-      LOG_INFO("ps info is null", "stmt_id", entry.first);
-    } else {
-      LOG_INFO("dump ps info", "stmt_id", entry.first, "ps_info", *entry.second);
-    }
-
-    return ret;
-  }
-};
 
 class PsTimeCmp
 {
@@ -925,40 +868,10 @@ int ObPsCache::update_memory_conf()
 {
   int ret = OB_SUCCESS;
   ObPCMemPctConf pc_mem_conf;
-  const char* conf_names[3] =
-      {
-        "ob_plan_cache_percentage",
-        "ob_plan_cache_evict_low_percentage",
-        "ob_plan_cache_evict_high_percentage"
-      };
-  int64_t *conf_values[3] =
-      {
-        &pc_mem_conf.limit_pct_,
-        &pc_mem_conf.low_pct_,
-        &pc_mem_conf.high_pct_
-      };
   ObArenaAllocator alloc;
-  ObObj obj_val;
-
-  {
-    for (int32_t i = 0; i < 3 && OB_SUCC(ret); ++i) {
-    if (OB_FAIL(ObBasicSessionInfo::get_global_sys_variable(alloc,
-                                                            ObDataTypeCastParams(),
-                                                            ObString(conf_names[i]), obj_val))) {
-      } else if (OB_FAIL(obj_val.get_int(*conf_values[i]))) {
-      } else if (*conf_values[i] < 0 || *conf_values[i] > 100) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_WARN("invalid value of plan cache conf", K(obj_val));
-      }
-    }  // end for
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(set_mem_conf(pc_mem_conf))) {
-      }
-    }
+  if (OB_FAIL(pc_mem_conf.load_from_global_variables(alloc))) {
+  } else if (OB_FAIL(set_mem_conf(pc_mem_conf))) {
   }
-
-
   return ret;
 }
 

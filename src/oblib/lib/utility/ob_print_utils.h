@@ -297,13 +297,9 @@ public:
   ObCStringHelper()
     : allocator_("CStringHelper")
   {
-#ifdef ENABLE_DEBUG_LOG
-    force_alloc();
-#else
     if (is_force_alloc()) {
       force_alloc();
     }
-#endif
   }
   template<typename T>
   const char *convert(const T &obj)
@@ -419,43 +415,11 @@ int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T &
   }
 }
 
-// Detect pthread-like types (opaque on macOS) to avoid calling to_string
-template <typename U>
-struct is_pthread_like {
-  // An integral pthread_t typedef is indistinguishable from ordinary numbers.
-  // Only opaque thread handles need the address-formatting fallback.
-  static constexpr bool value = std::is_same_v<std::remove_cv_t<U>, pthread_t>
-      && !std::is_integral_v<std::remove_cv_t<U>>;
-};
-#ifdef __APPLE__
-template <>
-struct is_pthread_like<_opaque_pthread_t> {
-  static constexpr bool value = true;
-};
-template <>
-struct is_pthread_like<_opaque_pthread_t *> {
-  static constexpr bool value = true;
-};
-template <>
-struct is_pthread_like<const _opaque_pthread_t *> {
-  static constexpr bool value = true;
-};
-#endif
-
 /// print object with to_string members
 template<class T>
 int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T &obj, FalseType)
 {
-  if constexpr (is_pthread_like<T>::value) {
-    // pthread_t on macOS is an opaque pointer type; print its address
-    const void *as_void = nullptr;
-    if constexpr (std::is_pointer_v<T>) {
-      as_void = reinterpret_cast<const void *>(obj);
-    } else {
-      as_void = reinterpret_cast<const void *>(&obj);
-    }
-    return databuff_printf(buf, buf_len, pos, "%p", as_void);
-  } else if constexpr (std::is_arithmetic_v<T>) {
+  if constexpr (std::is_arithmetic_v<T>) {
     // Check if T is an arithmetic type (basic types like int, long, unsigned long, etc.)
     if constexpr (std::is_integral_v<T>) {
       if constexpr (std::is_unsigned_v<T>) {
@@ -473,53 +437,29 @@ int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T &
     return OB_SUCCESS;
   }
 }
+template <typename T, typename Pointer, typename PrintValue>
+int databuff_print_pointer(
+    char *buf, const int64_t buf_len, int64_t &pos, Pointer obj, PrintValue print_value)
+{
+  if (nullptr == obj) {
+    return databuff_printf(buf, buf_len, pos, "null");
+  } else if (std::is_convertible<T, T *>::value) {
+    return databuff_printf(buf, buf_len, pos, "%p", obj);
+  }
+  return print_value();
+}
+
 template<class T>
 int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else if (std::is_convertible<T, T *>::value) {
-    // Function type can be implicit converted to function pointer,
-    // stop recursion by check the implicit convert.
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%p", obj))) {
-    }
-  } else {
-    if (OB_FAIL(databuff_print_obj(buf, buf_len, pos, *obj))) {
-    } else {}
-  }
-  return ret;
+  return common::databuff_print_pointer<T>(buf, buf_len, pos, obj,
+      [&]() { return databuff_print_obj(buf, buf_len, pos, *obj); });
 }
 template<class T>
 int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else if (std::is_convertible<T, T *>::value) {
-    // Function type can be implicit converted to function pointer,
-    // stop recursion by check the implicit convert.
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%p", obj))) {
-    }
-  } else {
-    if (OB_FAIL(databuff_print_obj(buf, buf_len, pos, *obj))) {
-    } else {}
-  }
-  return ret;
-}
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, void *obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%p", obj))) {
-    } else {}
-  }
-  return ret;
+  return common::databuff_print_pointer<T>(buf, buf_len, pos, obj,
+      [&]() { return databuff_print_obj(buf, buf_len, pos, *obj); });
 }
 inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const void *obj)
 {
@@ -532,6 +472,10 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, co
     } else {}
   }
   return ret;
+}
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, void *obj)
+{
+  return databuff_print_obj(buf, buf_len, pos, static_cast<const void *>(obj));
 }
 inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const volatile int64_t &obj)
 {
@@ -613,8 +557,7 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, co
   return databuff_printf(buf, buf_len, pos, "%s", obj ? N_TRUE : N_FALSE);
 }
 template<>
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
-                              const char *const &obj)
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
 {
   int ret = OB_SUCCESS;
   if (NULL == obj) {
@@ -627,17 +570,10 @@ inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
   return ret;
 }
 template<>
-inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *obj)
+inline int databuff_print_obj(char *buf, const int64_t buf_len, int64_t &pos,
+                              const char *const &obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "null"))) {
-    } else {}
-  } else {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "\"%s\"", obj))) {
-    } else {}
-  }
-  return ret;
+  return databuff_print_obj<char>(buf, buf_len, pos, obj);
 }
 
 template<>
@@ -714,48 +650,32 @@ int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const
   }
   return ret;
 }
+template <typename T, typename Pointer, typename PrintValue>
+int databuff_print_key_pointer(
+    char *buf, const int64_t buf_len, int64_t &pos, const char *key,
+    const bool with_comma, Pointer obj, PrintValue print_value)
+{
+  if (nullptr == obj) {
+    return databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
+  } else if (std::is_convertible<T, T *>::value) {
+    return databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
+  }
+  return print_value();
+}
+
 template<class T>
 int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                            const bool with_comma, T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else if (std::is_convertible<T, T *>::value) {
-    // Function type can be implicit converted to function pointer,
-    // stop recursion by check the implicit convert.
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
-  } else {
-    ret = databuff_print_key_obj(buf, buf_len, pos, key, with_comma, *obj);
-  }
-  return ret;
+  return common::databuff_print_key_pointer<T>(buf, buf_len, pos, key, with_comma, obj,
+      [&]() { return databuff_print_key_obj(buf, buf_len, pos, key, with_comma, *obj); });
 }
 template<class T>
 int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                            const bool with_comma, const T *obj)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else if (std::is_convertible<T, T *>::value) {
-    // Function type can be implicit converted to function pointer,
-    // stop recursion by check the implicit convert.
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
-  } else {
-    ret = databuff_print_key_obj(buf, buf_len, pos, key, with_comma, *obj);
-  }
-  return ret;
-}
-inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
-                                  const bool with_comma, void *obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
-  }
-  return ret;
+  return common::databuff_print_key_pointer<T>(buf, buf_len, pos, key, with_comma, obj,
+      [&]() { return databuff_print_key_obj(buf, buf_len, pos, key, with_comma, *obj); });
 }
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                   const bool with_comma, const void *obj)
@@ -767,6 +687,11 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
     ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%p"), key, obj);
   }
   return ret;
+}
+inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
+                                  const bool with_comma, void *obj)
+{
+  return databuff_print_key_obj(buf, buf_len, pos, key, with_comma, static_cast<const void *>(obj));
 }
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                   const bool with_comma, const volatile int64_t &obj)
@@ -850,18 +775,6 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
   return databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:%s"), key, obj ? N_TRUE : N_FALSE);
 }
 template<>
-inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
-                                  const char *key, const bool with_comma, const char *const &obj)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == obj) {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:null"), key);
-  } else {
-    ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:\"%s\""), key, obj);
-  }
-  return ret;
-}
-template<>
 inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,
                                   const bool with_comma, const char *obj)
 {
@@ -872,6 +785,12 @@ inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos
     ret = databuff_printf(buf, buf_len, pos, WITH_COMMA("%s:\"%s\""), key, obj);
   }
   return ret;
+}
+template<>
+inline int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos,
+                                  const char *key, const bool with_comma, const char *const &obj)
+{
+  return databuff_print_key_obj<char>(buf, buf_len, pos, key, with_comma, obj);
 }
 template<>
 int databuff_print_key_obj(char *buf, const int64_t buf_len, int64_t &pos, const char *key,

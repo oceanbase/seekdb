@@ -38,7 +38,6 @@
 #include "storage/tx/ob_keep_alive_ls_handler.h"
 #include "logservice/applyservice/ob_log_apply_service.h"
 #include "logservice/replayservice/ob_replay_handler.h"
-#include "logservice/replayservice/ob_replay_status.h"
 #include "logservice/localservice/ob_local_log_handler_set.h"
 #include "logservice/ob_log_handler.h"
 #include "storage/tablelock/ob_lock_table.h"
@@ -46,6 +45,8 @@
 #include "storage/tx_storage/ob_empty_shell_task.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "storage/ls/ob_freezer_define.h"
+
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {
@@ -132,11 +133,11 @@ public:
     DISALLOW_COPY_AND_ASSIGN(WRLockGuard);
   };
 public:
-  ObLS();
+  explicit ObLS(storage_io::BlockOwner &block_file);
   virtual ~ObLS();
   int init(const ObRestoreStatus &restore_status,
            const share::SCN &create_scn,
-           const palf::LSN &clog_base_lsn);
+           const wal::LSN &clog_base_lsn);
   // I am ready to work now.
   int stop();
   void wait();
@@ -150,13 +151,12 @@ public:
   { return running_state_.is_offline(); }
   bool is_stopped() const
   { return running_state_.is_stopped(); }
-  int64_t get_state_seq() const
-  { return ATOMIC_LOAD(&state_seq_); }
   int64_t get_switch_epoch() const { return ATOMIC_LOAD(&switch_epoch_); }
   ObLSTxService *get_tx_svr() { return &ls_tx_svr_; }
   ObLockTable *get_lock_table() { return &lock_table_; }
   ObTxTable *get_tx_table() { return &tx_table_; }
   ObLSWRSHandler *get_ls_wrs_handler() { return &ls_wrs_handler_; }
+  storage_io::BlockOwner &block_file() const { return block_file_; }
   ObLSTabletService *get_tablet_svr() { return &ls_tablet_svr_; }
   ObFreezer *get_freezer() { return &ls_freezer_; }
   checkpoint::ObCheckpointExecutor *get_checkpoint_executor() { return &checkpoint_executor_; }
@@ -182,8 +182,8 @@ public:
   int finish_create_ls();
 
   // create myself at disk
-  // @param[in] palf_base_info, all the info that palf needed
-  int create_ls(const palf::PalfBaseInfo &palf_base_info);
+  // @param[in] wal_base_info, all the info that wal needed
+  int create_ls(const wal::BaseInfo &wal_base_info);
   // load ls info from disk
   int load_ls();
   // remove the durable info of myself from disk.
@@ -234,7 +234,6 @@ private:
     REPLAY,
   };
 
-  void update_state_seq_();
   int stop_();
   void wait_();
   int prepare_for_safe_destroy_();
@@ -274,14 +273,14 @@ public:
     return ls_meta_.update_id_meta(service_type, limited_id, latest_scn, persist_change);
   }
   // protect in ls lock
-  int set_clog_checkpoint(const palf::LSN &clog_checkpoint_lsn,
+  int set_clog_checkpoint(const wal::LSN &clog_checkpoint_lsn,
                           const share::SCN &clog_checkpoint_scn,
                           const bool persist_change)
   {
     return ls_meta_.set_clog_checkpoint(clog_checkpoint_lsn, clog_checkpoint_scn, persist_change);
   }
   CONST_DELEGATE_WITH_RET(ls_meta_, get_clog_checkpoint_scn, share::SCN);
-  DELEGATE_WITH_RET(ls_meta_, get_clog_base_lsn, palf::LSN);
+  DELEGATE_WITH_RET(ls_meta_, get_clog_base_lsn, wal::LSN);
   CONST_DELEGATE_WITH_RET(ls_meta_, get_tablet_change_checkpoint_scn, share::SCN);
   DELEGATE_WITH_RET(ls_meta_, set_tablet_change_checkpoint_scn, int);
   int set_tablet_change_checkpoint_scn(const share::SCN &tablet_change_checkpoint_scn)
@@ -415,10 +414,10 @@ public:
   // @brief, get max decided log scn considering both apply and replay.
   // @param[out] share::SCN&, max decided log scn.
   DELEGATE_WITH_RET(log_handler_, get_max_decided_scn, int);
-  // @brief append count bytes from the buffer starting at buf to the palf handle, return the LSN and timestamp
+  // @brief append count bytes from the buffer starting at buf to the wal handle, return the LSN and timestamp
   // @param[in] const void *, the data buffer.
   // @param[in] const uint64_t, the length of data buffer.
-  // @param[in] const int64_t, the base timestamp(ns), palf will ensure that the return tiemstamp will greater
+  // @param[in] const int64_t, the base timestamp(ns), wal will ensure that the return tiemstamp will greater
   //            or equal than this field.
   // @param[in] const bool, decide this append option whether need block thread.
   // @param[int] AppendCb*, the callback of this append option, log handler will ensure that cb will be called after log has been committed
@@ -655,12 +654,14 @@ private:
   ObLSReservedSnapshotMgr reserved_snapshot_mgr_;
   ObLSResvSnapClogHandler reserved_snapshot_clog_handler_;
   ObMediumCompactionClogHandler medium_compaction_clog_handler_;
+  template <typename GetReplay, typename GetLocal, typename GetCheckpoint>
+  int register_log_handlers_(logservice::ObLogBaseType type,
+                             GetReplay get_replay, GetLocal get_local, GetCheckpoint get_checkpoint);
   int register_vector_index_log_handler_(
       logservice::ObLogBaseType type,
       data_plane::ObIVectorIndexLogHandler &handler);
-  void unregister_vector_index_log_handler_(logservice::ObLogBaseType type);
+  void unregister_log_handlers_(logservice::ObLogBaseType type);
   int register_composition_log_handler_(logservice::ObLogBaseType type);
-  void unregister_composition_log_handler_(logservice::ObLogBaseType type);
   int init_vector_idx_scheduler_();
   void stop_vector_idx_scheduler_();
   void destroy_vector_idx_scheduler_();
@@ -670,13 +671,12 @@ private:
   data_plane::ObIVectorIndexScheduler *vector_idx_scheduler_;
   common::ObTimer vector_idx_scheduler_timer_;
 private:
+  storage_io::BlockOwner &block_file_;
   bool is_inited_;
   
   // set running state of ls.
   // WARN: MUST PROTECT WITH LS LOCK.
   ObLSRunningState running_state_;
-  // protected by lock_, and change while running/disk state changed
-  int64_t state_seq_;
   uint64_t switch_epoch_;// started from 0, odd means online, even means offline
   bool is_local_append_mode_;
   ObLSMeta ls_meta_;

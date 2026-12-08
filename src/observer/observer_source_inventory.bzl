@@ -50,7 +50,7 @@ OBSERVER_UNITY_GROUPS = [
         ],
     ),
     struct(
-        name = "ob_server_dbms_job_0",
+        name = "ob_server_dbms_scheduler_0",
         language = "c++",
         srcs = [
             "src/observer/dbms_scheduler/ob_dbms_sched_job_utils.cpp",
@@ -233,7 +233,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_all_virtual_sys_task_status.cpp",
             "src/observer/virtual_table/ob_all_virtual_table_mgr.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_ddl_kv_info.cpp",
-            "src/observer/virtual_table/ob_all_virtual_ddl_sim_point_stat.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_info.cpp",
             "src/observer/virtual_table/ob_all_virtual_server.cpp",
             "src/observer/virtual_table/ob_all_virtual_local_tables.cpp",
@@ -341,7 +340,7 @@ OBSERVER_MAIN_SOURCES = [
 ]
 
 OBSERVER_RETRIEVAL_COMPOSITION_SOURCES = [
-    "src/observer/composition/retrieval/ob_das_legacy_tr_merge_iter.cpp",
+    "src/observer/composition/retrieval/text_retrieval_scan.cpp",
 ]
 
 OBSERVER_STANDALONE_SOURCES = [

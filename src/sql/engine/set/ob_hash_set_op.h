@@ -65,7 +65,6 @@ protected:
                     const common::ObIArray<ObExpr*> &dst_exprs,
                     const int64_t batch_size,
                     const ObBitVector &skip);
-  int init_mem_context();
 
 protected:
     //used by intersect and except

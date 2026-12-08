@@ -152,19 +152,16 @@ public:
   virtual ~ObSSTableCopyFinishTask();
   int init(
       const ObPhysicalCopyTaskInitParam &init_param);
+  storage_io::BlockOwner &block_file() const;
   ObPhysicalCopyCtx *get_copy_ctx() { return &copy_ctx_; }
   const ObMigrationSSTableParam *get_sstable_param() { return sstable_param_; }
   int get_next_macro_block_copy_info(
       ObITable::TableKey &copy_table_key,
       const ObCopyMacroRangeInfo *&copy_macro_range_info);
-  int check_is_iter_end(bool &is_end);
   int get_tablet_finish_task(ObTabletCopyFinishTask *&finish_task);
 
   int add_sstable(ObTableHandleV2 &table_handle);
-  int add_sstable(ObTableHandleV2 &table_handle, const int64_t last_meta_macro_seq);
-  int get_copy_macro_range_array(const common::ObArray<ObCopyMacroRangeInfo> *&macro_range_array) const;
   int64_t get_next_copy_task_id();
-  int64_t get_max_next_copy_task_id();
 
   int process();
 

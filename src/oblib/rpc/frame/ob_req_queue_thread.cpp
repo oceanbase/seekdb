@@ -38,14 +38,6 @@ ObReqQueue::~ObReqQueue()
   LOG_INFO("begin to destroy queue", K(queue_.size()));
 }
 
-void ObReqQueue::set_qhandler(ObiReqQHandler *qhandler)
-{
-  if (OB_ISNULL(qhandler)) {
-    LOG_ERROR_RET(common::OB_INVALID_ARGUMENT, "invalid argument", K(qhandler));
-  }
-  qhandler_ = qhandler;
-}
-
 bool ObReqQueue::push(ObRequest *req, int max_queue_len, bool block)
 {
   bool bret = true;

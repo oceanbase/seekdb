@@ -107,9 +107,9 @@ int ObTableInsertOp::check_need_exec_single_row()
       const ObTableInsertSpec::InsCtDefArray &ctdefs = MY_SPEC.ins_ctdefs_.at(i);
       const ObInsCtDef &ins_ctdef = *ctdefs.at(0);
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef.trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = ins_ctdef.trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = ins_ctdef.get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     }
@@ -117,45 +117,16 @@ int ObTableInsertOp::check_need_exec_single_row()
   return ret;
 }
 
-OB_INLINE int ObTableInsertOp::inner_open_with_das()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(open_table_for_each())) {
-  }
-  return ret;
-}
-
 OB_INLINE int ObTableInsertOp::open_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ins_rtdefs_.allocate_array(ctx_.get_allocator(), MY_SPEC.ins_ctdefs_.count()))) {
-  }
-  trigger_clear_exprs_.reset();
-  fk_checkers_.reset();
-  for (int64_t i = 0; OB_SUCC(ret) && i < ins_rtdefs_.count(); ++i) {
-    InsRtDefArray &rtdefs = ins_rtdefs_.at(i);
-    const ObTableInsertSpec::InsCtDefArray &ctdefs = MY_SPEC.ins_ctdefs_.at(i);
-    if (OB_FAIL(rtdefs.allocate_array(ctx_.get_allocator(), ctdefs.count()))) {
-    }
-    for (int64_t j = 0; OB_SUCC(ret) && j < rtdefs.count(); ++j) {
-      ObInsRtDef &ins_rtdef = rtdefs.at(j);
-      const ObInsCtDef &ins_ctdef = *ctdefs.at(j);
-      if (OB_FAIL(ObDMLService::init_ins_rtdef(dml_rtctx_, ins_rtdef, ins_ctdef, trigger_clear_exprs_, fk_checkers_))) {
-      }
-    }
-    if (OB_SUCC(ret) && !rtdefs.empty()) {
-      const ObInsCtDef &primary_ins_ctdef = *ctdefs.at(0);
-      ObInsRtDef &primary_ins_rtdef = rtdefs.at(0);
-      if (OB_SUCC(ret)) {
-        // This table is being accessed by DML operator, mark its table access as writing.
-        // For single value insert, nested SQL may modify its insert table, so
-        // clear the writing flag in table access before the trigger execution.
-        //see it:
-        primary_ins_rtdef.das_rtdef_.table_access_->is_writing_ = !(primary_ins_ctdef.is_single_value_);
-      }
-    }
-  }
-  return ret;
+  return open_das_tables(MY_SPEC.ins_ctdefs_, ins_rtdefs_, true,
+      [this](InsRtDefArray &rtdefs, int64_t index, const ObInsCtDef &ctdef) {
+        return ObDMLService::init_ins_rtdef(dml_rtctx_, rtdefs.at(index), ctdef, trigger_clear_exprs_, fk_checkers_);
+      },
+      [](const ObTableInsertSpec::InsCtDefArray &ctdefs, ObInsRtDef &primary_rtdef) {
+        // A single-value insert allows nested SQL to modify this table during triggers.
+        primary_rtdef.das_rtdef_.table_access_->is_writing_ = !ctdefs.at(0)->is_single_value_;
+      });
 }
 
 int ObTableInsertOp::resolve_tablet_access(const ObInsCtDef &ins_ctdef,
@@ -345,51 +316,27 @@ int ObTableInsertOp::inner_open()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(iter_end_)) {
     //do nothing
-  } else if (OB_FAIL(inner_open_with_das())) {
+  } else if (OB_FAIL(open_table_for_each())) {
   }
   return ret;
 }
 
 int ObTableInsertOp::inner_rescan()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
-  } else if (OB_UNLIKELY(iter_end_)) {
-    //do nothing
-  } else if (OB_FAIL(close_table_for_each())) {
-  } else if (OB_FAIL(open_table_for_each())) {
-  }
-  return ret;
+  return rescan_table_for_each(
+      [this]() { return close_table_for_each(); },
+      [this]() { return open_table_for_each(); });
 }
 
 int ObTableInsertOp::inner_close()
 {
   NG_TRACE(insert_close);
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(close_table_for_each())) {
-  }
-  int close_ret = ObTableModifyOp::inner_close();
-  return (OB_SUCCESS == ret) ? close_ret : ret;
+  return close_after_table_cleanup(close_table_for_each());
 }
 
 OB_INLINE int ObTableInsertOp::close_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_SUCCESS == ctx_.get_errcode()) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < ins_rtdefs_.count(); ++i) {
-      if (!ins_rtdefs_.at(i).empty()) {
-        ObInsRtDef &primary_ins_rtdef = ins_rtdefs_.at(i).at(0);
-        if (OB_NOT_NULL(primary_ins_rtdef.das_rtdef_.table_access_)) {
-          primary_ins_rtdef.das_rtdef_.table_access_->is_writing_ = false;
-        }
-      }
-    }
-  }
-  //whether it is successful or not, needs to release rtdef
-  for (int64_t i = 0; i < ins_rtdefs_.count(); ++i) {
-    ins_rtdefs_.at(i).release_array();
-  }
-  return ret;
+  return close_das_tables(ins_rtdefs_);
 }
 
 

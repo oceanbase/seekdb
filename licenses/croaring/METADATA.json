@@ -1,0 +1,16 @@
+{
+  "name": "CRoaring",
+  "version": "3.0.0",
+  "source": "https://github.com/RoaringBitmap/CRoaring/tree/v3.0.0",
+  "packaged_as": "Native static library; shared roaring.dll on Windows, all pinned to 3.0.0",
+  "license": "Apache-2.0 OR MIT",
+  "modified": "No source patch recorded",
+  "license_files": [
+    "croaring-LICENSE.txt"
+  ],
+  "redistribution": "Retain the supplied dual-license text and copyrights; no source or relink offer is required for unmodified binaries.",
+  "evidence": "deps.lock.json; bazel/third_party/targets.bzl; licenses/croaring/croaring-LICENSE.txt",
+  "shipped_in": [
+    "engine"
+  ]
+}

@@ -98,7 +98,6 @@ void ObTabletHandle::reset()
             ob_usleep(1000 * 1000);
             ob_abort();
           }
-          obj_->dec_macro_ref_cnt();
           obj_->~ObTablet();
           allocator_->free(obj_);
         } else if (OB_FAIL(t3m_->push_tablet_into_gc_queue(obj_))) {
@@ -234,33 +233,6 @@ int ObTabletTableIterator::get_mds_sstables_from_tablet(const int64_t snapshot_v
   } else if (OB_FAIL(tablet_handle_.get_obj()->inner_get_mds_sstables(table_store_iter_))) {
   }
 
-  return ret;
-}
-
-int ObTabletTableIterator::get_read_tables_from_tablet(
-    const int64_t snapshot_version,
-    const bool allow_no_ready_read,
-    const bool major_sstable_only,
-    ObIArray<ObITable *> &tables)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(refresh_read_tables_from_tablet(snapshot_version, allow_no_ready_read, major_sstable_only))) {
-  } else {
-    while(OB_SUCC(ret)) {
-      ObITable *table = nullptr;
-      if (OB_FAIL(table_store_iter_.get_next(table))) {
-          if (OB_LIKELY(OB_ITER_END == ret)) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-          STORAGE_LOG(WARN, "failed to get next table iter", K(ret), KPC(this));
-        }
-      } else if (OB_ISNULL(table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(tables.push_back(table))) {
-      }
-    }
-  }
   return ret;
 }
 

@@ -127,7 +127,7 @@ int TableAccessPlan::PartProjector::calc_part_row(ObExecContext &ctx,
                                                   ObNewRow *&part_row) const
 {
   int ret = OB_SUCCESS;
-  ObNewRow &cur_part_row = ctx.get_part_row_manager().get_part_row();
+  ObNewRow &cur_part_row = ctx.get_partition_pruning_row();
   int64_t virtual_col_size = se_virtual_column_exprs_.count();
   if (virtual_col_size <= 0) {
     cur_part_row.cells_ = input_row.cells_;
@@ -285,70 +285,48 @@ OB_DEF_DESERIALIZE(TableAccessPlan::PartProjector)
   return ret;
 }
 
+template <typename Node>
+static PartitionCalcNode *allocate_partition_node(ObIAllocator &allocator)
+{
+  void *ptr = allocator.alloc(sizeof(Node));
+  return nullptr == ptr ? nullptr : new(ptr) Node(allocator);
+}
+
+static PartitionCalcNode *allocate_partition_calc_node(
+    ObIAllocator &allocator, PartitionCalcNode::NodeType type, bool &valid_type)
+{
+  switch (type) {
+    case PartitionCalcNode::PRE_RANGE_GRAPH:
+      return allocate_partition_node<ObPLPreRangeGraphNode>(allocator);
+    case PartitionCalcNode::FUNC_VALUE:
+      return allocate_partition_node<ObPLFuncValueNode>(allocator);
+    case PartitionCalcNode::COLUMN_VALUE:
+      return allocate_partition_node<ObPLColumnValueNode>(allocator);
+    case PartitionCalcNode::LIST_VALUE:
+      return allocate_partition_node<ObPLListValueNode>(allocator);
+    case PartitionCalcNode::CALC_AND:
+      return allocate_partition_node<ObPLAndNode>(allocator);
+    case PartitionCalcNode::CALC_OR:
+      return allocate_partition_node<ObPLOrNode>(allocator);
+    case PartitionCalcNode::GATHER_STAT:
+      return allocate_partition_node<ObPLGatherStatNode>(allocator);
+    default:
+      valid_type = false;
+      return nullptr;
+  }
+}
+
 PartitionCalcNode *PartitionCalcNode::create_part_calc_node(
     ObIAllocator &allocator,
     ObIArray<PartitionCalcNode*> &calc_nodes,
     PartitionCalcNode::NodeType type)
 {
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Failed to allocate PartitionCalcNode", K(type));
   } else if (OB_SUCCESS != calc_nodes.push_back(ret_node)) {
     ret_node->~PartitionCalcNode();
@@ -365,65 +343,12 @@ int PartitionCalcNode::create_part_calc_node(common::ObIAllocator &allocator,
                                              PartitionCalcNode *&calc_node)
 {
   int ret = OB_SUCCESS;
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN("Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN("Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("Failed to allocate PartitionCalcNode", K(type));
   } else {
@@ -458,19 +383,26 @@ int ObPLAndNode::deep_copy(
 
 }
 
-int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+static int add_binary_part_calc_node(
+    PartitionCalcNode *left_node, PartitionCalcNode *right_node, PartitionCalcNode *node,
+    common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
   int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
+  if (OB_NOT_NULL(left_node) && OB_NOT_NULL(right_node)) {
+    if (OB_FAIL(SMART_CALL(left_node->add_part_calc_node(calc_nodes)))) {
+    } else if (OB_FAIL(SMART_CALL(right_node->add_part_calc_node(calc_nodes)))) {
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
+    if (OB_FAIL(calc_nodes.push_back(node))) {
     }
   }
   return ret;
+}
+
+int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+{
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLOrNode::deep_copy(
@@ -500,17 +432,7 @@ int ObPLOrNode::deep_copy(
 
 int ObPLOrNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
-    }
-  }
-  return ret;
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLPreRangeGraphNode::deep_copy(
@@ -524,7 +446,7 @@ int ObPLPreRangeGraphNode::deep_copy(
     LOG_ERROR("Allocate calc node failed", K(ret));
   } else {
     ObPLPreRangeGraphNode *node = static_cast<ObPLPreRangeGraphNode*>(other);
-    if (OB_FAIL(node->pre_range_graph_.deep_copy(pre_range_graph_))) {
+    if (OB_FAIL(node->pre_range_graph_.copy_for_execution(pre_range_graph_))) {
     }
   }
   return ret;
@@ -651,15 +573,40 @@ TableAccessShape TableAccessPlan::get_access_shape(
              : TABLE_ACCESS_MULTI_TABLET;
 }
 
+TableAccessPlan::OwnedArena::~OwnedArena()
+{
+  OB_DELETE(ObArenaAllocator, ObModIds::OB_SQL_TABLE_ACCESS_PLAN, arena_);
+}
+
+void *TableAccessPlan::OwnedArena::alloc(int64_t size)
+{
+  if (nullptr == arena_) {
+    arena_ = OB_NEW(ObArenaAllocator, ObModIds::OB_SQL_TABLE_ACCESS_PLAN,
+                    ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
+  }
+  return nullptr == arena_ ? nullptr : arena_->alloc(size);
+}
+
+void *TableAccessPlan::OwnedArena::alloc(int64_t size, const lib::ObMemAttr &attr)
+{
+  UNUSED(attr);
+  return alloc(size);
+}
+
+void TableAccessPlan::OwnedArena::reset()
+{
+  if (nullptr != arena_) {
+    arena_->reset();
+  }
+}
+
 TableAccessPlan::TableAccessPlan(const TableAccessPlan &other) :
-    inner_allocator_(ObModIds::OB_SQL_TABLE_ACCESS_PLAN),
     allocator_(inner_allocator_),
     access_meta_(inner_allocator_),
     calc_node_(NULL),
     gen_col_node_(NULL),
     subcalc_node_(NULL),
     sub_gen_col_node_(NULL),
-    part_projector_(allocator_),
     related_list_(allocator_)
 {
   *this = other;
@@ -704,52 +651,58 @@ int TableAccessPlan::assign(const TableAccessPlan &other)
     object_id_ = other.object_id_;
     check_no_partition_ = other.check_no_partition_;
     if (OB_FAIL(access_meta_.assign(other.access_meta_))) {
+    } else if ((nullptr != other.calc_node_ || nullptr != other.gen_col_node_
+                || nullptr != other.subcalc_node_ || nullptr != other.sub_gen_col_node_)
+               && OB_FAIL(ensure_calc_nodes())) {
     }
     if (OB_SUCC(ret)) {
       if (NULL != other.calc_node_) {
-        if (OB_FAIL(other.calc_node_->deep_copy(allocator_, calc_nodes_, calc_node_))) {
+        if (OB_FAIL(other.calc_node_->deep_copy(allocator_, *calc_nodes_, calc_node_))) {
          }
       }
     }
     if (OB_SUCC(ret)) {
       if (NULL != other.gen_col_node_) {
-        if (OB_FAIL(other.gen_col_node_->deep_copy(allocator_, calc_nodes_,
+        if (OB_FAIL(other.gen_col_node_->deep_copy(allocator_, *calc_nodes_,
                                                    gen_col_node_))) {
         }
       }
     }
     if (OB_SUCC(ret)) {
       if (NULL != other.subcalc_node_) {
-        if (OB_FAIL(other.subcalc_node_->deep_copy(allocator_, calc_nodes_, subcalc_node_))) {
+        if (OB_FAIL(other.subcalc_node_->deep_copy(allocator_, *calc_nodes_, subcalc_node_))) {
         }
       }
     }
     if (OB_SUCC(ret)) {
       if (NULL != other.sub_gen_col_node_) {
-        if (OB_FAIL(other.sub_gen_col_node_->deep_copy(allocator_, calc_nodes_,
+        if (OB_FAIL(other.sub_gen_col_node_->deep_copy(allocator_, *calc_nodes_,
                                                        sub_gen_col_node_))) {
         }
       }
     }
 
     if (OB_FAIL(ret)) {
-    } else if (!is_partitioned_) {
-      // do nothing
-    } else if (OB_FAIL(part_projector_.deep_copy(other.part_projector_))) {
+    } else if (nullptr != other.part_projector_) {
+      OZ(ensure_part_projector());
+      OZ(part_projector_->deep_copy(*other.part_projector_));
     }
 
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(part_hint_ids_.assign(other.part_hint_ids_))) {
     }
-    for (int64_t i = 0; OB_SUCC(ret) && i < other.vies_.count(); i++) {
-      ValueItemExpr vie;
-      OZ(other.vies_.at(i).deep_copy(allocator_, vie));
-      OZ(vies_.push_back(vie));
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < other.sub_vies_.count(); i++) {
-      ValueItemExpr vie;
-      OZ(other.sub_vies_.at(i).deep_copy(allocator_, vie));
-      OZ(sub_vies_.push_back(vie));
+    if (OB_SUCC(ret) && nullptr != other.in_values_) {
+      OZ(ensure_partition_in_values());
+      for (int64_t i = 0; OB_SUCC(ret) && i < other.in_values_->vies_.count(); i++) {
+        ValueItemExpr vie;
+        OZ(other.in_values_->vies_.at(i).deep_copy(allocator_, vie));
+        OZ(in_values_->vies_.push_back(vie));
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < other.in_values_->sub_vies_.count(); i++) {
+        ValueItemExpr vie;
+        OZ(other.in_values_->sub_vies_.at(i).deep_copy(allocator_, vie));
+        OZ(in_values_->sub_vies_.push_back(vie));
+      }
     }
     if (OB_SUCC(ret) && OB_NOT_NULL(other.se_part_expr_)) {
       OZ(other.se_part_expr_->deep_copy(allocator_, se_part_expr_));
@@ -772,6 +725,59 @@ int TableAccessPlan::assign(const TableAccessPlan &other)
   return ret;
 }
 
+int TableAccessPlan::ensure_part_projector()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == part_projector_) {
+    part_projector_ = OB_NEWx(PartProjector, &allocator_, allocator_);
+    if (nullptr == part_projector_) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+int TableAccessPlan::ensure_calc_nodes()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == calc_nodes_) {
+    calc_nodes_ = OB_NEWx(CalcNodes, &allocator_, OB_MALLOC_NORMAL_BLOCK_SIZE,
+                         ModulePageAllocator(allocator_));
+    if (nullptr == calc_nodes_) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+PartitionCalcNode *TableAccessPlan::create_calc_node(PartitionCalcNode::NodeType type)
+{
+  return OB_SUCCESS == ensure_calc_nodes()
+      ? PartitionCalcNode::create_part_calc_node(allocator_, *calc_nodes_, type)
+      : nullptr;
+}
+
+int TableAccessPlan::ensure_partition_in_values()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == in_values_) {
+    in_values_ = OB_NEWx(PartitionInValues, &allocator_, allocator_);
+    if (OB_ISNULL(in_values_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+void TableAccessPlan::reset_partition_in_values()
+{
+  if (nullptr != in_values_) {
+    in_values_->~PartitionInValues();
+    allocator_.free(in_values_);
+    in_values_ = nullptr;
+  }
+}
+
 void TableAccessPlan::reset()
 {
   inited_ = false;
@@ -790,15 +796,16 @@ void TableAccessPlan::reset()
   gen_col_node_ = NULL;
   subcalc_node_ = NULL;
   sub_gen_col_node_ = NULL;
-  for (int64_t idx = 0; idx < calc_nodes_.count(); ++idx) {
-    if (NULL != calc_nodes_.at(idx)) {
-      calc_nodes_.at(idx)->~PartitionCalcNode();
+  if (nullptr != calc_nodes_) {
+    for (int64_t idx = 0; idx < calc_nodes_->count(); ++idx) {
+      calc_nodes_->at(idx)->~PartitionCalcNode();
     }
+    calc_nodes_->~CalcNodes();
+    allocator_.free(calc_nodes_);
+    calc_nodes_ = nullptr;
   }
-  calc_nodes_.reset();
   stmt_type_ = stmt::T_NONE;
-  vies_.reset();
-  sub_vies_.reset();
+  reset_partition_in_values();
   se_part_expr_ = NULL;
   se_gen_col_expr_ = NULL;
   se_subpart_expr_ = NULL;
@@ -806,12 +813,16 @@ void TableAccessPlan::reset()
   part_hint_ids_.reset();
   part_col_type_ = ObNullType;
   related_list_.reset();
-  inner_allocator_.reset();
   part_collation_type_ = CS_TYPE_INVALID;
   subpart_col_type_ = ObNullType;
   subpart_collation_type_ = CS_TYPE_INVALID;
   is_in_hit_ = false;
-  part_projector_.reset();
+  if (nullptr != part_projector_) {
+    part_projector_->~PartProjector();
+    allocator_.free(part_projector_);
+    part_projector_ = nullptr;
+  }
+  inner_allocator_.reset();
   is_valid_range_columns_part_range_ = false;
   is_valid_range_columns_subpart_range_ = false;
   has_dynamic_exec_param_ = false;
@@ -903,6 +914,7 @@ int TableAccessPlan::init_access_plan(ObExecContext &exec_ctx,
     ret = OB_SCHEMA_ERROR;
   } else if (OB_FAIL(partition_row_desc.init())) {
   } else if (OB_FAIL(partition_row_desc.assign(row_desc))) {
+  } else if (OB_FAIL(ensure_part_projector())) {
   } else {
     if (stmt.is_insert_stmt()) {
        ret = OB_INVALID_ARGUMENT;
@@ -926,7 +938,7 @@ int TableAccessPlan::init_access_plan(ObExecContext &exec_ctx,
     if (OB_FAIL(ret)) {
     } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type_
         || PARTITION_FUNC_TYPE_LIST_COLUMNS == part_type_) {
-      if (OB_FAIL(part_projector_.init_part_projector(&exec_ctx,
+      if (OB_FAIL(part_projector_->init_part_projector(&exec_ctx,
                                                       part_raw_expr, partition_row_desc))) {
       }
     }
@@ -970,7 +982,7 @@ int TableAccessPlan::init_access_plan(ObExecContext &exec_ctx,
     } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == subpart_type_
         || PARTITION_FUNC_TYPE_LIST_COLUMNS == subpart_type_) {
       if (OB_FAIL(
-          part_projector_.init_subpart_projector(
+          part_projector_->init_subpart_projector(
               &exec_ctx,
               subpart_raw_expr,
               partition_row_desc))) {
@@ -978,7 +990,9 @@ int TableAccessPlan::init_access_plan(ObExecContext &exec_ctx,
     }
   }
   if (OB_SUCC(ret)) {
-    part_projector_.set_column_cnt(partition_row_desc.get_column_num());
+    if (nullptr != part_projector_) {
+      part_projector_->set_column_cnt(partition_row_desc.get_column_num());
+    }
     inited_ = true;
   }
   return ret;
@@ -1355,166 +1369,6 @@ int TableAccessPlan::calculate_final_tablet_accesses(ObExecContext &exec_ctx,
   return ret;
 }
 
-int TableAccessPlan::init_partition_ids_by_rowkey2(ObExecContext &exec_ctx,
-                                                   ObSQLSessionInfo &session_info,
-                                                   ObSchemaGetterGuard &schema_guard,
-                                                   uint64_t table_id)
-{
-  int ret = OB_SUCCESS;
-  ObSqlSchemaGuard sql_schema_guard;
-  LinkExecCtxGuard link_guard(session_info, exec_ctx);
-  sql_schema_guard.set_schema_guard(&schema_guard);
-  exec_ctx.set_my_session(&session_info);
-  if (OB_UNLIKELY(is_virtual_table(table_id))) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-  } else if (OB_FAIL(init_access_plan_with_rowkey(sql_schema_guard, table_id, exec_ctx))) {
-  }
-  return ret;
-}
-
-//FIXME
-int TableAccessPlan::calculate_partition_ids_by_rows2(ObSQLSessionInfo &session_info,
-                                                       ObSchemaGetterGuard &schema_guard,
-                                                       uint64_t table_id,
-                                                       ObIArray<ObNewRow> &part_rows,
-                                                       ObIArray<ObTabletID> &tablet_ids,
-                                                       ObIArray<ObObjectID> &part_ids) const
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
-  SMART_VAR(ObExecContext, exec_ctx, allocator) {
-    ObSqlSchemaGuard sql_schema_guard;
-    ObSqlCtx sql_ctx;
-    sql_ctx.schema_guard_ = &schema_guard;
-    sql_schema_guard.set_schema_guard(&schema_guard);
-    exec_ctx.set_sql_ctx(&sql_ctx);
-    exec_ctx.set_my_session(&session_info);
-    ObDASTabletMapper tablet_mapper;
-    if (OB_UNLIKELY(is_virtual_table(table_id))) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-    } else if (!is_partitioned_) {
-      ObObjectID object_id = 0;
-      ObTabletID tablet_id;
-      const ObTableSchema *table_schema = nullptr;
-      if (OB_FAIL(sql_schema_guard.get_table_schema(table_id, table_schema))) {
-      } else if (OB_FAIL(table_schema->get_tablet_and_object_id(tablet_id, object_id))) {
-      }
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < part_rows.count(); i ++) {
-          if (OB_FAIL(tablet_ids.push_back(tablet_id))) {
-          } else if (OB_FAIL(part_ids.push_back(object_id))) {
-          }
-        }
-      }
-    } else if (OB_FAIL(exec_ctx.get_das_ctx().get_das_tablet_mapper(table_id,
-                                                                    tablet_mapper,
-                                                                    &access_meta_.related_table_ids_))) {
-    } else {//TODO: copied from calc_partition_ids_by_rowkey()
-      ObSEArray<ObObjectID, 1> tmp_part_ids;
-      ObSEArray<ObTabletID, 1> tmp_tablet_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_rows.count(); ++i) {
-        tmp_part_ids.reset();
-        tmp_tablet_ids.reset(); //must reset
-        ObNewRow &part_row = part_rows.at(i);
-        if (PARTITION_LEVEL_ONE == part_level_) {
-          if (OB_FAIL(calc_partition_id_by_row(exec_ctx, tablet_mapper, part_row, tmp_tablet_ids, tmp_part_ids))) {
-          }
-        } else {
-          ObSEArray<ObObjectID, 1> tmp_part_ids2;
-          ObSEArray<ObTabletID, 1> tmp_tablet_ids2;
-          if (OB_FAIL(calc_partition_id_by_row(exec_ctx,
-                                              tablet_mapper,
-                                              part_row,
-                                              tmp_tablet_ids2,
-                                              tmp_part_ids2))) {
-          } else if (OB_FAIL(calc_partition_id_by_row(exec_ctx,
-                                                      tablet_mapper,
-                                                      part_row,
-                                                      tmp_tablet_ids,
-                                                      tmp_part_ids,
-                                                      &tmp_part_ids2))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          ObObjectID part_id;
-          ObTabletID tablet_id;
-          if (OB_UNLIKELY(tmp_tablet_ids.empty() && tmp_part_ids.empty())) {
-            part_id = OB_INVALID_PARTITION_ID;
-            tablet_id = ObTabletID::INVALID_TABLET_ID;
-          } else if (OB_UNLIKELY((tmp_tablet_ids.count() != 1) || (tmp_part_ids.count() != 1))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            part_id = tmp_part_ids.at(0);
-            tablet_id = tmp_tablet_ids.at(0);
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(tablet_ids.push_back(tablet_id))) {
-          } else if (OB_FAIL(part_ids.push_back(part_id))) {
-          }
-        }
-      }
-    }
-  }
-
-  return ret;
-}
-
-int TableAccessPlan::calculate_partition_ids_by_rowkey(ObSQLSessionInfo &session_info,
-                                                       ObSchemaGetterGuard &schema_guard,
-                                                       uint64_t table_id,
-                                                       const ObIArray<ObRowkey> &rowkeys,
-                                                       ObIArray<ObTabletID> &tablet_ids,
-                                                       ObIArray<ObObjectID> &partition_ids)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
-  SMART_VAR(ObExecContext, exec_ctx, allocator) {
-    ObSqlSchemaGuard sql_schema_guard;
-    ObSqlCtx sql_ctx;
-    sql_ctx.schema_guard_ = &schema_guard;
-    sql_schema_guard.set_schema_guard(&schema_guard);
-    exec_ctx.set_my_session(&session_info);
-    exec_ctx.set_sql_ctx(&sql_ctx);
-    ObDASTabletMapper tablet_mapper;
-    LinkExecCtxGuard link_guard(session_info, exec_ctx);
-    if (is_non_partition_optimized_ && table_id == access_meta_.ref_table_id_) {
-      tablet_mapper.set_non_partitioned_table_ids(tablet_id_, object_id_, &related_list_);
-    }
-    if (OB_FAIL(exec_ctx.get_das_ctx().get_das_tablet_mapper(
-          table_id, tablet_mapper, &access_meta_.related_table_ids_))) {
-    } else if (OB_UNLIKELY(is_virtual_table(table_id))) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-    } else if (OB_UNLIKELY(rowkeys.count() <= 0)) {
-      if (PARTITION_LEVEL_ONE == part_level_) {
-        if (OB_FAIL(get_all_part_ids(tablet_mapper, tablet_ids, partition_ids))) {
-        }
-      } else if (PARTITION_LEVEL_TWO == part_level_) {
-        ObSEArray<ObObjectID, 5> tmp_part_ids;
-        ObSEArray<ObTabletID, 5> tmp_tablet_ids;
-        if (OB_FAIL(get_all_part_ids(tablet_mapper, tmp_tablet_ids, tmp_part_ids))) {
-        } else if (OB_FAIL(get_all_part_ids(tablet_mapper,
-                                            tablet_ids,
-                                            partition_ids,
-                                            &tmp_part_ids))) {
-        } else { }
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_FAIL(init_access_plan_with_rowkey(sql_schema_guard, table_id, exec_ctx))) {
-    } else if (OB_FAIL(calc_partition_ids_by_rowkey(exec_ctx,
-                                                    tablet_mapper,
-                                                    rowkeys,
-                                                    tablet_ids,
-                                                    partition_ids))) {
-    }
-  }
-
-  return ret;
-}
-
 int TableAccessPlan::calculate_tablet_id_by_row(ObExecContext &exec_ctx,
                                                 uint64_t table_id,
                                                 const ObIArray<uint64_t> &column_ids,
@@ -1814,14 +1668,12 @@ int TableAccessPlan::calc_partition_ids_by_in_expr(ObExecContext &exec_ctx,
 {
   UNUSED(dtc_params);
   int ret = OB_SUCCESS;
-  if (vies_.count() != sub_vies_.count()) {
+  if (nullptr != in_values_ && in_values_->vies_.count() != in_values_->sub_vies_.count()) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid key/subkey count", K(vies_.count()), K(sub_vies_.count()));
-  }
-  if (OB_FAIL(ret)) {
+    LOG_WARN("invalid key/subkey count", K(in_values_->vies_.count()), K(in_values_->sub_vies_.count()));
   } else if (!is_partitioned_) {
     OZ(tablet_mapper.get_non_partition_tablet_id(tablet_ids, partition_ids));
-  } else {
+  } else if (nullptr != in_values_) {
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
     allocator.set_label("CalcByInExpr");
     ObExprCtx expr_ctx;
@@ -1844,10 +1696,10 @@ int TableAccessPlan::calc_partition_ids_by_in_expr(ObExecContext &exec_ctx,
     }
 
     //calc ObNewRow for calc partition id
-    int64_t key_expr_cnt = vies_.count();
+    int64_t key_expr_cnt = in_values_->vies_.count();
     for (int64_t value_idx = 0; OB_SUCC(ret) && value_idx < key_expr_cnt; ++value_idx) {
-      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, vies_, 1, value_idx, part_row, part_row));
-      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, sub_vies_, 1, value_idx, subpart_row, subpart_row));
+      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, in_values_->vies_, 1, value_idx, part_row, part_row));
+      OZ(se_calc_value_item_row(expr_ctx, exec_ctx, in_values_->sub_vies_, 1, value_idx, subpart_row, subpart_row));
 
       ObSEArray<ObObjectID, 5> part_ids;
       ObSEArray<ObTabletID, 5> tmp_tablet_ids;
@@ -2097,21 +1949,22 @@ int TableAccessPlan::record_in_dml_partition_info(const ObDMLStmt &stmt,
         break;
       }
 
+      OZ(ensure_partition_in_values());
       RowDesc value_row_desc;
       OZ(add_se_value_expr(value_expr->get_param_expr(pos1),
-                           value_row_desc, 0, exec_ctx, vies_));
+                           value_row_desc, 0, exec_ctx, in_values_->vies_));
       OZ(add_se_value_expr(value_expr->get_param_expr(pos2),
-                           value_row_desc, 0, exec_ctx, sub_vies_));
+                           value_row_desc, 0, exec_ctx, in_values_->sub_vies_));
     }
-    if (OB_SUCC(ret) && hit) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-        vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos1)->get_result_type().get_type();
-        vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos1)
+    if (OB_SUCC(ret) && hit && nullptr != in_values_) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < in_values_->vies_.count(); i++) {
+        in_values_->vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos1)->get_result_type().get_type();
+        in_values_->vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos1)
                                                ->get_result_type().get_collation_type();
       }
-      for (int64_t i = 0; OB_SUCC(ret) && i < sub_vies_.count(); i++) {
-        sub_vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos2)->get_result_type().get_type();
-        sub_vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos2)
+      for (int64_t i = 0; OB_SUCC(ret) && i < in_values_->sub_vies_.count(); i++) {
+        in_values_->sub_vies_.at(i).dst_type_ = op_left_expr->get_param_expr(pos2)->get_result_type().get_type();
+        in_values_->sub_vies_.at(i).dst_cs_type_ = op_left_expr->get_param_expr(pos2)
                                                    ->get_result_type().get_collation_type();
       }
     }
@@ -2442,8 +2295,7 @@ int TableAccessPlan::get_pre_range_graph_node(const ObPartitionLevel part_level,
   int ret = OB_SUCCESS;
   if (filter_exprs.empty()) {
     always_true = true;
-  } else if (OB_ISNULL(calc_node = PartitionCalcNode::create_part_calc_node(
-      allocator_, calc_nodes_, PartitionCalcNode::PRE_RANGE_GRAPH))) {
+  } else if (OB_ISNULL(calc_node = create_calc_node(PartitionCalcNode::PRE_RANGE_GRAPH))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("Allocate memory failed", K(ret));
   } else {
@@ -2538,8 +2390,7 @@ int TableAccessPlan::extract_eq_op(ObExecContext *exec_ctx,
       always_true = true_false;
     } else if (OB_FAIL(check_expr_equal(partition_expr, func_expr, equal, equal_ctx))) {
     } else if (equal) {
-      if (NULL == (calc_node = PartitionCalcNode::create_part_calc_node(
-                  allocator_, calc_nodes_, PartitionCalcNode::FUNC_VALUE))) {
+      if (NULL == (calc_node = create_calc_node(PartitionCalcNode::FUNC_VALUE))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         LOG_ERROR("Failed to create expr calc node", K(ret));
       } else {
@@ -2578,8 +2429,7 @@ int TableAccessPlan::extract_eq_op(ObExecContext *exec_ctx,
       if (!ObPreRangeGraph::can_be_extract_range(T_OP_EQ, col_expr->get_result_type(),
           col_expr->get_result_type(), c_expr->get_result_type().get_type(), true_false)) {
         always_true = true_false;
-      } else if (NULL == (calc_node = PartitionCalcNode::create_part_calc_node(
-                  allocator_, calc_nodes_, PartitionCalcNode::COLUMN_VALUE))) {
+      } else if (NULL == (calc_node = create_calc_node(PartitionCalcNode::COLUMN_VALUE))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         LOG_ERROR("Failed to create expr calc node", K(ret));
       } else {
@@ -3466,8 +3316,10 @@ int TableAccessPlan::calc_partition_ids_by_rowkey(ObExecContext &exec_ctx,
   for (int64_t i = 0; OB_SUCC(ret) && i < rowkeys.count(); ++i) {
     cur_row.cells_ = const_cast<ObObj*>(rowkeys.at(i).get_obj_ptr());
     cur_row.count_ = rowkeys.at(i).get_obj_cnt();
-    if (OB_FAIL(part_projector_.calc_part_row(exec_ctx, cur_row, part_row))
-        || OB_ISNULL(part_row)) {
+    if (OB_ISNULL(part_projector_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(part_projector_->calc_part_row(exec_ctx, cur_row, part_row))
+               || OB_ISNULL(part_row)) {
       ret = COVER_SUCC(OB_ERR_UNEXPECTED);
     } else if (PARTITION_LEVEL_ONE == part_level_) {
       if (OB_FAIL(calc_partition_id_by_row(exec_ctx, tablet_mapper, *part_row, tablet_ids, part_ids))) {
@@ -3504,7 +3356,12 @@ int TableAccessPlan::calc_partition_id_by_row(ObExecContext &exec_ctx,
   if (NULL == part_ids) {
     if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type_
        || PARTITION_FUNC_TYPE_LIST_COLUMNS == part_type_) {
-      part_projector_.project_part_row(PARTITION_LEVEL_ONE, row);
+      if (nullptr != part_projector_) {
+        part_projector_->project_part_row(PARTITION_LEVEL_ONE, row);
+      } else {
+        row.projector_ = nullptr;
+        row.projector_size_ = 0;
+      }
       ObObjectID partition_id = OB_INVALID_ID;
       ObTabletID tablet_id(ObTabletID::INVALID_TABLET_ID);
       OZ(tablet_mapper.get_tablet_and_object_id(PARTITION_LEVEL_ONE, OB_INVALID_ID,
@@ -3519,7 +3376,12 @@ int TableAccessPlan::calc_partition_id_by_row(ObExecContext &exec_ctx,
       OZ(se_part_expr_->eval(exec_ctx, row, func_result));
     }
   } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == subpart_type_ || PARTITION_FUNC_TYPE_LIST_COLUMNS == subpart_type_) {
-    part_projector_.project_part_row(PARTITION_LEVEL_TWO, row);
+    if (nullptr != part_projector_) {
+      part_projector_->project_part_row(PARTITION_LEVEL_TWO, row);
+    } else {
+      row.projector_ = nullptr;
+      row.projector_size_ = 0;
+    }
     for (int64_t idx = 0; OB_SUCC(ret) && idx < part_ids->count(); ++idx) {
       ObObjectID partition_id = OB_INVALID_ID;
       ObTabletID tablet_id(ObTabletID::INVALID_TABLET_ID);
@@ -3613,8 +3475,7 @@ int TableAccessPlan::add_and_node(
    r_node = (NULL == l_node) ? r_node : l_node;
   } else {
     ObPLAndNode *and_node = NULL;
-    if (NULL == (and_node = static_cast<ObPLAndNode*>(PartitionCalcNode::create_part_calc_node(
-                    allocator_, calc_nodes_, PartitionCalcNode::CALC_AND)))) {
+    if (NULL == (and_node = static_cast<ObPLAndNode*>(create_calc_node(PartitionCalcNode::CALC_AND)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("Failed to allocate part calc node", K(ret));
     } else {
@@ -3637,8 +3498,7 @@ int TableAccessPlan::add_or_node(
     r_node = l_node;
   } else {
     ObPLOrNode *or_node = NULL;
-    if (NULL == (or_node = static_cast<ObPLOrNode*>(PartitionCalcNode::create_part_calc_node(
-                 allocator_, calc_nodes_, PartitionCalcNode::CALC_OR)))) {
+    if (NULL == (or_node = static_cast<ObPLOrNode*>(create_calc_node(PartitionCalcNode::CALC_OR)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("Failed to allocate part calc node", K(ret));
     } else {
@@ -3860,23 +3720,28 @@ OB_DEF_DESERIALIZE(ObPLAndNode)
   bool has_child = false;
   BASE_DESER(PartitionCalcNode);
   OB_UNIS_DECODE(has_child);
-  if (has_child) {
+  if (OB_SUCC(ret) && has_child) {
     NodeType left_child_type = INVALID;
     NodeType right_child_type = INVALID;
     OB_UNIS_DECODE(left_child_type);
     OB_UNIS_DECODE(right_child_type);
-    PartitionCalcNode *left_child = NULL;
-    PartitionCalcNode *right_child = NULL;
-    if (OB_FAIL(create_part_calc_node(allocator_, left_child_type, left_child))) {
-    } else if (OB_FAIL(create_part_calc_node(allocator_, right_child_type, right_child))) {
-    } else if (OB_FAIL(left_child->deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(right_child->deserialize(buf, data_len, pos))) {
-    } else {
-      left_node_ = left_child;
-      right_node_ = right_child;
-    }
+    OZ(create_part_calc_node(allocator_, left_child_type, left_node_));
+    OZ(create_part_calc_node(allocator_, right_child_type, right_node_));
+    OZ(left_node_->deserialize(buf, data_len, pos));
+    OZ(right_node_->deserialize(buf, data_len, pos));
   }
   return ret;
+}
+
+void ObPLAndNode::destroy_tree()
+{
+  if (nullptr != left_node_) {
+    left_node_->destroy_tree();
+  }
+  if (nullptr != right_node_) {
+    right_node_->destroy_tree();
+  }
+  this->~ObPLAndNode();
 }
 
 OB_DEF_SERIALIZE(ObPLOrNode)
@@ -3928,23 +3793,28 @@ OB_DEF_DESERIALIZE(ObPLOrNode)
   bool has_child = false;
   BASE_DESER(PartitionCalcNode);
   OB_UNIS_DECODE(has_child);
-  if (has_child) {
+  if (OB_SUCC(ret) && has_child) {
     NodeType left_child_type = INVALID;
     NodeType right_child_type = INVALID;
     OB_UNIS_DECODE(left_child_type);
     OB_UNIS_DECODE(right_child_type);
-    PartitionCalcNode *left_child = NULL;
-    PartitionCalcNode *right_child = NULL;
-    if (OB_FAIL(create_part_calc_node(allocator_, left_child_type, left_child))) {
-    } else if (OB_FAIL(create_part_calc_node(allocator_, right_child_type, right_child))) {
-    } else if (OB_FAIL(left_child->deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(right_child->deserialize(buf, data_len, pos))) {
-    } else {
-      left_node_ = left_child;
-      right_node_ = right_child;
-    }
+    OZ(create_part_calc_node(allocator_, left_child_type, left_node_));
+    OZ(create_part_calc_node(allocator_, right_child_type, right_node_));
+    OZ(left_node_->deserialize(buf, data_len, pos));
+    OZ(right_node_->deserialize(buf, data_len, pos));
   }
   return ret;
+}
+
+void ObPLOrNode::destroy_tree()
+{
+  if (nullptr != left_node_) {
+    left_node_->destroy_tree();
+  }
+  if (nullptr != right_node_) {
+    right_node_->destroy_tree();
+  }
+  this->~ObPLOrNode();
 }
 OB_SERIALIZE_MEMBER(ObPLFuncValueNode::ParamValuePair, param_idx_, obj_value_);
 OB_SERIALIZE_MEMBER(PartitionCalcNode, node_type_);
@@ -4179,6 +4049,7 @@ int ValueItemExpr::deep_copy(ObIAllocator &allocator, ValueItemExpr &dst) const
 OB_DEF_SERIALIZE(TableAccessPlan)
 {
   int ret = OB_SUCCESS;
+  const bool has_projector = nullptr != part_projector_;
   bool has_part_expr = (se_part_expr_ != NULL);
   bool has_subpart_expr = (se_subpart_expr_ != NULL);
   bool has_calc_node = (calc_node_ != NULL);
@@ -4196,8 +4067,11 @@ OB_DEF_SERIALIZE(TableAccessPlan)
               subpart_type_,
               has_part_expr,
               has_subpart_expr,
-              part_projector_,
+              has_projector,
               inited_);
+  if (has_projector) {
+    OB_UNIS_ENCODE(*part_projector_);
+  }
   if (OB_SUCC(ret)) {
     LST_DO_CODE(OB_UNIS_ENCODE,
                 part_get_all_,
@@ -4244,13 +4118,15 @@ OB_DEF_SERIALIZE(TableAccessPlan)
   if (has_subpart_expr) { OB_UNIS_ENCODE(*se_subpart_expr_); }
   if (has_gen_col_expr) { OB_UNIS_ENCODE(*se_gen_col_expr_)}
   if (has_sub_gen_col_expr) { OB_UNIS_ENCODE(*se_sub_gen_col_expr_)}
-  OB_UNIS_ENCODE(vies_.count());
-  for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-    OZ(vies_.at(i).serialize(buf, buf_len, pos));
+  const int64_t vie_count = nullptr == in_values_ ? 0 : in_values_->vies_.count();
+  OB_UNIS_ENCODE(vie_count);
+  for (int64_t i = 0; OB_SUCC(ret) && i < vie_count; i++) {
+    OZ(in_values_->vies_.at(i).serialize(buf, buf_len, pos));
   }
-  OB_UNIS_ENCODE(sub_vies_.count());
-  for (int64_t i = 0; OB_SUCC(ret) && i < vies_.count(); i++) {
-    OZ(sub_vies_.at(i).serialize(buf, buf_len, pos));
+  const int64_t sub_vie_count = nullptr == in_values_ ? 0 : in_values_->sub_vies_.count();
+  OB_UNIS_ENCODE(sub_vie_count);
+  for (int64_t i = 0; OB_SUCC(ret) && i < sub_vie_count; i++) {
+    OZ(in_values_->sub_vies_.at(i).serialize(buf, buf_len, pos));
   }
   if (OB_SUCC(ret)) {
     OB_UNIS_ENCODE(part_hint_ids_.count());
@@ -4284,6 +4160,7 @@ OB_DEF_SERIALIZE(TableAccessPlan)
 OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
 {
   int64_t len = 0;
+  const bool has_projector = nullptr != part_projector_;
   bool has_part_expr = (se_part_expr_ != NULL);
   bool has_subpart_expr = (se_subpart_expr_ != NULL);
   bool has_calc_node = (calc_node_ != NULL);
@@ -4301,7 +4178,7 @@ OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
               subpart_type_,
               has_part_expr,
               has_subpart_expr,
-              part_projector_,
+              has_projector,
               inited_,
               part_get_all_,
               subpart_get_all_,
@@ -4312,6 +4189,9 @@ OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
               has_gen_col_node,
               has_subcalc_node,
               has_sub_gen_col_node);
+  if (has_projector) {
+    OB_UNIS_ADD_LEN(*part_projector_);
+  }
   if (has_calc_node) {
     OB_UNIS_ADD_LEN(calc_node_->node_type_);
     len += calc_node_->get_serialize_size();
@@ -4334,13 +4214,15 @@ OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
   if (has_subpart_expr) { OB_UNIS_ADD_LEN(*se_subpart_expr_); }
   if (has_gen_col_expr) { OB_UNIS_ADD_LEN(*se_gen_col_expr_); }
   if (has_sub_gen_col_expr) { OB_UNIS_ADD_LEN(*se_sub_gen_col_expr_); }
-  OB_UNIS_ADD_LEN(vies_.count());
-  for (int64_t i = 0; i < vies_.count(); i++) {
-    len += vies_.at(i).get_serialize_size();
+  const int64_t vie_count = nullptr == in_values_ ? 0 : in_values_->vies_.count();
+  OB_UNIS_ADD_LEN(vie_count);
+  for (int64_t i = 0; i < vie_count; i++) {
+    len += in_values_->vies_.at(i).get_serialize_size();
   }
-  OB_UNIS_ADD_LEN(sub_vies_.count());
-  for (int64_t i = 0; i < vies_.count(); i++) {
-    len += sub_vies_.at(i).get_serialize_size();
+  const int64_t sub_vie_count = nullptr == in_values_ ? 0 : in_values_->sub_vies_.count();
+  OB_UNIS_ADD_LEN(sub_vie_count);
+  for (int64_t i = 0; i < sub_vie_count; i++) {
+    len += in_values_->sub_vies_.at(i).get_serialize_size();
   }
   OB_UNIS_ADD_LEN(part_hint_ids_.count());
   for (int64_t i = 0; i < part_hint_ids_.count(); i++) {
@@ -4367,9 +4249,36 @@ OB_DEF_SERIALIZE_SIZE(TableAccessPlan)
   return len;
 }
 
+int TableAccessPlan::deserialize_calc_node(const char *buf, int64_t data_len, int64_t &pos,
+                                           PartitionCalcNode *&node)
+{
+  int ret = ensure_calc_nodes();
+  PartitionCalcNode::NodeType type = PartitionCalcNode::INVALID;
+  PartitionCalcNode *root = nullptr;
+  OB_UNIS_DECODE(type);
+  OZ(PartitionCalcNode::create_part_calc_node(allocator_, type, root));
+  OZ(root->deserialize(buf, data_len, pos));
+  if (OB_SUCC(ret)) {
+    const int64_t registered = calc_nodes_->count();
+    if (OB_FAIL(root->add_part_calc_node(*calc_nodes_))) {
+      while (calc_nodes_->count() > registered) {
+        calc_nodes_->pop_back();
+      }
+    } else {
+      node = root;
+    }
+  }
+  if (OB_FAIL(ret) && nullptr != root) {
+    root->destroy_tree();
+  }
+  return ret;
+}
+
 OB_DEF_DESERIALIZE(TableAccessPlan)
 {
   int ret = OB_SUCCESS;
+  reset();
+  bool has_projector = false;
   bool has_part_expr = false;
   bool has_subpart_expr = false;
   bool has_gen_col_expr = false;
@@ -4387,8 +4296,12 @@ OB_DEF_DESERIALIZE(TableAccessPlan)
               subpart_type_,
               has_part_expr,
               has_subpart_expr,
-              part_projector_,
+              has_projector,
               inited_);
+  if (OB_SUCC(ret) && has_projector) {
+    OZ(ensure_part_projector());
+    OB_UNIS_DECODE(*part_projector_);
+  }
   if (OB_SUCC(ret)) {
     LST_DO_CODE(OB_UNIS_DECODE,
                 part_get_all_,
@@ -4401,46 +4314,17 @@ OB_DEF_DESERIALIZE(TableAccessPlan)
                 has_subcalc_node,
                 has_sub_gen_col_node);
   }
-  if (OB_SUCC(ret)) {
-    calc_nodes_.reset();
-    if (has_calc_node) {
-      PartitionCalcNode::NodeType calc_node_type = PartitionCalcNode::INVALID;
-      OB_UNIS_DECODE(calc_node_type);
-      if (OB_FAIL(PartitionCalcNode::create_part_calc_node(allocator_, calc_node_type, calc_node_))) {
-      } else if (OB_FAIL(calc_node_->deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(calc_node_->add_part_calc_node(calc_nodes_))) {
-      }
-    }
+  if (OB_SUCC(ret) && has_calc_node) {
+    OZ(deserialize_calc_node(buf, data_len, pos, calc_node_));
   }
-  if (OB_SUCC(ret)) {
-    if (has_gen_col_node) {
-      PartitionCalcNode::NodeType gen_col_node_type = PartitionCalcNode::INVALID;
-      OB_UNIS_DECODE(gen_col_node_type);
-      if (OB_FAIL(PartitionCalcNode::create_part_calc_node(allocator_, gen_col_node_type, gen_col_node_))) {
-      } else if (OB_FAIL(gen_col_node_->deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(gen_col_node_->add_part_calc_node(calc_nodes_))) {
-      }
-    }
+  if (OB_SUCC(ret) && has_gen_col_node) {
+    OZ(deserialize_calc_node(buf, data_len, pos, gen_col_node_));
   }
-  if (OB_SUCC(ret)) {
-    if (has_subcalc_node) {
-      PartitionCalcNode::NodeType subcalc_node_type = PartitionCalcNode::INVALID;
-      OB_UNIS_DECODE(subcalc_node_type);
-      if (OB_FAIL(PartitionCalcNode::create_part_calc_node(allocator_, subcalc_node_type, subcalc_node_))) {
-      } else if (OB_FAIL(subcalc_node_->deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(subcalc_node_->add_part_calc_node(calc_nodes_))) {
-      }
-    }
+  if (OB_SUCC(ret) && has_subcalc_node) {
+    OZ(deserialize_calc_node(buf, data_len, pos, subcalc_node_));
   }
-  if (OB_SUCC(ret)) {
-    if (has_sub_gen_col_node) {
-      PartitionCalcNode::NodeType sub_gen_node_type = PartitionCalcNode::INVALID;
-      OB_UNIS_DECODE(sub_gen_node_type);
-      if (OB_FAIL(PartitionCalcNode::create_part_calc_node(allocator_, sub_gen_node_type, sub_gen_col_node_))) {
-      } else if (OB_FAIL(sub_gen_col_node_->deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(sub_gen_col_node_->add_part_calc_node(calc_nodes_))) {
-      }
-    }
+  if (OB_SUCC(ret) && has_sub_gen_col_node) {
+    OZ(deserialize_calc_node(buf, data_len, pos, sub_gen_col_node_));
   }
   OB_UNIS_DECODE(has_gen_col_expr);
   OB_UNIS_DECODE(has_sub_gen_col_expr);
@@ -4469,19 +4353,26 @@ OB_DEF_DESERIALIZE(TableAccessPlan)
       OX(se_sub_gen_col_expr_ = new(mem)ObTempExpr(allocator_));
       OB_UNIS_DECODE(*se_sub_gen_col_expr_);
     }
+    reset_partition_in_values();
     int64_t vie_count = 0;
     OB_UNIS_DECODE(vie_count);
+    if (OB_SUCC(ret) && vie_count > 0) {
+      OZ(ensure_partition_in_values());
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < vie_count; i++) {
       ValueItemExpr vie;
       OZ(vie.deserialize(allocator_, buf, data_len, pos));
-      OZ(vies_.push_back(vie));
+      OZ(in_values_->vies_.push_back(vie));
     }
     int64_t sub_vie_count = 0;
     OB_UNIS_DECODE(sub_vie_count);
+    if (OB_SUCC(ret) && sub_vie_count > 0) {
+      OZ(ensure_partition_in_values());
+    }
     for (int64_t i = 0; OB_SUCC(ret) && i < sub_vie_count; i++) {
       ValueItemExpr vie;
       OZ(vie.deserialize(allocator_, buf, data_len, pos));
-      OZ(sub_vies_.push_back(vie));
+      OZ(in_values_->sub_vies_.push_back(vie));
     }
   }
   if (OB_SUCC(ret)) {
@@ -4918,8 +4809,7 @@ int TableAccessPlan::get_list_value_node(const ObPartitionLevel part_level,
     ret = OB_ERR_UNEXPECTED;
   } else if (filter_exprs.empty()) {
     always_true = true;
-  } else if (OB_ISNULL(calc_node = PartitionCalcNode::create_part_calc_node(
-      allocator_, calc_nodes_, PartitionCalcNode::LIST_VALUE))) {
+  } else if (OB_ISNULL(calc_node = create_calc_node(PartitionCalcNode::LIST_VALUE))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("Allocate memory failed", K(ret));
   } else if (OB_FAIL(row_desc.init())) {
@@ -5080,8 +4970,7 @@ int TableAccessPlan::try_get_gather_stat_partition_info(
             l_expr->get_partition_id_calc_type() == CALC_IGNORE_SUB_PART &&
             l_expr->get_ref_table_id() == ref_table_id &&
             r_expr->is_const_expr()) {
-          if (OB_ISNULL(calc_node = PartitionCalcNode::create_part_calc_node(allocator_, calc_nodes_,
-                                                                             PartitionCalcNode::GATHER_STAT))) {
+          if (OB_ISNULL(calc_node = create_calc_node(PartitionCalcNode::GATHER_STAT))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
             LOG_ERROR("Allocate memory failed", K(ret));
           } else {
@@ -5093,8 +4982,7 @@ int TableAccessPlan::try_get_gather_stat_partition_info(
                    l_expr->get_partition_id_calc_type() == CALC_NORMAL &&
                    l_expr->get_ref_table_id() == ref_table_id &&
                    r_expr->is_const_expr()) {
-          if (OB_ISNULL(subcalc_node = PartitionCalcNode::create_part_calc_node(allocator_, calc_nodes_,
-                                                                             PartitionCalcNode::GATHER_STAT))) {
+          if (OB_ISNULL(subcalc_node = create_calc_node(PartitionCalcNode::GATHER_STAT))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
             LOG_ERROR("Allocate memory failed", K(ret));
           } else {

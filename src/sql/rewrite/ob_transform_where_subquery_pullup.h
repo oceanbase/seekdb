@@ -186,10 +186,6 @@ struct SingleSetParam {
   int wrap_case_when_for_select_expr(SingleSetParam& param,
                                      ObIArray<ObRawExpr *> &select_exprs);
 
-  int wrap_case_when(ObSelectStmt &child_stmt,
-                    ObRawExpr *not_null_column,
-                    ObRawExpr *&expr);                                                       
-
   int pull_up_semi_info(ObDMLStmt* stmt,
                         ObSelectStmt* subquery);
 

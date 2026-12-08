@@ -190,28 +190,6 @@ private:
 };
 
 
-#ifdef ERRSIM
-//set current errsim module in code snippet and set last errsim module when guard destructor
-class ErrsimModuleGuard final
-{
-public:
-  ErrsimModuleGuard(ObErrsimModuleType::TYPE type)
-  {
-    last_type_ = THIS_WORKER.get_module_type().type_;
-    ObErrsimModuleType curr_type(type);
-    THIS_WORKER.set_module_type(curr_type);
-  }
-
-  ~ErrsimModuleGuard()
-  {
-    ObErrsimModuleType curr_type(last_type_);
-    THIS_WORKER.set_module_type(curr_type);
-  }
-
-private:
-  ObErrsimModuleType::TYPE last_type_;
-};
-#endif
 
 struct ObExtraRpcHeader {
   OB_UNIS_VERSION(1);
@@ -243,9 +221,6 @@ public:
   ObRuntimeContext()
       : log_reduction_mode_(LogReductionMode::NONE)
   {}
-#ifdef ERRSIM
-  ObErrsimModuleType module_type_;
-#endif
   LogReductionMode log_reduction_mode_;
 };
 

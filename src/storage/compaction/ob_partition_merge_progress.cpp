@@ -314,9 +314,6 @@ int ObPartitionMergeProgress::diagnose_progress(ObDiagnoseTabletCompProgress &in
 {
   int ret = OB_SUCCESS;
   int64_t update_threshold = UPDATE_INTERVAL * NORMAL_UPDATE_PARAM;
-#ifdef ERRSIM
-  update_threshold = 100;
-#endif
   if (ObTimeUtility::fast_current_time() - latest_update_ts_ > update_threshold) {
     input_progress.is_suspect_abormal_ = true;
   }

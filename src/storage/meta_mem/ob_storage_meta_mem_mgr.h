@@ -180,10 +180,11 @@ private:
   static const int64_t DEFAULT_TABLET_CNT_PER_GB = 20000;
 
 private:
-  explicit ObStorageMetaMemMgr();
+  explicit ObStorageMetaMemMgr(storage_io::BlockOwner &block_file);
 public:
   ~ObStorageMetaMemMgr();
-  static int server_module_new(ObStorageMetaMemMgr *&meta_mem_mgr);
+  static int server_module_new(storage_io::BlockOwner &block_file, ObStorageMetaMemMgr *&meta_mem_mgr);
+  storage_io::BlockOwner &block_file() const { return block_file_; }
 
   int init();
   int start();
@@ -247,11 +248,6 @@ public:
       const WashTabletPriority &priority,
       const ObTabletMapKey &key,
       ObTabletHandle &handle);
-  int get_tablet_with_filter(
-    const WashTabletPriority &priority,
-    const ObTabletMapKey &key,
-    ObITabletFilterOp &op,
-    ObTabletHandle &handle);
   int build_tablet_handle_for_mds_scan(
       ObTablet *tablet,
       ObTabletHandle &tablet_handle);
@@ -264,7 +260,6 @@ public:
       ObTabletHandle &handle,
       const bool force_alloc_new = false);
 
-  int check_allow_tablet_gc(const ObTabletID &tablet_id, bool &allow);
   int get_tablet_buffer_infos(ObIArray<ObTabletBufferInfo> &buffer_infos);
   int get_tablet_addr(const ObTabletMapKey &key, ObMetaDiskAddr &addr);
   int has_tablet(const ObTabletMapKey &key, bool &is_exist);
@@ -275,8 +270,9 @@ public:
       const ObTabletMapKey &key,
       const ObMetaDiskAddr &old_addr,
       const ObMetaDiskAddr &new_addr,
-      const ObTabletPoolType &pool_type = ObTabletPoolType::TP_MAX,
-      const bool set_pool = false /* whether to set tablet pool */);
+      const ObTabletPoolType &pool_type,
+      const bool set_pool,
+      const std::shared_ptr<TabletBlockGroup> &block_group);
   int compare_and_swap_tablet(
       const ObTabletMapKey &key,
       const ObTabletHandle &old_handle,
@@ -286,7 +282,6 @@ public:
   int try_wash_tablet(const std::type_info &type_info, void *&obj);
   int get_meta_mem_status(common::ObIArray<ObStorageMetaMemStatus> &info) const;
 
-  int get_tablet_pointer_initial_state(const ObTabletMapKey &key, bool &initial_state);
   int get_tablet_resident_info(
       const ObTabletMapKey &key,
       ObTabletResidentInfo &info);
@@ -294,7 +289,6 @@ public:
   common::ObIAllocator &get_meta_cache_io_allocator() { return meta_cache_io_allocator_; }
   OB_INLINE int64_t get_total_tablet_cnt() const { return tablet_map_.count(); }
 
-  int has_meta_wait_gc(bool &is_wait);
   int dump_tablet_info();
   int release_memtable_and_mds_table_for_ls_offline(const ObTabletMapKey &key);
   OB_INLINE share::ObIResourceLimitCalculatorHandler * get_t3m_limit_calculator() { return &t3m_limit_calculator_; }
@@ -480,6 +474,7 @@ private:
   common::SpinRWLock wash_lock_;
   TryWashTabletFunc wash_func_;
   ObBucketLock bucket_lock_;
+  storage_io::BlockOwner &block_file_;
   ObFullTabletCreator full_tablet_creator_;
   ObTabletPointerMap tablet_map_;
   ObFlyingTabletPointerMap flying_tablet_map_;

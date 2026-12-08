@@ -358,13 +358,15 @@ impl LogicalDiff {
     }
 }
 
+fn try_copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, std::collections::TryReserveError> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(bytes.len())?;
+    output.extend_from_slice(bytes);
+    Ok(output)
+}
+
 fn owned_bytes(bytes: &[u8]) -> Result<Vec<u8>, DeltaError> {
-    let mut owned = Vec::new();
-    owned
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| DeltaError::Allocation)?;
-    owned.extend_from_slice(bytes);
-    Ok(owned)
+    try_copy_bytes(bytes).map_err(|_| DeltaError::Allocation)
 }
 
 fn varint_size(mut value: u64) -> usize {

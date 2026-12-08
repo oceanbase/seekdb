@@ -22,7 +22,6 @@
 #endif
 
 #ifdef __APPLE__
-#include <pthread.h>
 #include <errno.h>
 #include <sys/time.h>
 #include <unordered_map>

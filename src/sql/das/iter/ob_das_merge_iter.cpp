@@ -28,42 +28,13 @@ namespace sql
 
 int MergeStoreRows::init(common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(store_rows_ =
-      static_cast<LastDASStoreRow*>(allocator.alloc(max_size_ * sizeof(LastDASStoreRow))))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    for (int64_t i = 0; i < max_size_; i++) {
-      new (store_rows_ + i) LastDASStoreRow(allocator);
-      store_rows_[i].reuse_ = true;
-    }
-  }
-
-  return ret;
+  return LastDASStoreRow::init_rows(allocator, max_size_, store_rows_);
 }
 
 int MergeStoreRows::save(bool is_vectorized, int64_t size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size > max_size_) || OB_ISNULL(store_rows_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (is_vectorized) {
-      ObEvalCtx::BatchInfoScopeGuard batch_info_guard(*eval_ctx_);
-      batch_info_guard.set_batch_size(size);
-      for (int64_t i = 0; OB_SUCC(ret) && i < size; i++) {
-        batch_info_guard.set_batch_idx(i);
-        if (OB_FAIL(store_rows_[i].save_store_row(*exprs_, *eval_ctx_))) {
-        }
-      }
-    } else if (OB_FAIL(store_rows_[0].save_store_row(*exprs_, *eval_ctx_))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    cur_idx_ = 0;
-    saved_size_ = size;
-  }
-  return ret;
+  return LastDASStoreRow::save_rows(store_rows_, max_size_, exprs_, eval_ctx_, is_vectorized,
+                                    size, cur_idx_, saved_size_);
 }
 
 int MergeStoreRows::to_expr(bool is_vectorized, int64_t size)
@@ -126,12 +97,7 @@ void MergeStoreRows::reuse()
 
 void MergeStoreRows::reset()
 {
-  if (OB_NOT_NULL(store_rows_)) {
-    for (int64_t i = 0; i < max_size_; i++) {
-      store_rows_[i].~LastDASStoreRow();
-    }
-    store_rows_ = nullptr;
-  }
+  LastDASStoreRow::destroy_rows(store_rows_, max_size_);
   exprs_ = nullptr;
   eval_ctx_ = nullptr;
   group_id_idx_ = OB_INVALID_INDEX;
@@ -262,8 +228,6 @@ int ObDASMergeIter::inner_init(ObDASIterParam &param)
     ref_table_id_ = merge_param.ref_table_id_;
     should_scan_index_ = merge_param.should_scan_index_;
     is_vectorized_ = merge_param.is_vectorized_;
-    iter_alloc_ = new (iter_alloc_buf_) common::ObArenaAllocator();
-    iter_alloc_->set_attr(ObMemAttr("ScanDASCtx"));
     das_ref_ = new (das_ref_buf_) ObDASRef(*eval_ctx_, *exec_ctx_);
     das_ref_->set_mem_attr(ObMemAttr("ScanDASCtx"));
     das_ref_->set_expr_frame_info(merge_param.frame_info_);
@@ -280,11 +244,6 @@ int ObDASMergeIter::inner_init(ObDASIterParam &param)
         ret = OB_INVALID_ARGUMENT;
       }
     }
-    if (OB_SUCC(ret)) {
-      if (OB_NOT_NULL(exec_ctx_->get_my_session())) {
-        is_diagnosis_enabled_ = exec_ctx_->get_my_session()->is_diagnosis_enabled();
-      }
-    }
   }
 
   return ret;
@@ -294,12 +253,14 @@ int ObDASMergeIter::inner_reuse()
 {
   int ret = OB_SUCCESS;
   seq_task_idx_ = OB_INVALID_INDEX;
-  for (int64_t i = 0; i < merge_store_rows_arr_.count(); i++) {
-    merge_store_rows_arr_.at(i).reset();
-  }
-  merge_store_rows_arr_.reuse();
-  if (OB_NOT_NULL(iter_alloc_)) {
-    iter_alloc_->reset_remain_one_page();
+  if (OB_NOT_NULL(sort_merge_state_)) {
+    for (int64_t i = 0; i < sort_merge_state_->rows_.count(); ++i) {
+      sort_merge_state_->rows_.at(i).reset();
+    }
+    sort_merge_state_->rows_.reuse();
+    sort_merge_state_->states_.reuse();
+    sort_merge_state_->allocator_.reset_remain_one_page();
+    need_prepare_sort_merge_info_ = true;
   }
   if (OB_NOT_NULL(das_ref_)) {
     if (OB_FAIL(das_ref_->close_all_task())) {
@@ -307,21 +268,19 @@ int ObDASMergeIter::inner_reuse()
     das_ref_->reuse();
   }
   das_tasks_arr_.reuse();
-  merge_state_arr_.reuse();
   return ret;
 }
 
 int ObDASMergeIter::inner_release()
 {
   int ret = OB_SUCCESS;
-  for (int64_t i = 0; i < merge_store_rows_arr_.count(); i++) {
-    merge_store_rows_arr_.at(i).reset();
-  }
-  merge_store_rows_arr_.reset();
-  if (OB_NOT_NULL(iter_alloc_)) {
-    iter_alloc_->reset();
-    iter_alloc_->~ObArenaAllocator();
-    iter_alloc_ = nullptr;
+  if (OB_NOT_NULL(sort_merge_state_)) {
+    for (int64_t i = 0; i < sort_merge_state_->rows_.count(); ++i) {
+      sort_merge_state_->rows_.at(i).reset();
+    }
+    sort_merge_state_->~SortMergeState();
+    exec_ctx_->get_allocator().free(sort_merge_state_);
+    sort_merge_state_ = nullptr;
   }
   if (OB_NOT_NULL(das_ref_)) {
     if (OB_FAIL(das_ref_->close_all_task())) {
@@ -331,7 +290,6 @@ int ObDASMergeIter::inner_release()
     das_ref_ = nullptr;
   }
   das_tasks_arr_.reset();
-  merge_state_arr_.reset();
   return ret;
 }
 
@@ -451,14 +409,6 @@ int ObDASMergeIter::get_next_seq_row()
         scan_op->get_scan_param().need_update_tablet_param_ = false;
 
         if (OB_SUCC(ret)) {
-          if (is_diagnosis_enabled_) {
-            if (OB_FAIL(scan_op->get_output_result_iter()->get_diagnosis_info(&diagnosis_mgr_))) {
-              ret = OB_ERR_UNEXPECTED;
-            }
-          }
-        }
-        
-        if (OB_SUCC(ret)) {
           got_row = true;
         } else if (OB_ITER_END == ret) {
           ++seq_task_idx_;
@@ -505,14 +455,6 @@ int ObDASMergeIter::get_next_seq_rows(int64_t &count, int64_t capacity)
           ret = scan_op->get_output_result_iter()->get_next_rows(count, capacity);
           scan_op->get_scan_param().need_update_tablet_param_ = false;
 
-          if (OB_SUCC(ret)) {
-            if (is_diagnosis_enabled_) {
-              if (OB_FAIL(scan_op->get_output_result_iter()->get_diagnosis_info(&diagnosis_mgr_))) {
-                ret = OB_ERR_UNEXPECTED;
-              }
-            }
-          }
-          
           if (OB_ITER_END == ret && count > 0) {
             ret = OB_SUCCESS;
           }
@@ -547,23 +489,23 @@ int ObDASMergeIter::get_next_sorted_row()
   if (OB_FAIL(prepare_sort_merge_info())) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < das_tasks_arr_.count(); i++) {
-    if (!merge_state_arr_[i].das_task_iter_end_) {
-      if (!merge_state_arr_[i].row_store_have_data_) {
+    if (!sort_merge_state_->states_[i].das_task_iter_end_) {
+      if (!sort_merge_state_->states_[i].row_store_have_data_) {
         clear_evaluated_flag();
         ObDASScanOp *scan_op = DAS_SCAN_OP(das_tasks_arr_[i]);
         if (OB_ISNULL(scan_op)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (FALSE_IT(scan_op->get_scan_param().need_update_tablet_param_ = true)) {
         } else if (OB_SUCC(scan_op->get_output_result_iter()->get_next_row())) {
-          if (OB_FAIL(merge_store_rows_arr_[i].save(false, 1))) {
+          if (OB_FAIL(sort_merge_state_->rows_[i].save(false, 1))) {
           } else {
-            merge_state_arr_[i].row_store_have_data_ = true;
+            sort_merge_state_->states_[i].row_store_have_data_ = true;
             if (OB_FAIL(compare(i, output_idx))) {
             }
           }
         } else if (OB_ITER_END == ret) {
           ret = OB_SUCCESS;
-          merge_state_arr_[i].das_task_iter_end_ = true;
+          sort_merge_state_->states_[i].das_task_iter_end_ = true;
         } else {
         }
       } else if (OB_FAIL(compare(i, output_idx))) {
@@ -581,10 +523,10 @@ int ObDASMergeIter::get_next_sorted_row()
         }
       }
       if (OB_SUCC(ret)) {
-        ret = merge_store_rows_arr_[output_idx].to_expr(false, 1);
+        ret = sort_merge_state_->rows_[output_idx].to_expr(false, 1);
       }
       if (OB_SUCC(ret)) {
-        merge_state_arr_[output_idx].row_store_have_data_ = merge_store_rows_arr_[output_idx].have_data();
+        sort_merge_state_->states_[output_idx].row_store_have_data_ = sort_merge_state_->rows_[output_idx].have_data();
       } else {
       }
     }
@@ -614,8 +556,8 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
     if (OB_FAIL(prepare_sort_merge_info())) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < das_tasks_arr_.count(); i++) {
-      if (!merge_state_arr_[i].das_task_iter_end_) {
-        if (!merge_state_arr_[i].row_store_have_data_) {
+      if (!sort_merge_state_->states_[i].das_task_iter_end_) {
+        if (!sort_merge_state_->states_[i].row_store_have_data_) {
           clear_evaluated_flag();
           ObDASScanOp *scan_op = DAS_SCAN_OP(das_tasks_arr_[i]);
           if (OB_ISNULL(scan_op)) {
@@ -629,15 +571,15 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
               ret = OB_SUCCESS;
             }
             if (OB_SUCC(ret)) {
-              if (OB_FAIL(merge_store_rows_arr_[i].save(true, count))) {
+              if (OB_FAIL(sort_merge_state_->rows_[i].save(true, count))) {
               } else {
-                merge_state_arr_[i].row_store_have_data_ = true;
+                sort_merge_state_->states_[i].row_store_have_data_ = true;
                 if (OB_FAIL(compare(i, output_idx))) {
                 }
               }
             } else if (OB_ITER_END == ret) {
               ret = OB_SUCCESS;
-              merge_state_arr_[i].das_task_iter_end_ = true;
+              sort_merge_state_->states_[i].das_task_iter_end_ = true;
             } else {
             }
           }
@@ -658,14 +600,14 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
           if (OB_FAIL(update_output_tablet_id(das_tasks_arr_[output_idx]))) {
           }
         }
-        MergeStoreRows &store_rows = merge_store_rows_arr_.at(output_idx);
+        MergeStoreRows &store_rows = sort_merge_state_->rows_.at(output_idx);
         int64_t ret_count = used_for_keep_order_ ? 1 : std::min(store_rows.row_cnt_with_cur_group_idx(), capacity);
         if (OB_SUCC(ret)) {
           ret = store_rows.to_expr(true, ret_count);
         }
         if (OB_SUCC(ret)) {
           count = ret_count;
-          merge_state_arr_[output_idx].row_store_have_data_ = merge_store_rows_arr_[output_idx].have_data();
+          sort_merge_state_->states_[output_idx].row_store_have_data_ = sort_merge_state_->rows_[output_idx].have_data();
         } else {
         }
       }
@@ -677,43 +619,47 @@ int ObDASMergeIter::get_next_sorted_rows(int64_t &count, int64_t capacity)
 int ObDASMergeIter::prepare_sort_merge_info()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(need_prepare_sort_merge_info_)) {
-    if (das_tasks_arr_.count() > 0) {
-      // init merge state for each das task
-      if (merge_state_arr_.empty()) {
-        if (OB_FAIL(merge_state_arr_.reserve(das_tasks_arr_.count()))) {
+  if (OB_UNLIKELY(need_prepare_sort_merge_info_) && !das_tasks_arr_.empty()) {
+    if (OB_ISNULL(sort_merge_state_) &&
+        OB_ISNULL(sort_merge_state_ = OB_NEWx(SortMergeState, &exec_ctx_->get_allocator()))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      auto &states = sort_merge_state_->states_;
+      auto &rows = sort_merge_state_->rows_;
+      const int64_t task_count = das_tasks_arr_.count();
+      if (states.count() != task_count || rows.count() != task_count) {
+        for (int64_t i = 0; i < rows.count(); ++i) {
+          rows.at(i).reset();
+        }
+        states.reuse();
+        rows.reuse();
+        if (OB_FAIL(states.reserve(task_count))) {
+        } else if (OB_FAIL(rows.reserve(task_count))) {
         } else {
-          for (int64_t i = 0; OB_SUCC(ret) && i < das_tasks_arr_.count(); i++) {
-            if (OB_FAIL(merge_state_arr_.push_back(MergeState()))) {
+          for (int64_t i = 0; OB_SUCC(ret) && i < task_count; ++i) {
+            if (OB_FAIL(states.push_back(MergeState()))) {
+            } else if (OB_FAIL(rows.push_back(MergeStoreRows(output_, eval_ctx_, group_id_idx_, max_size_)))) {
+            } else if (OB_FAIL(rows.at(i).init(sort_merge_state_->allocator_))) {
             }
           }
+        }
+        if (OB_FAIL(ret)) {
+          for (int64_t i = 0; i < rows.count(); ++i) {
+            rows.at(i).reset();
+          }
+          states.reuse();
+          rows.reuse();
         }
       } else {
-        for (int64_t i = 0; i < merge_state_arr_.count(); i++) {
-          merge_state_arr_.at(i).reuse();
-        }
-      }
-
-      if (OB_SUCC(ret)) {
-        // init store rows for each das task
-        if (merge_store_rows_arr_.empty()) {
-          if (OB_FAIL(merge_store_rows_arr_.reserve(das_tasks_arr_.count()))) {
-          } else {
-            for (int64_t i = 0; OB_SUCC(ret) && i < das_tasks_arr_.count(); i++) {
-              if (OB_FAIL(merge_store_rows_arr_.push_back(
-                  MergeStoreRows(output_, eval_ctx_, group_id_idx_, max_size_)))) {
-              } else if (OB_FAIL(merge_store_rows_arr_.at(i).init(*iter_alloc_))) {
-              }
-            }
-          }
-        } else {
-          for (int64_t i = 0; i < merge_store_rows_arr_.count(); i++) {
-            merge_store_rows_arr_.at(i).reuse();
-          }
+        for (int64_t i = 0; i < task_count; ++i) {
+          states.at(i).reuse();
+          rows.at(i).reuse();
         }
       }
     }
-    need_prepare_sort_merge_info_ = false;
+    if (OB_SUCC(ret)) {
+      need_prepare_sort_merge_info_ = false;
+    }
   }
   return ret;
 }
@@ -728,8 +674,8 @@ int ObDASMergeIter::compare(int64_t cur_idx, int64_t &output_idx)
   if (OB_INVALID_INDEX == output_idx) {
     output_idx = cur_idx;
   } else {
-    const ObDatum *cur_datums = merge_store_rows_arr_[cur_idx].cur_datums();
-    const ObDatum *output_datums = merge_store_rows_arr_[output_idx].cur_datums();
+    const ObDatum *cur_datums = sort_merge_state_->rows_[cur_idx].cur_datums();
+    const ObDatum *output_datums = sort_merge_state_->rows_[output_idx].cur_datums();
     if (nullptr != group_id_expr_) {
       int64_t cur_group_idx = ObNewRange::get_group_idx(cur_datums[group_id_idx_].get_int());
       int64_t output_group_idx = ObNewRange::get_group_idx(output_datums[group_id_idx_].get_int());

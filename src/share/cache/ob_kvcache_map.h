@@ -127,7 +127,6 @@ private:
   bool is_inited_;
   ObMalloc bucket_allocator_;
   ObLfFIFOAllocator node_allocator_;
-  int64_t bucket_start_pos_;
   int64_t bucket_num_;
   int64_t bucket_size_;
   Bucket *buckets_;

@@ -35,7 +35,7 @@ public:
   void reset();
   virtual void reuse() override;
   virtual int init(const ObITableReadInfo *table_read_info) override;
-  virtual int reserve(const blocksstable::ObMicroBlockDesc &micro_block_desc,
+  virtual int reserve(const blocksstable::ObMicroBlockData &expanded_block,
                       bool &reserve_succ_flag,
                       const int64_t level = 0) override;
   virtual int add(const blocksstable::ObMicroBlockDesc &micro_block_desc, const bool reserve_succ_flag) override;
@@ -46,7 +46,7 @@ protected:
   void inner_update_rest();
   virtual void calculate_base_percentage(const int64_t cache_memory_limit);
   virtual int do_reserve_kvpair(
-      const blocksstable::ObMicroBlockDesc &micro_block_desc,
+      const blocksstable::ObMicroBlockData &expanded_block,
       int64_t &kvpair_size);
   virtual int do_put_kvpair(
       const blocksstable::ObMicroBlockDesc &micro_block_desc,
@@ -80,7 +80,7 @@ public:
 protected:
   virtual void calculate_base_percentage(const int64_t memory_limit) override;
   virtual int do_reserve_kvpair(
-      const blocksstable::ObMicroBlockDesc &micro_block_desc,
+      const blocksstable::ObMicroBlockData &expanded_block,
       int64_t &kvpair_size) override;
   virtual int do_put_kvpair(
       const blocksstable::ObMicroBlockDesc &micro_block_desc,

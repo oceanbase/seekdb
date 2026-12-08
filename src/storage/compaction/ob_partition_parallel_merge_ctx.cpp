@@ -245,20 +245,6 @@ int ObParallelMergeCtx::init_parallel_major_merge(compaction::ObBasicTabletMerge
   return ret;
 }
 
-#ifdef ERRSIM
-void errsim_set_prallel_cnt(const int64_t parallel_merge_cnt, int64_t &concurrent_cnt)
-{
-  // The negative value injected at EN_FORCE_PARALLEL_MINI_MERGE selects the
-  // parallel degree of mini merge.
-  int ret = OB_SUCCESS;
-  ret = OB_E(EventTable::EN_FORCE_PARALLEL_MINI_MERGE) ret;
-  if (OB_FAIL(ret)) {
-    concurrent_cnt = MIN(-ret, parallel_merge_cnt);
-    ret = OB_SUCCESS;
-    STORAGE_LOG(INFO, "ERRSIM EN_FORCE_PARALLEL_MINI_MERGE, force set parallel degree for mini merge", K(concurrent_cnt));
-  }    
-}
-#endif
 
 int ObParallelMergeCtx::init_parallel_mini_merge(compaction::ObBasicTabletMergeCtx &merge_ctx)
 {
@@ -283,11 +269,6 @@ int ObParallelMergeCtx::init_parallel_mini_merge(compaction::ObBasicTabletMergeC
         (total_bytes + MINI_PARALLEL_BASE_MEM - 1) / MINI_PARALLEL_BASE_MEM,
         concurrent_cnt_);
 
-#ifdef ERRSIM
-  if (concurrent_cnt_ <= 1) {
-    (void )errsim_set_prallel_cnt(PARALLEL_MERGE_TARGET_TASK_CNT, concurrent_cnt_);
-  }
-#endif
 
 
     ObArray<ObStoreRange> store_ranges;
@@ -436,7 +417,7 @@ int ObParallelMergeCtx::get_concurrent_cnt(
   } else if (0 == tablet_size) {
     concurrent_cnt = 1;
   } else {
-    const int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+    const int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
     if (((macro_block_cnt * macro_block_size + tablet_size - 1) / tablet_size) <= max_merge_thread) {
       concurrent_cnt = (macro_block_cnt * macro_block_size + tablet_size - 1) /
                        tablet_size;

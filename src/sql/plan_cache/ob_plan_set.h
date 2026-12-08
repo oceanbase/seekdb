@@ -164,7 +164,7 @@ public:
       : alloc_(common::ObNewModIds::OB_SQL_PLAN_CACHE),
         plan_cache_value_(NULL),
         type_(type),
-        params_info_(ObWrapperAllocator(alloc_)),
+        params_info_(sizeof(ObParamInfo), ObWrapperAllocator(alloc_)),
         ref_lock_(common::ObLatchIds::PLAN_SET_LOCK),
         stmt_type_(stmt::T_NONE),
         fetch_cur_time_(false),
@@ -186,9 +186,7 @@ public:
   int match_params_info(const ParamStore *params,
                         ObPlanCacheCtx &pc_ctx,
                         bool &is_same);
-  int match_params_info(const common::Ob2DArray<ObParamInfo,
-                        common::OB_MALLOC_BIG_BLOCK_SIZE,
-                        common::ObWrapperAllocator, false> &infos,
+  int match_params_info(const common::ObIArray<ObParamInfo> &infos,
                         const ObPlanCacheCtx &pc_ctx,
                         bool &is_same);
   bool can_skip_params_match();
@@ -222,12 +220,6 @@ public:
                            const ObPlanCacheObject &cache_obj,
                            common::ObIAllocator* pc_alloc_);
   virtual bool is_sql_planset() = 0;
-/*  static int check_array_bind_same_bool_param(*/
-               //const Ob2DArray<ObParamInfo,
-                                 //OB_MALLOC_BIG_BLOCK_SIZE,
-                                 //ObWrapperAllocator, false> &param_infos,
-               //const ParamStore & param_store,
-               /*bool &same_bool_param);*/
   inline bool is_multi_stmt_plan() const { return !multi_stmt_rowkey_pos_.empty(); }
   int remove_cache_obj_entry(const ObCacheObjID obj_id);
 
@@ -271,8 +263,7 @@ protected:
   common::ObArenaAllocator alloc_;
   ObPlanCacheValue *plan_cache_value_;
   ObPlanSetType type_;
-  common::Ob2DArray<ObParamInfo, common::OB_MALLOC_BIG_BLOCK_SIZE,
-                    common::ObWrapperAllocator, false> params_info_;
+  common::ObSEArray<ObParamInfo, 2, common::ObWrapperAllocator> params_info_;
   common::SpinRWLock ref_lock_;
   stmt::StmtType stmt_type_;
   bool fetch_cur_time_;
@@ -300,10 +291,7 @@ class ObSqlPlanSet : public ObPlanSet
 public:
   ObSqlPlanSet()
     : ObPlanSet(PST_SQL_CRSR),
-      is_all_non_partition_(true),
-      table_access_plans_(alloc_),
       array_binding_plan_(),
-      local_plans_(),
       direct_local_plan_(NULL),
       dist_plans_(),
       need_try_plan_(0),
@@ -374,11 +362,8 @@ private:
   int64_t get_local_plan_mem_size();
 
 private:
-  bool is_all_non_partition_; // Determine whether all tables corresponding to this plan are non-partitioned tables
-  TableAccessPlanArray table_access_plans_;
   //used for array binding, only local plan
   ObPhysicalPlan *array_binding_plan_;
-  common::ObSEArray<ObPhysicalPlan *, 4> local_plans_; 
   // for directly get plan
   ObPhysicalPlan *direct_local_plan_;
   ObDistPlans dist_plans_;
@@ -386,7 +371,6 @@ private:
   // The common characteristic of the above special scenarios is that the table access in the plan_set cache is inconsistent with the table access within the plan,
   // Must get table access from the plan to calculate physical partition address
   int64_t need_try_plan_;
-  ObSEArray<int64_t, 4> part_param_idxs_;
   // Whether it contains a virtual table, if it contains a virtual table, do not perform the optimization of directly obtaining the local plan
   bool is_contain_virtual_table_;
   // px parallelism is greater than 1

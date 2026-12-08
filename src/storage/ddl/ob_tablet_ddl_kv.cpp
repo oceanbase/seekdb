@@ -643,6 +643,7 @@ int ObDDLMemtable::init(
           && OB_FAIL(ddl_table_iter.get_boundary_table(false/*is_last*/, first_ddl_sstable))) {
       } else if (OB_FAIL(block_meta_tree_.init(tablet, table_key, ddl_start_scn, data_format_version, storage_schema, static_cast<ObSSTable *>(first_ddl_sstable)))) {
       } else if (OB_FAIL(init_sstable_param(*storage_schema, table_key, ddl_start_scn, sstable_param))) {
+      } else if (FALSE_IT(bind_block_file(tablet.block_file()))) {
       } else if (OB_FAIL(ObSSTable::init(sstable_param, &allocator))) {
       } else {
         ddl_kv_type_ = ddl_kv_type;
@@ -666,18 +667,6 @@ void ObDDLMemtable::set_scn_range(
 {
   key_.scn_range_.start_scn_ = start_scn;
   key_.scn_range_.end_scn_ = end_scn;
-}
-
-int ObDDLMemtable::init_ddl_index_iterator(const blocksstable::ObStorageDatumUtils *datum_utils,
-                                           const bool is_reverse_scan,
-                                           blocksstable::ObDDLIndexBlockRowIterator *ddl_kv_index_iter)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(datum_utils) || OB_UNLIKELY(!datum_utils->is_valid()) || OB_ISNULL(ddl_kv_index_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ddl_kv_index_iter->set_iter_param(datum_utils, is_reverse_scan, &block_meta_tree_))) {
-  }
-  return ret;
 }
 
 ObDDLKV::ObDDLKV()
@@ -877,15 +866,9 @@ int ObDDLKV::set_macro_block(
     const bool can_freeze)
 {
   int ret = OB_SUCCESS;
-  const int64_t MAX_DDL_BLOCK_COUNT = 10LL * 10LL * 1024LL * 1024LL * 1024LL / OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t MAX_DDL_BLOCK_COUNT = 10LL * 10LL * 1024LL * 1024LL * 1024LL / OB_DEFAULT_MACRO_BLOCK_SIZE;
   const int64_t MEMORY_LIMIT = 50 * 1024 * 1024; // 50M
   int64_t freeze_block_count = MAX_DDL_BLOCK_COUNT;
-#ifdef ERRSIM
-  if (0 != ::oceanbase::common::errsim_config().errsim_max_ddl_block_count.load()) {
-    freeze_block_count = ::oceanbase::common::errsim_config().errsim_max_ddl_block_count.load();
-    LOG_INFO("ddl set macro block count", K(freeze_block_count));
-  }
-#endif
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!macro_block.is_valid() || data_format_version <= 0 || snapshot_version <= 0)) {
@@ -900,7 +883,7 @@ int ObDDLKV::set_macro_block(
     } else if (OB_TMP_FAIL(runtime->get_server_log_disk_size(log_disk_size))) {
     } else {
       const int64_t log_allowed_block_count =
-          log_disk_size * 0.2 / OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+          log_disk_size * 0.2 / OB_DEFAULT_MACRO_BLOCK_SIZE;
       if (log_allowed_block_count <= 0) {
         tmp_ret = OB_INVALID_ARGUMENT;
         LOG_WARN("invalid macro block count by log disk size", K(tmp_ret),
@@ -1188,12 +1171,6 @@ void ObDDLKV::set_allow_freeze(const bool allow_freeze)
   }
 }
 
-int ObDDLKV::get_frozen_schema_version(int64_t &schema_version) const
-{
-  UNUSED(schema_version);
-  return OB_NOT_SUPPORTED;
-}
-
 bool ObDDLKV::can_be_minor_merged()
 {
   return false;
@@ -1238,16 +1215,6 @@ int ObDDLKV::get(
 {
   UNUSEDx(param, context, rowkey);
   row_iter = nullptr;
-  return OB_NOT_SUPPORTED;
-}
-
-int ObDDLKV::get(
-    const ObTableIterParam &param,
-    ObTableAccessContext &context,
-    const ObDatumRowkey &rowkey,
-    ObDatumRow &row)
-{
-  UNUSEDx(param, context, rowkey, row);
   return OB_NOT_SUPPORTED;
 }
 
@@ -1306,31 +1273,4 @@ int64_t ObDDLKV::get_row_count() const
     }
   }
   return row_count;
-}
-
-int ObDDLKV::get_block_count_and_row_count(
-    int64_t &macro_block_count,
-    int64_t &micro_block_count,
-    int64_t &row_count) const
-{
-  int ret = OB_SUCCESS;
-  macro_block_count = 0;
-  micro_block_count = 0;
-  row_count = 0;
-  if (OB_UNLIKELY(IS_NOT_INIT)) {
-    ret = OB_NOT_INIT;
-  } else {
-    TCRLockGuard guard(lock_);
-    ObSSTableMetaHandle sst_meta_hdl;
-    for (int64_t i = 0; OB_SUCC(ret) && i < ddl_memtables_.count(); ++i) {
-      ObDDLMemtable *ddl_memtable = ddl_memtables_.at(i);
-      if (OB_FAIL(ddl_memtable->get_meta(sst_meta_hdl))) {
-      } else {
-        macro_block_count += sst_meta_hdl.get_sstable_meta().get_data_macro_block_count();
-        micro_block_count += sst_meta_hdl.get_sstable_meta().get_data_micro_block_count();
-        row_count += sst_meta_hdl.get_sstable_meta().get_row_count();
-      }
-    }
-  }
-  return ret;
 }

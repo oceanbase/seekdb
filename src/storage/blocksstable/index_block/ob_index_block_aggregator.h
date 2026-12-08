@@ -18,15 +18,13 @@
 #define OCEANBASE_BLOCKSSTABLE_OB_INDEX_BLOCK_AGGREGATOR_
 
 #include "storage/access/ob_table_param.h"
-#include "ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "ob_index_block_row_struct.h"
 
 namespace oceanbase
 {
 namespace blocksstable
 {
-class ObIMicroBlockWriter;
-class ObIDatumIter;
 
 
 struct ObSkipIndexDatumAttr
@@ -84,7 +82,6 @@ public:
   virtual void reset() = 0;
   virtual void reuse();
   virtual int eval(const ObStorageDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr) = 0;
-  virtual int eval(ObIDatumIter &datum_iter) = 0;
   virtual int get_result(const ObStorageDatum *&result) = 0;
   VIRTUAL_TO_STRING_KV(
       K_(col_desc),
@@ -97,6 +94,7 @@ public:
   inline const ObColDesc &get_col_desc() const { return col_desc_; }
 protected:
   int inner_init(const ObColDesc &col_desc, ObStorageDatum &result);
+  int get_min_max_result(const bool data_evaluated, const ObStorageDatum *&result);
   int copy_agg_datum_for_min_max(const ObDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr);
   static int copy_inrow_string_prefix(
       const ObDatum &orig_datum,
@@ -129,7 +127,6 @@ public:
   void reset() override { new (this) ObColNullCountAggregator(); }
   void reuse() override;
   int eval(const ObStorageDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr) override;
-  int eval(ObIDatumIter &datum_iter) override;
   int get_result(const ObStorageDatum *&result) override;
 private:
   int64_t null_count_;
@@ -150,7 +147,6 @@ public:
   void reset() override { new (this) ObColMaxAggregator(); }
   void reuse() override;
   int eval(const ObStorageDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr) override;
-  int eval(ObIDatumIter &datum_iter) override;
   int get_result(const ObStorageDatum *&result) override;
 private:
   int cmp_with_prefix(
@@ -179,7 +175,6 @@ public:
   void reset() override { new (this) ObColMinAggregator(); }
   void reuse() override;
   int eval(const ObStorageDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr) override;
-  int eval(ObIDatumIter &datum_iter) override;
   int get_result(const ObStorageDatum *&result) override;
 private:
   int cmp_with_prefix(
@@ -208,7 +203,6 @@ public:
   void reset() override { new (this) ObColSumAggregator(); }
   void reuse() override;
   int eval(const ObStorageDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr) override;
-  int eval(ObIDatumIter &datum_iter) override;
   int get_result(const ObStorageDatum *&result) override;
 private:
   // eval
@@ -228,28 +222,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObColSumAggregator);
 };
 
-template <typename T, int64_t MAX_COUNT, int64_t BLOCK_SIZE>
-class ObPodFix2dArray;
-class ObEncodingHashTable;
-
-struct ObMicroDataPreAggParam
-{
-  ObMicroDataPreAggParam() { reset(); }
-  void reset() { memset(this, 0, sizeof(*this)); }
-  bool use_encoding_ht() const { return is_pax_encoding_ && nullptr != encoding_ht_; }
-  bool is_all_null_column() const { OB_ASSERT(nullptr != col_datums_); return null_cnt_ == col_datums_->count(); }
-  TO_STRING_KV(KP_(col_datums), KP_(encoding_ht), K_(null_cnt), K_(min_integer), K_(max_integer),
-      K_(is_integer_aggregated), K_(is_pax_encoding));
-
-  const ObPodFix2dArray<ObDatum, 1 << 20, common::OB_MALLOC_NORMAL_BLOCK_SIZE> *col_datums_;
-  const ObEncodingHashTable *encoding_ht_;
-  uint64_t null_cnt_;
-  uint64_t min_integer_;
-  uint64_t max_integer_;
-  bool is_integer_aggregated_;
-  bool is_pax_encoding_;
-};
-
 class ObIMultiColAggregator
 {
 public:
@@ -264,8 +236,6 @@ public:
   virtual void reuse();
   // agg from raw data row
   virtual int eval(const ObDatumRow &data_row) = 0;
-  // agg from micro block writer
-  virtual int eval(const ObIMicroBlockWriter &data_micro_writer) = 0;
   // agg from aggregated row
   virtual int eval(const ObSkipIndexAggResult &agg_row) = 0;
   // agg from serialized agg row
@@ -298,7 +268,6 @@ public:
   virtual void reset() override;
   virtual void reuse() override;
   virtual int eval(const ObDatumRow &data_row) override;
-  virtual int eval(const ObIMicroBlockWriter &data_micro_writer) override;
   virtual int eval(const ObSkipIndexAggResult &agg_row) override;
   virtual int eval(ObAggRowReader &agg_row_reader) override;
 private:
@@ -388,19 +357,7 @@ public:
   virtual ~ObSkipIndexDataAggregator() {}
 
   int eval(const ObDatumRow &datum_row);
-  int eval(const ObIMicroBlockWriter &data_micro_writer);
 private:
-  bool can_agg_with_dict(const ObSkipIndexColType idx_type)
-  {
-    return ObSkipIndexColType::SK_IDX_MIN == idx_type || ObSkipIndexColType::SK_IDX_MAX == idx_type;
-  }
-  bool can_use_pre_agg_integer(const ObSkipIndexColMeta &col_meta);
-  int do_col_agg_with_pre_agg_integer(
-      const int64_t agg_idx,
-      const ObSkipIndexColMeta &col_meta,
-      const ObMicroDataPreAggParam &agg_param);
-  template<typename IterParamType>
-  int do_col_agg(const int64_t agg_idx, const IterParamType &iter_param);
   DISALLOW_COPY_AND_ASSIGN(ObSkipIndexDataAggregator);
 };
 
@@ -456,7 +413,6 @@ public:
   int init(const ObDataStoreDesc &store_desc, ObIAllocator &allocator);
   int eval(const ObIndexBlockRowDesc &row_desc);
   int get_index_agg_result(ObIndexBlockRowDesc &row_desc);
-  int get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info, ObIAllocator &allocator);
   inline bool need_data_aggregate() const { return need_data_aggregate_ && !has_reused_null_agg_in_this_micro_block_; };
   inline int64_t get_max_agg_size() { return skip_index_aggregator_.get_max_agg_size(); }
   inline int64_t get_row_count() const { return aggregate_info_.row_count_; }

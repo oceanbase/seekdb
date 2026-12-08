@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <pthread.h>
 #include "lib/ob_define.h"
 #include "lib/stat/ob_latch_define.h"
 #include "lib/lock/ob_latch.h"
@@ -62,6 +61,13 @@ private:
   DISALLOW_COPY_AND_ASSIGN(SpinRWLock);
 };
 
+inline void release_spin_lock_guard(SpinRWLock &lock, int &ret_)
+{
+  if (OB_LIKELY(OB_SUCCESS == ret_) && OB_UNLIKELY(OB_SUCCESS != (ret_ = lock.unlock()))) {
+    COMMON_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
+  }
+}
+
 class SpinRLockGuard
 {
 public:
@@ -72,14 +78,7 @@ public:
       COMMON_LOG_RET(WARN, ret_, "Fail to read lock, ", K_(ret));
     }
   }
-  ~SpinRLockGuard()
-  {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-        COMMON_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
-      }
-    }
-  }
+  ~SpinRLockGuard() { release_spin_lock_guard(lock_, ret_); }
   inline int get_ret() const { return ret_; }
 private:
   SpinRWLock &lock_;
@@ -129,14 +128,7 @@ public:
       COMMON_LOG_RET(WARN, ret_, "Fail to write lock, ", K_(ret));
     }
   }
-  ~SpinWLockGuard()
-  {
-    if (OB_LIKELY(OB_SUCCESS == ret_)) {
-      if (OB_UNLIKELY(OB_SUCCESS != (ret_ = lock_.unlock()))) {
-        COMMON_LOG_RET(WARN, ret_, "Fail to unlock, ", K_(ret));
-      }
-    }
-  }
+  ~SpinWLockGuard() { release_spin_lock_guard(lock_, ret_); }
   inline int get_ret() const { return ret_; }
 private:
   SpinRWLock &lock_;

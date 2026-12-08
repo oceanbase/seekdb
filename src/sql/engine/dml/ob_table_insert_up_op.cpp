@@ -109,15 +109,15 @@ int ObTableInsertUpOp::check_need_exec_single_row()
     const ObUpdCtDef *upd_ctdef = insert_up_ctdef->upd_ctdef_;
     if (OB_NOT_NULL(ins_ctdef) && OB_NOT_NULL(upd_ctdef)) {
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = ins_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = ins_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = upd_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = upd_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     } else {
@@ -126,12 +126,6 @@ int ObTableInsertUpOp::check_need_exec_single_row()
   }
   return ret;
 }
-
-ObDasParallelType ObTableInsertUpOp::check_das_parallel_type()
-{
-  return DAS_SERIALIZATION;
-}
-
 
 int ObTableInsertUpOp::inner_open()
 {
@@ -191,13 +185,6 @@ int ObTableInsertUpOp::inner_open_with_das()
      mem_attr.label_ = "SqlInsUpUpd";
      upd_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
      upd_rtctx_.das_ref_.set_mem_attr(mem_attr);
-     ObDasParallelType type = ObTableModifyOp::check_das_parallel_type();
-     if (DAS_SERIALIZATION != type) {
-       type = DAS_BLOCKING_PARALLEL;
-       LOG_TRACE("this sql use das parallel submit for insert_up", K(check_das_parallel_type()));
-     }
-     upd_rtctx_.das_ref_.get_das_parallel_ctx().set_das_parallel_type(type);
-     upd_rtctx_.das_ref_.get_das_parallel_ctx().set_das_dop(ctx_.get_das_ctx().get_real_das_dop());
   }
   return ret;
 }
@@ -397,13 +384,13 @@ int ObTableInsertUpOp::do_insert_up_cache()
       } else if (OB_FAIL(upd_old_row->to_expr(get_primary_table_upd_old_row(), eval_ctx_))) {
       } else if (ins_ctdef.is_primary_index_
                  && OB_FAIL(TriggerHandle::init_param_new_row(get_eval_ctx(),
-                                                              ins_ctdef.trig_ctdef_,
+                                                              ins_ctdef.get_trigger_ctdef(),
                                                               ins_rtdef.trig_rtdef_))) {
         // Conflicting row update here also needs to re-execute before insert row trigger
       } else if (ins_ctdef.is_primary_index_
                  && OB_FAIL(TriggerHandle::do_handle_before_row(*this,
                                                                 ins_ctdef.das_base_ctdef_,
-                                                                ins_ctdef.trig_ctdef_,
+                                                                ins_ctdef.get_trigger_ctdef(),
                                                                 ins_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(ObDMLService::process_update_row(upd_ctdef, upd_rtdef, is_skipped, *this))) {
       } else if (upd_ctdef.is_table_without_pk_ &&
@@ -914,11 +901,8 @@ int ObTableInsertUpOp::load_batch_insert_up_rows(bool &is_iter_end,
   int row_count = 0;
   bool is_first_insert_row = true;
   NG_TRACE_TIMES(2, insert_up_start_load_row);
-  int64_t default_row_store_mem_limit = OB_DEFAULT_INSERT_UP_MEMORY_LIMIT;
+  const int64_t default_row_store_mem_limit = OB_DEFAULT_INSERT_UP_MEMORY_LIMIT;
   int64_t simulate_batch_count = - EVENT_CALL(EventTable::EN_TABLE_INSERT_UP_BATCH_ROW_COUNT);
-  if (upd_rtctx_.das_ref_.get_parallel_type() != DAS_SERIALIZATION) {
-    default_row_store_mem_limit = OB_DEFAULT_INSERT_UP_MEMORY_LIMIT * 5; // 10M
-  }
 
   while (OB_SUCC(ret) && !reach_mem_limit) {
     bool is_skipped = false;

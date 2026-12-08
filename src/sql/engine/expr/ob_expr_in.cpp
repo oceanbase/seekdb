@@ -19,8 +19,6 @@
 #include "ob_expr_in.h"
 #include "sql/engine/expr/ob_expr_subquery_ref.h"
 #include "sql/engine/subquery/ob_subplan_filter_op.h"
-#include "sql/pl/ob_pl.h"
-
 
 namespace oceanbase
 {
@@ -454,7 +452,6 @@ ObExprInOrNotIn::ObExprInOrNotIn(ObIAllocator &alloc,
   : ObVectorExprOperator(alloc, type, name, 2, 1),
     param_flags_(0)
 {
-  param_lazy_eval_ = true;
   need_charset_convert_ = false;
 }
 
@@ -470,158 +467,6 @@ int ObExprInOrNotIn::calc_result_typeN(ObExprResType &type,
   }
   return ret;
 }
-
-/* Comparison rules:
- * Two nested table variables are equal if and only if they have the same set
- * of elements in any order. The rules we follow here are:
- * 1. if the elements are of an uncomparable type, such as Record, return an error
- * 2. when NULL (NULL can be a nested table itself or its element) is compared with any other element, return NULL
- * 3. nt in (nt1, nt2, ...) returns:
- *    a. TRUE if any of nt=nt1, nt=nt2, ... is TRUE
- *    b. NULL if none of them is TRUE, and at least one of them is NULL
- *    c. FALSE if all of them are FALSE
-*/
-static int eval_composite_comparison(ObExecContext &exec_ctx,
-                                     const char *pl,
-                                     ParamStore &params,
-                                     ObBitSet<> &out_args)
-{
-  int ret = OB_SUCCESS;
-  pl::ObPL *pl_engine = exec_ctx.get_pl_engine();
-  CK (OB_NOT_NULL(pl_engine));
-  CK (OB_NOT_NULL(exec_ctx.get_sql_ctx()));
-  if (OB_SUCC(ret)) {
-    bool is_inner_mock_backup = false;
-    const bool is_ps_backup = exec_ctx.get_sql_ctx()->is_prepare_protocol_;
-    const bool is_mock_prepare_backup = exec_ctx.get_sql_ctx()->is_mock_prepare_;
-    exec_ctx.get_sql_ctx()->is_prepare_protocol_ = true;
-    exec_ctx.get_sql_ctx()->is_mock_prepare_ = true;
-    if (OB_NOT_NULL(exec_ctx.get_pl_stack_ctx())) {
-      is_inner_mock_backup = exec_ctx.get_pl_stack_ctx()->get_is_inner_mock();
-      exec_ctx.get_pl_stack_ctx()->set_is_inner_mock(true);
-    }
-    DEFER(exec_ctx.get_sql_ctx()->is_prepare_protocol_ = is_ps_backup);
-    DEFER(exec_ctx.get_sql_ctx()->is_mock_prepare_ = is_mock_prepare_backup);
-    DEFER(if (OB_NOT_NULL(exec_ctx.get_pl_stack_ctx())) {
-      exec_ctx.get_pl_stack_ctx()->set_is_inner_mock(is_inner_mock_backup);
-    });
-    out_args.reuse();
-    CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr(
-        GET_PL_MOD_STRING(pl::OB_PL_COMPOSITE_COMPARE), ObCtxIds::DEFAULT_CTX_ID)) {
-      char old_sql_id[common::OB_MAX_SQL_ID_LENGTH + 1];
-      MEMCPY(old_sql_id, exec_ctx.get_sql_ctx()->sql_id_, sizeof(old_sql_id));
-      MEMSET(exec_ctx.get_sql_ctx()->sql_id_, '\0', sizeof(exec_ctx.get_sql_ctx()->sql_id_));
-      if (OB_FAIL(pl_engine->execute(exec_ctx, params, OB_INVALID_ID, pl, out_args))) {
-      }
-      MEMCPY(exec_ctx.get_sql_ctx()->sql_id_, old_sql_id, sizeof(old_sql_id));
-    }
-  }
-  return ret;
-}
-
-int ObExprInOrNotIn::eval_pl_udt_in(const ObExpr &expr,
-                                    ObEvalCtx &ctx,
-                                    ObDatum &expr_datum)
-{
-  int ret = OB_SUCCESS;
-
-  static constexpr char CMP_PL[] = "declare\n"
-                                   "cmp boolean := FALSE;\n"
-                                   "begin\n"
-                                   "cmp := (:lhs = :rhs);\n"
-                                   ":result := cmp;\n"
-                                   "end;";
-
-  ObDatum *val = nullptr;
-  ObDatum *curr = nullptr;
-  const ObExpr *list = nullptr;
-
-  ObObj lhs;
-  ObObj rhs;
-  ObObj result;
-
-  pl::ObPLComposite *left = nullptr;
-  pl::ObPLComposite *right = nullptr;
-
-  bool is_equal = false;
-  bool has_null = false;
-
-  CK (OB_NOT_NULL(ctx.exec_ctx_.get_pl_engine()));
-  CK (2 == expr.arg_cnt_);
-  CK (OB_NOT_NULL(expr.args_[0]));
-  OZ (expr.args_[0]->eval(ctx, val));
-  CK (OB_NOT_NULL(val));
-  OZ (val->to_obj(lhs, expr.args_[0]->obj_meta_));
-  CK (OB_NOT_NULL(left = reinterpret_cast<pl::ObPLComposite*>(lhs.get_ext())))
-  OX (list = expr.args_[1]);
-  CK (OB_NOT_NULL(list));
-
-  if (OB_SUCC(ret)) {
-    ObArenaAllocator alloc;
-    ParamStore params((ObWrapperAllocator(alloc)));
-
-    ObBitSet<> out_args;
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < list->arg_cnt_; ++i) {
-      result.set_bool(false);
-      params.reuse();
-
-      if (OB_FAIL(list->args_[i]->eval(ctx, curr))) {
-      } else if (OB_ISNULL(curr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(curr->to_obj(rhs, list->args_[i]->obj_meta_))) {
-      } else if (OB_ISNULL(right = reinterpret_cast<pl::ObPLComposite*>(rhs.get_ext()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(left->get_id() != right->get_id())) {
-        ret = OB_ERR_CALL_WRONG_ARG;
-
-        static const ObString err_arg = "IN or NOT IN clause";
-        LOG_USER_ERROR(OB_ERR_CALL_WRONG_ARG, err_arg.length(), err_arg.ptr());
-      } else if (OB_FAIL(params.push_back(lhs))) {
-      } else if (OB_FAIL(params.push_back(rhs))) {
-      } else if (OB_FAIL(params.push_back(result))) {
-      } else {
-        params.at(0).set_udt_id(left->get_id());
-        params.at(0).set_param_meta();
-
-        params.at(1).set_udt_id(right->get_id());
-        params.at(1).set_param_meta();
-
-        params.at(2).set_param_meta();
-      }
-
-      if (OB_SUCC(ret)) {
-        is_equal = false;
-        out_args.reuse();
-
-        if (OB_FAIL(eval_composite_comparison(ctx.exec_ctx_, CMP_PL, params, out_args))) {
-        } else if (out_args.num_members() != 1 || !out_args.has_member(2)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (params.at(2).is_null()) {
-          has_null = true;
-        } else if (OB_FAIL(params.at(2).get_bool(is_equal))) {
-        } else if (is_equal) {
-          break;
-        } else {
-          // do nothing
-        }
-      }
-    }
-
-    OX (set_datum_result(T_OP_IN == expr.type_, is_equal, has_null, expr_datum));
-  }
-
-  return ret;
-}
-
-
-OB_SERIALIZE_MEMBER(ObExprInOrNotIn,
-                    row_dimension_,
-                    real_param_num_,
-                    result_type_,
-                    input_types_,
-                    id_,
-                    param_flags_);
 
 ObExprIn::ObExprIn(ObIAllocator &alloc)
   : ObExprInOrNotIn(alloc, T_OP_IN, N_IN)
@@ -818,8 +663,8 @@ int ObExprInOrNotIn::cg_expr_with_subquery(ObExprCGCtx &expr_cg_ctx,
     CK(NULL != raw_expr.get_param_expr(0));
     CK(NULL != raw_expr.get_param_expr(1));
 
-    OZ(get_param_types(*raw_expr.get_param_expr(0), true, left_types));
-    //OZ(get_param_types(*raw_expr.get_param_expr(1), false, right_types));
+    OZ(get_subquery_param_types(*raw_expr.get_param_expr(0), true, left_types));
+    //OZ(get_subquery_param_types(*raw_expr.get_param_expr(1), false, right_types));
 
     if (OB_FAIL(ret)) {
     } else if (left_types.empty() || left_types.count() != RIGHT_ROW(0)->arg_cnt_) {
@@ -1563,7 +1408,7 @@ int ObExprInOrNotIn::setup_row(ObExpr **expr,
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(iter->rewind())) {
       } else {
-        row = &const_cast<ExprFixedArray &>(iter->get_output()).at(0);
+        row = iter->get_output().get_data();
       }
     }
   } else if (T_OP_ROW == expr[0]->type_) {
@@ -1574,27 +1419,6 @@ int ObExprInOrNotIn::setup_row(ObExpr **expr,
     }
   } else {
     row = expr;
-  }
-  return ret;
-}
-
-int ObExprInOrNotIn::get_param_types(
-    const ObRawExpr &param, const bool is_iter, ObIArray<ObExprResType> &types) const
-{
-  int ret = OB_SUCCESS;
-  if (param.get_expr_type() == T_OP_ROW) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < param.get_param_count(); i++) {
-      const ObRawExpr *e = param.get_param_expr(i);
-      CK(NULL != e);
-      OZ(types.push_back(e->get_result_type()));
-    }
-  } else if (param.get_expr_type() == T_REF_QUERY && is_iter) {
-    const ObQueryRefRawExpr &ref = static_cast<const ObQueryRefRawExpr &>(param);
-    FOREACH_CNT_X(t, ref.get_column_types(), OB_SUCC(ret)) {
-      OZ(types.push_back(*t));
-    }
-  } else {
-    OZ(types.push_back(param.get_result_type()));
   }
   return ret;
 }

@@ -415,18 +415,6 @@ int ObTruncateInfoService::check_stored_ref_columns_for_index(
 
 
 
-#ifdef ERRSIM
-int errsim_truncate_trans(const int64_t data_table_id, const int64_t index_table_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(EN_TRUNCATE_TABLET_TRANS)) {
-    ret = OB_ERR_UNEXPECTED;
-    FLOG_INFO("ERRSIM EN_TRUNCATE_TABLET_TRANS", KR(ret), K(data_table_id), K(index_table_id));
-  }
-  return ret;
-}
-
-#endif
 int ObTruncateInfoService::execute(ObMySQLTransaction &trans,
                                    ObDDLOperator &ddl_operator,
                                    ObTableSchema &index_table_schema) {
@@ -453,9 +441,6 @@ int ObTruncateInfoService::execute(ObMySQLTransaction &trans,
   } else if (OB_FAIL(loop_part_to_register_mds_(*conn, index_table_schema))) {
   } else {
     DEBUG_SYNC(TRUNCATE_PARTITION_TRANS);
-#ifdef ERRSIM
-    ret = errsim_truncate_trans(data_table_schema_.get_table_id(), index_table_schema.get_table_id());
-#endif
     LOG_INFO("[TRUNCATE_INFO] success to write truncate info for index schema", K(1UL), K_(arg),
       "data_table_id", data_table_schema_.get_table_id(),
       "index_table_id", index_table_schema.get_table_id());

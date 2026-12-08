@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_PC
 #include "share/rc/ob_server_runtime.h"
 #include "ob_plan_cache_value.h"
+#include "sql/plan_cache/ob_plan_cache_util.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/plan_cache/ob_pcv_set.h"
 #include "sql/plan_cache/ob_values_table_compression.h"
@@ -30,6 +31,16 @@ namespace oceanbase
 namespace sql
 {
 
+void PCVSchemaObj::assign_table_schema_metadata(const ObSimpleTableSchemaV2 &schema)
+{
+  database_id_ = schema.get_database_id();
+  schema_id_ = schema.get_table_id();
+  schema_version_ = schema.get_schema_version();
+  schema_type_ = TABLE_SCHEMA;
+  table_type_ = schema.get_table_type();
+  is_tmp_table_ = schema.is_tmp_table();
+}
+
 int PCVSchemaObj::init(const ObTableSchema *schema)
 {
   int ret = OB_SUCCESS;
@@ -37,12 +48,7 @@ int PCVSchemaObj::init(const ObTableSchema *schema)
   if (OB_ISNULL(schema) || OB_ISNULL(inner_alloc_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
+    assign_table_schema_metadata(*schema);
     // copy table name
     char *buf = nullptr;
     const ObString &tname = schema->get_table_name_str();
@@ -81,12 +87,7 @@ int PCVSchemaObj::init_without_copy_name(const ObSimpleTableSchemaV2 *schema)
   if (OB_ISNULL(schema)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    database_id_ = schema->get_database_id();
-    schema_id_ = schema->get_table_id();
-    schema_version_ = schema->get_schema_version();
-    schema_type_ = TABLE_SCHEMA;
-    table_type_ = schema->get_table_type();
-    is_tmp_table_ = schema->is_tmp_table();
+    assign_table_schema_metadata(*schema);
 
     table_name_ = schema->get_table_name_str();
   }
@@ -102,7 +103,7 @@ int PCVSchemaObj::init_with_version_obj(const ObSchemaObjVersion &schema_obj_ver
   return ret;
 }
 
-void PCVSchemaObj::reset()
+void PCVSchemaObj::reset_schema_metadata()
 {
   database_id_ = common::OB_INVALID_ID;
   schema_id_ = common::OB_INVALID_ID;
@@ -110,6 +111,11 @@ void PCVSchemaObj::reset()
   schema_version_ = 0;
   table_type_ = MAX_TABLE_TYPE;
   is_tmp_table_ = false;
+}
+
+void PCVSchemaObj::reset()
+{
+  reset_schema_metadata();
   if (inner_alloc_ != nullptr && table_name_.ptr() != nullptr) {
     inner_alloc_->free(table_name_.ptr());
     table_name_.reset();
@@ -752,24 +758,24 @@ int ObPlanCacheValue::check_not_param_value(const ObIArray<ObPCParam *> &raw_par
                                             bool &is_same)
 {
   int ret = OB_SUCCESS;
-  ParseNode *raw_param = NULL;
+  const LiteralToken *raw_param = NULL;
   ObPCParam *pc_param = NULL;
   is_same = true;
   for (int64_t i = 0; OB_SUCC(ret) && is_same && i < not_param_info.count(); ++i) {
     if (OB_FAIL(raw_params.at(not_param_info.at(i).idx_, pc_param))) {
     } else if (OB_ISNULL(pc_param)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (NULL == (raw_param = pc_param->node_)) {
+    } else if (NULL == (raw_param = pc_param->literal_)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (0 != not_param_info.at(i).raw_text_.compare(
-        ObString(raw_param->text_len_, raw_param->raw_text_))) {
+        raw_param->source)) {
       is_same = false;
       LOG_TRACE("can't match not param info",
-                "raw value", ObString(raw_param->text_len_, raw_param->raw_text_),
+                "raw value", raw_param->source,
                 "cached special value", not_param_info.at(i).raw_text_);
     } else {
       LOG_TRACE("match not param info success",
-                "raw value", ObString(raw_param->text_len_, raw_param->raw_text_),
+                "raw value", raw_param->source,
                 "cached special value", not_param_info.at(i).raw_text_);
     }
   }
@@ -781,24 +787,24 @@ int ObPlanCacheValue::check_not_param_value(const ObFastParserResult &fp_result,
                                             bool &is_same)
 {
   int ret = OB_SUCCESS;
-  ParseNode *raw_param = NULL;
+  const LiteralToken *raw_param = NULL;
   ObPCParam *pc_param = NULL;
   is_same = true;
   for (int64_t i = 0; OB_SUCC(ret) && is_same && i < not_param_info.count(); ++i) {
     if (OB_FAIL(fp_result.raw_params_.at(not_param_info.at(i).idx_, pc_param))) {
     } else if (OB_ISNULL(pc_param)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (NULL == (raw_param = pc_param->node_)) {
+    } else if (NULL == (raw_param = pc_param->literal_)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (0 != not_param_info.at(i).raw_text_.compare(
-        ObString(raw_param->text_len_, raw_param->raw_text_))) {
+        raw_param->source)) {
       is_same = false;
       LOG_TRACE("match not param info",
-                "raw value", ObString(raw_param->text_len_, raw_param->raw_text_),
+                "raw value", raw_param->source,
                 "cached special value", not_param_info.at(i).raw_text_);
     } else {
       LOG_TRACE("match param info",
-                "raw value", ObString(raw_param->text_len_, raw_param->raw_text_),
+                "raw value", raw_param->source,
                 "cached special value", not_param_info.at(i).raw_text_);
     }
   }
@@ -897,7 +903,7 @@ int ObPlanCacheValue::add_plan(ObPlanCacheObject &plan,
   if (OB_SUCC(ret)) {
     DLIST_FOREACH(cur_plan_set, plan_sets_) {
       bool is_same = false;
-      if (OB_FAIL(cur_plan_set->match_params_info(plan.get_params_info(),
+      if (OB_FAIL(cur_plan_set->match_params_info(pc_ctx.compiled_param_infos_,
                                                   pc_ctx,
                                                   is_same))) {
       } else if (false == is_same) { //do nothing
@@ -1129,11 +1135,11 @@ int ObPlanCacheValue::get_outline_version(ObSchemaGetterGuard &schema_guard,
   uint64_t database_id = OB_INVALID_ID;
   if (OB_ISNULL(pcv_set_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_INVALID_ID == (database_id = pcv_set_->get_plan_cache_key().db_id_)
-             || ObLibCacheNameSpace::NS_PRCR == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_SFC == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_PKG == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_ANON == pcv_set_->get_plan_cache_key().namespace_) {
+  } else if (OB_INVALID_ID == (database_id = pcv_set_->get_key_db_id())
+             || ObLibCacheNameSpace::NS_PRCR == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_SFC == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_PKG == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_ANON == pcv_set_->get_key_namespace()) {
     //do nothing
   } else {
     const ObString &signature = outline_signature_;
@@ -1605,13 +1611,7 @@ int ObPlanCacheValue::need_check_schema_version(ObPlanCacheCtx &pc_ctx,
 
 int ObPlanCacheValue::lift_runtime_schema_version(int64_t new_schema_version)
 {
-  int ret = OB_SUCCESS;
-  if (new_schema_version <= runtime_schema_version_) {
-    // do nothing
-  } else {
-    ATOMIC_STORE(&(runtime_schema_version_), new_schema_version);
-  }
-  return ret;
+  return sql::lift_cached_runtime_schema_version(runtime_schema_version_, new_schema_version);
 }
 
 int ObPlanCacheValue::check_contains_table(uint64_t db_id, common::ObString tab_name, bool &contains)

@@ -16,8 +16,8 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_sstable_meta.h"
+#include "share/io_request.h"
 #include "storage/blocksstable/index_block/ob_index_block_builder.h"
 #include "storage/tablet/ob_tablet_create_sstable_param.h"
 
@@ -334,13 +334,18 @@ DEFINE_GET_SERIALIZE_SIZE(ObSSTableBasicMeta)
   return len;
 }
 
+int64_t ObSSTableBasicMeta::calculate_upper_trans_version(
+    const int64_t upper_trans_version, const int64_t max_merged_trans_version)
+{
+  return INT64_MAX == max_merged_trans_version
+      ? upper_trans_version
+      : std::max(upper_trans_version, max_merged_trans_version);
+}
+
 void ObSSTableBasicMeta::set_upper_trans_version(const int64_t upper_trans_version)
 {
-  if (INT64_MAX == max_merged_trans_version_) {
-    upper_trans_version_ = upper_trans_version;
-  } else {
-    upper_trans_version_ = std::max(upper_trans_version, max_merged_trans_version_);
-  }
+  upper_trans_version_ = calculate_upper_trans_version(
+      upper_trans_version, max_merged_trans_version_);
 }
 
 void ObSSTableBasicMeta::set_filled_tx_scn(const share::SCN &filled_tx_scn)
@@ -519,14 +524,15 @@ ObSSTableMeta::~ObSSTableMeta()
   reset();
 }
 
-int ObSSTableMeta::load_root_block_data(common::ObArenaAllocator &allocator)
+int ObSSTableMeta::load_root_block_data(
+    storage_io::BlockOwner &block_file, common::ObArenaAllocator &allocator)
 {
   int ret = OB_SUCCESS;
   ObMicroBlockDesMeta des_meta(basic_meta_.compressor_type_, basic_meta_.root_row_store_type_);
   if (OB_UNLIKELY(SSTABLE_WRITE_BUILDING != basic_meta_.status_)) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(data_root_info_.load_root_block_data(allocator, des_meta))) {
-  } else if (OB_FAIL(macro_info_.load_root_block_data(allocator, des_meta))) {
+  } else if (OB_FAIL(data_root_info_.load_root_block_data(block_file, allocator, des_meta))) {
+  } else if (OB_FAIL(macro_info_.load_root_block_data(block_file, allocator, des_meta))) {
   }
   return ret;
 }
@@ -610,19 +616,21 @@ bool ObSSTableMeta::check_meta() const
       && macro_info_.is_valid();
 }
 
-int ObSSTableMeta::fsync_block(const ObTabletCreateSSTableParam &param)
+int ObSSTableMeta::fsync_block(
+    const storage_io::BlockOwner &block_file, const ObTabletCreateSSTableParam &param)
 {
   int ret = OB_SUCCESS;
   const bool root_block_in_disk = param.root_block_addr_.is_disked();
   const bool macro_meta_in_disk = param.data_block_macro_meta_addr_.is_disked();
   if (root_block_in_disk || macro_meta_in_disk) {
-    if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
+    if (OB_FAIL(convert_block_status(block_file.sync_blocks()))) {
     }
   }
   return ret;
 }
 
 int ObSSTableMeta::init(
+    storage_io::BlockOwner &block_file,
     const ObTabletCreateSSTableParam &param,
     common::ObArenaAllocator &allocator)
 {
@@ -635,9 +643,9 @@ int ObSSTableMeta::init(
   } else if (OB_FAIL(init_data_index_tree_info(param, allocator))) {
   } else if (OB_UNLIKELY(SSTABLE_WRITE_BUILDING != basic_meta_.status_)) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(macro_info_.init_macro_info(allocator, param))) {
-  } else if (OB_FAIL(fsync_block(param))) {
-  } else if (OB_FAIL(load_root_block_data(allocator))) {
+  } else if (OB_FAIL(macro_info_.init_macro_info(block_file, allocator, param))) {
+  } else if (OB_FAIL(fsync_block(block_file, param))) {
+  } else if (OB_FAIL(load_root_block_data(block_file, allocator))) {
   } else if (OB_UNLIKELY(!check_meta())) {
     ret = OB_ERR_UNEXPECTED;
   }
@@ -660,16 +668,11 @@ int ObSSTableMeta::serialize(char *buf, const int64_t buf_len, int64_t &pos) con
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int64_t tmp_pos = 0;
     const int64_t len = get_serialize_size_();
     OB_UNIS_ENCODE(SSTABLE_META_VERSION);
     OB_UNIS_ENCODE(len);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(serialize_(buf + pos, buf_len, tmp_pos))) {
-    } else if (OB_UNLIKELY(len != tmp_pos)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      pos += tmp_pos;
+    if (OB_SUCC(ret)) {
+      ret = serialize_sstable_meta_payload(buf, buf_len, pos, len, *this, &ObSSTableMeta::serialize_);
     }
   }
   return ret;
@@ -688,6 +691,7 @@ int ObSSTableMeta::serialize_(char *buf, const int64_t buf_len, int64_t &pos) co
 }
 
 int ObSSTableMeta::deserialize(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -707,7 +711,7 @@ int ObSSTableMeta::deserialize(
     if (OB_FAIL(ret)) {
     } else if (OB_UNLIKELY(version != SSTABLE_META_VERSION)) {
       ret = OB_NOT_SUPPORTED;
-    } else if (OB_FAIL(deserialize_(allocator, buf + pos, len, tmp_pos))) {
+    } else if (OB_FAIL(deserialize_(block_file, allocator, buf + pos, len, tmp_pos))) {
     } else if (OB_UNLIKELY(len != tmp_pos)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -722,6 +726,7 @@ int ObSSTableMeta::deserialize(
 }
 
 int ObSSTableMeta::deserialize_(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const char *buf,
     const int64_t data_len,
@@ -733,8 +738,8 @@ int ObSSTableMeta::deserialize_(
   } else {
     ObMicroBlockDesMeta des_meta(basic_meta_.compressor_type_,
                                  basic_meta_.root_row_store_type_);
-    if (OB_FAIL(data_root_info_.deserialize(allocator, des_meta, buf, data_len, pos))) {
-    } else if (OB_FAIL(macro_info_.deserialize(allocator, des_meta, buf, data_len, pos))) {
+    if (OB_FAIL(data_root_info_.deserialize(block_file, allocator, des_meta, buf, data_len, pos))) {
+    } else if (OB_FAIL(macro_info_.deserialize(block_file, allocator, des_meta, buf, data_len, pos))) {
     } else if (OB_FAIL(tx_ctx_.deserialize(allocator, buf, data_len, pos))) {
     }
   }

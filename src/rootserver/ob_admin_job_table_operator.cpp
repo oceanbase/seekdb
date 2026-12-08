@@ -37,7 +37,6 @@ static const char* job_type_str_array[JOB_TYPE_MAX] = {
   NULL,
   "RESTORE_TENANT",
   "CREATE_INNER_SCHEMA",
-  "LOAD_MYSQL_SYS_PACKAGE",
 };
 
 bool ObAdminJobTableOperator::is_valid_job_type(const ObAdminJobType &admin_job_type)
@@ -55,40 +54,6 @@ const char* ObAdminJobTableOperator::get_job_type_str(ObAdminJobType job_type)
     str = job_type_str_array[job_type];
   }
   return str;
-}
-
-ObAdminJobType ObAdminJobTableOperator::get_job_type(const common::ObString &job_type_str)
-{
-  ObAdminJobType ret_job_type = JOB_TYPE_INVALID;
-  for (int i = 0; i < static_cast<int>(JOB_TYPE_MAX); ++i) {
-    if (NULL != job_type_str_array[i]
-        && 0 == job_type_str.case_compare(job_type_str_array[i])) {
-      ret_job_type = static_cast<ObAdminJobType>(i);
-      break;
-    }
-  }
-  return ret_job_type;
-}
-
-static const char* job_status_str_array[JOB_STATUS_MAX] = {
-  NULL,
-  "INPROGRESS",
-  "SUCCESS",
-  "FAILED",
-  "SKIP_CHECKING_LS_STATUS",
-};
-
-ObAdminJobStatus ObAdminJobTableOperator::get_job_status(const common::ObString &job_status_str)
-{
-  ObAdminJobStatus ret_job_status = JOB_STATUS_INVALID;
-  for (int i = 0; i < static_cast<int>(JOB_STATUS_MAX); ++i) {
-    if (NULL != job_status_str_array[i]
-        && 0 == job_status_str.case_compare(job_status_str_array[i])) {
-      ret_job_status = static_cast<ObAdminJobStatus>(i);
-      break;
-    }
-  }
-  return ret_job_status;
 }
 
 
@@ -126,7 +91,7 @@ int ObAdminJobTableOperator::create_job(ObAdminJobType job_type, int64_t &job_id
     share::ObAdminJobEntry entry;
     entry.job_id_ = job_id;
     entry.job_type_ = common::ObString::make_string(job_type_str);
-    entry.job_status_ = common::ObString::make_string(job_status_str_array[JOB_STATUS_INPROGRESS]);
+    entry.job_status_ = common::ObString::make_string("INPROGRESS");
     entry.result_code_ = 0;
     if (OB_FAIL(storage_.create_job(entry))) {
     } else {

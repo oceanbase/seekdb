@@ -99,6 +99,7 @@ public:
       is_oneline_(false),
       is_used_hint_(false),
       is_outline_data_(false),
+      for_cached_plan_(false),
       type_(EXPLAIN_UNINITIALIZED)
   {}
   virtual ~PlanText() {}
@@ -109,6 +110,7 @@ public:
   bool is_oneline_;
   bool is_used_hint_;
   bool is_outline_data_;
+  bool for_cached_plan_;
   ExplainType type_;
 };
 
@@ -244,6 +246,19 @@ private:
   int format_basic_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos, 
                               const ObExplainDisplayOpt& option,
                               PlanText &plan_text);
+
+  static int format_plan_table_header(
+      PlanFormatHelper &format_helper, PlanText &plan_text, int64_t column_count);
+  static int format_plan_table_operator(
+      const PlanFormatHelper &format_helper, PlanText &plan_text, const ObSqlPlanItem *plan_item,
+      int64_t row_index);
+  static int format_plan_table_footer(const PlanFormatHelper &format_helper, PlanText &plan_text);
+
+  int format_plan_table_rows(
+      ObIArray<ObSqlPlanItem *> &sql_plan_infos,
+      PlanFormatHelper &format_helper,
+      PlanText &plan_text,
+      const bool with_real_info);
 
   int format_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos, 
                         const ObExplainDisplayOpt& option,

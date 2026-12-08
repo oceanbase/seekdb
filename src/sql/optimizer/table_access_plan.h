@@ -123,6 +123,8 @@ public:
                         common::ObIArray<PartitionCalcNode*> &calc_nodes,
                         PartitionCalcNode *&other) const = 0;
   virtual int add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes) = 0;
+  // Used only for a decoded tree that has not yet been registered.
+  virtual void destroy_tree() { this->~PartitionCalcNode(); }
 
   TO_STRING_KV(K_(node_type));
 
@@ -147,6 +149,7 @@ public:
                         common::ObIArray<PartitionCalcNode*> &calc_nodes,
                         PartitionCalcNode *&other) const;
   virtual int add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes);
+  void destroy_tree() override;
   PartitionCalcNode *left_node_;
   PartitionCalcNode *right_node_;
 };
@@ -167,6 +170,7 @@ public:
                         common::ObIArray<PartitionCalcNode*> &calc_nodes,
                         PartitionCalcNode *&other) const;
   virtual int add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes);
+  void destroy_tree() override;
   PartitionCalcNode *left_node_;
   PartitionCalcNode *right_node_;
 };
@@ -448,7 +452,6 @@ public:
     is_col_part_expr_(false),
     is_col_subpart_expr_(false),
     table_type_(share::schema::MAX_TABLE_TYPE),
-    inner_allocator_(common::ObModIds::OB_SQL_TABLE_ACCESS_PLAN),
     allocator_(inner_allocator_),
     access_meta_(inner_allocator_),
     calc_node_(NULL),
@@ -466,7 +469,6 @@ public:
     subpart_col_type_(ObNullType),
     subpart_collation_type_(CS_TYPE_INVALID),
     is_in_hit_(false),
-    part_projector_(allocator_),
     is_valid_range_columns_part_range_(false),
     is_valid_range_columns_subpart_range_(false),
     has_dynamic_exec_param_(false),
@@ -499,10 +501,7 @@ public:
     gen_col_node_(NULL),
     subcalc_node_(NULL),
     sub_gen_col_node_(NULL),
-    calc_nodes_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
     stmt_type_(stmt::T_NONE),
-    vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
-    sub_vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator_)),
     se_part_expr_(NULL),
     se_gen_col_expr_(NULL),
     se_subpart_expr_(NULL),
@@ -513,7 +512,6 @@ public:
     subpart_col_type_(ObNullType),
     subpart_collation_type_(CS_TYPE_INVALID),
     is_in_hit_(false),
-    part_projector_(allocator_),
     is_valid_range_columns_part_range_(false),
     is_valid_range_columns_subpart_range_(false),
     has_dynamic_exec_param_(false),
@@ -615,24 +613,8 @@ public:
                             const ParamStore &params,
                             const ObDataTypeCastParams &dtc_params);
 
-  int init_partition_ids_by_rowkey2(ObExecContext &exec_ctx,
-                                    ObSQLSessionInfo &session_info,
-                                    ObSchemaGetterGuard &schema_guard,
-                                    uint64_t table_id);
 
-  int calculate_partition_ids_by_rows2(ObSQLSessionInfo &session_info,
-                                        ObSchemaGetterGuard &schema_guard,
-                                        uint64_t table_id,
-                                        ObIArray<ObNewRow> &part_rows,
-                                        ObIArray<ObTabletID> &tablet_ids,
-                                        ObIArray<ObObjectID> &part_ids) const;//FIXME
 
-   int calculate_partition_ids_by_rowkey(ObSQLSessionInfo &session_info,
-                                         share::schema::ObSchemaGetterGuard &schema_guard,
-                                         uint64_t table_id,
-                                         const common::ObIArray<ObRowkey> &rowkeys,
-                                         ObIArray<ObTabletID> &tablet_ids,
-                                         ObIArray<ObObjectID> &part_ids);
 
   int calculate_tablet_id_by_row(ObExecContext &exec_ctx,
                                  uint64_t table_id,
@@ -1124,7 +1106,20 @@ private:
   bool is_col_part_expr_;
   bool is_col_subpart_expr_;
   share::schema::ObTableType table_type_;
-  common::ObArenaAllocator inner_allocator_;
+  // Value containers construct empty elements before assigning or decoding them.
+  class OwnedArena final : public common::ObIAllocator
+  {
+  public:
+    ~OwnedArena() override;
+    void *alloc(int64_t size) override;
+    void *alloc(int64_t size, const lib::ObMemAttr &attr) override;
+    void free(void *) override {}
+    void reset() override;
+
+  private:
+    common::ObArenaAllocator *arena_ = nullptr;
+  };
+  OwnedArena inner_allocator_;
   common::ObIAllocator &allocator_; //used for deep copy other table access
   DASTableAccessMeta access_meta_;
   PartitionCalcNode *calc_node_;//first-level partition access calculation node
@@ -1132,11 +1127,25 @@ private:
   PartitionCalcNode *subcalc_node_;//secondary partition access calculation Node
   PartitionCalcNode *sub_gen_col_node_;//query range node of column dependented by sub partition generated column
 
-  common::ObSEArray<PartitionCalcNode *, 5, common::ModulePageAllocator, false> calc_nodes_;
+  using CalcNodes = common::ObSEArray<PartitionCalcNode *, 5, common::ModulePageAllocator, false>;
+  int ensure_calc_nodes();
+  PartitionCalcNode *create_calc_node(PartitionCalcNode::NodeType type);
+  int deserialize_calc_node(const char *buf, int64_t data_len, int64_t &pos, PartitionCalcNode *&node);
+  CalcNodes *calc_nodes_ = nullptr;
   stmt::StmtType stmt_type_;
 
-  SeValueItemExprs vies_;
-  SeValueItemExprs sub_vies_;
+  struct PartitionInValues
+  {
+    explicit PartitionInValues(common::ObIAllocator &allocator)
+      : vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator)),
+        sub_vies_(common::OB_MALLOC_NORMAL_BLOCK_SIZE, common::ModulePageAllocator(allocator))
+    {}
+    SeValueItemExprs vies_;
+    SeValueItemExprs sub_vies_;
+  };
+  int ensure_partition_in_values();
+  void reset_partition_in_values();
+  PartitionInValues *in_values_ = nullptr;
 
   ObTempExpr *se_part_expr_;
   ObTempExpr *se_gen_col_expr_;
@@ -1149,7 +1158,8 @@ private:
   ObObjType subpart_col_type_;
   ObCollationType subpart_collation_type_;
   bool is_in_hit_;
-  PartProjector part_projector_;
+  int ensure_part_projector();
+  PartProjector *part_projector_ = nullptr;
 
   bool is_valid_range_columns_part_range_;
   bool is_valid_range_columns_subpart_range_;

@@ -75,11 +75,6 @@ protected:
   const common::ObIArray<int64_t> &accumulated_counts() const { return counts_; }
 
 private:
-  int validate_reduction(
-      const uint32_t requested,
-      const share::aggregate::ObAggregateReduction &reduction) const;
-
-private:
   common::ObSEArray<ObCountPushdownInputSpec, 4> inputs_;
   common::ObSEArray<int64_t, 4> counts_;
   common::ObSEArray<int64_t, 4> deltas_;
@@ -93,7 +88,6 @@ private:
 int create_pushdown_aggregate_plan(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregatePlan *&plan);
 

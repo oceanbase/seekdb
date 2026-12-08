@@ -210,10 +210,6 @@ public:
                          int64_t max_decimal_digits,
                          bool output_srid0 = false);
   static int geo_close_ring(ObGeometry &geo, ObIAllocator &allocator);
-  static int get_mbr_polygon(ObIAllocator &allocator,
-                             const ObSrsBoundsItem *bounds,
-                             const ObGeometry &geo_bin,
-                             ObGeometry *&mbr_polygon);
   static int eval_point_box_intersects(const ObSrsItem *srs_item,
                                        const ObGeometry *geo1,
                                        const ObGeometry *geo2,
@@ -224,9 +220,6 @@ public:
                                       ObSpatialCellIds &cellids,
                                       ObString &mbr_val);
   static int get_wkb_from_swkb(const ObString &swkb, ObString &wkb, uint32_t &offset);
-  static int get_num_by_gtype(ObGeoType geo_type, uint64_t &num);
-  static int geo_type_in_collection(uint64_t etype, uint64_t interpretation, ObGeoType &type);
-  static int number_to_double(const number::ObNumber &num, double &res);
   static bool is_3d_geo_type(ObGeoType geo_type);
   static bool is_2d_geo_type(ObGeoType geo_type);
   static bool is_multi_geo_type(ObGeoType geo_type);
@@ -267,7 +260,6 @@ public:
   static int remove_duplicate_geo(ObGeometry *&geo, lib::MemoryContext &mem_ctx, const ObSrsItem *srs, bool need_simplify = true);
   template<typename GcTreeType>
   static int check_if_geo_duplicate(ObGeometry *geo, lib::MemoryContext &mem_ctx, const ObSrsItem *srs, bool &is_duplicate);
-  static int print_double(double val, ObStringBuffer &buf);
 private:
   template<typename PT, typename LN, typename PY, typename MPT, typename MLN, typename MPY, typename GC>
   static int create_geo_bin_by_type(ObIAllocator &allocator,

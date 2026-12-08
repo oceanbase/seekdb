@@ -45,7 +45,7 @@ ObTabletPointer::ObTabletPointer()
     attr_()
 {
 #if defined(__x86_64__)
-  static_assert(sizeof(ObTabletPointer) == 320, "The size of ObTabletPointer will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
+  static_assert(sizeof(ObTabletPointer) == 328, "The size of ObTabletPointer will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
 #endif
 }
 
@@ -84,6 +84,7 @@ void ObTabletPointer::reset()
   old_version_chain_ = nullptr;
   reset_obj();
   phy_addr_.reset();
+  block_group_.reset();
   ls_ = nullptr;
   flying_ = false;
 }
@@ -336,6 +337,7 @@ int ObTabletPointer::deep_copy(char *buf, const int64_t buf_len, ObTabletPointer
   } else {
     ObTabletPointer *pvalue = new (buf) ObTabletPointer();
     pvalue->phy_addr_ = phy_addr_;
+    pvalue->block_group_ = block_group_;
     pvalue->obj_.pool_ = obj_.pool_;
     pvalue->obj_.ptr_  = obj_.ptr_;
     pvalue->obj_.allocator_ = obj_.allocator_;
@@ -416,35 +418,6 @@ void ObTabletPointer::get_ddl_kv_mgr(ObDDLKvMgrHandle &ddl_kv_mgr_handle)
 {
   ObByteLockGuard guard(ddl_kv_mgr_lock_);
   ddl_kv_mgr_handle = ddl_kv_mgr_handle_;
-}
-
-int ObTabletPointer::set_ddl_kv_mgr(const ObDDLKvMgrHandle &ddl_kv_mgr_handle)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(!ddl_kv_mgr_handle.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObByteLockGuard guard(ddl_kv_mgr_lock_);
-    if (ddl_kv_mgr_handle_.get_obj() != ddl_kv_mgr_handle.get_obj()) {
-      LOG_INFO("ddl kv mgr changed", KPC(ddl_kv_mgr_handle_.get_obj()));
-    }
-    ddl_kv_mgr_handle_ = ddl_kv_mgr_handle;
-  }
-  return ret;
-}
-
-int ObTabletPointer::remove_ddl_kv_mgr(const ObDDLKvMgrHandle &ddl_kv_mgr_handle)
-{
-  int ret = OB_SUCCESS;
-  ObByteLockGuard guard(ddl_kv_mgr_lock_);
-  if (OB_FAIL(!ddl_kv_mgr_handle.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (ddl_kv_mgr_handle_.get_obj() != ddl_kv_mgr_handle.get_obj()) {
-    ret = OB_ITEM_NOT_MATCH;
-  } else {
-    ddl_kv_mgr_handle_.reset();
-  }
-  return ret;
 }
 
 int ObTabletPointer::get_mds_table(const ObTabletID &tablet_id,
@@ -530,29 +503,6 @@ int ObTabletPointer::release_memtable_and_mds_table_for_ls_offline(const ObTable
     LOG_INFO("ddl kv mgr reset", K(ret), KPC(this));
   }
 
-  return ret;
-}
-
-int ObTabletPointer::release_mds_nodes_redo_scn_below(const ObTabletID &tablet_id, const share::SCN &mds_ckpt_scn)
-{
-  int ret = OB_SUCCESS;
-  mds::MdsTableHandle mds_table;
-  if (OB_FAIL(get_mds_table(tablet_id, mds_table, false/*not_exist_create*/))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  } else if (OB_FAIL(mds_table.forcely_remove_nodes("REMOVE", mds_ckpt_scn))) {
-  }
-
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = EN_RELEASE_MDS_NODE_FAILED ? : OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        STORAGE_LOG(ERROR, "fake EN_RELEASE_MDS_NODE_FAILED", K(ret));
-      }
-    }
-#endif
   return ret;
 }
 

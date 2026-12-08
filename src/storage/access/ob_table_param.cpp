@@ -15,6 +15,8 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "lib/hash/ob_hashutils.h"
+#include "lib/utility/ob_serialization_helper.h"
 #include "storage/access/ob_table_param.h"
 #include "storage/access/ob_table_read_info.h"
 #include "query/resolver/ob_raw_expr_traits.h"
@@ -68,22 +70,7 @@ int ColumnHashMap::set(const uint64_t key, const int32_t value)
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL != dst_node) {
-      ret = OB_HASH_EXIST;
-    } else {
-      HashNode *new_node =
-        static_cast<HashNode *>(allocator_.alloc(sizeof(HashNode)));
-      if (NULL == new_node) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_node->key_ = key;
-        new_node->value_ = value;
-        new_node->next_ = bucket;
-        bucket = new_node;
-      }
-    }
+    ret = hash::insert_chained_hash_node(is_inited(), key, value, allocator_, bucket);
   }
   return ret;
 }
@@ -95,37 +82,8 @@ int ColumnHashMap::get(const uint64_t key, int32_t &value) const
     ret = OB_NOT_INIT;
   } else {
     HashNode *&bucket = buckets_[key % bucket_num_];
-    HashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL == dst_node) {
-      ret = OB_HASH_NOT_EXIST;
-    } else {
-      value = dst_node->value_;
-    }
+    ret = hash::get_chained_hash_value(is_inited(), key, bucket, value);
   }
-  return ret;
-}
-
-int ColumnHashMap::find_node(const uint64_t key, HashNode *head, HashNode *&node) const
-{
-  int ret = OB_SUCCESS;
-  node = NULL;
-
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (NULL == head) {
-    // do-nothing
-  } else {
-    HashNode *cur_node = head;
-    while (NULL != cur_node && NULL == node) {
-      if (cur_node->key_ == key) {
-        node = cur_node;
-      } else {
-        cur_node = cur_node->next_;
-      }
-    }
-  }
-
   return ret;
 }
 
@@ -519,15 +477,12 @@ int ObColumnParam::assign(const ObColumnParam &other)
 ObTableParam::ObTableParam(ObIAllocator &allocator)
   : allocator_(allocator),
     output_projector_(allocator),
-    aggregate_projector_(allocator),
-    group_by_projector_(allocator),
+    aggregate_projectors_(nullptr),
     output_sel_mask_(allocator),
     pad_col_projector_(allocator),
     main_read_info_(nullptr),
     has_virtual_column_(false),
     use_lob_locator_(false),
-    parser_name_(),
-    parser_properties_(),
     enable_lob_locator_v2_(false),
     is_spatial_index_(false),
     is_fts_index_(false),
@@ -542,10 +497,43 @@ ObTableParam::ObTableParam(ObIAllocator &allocator)
 
 ObTableParam::~ObTableParam()
 {
+  release_aggregate_projectors();
   if (nullptr != main_read_info_) {
     main_read_info_->~ObTableReadInfo();
     main_read_info_ = nullptr;
   }
+}
+
+int ObTableParam::init_aggregate_projectors()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == aggregate_projectors_) {
+    if (OB_ISNULL(aggregate_projectors_ = OB_NEWx(AggregateProjectors, &allocator_, allocator_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+void ObTableParam::release_aggregate_projectors()
+{
+  if (nullptr != aggregate_projectors_) {
+    aggregate_projectors_->~AggregateProjectors();
+    allocator_.free(aggregate_projectors_);
+    aggregate_projectors_ = nullptr;
+  }
+}
+
+const ObIArray<int32_t> &ObTableParam::get_aggregate_projector() const
+{
+  static const Projector empty;
+  return nullptr == aggregate_projectors_ ? empty : aggregate_projectors_->aggregate_;
+}
+
+const ObIArray<int32_t> &ObTableParam::get_group_by_projector() const
+{
+  static const Projector empty;
+  return nullptr == aggregate_projectors_ ? empty : aggregate_projectors_->group_by_;
 }
 
 const storage::ObITableReadInfo &ObTableParam::get_read_info() const
@@ -558,14 +546,11 @@ void ObTableParam::reset()
 {
   table_id_ = OB_INVALID_ID;
   output_projector_.reset();
-  aggregate_projector_.reset();
-  group_by_projector_.reset();
+  release_aggregate_projectors();
   output_sel_mask_.reset();
   pad_col_projector_.reset();
   has_virtual_column_ = false;
   use_lob_locator_ = false;
-  parser_name_.reset();
-  parser_properties_.reset();
   if (nullptr != main_read_info_) {
     main_read_info_->reset();
   }
@@ -589,7 +574,6 @@ OB_DEF_SERIALIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_ENCODE,
                 table_id_,
                 output_projector_,
-                aggregate_projector_,
                 output_sel_mask_,
                 pad_col_projector_,
                 has_virtual_column_,
@@ -597,11 +581,7 @@ OB_DEF_SERIALIZE(ObTableParam)
                 *main_read_info_,
                 enable_lob_locator_v2_,
                 is_spatial_index_,
-                group_by_projector_,
                 is_fts_index_);
-  }
-  if (OB_SUCC(ret) && is_fts_index_) {
-    OB_UNIS_ENCODE(parser_name_);
   }
   if (OB_SUCC(ret)) {
     OB_UNIS_ENCODE(is_multivalue_index_);
@@ -612,13 +592,13 @@ OB_DEF_SERIALIZE(ObTableParam)
   if (OB_SUCC(ret)) {
     OB_UNIS_ENCODE(is_partition_table_);
   }
-  if (OB_SUCC(ret) && is_fts_index_) {
-    OB_UNIS_ENCODE(parser_properties_);
-  }
-  if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_ENCODE,
-                reserved_semistruct_encoding,
-                access_virtual_col_cnt_);
+  LST_DO_CODE(OB_UNIS_ENCODE,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
+  const bool has_aggregate = nullptr != aggregate_projectors_;
+  OB_UNIS_ENCODE(has_aggregate);
+  if (has_aggregate) {
+    LST_DO_CODE(OB_UNIS_ENCODE, aggregate_projectors_->aggregate_, aggregate_projectors_->group_by_);
   }
   return ret;
 }
@@ -628,10 +608,10 @@ OB_DEF_DESERIALIZE(ObTableParam)
   int ret = OB_SUCCESS;
   bool reserved_semistruct_encoding = false;
 
+  release_aggregate_projectors();
   LST_DO_CODE(OB_UNIS_DECODE,
               table_id_,
               output_projector_,
-              aggregate_projector_,
               output_sel_mask_,
               pad_col_projector_,
               has_virtual_column_,
@@ -647,20 +627,9 @@ OB_DEF_DESERIALIZE(ObTableParam)
                 enable_lob_locator_v2_,
                 is_spatial_index_);
   }
-  if (OB_SUCC(ret) && pos < data_len) {
-    if (OB_FAIL(group_by_projector_.deserialize(buf, data_len, pos))) {
-    }
-  }
   if (OB_SUCC(ret)) {
     LST_DO_CODE(OB_UNIS_DECODE,
                 is_fts_index_);
-  }
-
-  if (OB_SUCC(ret) && is_fts_index_ && pos < data_len) {
-    ObString tmp_parser_name;
-    if (OB_FAIL(tmp_parser_name.deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, tmp_parser_name, parser_name_))) {
-    }
   }
 
   if (OB_SUCC(ret)) {
@@ -675,16 +644,19 @@ OB_DEF_DESERIALIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_DECODE,
                 is_partition_table_);
   }
-  if (OB_SUCC(ret) && is_fts_index_ && pos < data_len) {
-    ObString tmp_parser_properties;
-    if (OB_FAIL(tmp_parser_properties.deserialize(buf, data_len, pos))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, tmp_parser_properties, parser_properties_))) {
+  LST_DO_CODE(OB_UNIS_DECODE,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
+  bool has_aggregate = false;
+  OB_UNIS_DECODE(has_aggregate);
+  if (OB_SUCC(ret) && has_aggregate) {
+    if (OB_FAIL(init_aggregate_projectors())) {
+    } else {
+      LST_DO_CODE(OB_UNIS_DECODE, aggregate_projectors_->aggregate_, aggregate_projectors_->group_by_);
     }
   }
-  if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_DECODE,
-                reserved_semistruct_encoding,
-                access_virtual_col_cnt_);
+  if (OB_FAIL(ret)) {
+    release_aggregate_projectors();
   }
   return ret;
 }
@@ -701,7 +673,6 @@ OB_DEF_SERIALIZE_SIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_ADD_LEN,
                 table_id_,
                 output_projector_,
-                aggregate_projector_,
                 output_sel_mask_,
                 pad_col_projector_,
                 has_virtual_column_,
@@ -709,11 +680,7 @@ OB_DEF_SERIALIZE_SIZE(ObTableParam)
                 *main_read_info_,
                 enable_lob_locator_v2_,
                 is_spatial_index_,
-                group_by_projector_,
                 is_fts_index_);
-  }
-  if (OB_SUCC(ret) && is_fts_index_) {
-    OB_UNIS_ADD_LEN(parser_name_);
   }
 
   if (OB_SUCC(ret)) {
@@ -729,13 +696,13 @@ OB_DEF_SERIALIZE_SIZE(ObTableParam)
     LST_DO_CODE(OB_UNIS_ADD_LEN,
                 is_partition_table_);
   }
-  if (OB_SUCC(ret) && is_fts_index_) {
-    OB_UNIS_ADD_LEN(parser_properties_);
-  }
-  if (OB_SUCC(ret)) {
-    LST_DO_CODE(OB_UNIS_ADD_LEN,
-                reserved_semistruct_encoding,
-                access_virtual_col_cnt_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN,
+              reserved_semistruct_encoding,
+              access_virtual_col_cnt_);
+  const bool has_aggregate = nullptr != aggregate_projectors_;
+  OB_UNIS_ADD_LEN(has_aggregate);
+  if (has_aggregate) {
+    LST_DO_CODE(OB_UNIS_ADD_LEN, aggregate_projectors_->aggregate_, aggregate_projectors_->group_by_);
   }
   return len;
 }
@@ -759,16 +726,7 @@ int ObTableParam::get_columns_serialize_size(const Columns &columns, int64_t &si
 int ObTableParam::serialize_columns(const Columns &columns, char *buf, const int64_t data_len,
                                     int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialization::encode_vi64(buf, data_len, pos, columns.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-    if (OB_ISNULL(columns.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(columns.at(i)->serialize(buf, data_len, pos))) {
-    }
-  }
-  return ret;
+  return common::serialize_counted_pointer_array(columns, buf, data_len, pos);
 }
 
 int ObTableParam::deserialize_columns(const char *buf, const int64_t data_len,
@@ -897,14 +855,21 @@ int ObTableParam::construct_columns_and_projector(
     for (int32_t i = 0; OB_SUCC(ret) && i < access_col_ids->count(); ++i) {
       tmp_col_extend.reset();
       const uint64_t column_id = access_col_ids->at(i);
-      const ObColumnSchemaV2 *column_schema = NULL;
+      const bool is_hidden_scan_column = OB_UNLIKELY(
+          common::OB_HIDDEN_TRANS_VERSION_COLUMN_ID == column_id ||
+          common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID == column_id ||
+          common::OB_HIDDEN_GROUP_IDX_COLUMN_ID == column_id);
+      const ObColumnSchemaV2 *column_schema = is_hidden_scan_column
+          ? nullptr : table_schema.get_column_schema(column_id);
       ObColumnParam *column = NULL;
       int32_t col_index = OB_INVALID_INDEX;
       int32_t mem_col_index = OB_INVALID_INDEX;
-      if (OB_FAIL(alloc_column(allocator_, column))) {
-      } else if (OB_UNLIKELY(common::OB_HIDDEN_TRANS_VERSION_COLUMN_ID == column_id) ||
-                 common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID == column_id ||
-                 common::OB_HIDDEN_GROUP_IDX_COLUMN_ID == column_id) {
+      if (!is_hidden_scan_column && OB_ISNULL(column_schema)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!is_hidden_scan_column && column_schema->is_rowkey_column()) {
+        continue;
+      } else if (OB_FAIL(alloc_column(allocator_, column))) {
+      } else if (is_hidden_scan_column) {
         ObObjMeta meta_type;
         meta_type.set_int();
         column->set_column_id(column_id);
@@ -915,11 +880,6 @@ int ObTableParam::construct_columns_and_projector(
             common::OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID != column_id) {
           access_virtual_col_cnt_++;
         }
-      } else if (OB_ISNULL(column_schema = table_schema.get_column_schema(column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column_schema->is_rowkey_column()) {
-        // continue if is rowkeycolumn
-        continue;
       } else {
         if(OB_FAIL(convert_column_schema_to_param(*column_schema, *column))) {
         } else {
@@ -1065,7 +1025,6 @@ int ObTableParam::convert(const ObTableSchema &table_schema,
                                                     output_projector_,
                                                     use_lob_locator_,
                                                     enable_lob_locator_v2_))) {
-  } else if (table_schema.is_fts_index() && OB_FAIL(convert_fulltext_index_info(table_schema))) {
   } else {
   }
 
@@ -1079,13 +1038,16 @@ int ObTableParam::convert_group_by(const ObTableSchema &table_schema,
                                    const sql::ObStoragePushdownFlag &pd_pushdown_flag)
 {
   int ret = OB_SUCCESS;
-  if (aggregate_column_ids.count() > 0) {
-     if (OB_FAIL(aggregate_projector_.init(aggregate_column_ids.count()))) {
+  if ((!aggregate_column_ids.empty() || !group_by_column_ids.empty())
+      && OB_FAIL(init_aggregate_projectors())) {
+  } else if (!aggregate_column_ids.empty()) {
+    Projector &aggregate_projector = aggregate_projectors_->aggregate_;
+    if (OB_FAIL(aggregate_projector.init(aggregate_column_ids.count()))) {
     }
     for (int32_t i = 0; OB_SUCC(ret) && i < aggregate_column_ids.count(); ++i) {
       if (OB_COUNT_AGG_PD_COLUMN_ID == aggregate_column_ids.at(i)) {
         // count(*/CONST)
-        if (OB_FAIL(aggregate_projector_.push_back(OB_COUNT_AGG_PD_COLUMN_ID))) {
+        if (OB_FAIL(aggregate_projector.push_back(OB_COUNT_AGG_PD_COLUMN_ID))) {
         }
       } else {
         int32_t j = 0;
@@ -1101,14 +1063,15 @@ int ObTableParam::convert_group_by(const ObTableSchema &table_schema,
         if (OB_SUCC(ret)) {
           if (OB_INVALID_INDEX == output_projector_.at(j)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(aggregate_projector_.push_back(output_projector_.at(j)))) {
+          } else if (OB_FAIL(aggregate_projector.push_back(output_projector_.at(j)))) {
           }
         }
       }
     }
   }
-  if (OB_SUCC(ret) && group_by_column_ids.count() > 0) {
-    if (OB_FAIL(group_by_projector_.init(group_by_column_ids.count()))) {
+  if (OB_SUCC(ret) && !group_by_column_ids.empty()) {
+    Projector &group_by_projector = aggregate_projectors_->group_by_;
+    if (OB_FAIL(group_by_projector.init(group_by_column_ids.count()))) {
     }
     for (int32_t i = 0; OB_SUCC(ret) && i < group_by_column_ids.count(); ++i) {
       bool found = false;
@@ -1118,7 +1081,7 @@ int ObTableParam::convert_group_by(const ObTableSchema &table_schema,
             ret = OB_ERR_UNEXPECTED;
           } else if (OB_INVALID_INDEX == output_projector_.at(j)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(group_by_projector_.push_back(output_projector_.at(j)))) {
+          } else if (OB_FAIL(group_by_projector.push_back(output_projector_.at(j)))) {
           } else {
             found = true;
           }
@@ -1131,10 +1094,6 @@ int ObTableParam::convert_group_by(const ObTableSchema &table_schema,
     }
   }
 
-  if (OB_SUCC(ret)) {
-    if (table_schema.is_fts_index() && OB_FAIL(convert_fulltext_index_info(table_schema))) {
-    }
-  }
   return ret;
 }
 
@@ -1174,41 +1133,6 @@ int ObTableParam::construct_lob_locator_param(const ObTableSchema &table_schema,
       use_lob_locator = false;
     }
   }
-
-  // generate rowid_projector
-  // if (use_lob_locator && OB_SUCC(ret)) {
-  //   ObSEArray<uint64_t, 4> rowid_col_ids;
-  //   // The lob type generates column no need partition info in rowkey table.
-  //   if (OB_FAIL(table_schema.get_rowkey_column_ids(rowid_col_ids))) {
-  //     LOG_WARN("Failed to get rowkey column ids", K(ret));
-  //   } else if (OB_FAIL(rowid_projector.init(rowid_col_ids.count()))) {
-  //     LOG_WARN("Failed to init rowid projector", K(ret));
-  //   } else {
-  //     for (int64_t i = 0; OB_SUCC(ret) && i < rowid_col_ids.count(); i++) {
-  //       bool exist = false;
-  //       for (int64_t j = 0; OB_SUCC(ret) && !exist && j < access_projector.count(); j++) {
-  //         int32_t idx = access_projector.at(j);
-  //         if (OB_ISNULL(col_param = storage_project_columns.at(idx))) {
-  //           ret = OB_ERR_UNEXPECTED;
-  //           LOG_WARN("Unexpected null col param", K(ret), K(j), K(storage_project_columns));
-  //         } else if (rowid_col_ids.at(i) == col_param->get_column_id())  {
-  //           if (OB_FAIL(rowid_projector.push_back(static_cast<int32_t>(j)))) {
-  //             LOG_WARN("Failed to push back rowid project", K(ret));
-  //           } else {
-  //             exist = true;
-  //           }
-  //         }
-  //       } // access projector end
-  //       if (!exist) {
-  //         ret = OB_INVALID_ARGUMENT;
-  //         LOG_WARN("column which rowid dependent is not exist",
-  //                  K(rowid_col_ids.at(i)), K(rowid_col_ids), K(ret));
-  //       }
-  //     }
-  //   }
-    // LOG_TRACE("construct lob locator param", K(use_lob_locator), K(rowid_projector),
-    //           K(rowid_col_ids));
-  // }
 
   return ret;
 }
@@ -1263,31 +1187,20 @@ int ObTableParam::convert_column_schema_to_param(const ObColumnSchemaV2 &column_
 }
 
 
-int ObTableParam::convert_fulltext_index_info(const ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ob_write_string(allocator_, table_schema.get_parser_name_str(), parser_name_))) {
-  } else if (OB_FAIL(ob_write_string(allocator_, table_schema.get_parser_property_str(), parser_properties_))) {
-  }
-  return ret;
-}
-
 int64_t ObTableParam::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
   J_OBJ_START();
   J_KV(K_(table_id),
        K_(output_projector),
-       K_(aggregate_projector),
-       K_(group_by_projector),
+       "aggregate_projector", get_aggregate_projector(),
+       "group_by_projector", get_group_by_projector(),
        K_(output_sel_mask),
        K_(pad_col_projector),
        K_(main_read_info),
        K_(use_lob_locator),
        K_(enable_lob_locator_v2),
        K_(is_fts_index),
-       K_(parser_name),
-       K_(parser_properties),
        K_(is_vec_index),
        K_(access_virtual_col_cnt));
   J_OBJ_END();

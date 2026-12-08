@@ -225,7 +225,6 @@ public:
   virtual int update_tablet(
     ObTabletHandle &new_tablet_handle);
   virtual int update_tablet_after_merge();
-  int try_set_upper_trans_version(blocksstable::ObSSTable &sstable);
   ObITable::TableType get_merged_table_type() const;
 
   void collect_tnode_dml_stat(const ObTransNodeDMLStat tnode_stat);

@@ -332,7 +332,7 @@ int ObTabletPersister::inner_persist_and_transform_tablet(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_UNLIKELY(old_tablet.allocator_)) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(persister.multi_stats_.acquire_stats("persist_and_transform_only_tablet_meta", time_stats))) {
   } else if (OB_FAIL(old_tablet.load_macro_info(persister.allocator_, macro_info, in_memory))) {
@@ -393,7 +393,7 @@ int ObTabletPersister::modify_and_fill_tablet(
   int ret = OB_SUCCESS;
   if (OB_NOT_NULL(old_tablet.allocator_)) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     const ObTabletMeta &tablet_meta = old_tablet.get_tablet_meta();
@@ -418,7 +418,8 @@ int ObTabletPersister::modify_and_fill_tablet(
       persister.print_time_stats(*time_stats, 20_ms, 1_s);
       new_handle.get_obj()->set_next_tablet_guard(old_tablet.next_tablet_guard_);
       new_handle.get_obj()->set_tablet_addr(old_tablet.get_tablet_addr());
-      if (OB_FAIL(new_handle.get_obj()->inc_macro_ref_cnt())) {
+      if (old_tablet.block_group_) {
+        new_handle.get_obj()->block_group_ = old_tablet.block_group_;
       }
     }
   }
@@ -534,7 +535,7 @@ int ObTabletPersister::persist_and_fill_tablet(
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(linked_writer.init(false, ObMemAttr("ObjLinkWriter")))) {
+  } else if (OB_FAIL(linked_writer.init(old_tablet.block_file(), false, ObMemAttr("ObjLinkWriter")))) {
   } else if (OB_FAIL(tablet_macro_info.init(allocator_, block_info_set, &linked_writer))) {
   } else {
     arg.tablet_macro_info_addr_.set_none_addr();
@@ -661,57 +662,27 @@ int ObTabletPersister::persist_aggregated_meta(
 {
   int ret = OB_SUCCESS;
   ObMacroInfoIterator macro_iter;
-  bool inc_success = false;
   ObTablet *new_tablet = new_handle.get_obj();
   ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
   ObObjectWriteInfo write_info;
   ObObjectWriteHandle handle;
   ObObjectsWriteCtx write_ctx;
-  blocksstable::ObStorageObjectOpt curr_opt;
   const int64_t secondary_meta_size = tablet_macro_info.get_serialize_size();
   MacroBlockId macro_id;
   int64_t offset = 0;
   int64_t size = 0;
 
   if (OB_FAIL(fill_tablet_write_info(allocator_, new_tablet, tablet_macro_info, write_info))) {
-  } else if (FALSE_IT(build_async_write_start_opt_(curr_opt))) {
-  } else if (OB_FAIL(meta_service->get_object_raw_reader_writer().async_write(write_info, curr_opt, handle))) {
+  } else if (OB_FAIL(meta_service->get_object_raw_reader_writer().async_write(write_info, handle))) {
   } else if (OB_FAIL(handle.get_write_ctx(write_ctx))) {
   } else if (FALSE_IT(new_tablet->set_tablet_addr(write_ctx.addr_))) {
   } else if (OB_FAIL(write_ctx.addr_.get_block_addr(macro_id, offset, size))) {
   } else if (OB_FAIL(new_tablet->set_macro_info_addr(macro_id, offset + (size - secondary_meta_size), secondary_meta_size, ObMetaDiskAddr::DiskType::RAW_BLOCK))) {
-  } else if (OB_FAIL(macro_iter.init(ObTabletMacroType::MAX, tablet_macro_info))) {
-  } else if (OB_FAIL(inc_ref_with_macro_iter(*new_tablet, macro_iter))) {
+  } else if (OB_FAIL(macro_iter.init(new_tablet->block_file(), ObTabletMacroType::MAX, tablet_macro_info))) {
+  } else if (OB_FAIL(new_tablet->hold_aggregated_blocks(macro_iter))) {
   } else {
     space_usage.tablet_clustered_meta_size_ += upper_align(write_ctx.addr_.size(), DIO_READ_ALIGN_SIZE);
     new_tablet->tablet_meta_.space_usage_ = space_usage;
-  }
-  return ret;
-}
-
-int ObTabletPersister::inc_ref_with_macro_iter(ObTablet &tablet, ObMacroInfoIterator &macro_iter)
-{
-  int ret = OB_SUCCESS;
-  bool inc_tablet_macro_ref_success = false;
-  bool inc_other_macro_ref_success = false;
-  const ObMetaDiskAddr &tablet_addr = tablet.tablet_addr_;
-
-  if (OB_FAIL(ObTablet::inc_addr_ref_cnt(tablet_addr, inc_tablet_macro_ref_success))) {
-  } else if (OB_FAIL(tablet.inc_ref_with_macro_iter(macro_iter, inc_other_macro_ref_success))) {
-  }
-  if (OB_FAIL(ret)) {
-    if (inc_tablet_macro_ref_success) {
-      ObTablet::dec_addr_ref_cnt(tablet_addr);
-    }
-    if (inc_other_macro_ref_success) {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(macro_iter.reuse())) {
-      } else {
-        tablet.dec_ref_with_macro_iter(macro_iter);
-      }
-    }
-  } else {
-    tablet.hold_ref_cnt_ = true;
   }
   return ret;
 }
@@ -891,20 +862,6 @@ int ObTabletPersister::transform(const ObTabletTransformArg &arg, char *buf, con
   }
   return ret;
 }
-int ObTabletPersister::sync_write_ctx_to_total_ctx_if_failed(
-  common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
-  common::ObIArray<ObObjectsWriteCtx> &total_write_ctxs)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < write_ctxs.count(); i++) {
-    ObObjectsWriteCtx &write_ctx = write_ctxs.at(i);
-    if (OB_UNLIKELY(!write_ctx.is_valid())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if(OB_FAIL(total_write_ctxs.push_back(write_ctxs.at(i)))) {
-    }
-  }
-  return ret;
-}
 int ObTabletPersister::batch_write_sstable_info(
     common::ObIArray<ObObjectWriteInfo> &write_infos,
     common::ObIArray<ObObjectsWriteCtx> &write_ctxs,
@@ -915,9 +872,7 @@ int ObTabletPersister::batch_write_sstable_info(
   int ret = OB_SUCCESS;
   ObObjectBatchHandle handle;
   ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
-  blocksstable::ObStorageObjectOpt curr_opt;
-  build_async_write_start_opt_(curr_opt);
-  if (OB_FAIL(meta_service->get_object_reader_writer().async_batch_write(write_infos, handle, curr_opt/*OUTPUT*/))) {
+  if (OB_FAIL(meta_service->get_object_reader_writer().async_batch_write(write_infos, handle))) {
   } else if (OB_FAIL(handle.batch_get_write_ctx(write_ctxs))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < write_ctxs.count(); ++i) {
@@ -936,12 +891,6 @@ int ObTabletPersister::batch_write_sstable_info(
   }
 
   return ret;
-}
-
-void ObTabletPersister::build_async_write_start_opt_(
-    blocksstable::ObStorageObjectOpt &start_opt) const
-{
-  start_opt.set_meta_macro_object_opt();
 }
 
 int ObTabletPersister::persist_sstable_linked_block_if_need(
@@ -1243,12 +1192,10 @@ int ObTabletPersister::write_and_fill_args(
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::DEFAULT_CTX_ID;
   write_ctxs.set_attr(lib::ObMemAttr("WriteCtxs", ctx_id));
-  blocksstable::ObStorageObjectOpt curr_opt;
 
   if (OB_UNLIKELY(total_addr_cnt != write_infos.count() + none_addr_cnt)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (FALSE_IT(build_async_write_start_opt_(curr_opt))) {
-  } else if (OB_FAIL(reader_writer.async_batch_write(write_infos, handle, curr_opt))) {
+  } else if (OB_FAIL(reader_writer.async_batch_write(write_infos, handle))) {
   } else if (OB_FAIL(handle.batch_get_write_ctx(write_ctxs))) {
   } else if (OB_UNLIKELY(write_infos.count() != write_ctxs.count())) {
     ret = OB_ERR_UNEXPECTED;
@@ -1287,93 +1234,6 @@ int ObTabletPersister::write_and_fill_args(
   return ret;
 }
 
-int ObTabletPersister::link_write_medium_info_list(
-    const ObTabletDumpedMediumInfo *medium_info_list,
-    common::ObIArray<ObObjectsWriteCtx> &meta_write_ctxs,
-    ObMetaDiskAddr &addr,
-    int64_t &total_tablet_meta_size,
-    ObBlockInfoSet::TabletMacroSet &meta_block_id_set)
-{
-  int ret = OB_SUCCESS;
-  ObLocalStorageMetaService *meta_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLocalStorageMetaService>();
-  ObObjectReaderWriter &reader_writer = meta_service->get_object_reader_writer();
-  common::ObArenaAllocator arena_allocator(common::ObMemAttr("serializer"));
-  ObObjectWriteInfo write_info;
-  ObObjectLinkHandle write_handle;
-  int64_t tmp_meta_size = 0;
-
-  if (nullptr == medium_info_list) {
-    // no need to do link write, just return NONE addr
-    addr.set_none_addr();
-  } else {
-    const common::ObIArray<compaction::ObMediumCompactionInfo*> &array = medium_info_list->medium_info_list_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < array.count(); ++i) {
-      const compaction::ObMediumCompactionInfo *medium_info = array.at(i);
-      if (OB_ISNULL(medium_info)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const int64_t size = medium_info->get_serialize_size();
-
-        if (0 == size) {
-          LOG_INFO("medium info serialize size is 0, just skip", K(ret));
-        } else {
-          int64_t pos = 0;
-          char *buffer = static_cast<char*>(arena_allocator.alloc(size));
-          if (OB_ISNULL(buffer)) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_FAIL(medium_info->serialize(buffer, size, pos))) {
-          } else {
-            write_info.reset();
-            write_info.buffer_ = buffer;
-            write_info.offset_ = 0;
-            write_info.size_ = size;
-            blocksstable::ObStorageObjectOpt curr_opt;
-            build_async_write_start_opt_(curr_opt);
-            if (OB_FAIL(reader_writer.async_link_write(write_info, curr_opt, write_handle))) {
-            } else if (OB_UNLIKELY(!write_handle.is_valid())) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              tmp_meta_size += upper_align(size, DIO_READ_ALIGN_SIZE);
-            }
-
-          }
-
-          if (nullptr != buffer) {
-            arena_allocator.free(buffer);
-          }
-        }
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (array.empty()) {
-      addr.set_none_addr();
-    } else {
-      ObObjectsWriteCtx write_ctx;
-      if (OB_FAIL(write_handle.get_write_ctx(write_ctx))) {
-      } else if (OB_UNLIKELY(!write_ctx.is_valid())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(meta_write_ctxs.push_back(write_ctx))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) &&  i < write_ctx.block_ids_.count(); i++) {
-          const MacroBlockId &block_id = write_ctx.block_ids_.at(i);
-          if (OB_FAIL(meta_block_id_set.set_refactored(block_id, 0 /*whether to overwrite*/))) {
-            if (OB_HASH_EXIST != ret) {
-            } else {
-              ret = OB_SUCCESS;
-            }
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        addr = write_ctx.addr_;
-        total_tablet_meta_size += tmp_meta_size;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTabletPersister::load_table_store(
     common::ObArenaAllocator &allocator,
     const ObTablet &tablet,
@@ -1402,7 +1262,7 @@ int ObTabletPersister::load_table_store(
     read_info.io_desc_.set_mode(ObIOMode::READ);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000;
     if (OB_FAIL(multi_stats_.acquire_stats("load_table_store", time_stats))) {
-    } else if (OB_FAIL(ObObjectReaderWriter::async_read(read_info, io_handle))) {
+    } else if (OB_FAIL(ObObjectReaderWriter::async_read(tablet.block_file(), read_info, io_handle))) {
     } else if (OB_FAIL(io_handle.wait())) {
     } else if (FALSE_IT(time_stats->click("read_io"))) {
     } else if (OB_FAIL(io_handle.get_data(io_allocator, io_buf, buf_len))) {
@@ -1436,7 +1296,7 @@ int ObTabletPersister::transform_tablet_memory_footprint(
   ObTabletPersister persister(param, DEFAULT_CTX_ID);
   ObMultiTimeStats::TimeStats *time_stats = nullptr;
   if (OB_FAIL(persister.multi_stats_.acquire_stats("transform_tablet_memory_footprint", time_stats))) {
-  } else if (OB_UNLIKELY(!old_tablet.hold_ref_cnt_)) {
+  } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(convert_tablet_to_mem_arg(old_tablet, arg))) {
   } else if (FALSE_IT(time_stats->click("convert_tablet_to_mem_arg"))) {
@@ -1446,7 +1306,7 @@ int ObTabletPersister::transform_tablet_memory_footprint(
     ObTablet *tablet = reinterpret_cast<ObTablet *>(buf);
     tablet->set_next_tablet_guard(old_tablet.next_tablet_guard_);
     tablet->set_tablet_addr(old_tablet.get_tablet_addr());
-    tablet->hold_ref_cnt_ = old_tablet.hold_ref_cnt_;
+    tablet->block_group_ = old_tablet.block_group_;
     persister.print_time_stats(*time_stats, 20_ms, 1_s);
   }
   return ret;

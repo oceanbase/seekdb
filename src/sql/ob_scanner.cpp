@@ -89,14 +89,6 @@ ObScanner::~ObScanner()
   // empty
 }
 
-int ObScanner::set_extend_info(const ObString &extend_info)
-{
-  int ret = OB_SUCCESS;
-  if OB_FAIL(ob_write_string(inner_allocator_, extend_info, extend_info_)) {
-  }
-  return ret;
-}
-
 void ObScanner::reuse()
 {
   row_store_.reuse();
@@ -129,13 +121,6 @@ int ObScanner::init(int64_t mem_size_limit /*= DEFAULT_MAX_SERIALIZE_SIZE*/)
   } else if (OB_FAIL(datum_store_.init(UINT64_MAX,
                                        ObCtxIds::DEFAULT_CTX_ID, label_, false/*enable_dump*/))) {
   } else {
-    //FIXME qianfu is too big, optimized away
-//    ret = user_var_map_.init(1024 * 1024 * 2, 256, NULL);
-//    if (OB_FAIL(ret)) {
-//      LOG_WARN("init user var map failed.", K(ret));
-//    } else {
-//      is_inited_ = true;
-//    }
     mem_size_limit_ = mem_size_limit;
     is_inited_ = true;
   }
@@ -255,27 +240,6 @@ int ObScanner::assign(const ObScanner &other)
   return ret;
 }
 
-int ObScanner::set_session_var_map(const sql::ObSQLSessionInfo *p_session_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(p_session_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const sql::ObSessionValMap &current_map = p_session_info->get_user_var_val_map();
-    if (current_map.size() > 0) {
-      //Init user var map on demand when setting to avoid wasting CPU and memory when there is no user var synchronization
-      if (!user_var_map_.get_val_map().created()) {
-        OZ (user_var_map_.init(1024 * 1024 * 2, 256, NULL));
-      }
-      for (sql::ObSessionValMap::VarNameValMap::const_iterator iter = current_map.get_val_map().begin();
-        OB_SUCC(ret) && iter != current_map.get_val_map().end(); ++iter) {
-        OZ (user_var_map_.set_refactored(iter->first, iter->second));
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObScanner::set_row_matched_count(int64_t row_count)
 {
@@ -296,110 +260,6 @@ int ObScanner::set_row_duplicated_count(int64_t row_count)
   } else {
     row_duplicated_count_ = row_count;
   }
-  return ret;
-}
-
-
-
-OB_DEF_SERIALIZE(ObScanner)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_ENCODE,
-              row_store_,
-              mem_size_limit_,
-              affected_rows_,
-              last_insert_id_to_client_,
-              last_insert_id_session_,
-              last_insert_id_changed_,
-              found_rows_,
-              rcode_.rcode_,
-              rcode_.msg_,
-              user_var_map_,
-              row_matched_count_,
-              row_duplicated_count_,
-              extend_info_,
-              is_result_accurate_,
-              trans_result_,
-              table_row_counts_,
-              implicit_cursors_,
-              rcode_.warnings_,
-              datum_store_,
-              fb_info_,
-              memstore_read_row_count_,
-              ssstore_read_row_count_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObScanner)
-{
-  int64_t len = 0;
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-              row_store_,
-              mem_size_limit_,
-              affected_rows_,
-              last_insert_id_to_client_,
-              last_insert_id_session_,
-              last_insert_id_changed_,
-              found_rows_,
-              rcode_.rcode_,
-              rcode_.msg_,
-              user_var_map_,
-              row_matched_count_,
-              row_duplicated_count_,
-              extend_info_,
-              is_result_accurate_,
-              trans_result_,
-              table_row_counts_,
-              implicit_cursors_,
-              rcode_.warnings_,
-              datum_store_,
-              fb_info_,
-              memstore_read_row_count_,
-              ssstore_read_row_count_);
-  return len;
-}
-
-OB_DEF_DESERIALIZE(ObScanner)
-{
-  int ret = OB_SUCCESS;
-  ObString extend_info;
-  LST_DO_CODE(OB_UNIS_DECODE,
-              row_store_,
-              mem_size_limit_,
-              affected_rows_,
-              last_insert_id_to_client_,
-              last_insert_id_session_,
-              last_insert_id_changed_,
-              found_rows_,
-              rcode_.rcode_,
-              rcode_.msg_,
-              user_var_map_,
-              row_matched_count_,
-              row_duplicated_count_,
-              extend_info,
-              is_result_accurate_,
-              trans_result_,
-              table_row_counts_,
-              implicit_cursors_,
-              rcode_.warnings_)
-  if (OB_SUCC(ret)) {
-    if (!datum_store_.is_inited()) {
-      // When reverse serialization from ob_rpc_proxy, the init interface of obscanner is not called, datum_store_ relies on init when deserializing,
-      // So here to judge, if there is no init, then init, the existing logic is not changed for the time being
-      if (OB_FAIL(datum_store_.init(UINT64_MAX,
-                                    ObCtxIds::DEFAULT_CTX_ID, label_, false/*enable_dump*/))) {
-      }
-    }
-    OB_UNIS_DECODE(datum_store_);
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(inner_allocator_, extend_info, extend_info_))) {
-    }
-  }
-  LST_DO_CODE(OB_UNIS_DECODE,
-              fb_info_,
-              memstore_read_row_count_,
-              ssstore_read_row_count_);
   return ret;
 }
 

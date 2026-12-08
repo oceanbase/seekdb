@@ -27,7 +27,7 @@
 #include "lib/list/ob_list.h"
 #include "lib/random/ob_random.h"
 #include "lib/trace/ob_trace_event.h"
-#include "share/log/palf/lsn.h"
+#include "share/log/types/lsn.h"
 #include "share/log/ob_log_base_header.h"
 #include "share/scn.h"
 #include "share/allocator/ob_reserve_arena.h"
@@ -95,7 +95,7 @@ class AggreLogTask;
 class ObITxCallback;
 class ObTxMultiDataSourceLog;
 enum class NotifyType : int64_t;
-typedef palf::LSN LogOffSet;
+typedef wal::LSN LogOffSet;
 enum { MAX_CALLBACK_LIST_COUNT = 64 };
 class TransModulePageAllocator : public common::ModulePageAllocator
 {
@@ -356,7 +356,6 @@ public:
   {
     return ObTransConsistencyType::CURRENT_READ == consistency_type_ && need_consistent_snapshot();
   }
-  bool is_serializable_isolation() const;
 public:
   bool is_readonly() const { return ObTransAccessMode::READ_ONLY == access_mode_; }
 
@@ -518,54 +517,7 @@ private:
   bool is_cursor_or_nested_;
 };
 
-class ObStmtPair //unused , to be removed
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObStmtPair() : from_(0), to_(0) {}
-  ObStmtPair(const int64_t from, const int64_t to) : from_(from), to_(to) {}
-  ~ObStmtPair() {}
-  bool is_valid() const { return (from_ > to_) && (to_ >= 0); }
-  int64_t get_from() const { return from_; }
-  int64_t &get_from() { return from_; }
-  int64_t get_to() const { return to_; }
-  TO_STRING_KV(K_(from), K_(to));
-private:
-  int64_t from_;
-  int64_t to_;
-};
-
-class ObStmtRollbackInfo //unused , to be removed
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObStmtRollbackInfo() {}
-  ~ObStmtRollbackInfo() {}
-  void reset();
-public:
-  int push(const ObStmtPair &stmt_pair);
-  int search(const int64_t sql_no, ObStmtPair &stmt_pair) const;
-  int assign(const ObStmtRollbackInfo &other);
-  TO_STRING_KV(K_(stmt_pair_array));
-private:
-  common::ObSArray<ObStmtPair> stmt_pair_array_;
-};
-
 class ObTransDesc;
-
-class ObSQLTransAction
-{
-public:
-  static const int64_t UNKNOWN = -1;
-  static const int64_t START_TRANS = 0;
-  static const int64_t END_TRANS = 1;
-  static const int64_t MAX = 2;
-public:
-  static bool is_valid(const int64_t action)
-  { return action >= START_TRANS && action <= END_TRANS; }
-  static bool is_in_transaction(const int64_t action)
-  { return action == START_TRANS; }
-};
 
 static const int64_t DEFAULT_BLOCKED_TRANS_ID_COUNT = 1;
 typedef common::ObSEArray<ObTransID, DEFAULT_BLOCKED_TRANS_ID_COUNT> ObBlockedTransArray;
@@ -580,8 +532,6 @@ public:
   TO_STRING_KV("hello", "world");
   int a_;
 };
-
-struct ObTransExecResult {};
 
 class ObPartTransAction
 {
@@ -684,25 +634,11 @@ private:
   } flag_;
 };
 
-class ObTransSubmitLogState
-{
-public:
-  static const int64_t INIT = 0;
-  static const int64_t SUBMIT_LOG = 1;
-  static const int64_t SUBMIT_LOG_PENDING = 2;
-  static const int64_t SUBMIT_LOG_SUCCESS = 3;
-public:
-  bool is_valid(const int64_t state)
-  { return INIT == state || SUBMIT_LOG == state
-      || SUBMIT_LOG_PENDING == state || SUBMIT_LOG_SUCCESS == state; }
-};
-
 class ObTransRetryTaskType
 {
 public:
   static const int64_t UNKNOWN = -1;
   static const int64_t END_TRANS_CB_TASK = 0;
-  static const int64_t MAX = 1;
 public:
   static bool is_valid(const int64_t task_type)
   { return END_TRANS_CB_TASK == task_type; }
@@ -799,163 +735,6 @@ protected:
   int64_t task_type_;
 };
 
-enum ObPartitionAuditOperator
-{
-  PART_AUDIT_SET_BASE_ROW_COUNT = 0,
-  PART_AUDIT_INSERT_ROW,
-  PART_AUDIT_DELETE_ROW,
-  PART_AUDIT_UPDATE_ROW, // put included
-  PART_AUDIT_QUERY_ROW,
-  PART_AUDIT_INSERT_SQL,
-  PART_AUDIT_DELETE_SQL,
-  PART_AUDIT_UPDATE_SQL,
-  PART_AUDIT_QUERY_SQL,
-  PART_AUDIT_TRANS,
-  PART_AUDIT_SQL,
-  PART_AUDIT_ROLLBACK_INSERT_ROW,
-  PART_AUDIT_ROLLBACK_DELETE_ROW,
-  PART_AUDIT_ROLLBACK_UPDATE_ROW,
-  PART_AUDIT_ROLLBACK_INSERT_SQL,
-  PART_AUDIT_ROLLBACK_DELETE_SQL,
-  PART_AUDIT_ROLLBACK_UPDATE_SQL,
-  PART_AUDIT_ROLLBACK_TRANS,
-  PART_AUDIT_ROLLBACK_SQL,
-  PART_AUDIT_OP_MAX
-};
-
-struct ObPartitionAuditInfoCache
-{
-public:
-  ObPartitionAuditInfoCache(){ reset(); }
-  ~ObPartitionAuditInfoCache(){}
-  void reset() {
-    insert_row_count_ = 0;
-    delete_row_count_ = 0;
-    update_row_count_ = 0;
-    cur_insert_row_count_ = 0;
-    cur_delete_row_count_ = 0;
-    cur_update_row_count_ = 0;
-    query_row_count_ = 0;
-    insert_sql_count_ = 0;
-    delete_sql_count_ = 0;
-    update_sql_count_ = 0;
-    query_sql_count_ = 0;
-    sql_count_ = 0;
-    rollback_insert_row_count_ = 0;
-    rollback_delete_row_count_ = 0;
-    rollback_update_row_count_ = 0;
-    rollback_insert_sql_count_ = 0;
-    rollback_delete_sql_count_ = 0;
-    rollback_update_sql_count_ = 0;
-    rollback_sql_count_ = 0;
-  }
-public:
-  int32_t insert_row_count_;
-  int32_t delete_row_count_;
-  int32_t update_row_count_;
-  int32_t cur_insert_row_count_;
-  int32_t cur_delete_row_count_;
-  int32_t cur_update_row_count_;
-  int32_t query_row_count_;
-  int32_t insert_sql_count_;
-  int32_t delete_sql_count_;
-  int32_t update_sql_count_;
-  int32_t query_sql_count_;
-  int32_t sql_count_;
-  int32_t rollback_insert_row_count_;
-  int32_t rollback_delete_row_count_;
-  int32_t rollback_update_row_count_;
-  int32_t rollback_insert_sql_count_;
-  int32_t rollback_delete_sql_count_;
-  int32_t rollback_update_sql_count_;
-  int32_t rollback_sql_count_;
-};
-
-struct ObPartitionAuditInfo
-{
-public:
-  ObPartitionAuditInfo() : lock_(common::ObLatchIds::PARTITION_AUDIT_SPIN_LOCK) { reset(); }
-  ~ObPartitionAuditInfo(){}
-  void reset() {
-    base_row_count_ = 0;
-    insert_row_count_ = 0;
-    delete_row_count_ = 0;
-    update_row_count_ = 0;
-    query_row_count_ = 0;
-    insert_sql_count_ = 0;
-    delete_sql_count_ = 0;
-    update_sql_count_ = 0;
-    query_sql_count_ = 0;
-    trans_count_ = 0;
-    sql_count_ = 0;
-    rollback_insert_row_count_ = 0;
-    rollback_delete_row_count_ = 0;
-    rollback_update_row_count_ = 0;
-    rollback_insert_sql_count_ = 0;
-    rollback_delete_sql_count_ = 0;
-    rollback_update_sql_count_ = 0;
-    rollback_trans_count_ = 0;
-    rollback_sql_count_ = 0;
-  }
-  void destroy() { reset(); }
-  void set_base_row_count(int64_t count) { ATOMIC_SET(&base_row_count_, count); }
-public:
-  common::ObSpinLock lock_;
-  int64_t base_row_count_;
-  int64_t insert_row_count_;
-  int64_t delete_row_count_;
-  int64_t update_row_count_;
-  int64_t query_row_count_;
-  int64_t insert_sql_count_;
-  int64_t delete_sql_count_;
-  int64_t update_sql_count_;
-  int64_t query_sql_count_;
-  int64_t trans_count_;
-  int64_t sql_count_;
-  int64_t rollback_insert_row_count_;
-  int64_t rollback_delete_row_count_;
-  int64_t rollback_update_row_count_;
-  int64_t rollback_insert_sql_count_;
-  int64_t rollback_delete_sql_count_;
-  int64_t rollback_update_sql_count_;
-  int64_t rollback_trans_count_;
-  int64_t rollback_sql_count_;
-};
-
-class ObCoreLocalPartitionAuditInfo : public common::ObCoreLocalStorage<ObPartitionAuditInfo*>
-{
-public:
-  ObCoreLocalPartitionAuditInfo() {}
-  ~ObCoreLocalPartitionAuditInfo() { destroy(); }
-  void reset();
-  void destroy() { reset(); }
-};
-
-class ObAddrLogId
-{
-public:
-  ObAddrLogId(const common::ObAddr &addr, const uint64_t log_id)
-    : addr_(addr), log_id_(log_id) {}
-  ObAddrLogId() { reset(); }
-  ~ObAddrLogId() { destroy(); }
-  void reset();
-  void destroy() { reset(); }
-  const common::ObAddr &get_addr() const { return addr_; }
-  uint64_t get_log_id() const { return log_id_; }
-  TO_STRING_KV(K_(addr), K_(log_id));
-
-private:
-  common::ObAddr addr_;
-  uint64_t log_id_;
-};
-
-enum class ObTransTableStatusType:int64_t
-{
-  RUNNING = 0,
-  COMMIT,
-  ABORT
-};
-
 /*
  * Undo range : (to, from]
  */
@@ -1007,7 +786,7 @@ public:
 
 typedef common::ObSEArray<ObElrTransInfo, 1, TransModulePageAllocator> ObElrTransInfoArray;
 typedef common::ObSEArray<int64_t, 10, TransModulePageAllocator> ObRedoLogIdArray;
-typedef common::ObSEArray<palf::LSN, 10, ModulePageAllocator> ObRedoLSNArray;
+typedef common::ObSEArray<wal::LSN, 10, ModulePageAllocator> ObRedoLSNArray;
 
 struct CtxInfo final
 {
@@ -1018,7 +797,6 @@ struct CtxInfo final
 };
 
 typedef common::ObSEArray<ObMemtableKeyInfo, 16, TransModulePageAllocator> ObMemtableKeyArray;
-typedef common::ObSEArray<ObAddrLogId, 10, TransModulePageAllocator> ObAddrLogIdArray;
 const int64_t OB_TRANS_REDO_LOG_RESERVE_SIZE = 128 * 1024;
 const int64_t MAX_ONE_PC_TRANS_SIZE = 1500000;
 // parmeters config transaction related
@@ -1026,11 +804,7 @@ const int64_t TRANS_ACCESS_STAT_INTERVAL = 60 * 1000 * 1000; // 60s
 const int64_t TRANS_MEM_STAT_INTERVAL = 5 * 1000 * 1000;  // 60s
 
 // in elr transaction, curr_trans_commit_version - prev_trans_commit_version <= 400ms;
-#ifdef ERRSIM
-static const int64_t MAX_ELR_TRANS_INTERVAL = 20 * 1000 * 1000;
-#else
 static const int64_t MAX_ELR_TRANS_INTERVAL = 400 * 1000;
-#endif
 
 // max scheudler context in single server
 static const int64_t MAX_TX_CTX_COUNT = 700 * 1000;
@@ -1135,7 +909,7 @@ public:
   ObTxSEQ max_submitted_seq_no_;
   ObSEArray<uint64_t,1> checksum_;
   ObSEArray<share::SCN,1> checksum_scn_;
-  palf::LSN max_durable_lsn_;
+  wal::LSN max_durable_lsn_;
   bool data_complete_;
   bool need_checksum_;
   // since this scn
@@ -1199,10 +973,6 @@ inline bool IS_CORNER_IMPL(const char *func, const int64_t line, const int64_t p
 {
   int ret = common::OB_SUCCESS;
   bool bool_ret = false;
-#ifdef ENABLE_DEBUG_LOG
-  bool_ret = (ObRandom::rand(0, 999999) < ppm);
-  TRANS_LOG(WARN, "IS_CORNER", K(func), K(line));
-#endif
   UNUSED(ret);
   return bool_ret;
 }

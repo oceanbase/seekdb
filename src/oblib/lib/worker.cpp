@@ -20,11 +20,7 @@
 using namespace oceanbase::common;
 using namespace oceanbase::lib;
 
-#ifdef ERRSIM
-  OB_SERIALIZE_MEMBER(ObRuntimeContext, module_type_, log_reduction_mode_);
-#else
   OB_SERIALIZE_MEMBER(ObRuntimeContext, log_reduction_mode_);
-#endif
 
 
 namespace oceanbase {

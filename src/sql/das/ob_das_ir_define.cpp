@@ -23,6 +23,76 @@ namespace oceanbase
 namespace sql
 {
 
+namespace
+{
+constexpr int64_t INV_IDX_ROWKEY_COL_CNT = 2;
+}
+
+int ObDASIRScanCtDef::build_inv_idx_token_range(
+    common::ObArenaAllocator &ctx_alloc,
+    const common::ObString &query_token,
+    common::ObNewRange &scan_range) const
+{
+  int ret = OB_SUCCESS;
+  void *buf = nullptr;
+  common::ObObj *obj_ptr = nullptr;
+  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT * 2;
+  common::ObObj tmp_obj;
+  tmp_obj.set_string(common::ObVarcharType, query_token);
+  // We need to ensure collation type / level between query text and token column is compatible
+  tmp_obj.set_meta_type(search_text_->obj_meta_);
+
+  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(common::ObObj) * obj_cnt))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(obj_ptr = new (buf) common::ObObj[obj_cnt])) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[2]))) {
+  } else {
+    obj_ptr[1].set_min_value();
+    obj_ptr[3].set_max_value();
+    common::ObRowkey start_key(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
+    common::ObRowkey end_key(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
+    common::ObTableID inv_table_id = get_inv_idx_scan_ctdef()->ref_table_id_;
+    scan_range.table_id_ = inv_table_id;
+    scan_range.start_key_.assign(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
+    scan_range.end_key_.assign(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
+    scan_range.border_flag_.set_inclusive_start();
+    scan_range.border_flag_.set_inclusive_end();
+  }
+  return ret;
+}
+
+int ObDASIRScanCtDef::build_inv_idx_doc_range(
+    common::ObArenaAllocator &ctx_alloc,
+    const common::ObString &query_token,
+    const ObDocIdExt &doc_id,
+    common::ObNewRange &scan_range) const
+{
+  int ret = OB_SUCCESS;
+  void *buf = nullptr;
+  common::ObObj *obj_ptr = nullptr;
+  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT;
+  common::ObObj tmp_obj;
+  tmp_obj.set_string(common::ObVarcharType, query_token);
+  // We need to ensure collation type / level between query text and token column is compatible
+  tmp_obj.set_meta_type(search_text_->obj_meta_);
+
+  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(common::ObObj) * obj_cnt))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(obj_ptr = new (buf) common::ObObj[obj_cnt])) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
+  } else if (OB_FAIL(doc_id.get_datum().to_obj(obj_ptr[1], inv_scan_domain_id_col_->obj_meta_))) {
+  } else {
+    common::ObRowkey row_key(obj_ptr, obj_cnt);
+    common::ObTableID inv_table_id = get_inv_idx_scan_ctdef()->ref_table_id_;
+    if (OB_FAIL(scan_range.build_range(inv_table_id, row_key))) {
+    }
+  }
+  return ret;
+}
+
 ObTextBlockMaxSpec::ObTextBlockMaxSpec(common::ObIAllocator &alloc)
   : col_types_(alloc),
     col_store_idxes_(alloc),
@@ -72,6 +142,11 @@ OB_SERIALIZE_MEMBER(ObTextAvgDocLenEstSpec,
     scan_col_proj_,
     can_est_by_sum_skip_index_);
 
+ObDASIRScanCtDef::~ObDASIRScanCtDef()
+{
+  parser_config_.reset(*result_output_.get_allocator());
+}
+
 OB_DEF_SERIALIZE(ObDASIRScanCtDef)
 {
   int ret = OB_SUCCESS;
@@ -82,8 +157,8 @@ OB_DEF_SERIALIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -97,8 +172,7 @@ OB_DEF_SERIALIZE(ObDASIRScanCtDef)
   if (OB_SUCC(ret) && has_avg_doc_len_est_) {
     OB_UNIS_ENCODE(avg_doc_len_est_spec_);
   }
-  LST_DO_CODE(OB_UNIS_ENCODE,
-    avg_doc_token_cnt_expr_);
+  LST_DO_CODE(OB_UNIS_ENCODE, parser_config_.name_, parser_config_.properties_);
   return ret;
 }
 
@@ -112,8 +186,8 @@ OB_DEF_DESERIALIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST 
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -127,8 +201,12 @@ OB_DEF_DESERIALIZE(ObDASIRScanCtDef)
   if (OB_SUCC(ret) && has_avg_doc_len_est_) {
     OB_UNIS_DECODE(avg_doc_len_est_spec_);
   }
-  LST_DO_CODE(OB_UNIS_DECODE,
-    avg_doc_token_cnt_expr_);
+  ObString parser_name;
+  ObString parser_properties;
+  LST_DO_CODE(OB_UNIS_DECODE, parser_name, parser_properties);
+  if (OB_SUCC(ret) && OB_FAIL(parser_config_.assign(
+      *result_output_.get_allocator(), parser_name, parser_properties))) {
+  }
   return ret;
 }
 
@@ -141,8 +219,8 @@ OB_DEF_SERIALIZE_SIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -156,17 +234,12 @@ OB_DEF_SERIALIZE_SIZE(ObDASIRScanCtDef)
   if (has_avg_doc_len_est_) {
     OB_UNIS_ADD_LEN(avg_doc_len_est_spec_);
   }
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-    avg_doc_token_cnt_expr_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN, parser_config_.name_, parser_config_.properties_);
   return len;
 }
 
-OB_SERIALIZE_MEMBER(ObDASIRScanRtDef);
-
 OB_SERIALIZE_MEMBER((ObDASIRAuxLookupCtDef, ObDASAttachCtDef),
                     relevance_proj_col_);
-
-OB_SERIALIZE_MEMBER((ObDASIRAuxLookupRtDef, ObDASAttachRtDef));
 
 OB_SERIALIZE_MEMBER((ObDASFuncLookupCtDef, ObDASAttachCtDef),
     main_lookup_cnt_,
@@ -174,18 +247,12 @@ OB_SERIALIZE_MEMBER((ObDASFuncLookupCtDef, ObDASAttachCtDef),
     func_lookup_cnt_,
     lookup_domain_id_expr_);
 
-OB_SERIALIZE_MEMBER((ObDASFuncLookupRtDef, ObDASAttachRtDef));
-
 OB_SERIALIZE_MEMBER((ObDASIREsMatchCtDef, ObDASAttachCtDef),
                     relevance_proj_col_,
                     inv_scan_domain_id_col_,
                     es_param_text_expr_);
 
-OB_SERIALIZE_MEMBER((ObDASIREsMatchRtDef, ObDASAttachRtDef));
-
 OB_SERIALIZE_MEMBER((ObDASIREsScoreCtDef, ObDASAttachCtDef));
-
-OB_SERIALIZE_MEMBER((ObDASIREsScoreRtDef, ObDASAttachRtDef));
 
 ObDocIdExt::ObDocIdExt()
   : buf_{}, datum_(buf_, 0, false)

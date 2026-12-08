@@ -130,6 +130,13 @@ public:
   virtual ~ObBufferHolder() {}
   INLINE_NEED_SERIALIZE_AND_DESERIALIZE;
 protected:
+  void assign_buffer(const char *buf, const int64_t data_len, const int64_t pos)
+  {
+    data_ = const_cast<char *>(buf);
+    capacity_ = data_len;
+    pos_ = pos;
+  }
+
   char *data_;
   int64_t pos_;
   int64_t capacity_;
@@ -313,9 +320,7 @@ public:
   }
   void assign(char *buf, const int64_t data_len, int64_t pos = 0)
   {
-    data_ = const_cast<char *>(buf);
-    capacity_ = data_len;
-    pos_ = pos;
+    assign_buffer(buf, data_len, pos);
   }
 protected:
 
@@ -472,27 +477,21 @@ public:
   ObBufferReader(const ObBufferReader &other)
   {
     if (this != &other) {
-      data_ = other.data_;
-      capacity_ = other.capacity_;
-      pos_ = other.pos_;
+      assign_buffer(other.data_, other.capacity_, other.pos_);
     }
   }
 
   ObBufferReader &operator = (const ObBufferReader &other)
   {
     if (this != &other) {
-      data_ = other.data_;
-      capacity_ = other.capacity_;
-      pos_ = other.pos_;
+      assign_buffer(other.data_, other.capacity_, other.pos_);
     }
     return *this;
   }
 
   void assign(const char *buf, const int64_t data_len, int64_t pos = 0)
   {
-    data_ = const_cast<char *>(buf);
-    capacity_ = data_len;
-    pos_ = pos;
+    assign_buffer(buf, data_len, pos);
   }
 };
 }

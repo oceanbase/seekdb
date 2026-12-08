@@ -27,13 +27,6 @@ namespace common
 using ObAddrIArray = ObIArray<ObAddr>;
 using ObAddrArray = ObSEArray<ObAddr, 3>;
 }
-namespace share
-{
-namespace schema
-{
-class ObDDLTransController;
-}
-}
 namespace rootserver
 {
 class ObDDLService;
@@ -75,8 +68,7 @@ class ObRuntimeDDLService
 {
 public:
   ObRuntimeDDLService() : inited_(false), stopped_(false), ddl_service_(NULL),
-  schema_service_(NULL),
-  ddl_trans_controller_(NULL) {}
+  schema_service_(NULL) {}
 
   virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema);
   void stop() { stopped_ = true; }
@@ -121,7 +113,6 @@ private:
   ObDDLService *ddl_service_;
   common::ObMySQLProxy *sql_proxy_;
   share::schema::ObMultiVersionSchemaService *schema_service_;
-  share::schema::ObDDLTransController *ddl_trans_controller_;
 };
 }
 }

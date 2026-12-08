@@ -45,8 +45,9 @@ int ForeignKeyHandle::do_handle(ObTableModifyOp &op,
     op.get_exec_ctx().get_das_ctx().in_ignore_cascading_ = dml_ctdef.das_base_ctdef_.is_ignore_;
     if (OB_FAIL(op.check_stack())) {
     }
-    for (int i = 0; OB_SUCC(ret) && i < dml_ctdef.fk_args_.count(); i++) {
-      const ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(i);
+    const auto &foreign_keys = dml_ctdef.get_constraint_checks().foreign_keys_;
+    for (int i = 0; OB_SUCC(ret) && i < foreign_keys.count(); i++) {
+      const ObForeignKeyArg &fk_arg = foreign_keys.at(i);
       ObForeignKeyChecker *fk_checker = dml_rtdef.fk_checker_array_.at(i);
       if (OB_SUCC(ret) && !new_row.empty()) {
         if (ACTION_CHECK_EXIST == fk_arg.ref_action_) {
@@ -623,7 +624,7 @@ ObTableModifyOp::ObTableModifyOp(ObExecContext &ctx,
     execute_single_row_(false),
     dml_modify_rows_(ctx.get_allocator()),
     last_store_row_(),
-    saved_session_(NULL)
+    saved_session_(nullptr)
 {
   obj_print_params_ = CREATE_OBJ_PRINT_PARAM(ctx_.get_my_session());
   obj_print_params_.need_cast_expr_ = true;
@@ -675,13 +676,6 @@ void ObTableModifyOp::clear_dml_evaluated_flag()
   }
 }
 
-ObDasParallelType ObTableModifyOp::check_das_parallel_type()
-{
-  ObDasParallelType type = DAS_SERIALIZATION;
-  // Local DAS modification runs serially.
-  return type;
-}
-
 OB_INLINE int ObTableModifyOp::init_das_dml_ctx()
 {
   ObSQLSessionInfo *session = GET_MY_SESSION(ctx_);
@@ -708,11 +702,6 @@ OB_INLINE int ObTableModifyOp::init_das_dml_ctx()
                                         ? MY_SPEC.expr_frame_info_
                                         : &MY_SPEC.plan_->get_expr_frame_info());
   dml_rtctx_.das_ref_.set_mem_attr(memattr);
-  dml_rtctx_.das_ref_.get_das_parallel_ctx().set_das_parallel_type(check_das_parallel_type());
-  dml_rtctx_.das_ref_.get_das_parallel_ctx().set_das_dop(ctx_.get_das_ctx().get_real_das_dop());
-  if (check_das_parallel_type() != DAS_SERIALIZATION) {
-    LOG_TRACE("this sql use das parallel submit", K(check_das_parallel_type()));
-  }
   return OB_SUCCESS;
 }
 
@@ -789,6 +778,12 @@ int ObTableModifyOp::inner_switch_iterator()
   }
 
   return ret;
+}
+
+int ObTableModifyOp::close_after_table_cleanup(const int table_ret)
+{
+  const int close_ret = ObTableModifyOp::inner_close();
+  return OB_SUCCESS == table_ret ? close_ret : table_ret;
 }
 
 int ObTableModifyOp::inner_close()
@@ -972,7 +967,11 @@ int ObTableModifyOp::begin_nested_session(bool skip_cur_stmt_tables)
   int ret = OB_SUCCESS;
   if (OB_ISNULL(inner_conn_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_conn_->begin_nested_session(get_saved_session(), saved_conn_,
+  } else if (OB_ISNULL(saved_session_)
+             && OB_ISNULL(saved_session_ = OB_NEWx(ObSQLSessionInfo::StmtSavedValue,
+                                                  &ctx_.get_allocator()))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(inner_conn_->begin_nested_session(*saved_session_, saved_conn_,
                                                        skip_cur_stmt_tables))) {
   }
   return ret;
@@ -981,9 +980,9 @@ int ObTableModifyOp::begin_nested_session(bool skip_cur_stmt_tables)
 int ObTableModifyOp::end_nested_session()
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(inner_conn_)) {
+  if (OB_ISNULL(inner_conn_) || OB_ISNULL(saved_session_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_conn_->end_nested_session(get_saved_session(), saved_conn_))) {
+  } else if (OB_FAIL(inner_conn_->end_nested_session(*saved_session_, saved_conn_))) {
   }
   return ret;
 }
@@ -1074,7 +1073,7 @@ int ObTableModifyOp::discharge_das_write_buffer()
   if (dml_rtctx_.need_submit_all_tasks()) {
     LOG_INFO("DASWriteBuffer full, now to write storage",
              "buffer memory", dml_rtctx_.das_ref_.get_das_alloc().used(),
-             K(dml_rtctx_.get_das_task_memory_size()), K(dml_rtctx_.get_das_parallel_task_size()));
+             K(dml_rtctx_.get_das_task_memory_size()));
     ret = submit_all_dml_task();
   } else if (execute_single_row_) {
     if (REACH_COUNT_INTERVAL(100)) { // print log per 100 times.

@@ -17,7 +17,8 @@
 #ifndef OCEANBASE_STORAGE_STANDBY_RESTORE_MACRO_BLOCK_WRITER_
 #define OCEANBASE_STORAGE_STANDBY_RESTORE_MACRO_BLOCK_WRITER_
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_struct.h"
 #include "storage/blocksstable/ob_macro_block_checker.h"
@@ -53,6 +54,7 @@ public:
   ObStandbyRestoreMacroBlockWriter();
   virtual ~ObStandbyRestoreMacroBlockWriter() {}
   int init(
+      storage_io::BlockOwner &blocks,
       const uint64_t tenant_id,
       const share::ObLSID &ls_id,
       const common::ObTabletID &tablet_id,
@@ -70,8 +72,7 @@ protected:
   virtual int check_sstable_param_for_init_(const ObMigrationSSTableParam *sstable_param) const = 0;
   virtual int set_macro_write_info_(
       const MacroBlockId &macro_block_id,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
-      blocksstable::ObStorageObjectOpt &opt) = 0;
+      blocksstable::ObStorageObjectWriteInfo &write_info) = 0;
   virtual int append_macro_row_(
       const char *buf,
       const int64_t size,
@@ -81,13 +82,13 @@ private:
   int check_macro_block_(
       const blocksstable::ObBufferReader &data);
   int write_macro_block_(
-      const ObStorageObjectOpt &opt,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
+        blocksstable::ObStorageObjectWriteInfo &write_info,
       blocksstable::ObStorageObjectHandle &write_handle,
       blocksstable::ObMacroBlocksWriteCtx &copied_ctx,
       blocksstable::ObBufferReader &data);
 
 protected:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
   uint64_t tenant_id_;
   share::ObLSID ls_id_;
@@ -113,8 +114,7 @@ private:
   virtual int check_sstable_param_for_init_(const ObMigrationSSTableParam *sstable_param) const override;
   virtual int set_macro_write_info_(
       const MacroBlockId &macro_block_id,
-      blocksstable::ObStorageObjectWriteInfo &write_info,
-      blocksstable::ObStorageObjectOpt &opt) override;
+      blocksstable::ObStorageObjectWriteInfo &write_info) override;
   virtual int append_macro_row_(
       const char *buf,
       const int64_t size,

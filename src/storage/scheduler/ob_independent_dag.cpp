@@ -321,12 +321,6 @@ int ObIndependentDag::update_ready_task_list()
   return ret;
 }
 
-void ObIndependentDag::post_signal()
-{
-  ObThreadCondGuard guard(cond_);
-  (void) cond_.signal();
-}
-
 // If there is no ready task but waiting task list is not empty, try to update ready task list and get next ready task
 int ObIndependentDag::try_get_next_ready_task(ObITask *&task)
 {

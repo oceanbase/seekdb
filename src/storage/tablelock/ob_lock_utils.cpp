@@ -28,32 +28,6 @@ namespace transaction
 {
 namespace tablelock
 {
-int ObInnerTableLockUtil::lock_inner_table_in_trans(
-    common::ObMySQLTransaction &trans,
-    const uint64_t inner_table_id,
-    const ObTableLockMode &lock_mode,
-    const int64_t timeout_us,
-    const bool is_from_sql)
-{
-  int ret = OB_SUCCESS;
-  common::sqlclient::ObISQLConnection *conn = NULL;
-  if (OB_UNLIKELY(!is_inner_table(inner_table_id)
-      || !is_lock_mode_valid(lock_mode))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(conn = trans.get_connection())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObLockTableRequest table_lock_arg;
-    table_lock_arg.lock_mode_ = lock_mode;
-    table_lock_arg.timeout_us_ = timeout_us;
-    table_lock_arg.table_id_ = inner_table_id;
-    table_lock_arg.op_type_ = IN_TRANS_COMMON_LOCK;
-    table_lock_arg.is_from_sql_ = is_from_sql;
-    if (OB_FAIL(ObInnerConnectionLockUtil::lock_table(table_lock_arg, conn))) {
-    }
-  }
-  return ret;
-}
 
 } // end namespace tablelock
 } // end namespace transaction

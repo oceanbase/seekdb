@@ -25,7 +25,6 @@
 #include "sql/dtl/ob_dtl_local_first_buffer_manager.h"
 #include "lib/list/ob_dlist.h"
 #include "lib/hash/ob_hashmap.h"
-#include "lib/lock/ob_mutex.h"
 #include "lib/ob_define.h"
 #include "lib/utility/ob_tracepoint.h"
 #include "share/config/ob_server_config.h"
@@ -177,13 +176,6 @@ OB_INLINE bool ObDfc::need_block(ObDtlFlowControl *dfc)
   if (nullptr != dfc && dfc->need_block()) {
     int64_t max_size_per_dfc = get_max_size_per_channel() * dfc->get_channel_count();
     need_block = dfc->get_used() >= max_size_per_dfc || aggregate_dfc_.get_used() >= max_buffer_size_;
-  #ifdef ERRSIM
-    int ret = common::OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    need_block = (common::OB_SUCCESS != ret) ? true : need_block;
-    SQL_DTL_LOG(TRACE, "trace block", K(need_block), K(ret));
-    ret = common::OB_SUCCESS;
-  #endif
   }
   return need_block;
 }

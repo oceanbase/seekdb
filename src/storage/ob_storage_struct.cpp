@@ -26,112 +26,6 @@ using namespace oceanbase::share::schema;
 using namespace oceanbase::share;
 
 
-#ifdef ERRSIM
-static const char *OB_ERRSIM_POINT_TYPES[] = {
-    "POINT_NONE",
-    "START_BACKFILL_BEFORE",
-    "REPLACE_SWAP_BEFORE",
-    "REPLACE_AFTER",
-};
-
-void ObErrsimBackfillPointType::reset()
-{
-  type_ = ObErrsimBackfillPointType::ERRSIM_POINT_NONE;
-}
-bool ObErrsimBackfillPointType::is_valid() const
-{
-  return true;
-}
-
-bool ObErrsimBackfillPointType::operator == (const ObErrsimBackfillPointType &other) const
-{
-  bool is_same = true;
-  if (this == &other) {
-    // same
-  } else {
-    is_same = type_ == other.type_;
-  }
-  return is_same;
-}
-
-int64_t ObErrsimBackfillPointType::hash() const
-{
-  int64_t hash_value = 0;
-  hash_value = common::murmurhash(
-      &type_, sizeof(type_), hash_value);
-  return hash_value;
-}
-
-int ObErrsimBackfillPointType::hash(uint64_t &hash_val) const
-{
-  hash_val = hash();
-  return OB_SUCCESS;
-}
-
-OB_SERIALIZE_MEMBER(ObErrsimBackfillPointType, type_);
-
-ObErrsimBackfillPoint::ObErrsimBackfillPoint()
-  : point_type_(ObErrsimBackfillPointType::ERRSIM_MODULE_MAX),
-    point_start_time_(0)
-{
-}
-
-ObErrsimBackfillPoint::~ObErrsimBackfillPoint()
-{
-}
-
-bool ObErrsimBackfillPoint::is_valid() const
-{
-  return point_type_.is_valid() && point_start_time_ > 0;
-}
-
-int ObErrsimBackfillPoint::set_point_type(const ObErrsimBackfillPointType &point_type)
-{
-  int ret = OB_SUCCESS;
-  if (!point_type.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    point_type_ = point_type;
-  }
-
-  return ret;
-}
-int ObErrsimBackfillPoint::set_point_start_time(int64_t start_time)
-{
-  int ret = OB_SUCCESS;
-  if (start_time < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    point_start_time_ = start_time;
-  }
-
-  return ret;
-}
-
-void ObErrsimBackfillPoint::reset()
-{
-  point_type_.type_ = ObErrsimBackfillPointType::ERRSIM_MODULE_MAX;
-  point_start_time_ = 0;
-}
-
-bool ObErrsimBackfillPoint::is_errsim_point(const ObErrsimBackfillPointType &point_type) const
-{
-  bool is_point = false;
-  if (!is_valid()) {
-    is_point = false;
-  } else if (point_type.type_ == point_type_.type_) {
-    is_point = true;
-  } else {
-    is_point = false;
-  }
-  return is_point;
-}
-
-#endif
 
 OB_SERIALIZE_MEMBER(ObTabletReportStatus,
     merge_snapshot_version_,
@@ -429,9 +323,6 @@ int ObUpdateTableStoreParam::init_with_compaction_info(const ObCompactionTableSt
 
 ObBatchUpdateTableStoreParam::ObBatchUpdateTableStoreParam()
   : tables_handle_(),
-#ifdef ERRSIM
-    errsim_point_info_(),
-#endif
     source_storage_schema_(nullptr),
     tablet_fork_param_()
 {

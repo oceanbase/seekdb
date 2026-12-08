@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "sql/engine/join/ob_merge_join_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
@@ -68,13 +69,13 @@ ObMergeJoinOp::ObMergeJoinOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
   state_function_func_[JS_JOIN_END][FT_ITER_GOING] = NULL;
   state_function_func_[JS_JOIN_END][FT_ITER_END] = &ObMergeJoinOp::join_end_func_end;
 
-  state_operation_func_[JS_JOIN_BEGIN] = &ObMergeJoinOp::join_begin_operate;
+  state_operation_func_[JS_JOIN_BEGIN] = &ObMergeJoinOp::fetch_left_row;
   state_function_func_[JS_JOIN_BEGIN][FT_ROWS_EQUAL] = NULL;
   state_function_func_[JS_JOIN_BEGIN][FT_ROWS_DIFF] = NULL;
   state_function_func_[JS_JOIN_BEGIN][FT_ITER_GOING] = &ObMergeJoinOp::join_begin_func_going;
   state_function_func_[JS_JOIN_BEGIN][FT_ITER_END] = &ObMergeJoinOp::join_begin_func_end;
 
-  state_operation_func_[JS_LEFT_JOIN] = &ObMergeJoinOp::left_join_operate;
+  state_operation_func_[JS_LEFT_JOIN] = &ObMergeJoinOp::fetch_left_row;
   state_function_func_[JS_LEFT_JOIN][FT_ROWS_EQUAL] = NULL;
   state_function_func_[JS_LEFT_JOIN][FT_ROWS_DIFF] = NULL;
   state_function_func_[JS_LEFT_JOIN][FT_ITER_GOING] = &ObMergeJoinOp::left_join_func_going;
@@ -86,7 +87,7 @@ ObMergeJoinOp::ObMergeJoinOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
   state_function_func_[JS_RIGHT_JOIN_CACHE][FT_ITER_GOING] = &ObMergeJoinOp::right_join_cache_func_going;
   state_function_func_[JS_RIGHT_JOIN_CACHE][FT_ITER_END] = &ObMergeJoinOp::right_join_cache_func_end;
 
-  state_operation_func_[JS_RIGHT_JOIN] = &ObMergeJoinOp::right_join_operate;
+  state_operation_func_[JS_RIGHT_JOIN] = &ObMergeJoinOp::fetch_right_row;
   state_function_func_[JS_RIGHT_JOIN][FT_ROWS_EQUAL] = NULL;
   state_function_func_[JS_RIGHT_JOIN][FT_ROWS_DIFF] = NULL;
   state_function_func_[JS_RIGHT_JOIN][FT_ITER_GOING] = &ObMergeJoinOp::right_join_func_going;
@@ -104,7 +105,7 @@ ObMergeJoinOp::ObMergeJoinOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
   state_function_func_[JS_EMPTY_CACHE][FT_ITER_GOING] = NULL;
   state_function_func_[JS_EMPTY_CACHE][FT_ITER_END] = &ObMergeJoinOp::empty_cache_func_end;
 
-  state_operation_func_[JS_FILL_CACHE] = &ObMergeJoinOp::fill_cache_operate;
+  state_operation_func_[JS_FILL_CACHE] = &ObMergeJoinOp::fetch_right_row;
   state_function_func_[JS_FILL_CACHE][FT_ROWS_EQUAL] = &ObMergeJoinOp::fill_cache_func_equal;
   state_function_func_[JS_FILL_CACHE][FT_ROWS_DIFF] = &ObMergeJoinOp::fill_cache_func_diff_end;
   state_function_func_[JS_FILL_CACHE][FT_ITER_GOING] = NULL;
@@ -253,13 +254,9 @@ int ObMergeJoinOp::join_end_func_end()
   return OB_ITER_END;
 }
 
-int ObMergeJoinOp::join_begin_operate()
+int ObMergeJoinOp::fetch_left_row()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(left_fetcher_.next()) && OB_ITER_END != ret) {
-  }
-
-  return ret;
+  return left_fetcher_.next();
 }
 
 int ObMergeJoinOp::join_begin_func_going()
@@ -279,15 +276,6 @@ int ObMergeJoinOp::join_begin_func_end()
   }
 
   return OB_SUCCESS;
-}
-
-int ObMergeJoinOp::left_join_operate()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(left_fetcher_.next()) && OB_ITER_END != ret) {
-  }
-
-  return ret;
 }
 
 int ObMergeJoinOp::left_join_func_going()
@@ -356,13 +344,9 @@ int ObMergeJoinOp::right_join_cache_func_end()
   return OB_SUCCESS;
 }
 
-int ObMergeJoinOp::right_join_operate()
+int ObMergeJoinOp::fetch_right_row()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(right_fetcher_.next()) && OB_ITER_END != ret) {
-  }
-
-  return ret;
+  return right_fetcher_.next();
 }
 
 int ObMergeJoinOp::right_join_func_going()
@@ -617,16 +601,6 @@ int ObMergeJoinOp::empty_cache_func_end()
   return ret;
 }
 
-int ObMergeJoinOp::fill_cache_operate()
-{
-  int ret = OB_SUCCESS;
-  // left row is already fetched.
-  if (OB_FAIL(right_fetcher_.next()) && OB_ITER_END != ret) {
-  }
-
-  return ret;
-}
-
 int ObMergeJoinOp::fill_cache_func_equal()
 {
   int ret = OB_SUCCESS;
@@ -790,6 +764,7 @@ int ObMergeJoinOp::init_mem_context()
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_SQL_MERGE_JOIN,
                         ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {
@@ -1537,8 +1512,8 @@ int ObMergeJoinOp::output_cache_rows()
   ObRADatumStore::StoredRow *left_row = NULL;
   ObRADatumStore::StoredRow *right_row = NULL;
   LOG_DEBUG("start output rows in cache", K(output_cache_.count()));
-  const ExprFixedArray &left_output = left_->get_spec().output_;
-  const ExprFixedArray &right_output = right_->get_spec().output_;
+  const ObExprPtrIArray &left_output = left_->get_spec().output_;
+  const ObExprPtrIArray &right_output = right_->get_spec().output_;
   brs_.size_ = output_cache_.count();
   guard.set_batch_size(brs_.size_);
   set_output_it_age(&output_rows_it_age_);
@@ -1596,7 +1571,7 @@ bool ObMergeJoinOp::has_enough_datums()
 }
 
 int ObMergeJoinOp::output_side_rows(ChildBatchFetcher &batch_fetcher,
-                                    const ExprFixedArray *blank_exprs,
+                                    const ObExprPtrIArray *blank_exprs,
                                     const int64_t max_row_cnt)
 {
   int ret = OB_SUCCESS;

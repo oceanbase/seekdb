@@ -31,7 +31,6 @@
 #define bswap_64 _byteswap_uint64
 #endif
 #include "lib/utility/ob_target_specific.h"
-#include "query/parser/parse_node.h"
 #include "storage/blocksstable/encoding/ob_encoding_query_util.h"
 #if OB_USE_MULTITARGET_CODE
 #include <emmintrin.h>
@@ -322,7 +321,6 @@ int ObOrderPerservingEncoder::encode_from_string_varlen(
 {
   int ret = OB_SUCCESS;
   ObCollationType cs = param.cs_type_;
-  bool is_valid_uni = false;
 
   int64_t safty_buf_size = 20;
   // tail is up to 8 byte and [space] will be expand to 10byte, 

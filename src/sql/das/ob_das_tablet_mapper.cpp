@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_DAS
 #include "ob_das_tablet_mapper.h"
+#include "lib/hash/ob_hashset.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "sql/engine/ob_exec_context.h"
 
@@ -28,12 +29,47 @@ using namespace transaction;
 namespace sql
 {
 
+template <typename Id>
+static int append_unique_partition_ids(ObIArray<Id> &dest, const ObIArray<Id> &src)
+{
+  constexpr int64_t MIN_HASH_BATCH = 32;
+  int ret = OB_SUCCESS;
+  if (src.count() < MIN_HASH_BATCH) {
+    ret = append_array_no_dup(dest, src);
+  } else {
+    hash::ObHashSet<Id, hash::NoPthreadDefendMode> seen;
+    OZ(seen.create(dest.count() + src.count(), ObMemAttr("PartMatch")));
+    for (int64_t i = 0; OB_SUCC(ret) && i < dest.count(); ++i) {
+      if (OB_HASH_EXIST == (ret = seen.set_refactored(dest.at(i), 0 /* no overwrite */))) {
+        ret = OB_SUCCESS;
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < src.count(); ++i) {
+      const Id &id = src.at(i);
+      if (OB_HASH_EXIST == (ret = seen.set_refactored(id, 0 /* no overwrite */))) {
+        ret = OB_SUCCESS;
+      } else if (OB_SUCC(ret)) {
+        ret = dest.push_back(id);
+      }
+    }
+  }
+  return ret;
+}
+
 OB_SERIALIZE_MEMBER(DASRelatedTabletMap::MapEntry,
                     key_.src_tablet_id_,
                     key_.related_table_id_,
                     val_.tablet_id_,
                     val_.part_id_,
                     val_.first_level_part_id_);
+
+DASRelatedTabletMap::~DASRelatedTabletMap()
+{
+  if (map_ != nullptr) {
+    map_->~RelatedTabletMap();
+    allocator_.free(map_);
+  }
+}
 
 int DASRelatedTabletMap::add_related_tablet_id(ObTabletID src_tablet_id,
                                                ObTableID related_table_id,
@@ -50,12 +86,9 @@ int DASRelatedTabletMap::add_related_tablet_id(ObTabletID src_tablet_id,
     map_entry.val_.part_id_ = related_part_id;
     map_entry.val_.first_level_part_id_ = related_first_level_part_id;
     if (OB_FAIL(list_.push_back(map_entry))) {
-    } else if (list_.size() > FAST_LOOP_LIST_LEN) {
-      //The length of the list is already long enough,
-      //and searching through it using iteration will be slow.
-      //Therefore, constructing a map can accelerate the search in this situation.
-      if (OB_FAIL(insert_related_tablet_map())) {
-      }
+    } else if (list_.size() > FAST_LOOP_LIST_LEN &&
+               OB_FAIL(insert_related_tablet_map())) {
+      list_.pop_back();
     }
   }
   return ret;
@@ -69,7 +102,7 @@ const DASRelatedTabletMap::Value *DASRelatedTabletMap::get_related_tablet_id(ObT
     Key tmp_key;
     tmp_key.src_tablet_id_ = src_tablet_id;
     tmp_key.related_table_id_ = related_table_id;
-    Value* const *val_ptr = map_.get(&tmp_key);
+    Value* const *val_ptr = map_->get(&tmp_key);
     val = (val_ptr != nullptr ? *val_ptr : nullptr);
   } else {
     MapEntry *final_entry = nullptr;
@@ -106,22 +139,22 @@ int DASRelatedTabletMap::assign(const RelatedTabletList &list)
 int DASRelatedTabletMap::insert_related_tablet_map()
 {
   int ret = OB_SUCCESS;
-  if (!map_.created()) {
-    if (OB_FAIL(map_.create(1000, "DASRelTblKey", "DASRelTblVal"))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (map_.empty()) {
-      FOREACH_X(node, list_, OB_SUCC(ret)) {
-        MapEntry &entry = *node;
-        if (OB_FAIL(map_.set_refactored(&entry.key_, &entry.val_))) {
-        }
-      }
-    } else if (!list_.empty()) {
-      MapEntry &final_entry = list_.get_last();
-      if (OB_FAIL(map_.set_refactored(&final_entry.key_, &final_entry.val_))) {
+  if (nullptr == map_ && OB_ISNULL(map_ = OB_NEWx(RelatedTabletMap, &allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (!map_->created() &&
+             OB_FAIL(map_->create(1000, "DASRelTblKey", "DASRelTblVal"))) {
+  } else if (map_->empty()) {
+    FOREACH_X(node, list_, OB_SUCC(ret)) {
+      MapEntry &entry = *node;
+      if (OB_FAIL(map_->set_refactored(&entry.key_, &entry.val_))) {
       }
     }
+    if (OB_FAIL(ret)) {
+      map_->clear();
+    }
+  } else {
+    MapEntry &final_entry = list_.get_last();
+    ret = map_->set_refactored(&final_entry.key_, &final_entry.val_);
   }
   return ret;
 }
@@ -175,8 +208,8 @@ int ObDASTabletMapper::get_tablet_and_object_id(
     } else {
       ret = OB_INVALID_ARGUMENT;
     }
-    OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-    OZ(append_array_no_dup(object_ids, tmp_part_ids));
+    OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+    OZ(append_unique_partition_ids(object_ids, tmp_part_ids));
   } else {
     if (part_level == PARTITION_LEVEL_TWO) {
       ret = OB_NOT_SUPPORTED;
@@ -362,8 +395,8 @@ int ObDASTabletMapper::get_tablet_and_object_id(const ObPartitionLevel part_leve
     tmp_tablet_ids.reset();
     tmp_part_ids.reset();
     OZ(get_tablet_and_object_id(part_level, part_id, *ranges.at(i), tmp_tablet_ids, tmp_part_ids));
-    OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-    OZ(append_array_no_dup(out_part_ids, tmp_part_ids));
+    OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+    OZ(append_unique_partition_ids(out_part_ids, tmp_part_ids));
   }
 
   return ret;
@@ -406,8 +439,8 @@ int ObDASTabletMapper::get_all_tablet_and_object_id(const ObPartitionLevel part_
   ObSEArray<ObTabletID, 4> tmp_tablet_ids;
   ObSEArray<ObObjectID, 4> tmp_part_ids;
   OZ (get_tablet_and_object_id(part_level, part_id, whole_range, tmp_tablet_ids, tmp_part_ids));
-  OZ(append_array_no_dup(tablet_ids, tmp_tablet_ids));
-  OZ(append_array_no_dup(out_part_ids, tmp_part_ids));
+  OZ(append_unique_partition_ids(tablet_ids, tmp_tablet_ids));
+  OZ(append_unique_partition_ids(out_part_ids, tmp_part_ids));
 
   return ret;
 }

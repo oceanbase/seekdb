@@ -52,7 +52,6 @@ ObIMicroBlockRowScanner::ObIMicroBlockRowScanner(common::ObIAllocator &allocator
     reader_(nullptr),
     flat_reader_(nullptr),
     decoder_(nullptr),
-    pax_decoder_(nullptr),
     param_(nullptr),
     context_(nullptr),
     allocator_(allocator),
@@ -66,9 +65,9 @@ ObIMicroBlockRowScanner::~ObIMicroBlockRowScanner()
     flat_reader_->~ObMicroBlockReader();
     allocator_.free(flat_reader_);
   }
-  if (nullptr != pax_decoder_) {
-    pax_decoder_->~ObMicroBlockDecoder();
-    allocator_.free(pax_decoder_);
+  if (nullptr != decoder_) {
+    decoder_->~ObMicroBlockDecoder();
+    allocator_.free(decoder_);
   }
   if (nullptr != filter_bitmap_) {
     filter_bitmap_->~ObRowBitmap();
@@ -91,7 +90,7 @@ void ObIMicroBlockRowScanner::reuse()
   last_ = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
 }
 
-int ObIMicroBlockRowScanner::init(
+int ObIMicroBlockRowScanner::init_scan(
     const ObTableIterParam &param,
     ObTableAccessContext &context,
     const ObSSTable *sstable)
@@ -116,6 +115,19 @@ int ObIMicroBlockRowScanner::init(
     if (NULL != reader_) {
       reader_->reset();
     }
+  }
+  return ret;
+}
+
+int ObIMicroBlockRowScanner::init(
+    const ObTableIterParam &param,
+    ObTableAccessContext &context,
+    const ObSSTable *sstable)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(init_scan(param, context, sstable))) {
+  } else {
+    is_inited_ = true;
   }
   return ret;
 }
@@ -168,7 +180,6 @@ int ObIMicroBlockRowScanner::open(
   } else if (OB_UNLIKELY(!macro_id.is_valid() || !block_data.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(set_reader(block_data.get_store_type()))) {
-    const ObMicroBlockHeader *micro_header = reinterpret_cast<const ObMicroBlockHeader *>(block_data.buf_);
   } else if (OB_FAIL(reader_->init(block_data, *read_info_))) {
   } else {
     reset_blockscan();
@@ -343,8 +354,7 @@ int ObIMicroBlockRowScanner::set_reader(const ObRowStoreType store_type)
       if (OB_UNLIKELY(nullptr != sstable_ && sstable_->is_multi_version_minor_sstable())) {
         ret = OB_NOT_SUPPORTED;
       } else {
-        INIT_MICRO_READER(pax_decoder_, ObMicroBlockDecoder);
-        decoder_ = pax_decoder_;
+        INIT_MICRO_READER(decoder_, ObMicroBlockDecoder);
       }
       break;
     }
@@ -470,22 +480,7 @@ int ObIMicroBlockRowScanner::apply_black_filter_batch(
   int64_t bitmap_offset = 0;
   const common::ObIArray<int32_t> &col_offsets = filter.get_col_offsets();
   ObSEArray<ObSqlDatumInfo, 16> datum_infos;
-  bool filter_applied_directly = false;
-  if ((ObIMicroBlockReader::Decoder == reader_->get_type() ||
-      ObIMicroBlockReader::CSDecoder == reader_->get_type()) &&
-      filter.can_pushdown_decoder()) {
-    if (decoder_->can_apply_black(col_offsets) &&
-        OB_FAIL(decoder_->filter_black_filter_batch(
-                parent,
-                filter,
-                pd_filter_info,
-                result_bitmap,
-                filter_applied_directly))) {
-    }
-  }
-
-  if (OB_FAIL(ret) || filter_applied_directly) {
-  } else if (OB_FAIL(filter.get_datums_from_column(datum_infos))) {
+  if (OB_FAIL(filter.get_datums_from_column(datum_infos))) {
   } else {
     while (OB_SUCC(ret) && cur_row_index < end_row_index) {
       row_cap = MIN(pd_filter_info.batch_size_, end_row_index - cur_row_index);
@@ -498,7 +493,6 @@ int ObIMicroBlockRowScanner::apply_black_filter_batch(
                                                  row_ids,
                                                  row_cap,
                                                  0,
-                                                 pd_filter_info.cell_data_ptrs_,
                                                  filter.get_filter_node().column_exprs_,
                                                  datum_infos,
                                                  &filter.get_default_datums(),
@@ -513,9 +507,105 @@ int ObIMicroBlockRowScanner::apply_black_filter_batch(
       }
     }
   }
-  LOG_TRACE("[PUSHDOWN] apply black filter batch", K(ret), K(filter_applied_directly),
+  LOG_TRACE("[PUSHDOWN] apply black filter batch", K(ret),
             K(pd_filter_info.start_), K(pd_filter_info.count_),
             K(result_bitmap.popcnt()), K(result_bitmap), K(filter));
+  return ret;
+}
+
+int ObIMicroBlockRowScanner::apply_white_filter(
+    sql::ObPushdownFilterExecutor *parent,
+    sql::ObWhiteFilterExecutor &filter,
+    sql::PushdownFilterInfo &pd_filter_info,
+    common::ObBitmap &result_bitmap)
+{
+  int ret = OB_SUCCESS;
+  int64_t cur_row_index = pd_filter_info.start_;
+  const int64_t end_row_index = pd_filter_info.start_ + pd_filter_info.count_;
+  int32_t *row_ids = pd_filter_info.row_ids_;
+  int64_t bitmap_offset = 0;
+  const common::ObIArray<int32_t> &col_offsets = filter.get_col_offsets();
+  const sql::ObExprPtrIArray *column_exprs = filter.get_column_exprs();
+  ObSEArray<ObSqlDatumInfo, 1> datum_infos;
+  if (OB_UNLIKELY(nullptr == column_exprs || 1 != column_exprs->count()
+                  || nullptr == column_exprs->at(0) || 1 != col_offsets.count())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(datum_infos.push_back(ObSqlDatumInfo(nullptr, column_exprs->at(0))))) {
+  }
+  while (OB_SUCC(ret) && cur_row_index < end_row_index) {
+    const int64_t row_cap = MIN(pd_filter_info.batch_size_, end_row_index - cur_row_index);
+    for (int64_t i = 0; i < row_cap; ++i) {
+      row_ids[i] = cur_row_index + i;
+    }
+    if (OB_FAIL(pd_filter_info.get_col_datum(datum_infos.at(0).datum_ptr_))) {
+    } else if (OB_FAIL(get_rows_for_old_format(col_offsets,
+                                        filter.get_col_params(),
+                                        row_ids,
+                                        row_cap,
+                                        0,
+                                        filter.get_filter_node().column_exprs_,
+                                        datum_infos,
+                                        &filter.get_default_datums(),
+                                        filter.is_padding_mode(),
+                                        true))) {
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < row_cap; ++i) {
+      if (nullptr != parent && parent->can_skip_filter(bitmap_offset + i)) {
+        continue;
+      }
+      bool filtered = false;
+      ret = filter.filter_datum(datum_infos.at(0).datum_ptr_[i], filtered);
+      if (OB_FAIL(ret)) {
+      } else if (!filtered && OB_FAIL(result_bitmap.set(bitmap_offset + i))) {
+      }
+    }
+    cur_row_index += row_cap;
+    bitmap_offset += row_cap;
+  }
+  LOG_TRACE("[PUSHDOWN] apply white filter", K(ret), K(pd_filter_info.start_),
+            K(pd_filter_info.count_), K(result_bitmap.popcnt()), K(result_bitmap), K(filter));
+  return ret;
+}
+
+int ObIMicroBlockRowScanner::apply_scalar_filter(
+    sql::ObPushdownFilterExecutor *parent,
+    sql::ObPhysicalFilterExecutor &filter,
+    sql::PushdownFilterInfo &pd_filter_info,
+    common::ObBitmap &result_bitmap)
+{
+  int ret = OB_SUCCESS;
+  const sql::ObExprPtrIArray *column_exprs = filter.get_column_exprs();
+  sql::ObEvalCtx &eval_ctx = filter.get_op().get_eval_ctx();
+  uint64_t scalar_skip_word = 0;
+  const sql::ObBitVector &skip = pd_filter_info.skip_bit_ == nullptr
+      ? *sql::to_bit_vector(&scalar_skip_word) : *pd_filter_info.skip_bit_;
+  ObSEArray<ObSqlDatumInfo, 16> datum_infos;
+  if (OB_UNLIKELY(nullptr == column_exprs || column_exprs->count() != filter.get_col_count())) {
+    ret = OB_INVALID_ARGUMENT;
+  }
+  for (int64_t col = 0; OB_SUCC(ret) && col < column_exprs->count(); ++col) {
+    if (OB_ISNULL(column_exprs->at(col))) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(datum_infos.push_back(ObSqlDatumInfo(nullptr, column_exprs->at(col))))) {
+    }
+  }
+  for (int64_t offset = 0; OB_SUCC(ret) && offset < pd_filter_info.count_; ++offset) {
+    if (nullptr != parent && parent->can_skip_filter(offset)) {
+      continue;
+    }
+    // The current evaluation slot follows the rows already in the output batch.
+    for (int64_t col = 0; col < datum_infos.count(); ++col) {
+      datum_infos.at(col).datum_ptr_ = &column_exprs->at(col)->locate_datum_for_write(eval_ctx);
+    }
+    const int32_t row_id = static_cast<int32_t>(pd_filter_info.start_ + offset);
+    bool filtered = false;
+    if (!datum_infos.empty() && OB_FAIL(get_rows_for_old_format(
+            filter.get_col_offsets(), filter.get_col_params(), &row_id, 1, 0,
+            *column_exprs, datum_infos, &filter.get_default_datums(), filter.is_padding_mode(), true))) {
+    } else if (OB_FAIL(filter.filter(eval_ctx, skip, filtered))) {
+    } else if (!filtered && OB_FAIL(result_bitmap.set(offset))) {
+    }
+  }
   return ret;
 }
 
@@ -525,11 +615,11 @@ int ObIMicroBlockRowScanner::get_rows_for_old_format(
     const int32_t *row_ids,
     const int64_t row_cap,
     const int64_t vector_offset,
-    const char **cell_datas,
-    sql::ObExprPtrIArray &exprs,
+    const sql::ObExprPtrIArray &exprs,
     common::ObIArray<ObSqlDatumInfo> &datum_infos,
     const common::ObIArray<blocksstable::ObStorageDatum> *default_datums,
-    const bool is_padding_mode)
+    const bool is_padding_mode,
+    const bool use_scratch_datums)
 {
   int ret = OB_SUCCESS;
   sql::ObEvalCtx &eval_ctx = param_->op_->get_eval_ctx();
@@ -545,16 +635,15 @@ int ObIMicroBlockRowScanner::get_rows_for_old_format(
                                       datum_infos,
                                       vector_offset,
                                       exprs,
-                                      eval_ctx))) {
+                                      eval_ctx,
+                                      use_scratch_datums))) {
     }
-  } else if (ObIMicroBlockReader::Decoder == reader_->get_type() ||
-             ObIMicroBlockReader::CSDecoder == reader_->get_type()) {
-    ObIMicroBlockDecoder *decoder = static_cast<ObIMicroBlockDecoder *>(reader_);
+  } else if (ObIMicroBlockReader::Decoder == reader_->get_type()) {
+    ObMicroBlockDecoder *decoder = static_cast<ObMicroBlockDecoder *>(reader_);
     if (OB_FAIL(decoder->get_rows(col_offsets,
                                   col_params,
                                   is_padding_mode,
                                   row_ids,
-                                  cell_datas,
                                   row_cap,
                                   datum_infos,
                                   vector_offset))) {
@@ -595,46 +684,19 @@ int ObIMicroBlockRowScanner::filter_pushdown_filter(
                 sstable_->is_major_sstable(),
                 bitmap))) {
     }
-  } else if (ObIMicroBlockReader::Decoder == reader_->get_type() ||
-             ObIMicroBlockReader::CSDecoder == reader_->get_type()) {
-    // Change to a black filter when projecting an out-row LOB column.
-    if (param_->has_lob_column_out() && reader_->has_lob_out_row()) {
-      sql::ObPhysicalFilterExecutor *physical_filter = static_cast<sql::ObPhysicalFilterExecutor *>(filter);
-      if (OB_FAIL(decoder_->filter_pushdown_filter(parent,
-                                                   *physical_filter,
-                                                   pd_filter_info,
-                                                   bitmap))) {
-      }
-    } else if (filter->is_filter_black_node()) {
-      sql::ObBlackFilterExecutor *black_filter = static_cast<sql::ObBlackFilterExecutor *>(filter);
-      if (can_use_vectorize && black_filter->can_vectorized()) {
-        if (OB_FAIL(apply_black_filter_batch(
-                    parent,
-                    *black_filter,
-                    pd_filter_info,
-                    bitmap))) {
-        }
-      } else if (OB_FAIL(decoder_->filter_pushdown_filter(
-                  parent,
-                  *black_filter,
-                  pd_filter_info,
-                  bitmap))) {
-      }
+  } else if (filter->is_filter_black_node()) {
+    auto &black_filter = *static_cast<sql::ObBlackFilterExecutor *>(filter);
+    if (can_use_vectorize && black_filter.can_vectorized()) {
+      ret = apply_black_filter_batch(parent, black_filter, pd_filter_info, bitmap);
     } else {
-      if (OB_FAIL(decoder_->filter_pushdown_filter(
-                  parent,
-                  *static_cast<sql::ObWhiteFilterExecutor *>(filter),
-                  pd_filter_info,
-                  bitmap))) {
-      }
+      ret = apply_scalar_filter(parent, black_filter, pd_filter_info, bitmap);
     }
+  } else if (0 < pd_filter_info.batch_size_) {
+    ret = apply_white_filter(parent, *static_cast<sql::ObWhiteFilterExecutor *>(filter),
+                             pd_filter_info, bitmap);
   } else {
-    if (OB_FAIL(flat_reader_->filter_pushdown_filter(
-                parent,
-                *filter,
-                pd_filter_info,
-                bitmap))) {
-    }
+    ret = apply_scalar_filter(parent, *static_cast<sql::ObPhysicalFilterExecutor *>(filter),
+                              pd_filter_info, bitmap);
   }
 
   return ret;
@@ -650,8 +712,7 @@ int ObIMicroBlockRowScanner::filter_truncate_evaluator(
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(nullptr == reader_ || !evaluator.is_valid() || start < 0 || count <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (ObIMicroBlockReader::Decoder == reader_->get_type() ||
-             ObIMicroBlockReader::CSDecoder == reader_->get_type()) {
+  } else if (ObIMicroBlockReader::Decoder == reader_->get_type()) {
     if (OB_FAIL(decoder_->filter_truncate_evaluator(
             evaluator, start, count, candidate_rows, result))) {
     }
@@ -666,19 +727,6 @@ int ObIMicroBlockRowScanner::filter_truncate_evaluator(
 }
 
 ////////////////////////////////// ObMicroBlockRowDirectScanner ////////////////////////////////////////////
-int ObMicroBlockRowDirectScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObIMicroBlockRowScanner::filter_micro_block_in_blockscan(sql::PushdownFilterInfo &pd_filter_info)
 {
   int ret = OB_SUCCESS;
@@ -801,10 +849,9 @@ int ObIMicroBlockRowScanner::read_distinct(
     storage::ObGroupByCellBase &group_by_cell) const
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type() &&
-      blocksstable::ObIMicroBlockReader::CSDecoder != reader_->get_type())) {
+  if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL((static_cast<blocksstable::ObIMicroBlockDecoder*>(reader_))->read_distinct(
+  } else if (OB_FAIL((static_cast<blocksstable::ObMicroBlockDecoder*>(reader_))->read_distinct(
       group_by_col, cell_datas, is_padding_mode, group_by_cell))) {
   }
   return ret;
@@ -817,76 +864,9 @@ int ObIMicroBlockRowScanner::read_reference(
     storage::ObGroupByCellBase &group_by_cell) const
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type() &&
-      blocksstable::ObIMicroBlockReader::CSDecoder != reader_->get_type())) {
-  } else if (OB_FAIL((static_cast<blocksstable::ObIMicroBlockDecoder*>(reader_))->read_reference(
+  if (OB_UNLIKELY(blocksstable::ObIMicroBlockReader::Decoder != reader_->get_type())) {
+  } else if (OB_FAIL((static_cast<blocksstable::ObMicroBlockDecoder*>(reader_))->read_reference(
       group_by_col, row_ids, row_cap, group_by_cell))) {
-  }
-  return ret;
-}
-
-int ObIMicroBlockRowScanner::get_next_border_rows(const ObDatumRowkey &rowkey)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(end_of_block())) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    }
-  } else if (OB_UNLIKELY(nullptr == block_row_store_ ||
-                  !block_row_store_->is_empty() ||
-                  !is_filter_applied_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObFilterResult res;
-    bool is_equal = false;
-    bool contained_border_key = false;
-    int64_t prev_current = current_;
-    int64_t start_idx = reverse_scan_ ? last_ : current_;
-    int64_t end_idx = reverse_scan_ ? (current_ + 1) : (last_ + 1); // exclusive border key locate end idx
-    int64_t border_row_idx = -1;
-    int64_t scan_end_idx = -1; // exclusive scan end idx
-    ObBlockBatchedRowStore *batch_store = reinterpret_cast<ObBlockBatchedRowStore *>(block_row_store_);
-    if (OB_FAIL(reader_->locate_border_row_id(rowkey, start_idx, end_idx, border_row_idx, is_equal))) {
-    } else if (OB_UNLIKELY(border_row_idx < start_idx || border_row_idx > end_idx)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (reverse_scan_) {
-      scan_end_idx = is_equal ? border_row_idx : border_row_idx - 1;
-      if (is_equal || border_row_idx > last_) {
-        contained_border_key = true;
-      }
-    } else {
-      scan_end_idx = border_row_idx;
-      if (border_row_idx <= last_) {
-        contained_border_key = true;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (current_ == scan_end_idx) {
-    } else if (OB_FAIL(get_filter_result(res))) {
-    } else if (OB_FAIL(batch_store->fill_rows(range_->get_group_idx(),
-                                              *this,
-                                              current_,
-                                              scan_end_idx,
-                                              res))) {
-      if (OB_UNLIKELY(OB_ITER_END != ret)) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      int64_t scan_cnt = std::abs(current_ - prev_current);
-      if (OB_NOT_NULL(context_) && 0 < scan_cnt) {
-        context_->table_store_stat_.logical_read_cnt_ += scan_cnt;
-        context_->table_store_stat_.physical_read_cnt_ += scan_cnt;
-        REALTIME_MONITOR_ADD_READ_ROW_CNT(context_, scan_cnt);
-      }
-      if (current_ == scan_end_idx) {
-        if (is_equal) {
-          current_ += step_;
-          ret = OB_PUSHDOWN_STATUS_CHANGED;
-        } else if (contained_border_key) {
-          ret = OB_PUSHDOWN_STATUS_CHANGED;
-        }
-      }
-    }
   }
   return ret;
 }
@@ -1003,19 +983,6 @@ int ObIMicroBlockRowScanner::skip_to_range(
 }
 
 ////////////////////////////////// ObMicroBlockRowScanner ////////////////////////////////////////////
-int ObMicroBlockRowScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObMicroBlockRowScanner::open(
     const MacroBlockId &macro_id,
     const ObMicroBlockData &block_data,
@@ -1113,7 +1080,7 @@ int ObMultiVersionMicroBlockRowScanner::init(
 {
   int ret = OB_SUCCESS;
   reuse();
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else if (!is_inited_) {
     cell_cnt_ = read_info_->get_request_count();
     const int64_t max_cell_cnt = param.get_buffered_request_cnt(read_info_);
@@ -1142,10 +1109,12 @@ int ObMultiVersionMicroBlockRowScanner::open(
     const bool is_right_border)
 {
   int ret = OB_SUCCESS;
+  ObMicroBlockHeader micro_header;
   if (OB_FAIL(ObIMicroBlockRowScanner::open(macro_id, block_data, is_left_border, is_right_border))) {
+  } else if (OB_FAIL(block_data.get_micro_header(micro_header))) {
   } else if (OB_FAIL(set_base_scan_param(is_left_border, is_right_border))) {
   } else {
-    int64_t column_number = block_data.get_micro_header()->column_count_;
+    int64_t column_number = micro_header.column_count_;
     int64_t max_col_count = MAX(read_info_->get_request_count(), column_number);
     if (OB_FAIL(tmp_row_.reserve(max_col_count))) {
     }
@@ -1157,19 +1126,19 @@ int ObMultiVersionMicroBlockRowScanner::open(
     }
     read_row_direct_flag_ = false;
     can_ignore_multi_version_ = false;
-    if (OB_UNLIKELY(!block_data.get_micro_header()->has_min_merged_trans_version_)) {
+    if (OB_UNLIKELY(!micro_header.has_min_merged_trans_version_)) {
       LOG_INFO("micro block header not has_min_merged_trans_version_", K(ret), K(block_data));
     } else if (OB_NOT_NULL(sstable_)
-        && !block_data.get_micro_header()->contain_uncommitted_rows()
-        && block_data.get_micro_header()->max_merged_trans_version_ <= context_->trans_version_range_.snapshot_version_
-        && block_data.get_micro_header()->min_merged_trans_version_ > context_->trans_version_range_.base_version_) {
+        && !micro_header.contain_uncommitted_rows()
+        && micro_header.max_merged_trans_version_ <= context_->trans_version_range_.snapshot_version_
+        && micro_header.min_merged_trans_version_ > context_->trans_version_range_.base_version_) {
       read_row_direct_flag_ = true;
       can_ignore_multi_version_ = flat_reader_->single_version_rows()
                                   && is_last_multi_version_row_
                                   && !reverse_scan_
                                   && !(0 == version_range_.base_version_ && IF_NEED_CHECK_BASE_VERSION_FILTER(context_));
       LOG_DEBUG("use direct read", K(ret), K(can_ignore_multi_version_),
-                KPC(block_data.get_micro_header()), K(context_->trans_version_range_));
+                K(micro_header), K(context_->trans_version_range_));
     }
   }
   return ret;
@@ -1339,7 +1308,7 @@ int ObMultiVersionMicroBlockRowScanner::locate_cursor_to_read(bool &found_first_
   // If found the last row of the previous rowkey when positioning forward, then start reading,
   // otherwise, reading from the first row of this micro_block
   if (OB_SUCC(ret) && need_locate_next_rowkey) {
-    const ObRowHeader *row_header = nullptr;
+    MicroBlockRowMeta row_meta;
     ObMultiVersionRowFlag row_flag;
     while (OB_SUCC(ret)) {
       if (OB_FAIL(end_of_block())) {
@@ -1357,9 +1326,9 @@ int ObMultiVersionMicroBlockRowScanner::locate_cursor_to_read(bool &found_first_
           }
           break;
         }
-      } else if (OB_FAIL(reader_->get_row_header(current_, row_header))) {
+      } else if (OB_FAIL(reader_->get_row_metadata(current_, row_meta))) {
       } else {
-        row_flag.flag_ = row_header->get_mvcc_row_flag();
+        row_flag.flag_ = row_meta.get_mvcc_row_flag();
         if (row_flag.is_last_multi_version_row()) {
           finish_scanning_cur_rowkey_ = false;
           found_first_row = true;
@@ -1440,13 +1409,13 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
     if (OB_UNLIKELY(OB_ITER_END != ret)) {
     }
   } else {
-    const ObRowHeader *row_header = nullptr;
+    MicroBlockRowMeta row_meta;
     int64_t trans_version = 0;
     int64_t sql_sequence = 0;
-    if (OB_FAIL(check_trans_version(final_result, version_fit, have_uncommitted_row, trans_version, sql_sequence, current_, row_header))) {
-    } else if (OB_FAIL(check_foreign_key(trans_version, sql_sequence, row_header))) {
+    if (OB_FAIL(check_trans_version(final_result, version_fit, have_uncommitted_row, trans_version, sql_sequence, current_, row_meta))) {
+    } else if (OB_FAIL(check_foreign_key(trans_version, sql_sequence, row_meta))) {
     } else {
-      is_last_multi_version_row_ = row_header->get_row_multi_version_flag().is_last_multi_version_row();
+      is_last_multi_version_row_ = row_meta.get_row_multi_version_flag().is_last_multi_version_row();
     }
     if (OB_SUCC(ret)) {
       if (version_fit) {
@@ -1474,6 +1443,7 @@ int ObMultiVersionMicroBlockRowScanner::inner_inner_get_next_row(
             if (OB_UNLIKELY(trans_idx >= row->count_ || 0 >= trans_version)) {
               ret = OB_ERR_UNEXPECTED;
             } else {
+              row->storage_datums_[trans_idx].reuse();
               row->storage_datums_[trans_idx].set_int(-trans_version);
             }
             if (OB_UNLIKELY(0 == version_range_.base_version_ &&
@@ -1512,7 +1482,7 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
     int64_t &trans_version,
     int64_t &sql_sequence,
     const int64_t index,
-    const ObRowHeader *&row_header)
+    MicroBlockRowMeta &row_meta)
 {
   int ret = OB_SUCCESS;
   ObMultiVersionRowFlag flag;
@@ -1523,13 +1493,10 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
   if (OB_FAIL(reader_->get_multi_version_info(
               index,
               read_info_->get_schema_rowkey_count(),
-              row_header,
+              row_meta,
               trans_version,
               sql_sequence))) {
-  } else if (OB_ISNULL(row_header)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("row header is null", K(ret));
-  } else if (FALSE_IT(flag = row_header->get_row_multi_version_flag())) {
+  } else if (FALSE_IT(flag = row_meta.get_row_multi_version_flag())) {
   } else if (OB_FAIL(ObGhostRowUtil::is_ghost_row(flag, is_ghost_row_flag))) {
   } else {
     final_result = flag.is_last_multi_version_row();
@@ -1549,7 +1516,7 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
         LOG_WARN("meet uncommitted row in mds query", KR(ret), K(flag), KPC(context_->get_mds_collector()));
       } else if (OB_NOT_NULL(context_->trans_state_mgr_) &&
                  OB_SUCCESS == context_->trans_state_mgr_->get_trans_state(
-                     transaction::ObTransID(row_header->get_trans_id()), tx_sequence, trans_state)) {
+                     transaction::ObTransID(row_meta.get_trans_id()), tx_sequence, trans_state)) {
         version_fit = trans_state.can_read_;
         trans_version = trans_state.trans_version_;
 
@@ -1563,7 +1530,7 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
       } else {
         transaction::ObLockForReadArg lock_for_read_arg(
           acc_ctx,
-          transaction::ObTransID(row_header->get_trans_id()),
+          transaction::ObTransID(row_meta.get_trans_id()),
           tx_sequence,
           context_->query_flag_.read_latest_,
           context_->query_flag_.iter_uncommitted_row(),
@@ -1581,7 +1548,7 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
           share::SCN scn_commit_trans_version = SCN::max_scn();
           storage::ObTxTableGuards &tx_table_guards = acc_ctx.get_tx_table_guards();
           if (OB_FAIL(tx_table_guards.get_tx_state_with_scn(
-              transaction::ObTransID(row_header->get_trans_id()),
+              transaction::ObTransID(row_meta.get_trans_id()),
               context_->merge_scn_,
               tx_state,
               scn_commit_trans_version))) {
@@ -1617,7 +1584,7 @@ int ObMultiVersionMicroBlockRowScanner::check_trans_version(
 int ObMultiVersionMicroBlockRowScanner::check_foreign_key(
   const int64_t trans_version,
   const int64_t sql_sequence,
-  const ObRowHeader *row_header)
+  const MicroBlockRowMeta &row_meta)
 {
   int ret = OB_SUCCESS;
   ObStoreRowLockState lock_state;
@@ -1629,7 +1596,7 @@ int ObMultiVersionMicroBlockRowScanner::check_foreign_key(
       OB_FAIL(ObRowConflictHandler::check_foreign_key_constraint_for_sstable(
               acc_ctx.get_tx_table_guards(),
               acc_ctx.get_tx_id(),
-              transaction::ObTransID(row_header->get_trans_id()),
+              transaction::ObTransID(row_meta.get_trans_id()),
               transaction::ObTxSEQ::cast_from_int(sql_sequence),
               trans_version,
               snapshot_version,
@@ -1855,7 +1822,7 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::init(
     const ObSSTable *sstable)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else {
     trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
         read_info_->get_schema_rowkey_count(), true);
@@ -1874,14 +1841,15 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::open(
     const bool is_right_border)
 {
   int ret = OB_SUCCESS;
+  ObMicroBlockHeader micro_header;
   if (OB_FAIL(ObIMicroBlockRowScanner::open(
               macro_id, block_data, is_left_border, is_right_border))) {
   } else if (OB_UNLIKELY(reverse_scan_)) {
     ret = OB_ERR_SYS;
     LOG_ERROR("minor merge row scanner cannot do reverse scan", K(ret));
+  } else if (OB_FAIL(block_data.get_micro_header(micro_header))) {
   } else {
-    const ObMicroBlockHeader *micro_header = block_data.get_micro_header();
-    int64_t col_count = MAX(read_info_->get_request_count(), micro_header->column_count_);
+    int64_t col_count = MAX(read_info_->get_request_count(), micro_header.column_count_);
     if (OB_FAIL(set_base_scan_param(is_left_border, is_right_border))) {
     } else if (OB_FAIL(row_.reserve(col_count))) {
     }
@@ -1901,7 +1869,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDat
 
   while (OB_SUCC(ret)) {
     bool skip_curr_row = false;
-    bool need_ghost = false;
     if (OB_FAIL(end_of_block())) {
       if (OB_UNLIKELY(OB_ITER_END != ret)) {
       }
@@ -1931,17 +1898,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDat
     // set delete committed row compacted
     row_.set_compacted_multi_version_row();
   } else {
-#ifdef ERRSIM
-    // here row committed or during execution will be output, only used for minor merge.
-    bool is_check_uncommit_tx_info_correct = CHECK_UNCOMMIT_TX_CORRECT ? true : false;
-    if (is_check_uncommit_tx_info_correct && row_.mvcc_row_flag_.is_uncommitted_row()) {
-      const int64_t tx_id = row_.trans_id_.get_id();
-      const int64_t sql_seq = row_.storage_datums_[sql_sequence_col_idx_].get_int();
-      if (OB_FAIL(check_uncommit_tx_info_correct(tx_id, sql_seq))) {
-        LOG_WARN("Failed to check uncommit tx info valid", K(ret));
-      }
-    }
-#endif
   }
   return ret;
 }
@@ -2069,48 +2025,18 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::get_first_row_mvcc_info(
   int ret = OB_SUCCESS;
   is_first_row = false;
   is_shadow_row = false;
-  const ObRowHeader *row_header = nullptr;
+  MicroBlockRowMeta row_meta;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_ITER_END == end_of_block()) {
-  } else if (OB_FAIL(reader_->get_row_header(current_, row_header))) {
+  } else if (OB_FAIL(reader_->get_row_metadata(current_, row_meta))) {
   } else {
-    is_first_row = row_header->get_row_multi_version_flag().is_first_multi_version_row();
-    is_shadow_row = row_header->get_row_multi_version_flag().is_shadow_row();
+    is_first_row = row_meta.get_row_multi_version_flag().is_first_multi_version_row();
+    is_shadow_row = row_meta.get_row_multi_version_flag().is_shadow_row();
   }
   return ret;
 }
 
-#ifdef ERRSIM
-int ObMultiVersionMicroBlockMinorMergeRowScanner::check_uncommit_tx_info_correct(const int64_t tx_id, const int64_t sql_seq)
-{
-  int ret = OB_SUCCESS;
-  blocksstable::ObSSTableMetaHandle meta_handle;
-  if (OB_FAIL(sstable_->get_meta(meta_handle))) {
-  } else {
-    const compaction::ObMetaUncommitTxInfo &tmp_uncommit_tx_info = meta_handle.get_sstable_meta().get_uncommit_tx_info();
-    if (tmp_uncommit_tx_info.is_info_overflow()) { // if info overflow, skip
-    } else {
-      // this path will be executed only when have uncommitted row,
-      // if info_status not INFO_OVERFLOW but count == 0 , it means uncommit tx info collected is not correct
-      bool has_found = false;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_uncommit_tx_info.uncommit_tx_desc_count_; ++i) {
-        if (tx_id == tmp_uncommit_tx_info.tx_infos_[i].tx_id_) {
-          if (!tmp_uncommit_tx_info.tx_infos_[i].is_sql_seq() || sql_seq == tmp_uncommit_tx_info.tx_infos_[i].sql_seq_) {
-            has_found = true;
-            break;
-          }
-        }
-      }
-      if (!has_found) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("uncommit tx info collected is not correct", K(ret), K(tx_id), K(sql_seq), K(tmp_uncommit_tx_info));
-      }
-    }
-  }
-  return ret;  
-}
-#endif
 
 } // namespace blocksstable
 

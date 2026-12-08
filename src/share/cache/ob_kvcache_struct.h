@@ -50,6 +50,24 @@ public:
   
   virtual int64_t size() const = 0;
   virtual int deep_copy(char *buf, const int64_t buf_len, ObIKVCacheKey *&key) const = 0;
+
+protected:
+  template <typename Key>
+  static int copy_fixed_cache_key(const Key &source, char *buf, const int64_t buf_len, ObIKVCacheKey *&key)
+  {
+    int ret = OB_SUCCESS;
+    Key *tmp = NULL;
+    if (NULL == buf || buf_len < source.size()) {
+      ret = OB_INVALID_ARGUMENT;
+      COMMON_LOG(WARN, "invalid argument.",
+          K(ret), KP(buf), K(buf_len), "size()", source.size());
+    } else {
+      tmp = new (buf) Key();
+      *tmp = source;
+      key = tmp;
+    }
+    return ret;
+  }
 };
 
 class ObIKVCacheValue
@@ -121,7 +139,6 @@ struct ObKVMemBlockHandle : public common::ObDLink
   double score_;
   int64_t kv_cnt_;
   int64_t seq_num_;
-  int64_t last_modified_time_us_;
   ObKVMBHandleStatus status_;
   common::ObLink retire_link_;
 
@@ -196,14 +213,6 @@ public:
   int64_t lfu_mb_cnt_;
   int64_t last_hit_cnt_;
   double base_mb_score_;
-};
-
-struct ObKVCacheInfo
-{
-  ObKVCacheInstKey inst_key_;
-  ObKVCacheStatus status_;
-  ObKVCacheInfo() : inst_key_(), status_() {}
-  TO_STRING_KV(K_(inst_key), K_(status));
 };
 
 struct ObKVCacheStoreMemblockInfo 

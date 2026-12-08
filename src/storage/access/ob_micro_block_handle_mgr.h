@@ -18,7 +18,6 @@
 #define OB_MICRO_BLOCK_HANDLE_MGR_H_
 
 #include "data_plane/access/ob_tablet_scan.h"
-#include "storage/blocksstable/ob_block_manager.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_imicro_block_reader.h"
 #include "storage/blocksstable/ob_macro_block_reader.h"
@@ -48,6 +47,7 @@ struct ObMicroBlockDataHandle
   ObMicroBlockDataHandle();
   virtual ~ObMicroBlockDataHandle();
   void init(
+      storage_io::BlockOwner &block_file,
       const blocksstable::MacroBlockId &macro_id,
       const int64_t offset,
       const int64_t size,
@@ -79,6 +79,7 @@ struct ObMicroBlockDataHandle
   blocksstable::ObMicroBlockDesMeta des_meta_;
   blocksstable::ObMicroBlockBufferHandle cache_handle_;
   blocksstable::ObStorageObjectHandle io_handle_;
+  storage_io::BlockOwner *block_file_ = nullptr;
   ObMicroBlockHandleMgr *handle_mgr_;
   ObIAllocator *allocator_;
   blocksstable::ObMicroBlockData loaded_block_data_;
@@ -178,6 +179,7 @@ public:
   int init(const bool enable_prefetch_limiting, ObTableScanStoreStat& store_stat, ObTableScanStatistic* scan_stat,
       ObQueryFlag& query_flag);
   int get_micro_block_handle(
+      storage_io::BlockOwner &block_file,
       ObTableAccessContext *access_ctx,
       blocksstable::ObMicroIndexInfo &index_block_info,
       const bool is_data_block,
@@ -186,6 +188,7 @@ public:
       ObMicroBlockDataHandle &micro_block_handle,
       int16_t cur_level);
   int prefetch_multi_data_block(
+      storage_io::BlockOwner &block_file,
       ObTableAccessContext *access_ctx,
       const ObMicroIndexInfo *micro_data_infos,
       ObMicroBlockDataHandle *micro_data_handles,

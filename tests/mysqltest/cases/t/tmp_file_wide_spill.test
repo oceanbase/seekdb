@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TABLE tmp_wide_spill_ids (id INT PRIMARY KEY);
+INSERT INTO tmp_wide_spill_ids VALUES (1), (2), (3);
+SET GLOBAL max_allowed_packet = 134217728;
+ALTER SYSTEM SET workarea_size_policy = 'MANUAL';
+ALTER SYSTEM SET _sort_area_size = '2M';
+ALTER SYSTEM SET _temporary_file_io_area_size = 0;
+connect (wide_spill,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection wide_spill;
+SET SESSION ob_query_timeout = 120000000;
+--enable_query_log
+
+SELECT id, LENGTH(sort_key) AS key_bytes, next_id
+FROM (
+  SELECT id, REPEAT(CHAR(64 + id), 47185920) AS sort_key,
+         LEAD(id) OVER (ORDER BY REPEAT(CHAR(64 + id), 47185920)) AS next_id
+  FROM tmp_wide_spill_ids
+) ordered_rows
+ORDER BY id;
+
+--disable_query_log
+disconnect wide_spill;
+connection default;
+ALTER SYSTEM SET _temporary_file_io_area_size = 1;
+ALTER SYSTEM SET _sort_area_size = '32M';
+ALTER SYSTEM SET workarea_size_policy = 'AUTO';
+SET GLOBAL max_allowed_packet = DEFAULT;
+DROP TABLE tmp_wide_spill_ids;

@@ -287,12 +287,6 @@ inline int deep_copy_range(ObIAllocator &allocator, const ObStoreRange &src, ObS
   return ret;
 }
 
-class ObVersionStoreRangeConversionHelper
-{
-public:
-private:
-};
-
 } //end namespace common
 } //end namespace oceanbase
 

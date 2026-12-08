@@ -121,9 +121,9 @@ int ObTableUpdateOp::check_need_exec_single_row()
       const ObTableUpdateSpec::UpdCtDefArray &ctdefs = MY_SPEC.upd_ctdefs_.at(i);
       const ObUpdCtDef &upd_ctdef = *ctdefs.at(0);
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef.trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = upd_ctdef.trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = upd_ctdef.get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     }
@@ -149,11 +149,7 @@ int ObTableUpdateOp::inner_open()
 
 int ObTableUpdateOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(close_table_for_each())) {
-  }
-  int  close_ret = ObTableModifyOp::inner_close();
-  return (OB_SUCCESS == ret) ? close_ret : ret;
+  return close_after_table_cleanup(close_table_for_each());
 }
 
 int ObTableUpdateOp::inner_rescan()
@@ -162,11 +158,10 @@ int ObTableUpdateOp::inner_rescan()
   if (!MY_SPEC.gi_above_) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "table update rescan");
-  } else if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
-  } else if (OB_UNLIKELY(iter_end_)) {
-    //do nothing
-  } else if (OB_FAIL(close_table_for_each())) {
-  } else if (OB_FAIL(open_table_for_each())) {
+  } else {
+    ret = rescan_table_for_each(
+        [this]() { return close_table_for_each(); },
+        [this]() { return open_table_for_each(); });
   }
   return ret;
 }
@@ -198,59 +193,28 @@ OB_INLINE int ObTableUpdateOp::inner_open_with_das()
 
 OB_INLINE int ObTableUpdateOp::open_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(upd_rtdefs_.allocate_array(ctx_.get_allocator(), MY_SPEC.upd_ctdefs_.count()))) {
-  }
-  trigger_clear_exprs_.reset();
-  fk_checkers_.reset();
-  for (int64_t i = 0; OB_SUCC(ret) && i < upd_rtdefs_.count(); ++i) {
-    UpdRtDefArray &rtdefs = upd_rtdefs_.at(i);
-    const ObTableUpdateSpec::UpdCtDefArray &ctdefs = MY_SPEC.upd_ctdefs_.at(i);
-    if (OB_FAIL(rtdefs.allocate_array(ctx_.get_allocator(), ctdefs.count()))) {
-    }
-    for (int64_t j = 0; OB_SUCC(ret) && j < rtdefs.count(); ++j) {
-      const ObUpdCtDef &upd_ctdef = *ctdefs.at(j);
-      ObUpdRtDef &upd_rtdef = rtdefs.at(j);
-      upd_rtdef.primary_rtdef_ = &rtdefs.at(0);
-      if (OB_FAIL(ObDMLService::init_upd_rtdef(dml_rtctx_,
-                                               upd_rtdef,
-                                               upd_ctdef,
-                                               trigger_clear_exprs_,
-                                               fk_checkers_))) {
-      }
-    }
-    if (OB_SUCC(ret) && !rtdefs.empty()) {
-      ObUpdRtDef &primary_upd_rtdef = rtdefs.at(0);
-      if (OB_SUCC(ret)) {
-        //this table is being accessed by dml operator, mark its table access as writing
-        primary_upd_rtdef.dupd_rtdef_.table_access_->is_writing_ = true;
-      }
-    }
-  }
-  return ret;
+  return open_das_tables(MY_SPEC.upd_ctdefs_, upd_rtdefs_, true,
+      [this](UpdRtDefArray &rtdefs, int64_t index, const ObUpdCtDef &ctdef) {
+        ObUpdRtDef &rtdef = rtdefs.at(index);
+        rtdef.primary_rtdef_ = &rtdefs.at(0);
+        return ObDMLService::init_upd_rtdef(dml_rtctx_, rtdef, ctdef, trigger_clear_exprs_, fk_checkers_);
+      },
+      [](const ObTableUpdateSpec::UpdCtDefArray &, ObUpdRtDef &primary_rtdef) {
+        primary_rtdef.dupd_rtdef_.table_access_->is_writing_ = true;
+      });
 }
 
 OB_INLINE int ObTableUpdateOp::close_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_SUCCESS == ctx_.get_errcode()) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < upd_rtdefs_.count(); ++i) {
-      if (!upd_rtdefs_.at(i).empty()) {
-        const ObUpdCtDef &primary_upd_ctdef = *MY_SPEC.upd_ctdefs_.at(i).at(0);
-        ObUpdRtDef &primary_upd_rtdef = upd_rtdefs_.at(i).at(0);
-        if (OB_NOT_NULL(primary_upd_rtdef.dupd_rtdef_.table_access_)) {
-          primary_upd_rtdef.dupd_rtdef_.table_access_->is_writing_ = false;
-        }
-        if (!primary_upd_rtdef.has_table_cycle_ && primary_upd_ctdef.need_check_table_cycle_ && OB_FAIL(ObDMLService::delete_table_id_from_parent_table_set(dml_rtctx_, primary_upd_ctdef))) {
-        }
-      }
+  return close_das_tables(upd_rtdefs_, [this](int64_t index, ObUpdRtDef &primary_rtdef) {
+    int ret = OB_SUCCESS;
+    const ObUpdCtDef &primary_ctdef = *MY_SPEC.upd_ctdefs_.at(index).at(0);
+    clear_table_writing_flag(primary_rtdef.dupd_rtdef_.table_access_);
+    if (!primary_rtdef.has_table_cycle_ && primary_ctdef.need_check_table_cycle_
+        && OB_FAIL(ObDMLService::delete_table_id_from_parent_table_set(dml_rtctx_, primary_ctdef))) {
     }
-  }
-  //whether it is successful or not, needs to release rtdef
-  for (int64_t i = 0; i < upd_rtdefs_.count(); ++i) {
-    upd_rtdefs_.at(i).release_array();
-  }
-  return ret;
+    return ret;
+  });
 }
 
 OB_INLINE int ObTableUpdateOp::calc_multi_tablet_id(const ObUpdCtDef &upd_ctdef,

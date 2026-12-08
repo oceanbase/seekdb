@@ -17,9 +17,8 @@
 #ifndef OCEANBASE_BLOCKSSTABLE_OB_SHARED_MACRO_BLOCK_MANAGER
 #define OCEANBASE_BLOCKSSTABLE_OB_SHARED_MACRO_BLOCK_MANAGER
 
-#include "storage/blocksstable/ob_macro_block_handle.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "lib/hash/ob_linear_hash_map.h"
-#include "storage/blocksstable/ob_block_manager.h"
 #include "lib/task/ob_timer.h"
 #include "storage/compaction/ob_compaction_util.h"
 #include "storage/meta_mem/ob_tablet_pointer.h"
@@ -34,6 +33,7 @@ class ObIndexBlockRebuilder;
 class ObSSTableMergeRes;
 struct ObSSTableBasicMeta;
 struct ObWholeDataStoreDesc;
+
 struct ObBlockInfo
 {
 public:
@@ -59,11 +59,10 @@ public:
   ObSharedMacroBlockMgr();
   ~ObSharedMacroBlockMgr();
   void destroy();
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   int start();
   void stop();
   void wait();
-  void get_cur_shared_block(MacroBlockId &macro_id);
   int write_block(const char* buf, const int64_t size, ObBlockInfo &block_info, ObMacroBlocksWriteCtx &write_ctx);
   int add_block(const MacroBlockId &block_id, const int64_t block_size);
   int free_block(const MacroBlockId &block_id, const int64_t block_size);
@@ -71,7 +70,6 @@ public:
 
   TO_STRING_KV(K_(macro_handle), K_(offset), K_(header_size));
 
-  static int module_init(ObSharedMacroBlockMgr* &shared_block_mgr);
 
 private:
   class ObBlockDefragmentationTask : public common::ObTimerTask
@@ -98,12 +96,14 @@ private:
     {
       int ret = OB_SUCCESS;
       bool bool_ret = true;
-      bool is_free = false;
       if (OB_UNLIKELY(MAX_RECYCLABLE_BLOCK_CNT == block_ids.count())) {
         bool_ret = false;
         execution_ret_ = OB_ITER_END;
-      } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.check_macro_block_free(id, is_free))) {
-      } else if (is_free && unused_block_ids.count() < MAX_RECYCLABLE_BLOCK_CNT) {
+      } else if (OB_UNLIKELY(!id.is_valid())) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (!shared_mgr_.blocks_->block_live(
+          {static_cast<uint64_t>(id.block_index()), id.write_seq()})
+          && unused_block_ids.count() < MAX_RECYCLABLE_BLOCK_CNT) {
         if (OB_FAIL(unused_block_ids.push_back(id))) {
         } else {
           bool_ret = true;
@@ -158,7 +158,7 @@ private:
       ObIndexBlockRebuilder *&index_block_rebuilder);
   int read_sstable_block(
       const ObSSTable &sstable,
-      ObMacroBlockHandle &block_handle);
+      ObStorageObjectHandle &block_handle);
   int create_new_sstable(
       common::ObArenaAllocator &allocator,
       const ObSSTableMergeRes &res,
@@ -167,13 +167,13 @@ private:
       ObSSTable &new_sstable) const;
   int parse_merge_type(const ObSSTable &sstable, compaction::ObMergeType &merge_type) const;
   int try_switch_macro_block();
-  static int check_write_complete(
+  int check_write_complete(
     const MacroBlockId &macro_id,
     const int64_t offset,
     const int64_t size);
-  static int do_write_block(
-      const MacroBlockId& macro_id,
-      const ObMacroBlockWriteInfo &write_info,
+  int do_write_block(
+      const ObStorageObjectHandle &block,
+      const ObStorageObjectWriteInfo &write_info,
       ObBlockInfo &block_info);
   DISALLOW_COPY_AND_ASSIGN(ObSharedMacroBlockMgr);
 
@@ -185,7 +185,8 @@ private:
   const static int64_t FAILURE_COUNT_INTERVAL = 10;
 
 private:
-  ObMacroBlockHandle macro_handle_;
+  storage_io::BlockOwner *blocks_ = nullptr;
+  ObStorageObjectHandle macro_handle_;
   int64_t offset_;
   char *common_header_buf_;
   int64_t header_size_;

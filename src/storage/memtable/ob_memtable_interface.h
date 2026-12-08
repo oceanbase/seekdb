@@ -111,10 +111,20 @@ public:
     snapshot_version_.set_max();
   }
   virtual ObTabletID get_tablet_id() const = 0;
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) = 0;
+  virtual int get(const storage::ObTableIterParam &, storage::ObTableAccessContext &,
+                  const blocksstable::ObDatumRowkey &, blocksstable::ObDatumRow &)
+  { return common::OB_NOT_SUPPORTED; }
+  int get(const storage::ObTableIterParam &, storage::ObTableAccessContext &,
+          const blocksstable::ObDatumRowkey &, ObStoreRowIterator *&) override
+  { return common::OB_NOT_SUPPORTED; }
+  int multi_get(const storage::ObTableIterParam &, storage::ObTableAccessContext &,
+                const common::ObIArray<blocksstable::ObDatumRowkey> &, ObStoreRowIterator *&) override
+  { return common::OB_NOT_SUPPORTED; }
+  int multi_scan(const storage::ObTableIterParam &, storage::ObTableAccessContext &,
+                 const common::ObIArray<blocksstable::ObDatumRange> &, ObStoreRowIterator *&) override
+  { return common::OB_NOT_SUPPORTED; }
+  int get_frozen_schema_version(int64_t &) const override
+  { return common::OB_NOT_SUPPORTED; }
   virtual int64_t get_frozen_trans_version() { return 0; }
   virtual int major_freeze(const common::ObVersion &version)
   {

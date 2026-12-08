@@ -121,7 +121,6 @@ private:
   int set_check_constraint_validated();
   int set_constraint_validated();
   int set_new_not_null_column_validate();
-  int remove_task_record();
   int report_error_code();
   int report_check_constraint_error_code();
   int report_foreign_key_constraint_error_code();

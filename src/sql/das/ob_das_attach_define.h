@@ -43,7 +43,6 @@ protected:
 
 struct ObDASAttachRtDef : ObDASBaseRtDef
 {
-  OB_UNIS_VERSION(1);
 protected:
   ObDASAttachRtDef(ObDASOpType op_type)
     : ObDASBaseRtDef(op_type)
@@ -73,7 +72,6 @@ public:
 
 struct ObDASTableLookupRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASTableLookupRtDef(const ObDASOpType &op_type = DAS_OP_TABLE_LOOKUP)
     : ObDASAttachRtDef(op_type)
@@ -110,7 +108,6 @@ public:
 
 struct ObDASIndexProjLookupRtDef : ObDASTableLookupRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIndexProjLookupRtDef()
     : ObDASTableLookupRtDef(DAS_OP_INDEX_PROJ_LOOKUP)
@@ -149,7 +146,6 @@ public:
 
 struct ObDASSortRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASSortRtDef()
     : ObDASAttachRtDef(DAS_OP_SORT) {}
@@ -171,7 +167,6 @@ public:
 
 struct ObDASDocIdMergeRtDef final : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASDocIdMergeRtDef()
     : ObDASAttachRtDef(DAS_OP_DOC_ID_MERGE)
@@ -194,7 +189,6 @@ public:
 
 struct ObDASVIdMergeRtDef final : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASVIdMergeRtDef()
     : ObDASAttachRtDef(DAS_OP_VID_MERGE)
@@ -226,7 +220,6 @@ public:
 
 struct ObDASIndexMergeRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIndexMergeRtDef()
     : ObDASAttachRtDef(DAS_OP_INDEX_MERGE) {}
@@ -250,7 +243,6 @@ public:
 
 struct ObDASDomainIdMergeRtDef final : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASDomainIdMergeRtDef()
     : ObDASAttachRtDef(DAS_OP_DOMAIN_ID_MERGE)
@@ -276,7 +268,7 @@ public:
   ObDASBaseCtDef *attach_ctdef_; //The attach_ctdef represents the task information that is bound to and executed on the DAS Task.
 
   const DASTableAccessMeta *get_attach_access_meta(int64_t table_ref_id, int64_t ref_table_id) const;
-  int set_calc_exprs(const ExprFixedArray &calc_exprs, const int64_t max_batch_size);
+  int set_calc_exprs(const ObExprPtrIArray &calc_exprs, const int64_t max_batch_size);
   const ExprFixedArray &get_result_output() const
   {
     OB_ASSERT(attach_ctdef_ != nullptr);
@@ -296,18 +288,16 @@ private:
                              int64_t &pos,
                              ObDASBaseCtDef *&root);
   int set_calc_exprs_tree(ObDASAttachCtDef *root,
-                          const ExprFixedArray &calc_exprs,
+                          const ObExprPtrIArray &calc_exprs,
                           const int64_t max_batch_size);
 };
 
 struct ObDASAttachRtInfo
 {
   ObDASAttachRtInfo()
-    : pushdown_tasks_(),
-      attach_rtdef_(nullptr),
+    : attach_rtdef_(nullptr),
       related_scan_cnt_(0)
   { }
-  common::ObSEArray<ObDASBaseRtDef*, 2> pushdown_tasks_;
   ObDASBaseRtDef *attach_rtdef_;
   int64_t related_scan_cnt_;
 };

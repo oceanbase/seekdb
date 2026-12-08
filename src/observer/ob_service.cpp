@@ -18,6 +18,7 @@
 
 
 
+#include "observer/ob_data_file_stats.h"
 #include "rust/config.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "lib/time/ob_time_utility.h"
@@ -33,20 +34,18 @@
 #include "share/ob_tablet_local_checksum_operator.h" // ObTabletLocalChecksumOperator
 
 #include "rootserver/ob_bootstrap.h"
-#include "rootserver/ob_admin_job_table_operator.h"
-#include "share/schema/ob_package_info.h"
 #include "observer/ob_server.h"
 #include "share/ob_structured_event_logger.h"
 #include "storage/ddl/ob_delete_lob_meta_row_task.h" // delete lob meta row for drop vec index
 #include "storage/ddl/ob_build_index_task.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "logservice/ob_log_service.h"        // ObLogService
-#include "share/ob_ddl_sim_point.h" // for DDL_SIM
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "share/ob_global_merge_table_operator.h"
 #include "share/ob_merge_info.h"
 #include "share/ob_column_checksum_error_operator.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "share/ob_server_struct.h"    // GCTX
 #include "storage/tx_storage/ob_ls_service.h"  // ObLSService
 #include "storage/ls/ob_ls.h"
@@ -67,7 +66,7 @@ using namespace obcall;
 using namespace share;
 using namespace share::schema;
 using namespace storage;
-using namespace palf;
+using namespace wal;
 
 namespace observer
 {
@@ -151,11 +150,13 @@ int TelemetryTask::report()
 ObService::ObService(
     const ObGlobalContext &gctx,
     query::ObIChangeStreamService &change_stream_service,
-    share::LocalStore &store)
+    share::LocalStore &store,
+    const storage_io::BlockOwner &block_file)
     : inited_(false),
     stopped_(false),
     schema_updater_(),
     gctx_(gctx),
+    block_file_(block_file),
     change_stream_service_(change_stream_service),
     schema_release_task_(),
     telemetry_task_(store)
@@ -176,7 +177,6 @@ int ObService::init(common::ObMySQLProxy &sql_proxy)
 {
   int ret = OB_SUCCESS;
   FLOG_INFO("[OBSERVICE_NOTICE] init ob_service begin");
-  const static int64_t REBUILD_FLAG_REPORT_THREAD_CNT = 1;
 
   if (inited_) {
     ret = OB_INIT_TWICE;
@@ -306,11 +306,6 @@ int ObService::update_baseline_schema_version(const int64_t schema_version)
   return ret;
 }
 
-const ObAddr &ObService::get_self_addr()
-{
-  return gctx_.self_addr();
-}
-
 int ObService::submit_async_refresh_schema_task(const int64_t schema_version)
 {
   int ret = OB_SUCCESS;
@@ -322,20 +317,6 @@ int ObService::submit_async_refresh_schema_task(const int64_t schema_version)
 }
 
 // should return success if all partition have merge to specific frozen_version
-int ObService::check_frozen_scn(const obcall::ObCheckFrozenScnArg &arg)
-{
-  LOG_INFO("receive check frozen SCN request", K(arg));
-  int ret = OB_SUCCESS;
-  SCN last_merged_scn = SCN::min_scn();
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (arg.frozen_scn_ != last_merged_scn) {
-    ret = OB_ERR_CHECK_DROP_COLUMN_FAILED;
-  }
-  return ret;
-}
 
 int ObService::calc_column_checksum_request(const obcall::ObCalcColumnChecksumRequestArg &arg, obcall::ObCalcColumnChecksumRequestRes &res)
 {
@@ -360,8 +341,7 @@ int ObService::calc_column_checksum_request(const obcall::ObCalcColumnChecksumRe
           ObUniqueCheckingDag *dag = NULL;
           int tmp_ret = OB_SUCCESS;
           saved_ret = OB_SUCCESS;
-          if (OB_TMP_FAIL(DDL_SIM(arg.task_id_, CALC_COLUMN_CHECKSUM_RPC_SLOW))) {
-          } else if (OB_TMP_FAIL(dag_scheduler->alloc_dag(dag))) {
+          if (OB_TMP_FAIL(dag_scheduler->alloc_dag(dag))) {
           } else if (OB_TMP_FAIL(dag->init(calc_item.tablet_id_,
                                            calc_item.calc_table_id_ == arg.target_table_id_,
                                            arg.target_table_id_,
@@ -551,8 +531,7 @@ int ObService::check_modify_time_elapsed(
         SCN snapshot_version;
         ObCheckTransElapsedResult single_result;
         int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(DDL_SIM(arg.ddl_task_id_, CHECK_MODIFY_TIME_ELAPSED_SLOW))) {
-        } else if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
+        if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
         } else if (OB_TMP_FAIL(ls->check_modify_time_elapsed(tablet_id,
                                                                              arg.sstable_exist_ts_,
                                                                              single_result.pending_tx_id_))) {
@@ -597,8 +576,7 @@ int ObService::check_schema_version_elapsed(
         const ObTabletID &tablet_id = arg.tablets_.at(i).tablet_id_;
         ObCheckTransElapsedResult single_result;
         int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(DDL_SIM(arg.ddl_task_id_, CHECK_SCHEMA_TRANS_END_SLOW))) {
-        } else if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
+        if (OB_TMP_FAIL(ls_service->get_ls(ls))) {
         } else if (OB_TMP_FAIL(ls->get_tablet(tablet_id,
                                                               tablet_handle,
                                                               ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
@@ -741,10 +719,16 @@ int ObService::get_server_resource_info(share::ObServerResourceInfo &resource_in
     resource_info.report_log_disk_assigned_ = svr_res_assigned.log_disk_size_;
     // data_disk
     {
-      resource_info.data_disk_total_
-          = OB_STORAGE_OBJECT_MGR.get_max_macro_block_count(reserved_size) * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
-      resource_info.data_disk_in_use_
-          = OB_STORAGE_OBJECT_MGR.get_used_macro_block_count() * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+      const auto stats = read_data_file_stats(block_file_);
+      resource_info.data_disk_total_ = maximum_data_file_bytes(block_file_, stats, reserved_size);
+      resource_info.data_disk_in_use_ = used_data_file_bytes(stats);
+      if (auto *tmp_files = share::server_service<tmp_file::ObTmpFileManager>(); OB_NOT_NULL(tmp_files)) {
+        int64_t tmp_data_bytes = 0;
+        int64_t tmp_occupied_bytes = 0;
+        if (OB_SUCCESS == tmp_files->get_tmp_file_disk_usage(tmp_data_bytes, tmp_occupied_bytes)) {
+          resource_info.data_disk_in_use_ += tmp_occupied_bytes;
+        }
+      }
     }
   }
   return ret;
@@ -781,98 +765,16 @@ int ObService::clear_expired_deadlock_events()
   return ret;
 }
 
-namespace
-{
-int scheduler_package_needs_refresh(bool &needs_refresh)
-{
-  int ret = OB_SUCCESS;
-  needs_refresh = false;
-  share::schema::ObSchemaGetterGuard guard;
-  const common::ObString package_name = common::ObString::make_string("DBMS_SCHEDULER");
-  if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(guard))) {
-  } else {
-    const share::schema::ObPackageType parts[] = {
-        share::schema::PACKAGE_TYPE, share::schema::PACKAGE_BODY_TYPE};
-    for (const auto type : parts) {
-      const share::schema::ObPackageInfo *package_info = NULL;
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(guard.get_package_info(common::OB_SYS_DATABASE_ID,
-                                                package_name, type, package_info))) {
-      } else if (OB_ISNULL(package_info) || !package_info->is_invoker_right()
-                 || (package_info->get_flag() & share::schema::PKG_FLAG_INVALID) != 0) {
-        needs_refresh = true;
-      }
-    }
-  }
-  return ret;
-}
-
-int ensure_scheduler_invoker_rights(common::ObMySQLProxy &sql_proxy)
-{
-  int ret = OB_SUCCESS;
-  bool needs_refresh = false;
-  if (OB_FAIL(scheduler_package_needs_refresh(needs_refresh))) {
-  } else if (needs_refresh) {
-    common::ObString package_name = common::ObString::make_string("DBMS_SCHEDULER");
-    LOG_INFO("refresh scheduler invoker rights before marking system packages ready");
-    if (OB_FAIL(pl::ObPLPackageManager::load_sys_package(sql_proxy, package_name, false))) {
-    } else if (OB_FAIL(scheduler_package_needs_refresh(needs_refresh))) {
-    } else if (needs_refresh) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("scheduler package refresh did not install valid invoker-rights spec and body", K(ret));
-    }
-  }
-  return ret;
-}
-} // namespace
-
-int ObService::ensure_system_packages()
+int ObService::load_all_system_packages()
 {
   int ret = OB_SUCCESS;
   ObMySQLProxy *sql_proxy = gctx_.sql_proxy_;
-  int64_t job_id = OB_INVALID_ID;
-  int64_t job_count = 0;
-  bool packages_loaded = false;
   if (OB_ISNULL(sql_proxy)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(GET_ADMIN_JOB_COUNT(LOAD_MYSQL_SYS_PACKAGE, job_count))) {
-  } else if (0 == job_count) {
-    if (OB_FAIL(ADMIN_JOB_CREATE_WITH_RET(job_id, JOB_TYPE_LOAD_MYSQL_SYS_PACKAGE))) {
-    }
-  } else if (OB_FAIL(ADMIN_JOB_FIND(LOAD_MYSQL_SYS_PACKAGE, job_id))) {
-    if (ret == OB_ENTRY_NOT_EXIST) {
-      ret = OB_SUCCESS;
-      packages_loaded = true;
-      LOG_INFO("find a success job or job_id not exist", KR(ret), K(job_id));
-    } else {
-    }
-  }
-  if (OB_SUCC(ret) && !packages_loaded) {
-    if (OB_FAIL(pl::ObPLPackageManager::load_all_common_sys_package(
-                         *sql_proxy,
-                         false/*from_file*/))) {
-    } else if (OB_FAIL(ADMIN_JOB_COMPLETE(job_id, 0/*result_code*/))) {
-    } else {
-      packages_loaded = true;
-    }
-  }
-  if (OB_SUCC(ret) && packages_loaded) {
-    // Old data directories keep a completed common-package job. Use the
-    // persisted spec AND body properties as the migration marker, so a failed
-    // body reload is retried rather than mistaken for a completed refresh.
-    if (OB_FAIL(ensure_scheduler_invoker_rights(*sql_proxy))) {
-    } else {
-      LOG_INFO("system package catalog is ready");
-    }
+  } else if (OB_FAIL(pl::ObPLPackageManager::load_all_special_sys_package(*sql_proxy))) {
+  } else if (OB_FAIL(pl::ObPLPackageManager::load_all_common_sys_package(*sql_proxy, false))) {
   }
   return ret;
-}
-
-int ObService::load_all_special_system_packages()
-{
-  return pl::ObPLPackageManager::load_all_special_sys_package(*gctx_.sql_proxy_);
 }
 
 int ObService::refresh_stat_cache(const obcall::ObUpdateStatCacheArg &arg)
@@ -955,32 +857,6 @@ int ObService::cancel_sys_task(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(SYS_TASK_STATUS_MGR.cancel_task(task_id))) {
   }
-  return ret;
-}
-
-int ObService::stop_partition_write(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result)
-{
-  //TODO for switchover
-  int ret = OB_SUCCESS;
-  result = switchover_timestamp;
-  return ret;
-}
-
-int ObService::check_partition_log(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result)
-{
-  UNUSEDx(switchover_timestamp, result);
-  // Check that the log of all replicas in local have reached synchronization status
-  // The primary has stopped writing
-  int ret = OB_NOT_SUPPORTED;
-
-  return ret;
-}
-
-int ObService::get_wrs_info(const obcall::ObGetWRSArg &arg,
-                            obcall::ObGetWRSResult &result)
-{
-  UNUSEDx(arg, result);
-  int ret = OB_NOT_SUPPORTED;
   return ret;
 }
 

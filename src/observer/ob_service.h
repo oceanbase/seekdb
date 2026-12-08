@@ -31,6 +31,8 @@
 #include "query/command/ob_local_command_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace share
@@ -83,7 +85,8 @@ public:
   ObService(
       const share::ObGlobalContext &gctx,
       query::ObIChangeStreamService &change_stream_service,
-      share::LocalStore &store);
+      share::LocalStore &store,
+      const storage_io::BlockOwner &block_file);
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
@@ -106,17 +109,12 @@ public:
       share::ObTabletLocalChecksumItem &tablet_checksum);
 
   int update_baseline_schema_version(const int64_t schema_version);
-  virtual const common::ObAddr &get_self_addr();
 
   ////////////////////////////////////////////////////////////////
-  int check_frozen_scn(const obcall::ObCheckFrozenScnArg &arg);
   int calc_column_checksum_request(const obcall::ObCalcColumnChecksumRequestArg &arg, obcall::ObCalcColumnChecksumRequestRes &res);
   int build_ddl_local(const obcall::ObDDLLocalBuildArg &arg, obcall::ObDDLLocalBuildResult &res);
   int check_and_cancel_ddl_complement_data_dag(const obcall::ObDDLLocalBuildArg &arg, bool &is_dag_exist);
   int check_and_cancel_delete_lob_meta_row_dag(const obcall::ObDDLLocalBuildArg &arg, bool &is_dag_exist);
-  int stop_partition_write(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result);
-  int check_partition_log(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result);
-  int get_wrs_info(const obcall::ObGetWRSArg &arg, obcall::ObGetWRSResult &result);
   ////////////////////////////////////////////////////////////////
   // ObCallMinorFreezeP @RS minor freeze
   int minor_freeze(const obcall::ObMinorFreezeArg &arg,
@@ -140,9 +138,7 @@ public:
   int get_server_resource_info(share::ObServerResourceInfo &resource_info);
   static int get_build_version(share::ObBuildVersion &build_version);
   int get_build_version(char *buf, int64_t buf_len) override;
-  int ensure_system_packages();
-  int load_all_special_system_packages() override;
-  int load_leader_cluster_login_info();
+  int load_all_system_packages() override;
   // ObCallSetDebugSyncActionP @RS::admin to set debug sync action
   int set_ds_action(const obcall::ObDebugSyncActionArg &arg) override;
   int refresh_stat_cache(const obcall::ObUpdateStatCacheArg &arg) override;
@@ -176,6 +172,7 @@ private:
 
   //lease
   const share::ObGlobalContext &gctx_;
+  const storage_io::BlockOwner &block_file_;
   query::ObIChangeStreamService &change_stream_service_;
   ObSchemaReleaseTimeTask schema_release_task_;
   TelemetryTask telemetry_task_;

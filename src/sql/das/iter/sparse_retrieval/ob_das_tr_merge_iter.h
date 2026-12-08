@@ -19,6 +19,8 @@
 
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/ob_das_ir_define.h"
+#include <optional>
+#include "rust/fulltext.h"
 
 namespace oceanbase
 {
@@ -26,9 +28,6 @@ namespace sql
 {
 struct ObDASIRScanCtDef;
 struct ObDASIRScanRtDef;
-class ObDASTextRetrievalIterator;
-class ObFtsEvalNode;
-class ObDASTextRetrievalIter;
 class ObDocIdExt;
 // Query-owned facade; the concrete retrieval engine is installed by Observer.
 class ObIDASTextRetrievalEngine;
@@ -44,7 +43,7 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
       query_tokens_(),
       dim_weights_(),
       max_batch_size_(0),
-      boolean_compute_node_(nullptr),
+      boolean_program_(),
       flags_(0)
   {}
 
@@ -60,14 +59,13 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;
   int64_t max_batch_size_;
-  ObFtsEvalNode *boolean_compute_node_;
+  std::optional<rust::Box<fulltext::BooleanProgram>> boolean_program_;
   union {
     struct {
       uint32_t function_lookup_mode_  : 1;
       uint32_t topk_mode_             : 1;
-      uint32_t daat_mode_             : 1;
       uint32_t taat_mode_             : 1;
-      uint32_t reserve                : 28;
+      uint32_t reserve                : 29;
     };
     uint32_t flags_;
   };
@@ -98,7 +96,7 @@ public:
       common::ObIAllocator &alloc,
       ObArray<ObString> &query_tokens,
       ObArray<double> &boost_values,
-      ObFtsEvalNode *&root_node,
+      std::optional<rust::Box<fulltext::BooleanProgram>> &nodes,
       bool &has_duplicate_boolean_tokens);
   int set_children_iter_rangekey(const common::ObIArray<std::pair<ObDocIdExt, int>> &virtual_rangekeys, const int64_t batch_size);
   bool is_taat_mode();

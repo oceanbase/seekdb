@@ -18,7 +18,6 @@
 
 #include "observer/ob_server_runtime_access.h"
 #include "share/rc/ob_server_runtime.h"
-#include "util/easy_mod_stat.h"
 #include "observer/mysql/obmp_connect.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"
@@ -176,9 +175,10 @@ int ObMPConnect::init_connect_process(ObString &init_sql,
   int ret = OB_SUCCESS;
   ObSEArray<ObString, 4> queries;
   ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
-  ObParser parser(allocator, session.get_sql_mode(), session.get_charsets4parser());
+  ObParser parser(allocator, session.get_sql_mode());
   ObMPParseStat parse_stat;
-  if (OB_SUCC(parser.split_multiple_stmt(init_sql, queries, parse_stat))) {
+  ret = parser.split_multiple_stmt(init_sql, queries, parse_stat);
+  if (OB_SUCC(ret)) {
     if (OB_UNLIKELY(0 == queries.count())) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -258,7 +258,6 @@ int ObMPConnect::process()
       ok_param.affected_rows_ = 0;
       const int login_warning_buf_len = 50;
       char login_warning[login_warning_buf_len];
-      int tmp_ret = OB_SUCCESS;
       login_warning[0] = '\0';
       ok_param.message_ = login_warning;
       if (OB_FAIL(send_ok_packet(*session, ok_param))) {

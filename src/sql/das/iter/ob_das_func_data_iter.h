@@ -19,9 +19,9 @@
 
 #include "sql/das/iter/ob_das_iter.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
-#include "sql/das/iter/ob_das_text_retrieval_merge_iter.h"
 #include "common/ob_tablet_id.h"
 #include "data_plane/access/ob_table_scan_param.h"
+#include "query/das/ob_das_id_protocol.h"
 
 namespace oceanbase
 {

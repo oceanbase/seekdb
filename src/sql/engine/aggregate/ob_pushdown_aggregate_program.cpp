@@ -29,6 +29,63 @@ namespace oceanbase
 {
 namespace sql
 {
+namespace
+{
+
+int validate_count_reduction(const uint32_t requested,
+                             const share::aggregate::ObAggregateReduction &reduction)
+{
+  return OB_UNLIKELY((reduction.present_ & requested) != requested
+                     || reduction.row_count_ < 0
+                     || reduction.null_count_ < 0
+                     || reduction.null_count_ > reduction.row_count_)
+      ? OB_ERR_UNEXPECTED
+      : OB_SUCCESS;
+}
+
+int seal_aggregate_program(share::aggregate::ObPushdownAggregateProgramState &state)
+{
+  int ret = OB_SUCCESS;
+  if (share::aggregate::AGG_PROGRAM_NEW == state
+      || share::aggregate::AGG_PROGRAM_CONSUMING == state) {
+    state = share::aggregate::AGG_PROGRAM_SEALED;
+  } else {
+    ret = OB_STATE_NOT_MATCH;
+    state = share::aggregate::AGG_PROGRAM_FAILED;
+  }
+  return ret;
+}
+
+template <typename Materialize>
+int emit_scalar_aggregate(share::aggregate::ObPushdownAggregateProgramState &state,
+                          const int64_t max_rows, share::aggregate::ObAggregateEmitResult &result,
+                          Materialize materialize)
+{
+  int ret = OB_SUCCESS;
+  result = share::aggregate::ObAggregateEmitResult();
+  if (share::aggregate::AGG_PROGRAM_END == state) {
+    result.end_ = true;
+  } else if (OB_UNLIKELY(max_rows <= 0
+                         || (share::aggregate::AGG_PROGRAM_SEALED != state
+                             && share::aggregate::AGG_PROGRAM_EMITTING != state))) {
+    ret = OB_STATE_NOT_MATCH;
+    state = share::aggregate::AGG_PROGRAM_FAILED;
+  } else {
+    state = share::aggregate::AGG_PROGRAM_EMITTING;
+    if (OB_FAIL(materialize())) {
+      state = share::aggregate::AGG_PROGRAM_FAILED;
+    } else {
+      // A scalar aggregate always produces one row, including empty input.
+      result.row_count_ = 1;
+      result.end_ = true;
+      state = share::aggregate::AGG_PROGRAM_END;
+    }
+  }
+  return ret;
+}
+
+} // namespace
+
 ObCountPushdownAggregateProgramBase::ObCountPushdownAggregateProgramBase()
   : inputs_(), counts_(), deltas_(), state_(share::aggregate::AGG_PROGRAM_NEW)
 {}
@@ -71,20 +128,6 @@ int ObCountPushdownAggregateProgramBase::reset_scan()
   return OB_SUCCESS;
 }
 
-int ObCountPushdownAggregateProgramBase::validate_reduction(
-    const uint32_t requested,
-    const share::aggregate::ObAggregateReduction &reduction) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY((reduction.present_ & requested) != requested
-                  || reduction.row_count_ < 0
-                  || reduction.null_count_ < 0
-                  || reduction.null_count_ > reduction.row_count_)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObCountPushdownAggregateProgramBase::can_consume(
     share::aggregate::ObIAggregateInputSegment &segment,
     bool &can_consume)
@@ -107,7 +150,7 @@ int ObCountPushdownAggregateProgramBase::can_consume(
       can_consume = false;
     } else if (OB_SUCCESS != reduce_ret) {
       ret = reduce_ret;
-    } else if (OB_FAIL(validate_reduction(requested, reduction))) {
+    } else if (OB_FAIL(validate_count_reduction(requested, reduction))) {
     }
   }
   return ret;
@@ -134,7 +177,7 @@ int ObCountPushdownAggregateProgramBase::consume(
     const int reduce_ret = segment.try_reduce(input.slot_, requested, reduction);
     int64_t delta = 0;
     if (OB_SUCCESS == reduce_ret) {
-      if (OB_FAIL(validate_reduction(requested, reduction))) {
+      if (OB_FAIL(validate_count_reduction(requested, reduction))) {
       } else {
         delta = reduction.row_count_ - (input.exclude_null_ ? reduction.null_count_ : 0);
       }
@@ -187,42 +230,14 @@ int ObCountPushdownAggregateProgramBase::consume(
 
 int ObCountPushdownAggregateProgramBase::seal()
 {
-  int ret = OB_SUCCESS;
-  if (share::aggregate::AGG_PROGRAM_NEW == state_
-      || share::aggregate::AGG_PROGRAM_CONSUMING == state_) {
-    state_ = share::aggregate::AGG_PROGRAM_SEALED;
-  } else {
-    ret = OB_STATE_NOT_MATCH;
-    state_ = share::aggregate::AGG_PROGRAM_FAILED;
-  }
-  return ret;
+  return seal_aggregate_program(state_);
 }
 
 int ObCountPushdownAggregateProgramBase::emit(
     const int64_t max_rows,
     share::aggregate::ObAggregateEmitResult &result)
 {
-  int ret = OB_SUCCESS;
-  result = share::aggregate::ObAggregateEmitResult();
-  if (share::aggregate::AGG_PROGRAM_END == state_) {
-    result.end_ = true;
-  } else if (OB_UNLIKELY(max_rows <= 0
-                         || (share::aggregate::AGG_PROGRAM_SEALED != state_
-                             && share::aggregate::AGG_PROGRAM_EMITTING != state_))) {
-    ret = OB_STATE_NOT_MATCH;
-    state_ = share::aggregate::AGG_PROGRAM_FAILED;
-  } else {
-    state_ = share::aggregate::AGG_PROGRAM_EMITTING;
-    if (OB_FAIL(materialize_counts(counts_))) {
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      // A scalar aggregate always produces one row, including empty input.
-      result.row_count_ = 1;
-      result.end_ = true;
-      state_ = share::aggregate::AGG_PROGRAM_END;
-    }
-  }
-  return ret;
+  return emit_scalar_aggregate(state_, max_rows, result, [&]() { return materialize_counts(counts_); });
 }
 
 namespace
@@ -357,11 +372,9 @@ class ObScalarPushdownAggregateProgram final
 public:
   ObScalarPushdownAggregateProgram(
       ObEvalCtx &eval_ctx,
-      const bool rich_format,
       common::ObIAllocator &allocator)
     : eval_ctx_(eval_ctx),
       access_ctx_(nullptr),
-      rich_format_(rich_format),
       allocator_(allocator),
       specs_(),
       states_(),
@@ -505,56 +518,17 @@ public:
 
   int seal() override
   {
-    int ret = OB_SUCCESS;
-    if (share::aggregate::AGG_PROGRAM_NEW == state_
-        || share::aggregate::AGG_PROGRAM_CONSUMING == state_) {
-      state_ = share::aggregate::AGG_PROGRAM_SEALED;
-    } else {
-      ret = OB_STATE_NOT_MATCH;
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    }
-    return ret;
+    return seal_aggregate_program(state_);
   }
 
   int emit(
       const int64_t max_rows,
       share::aggregate::ObAggregateEmitResult &result) override
   {
-    int ret = OB_SUCCESS;
-    result = share::aggregate::ObAggregateEmitResult();
-    if (share::aggregate::AGG_PROGRAM_END == state_) {
-      result.end_ = true;
-    } else if (OB_UNLIKELY(max_rows <= 0
-                           || (share::aggregate::AGG_PROGRAM_SEALED != state_
-                               && share::aggregate::AGG_PROGRAM_EMITTING != state_))) {
-      ret = OB_STATE_NOT_MATCH;
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      state_ = share::aggregate::AGG_PROGRAM_EMITTING;
-      if (OB_FAIL(materialize())) {
-        state_ = share::aggregate::AGG_PROGRAM_FAILED;
-      } else {
-        result.row_count_ = 1;
-        result.end_ = true;
-        state_ = share::aggregate::AGG_PROGRAM_END;
-      }
-    }
-    return ret;
+    return emit_scalar_aggregate(state_, max_rows, result, [&]() { return materialize(); });
   }
 
 private:
-  int validate_count_reduction(
-      const uint32_t requested,
-      const share::aggregate::ObAggregateReduction &reduction) const
-  {
-    return OB_UNLIKELY((reduction.present_ & requested) != requested
-                       || reduction.row_count_ < 0
-                       || reduction.null_count_ < 0
-                       || reduction.null_count_ > reduction.row_count_)
-        ? OB_ERR_UNEXPECTED
-        : OB_SUCCESS;
-  }
-
   int validate_extreme_reduction(
       const ObScalarPushdownAggregateSpec &spec,
       const share::aggregate::ObAggregateReduction &reduction,
@@ -747,55 +721,13 @@ private:
   int materialize()
   {
     int ret = OB_SUCCESS;
-    ObEvalCtx::BatchInfoScopeGuard batch_guard(eval_ctx_);
-    if (rich_format_) {
-      // Scalar aggregate output is always the first row in the returned
-      // batch.  Input projection may leave the shared eval context at a
-      // different batch index, so normalize it before initializing vectors.
-      batch_guard.set_batch_idx(0);
-    }
     for (int64_t i = 0; OB_SUCC(ret) && i < specs_.count(); ++i) {
       const ObScalarPushdownAggregateSpec &spec = specs_.at(i);
       const ObScalarPushdownAggregateState &agg_state = states_.at(i);
       ObExpr *expr = spec.output_;
       if (OB_ISNULL(expr)) {
         ret = OB_ERR_UNEXPECTED;
-      }
-#if 0
-      else if (rich_format_) {
-        const int64_t output_idx = 0;
-        if (OB_FAIL(expr->init_vector_for_write(
-            eval_ctx_, expr->get_default_res_format(), eval_ctx_.max_batch_size_))) {
-        } else if (OB_ISNULL(expr->get_vector(eval_ctx_))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (SCALAR_AGG_COUNT_STAR == spec.kind_
-                   || SCALAR_AGG_COUNT_NONNULL == spec.kind_) {
-          expr->get_vector(eval_ctx_)->set_int(output_idx, agg_state.count_);
-          expr->get_eval_info(eval_ctx_).evaluated_ = true;
-        } else if (!agg_state.current_.has_value_) {
-          expr->get_vector(eval_ctx_)->set_null(output_idx);
-          expr->get_eval_info(eval_ctx_).evaluated_ = true;
-        } else if (OBJ_DATUM_STRING == expr->obj_datum_map_) {
-          const common::ObDatum &datum = agg_state.current_.datum_;
-          char *result_buf = expr->get_str_res_mem(eval_ctx_, datum.len_, output_idx);
-          if (OB_ISNULL(result_buf)) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            if (datum.len_ > 0) {
-              MEMCPY(result_buf, datum.ptr_, datum.len_);
-            }
-            expr->get_vector(eval_ctx_)->set_payload_shallow(
-                output_idx, result_buf, datum.len_);
-            expr->get_eval_info(eval_ctx_).evaluated_ = true;
-          }
-        } else {
-          const common::ObDatum &datum = agg_state.current_.datum_;
-          expr->get_vector(eval_ctx_)->set_payload(output_idx, datum.ptr_, datum.len_);
-          expr->get_eval_info(eval_ctx_).evaluated_ = true;
-        }
-      }
-#endif
-      else if (SCALAR_AGG_COUNT_STAR == spec.kind_
+      } else if (SCALAR_AGG_COUNT_STAR == spec.kind_
                  || SCALAR_AGG_COUNT_NONNULL == spec.kind_) {
         expr->locate_datum_for_write(eval_ctx_).set_int(agg_state.count_);
         expr->get_eval_info(eval_ctx_).evaluated_ = true;
@@ -813,347 +745,11 @@ private:
 private:
   ObEvalCtx &eval_ctx_;
   const common::ObDatumAccessContext *access_ctx_;
-  bool rich_format_;
   common::ObIAllocator &allocator_;
   common::ObSEArray<ObScalarPushdownAggregateSpec, 4> specs_;
   common::ObSEArray<ObScalarPushdownAggregateState, 4> states_;
   share::aggregate::ObPushdownAggregateProgramState state_;
 };
-
-#if 0
-bool is_supported_processor_sum_pair(
-    const common::VecValueTypeClass input_tc,
-    const common::VecValueTypeClass output_tc)
-{
-  bool supported = false;
-  switch (input_tc) {
-    case common::VEC_TC_INTEGER:
-    case common::VEC_TC_UINTEGER:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT64 == output_tc
-          || common::VEC_TC_DEC_INT128 == output_tc
-          || common::VEC_TC_DEC_INT256 == output_tc
-          || common::VEC_TC_DEC_INT512 == output_tc;
-      break;
-    case common::VEC_TC_FLOAT:
-      supported = common::VEC_TC_FLOAT == output_tc;
-      break;
-    case common::VEC_TC_FIXED_DOUBLE:
-      supported = common::VEC_TC_FIXED_DOUBLE == output_tc;
-      break;
-    case common::VEC_TC_DOUBLE:
-      supported = common::VEC_TC_DOUBLE == output_tc;
-      break;
-    case common::VEC_TC_NUMBER:
-      supported = common::VEC_TC_NUMBER == output_tc;
-      break;
-    case common::VEC_TC_DEC_INT32:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT128 == output_tc;
-      break;
-    case common::VEC_TC_DEC_INT64:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT128 == output_tc
-          || common::VEC_TC_DEC_INT256 == output_tc;
-      break;
-    case common::VEC_TC_DEC_INT128:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT128 == output_tc
-          || common::VEC_TC_DEC_INT256 == output_tc;
-      break;
-    case common::VEC_TC_DEC_INT256:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT256 == output_tc
-          || common::VEC_TC_DEC_INT512 == output_tc;
-      break;
-    case common::VEC_TC_DEC_INT512:
-      supported = common::VEC_TC_NUMBER == output_tc
-          || common::VEC_TC_DEC_INT512 == output_tc;
-      break;
-    default:
-      // Collection/LOB SUM needs an explicit ownership contract before it can
-      // cross the aggregate input seam.
-      break;
-  }
-  return supported;
-}
-
-bool is_processor_sum_program(
-    const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format)
-{
-  bool supported = rich_format && !aggregate_exprs.empty();
-  for (int64_t i = 0; supported && i < aggregate_exprs.count(); ++i) {
-    const ObExpr *expr = aggregate_exprs.at(i);
-    const ObExpr *input = nullptr;
-    if (OB_ISNULL(expr)
-        || T_FUN_SUM != expr->type_
-        || 1 != expr->arg_cnt_
-        || OB_ISNULL(expr->args_)
-        || OB_ISNULL(input = expr->args_[0])) {
-      supported = false;
-    } else {
-      const common::VecValueTypeClass input_tc = common::get_vec_value_tc(
-          input->datum_meta_.type_, input->datum_meta_.scale_, input->datum_meta_.precision_);
-      const common::VecValueTypeClass output_tc = common::get_vec_value_tc(
-          expr->datum_meta_.type_, expr->datum_meta_.scale_, expr->datum_meta_.precision_);
-      supported = is_supported_processor_sum_pair(input_tc, output_tc);
-    }
-  }
-  return supported;
-}
-
-// The first Processor-backed slice deliberately accepts only rich scalar SUM
-// programs.  It reuses the regular SQL aggregate implementation while keeping
-// the storage seam limited to canonical slots and borrowed datum batches.
-class ObProcessorSumPushdownAggregateProgram final
-  : public share::aggregate::ObIPushdownAggregateProgram
-{
-public:
-  ObProcessorSumPushdownAggregateProgram(
-      ObEvalCtx &eval_ctx,
-      common::ObIAllocator &allocator)
-    : eval_ctx_(eval_ctx),
-      allocator_(allocator),
-      monitor_info_(),
-      aggr_infos_(allocator),
-      processor_(eval_ctx, aggr_infos_, ObModIds::OB_SQL_AGGR_FUNC_ROW, monitor_info_),
-      group_row_(nullptr),
-      has_rows_(false),
-      state_(share::aggregate::AGG_PROGRAM_NEW)
-  {}
-
-  ~ObProcessorSumPushdownAggregateProgram() override = default;
-
-  void destroy() override
-  {
-    common::ObIAllocator *allocator = &allocator_;
-    this->~ObProcessorSumPushdownAggregateProgram();
-    allocator->free(this);
-  }
-
-  int init(const common::ObIArray<ObExpr *> &aggregate_exprs)
-  {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(!eval_ctx_.is_vectorized()
-                    || !is_processor_sum_program(aggregate_exprs, true))) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (OB_FAIL(aggr_infos_.init(aggregate_exprs.count()))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < aggregate_exprs.count(); ++i) {
-      ObExpr *expr = aggregate_exprs.at(i);
-      ObAggrInfo info(allocator_);
-      if (OB_FAIL(info.param_exprs_.init(1))) {
-      } else if (OB_FAIL(info.param_exprs_.push_back(expr->args_[0]))) {
-      } else {
-        info.expr_ = expr;
-        info.real_aggr_type_ = T_FUN_SUM;
-        if (OB_FAIL(aggr_infos_.push_back(info))) {
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(processor_.init())) {
-    } else if (OB_FAIL(processor_.init_one_group())) {
-    } else if (OB_FAIL(processor_.get_group_row(0, group_row_))) {
-    }
-    return ret;
-  }
-
-  share::aggregate::ObPushdownAggregateProgramState state() const override
-  { return state_; }
-
-  int reset_scan() override
-  {
-    int ret = OB_SUCCESS;
-    clear_expression_flags();
-    processor_.reuse();
-    group_row_ = nullptr;
-    has_rows_ = false;
-    if (OB_FAIL(processor_.init())) {
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else if (OB_FAIL(processor_.init_one_group())) {
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else if (OB_FAIL(processor_.get_group_row(0, group_row_))) {
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      state_ = share::aggregate::AGG_PROGRAM_NEW;
-    }
-    return ret;
-  }
-
-  int can_consume(
-      share::aggregate::ObIAggregateInputSegment &segment,
-      bool &can_consume) override
-  {
-    int ret = OB_SUCCESS;
-    can_consume = false;
-    if (OB_UNLIKELY(share::aggregate::AGG_PROGRAM_NEW != state_
-                    && share::aggregate::AGG_PROGRAM_CONSUMING != state_)) {
-      ret = OB_STATE_NOT_MATCH;
-    } else if (OB_UNLIKELY(segment.selection().count_ < 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      can_consume = true;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && can_consume && i < aggr_infos_.count(); ++i) {
-      if (OB_FAIL(segment.can_read_values(
-              static_cast<share::aggregate::ObAggregateInputSlot>(i), can_consume))) {
-      }
-    }
-    return ret;
-  }
-
-  int consume(share::aggregate::ObIAggregateInputSegment &segment) override
-  {
-    int ret = OB_SUCCESS;
-    const int64_t selected_count = segment.selection().count_;
-    common::ObSEArray<share::aggregate::ObAggregateValueBatchView, 4> values;
-    if (OB_UNLIKELY(share::aggregate::AGG_PROGRAM_NEW != state_
-                    && share::aggregate::AGG_PROGRAM_CONSUMING != state_)) {
-      ret = OB_STATE_NOT_MATCH;
-    } else if (OB_UNLIKELY(selected_count < 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(values.reserve(aggr_infos_.count()))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < aggr_infos_.count(); ++i) {
-      bool can_read = false;
-      share::aggregate::ObAggregateValueBatchView view;
-      if (OB_FAIL(segment.can_read_values(
-              static_cast<share::aggregate::ObAggregateInputSlot>(i), can_read))) {
-      } else if (OB_UNLIKELY(!can_read)) {
-        ret = OB_NOT_SUPPORTED;
-      } else if (OB_FAIL(segment.read_values(
-                     static_cast<share::aggregate::ObAggregateInputSlot>(i), view))) {
-      } else if (OB_UNLIKELY(view.count_ != selected_count
-                             || view.count_ < 0
-                             || (view.count_ > 0 && OB_ISNULL(view.datums_)))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(values.push_back(view))) {
-      }
-    }
-    for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < selected_count; ++row_idx) {
-      clear_expression_flags();
-      ObEvalCtx::BatchInfoScopeGuard batch_guard(eval_ctx_);
-      batch_guard.set_batch_size(1);
-      batch_guard.set_batch_idx(0);
-      for (int64_t agg_idx = 0; OB_SUCC(ret) && agg_idx < aggr_infos_.count(); ++agg_idx) {
-        ObExpr *param_expr = aggr_infos_.at(agg_idx).param_exprs_.at(0);
-        const common::ObDatum &datum = values.at(agg_idx).datums_[row_idx];
-        if (OB_ISNULL(param_expr)
-            || OB_UNLIKELY(!datum.is_null()
-                           && (OB_ISNULL(datum.ptr_) || 0 == datum.len_))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(param_expr->init_vector_for_write(
-                       eval_ctx_, param_expr->get_default_res_format(), 1))) {
-        } else if (OB_ISNULL(param_expr->get_vector(eval_ctx_))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (datum.is_null()) {
-          param_expr->get_vector(eval_ctx_)->set_null(0);
-        } else {
-          param_expr->get_vector(eval_ctx_)->set_payload_shallow(
-              0, datum.ptr_, datum.len_);
-        }
-      }
-      uint64_t skip_word = 0;
-      ObBitVector &skip = *to_bit_vector(&skip_word);
-      skip.reset(1);
-      ObBatchRows batch_rows(skip, 1, true);
-      if (OB_SUCC(ret) && OB_FAIL(
-              processor_.process_batch(*group_row_, batch_rows, 0, 1))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      has_rows_ = has_rows_ || selected_count > 0;
-      state_ = share::aggregate::AGG_PROGRAM_CONSUMING;
-    } else {
-      clear_expression_flags();
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    }
-    return ret;
-  }
-
-  int seal() override
-  {
-    int ret = OB_SUCCESS;
-    if (share::aggregate::AGG_PROGRAM_NEW == state_
-        || share::aggregate::AGG_PROGRAM_CONSUMING == state_) {
-      state_ = share::aggregate::AGG_PROGRAM_SEALED;
-    } else {
-      ret = OB_STATE_NOT_MATCH;
-      clear_expression_flags();
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    }
-    return ret;
-  }
-
-  int emit(
-      const int64_t max_rows,
-      share::aggregate::ObAggregateEmitResult &result) override
-  {
-    int ret = OB_SUCCESS;
-    result = share::aggregate::ObAggregateEmitResult();
-    if (share::aggregate::AGG_PROGRAM_END == state_) {
-      result.end_ = true;
-    } else if (OB_UNLIKELY(max_rows <= 0
-                           || (share::aggregate::AGG_PROGRAM_SEALED != state_
-                               && share::aggregate::AGG_PROGRAM_EMITTING != state_))) {
-      ret = OB_STATE_NOT_MATCH;
-      clear_expression_flags();
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else if (OB_ISNULL(group_row_)) {
-      ret = OB_ERR_UNEXPECTED;
-      clear_expression_flags();
-      state_ = share::aggregate::AGG_PROGRAM_FAILED;
-    } else {
-      state_ = share::aggregate::AGG_PROGRAM_EMITTING;
-      ObEvalCtx::BatchInfoScopeGuard batch_guard(eval_ctx_);
-      batch_guard.set_batch_size(1);
-      batch_guard.set_batch_idx(0);
-      if (!has_rows_) {
-        ret = processor_.collect_for_empty_set();
-      } else {
-        ret = processor_.collect();
-      }
-      if (OB_FAIL(ret)) {
-        clear_expression_flags();
-        state_ = share::aggregate::AGG_PROGRAM_FAILED;
-      } else {
-        result.row_count_ = 1;
-        result.end_ = true;
-        state_ = share::aggregate::AGG_PROGRAM_END;
-      }
-    }
-    return ret;
-  }
-
-private:
-  void clear_expression_flags()
-  {
-    for (int64_t i = 0; i < aggr_infos_.count(); ++i) {
-      ObAggrInfo &info = aggr_infos_.at(i);
-      if (OB_NOT_NULL(info.expr_)) {
-        info.expr_->get_eval_info(eval_ctx_).clear_evaluated_flag();
-      }
-      for (int64_t j = 0; j < info.param_exprs_.count(); ++j) {
-        if (OB_NOT_NULL(info.param_exprs_.at(j))) {
-          info.param_exprs_.at(j)->get_eval_info(eval_ctx_).clear_evaluated_flag();
-        }
-      }
-    }
-  }
-
-private:
-  ObEvalCtx &eval_ctx_;
-  common::ObIAllocator &allocator_;
-  ObMonitorNode monitor_info_;
-  common::ObFixedArray<ObAggrInfo, common::ObIAllocator> aggr_infos_;
-  ObAggregateProcessor processor_;
-  ObAggregateProcessor::GroupRow *group_row_;
-  bool has_rows_;
-  share::aggregate::ObPushdownAggregateProgramState state_;
-};
-#endif
 
 } // namespace
 
@@ -1163,7 +759,6 @@ namespace
 int create_pushdown_aggregate_program_instance(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregateProgram *&program)
 {
@@ -1175,7 +770,7 @@ int create_pushdown_aggregate_program_instance(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     scalar_program = new (buf) ObScalarPushdownAggregateProgram(
-        eval_ctx, rich_format, allocator);
+        eval_ctx, allocator);
     if (OB_FAIL(scalar_program->init(aggregate_exprs))) {
       scalar_program->~ObScalarPushdownAggregateProgram();
       allocator.free(scalar_program);
@@ -1194,11 +789,9 @@ public:
   ObPushdownAggregatePlan(
       ObEvalCtx &eval_ctx,
       const common::ObIArray<ObExpr *> &aggregate_exprs,
-      const bool rich_format,
       common::ObIAllocator &allocator)
     : eval_ctx_(eval_ctx),
       aggregate_exprs_(aggregate_exprs),
-      rich_format_(rich_format),
       allocator_(allocator)
   {}
 
@@ -1227,13 +820,12 @@ public:
       share::aggregate::ObIPushdownAggregateProgram *&program) const override
   {
     return create_pushdown_aggregate_program_instance(
-        eval_ctx_, aggregate_exprs_, rich_format_, allocator_, program);
+        eval_ctx_, aggregate_exprs_, allocator_, program);
   }
 
 private:
   ObEvalCtx &eval_ctx_;
   const common::ObIArray<ObExpr *> &aggregate_exprs_;
-  bool rich_format_;
   common::ObIAllocator &allocator_;
   DISALLOW_COPY_AND_ASSIGN(ObPushdownAggregatePlan);
 };
@@ -1243,7 +835,6 @@ private:
 int create_pushdown_aggregate_plan(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregatePlan *&plan)
 {
@@ -1255,7 +846,7 @@ int create_pushdown_aggregate_plan(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     aggregate_plan = new (buf) ObPushdownAggregatePlan(
-        eval_ctx, aggregate_exprs, rich_format, allocator);
+        eval_ctx, aggregate_exprs, allocator);
     if (OB_FAIL(aggregate_plan->validate())) {
       aggregate_plan->destroy();
       aggregate_plan = nullptr;

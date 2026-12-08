@@ -18,16 +18,12 @@
 #define OB_ALL_VIRTUAL_TMP_FILE_H_
 
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
-#include "storage/tmp_file/ob_tmp_file_manager.h"
-#include "lib/time/ob_clock_generator.h"
-#include "lib/time/ob_clock_generator.h"
 
 namespace oceanbase
 {
 namespace tmp_file
 {
-class ObTmpFileInfo;
-class ObTmpFileGlobal;
+struct FileInfo;
 }
 namespace observer
 {
@@ -43,9 +39,8 @@ public:
   virtual void reset();
 
 private:
-  int get_next_tmp_file_info_(tmp_file::ObTmpFileInfo *tmp_file_info);
-  int fill_columns_(tmp_file::ObTmpFileInfo *tmp_file_info);
-  int fill_sn_column_(const uint64_t col_index, tmp_file::ObSNTmpFileInfo *tmp_file_info);
+  int get_next_tmp_file_info_(tmp_file::FileInfo &info);
+  int fill_columns_(const tmp_file::FileInfo &info);
 
 private:
   enum
@@ -90,11 +85,6 @@ private:
     TOTAL_WBP_PAGE_READ_CNT,
     WBP_PAGE_HITS
   };
-  static const int64_t OB_MAX_FILE_LABEL_SIZE = tmp_file::ObTmpFileGlobal::TMP_FILE_MAX_LABEL_SIZE + 1;
-  char ip_buffer_[common::OB_IP_STR_BUFF];
-  char trace_id_buffer_[common::OB_MAX_TRACE_ID_BUFFER_SIZE];
-  char file_ptr_buffer_[20];
-  char file_label_buffer_[OB_MAX_FILE_LABEL_SIZE];
   ObArray<int64_t> fd_arr_;
   bool is_ready_;
   int64_t fd_idx_;

@@ -24,7 +24,7 @@ namespace oceanbase
 namespace common
 {
 // All BIG ENDIAN wkb needs to go through this visitor transformation before being used
-class ObWkbByteOrderVisitor : public ObEmptyGeoVisitor
+class ObWkbByteOrderVisitor : public WkbMultiPointLeafVisitor
 {
 public:
   ObWkbByteOrderVisitor(ObIAllocator *allocator, ObGeoWkbByteOrder to_bo)
@@ -61,43 +61,6 @@ public:
   int visit(ObIWkbGeogCollection *geo);
   int visit(ObIWkbGeomCollection *geo);
 
-  // is_end default false
-  bool is_end(ObIWkbGeogLineString *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomLineString *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeogPolygon *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomPolygon *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeogMultiPoint *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
-  bool is_end(ObIWkbGeomMultiPoint *geo)
-  {
-    UNUSED(geo);
-    return true;
-  }
-
   const ObString get_wkb()
   {
     return buffer_.string();
@@ -105,6 +68,8 @@ public:
 
 private:
   int init(ObGeometry *geo);
+  template <typename Geometry>
+  int init_collection_header(Geometry *geo);
   int append_point(double x, double y);
   template<typename T>
   int append_head_info(T *geo, int reserve_len);

@@ -18,6 +18,7 @@
 #define USING_LOG_PREFIX SQL
 #include "ob_plan_info_manager.h"
 #include "lib/compress/ob_compress_util.h"
+#include "sql/engine/ob_exec_feedback_info.h"
 namespace oceanbase
 {
 namespace sql
@@ -153,13 +154,9 @@ void ObLogicalPlanHead::PlanItemPos::reset()
 }
 
 ObLogicalPlanRawData::ObLogicalPlanRawData()
+  : feedback_(nullptr)
 {
   reset();
-}
-
-ObLogicalPlanRawData::~ObLogicalPlanRawData()
-{
-
 }
 
 void ObLogicalPlanRawData::reset()
@@ -167,6 +164,8 @@ void ObLogicalPlanRawData::reset()
   logical_plan_ = NULL;
   logical_plan_len_ = 0;
   uncompress_len_ = 0;
+  plan_item_count_ = 0;
+  feedback_.store(nullptr, std::memory_order_relaxed);
 }
 
 bool ObLogicalPlanRawData::is_valid() const
@@ -292,11 +291,45 @@ int ObLogicalPlanRawData::compress_logical_plan(ObIAllocator &allocator,
     allocator.free(buf);
     buf = NULL;
   }
+  if (OB_SUCC(ret)) {
+    plan_item_count_ = plan_items.count();
+  }
   return ret;
 }
 
-int ObLogicalPlanRawData::uncompress_logical_plan(ObIAllocator &allocator, 
-                                                  ObIArray<ObSqlPlanItem*> &plan_items)
+int ObLogicalPlanRawData::record_feedback(ObIAllocator &allocator,
+                                         const ObIArray<ObExecFeedbackNode> &nodes)
+{
+  int ret = OB_SUCCESS;
+  if (nodes.count() > 0 && nodes.count() == plan_item_count_) {
+    auto *feedback = static_cast<OperatorFeedback *>(
+        allocator.alloc(sizeof(OperatorFeedback) * nodes.count()));
+    if (OB_ISNULL(feedback)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      const int64_t plan_open_time = nodes.at(0).op_open_time_;
+      for (int64_t i = 0; i < nodes.count(); ++i) {
+        const ObExecFeedbackNode &node = nodes.at(i);
+        int64_t elapsed = 0;
+        if (node.output_row_count_ != 0 && node.op_last_row_time_ != 0) {
+          elapsed = node.op_last_row_time_ - plan_open_time;
+        } else if (node.op_close_time_ != 0) {
+          elapsed = node.op_close_time_ - plan_open_time;
+        }
+        const int32_t op_id = static_cast<int32_t>(node.op_id_);
+        new (&feedback[i]) OperatorFeedback{
+            node.output_row_count_, elapsed, node.db_time_, node.block_time_,
+            op_id == node.op_id_ ? op_id : -1, static_cast<int32_t>(node.worker_count_)};
+      }
+      // The records are immutable and live as long as the cached plan.
+      feedback_.store(feedback, std::memory_order_release);
+    }
+  }
+  return ret;
+}
+
+int ObLogicalPlanRawData::uncompress_logical_plan(ObIAllocator &allocator,
+                                                  ObIArray<ObSqlPlanItem*> &plan_items) const
 {
   int ret = OB_SUCCESS;
   //step 1: uncompress data
@@ -336,6 +369,8 @@ int ObLogicalPlanRawData::uncompress_logical_plan(ObIAllocator &allocator,
     head = reinterpret_cast<ObLogicalPlanHead*>(uncompress_buf);
     head->plan_item_pos_ = reinterpret_cast<ObLogicalPlanHead::PlanItemPos*>(
                               uncompress_buf + sizeof(ObLogicalPlanHead));
+    const OperatorFeedback *feedback = head->count_ == plan_item_count_
+        ? feedback_.load(std::memory_order_acquire) : nullptr;
     //deserialize each operator info
     for (int64_t i = 0; OB_SUCC(ret) && i < head->count_; ++i) {
       //get operator map info
@@ -380,6 +415,13 @@ int ObLogicalPlanRawData::uncompress_logical_plan(ObIAllocator &allocator,
         CONVERT_OFFSET_TO_PTR(qblock_name_);
         CONVERT_OFFSET_TO_PTR(remarks_);
         CONVERT_OFFSET_TO_PTR(other_xml_);
+        if (nullptr != feedback && feedback[i].op_id_ >= 0 && feedback[i].op_id_ == plan_item->id_) {
+          plan_item->real_cardinality_ = feedback[i].row_count_;
+          plan_item->real_cost_ = feedback[i].elapsed_time_;
+          plan_item->cpu_cost_ = feedback[i].db_time_;
+          plan_item->io_cost_ = feedback[i].block_time_;
+          plan_item->search_columns_ = feedback[i].worker_count_;
+        }
         if (OB_SUCC(ret) && 
             OB_FAIL(plan_items.push_back(plan_item))) {
         }

@@ -271,7 +271,6 @@ public:
   void set_ps_protocol() { ps_protocol_ = STD_PS; }
   bool is_simple_ps_protocol() const { return SIMPLE_PS == ps_protocol_; };
   void set_simple_ps_protocol() { ps_protocol_ = SIMPLE_PS; }
-  int get_read_consistency(ObConsistencyLevel &consistency);
   void set_has_global_variable(bool has_global_variable) { has_global_variable_ = has_global_variable;}
   bool has_global_variable() const { return has_global_variable_; }
   void set_user_sql(bool is_user_sql) { is_user_sql_ = is_user_sql; }
@@ -299,7 +298,6 @@ public:
   bool get_is_com_filed_list() { return is_com_filed_list_; }
   void set_wildcard_string(common::ObString string) { wild_str_ = string; }
   common::ObString &get_wildcard_string() { return wild_str_;}
-  common::ParamStore &get_ps_params() { return ps_params_; }
   static void replace_lob_type(obmysql::ObMySQLField &mfield);
   void set_close_fail_callback(ObFunction<void(const int, int&)> func) { close_fail_cb_ = func; }
   void set_will_retry() { will_retry_ = true; }
@@ -356,7 +354,7 @@ private:
 
   // make final field name
   int make_final_field_name(char *src, int64_t len, common::ObString &field_name);
-  // Remove extra spaces from raw_text in ParseNode
+  // Remove extra spaces from the original expression text
   // Always called in the ObResultSet constructor
   void update_start_time() const
   {
@@ -375,7 +373,6 @@ private:
   // add cache object guard
   ObCacheObjGuard cache_obj_guard_;
   // data members
-  common::ObArenaAllocator inner_mem_pool_;
   common::ObIAllocator &mem_pool_;
 
   uint64_t statement_id_;
@@ -428,37 +425,9 @@ private:
   common::ObString wild_str_;//uesd to save filed wildcard in COM_FIELD_LIST;
   common::ObString ps_sql_; // for sql in pl
   bool is_init_;
-  common::ParamStore ps_params_; // text ps params record, used to fill into sql_audit
   common::ObFunction<void(const int, int&)> close_fail_cb_;
 };
 
-
-//inline ObResultSet *ObResultSet::alloc(ObSQLSessionInfo &session, common::ObIAllocator &allocator)
-//{
-//  ObResultSet *rs = op_reclaim_alloc_args(ObResultSet, session, allocator);
-//  if (rs != nullptr) {
-//    rs->inc_ref_count();
-//  }
-//  return rs;
-//}
-//
-//inline void ObResultSet::free(ObResultSet *rs)
-//{
-//  if (rs != nullptr) {
-//    int64_t ref_count = rs->def_ref_count();
-//    if (0 == ref_count) {
-//      op_reclaim_free(rs);
-//    }
-//  }
-//}
-//
-//inline ObResultSet *ObResultSet::assign(ObResultSet *other)
-//{
-//  if (other != nullptr) {
-//    other->inc_ref_count();
-//  }
-//  return other;
-//}
 
 inline ObResultSet::ObResultSet(
     ObSQLSessionInfo &session,
@@ -466,7 +435,6 @@ inline ObResultSet::ObResultSet(
     query::ObIPlanCacheAccessService &plan_cache_access_service)
     : is_user_sql_(false),
       cache_obj_guard_(),
-      inner_mem_pool_(),
       mem_pool_(allocator),
       statement_id_(common::OB_INVALID_ID),
       sql_id_(0),
@@ -504,8 +472,7 @@ inline ObResultSet::ObResultSet(
       will_retry_(false),
       wild_str_(),
       ps_sql_(),
-      is_init_(false),
-      ps_params_(ObWrapperAllocator(&allocator))
+      is_init_(false)
 {
   message_[0] = '\0';
   // Always called in the ObResultSet constructor

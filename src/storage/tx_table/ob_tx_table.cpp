@@ -24,7 +24,7 @@
 
 namespace oceanbase {
 using namespace share;
-using namespace palf;
+using namespace wal;
 using namespace transaction;
 
 namespace storage {
@@ -418,7 +418,7 @@ int ObTxTable::load_tx_ctx_table_()
       ObStorageMetaHandle sstable_handle;
       ObSSTable *sstable = static_cast<ObSSTable *>(sstables[0]);
       if (sstable->is_loaded()) {
-      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->get_addr(), sstable_handle))) {
+      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->block_file(), sstable->get_addr(), sstable_handle))) {
       } else if (OB_FAIL(sstable_handle.get_sstable(sstable))) {
       }
       if (FAILEDx(restore_tx_ctx_table_(*sstable))) {

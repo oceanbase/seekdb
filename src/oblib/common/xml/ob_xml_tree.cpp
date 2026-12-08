@@ -192,39 +192,6 @@ bool ObXmlAttribute::is_pi(ObString target)
   return 0 == name_.compare(target);
 }
 
-int ObXmlNode::set_flag_by_descandant()
-{
-  INIT_SUCC(ret);
-
-  ObLibContainerNode* current = this;
-  ObLibContainerNode::tree_iterator iter(current, PRE_ORDER, ctx_->allocator_);
-
-  if (!(type() == M_ELEMENT || type() == M_DOCUMENT || type() == M_CONTENT || type() == M_UNPARSED || type() == M_UNPARESED_DOC)) {
-  } else if (OB_FAIL(iter.start())) {
-  } else {
-    ObLibContainerNode* tmp = nullptr;
-
-    while (OB_SUCC(iter.next(tmp))) {
-      ObXmlNode* xnode = static_cast<ObXmlNode*>(tmp);
-
-      if (xnode->type() == M_ELEMENT) {
-        ObXmlElement* tmp = static_cast<ObXmlElement*>(xnode);
-        if (tmp->is_unparse()) {
-          (static_cast<ObXmlElement*>(this))->set_unparse(1);
-          break;
-        }
-      }
-    }
-
-    if (ret == OB_ITER_END || ret == OB_SUCCESS) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  }
-
-  return ret;
-}
-
 bool ObXmlElement::has_attribute(const ObString& ns_value, const ObString& name) // name if exist
 {
   return NULL != get_attribute_by_name(ns_value, name);
@@ -365,13 +332,6 @@ int ObXmlElement::get_namespace_default(ObIArray<ObIMulModeBase*> &value)
   return ret;
 }
 
-bool ObXmlElement::is_invalid_namespace(ObXmlAttribute* ns)
-{
-  return get_ns()->type() == ObMulModeNodeType::M_NAMESPACE
-          && (0 == ns->get_key().compare(get_ns()->get_key())) 
-          && (0 == ns->get_value().compare(get_ns()->get_value()));
-}
-
 int ObXmlElement::get_value(ObString& value, int64_t index)
 {
   int ret = OB_SUCCESS;
@@ -416,36 +376,6 @@ int ObXmlNode::get_node_count(ObMulModeNodeType node_type, int &count)
   for (int i = 0; i < size(); i++) {
     if (at(i)->type() == node_type) ++count;
   }
-  return ret;
-}
-
-int ObXmlNode::get_descendant(ObIArray<ObIMulModeBase*>& res, scan_type type, ObMulModeFilter* filter)
-{
-  INIT_SUCC(ret);
-
-  ObLibContainerNode* current = this;
-  ObLibContainerNode::tree_iterator iter(current, type, ctx_->allocator_);
-
-  if (OB_FAIL(iter.start())) {
-  } else {
-    ObLibContainerNode* tmp = nullptr;
-    while (OB_SUCC(iter.next(tmp))) {
-      bool filtered = false;
-      ObXmlNode* xnode = static_cast<ObXmlNode*>(tmp);
-      if (OB_ISNULL(filter)) {
-        filtered = true;
-      } else if (OB_FAIL((*filter)(xnode, filtered))) {
-      }
-      if (OB_SUCC(ret) && filtered && OB_FAIL(res.push_back(xnode))) {
-      }
-    }
-
-    if (ret == OB_ITER_END) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  }
-
   return ret;
 }
 
@@ -651,62 +581,6 @@ ObXmlAttribute* ObXmlElement::get_ns_value_from_array(NsArray& ns_array, const O
     }
   }
   return res;
-}
-
-int ObXmlElement::append_unparse_text(const ObString &str)
-{
-  INIT_SUCC(ret);
-  ObXmlElement* new_element = NULL;
-  ObXmlText* new_text = NULL;
-  bool need_com = false;
-  char* str_buf = NULL;
-  size_t str_len = str.length();
-  // need_com record whether last element is unparse node
-  need_com = this->size() > 1 && this->at(this->size() - 1)->type() == M_ELEMENT 
-              && dynamic_cast<ObXmlElement*>(this->at(this->size() - 1))->is_unparse();
-  if (need_com) {
-    new_text = dynamic_cast<ObXmlText*>(this->at(this->size() - 1)->at(0));
-    if (OB_ISNULL(new_text)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      str_len += new_text->get_length();
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (str_len > 0 && OB_ISNULL(str_buf = static_cast<char*>(get_allocator()->alloc(str_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    ObString res_str(str_len, 0, str_buf);
-    if (need_com) {
-      if (new_text->get_text().length() != res_str.write(new_text->get_text().ptr(), new_text->get_text().length())) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (str.length() != res_str.write(str.ptr(), str.length())) {
-    } else {
-      new_text = NULL;
-      if (OB_ISNULL(new_text = OB_NEWx(ObXmlText, get_allocator(), ObMulModeNodeType::M_TEXT, ctx_))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_text->set_text(res_str);
-        if (need_com) {  // need combine
-          if (OB_FAIL(this->at(this->size() - 1)->update((int64_t)0, new_text))) {
-          }
-        } else {
-          if (OB_ISNULL(new_element = OB_NEWx(ObXmlElement, get_allocator(), ObMulModeNodeType::M_ELEMENT, ctx_))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            new_element->set_unparse(1);
-            set_unparse(1);
-            if (OB_FAIL(new_element->add_element(new_text))) {
-            } else if (OB_FAIL(this->add_element(new_element))) {
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
 }
 
 // remove namespace in array
@@ -1051,25 +925,6 @@ int ObXmlElement::get_attribute(ObIMulModeBase*& res, ObMulModeNodeType filter_t
     ret = OB_ERR_UNEXPECTED;
   }
  
-  return ret;
-}
-
-int ObXmlElement::add_attr_by_str(const ObString& name, 
-                                  const ObString& value, 
-                                  ObMulModeNodeType type,
-                                  bool ns_check, 
-                                  int pos)
-{
-  INIT_SUCC(ret);
-  ObXmlAttribute* new_node = NULL;
-  if (OB_ISNULL(new_node = OB_NEWx(ObXmlAttribute, get_allocator(), type, ctx_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    new_node->set_xml_key(name);
-    new_node->set_value(value);
-    if (OB_FAIL(this->add_attribute(new_node, ns_check, pos))) {
-    }
-  }
   return ret;
 }
 

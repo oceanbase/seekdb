@@ -78,46 +78,6 @@ int ObDDLHeartBeatTaskContainer::init()
   return ret;
 }
 
-int ObDDLHeartBeatTaskContainer::set_register_task_id(const int64_t task_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(task_id <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool found = false;
-    common::ObSpinLockGuard guard(lock_);
-    for (int64_t i = 0; !found && i < register_tasks_.count(); ++i) {
-      found = register_tasks_.at(i) == task_id;
-    }
-    if (!found && OB_FAIL(register_tasks_.push_back(task_id))) {
-      LOG_ERROR("set register task id failed", KR(ret), K(task_id));
-    }
-  }
-  return ret;
-}
-
-int ObDDLHeartBeatTaskContainer::remove_register_task_id(const int64_t task_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(task_id <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    common::ObSpinLockGuard guard(lock_);
-    for (int64_t i = 0; OB_SUCC(ret) && i < register_tasks_.count(); ++i) {
-      if (register_tasks_.at(i) == task_id) {
-        if (OB_FAIL(register_tasks_.remove(i))) {
-        }
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLHeartBeatTaskContainer::send_task_status_to_rs()
 {
   int ret = OB_SUCCESS;

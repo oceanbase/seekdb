@@ -93,14 +93,9 @@ OB_DEF_SERIALIZE_SIZE(ObTableDeleteSpec)
 
 int ObTableDeleteOp::inner_rescan()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTableModifyOp::inner_rescan())) {
-  } else if (OB_UNLIKELY(iter_end_)) {
-    //do nothing
-  } else if (OB_FAIL(close_table_for_each())) {
-  } else if (OB_FAIL(open_table_for_each())) {
-  }
-  return ret;
+  return rescan_table_for_each(
+      [this]() { return close_table_for_each(); },
+      [this]() { return open_table_for_each(); });
 }
 
 int ObTableDeleteOp::inner_open()
@@ -112,15 +107,7 @@ int ObTableDeleteOp::inner_open()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(iter_end_)) {
     //do nothing
-  } else if (OB_FAIL(inner_open_with_das())) {
-  }
-  return ret;
-}
-
-OB_INLINE int ObTableDeleteOp::inner_open_with_das()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(open_table_for_each())) {
+  } else if (OB_FAIL(open_table_for_each())) {
   }
   return ret;
 }
@@ -134,12 +121,12 @@ int ObTableDeleteOp::check_need_exec_single_row()
       const ObTableDeleteSpec::DelCtDefArray &ctdefs = MY_SPEC.del_ctdefs_.at(i);
       const ObDelCtDef &del_ctdef = *ctdefs.at(0);
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef.trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = del_ctdef.trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = del_ctdef.get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
-      const ObForeignKeyArgArray &fk_args = del_ctdef.fk_args_;
+      const ObForeignKeyArgArray &fk_args = del_ctdef.get_constraint_checks().foreign_keys_;
       for (int j = 0; OB_SUCC(ret) && j < fk_args.count() && !execute_single_row_; j++) {
         if (fk_args.at(j).is_self_ref_ && fk_args.at(j).ref_action_ == ACTION_CASCADE) {
           execute_single_row_ = true;
@@ -152,50 +139,18 @@ int ObTableDeleteOp::check_need_exec_single_row()
 
 OB_INLINE int ObTableDeleteOp::open_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(del_rtdefs_.allocate_array(ctx_.get_allocator(), MY_SPEC.del_ctdefs_.count()))) {
-  }
-  fk_checkers_.reset();
-  for (int64_t i = 0; OB_SUCC(ret) && i < del_rtdefs_.count(); ++i) {
-    DelRtDefArray &rtdefs = del_rtdefs_.at(i);
-    const ObTableDeleteSpec::DelCtDefArray &ctdefs = MY_SPEC.del_ctdefs_.at(i);
-    if (OB_FAIL(rtdefs.allocate_array(ctx_.get_allocator(), MY_SPEC.del_ctdefs_.at(i).count()))) {
-    }
-    for (int64_t j = 0; OB_SUCC(ret) && j < del_rtdefs_.at(i).count(); ++j) {
-      ObDelRtDef &del_rtdef = rtdefs.at(j);
-      const ObDelCtDef &del_ctdef = *ctdefs.at(j);
-      if (OB_FAIL(ObDMLService::init_del_rtdef(dml_rtctx_, del_rtdef, del_ctdef))) {
-      }
-    }
-    if (OB_SUCC(ret) && !rtdefs.empty()) {
-      ObDelRtDef &primary_del_rtdef = rtdefs.at(0);
-      if (OB_SUCC(ret)) {
-        //this table is being accessed by dml operator, mark its table access as writing
-        primary_del_rtdef.das_rtdef_.table_access_->is_writing_ = true;
-      }
-    }
-  }
-  return ret;
+  return open_das_tables(MY_SPEC.del_ctdefs_, del_rtdefs_, false,
+      [this](DelRtDefArray &rtdefs, int64_t index, const ObDelCtDef &ctdef) {
+        return ObDMLService::init_del_rtdef(dml_rtctx_, rtdefs.at(index), ctdef);
+      },
+      [](const ObTableDeleteSpec::DelCtDefArray &, ObDelRtDef &primary_rtdef) {
+        primary_rtdef.das_rtdef_.table_access_->is_writing_ = true;
+      });
 }
 
 OB_INLINE int ObTableDeleteOp::close_table_for_each()
 {
-  int ret = OB_SUCCESS;
-  if (OB_SUCCESS == ctx_.get_errcode()) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < del_rtdefs_.count(); ++i) {
-      if (!del_rtdefs_.at(i).empty()) {
-        ObDelRtDef &primary_del_rtdef = del_rtdefs_.at(i).at(0);
-        if (OB_NOT_NULL(primary_del_rtdef.das_rtdef_.table_access_)) {
-          primary_del_rtdef.das_rtdef_.table_access_->is_writing_ = false;
-        }
-      }
-    }
-  }
-  //whether it is successful or not, needs to release rtdef
-  for (int64_t i = 0; i < del_rtdefs_.count(); ++i) {
-    del_rtdefs_.at(i).release_array();
-  }
-  return ret;
+  return close_das_tables(del_rtdefs_);
 }
 
 OB_INLINE int ObTableDeleteOp::resolve_tablet_access(const ObDelCtDef &del_ctdef,
@@ -323,11 +278,7 @@ int ObTableDeleteOp::check_delete_affected_row()
 
 int ObTableDeleteOp::inner_close()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(close_table_for_each())) {
-  }
-  int close_ret = ObTableModifyOp::inner_close();
-  return (OB_SUCCESS == ret) ? close_ret : ret;
+  return close_after_table_cleanup(close_table_for_each());
 }
 } // namespace sql
 } // namespace oceanbase

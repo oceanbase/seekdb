@@ -114,18 +114,17 @@ public:
       const int32_t *row_ids,
       const int64_t row_cap,
       const int64_t vector_offset,
-      const char **cell_datas,
-      sql::ObExprPtrIArray &exprs,
+      const sql::ObExprPtrIArray &exprs,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
       const common::ObIArray<blocksstable::ObStorageDatum> *default_datums,
-      const bool is_padding_mode);
+      const bool is_padding_mode,
+      const bool use_scratch_datums = false);
   int64_t get_current_pos() const
   { return current_; }
   OB_INLINE int64_t get_last_pos() const
   { return last_; }
   ObIMicroBlockReader *get_reader() const
   { return reader_; }
-  int get_next_border_rows(const ObDatumRowkey &rowkey);
   OB_INLINE bool can_blockscan() const
   { return can_blockscan_ && can_ignore_multi_version_; }
   OB_INLINE bool is_filter_applied() const
@@ -148,6 +147,9 @@ public:
   VIRTUAL_TO_STRING_KV(K_(is_left_border), K_(is_right_border), K_(can_ignore_multi_version), K_(use_private_bitmap),
                        K_(can_blockscan), K_(is_filter_applied), K_(current), K_(start), K_(last), K_(step));
 protected:
+  int init_scan(const storage::ObTableIterParam &param,
+                          storage::ObTableAccessContext &context,
+                          const ObSSTable *sstable);
   virtual int inner_get_next_row(const ObDatumRow *&row);
   int set_reader(const ObRowStoreType store_type);
   int set_base_scan_param(const bool is_left_bound_block,
@@ -174,6 +176,16 @@ private:
       sql::ObBlackFilterExecutor &filter,
       sql::PushdownFilterInfo &pd_filter_info,
       common::ObBitmap &result_bitmap);
+  int apply_white_filter(
+      sql::ObPushdownFilterExecutor *parent,
+      sql::ObWhiteFilterExecutor &filter,
+      sql::PushdownFilterInfo &pd_filter_info,
+      common::ObBitmap &result_bitmap);
+  int apply_scalar_filter(
+      sql::ObPushdownFilterExecutor *parent,
+      sql::ObPhysicalFilterExecutor &filter,
+      sql::PushdownFilterInfo &pd_filter_info,
+      common::ObBitmap &result_bitmap);
 protected:
   bool is_inited_;
   bool reverse_scan_;
@@ -194,8 +206,7 @@ protected:
   const blocksstable::ObSSTable *sstable_;
   ObIMicroBlockReader *reader_;
   ObMicroBlockReader *flat_reader_;
-  ObIMicroBlockDecoder *decoder_;
-  ObMicroBlockDecoder *pax_decoder_;
+  ObMicroBlockDecoder *decoder_;
   const storage::ObTableIterParam *param_;
   storage::ObTableAccessContext *context_;
   ObIAllocator &allocator_;
@@ -211,10 +222,6 @@ public:
     : ObIMicroBlockRowScanner(allocator)
   {}
   virtual ~ObMicroBlockRowDirectScanner() {}
-  virtual int init(
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      const blocksstable::ObSSTable *sstable) override final;
   virtual int open(
       const MacroBlockId &macro_id,
       const ObMicroBlockData &block_data,
@@ -230,10 +237,6 @@ public:
     : ObIMicroBlockRowScanner(allocator)
   {}
   virtual ~ObMicroBlockRowScanner() {}
-  virtual int init(
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      const blocksstable::ObSSTable *sstable) override final;
   virtual int open(
       const MacroBlockId &macro_id,
       const ObMicroBlockData &block_data,
@@ -331,11 +334,11 @@ protected:
       int64_t &trans_version,
       int64_t &sql_sequence,
       const int64_t index,
-      const ObRowHeader *&row_header);
+      MicroBlockRowMeta &row_meta);
   int check_foreign_key(
       const int64_t trans_version,
       const int64_t sql_sequence,
-      const ObRowHeader *row_header);
+      const MicroBlockRowMeta &row_meta);
   void reuse_cur_micro_row();
 private:
   void reuse_prev_micro_row();
@@ -415,9 +418,6 @@ public:
   virtual int get_next_rows() override
   { return OB_NOT_SUPPORTED; }
   int get_first_row_mvcc_info(bool &is_first_row, bool &is_shadow_row) const;
-#ifdef ERRSIM
-  int check_uncommit_tx_info_correct(const int64_t tx_id, const int64_t sql_seq);
-#endif
   TO_STRING_KV(K_(macro_id), K_(start), K_(current), K_(last));
 protected:
   virtual int inner_get_next_row(const ObDatumRow *&row) override;

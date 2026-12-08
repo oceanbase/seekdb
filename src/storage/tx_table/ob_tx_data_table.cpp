@@ -996,7 +996,7 @@ int ObTxDataTable::update_calc_upper_trans_version_cache_(ObITable *table)
     ObStorageMetaHandle sstable_handle;
     ObSSTable *sstable = static_cast<ObSSTable *>(table);
     if (sstable->is_loaded()) {
-    } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->get_addr(), sstable_handle))) {
+    } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->block_file(), sstable->get_addr(), sstable_handle))) {
     } else if (OB_FAIL(sstable_handle.get_sstable(sstable))) {
     }
     if (OB_SUCC(ret)) {

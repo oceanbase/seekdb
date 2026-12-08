@@ -212,7 +212,6 @@ public:
   int del_ai_model(const ObAiModelId &ai_model_id);
 
 private:
-  int get_ai_model_schemas_in_runtime(common::ObIArray<const ObAiModelSchema *> &ai_model_schemas) const;
   int rebuild_ai_model_hashmap();
 
   OB_INLINE static bool compare_ai_model(const ObAiModelSchema *lhs, const ObAiModelSchema *rhs)

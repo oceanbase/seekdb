@@ -134,6 +134,7 @@ int ObTabletMdsData::init_for_first_creation()
 
 // not used
 int ObTabletMdsData::init_for_mds_table_dump(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletMdsData &mds_table_data,
     const ObTabletMdsData &base_data,
@@ -144,12 +145,12 @@ int ObTabletMdsData::init_for_mds_table_dump(
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.tablet_status_.uncommitted_kv_, base_data.tablet_status_.uncommitted_kv_, tablet_status_.uncommitted_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.tablet_status_.committed_kv_, base_data.tablet_status_.committed_kv_, tablet_status_.committed_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.aux_tablet_info_.uncommitted_kv_, base_data.aux_tablet_info_.uncommitted_kv_, aux_tablet_info_.uncommitted_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.aux_tablet_info_.committed_kv_, base_data.aux_tablet_info_.committed_kv_, aux_tablet_info_.committed_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.auto_inc_seq_, base_data.auto_inc_seq_, auto_inc_seq_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, mds_table_data.medium_info_list_, base_data.medium_info_list_, finish_medium_scn, medium_info_list_))) {
+    if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.tablet_status_.uncommitted_kv_, base_data.tablet_status_.uncommitted_kv_, tablet_status_.uncommitted_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.tablet_status_.committed_kv_, base_data.tablet_status_.committed_kv_, tablet_status_.committed_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.aux_tablet_info_.uncommitted_kv_, base_data.aux_tablet_info_.uncommitted_kv_, aux_tablet_info_.uncommitted_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.aux_tablet_info_.committed_kv_, base_data.aux_tablet_info_.committed_kv_, aux_tablet_info_.committed_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.auto_inc_seq_, base_data.auto_inc_seq_, auto_inc_seq_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, mds_table_data.medium_info_list_, base_data.medium_info_list_, finish_medium_scn, medium_info_list_))) {
     } else if (OB_FAIL(update_user_data_from_complex_addr(tablet_status_.committed_kv_, tablet_status_cache_))) {
     } else {
       // always use base data to set extra medium info
@@ -170,6 +171,7 @@ int ObTabletMdsData::init_for_mds_table_dump(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<mds::MdsDumpKV> &mds_table_data,
     const ObTabletComplexAddr<mds::MdsDumpKV> &base_data,
@@ -181,8 +183,8 @@ int ObTabletMdsData::init_single_complex_addr(
   mds::MdsDumpKV *mds_table_ptr = nullptr;
   mds::MdsDumpKV *base_ptr = nullptr;
 
-  if (OB_FAIL(load_mds_dump_kv(allocator, mds_table_data, mds_table_ptr))) {
-  } else if (OB_FAIL(load_mds_dump_kv(allocator, base_data, base_ptr))) {
+  if (OB_FAIL(load_mds_dump_kv(block_file, allocator, mds_table_data, mds_table_ptr))) {
+  } else if (OB_FAIL(load_mds_dump_kv(block_file, allocator, base_data, base_ptr))) {
   } else if (nullptr == mds_table_ptr && nullptr == base_ptr) {
     // data in mds table and base is both empty, so set addr to NONE
     fused_data.addr_.set_none_addr();
@@ -206,6 +208,7 @@ int ObTabletMdsData::init_single_complex_addr(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ObTabletAutoincSeq> &mds_table_data,
     const ObTabletComplexAddr<ObTabletAutoincSeq> &base_data,
@@ -217,8 +220,8 @@ int ObTabletMdsData::init_single_complex_addr(
   ObTabletAutoincSeq *mds_table_ptr = nullptr;
   ObTabletAutoincSeq *base_ptr = nullptr;
 
-  if (OB_FAIL(load_auto_inc_seq(allocator, mds_table_data, mds_table_ptr))) {
-  } else if (OB_FAIL(load_auto_inc_seq(allocator, base_data, base_ptr))) {
+  if (OB_FAIL(load_auto_inc_seq(block_file, allocator, mds_table_data, mds_table_ptr))) {
+  } else if (OB_FAIL(load_auto_inc_seq(block_file, allocator, base_data, base_ptr))) {
   } else if (nullptr == mds_table_ptr && nullptr == base_ptr) {
     // both data in mds table and base is invalid, no need to fuse, set fused data to NONE
     fused_data.addr_.set_none_addr();
@@ -242,6 +245,7 @@ int ObTabletMdsData::init_single_complex_addr(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &mds_table_data,
     const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &base_data,
@@ -254,8 +258,8 @@ int ObTabletMdsData::init_single_complex_addr(
   ObTabletDumpedMediumInfo *mds_table_ptr = nullptr;
   ObTabletDumpedMediumInfo *base_ptr = nullptr;
 
-  if (OB_FAIL(load_array(allocator, mds_table_data, mds_table_ptr))) {
-  } else if (OB_FAIL(load_array(allocator, base_data, base_ptr))) {
+  if (OB_FAIL(load_array(block_file, allocator, mds_table_data, mds_table_ptr))) {
+  } else if (OB_FAIL(load_array(block_file, allocator, base_data, base_ptr))) {
   } else if (nullptr == mds_table_ptr && nullptr == base_ptr) {
     // data in mds table and base is both empty, set fused data to NONE
     fused_data.addr_.set_none_addr();
@@ -288,6 +292,7 @@ int ObTabletMdsData::init_single_complex_addr(
 
 // not used
 int ObTabletMdsData::init_for_evict_medium_info(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletMdsData &other,
     const int64_t finish_medium_scn,
@@ -298,12 +303,12 @@ int ObTabletMdsData::init_for_evict_medium_info(
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    if (OB_FAIL(init_single_complex_addr(allocator, other.tablet_status_.uncommitted_kv_, tablet_status_.uncommitted_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, other.tablet_status_.committed_kv_, tablet_status_.committed_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, other.aux_tablet_info_.uncommitted_kv_, aux_tablet_info_.uncommitted_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, other.aux_tablet_info_.committed_kv_, aux_tablet_info_.committed_kv_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, other.auto_inc_seq_, auto_inc_seq_))) {
-    } else if (OB_FAIL(init_single_complex_addr(allocator, other.medium_info_list_, finish_medium_scn, medium_info_list_))) {
+    if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.tablet_status_.uncommitted_kv_, tablet_status_.uncommitted_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.tablet_status_.committed_kv_, tablet_status_.committed_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.aux_tablet_info_.uncommitted_kv_, aux_tablet_info_.uncommitted_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.aux_tablet_info_.committed_kv_, aux_tablet_info_.committed_kv_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.auto_inc_seq_, auto_inc_seq_))) {
+    } else if (OB_FAIL(init_single_complex_addr(block_file, allocator, other.medium_info_list_, finish_medium_scn, medium_info_list_))) {
     } else if (OB_FAIL(update_user_data_from_complex_addr(tablet_status_.committed_kv_, tablet_status_cache_))) {
     } else if (is_major_merge_type(merge_type)) {
       extra_medium_info_.last_compaction_type_ = is_major_merge(merge_type) ? compaction::ObMediumCompactionInfo::MAJOR_COMPACTION : compaction::ObMediumCompactionInfo::MEDIUM_COMPACTION;
@@ -329,6 +334,7 @@ int ObTabletMdsData::init_for_evict_medium_info(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<mds::MdsDumpKV> &src_addr,
     ObTabletComplexAddr<mds::MdsDumpKV> &dst_addr)
@@ -337,7 +343,7 @@ int ObTabletMdsData::init_single_complex_addr(
   dst_addr.reset();
   mds::MdsDumpKV *ptr = nullptr;
 
-  if (OB_FAIL(load_mds_dump_kv(allocator, src_addr, ptr))) {
+  if (OB_FAIL(load_mds_dump_kv(block_file, allocator, src_addr, ptr))) {
   } else if (nullptr == ptr) {
     dst_addr.addr_.set_none_addr();
   } else {
@@ -349,6 +355,7 @@ int ObTabletMdsData::init_single_complex_addr(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ObTabletAutoincSeq> &src_addr,
     ObTabletComplexAddr<ObTabletAutoincSeq> &dst_addr)
@@ -358,7 +365,7 @@ int ObTabletMdsData::init_single_complex_addr(
   ObTabletAutoincSeq *ptr = nullptr;
   ObTabletAutoincSeq *&dst_data = dst_addr.ptr_;
 
-  if (OB_FAIL(load_auto_inc_seq(allocator, src_addr, ptr))) {
+  if (OB_FAIL(load_auto_inc_seq(block_file, allocator, src_addr, ptr))) {
   } else if (nullptr == ptr) {
     // ptr is emtpy, no need to copy it, set dst addr to NONE
     dst_addr.addr_.set_none_addr();
@@ -371,6 +378,7 @@ int ObTabletMdsData::init_single_complex_addr(
 }
 
 int ObTabletMdsData::init_single_complex_addr(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &src_addr,
     const int64_t finish_medium_scn,
@@ -381,7 +389,7 @@ int ObTabletMdsData::init_single_complex_addr(
   ObTabletDumpedMediumInfo *ptr = nullptr;
   ObTabletDumpedMediumInfo *&dst_data = dst_addr.ptr_;
 
-  if (OB_FAIL(load_array(allocator, src_addr, ptr))) {
+  if (OB_FAIL(load_array(block_file, allocator, src_addr, ptr))) {
   } else if (nullptr == ptr) {
     dst_addr.addr_.set_none_addr();
   } else if (OB_FAIL(ObTabletObjLoadHelper::alloc_and_new(allocator, dst_data))) {
@@ -409,72 +417,6 @@ int ObTabletMdsData::init_single_complex_addr(
 
 
 
-int ObTabletMdsData::init_single_complex_addr_and_extra_info(
-    common::ObIAllocator &allocator,
-    const ObTabletComplexAddr<ObTabletDumpedMediumInfo> &src_addr,
-    const compaction::ObExtraMediumInfo &src_addr_extra_info,
-    const ObTabletDumpedMediumInfo &src_data,
-    const compaction::ObExtraMediumInfo &src_data_extra_info,
-    const int64_t finish_medium_scn,
-    ObTabletComplexAddr<ObTabletDumpedMediumInfo> &dst_addr,
-    compaction::ObExtraMediumInfo &dst_extra_info)
-{
-  int ret = OB_SUCCESS;
-  dst_addr.reset();
-  ObTabletDumpedMediumInfo *ptr = nullptr;
-  ObTabletDumpedMediumInfo *&dst_data = dst_addr.ptr_;
-  bool empty_data_from_src_data = (!src_data.is_valid() || src_data.medium_info_list_.empty());
-
-  if (OB_FAIL(load_array(allocator, src_addr, ptr))) {
-  } else if ((nullptr == ptr) && empty_data_from_src_data) {
-    dst_addr.addr_.set_none_addr();
-  } else {
-    if (OB_FAIL(ObTabletObjLoadHelper::alloc_and_new(allocator, dst_data))) {
-    } else if (nullptr == ptr && !empty_data_from_src_data) {
-      if (OB_FAIL(dst_data->init_for_evict_medium_info(allocator, finish_medium_scn, src_data))) {
-      }
-    } else if ((nullptr != ptr) && empty_data_from_src_data) {
-      if (OB_FAIL(dst_data->init_for_evict_medium_info(allocator, finish_medium_scn, *ptr))) {
-      }
-    } else if ((nullptr != ptr) && !empty_data_from_src_data) {
-      if (OB_FAIL(dst_data->init_for_mds_table_dump(allocator, finish_medium_scn, *ptr, src_data))) {
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-
-    if (OB_FAIL(ret)) {
-      ObTabletObjLoadHelper::free(allocator, dst_data);
-      dst_data = nullptr;
-    } else if (dst_data->medium_info_list_.empty()) {
-      ObTabletObjLoadHelper::free(allocator, dst_data);
-      dst_data = nullptr;
-      dst_addr.addr_.set_none_addr();
-    } else {
-      dst_addr.addr_.set_mem_addr(0, sizeof(ObTabletDumpedMediumInfo));
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (finish_medium_scn < src_addr_extra_info.last_medium_scn_
-      || src_addr_extra_info.last_medium_scn_ < src_data_extra_info.last_medium_scn_) {
-    dst_extra_info.last_compaction_type_ = src_data_extra_info.last_compaction_type_;
-    dst_extra_info.last_medium_scn_ = src_data_extra_info.last_medium_scn_;
-    if (0 == src_data_extra_info.last_medium_scn_) {
-      dst_extra_info.wait_check_flag_ = false;
-    } else {
-      dst_extra_info.wait_check_flag_ = false;
-    }
-  } else {
-    dst_extra_info = src_addr_extra_info;
-  }
-
-  // always free ptr after usage
-  ObTabletObjLoadHelper::free(allocator, ptr);
-
-  return ret;
-}
-
 
 
 void ObTabletMdsData::set_mem_addr()
@@ -489,86 +431,8 @@ void ObTabletMdsData::set_mem_addr()
 
 
 
-int ObTabletMdsData::copy_medium_info_list(
-    const int64_t finish_medium_scn,
-    const ObTabletDumpedMediumInfo &input_medium_info_list1,
-    const ObTabletDumpedMediumInfo &input_medium_info_list2,
-    ObTabletDumpedMediumInfo &medium_info_list)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<compaction::ObMediumCompactionInfo*, 1> array1;
-  common::ObSEArray<compaction::ObMediumCompactionInfo*, 1> array2;
-
-  if (OB_FAIL(array1.assign(input_medium_info_list1.medium_info_list_))) {
-  } else if (OB_FAIL(array2.assign(input_medium_info_list2.medium_info_list_))) {
-  } else {
-    // sort first
-    lib::ob_sort(array1.begin(), array1.end(), ObTabletDumpedMediumInfo::compare);
-    lib::ob_sort(array2.begin(), array2.end(), ObTabletDumpedMediumInfo::compare);
-
-    // merge
-    bool contain = false;
-    int64_t i = 0;
-    int64_t j = 0;
-    while (OB_SUCC(ret) && i < array1.count() && j < array2.count()) {
-      const compaction::ObMediumCompactionInfo *info1 = array1.at(i);
-      const compaction::ObMediumCompactionInfo *info2 = array2.at(j);
-      const compaction::ObMediumCompactionInfo *chosen_info = nullptr;
-
-      if (OB_ISNULL(info1) || OB_ISNULL(info2)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (info1->medium_snapshot_ < info2->medium_snapshot_) {
-        chosen_info = info1;
-        ++i;
-      } else if (info1->medium_snapshot_ > info2->medium_snapshot_) {
-        chosen_info = info2;
-        ++j;
-      } else {
-        chosen_info = info2;
-        ++i;
-        ++j;
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (chosen_info->medium_snapshot_ <= finish_medium_scn) {
-        // medium snapshot no bigger than finish medium scn(which is from last major sstable),
-        // no need to copy it
-      } else if (OB_FAIL(medium_info_list.is_contain(*chosen_info, contain))) {
-      } else if (contain) {
-        // do nothing
-      } else if (OB_FAIL(medium_info_list.append(*chosen_info))) {
-      }
-    }
-
-    for (; OB_SUCC(ret) && i < array1.count(); ++i) {
-      const compaction::ObMediumCompactionInfo *info = array1.at(i);
-      if (info->medium_snapshot_ <= finish_medium_scn) {
-        // medium snapshot no bigger than finish medium scn(which is from last major sstable),
-        // no need to copy it
-      } else if (OB_FAIL(medium_info_list.is_contain(*info, contain))) {
-      } else if (contain) {
-        // do nothing
-      } else if (OB_FAIL(medium_info_list.append(*info))) {
-      }
-    }
-
-    for (; OB_SUCC(ret) && j < array2.count(); ++j) {
-      const compaction::ObMediumCompactionInfo *info = array2.at(j);
-      if (info->medium_snapshot_ <= finish_medium_scn) {
-        // medium snapshot no bigger than finish medium scn(which is from last major sstable),
-        // no need to copy it
-      } else if (OB_FAIL(medium_info_list.is_contain(*info, contain))) {
-      } else if (contain) {
-        // do nothing
-      } else if (OB_FAIL(medium_info_list.append(*info))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObTabletMdsData::load_mds_dump_kv(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<mds::MdsDumpKV> &complex_addr,
     mds::MdsDumpKV *&kv)
@@ -596,7 +460,7 @@ int ObTabletMdsData::load_mds_dump_kv(
     char *buf = nullptr;
     int64_t len = 0;
     int64_t pos = 0;
-    if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(arena_allocator, addr, buf, len))) {
+    if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(block_file, arena_allocator, addr, buf, len))) {
     } else if (OB_FAIL(ptr->deserialize(allocator, buf, len, pos))) {
     } else {
       // for compat logic
@@ -624,6 +488,7 @@ int ObTabletMdsData::load_mds_dump_kv(
 
 template<typename ARRAY>
 int ObTabletMdsData::load_array(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ARRAY> &complex_addr,
     ARRAY *&ret_array)
@@ -647,7 +512,7 @@ int ObTabletMdsData::load_array(
     }
   } else if (complex_addr.is_disk_object()) {
     ptr->allocator_ = &allocator;
-    if (OB_FAIL(read_items(complex_addr.addr_, *ptr, ptr->get_array()))) {
+    if (OB_FAIL(read_items(block_file, complex_addr.addr_, *ptr, ptr->get_array()))) {
     } else if (ptr->empty()) {
       ObTabletObjLoadHelper::free(allocator, ptr);
       ptr = nullptr;
@@ -670,6 +535,7 @@ int ObTabletMdsData::load_array(
 }
 
 int ObTabletMdsData::load_auto_inc_seq(
+    storage_io::BlockOwner &block_file,
     common::ObIAllocator &allocator,
     const ObTabletComplexAddr<ObTabletAutoincSeq> &complex_addr,
     ObTabletAutoincSeq *&auto_inc_seq)
@@ -696,7 +562,7 @@ int ObTabletMdsData::load_auto_inc_seq(
     char *io_buf = nullptr;
     int64_t buf_len = -1;
     int64_t io_pos = 0;
-    if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(io_allocator, complex_addr.addr_, io_buf, buf_len))) {
+    if (OB_FAIL(ObTabletObjLoadHelper::read_from_addr(block_file, io_allocator, complex_addr.addr_, io_buf, buf_len))) {
     } else if (OB_FAIL(ptr->deserialize(allocator, io_buf, buf_len, io_pos))) {
     } else if (!ptr->is_valid()) {
       // no need to copy
@@ -719,6 +585,7 @@ int ObTabletMdsData::load_auto_inc_seq(
 
 template<typename ARRAY_STRUCT, typename ITEM>
 int ObTabletMdsData::read_items(
+    storage_io::BlockOwner &block_file,
     const ObMetaDiskAddr &addr,
     ARRAY_STRUCT &input_array_struct,
     common::ObIArray<ITEM*> &array)
@@ -732,7 +599,7 @@ int ObTabletMdsData::read_items(
 
   if (OB_UNLIKELY(!addr.is_block() || nullptr == allocator)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(iter.init(addr))) {
+  } else if (OB_FAIL(iter.init(block_file, addr))) {
   } else {
     while (OB_SUCC(ret)) {
       info = nullptr;
@@ -755,37 +622,6 @@ int ObTabletMdsData::read_items(
 
       if (OB_FAIL(ret)) {
         ObTabletObjLoadHelper::free(*allocator, info);
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObTabletMdsData::build_mds_data(
-    common::ObArenaAllocator &allocator,
-    const ObTabletAutoincSeq &auto_inc_seq,
-    const ObTabletTxMultiSourceDataUnit &tx_data,
-    const share::SCN &create_commit_scn,
-    const ObTabletBindingInfo &ddl_data,
-    const share::SCN &clog_checkpoint_scn,
-    const compaction::ObMediumCompactionInfoList &info_list,
-    ObTabletMdsData &mds_data)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(build_tablet_status(allocator, tx_data, create_commit_scn, mds_data))) {
-  } else if (OB_FAIL(build_aux_tablet_info(allocator, tx_data, ddl_data, clog_checkpoint_scn, mds_data))) {
-  } else if (OB_FAIL(build_auto_inc_seq(allocator, auto_inc_seq, mds_data))) {
-  } else {
-    mds_data.extra_medium_info_ = info_list.get_extra_medium_info();
-    const compaction::ObMediumCompactionInfoList::MediumInfoList &medium_info_list = info_list.get_list();
-    if (OB_FAIL(ObTabletObjLoadHelper::alloc_and_new(allocator, mds_data.medium_info_list_.ptr_))) {
-    } else if (OB_FAIL(mds_data.medium_info_list_.ptr_->init_for_first_creation(allocator))) {
-    }
-
-    DLIST_FOREACH(info, medium_info_list) {
-      if (OB_FAIL(mds_data.medium_info_list_.ptr_->append(*info))) {
       }
     }
   }

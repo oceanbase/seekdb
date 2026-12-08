@@ -63,9 +63,6 @@ public:
       const transaction::tablelock::ObTableLockOwnerID lock_owner,
       ObMySQLTransaction &trans);
 
-  static int lock_for_modify_auto_part_size_in_trans(const uint64_t data_table_id,
-      const ObIArray<uint64_t> &global_index_table_ids,
-      ObMySQLTransaction &trans);
 
   static int lock_for_modify_truncate_info_in_trans(const uint64_t global_index_table_id,
       ObMySQLTransaction &trans);
@@ -152,14 +149,6 @@ private:
     const transaction::tablelock::ObTableLockOwnerID lock_owner,
     const int64_t timeout_us,
     const bool is_lock,
-    ObMySQLTransaction &trans);
-  static int replace_tablet_lock(const uint64_t table_id,
-    const ObIArray<ObTabletID> &tablet_ids,
-    const transaction::tablelock::ObTableLockMode old_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID old_lock_owner,
-    const transaction::tablelock::ObTableLockMode new_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID new_lock_owner,
-    const int64_t timeout_us,
     ObMySQLTransaction &trans);
   static int get_unlock_alone_tablet_request_arg(const transaction::tablelock::ObTableLockMode lock_mode,
     const transaction::tablelock::ObTableLockOwnerID lock_owner,

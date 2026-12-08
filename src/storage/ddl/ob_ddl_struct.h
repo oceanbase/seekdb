@@ -23,6 +23,7 @@
 #include "storage/access/ob_store_row_iterator.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/ob_macro_block_meta.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/ob_i_table.h"
 #include "data_plane/ddl/ob_direct_load_type.h"
 namespace oceanbase
@@ -46,20 +47,15 @@ enum ObDDLMacroBlockType
   DDL_MB_TABLET_META_TYPE = 4,
 };
 
-class ObDDLMacroHandle
+class ObDDLMacroHandle final
 {
 public:
-  ObDDLMacroHandle();
-  ObDDLMacroHandle(const ObDDLMacroHandle &other);
-  ObDDLMacroHandle &operator=(const ObDDLMacroHandle &other);
-  ~ObDDLMacroHandle();
-  bool is_valid() const { return block_id_.is_valid(); }
-  int set_block_id(const blocksstable::MacroBlockId &block_id);
-  int reset_macro_block_ref();
-  const blocksstable::MacroBlockId &get_block_id() const { return block_id_; }
-  TO_STRING_KV(K_(block_id));
+  bool is_valid() const { return get_block_id().is_valid(); }
+  int set_block_id(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &block_id);
+  const blocksstable::MacroBlockId &get_block_id() const { return handle_.get_macro_id(); }
+  TO_STRING_KV("block_id", get_block_id());
 private:
-  blocksstable::MacroBlockId block_id_;
+  blocksstable::ObStorageObjectHandle handle_;
 };
 
 class ObDDLMacroBlock final
@@ -275,19 +271,6 @@ public:
   bool is_offline_index_rebuild_;
 };
 
-struct ObDDLAutoincParam
-{
-public:
-  ObDDLAutoincParam() : need_autoinc_(false), slice_count_(0), slice_idx_(0), autoinc_range_interval_(0) {}
-  bool is_valid() const { return !need_autoinc_ || (slice_count_ > 0 && slice_idx_ >= 0 && autoinc_range_interval_ > 0); }
-  TO_STRING_KV(K_(need_autoinc), K_(slice_count), K_(slice_idx), K_(autoinc_range_interval));
-public:
-  bool need_autoinc_;
-  int64_t slice_count_;
-  int64_t slice_idx_;
-  int64_t autoinc_range_interval_;
-};
-
 struct ObTableSchemaItem final
 {
 public:
@@ -417,16 +400,18 @@ struct ObWriteTabletParam
 public:
   ObWriteTabletParam() :
     is_micro_index_clustered_(false),
-    storage_schema_(nullptr) { }
+    storage_schema_(nullptr), blocks_(nullptr) { }
   void reset()
   {
     is_micro_index_clustered_ = false;
     storage_schema_ = nullptr;
+    blocks_ = nullptr;
   }
   TO_STRING_KV(K_(is_micro_index_clustered), KP_(storage_schema));
 public:
   bool is_micro_index_clustered_; // get from tablet meta
   ObStorageSchema *storage_schema_; // references to ObDDLTableSchema
+  storage_io::BlockOwner *blocks_;
 };
 
 struct ObWriteMacroParam final

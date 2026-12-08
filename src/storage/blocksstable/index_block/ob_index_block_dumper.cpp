@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_index_block_dumper.h"
 #include "storage/blocksstable/index_block/ob_index_block_builder.h"
@@ -339,6 +340,7 @@ int ObBaseIndexBlockDumper::close_to_mem(ObIndexBlockInfo& index_block_info)
   ObMicroBlockDesc tmp_desc;
   if (OB_UNLIKELY(0 == meta_micro_writer_->get_row_count())) {
   } else if (OB_FAIL(meta_micro_writer_->build_micro_block_desc(tmp_desc))) {
+  } else if (OB_FAIL(tmp_desc.seal_original())) {
   } else if (FALSE_IT(tmp_desc.last_rowkey_ = last_rowkey_)) {
   } else if (OB_ISNULL(index_block_info.micro_block_desc_ = OB_NEWx(ObMicroBlockDesc, sstable_allocator_))){
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -397,6 +399,7 @@ void ObIndexBlockLoader::reset()
   data_version_ = 0;
   macro_id_array_ = nullptr;
   io_allocator_ = nullptr;
+  blocks_ = nullptr;
   is_inited_ = false;
 }
 
@@ -412,7 +415,8 @@ void ObIndexBlockLoader::reuse()
   macro_id_array_ = nullptr;
 }
 
-int ObIndexBlockLoader::init(common::ObIAllocator &allocator, const uint64_t data_version)
+int ObIndexBlockLoader::init(storage_io::BlockOwner &blocks,
+    common::ObIAllocator &allocator, const uint64_t data_version)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -432,6 +436,7 @@ int ObIndexBlockLoader::init(common::ObIAllocator &allocator, const uint64_t dat
       cur_block_idx_ = -1;
       prefetch_idx_ = -1;
       data_version_ = data_version;
+      blocks_ = &blocks;
       is_inited_ = true;
     }
   }
@@ -568,7 +573,7 @@ int ObIndexBlockLoader::prefetch()
       read_info.offset_ = 0;
       read_info.size_ = common::OB_DEFAULT_MACRO_BLOCK_SIZE;
       
-      if (OB_FAIL(blocksstable::ObObjectManager::async_read_object(read_info, macro_io_handle))) {
+      if (OB_FAIL(macro_io_handle.async_read(*blocks_, read_info))) {
       }
     } else {
       break;
@@ -580,15 +585,18 @@ int ObIndexBlockLoader::prefetch()
 int ObIndexBlockLoader::open_mem_block()
 {
   int ret = OB_SUCCESS;
-  ObMicroBlockDesc *micro_block_desc = index_block_info_->micro_block_desc_;
-  ObMicroBlockHeader *header = const_cast<ObMicroBlockHeader *>(micro_block_desc->header_);
-  int64_t size = header->get_serialize_size() + micro_block_desc->buf_size_;
-  int64_t pos = 0;
-  if (OB_FAIL(header->serialize(micro_buf_, header->header_size_, pos))) {
+  const ObMicroBlockDesc *micro_block_desc = index_block_info_->micro_block_desc_;
+  if (OB_ISNULL(micro_block_desc) || OB_UNLIKELY(!micro_block_desc->is_complete_micro_block_memory())) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    MEMCPY(micro_buf_ + pos, micro_block_desc->buf_, micro_block_desc->buf_size_);
-    cur_micro_block_.get_buf() = micro_buf_;
-    cur_micro_block_.get_buf_size() = size;
+    const int64_t size = micro_block_desc->get_block_size();
+    if (OB_UNLIKELY(size <= 0 || size > common::OB_DEFAULT_MACRO_BLOCK_SIZE)) {
+      ret = OB_INVALID_DATA;
+    } else {
+      MEMCPY(micro_buf_, micro_block_desc->get_block_buf(), size);
+      cur_micro_block_.get_buf() = micro_buf_;
+      cur_micro_block_.get_buf_size() = size;
+    }
   }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(open_micro_block(cur_micro_block_))) {

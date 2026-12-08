@@ -168,10 +168,6 @@ private:
                            const ObIArray<uint64_t> &upd_cids,
                            bool &upd_rowkey);
 
-  int append_udt_hidden_column_id(const ObTableSchema *table_schema,
-                                  const uint64_t column_id,
-                                  const uint64_t udt_set_id,
-                                  ObIArray<uint64_t> &minimal_column_ids);
 
   int check_unique_key_is_updated(ObSchemaGetterGuard *schema_guard,
                                   const ObTableSchema *table_schema,
@@ -282,7 +278,8 @@ private:
   int generate_das_lock_ctdef(ObLogicalOperator &op,
                               const IndexDMLInfo &index_dml_info,
                               ObDASLockCtDef &das_lock_ctdef,
-                              const common::ObIArray<ObRawExpr*> &old_row);
+                              const common::ObIArray<ObRawExpr*> &old_row,
+                              bool shared_table_schema = false);
   int convert_table_dml_param(ObLogicalOperator &op, ObDASDMLBaseCtDef &das_dml_ctdef);
   int fill_table_dml_param(share::schema::ObSchemaGetterGuard *guard,
                            uint64_t table_id,
@@ -305,8 +302,8 @@ private:
                               uint64_t dml_event);
   int convert_trigger_rowid(ObLogDelUpd &log_op,
                             const IndexDMLInfo &dml_info,
-                            ObDMLBaseCtDef &dml_ctdef);
-  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObDMLBaseCtDef &dml_ctdef);
+                            ObTrigDMLCtDef &trig_ctdef);
+  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObTrigDMLCtDef &trig_ctdef);
   int convert_triggers(ObLogDelUpd &log_op,
                        const IndexDMLInfo &dml_info,
                        ObDMLBaseCtDef &dml_ctdef,
@@ -338,14 +335,15 @@ private:
                               const common::ObIArray<uint64_t> &value_column_ids,
                               const ObDASOpType &op_type,
                               bool &need_handle);
-  int generate_fk_arg(ObForeignKeyArg &fk_arg,
+  int generate_fk_arg(const ObForeignKeyArg &initial_arg,
                       bool check_parent_table,
                       const IndexDMLInfo &index_dml_info,
                       const ObForeignKeyInfo &fk_info,
                       const ObLogDelUpd &op,
                       ObRawExpr* fk_part_id_expr,
                       share::schema::ObSchemaGetterGuard &schema_guard,
-                      ObDMLBaseCtDef &dml_ctdef);
+                      ObDMLBaseCtDef &dml_ctdef,
+                      const int64_t fk_capacity);
   
   int get_fk_check_scan_table_id(const uint64_t parent_table_id,
                                  const common::ObIArray<uint64_t> &name_column_ids,
@@ -410,16 +408,6 @@ private:
                                ObSqlSchemaGuard *schema_guard,
                                common::ObIArray<share::DomainIdxs>& domain_id_col_ids,
                                common::ObIArray<uint64_t> &flatten_domain_id_col_ids);
-  int generate_scan_with_doc_id_ctdef(ObLogInsert &op,
-                                      const IndexDMLInfo &index_dml_info,
-                                      const uint64_t rowkey_domain_tid,
-                                      ObDASScanCtDef &scan_ctdef,
-                                      ObDASAttachSpec &attach_spec);
-  int generate_scan_with_vec_vid_ctdef(ObLogInsert &op,
-                                       const IndexDMLInfo &index_dml_info,
-                                       const uint64_t rowkey_domain_tid,
-                                       ObDASScanCtDef &scan_ctdef,
-                                       ObDASAttachSpec &attach_spec);
   int check_is_main_table_in_fts_ddl(ObLogicalOperator &op,
                                      const uint64_t table_id,
                                      const IndexDMLInfo &index_dml_info,

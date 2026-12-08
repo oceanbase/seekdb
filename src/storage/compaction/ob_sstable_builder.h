@@ -36,9 +36,10 @@ class ObSSTableRebuildMicroBlockIter final
 {
 public:
   ObSSTableRebuildMicroBlockIter(
+    storage_io::BlockOwner &blocks,
     const ObIArray<blocksstable::MacroBlockId> &macro_id_array,
     const ObITableReadInfo &index_read_info)
-    : allocator_("RebuildIter"),
+    : blocks_(blocks), allocator_("RebuildIter"),
       macro_id_array_(macro_id_array),
       index_read_info_(index_read_info),
       mirco_block_iter_(),
@@ -63,6 +64,7 @@ private:
   }
   static const int64_t PREFETCH_DEPTH = 3;
 private:
+  storage_io::BlockOwner &blocks_;
   ObArenaAllocator allocator_;
   const ObIArray<blocksstable::MacroBlockId> &macro_id_array_;
   const ObITableReadInfo &index_read_info_;

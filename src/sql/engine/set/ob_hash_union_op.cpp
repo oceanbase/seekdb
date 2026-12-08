@@ -48,14 +48,6 @@ int ObHashUnionOp::inner_open()
   return ret;
 }
 
-int ObHashUnionOp::inner_close()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObHashSetOp::inner_close())) {
-  }
-  return ret;
-}
-
 int ObHashUnionOp::inner_rescan()
 {
   int ret = OB_SUCCESS;
@@ -65,11 +57,6 @@ int ObHashUnionOp::inner_rescan()
     is_left_child_ = true;
   }
   return ret;
-}
-
-void ObHashUnionOp::destroy()
-{
-  ObHashSetOp::destroy();
 }
 
 int ObHashUnionOp::get_child_next_row()
@@ -145,7 +132,7 @@ int ObHashUnionOp::inner_get_next_row()
       }
     } else if (OB_FAIL(ret)) {
     } else if (OB_FAIL(hp_infras_.insert_row(
-        has_got_part_ ? MY_SPEC.set_exprs_ : cur_child_op_->get_spec().output_,
+        has_got_part_ ? static_cast<const ObExprPtrIArray &>(MY_SPEC.set_exprs_) : cur_child_op_->get_spec().output_,
         has_exists, inserted))) {
     } else if (has_exists) {
       //Already in hash map, do nothing

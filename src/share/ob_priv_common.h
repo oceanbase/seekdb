@@ -125,18 +125,7 @@ public:
       int &n_cnt);
 
 private:
-  static int has_raw_priv(
-      const ObRawPriv raw_priv,
-      const ObPrivSet priv_set,
-      bool &exists,
-      uint64_t &option);
 
-  static int push_back_raw_priv_array(
-      ObRawPriv raw_priv,
-      bool exists,
-      uint64_t option,
-      ObRawPrivArray &raw_priv_array,
-      ObRawPrivArray &raw_priv_array_with_option);
 
 };
 
@@ -176,9 +165,6 @@ public:
       uint64_t &option);
 
 
-  static bool user_is_owner(
-      const common::ObString &user_name,
-      const common::ObString &db_name);
 
   /* check p1, if not passed, then cond==true and check p2 */
 

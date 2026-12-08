@@ -147,14 +147,18 @@ int ObCopiedSSTableCreatorImpl::init_create_sstable_param_(
   return ret;
 }
 
+storage_io::BlockOwner &ObSSTableCopyFinishTask::block_file() const
+{
+  return ls_->block_file();
+}
+
 int ObCopiedSSTableCreatorImpl::do_create_sstable_(
     const ObTabletCreateSSTableParam &param,
     ObTableHandleV2 &table_handle) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(param,
-                                                         *allocator_,
-                                                         table_handle))) {
+  if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(
+      finish_task_->block_file(), param, *allocator_, table_handle))) {
     LOG_WARN("failed to create sstable", K(ret), K(param));
   }
 
@@ -334,24 +338,6 @@ int ObSSTableCopyFinishTask::get_next_macro_block_copy_info(
   return ret;
 }
 
-int ObSSTableCopyFinishTask::check_is_iter_end(bool &is_iter_end)
-{
-  int ret = OB_SUCCESS;
-  is_iter_end = false;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("sstable copy finish task do not init", K(ret));
-  } else {
-    common::SpinRLockGuard guard(lock_);
-    if (macro_range_info_index_ >= sstable_macro_range_info_.copy_macro_range_array_.count()) {
-      is_iter_end = true;
-    } else {
-      is_iter_end = false;
-    }
-  }
-  return ret;
-}
-
 int ObSSTableCopyFinishTask::add_sstable(ObTableHandleV2 &table_handle)
 {
   int ret = OB_SUCCESS;
@@ -365,40 +351,9 @@ int ObSSTableCopyFinishTask::add_sstable(ObTableHandleV2 &table_handle)
   return ret;
 }
 
-int ObSSTableCopyFinishTask::add_sstable(ObTableHandleV2 &table_handle, const int64_t last_meta_macro_seq)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("sstable copy finish task do not init", K(ret));
-  } else if (OB_FAIL(tablet_copy_finish_task_->add_sstable(table_handle, last_meta_macro_seq))) {
-    LOG_WARN("failed to add sstable", K(ret), K(table_handle), K(last_meta_macro_seq));
-  }
-
-  return ret;
-}
-
-int ObSSTableCopyFinishTask::get_copy_macro_range_array(const common::ObArray<ObCopyMacroRangeInfo> *&macro_range_array) const
-{
-  int ret = OB_SUCCESS;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("sstable copy finish task do not init", K(ret));
-  } else {
-    macro_range_array = &sstable_macro_range_info_.copy_macro_range_array_;
-  }
-  return ret;
-}
-
 int64_t ObSSTableCopyFinishTask::get_next_copy_task_id()
 {
   return ATOMIC_FAA(&next_copy_task_id_, 1);
-}
-
-int64_t ObSSTableCopyFinishTask::get_max_next_copy_task_id()
-{
-  return ATOMIC_LOAD(&next_copy_task_id_);
 }
 
 int ObSSTableCopyFinishTask::process()
@@ -424,19 +379,6 @@ int ObSSTableCopyFinishTask::process()
     LOG_INFO("succeed sstable copy finish", K(copy_ctx_));
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    if (copy_ctx_.helper_->get_config().errsim_migration_tablet_id_ == copy_ctx_.tablet_id_.id()
-      && ObITable::is_major_sstable(copy_ctx_.table_key_.table_type_)
-    ) {
-      // inject error when finish copying 3rd major sstable
-      if (3 == copy_ctx_.extra_info_->get_major_count()) {
-        ret = SSTABLE_COPY_FINISH_TASK_FAILED ? : OB_SUCCESS;
-        LOG_ERROR("fake SSTABLE_COPY_FINISH_TASK_FAILED", K(ret), K(copy_ctx_));
-      }
-    }
-  }
-#endif
 
   if (OB_FAIL(ret)) {
     if (OB_TABLET_NOT_EXIST == ret) {
@@ -505,20 +447,13 @@ int ObSSTableCopyFinishTask::prepare_data_store_desc_(
     LOG_WARN("failed to get tablet", K(ret), K(tablet_id));
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = PHYSICAL_COPY_TASK_GET_TABLET_FAILED ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(ERROR, "fake PHYSICAL_COPY_TASK_GET_TABLET_FAILED", K(ret));
-    }
-  }
-#endif
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(tablet = tablet_handle.get_obj())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("tablet should not be NULL", K(ret), K(tablet_id));
   } else {
     if (OB_FAIL(desc.init(
+        tablet->block_file(),
         false/*is ddl*/,
         *storage_schema,
         tablet_id,
