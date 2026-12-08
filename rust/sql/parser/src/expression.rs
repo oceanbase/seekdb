@@ -920,13 +920,13 @@ impl Node {
         (target.name == TypeName::Decimal).then_some(argument)
     }
 
-    pub fn temporal_cast(&self) -> Option<(&Node, sql_types::TemporalType)> {
+    pub fn temporal_cast_syntax(&self) -> Option<(&Node, sql_types::TemporalDeclaration)> {
         let (argument, target) = self.cast_parts()?;
         if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {
             return None;
         }
-        let ty = crate::bind_temporal_declaration(&target).ok().flatten()?;
-        Some((argument, ty))
+        let declaration = crate::temporal_declaration(&target).ok().flatten()?;
+        Some((argument, declaration))
     }
 }
 

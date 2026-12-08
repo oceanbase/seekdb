@@ -127,17 +127,113 @@ fn format_dml(
         projection_names: false, projection_name_limit: 0, parameter_base: 0,
     });
     check_parameterization(policy.error)?;
-    for (token, policy) in tokens.iter_mut().zip(&policy.tokens) {
-        token.action = policy.action;
+    if tokens.len() != policy.tokens.len() {
+        return Err(DigestError::Unsupported);
     }
-    let classification = parser::classify_parameter_tokens(&tokens, policy.tokens.len(), false);
-    check_parameterization(classification.error)?;
-    for (token, action) in tokens.iter_mut().zip(classification.actions) {
-        token.action = action;
+    for (token, policy) in tokens.iter_mut().zip(policy.tokens) {
+        token.action = match (token.kind, policy.action) {
+            (LiteralKind::String, ParameterAction::UnaryNegation) => ParameterAction::Normal,
+            (_, action) => action,
+        };
     }
-    let result = parser::rewrite_parameter_sql(&scan.sql, &tokens, true);
-    check_parameterization(result.error)?;
-    Ok(result.sql)
+    rewrite_parameter_sql(&scan.sql, &tokens)
+}
+
+fn rewrite_parameter_sql(sql: &[u8], tokens: &[ParameterToken<'_>]) -> Result<Vec<u8>, DigestError> {
+    let mut result = Vec::with_capacity(sql.len());
+    let mut position = 0;
+    for token in tokens {
+        if token.action == ParameterAction::Normal {
+            continue;
+        }
+        if token.sql_offset < position || sql.get(token.sql_offset) != Some(&b'?') {
+            return Err(DigestError::Unsupported);
+        }
+        result.extend_from_slice(&sql[position..token.sql_offset]);
+        match token.action {
+            ParameterAction::Preserve => result.extend_from_slice(token.source),
+            ParameterAction::UnaryNegation => result.push(b'?'),
+            ParameterAction::Subtraction => {
+                let mut text = token
+                    .text
+                    .iter()
+                    .copied()
+                    .skip_while(u8::is_ascii_whitespace);
+                if text.next() != Some(b'-') {
+                    return Err(DigestError::Unsupported);
+                }
+                result.push(b'-');
+                let spaces = text.take_while(u8::is_ascii_whitespace).count();
+                result.resize(result.len() + spaces, b' ');
+                result.push(b'?');
+            }
+            _ => return Err(DigestError::Argument),
+        }
+        position = token.sql_offset + 1;
+    }
+    result.extend_from_slice(&sql[position..]);
+    Ok(fold_parameter_in_lists(&result))
+}
+
+fn fold_parameter_in_lists(sql: &[u8]) -> Vec<u8> {
+    fn prefix(byte: u8) -> bool {
+        matches!(byte, b' ' | b'\n' | b'\r' | b'\t')
+    }
+    fn vector(sql: &[u8], start: usize) -> Option<(usize, usize)> {
+        let mut level = 0;
+        let mut questions = 1;
+        for (i, &byte) in sql.iter().enumerate().skip(start) {
+            match byte {
+                b' ' => {}
+                b'(' => {
+                    level += 1;
+                    if level == 2 {
+                        questions = 0;
+                    }
+                }
+                _ if level == 0 || level > 2 => return None,
+                b')' => {
+                    level -= 1;
+                    if level == 0 {
+                        return Some((i + 1, questions));
+                    }
+                }
+                b'?' => {
+                    if level == 2 {
+                        questions += 1;
+                    }
+                }
+                b',' => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+    let mut result = Vec::with_capacity(sql.len());
+    let mut copied = 0;
+    let mut search = 0;
+    while search + 3 < sql.len() {
+        let found = (search..sql.len().saturating_sub(3)).find(|&i| {
+            prefix(sql[i])
+                && sql[i + 1].eq_ignore_ascii_case(&b'i')
+                && sql[i + 2].eq_ignore_ascii_case(&b'n')
+                && (prefix(sql[i + 3]) || sql[i + 3] == b'(')
+        });
+        let Some(found) = found else {
+            break;
+        };
+        let start = found + if sql[found + 3] == b'(' { 3 } else { 4 };
+        if let Some((end, questions)) = vector(sql, start) {
+            result.extend_from_slice(&sql[copied..start]);
+            result.extend_from_slice(if questions > 1 { b"((...))" } else { b"(...)" });
+            copied = end;
+            search = end;
+        } else {
+            search = start;
+        }
+    }
+    result.extend_from_slice(&sql[copied..]);
+    result
 }
 
 #[cfg(test)]

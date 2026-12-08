@@ -17,9 +17,9 @@ use crate::{
     Slot, WarningScope,
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
-use type_rules::{bind_bit_declaration, bind_integer_declaration, IntegerDeclaration};
+use type_rules::{bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, IntegerDeclaration, TemporalDeclarationError};
 use parser::{
-    bind_temporal_declaration, decode_binary_literal,
+    decode_binary_literal,
     embedded_sql_symbols,
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
@@ -44,7 +44,7 @@ use parser::{
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql,
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlSqlExpression, SqlSymbolBinding,
-    TemporalDeclarationError, TypeName, UnaryOperator,
+    TypeName, UnaryOperator,
 };
 use scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
@@ -1557,7 +1557,7 @@ impl<'a> Input<'a> {
                 Box::new(Self::decode_at(operand, depth + 1)?),
             ));
         }
-        if let Some((operand, target)) = node.temporal_cast() {
+        if let Some((operand, target)) = type_rules::temporal_cast(node) {
             return Some(Self::TemporalCast(
                 target,
                 Box::new(Self::decode_at(operand, depth + 1)?),

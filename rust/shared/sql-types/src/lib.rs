@@ -212,6 +212,28 @@ pub enum TemporalType {
     Year,
 }
 
+/// The input to temporal declaration validation before precision has been checked.
+pub enum TemporalDeclaration {
+    Date,
+    DateTime(u64),
+    Time(u64),
+    Timestamp(u64),
+    Year,
+}
+
+impl TemporalDeclaration {
+    pub fn bind(self) -> Result<TemporalType, u64> {
+        let (precision, make): (u64, fn(FractionalSecondsPrecision) -> TemporalType) = match self {
+            Self::Date => return Ok(TemporalType::Date),
+            Self::Year => return Ok(TemporalType::Year),
+            Self::DateTime(precision) => (precision, TemporalType::DateTime),
+            Self::Time(precision) => (precision, TemporalType::Time),
+            Self::Timestamp(precision) => (precision, TemporalType::Timestamp),
+        };
+        FractionalSecondsPrecision::new(precision).map(make).ok_or(precision)
+    }
+}
+
 impl TemporalType {
     pub fn same_kind(self, other: Self) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)

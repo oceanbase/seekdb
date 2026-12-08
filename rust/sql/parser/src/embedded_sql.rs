@@ -421,7 +421,10 @@ fn pl_scalar_syntax(
                 let decimal = complete_routine.then(|| node.decimal_cast_argument()).flatten();
                 syntax.requires_complete_expression |= decimal.is_some();
                 let argument = node.integer_cast().map(|(operand, _)| operand)
-                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand))
+                    .or_else(|| {
+                        let (operand, declaration) = node.temporal_cast_syntax()?;
+                        declaration.bind().ok().map(|_| operand)
+                    })
                     .or(decimal)?;
                 pending.push(argument);
             }

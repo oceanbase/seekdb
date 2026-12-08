@@ -56,9 +56,9 @@ pub use ast::{
     TransactionSetting, CacheKind, SqlReferenceKind, SqlReference,
     SqlSymbol, SqlSymbolBinding, EmbeddedSql, ParameterMode, ParameterOptions,
     ParameterAction, ParameterError, ParameterOrigin, ParameterLoweringKind, ParameterScalePolicy,
-    ParameterRepresentation, ParameterTypeCheck, NumericSignMode, NumericSignResult, ParameterToken,
+    NumericSignMode, NumericSignResult, ParameterToken,
     ParameterValue, ParameterTokenPolicy, ParameterBindingRecord, ParameterBinding, NumericValue, ParameterLowering, ParameterProjection,
-    Parameterization, ParameterSql, ParameterClassification, StatementClass, TransactionCommand,
+    Parameterization, StatementClass, TransactionCommand,
     PlPrefix, StatementInfo, RestoreParameter, RestoredParameter, RestoredSql,
     BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition,
     PartitionKind,
@@ -88,7 +88,7 @@ pub use inspect::{
 };
 pub use batch::{compress_insert, compress_values, restore_parameter_sql};
 pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint};
-pub use parameterize::{resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
+pub use parameterize::{resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize};
 pub use scan::scan_sql;
 pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands, ParameterDefaultExpression, PlSqlExpression};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
@@ -101,4 +101,4 @@ pub use expression::CollectionChildren;
 mod type_parameter;
 pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};
 mod temporal_declaration;
-pub use temporal_declaration::{bind_temporal_declaration, TemporalDeclarationError};
+pub use temporal_declaration::temporal_declaration;

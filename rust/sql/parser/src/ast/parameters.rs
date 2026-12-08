@@ -69,19 +69,6 @@ pub enum ParameterScalePolicy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ParameterRepresentation {
-    Ordinary,
-    Extended,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ParameterTypeCheck {
-    Check,
-    SkipType,
-    SkipExtendedType,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumericSignMode {
     Source,
     CompactNegative,
@@ -175,17 +162,6 @@ pub struct Parameterization<'a> {
     pub user_variables: Vec<String>,
     pub unchecked_placeholders: Vec<usize>,
     pub ps_eligible: bool,
-    pub error: ParameterError,
-}
-
-pub struct ParameterSql {
-    pub sql: Vec<u8>,
-    pub folded_in_list: bool,
-    pub error: ParameterError,
-}
-
-pub struct ParameterClassification {
-    pub actions: Vec<ParameterAction>,
     pub error: ParameterError,
 }
 

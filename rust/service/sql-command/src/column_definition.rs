@@ -15,11 +15,11 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use parser::{
-    bind_temporal_declaration, type_parameter_integer_part,
-    GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
+    type_parameter_integer_part,
+    GeometryType, IntegerDeclarationError, Node, NodeKind, TypeName, TypeSyntax,
 };
 use type_rules::{bind_bit_declaration, bind_integer_declaration, bind_string_declaration,
-    floating_declaration, string_declaration_width};
+    bind_temporal_declaration, floating_declaration, string_declaration_width, TemporalDeclarationError};
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
 
 #[derive(Clone, Copy)]

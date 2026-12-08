@@ -17,7 +17,9 @@
 mod floating_declaration;
 mod integer_declaration;
 mod string_declaration;
+mod temporal;
 
+pub use temporal::{bind_temporal_declaration, temporal_cast, TemporalDeclarationError};
 pub use floating_declaration::{floating_declaration, FloatingDeclaration};
 pub use integer_declaration::{bind_bit_declaration, bind_integer_declaration, declared_integer_type, IntegerDeclaration, INTEGER_DISPLAY_WIDTH_LIMIT};
 pub use string_declaration::{bind_string_declaration, string_declaration_width, StringDeclaration};
