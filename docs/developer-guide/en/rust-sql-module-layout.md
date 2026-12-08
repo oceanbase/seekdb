@@ -39,6 +39,12 @@ Some catalog, storage, and legacy schema paths still use `sql-command` through C
 
 Introduce a crate dependency when the caller needs the dependency's public interface. Use `pub(crate)` for implementation shared inside a crate. Import plan types from their defining crate. Place a test that exercises several stages at the entry that composes them.
 
+## Split parallel changes at a crate interface
+
+Keep independent work in separate worktrees. Assign parser changes to syntax, binder changes to resolved expressions, planner changes to access paths, and executor changes to row processing. Give each change the smallest test that exercises its public interface.
+
+When an interface changes, update its consumers together before starting work that depends on the new interface. Coordinate manifest changes and refresh the shared lockfiles after integration. Keep protocol replay and other cross-stage tests at the entry that runs the complete path.
+
 ## Verify a change
 
 Use Cargo to build the smallest crate that owns the changed interface. Use the standalone Bazel build to check production integration.
