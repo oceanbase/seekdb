@@ -12617,27 +12617,32 @@ int ObTransformUtils::collect_common_conditions(ObTransformerCtx *ctx,
       if (OB_ISNULL(right_tables.at(i)) || OB_ISNULL(subquery = right_tables.at(i)->ref_query_)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        // collect common subquery condition
         for (int64_t j = 0; OB_SUCC(ret) && j < origin_subquery->get_condition_size(); ++j) {
           ObRawExpr *cond = origin_subquery->get_condition_expr(j);
-          ObRawExpr *new_cond;
+          ObRawExpr *new_cond = NULL;
+          ObSEArray<ObRawExpr *, 4> col_exprs;
+          ObRawExprCopier copier(*ctx->expr_factory_);
           if (OB_ISNULL(cond)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ObRawExprCopier::copy_expr_node(*ctx->expr_factory_, cond, new_cond))) {
+          } else if (OB_FAIL(ObRawExprUtils::extract_column_exprs(cond, col_exprs))) {
+          } else if (OB_FAIL(copier.add_replaced_expr(col_exprs, col_exprs))) {
+          } else if (OB_FAIL(copier.copy(cond, new_cond))) {
           } else if (OB_FAIL(subquery->get_condition_exprs().push_back(new_cond))) {
           }
         }
-        // ckeck there is no common semi info
         if (OB_SUCC(ret) && OB_UNLIKELY(origin_subquery->get_semi_info_size() > 0)) {
           ret = OB_ERR_UNEXPECTED;
         }
-        // collect common outer condition
         for (int64_t j = 0; OB_SUCC(ret) && j < outer_conditions.count(); ++j) {
           ObRawExpr *cond = outer_conditions.at(j);
-          ObRawExpr *new_cond;
+          ObRawExpr *new_cond = NULL;
+          ObSEArray<ObRawExpr *, 4> col_exprs;
+          ObRawExprCopier copier(*ctx->expr_factory_);
           if (OB_ISNULL(cond)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ObRawExprCopier::copy_expr_node(*ctx->expr_factory_, cond, new_cond))) {
+          } else if (OB_FAIL(ObRawExprUtils::extract_column_exprs(cond, col_exprs))) {
+          } else if (OB_FAIL(copier.add_replaced_expr(col_exprs, col_exprs))) {
+          } else if (OB_FAIL(copier.copy(cond, new_cond))) {
           } else if (OB_FAIL(outer_cond.push_back(new_cond))) {
           }
         }
