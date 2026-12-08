@@ -62,6 +62,7 @@ fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
             (kind, size, unsigned)
         }
         SqlType::Varchar(ty) => (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false),
+        SqlType::Char(ty) => (NativeColumnType::Utf8mb4CharGeneralCi, ty.max_chars.saturating_mul(4), false),
         SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
         _ => return None,
     })

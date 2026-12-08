@@ -57,6 +57,7 @@ impl ParameterFacts for BindingSnapshot {
 pub(crate) fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {
     let scalar = match column.data_type {
         NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi => ScalarType::Varchar,
+        NativeColumnType::Utf8mb4CharGeneralCi => ScalarType::Character,
         kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(QueryError::Unsupported)?)),
     };
     binding_typed_column(column, scalar)
@@ -67,7 +68,7 @@ pub(crate) fn binding_vector_column(column: &NativeColumnDefinition, dimension: 
 }
 
 pub(crate) fn binding_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, QueryError> {
-    let text = column.data_type == NativeColumnType::Utf8mb4GeneralCi;
+    let text = column.data_type.is_utf8mb4();
     Ok(catalog::Column {
         id: u64::try_from(column.id).map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?,
         name: column.name.clone(), generated: column.generated, auto_increment: column.storage.autoincrement,

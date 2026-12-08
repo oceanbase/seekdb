@@ -18,9 +18,9 @@ use parser::Node;
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use scalar::Value;
 use sql::{ColumnDefault, WriteKind, WriteTable};
-use sql_types::{IntegerType, SqlType};
+use sql_types::{CollationCoercibility, IntegerType, SqlType};
+use std::sync::Arc;
 use crate::native_bridge::ffi::NativeStorageColumn;
-use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
 use super::{binding::{binding_column, BindingSnapshot}, QueryError};
@@ -79,6 +79,11 @@ fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
             decode_integer(IntegerType::Signed(width), &storage.current_default)
         {
             return ColumnDefault::Constant(Value::Signed(value));
+        }
+    }
+    if let SqlType::Char(ty) | SqlType::Varchar(ty) = ty {
+        if std::str::from_utf8(&storage.current_default).is_ok() {
+            return ColumnDefault::Constant(Value::Text(Arc::from(storage.current_default.as_slice()), ty.text));
         }
     }
     ColumnDefault::Unsupported

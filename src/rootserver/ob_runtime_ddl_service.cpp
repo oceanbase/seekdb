@@ -531,8 +531,7 @@ static int build_native_tablet_schema(const sql::binding::NativeCreateTable &req
         reinterpret_cast<const char *>(definition.name.data()))))) {
     } else {
       column.set_meta_type(type);
-      column.set_charset_type(definition.kind == NativeColumnType::Utf8mb4GeneralCi
-          ? CHARSET_UTF8MB4 : CHARSET_BINARY);
+      column.set_charset_type(ObCharset::charset_type_by_coll(type.get_collation_type()));
       ret = schema.add_column(column);
     }
   }

@@ -56,6 +56,7 @@ const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
+const MYSQL_TYPE_STRING: u32 = 254;
 const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
 
 pub(crate) enum NativeCommandAction {
@@ -486,9 +487,10 @@ fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
         NativeColumnType::Signed32 => MYSQL_TYPE_LONG,
         NativeColumnType::Signed64 => MYSQL_TYPE_LONGLONG,
         NativeColumnType::Other => MYSQL_TYPE_NULL,
+        NativeColumnType::Utf8mb4CharGeneralCi => MYSQL_TYPE_STRING,
         _ => MYSQL_TYPE_VAR_STRING,
     };
-    if column.kind == NativeColumnType::Utf8mb4GeneralCi {
+    if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
     if column.kind != NativeColumnType::Varbinary {

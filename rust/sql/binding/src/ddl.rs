@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{BinaryStringType, IntegerType};
+use sql_types::{BinaryStringType, CharacterType, IntegerType};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -110,9 +110,18 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
                 }
                 let kind = match syntax.name {
                     TypeName::VarBinary => ColumnKind::Varbinary,
-                    TypeName::VarChar if !syntax.binary
+                    TypeName::VarChar | TypeName::Char if !syntax.binary
                         && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
-                        && (!syntax.has_collation || native_collation(syntax.collation)) => ColumnKind::Utf8mb4,
+                        && (!syntax.has_collation || native_collation(syntax.collation)) => {
+                        if syntax.name == TypeName::Char {
+                            if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
+                                return Err(ColumnError::Unsupported);
+                            }
+                            ColumnKind::Utf8mb4Char
+                        } else {
+                            ColumnKind::Utf8mb4
+                        }
+                    }
                     _ => return Err(ColumnError::Unsupported),
                 };
                 (kind, syntax.length as u32)
@@ -128,9 +137,10 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
                 NodeKind::ColumnDefault if default.is_none() => {
-                    default = Some(integer_default(kind, attribute)?);
+                    default = Some(column_default(kind, size, attribute)?);
                 }
-                NodeKind::Collation if kind == ColumnKind::Utf8mb4 && native_collation(attribute.as_text()) => (),
+                NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char)
+                    && native_collation(attribute.as_text()) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
         }
@@ -168,14 +178,26 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
     Ok(columns)
 }
 
-fn integer_default(kind: ColumnKind, attribute: &Node) -> Result<Vec<u8>, ColumnError> {
+fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u8>, ColumnError> {
     use parser::DefaultForm;
 
+    let syntax = parser::default_expression(attribute);
+    let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
+    if let ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char = kind {
+        if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
+            || !literal.charset.is_empty() || literal.concatenated
+        {
+            return Err(ColumnError::Unsupported);
+        }
+        let text = std::str::from_utf8(literal.text).map_err(|_| ColumnError::Unsupported)?;
+        if text.chars().count() > size as usize {
+            return Err(ColumnError::Unsupported);
+        }
+        return Ok(literal.text.to_vec());
+    }
     let ColumnKind::Signed(width) = kind else {
         return Err(ColumnError::Unsupported);
     };
-    let syntax = parser::default_expression(attribute);
-    let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
     let text = match (syntax.form, literal.kind) {
         (DefaultForm::Literal, LiteralKind::String)
             if literal.charset.is_empty() && !literal.concatenated =>
@@ -214,6 +236,19 @@ fn native_collation(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn fixed_text_default_distinguishes_empty_string_from_no_default() {
+        let sql = b"CREATE TABLE labels (id INT PRIMARY KEY, c CHAR(120) DEFAULT '' NOT NULL, d CHAR(60))";
+        let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
+        assert!(columns[1].data_type == ColumnKind::Utf8mb4Char);
+        assert_eq!(columns[1].size, 120);
+        assert!(columns[1].storage.has_current_default);
+        assert!(columns[1].storage.current_default.is_empty());
+        assert!(!columns[2].storage.has_current_default);
+    }
 
     #[test]
     fn create_binds_integer_defaults_as_catalog_bytes() {

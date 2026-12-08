@@ -30,6 +30,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
     const UTF8MB4_GENERAL_CI: i64 = 45;
     const VARCHAR: i64 = 22;
+    const CHAR: i64 = 23;
     Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
@@ -43,6 +44,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
         ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
+        ColumnKind::Utf8mb4Char => (CHAR, UTF8MB4_GENERAL_CI),
         ColumnKind::Other => return Err(Error::InvalidArgument),
     })
 }
@@ -179,7 +181,7 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         let (data_type, collation) = catalog_type(column.data_type)?;
         let length = match column.data_type {
             ColumnKind::Signed(_) => 0,
-            ColumnKind::Varbinary | ColumnKind::Utf8mb4 => i64::from(column.size),
+            ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
             ColumnKind::Other => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);

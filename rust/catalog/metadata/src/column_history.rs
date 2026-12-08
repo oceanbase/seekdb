@@ -18,6 +18,7 @@ pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
     Varbinary,
     Utf8mb4,
+    Utf8mb4Char,
     Other,
 }
 
@@ -28,6 +29,7 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
         (22, 45) => ColumnKind::Utf8mb4,
+        (23, 45) => ColumnKind::Utf8mb4Char,
         _ => ColumnKind::Other,
     }
 }

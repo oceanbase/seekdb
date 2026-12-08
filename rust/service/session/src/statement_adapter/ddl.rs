@@ -377,6 +377,7 @@ fn storage_request(
             ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
             ColumnKind::Varbinary => NativeColumnType::Varbinary,
             ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
+            ColumnKind::Utf8mb4Char => NativeColumnType::Utf8mb4CharGeneralCi,
             ColumnKind::Other => return Err(table_access::Error::InvalidArgument),
         };
         Ok(NativeCreateColumn {

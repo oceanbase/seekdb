@@ -491,6 +491,7 @@ pub(crate) mod ffi {
         Utf8mb4GeneralCi,
         Signed8,
         Signed24,
+        Utf8mb4CharGeneralCi,
     }
 
     #[derive(Clone)]
@@ -602,6 +603,10 @@ impl ffi::NativeColumnType {
             Self::Signed64 => Some(IntegerWidth::Bits64),
             _ => None,
         }
+    }
+
+    pub fn is_utf8mb4(self) -> bool {
+        matches!(self, Self::Utf8mb4GeneralCi | Self::Utf8mb4CharGeneralCi)
     }
 
     pub fn signed_column(width: sql_types::IntegerWidth) -> (Self, u32) {
