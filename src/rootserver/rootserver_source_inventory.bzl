@@ -139,10 +139,6 @@ ROOTSERVER_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/rootserver/ddl/ob_ddl_helper.cpp",
-            "src/rootserver/ddl/ob_create_table_helper.cpp",
-            "src/rootserver/ddl/ob_create_view_helper.cpp",
-            "src/rootserver/ddl/ob_table_helper.cpp",
-            "src/rootserver/ddl/ob_create_table_like_helper.cpp",
             "src/rootserver/pl_ddl/ob_pl_ddl_service.cpp",
         ],
     ),

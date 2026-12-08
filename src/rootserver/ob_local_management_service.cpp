@@ -54,9 +54,6 @@
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "share/ob_local_ddl_serial_call.h"
-#include "rootserver/ddl/ob_create_table_helper.h" // ObCreateTableHelper
-#include "rootserver/ddl/ob_create_table_like_helper.h" // ObCreateTableLikeHelper
-#include "rootserver/ddl/ob_create_view_helper.h"  // ObCreateViewHelper
 #include "pl_ddl/ob_pl_ddl_service.h"
 #include "rootserver/ob_ai_model_ddl_service.h"
 #include "lib/utility/ob_print_utils.h"     // databuff_printf
@@ -487,33 +484,10 @@ int ObLocalManagementService::alter_database(const ObAlterDatabaseArg &arg)
   return ret;
 }
 
-int ObLocalManagementService::create_table(const ObCreateTableArg &arg, ObCreateTableRes &res)
+int ObLocalManagementService::create_table(const ObCreateTableArg &, ObCreateTableRes &)
 {
-  int64_t begin_time = ObTimeUtility::current_time();
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!arg.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (arg.schema_.is_view_table()) {
-    ObCreateViewHelper create_view_helper(schema_service_, arg, res);
-    if (OB_FAIL(create_view_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_view_helper.execute())) {
-    }
-  } else {
-    ObCreateTableHelper create_table_helper(schema_service_, arg, res);
-    if (OB_FAIL(create_table_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_table_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "create table",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "table_id", res.table_id_,
-                        "schema_version", res.schema_version_,
-                        K(cost));
-  return ret;
+  // The standalone server routes CREATE TABLE through the native SQL session.
+  return OB_NOT_SUPPORTED;
 }
 
 int ObLocalManagementService::fork_database(const obcall::ObForkDatabaseArg &arg, obcall::ObDDLRes &res)
@@ -631,29 +605,9 @@ int ObLocalManagementService::execute_ddl_task(const obcall::ObAlterTableArg &ar
   return ret;
 }
 
-int ObLocalManagementService::create_table_like(const ObCreateTableLikeArg &arg)
+int ObLocalManagementService::create_table_like(const ObCreateTableLikeArg &)
 {
-  int ret = OB_SUCCESS;
-  ObCreateTableRes res;
-  int64_t begin_time = ObTimeUtility::current_time();
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!arg.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObCreateTableLikeHelper create_table_like_helper(schema_service_, arg, res);
-    if (OB_FAIL(create_table_like_helper.init(ddl_service_))) {
-    } else if (OB_FAIL(create_table_like_helper.execute())) {
-    }
-  }
-  int64_t cost = ObTimeUtility::current_time() - begin_time;
-  MANAGEMENT_EVENT_ADD("ddl scheduler", "create table like",
-                        "ret", ret,
-                        "trace_id", *ObCurTraceId::get_trace_id(),
-                        "table_id", res.table_id_,
-                        "schema_version", res.schema_version_,
-                        K(cost));
-  return ret;
+  return OB_NOT_SUPPORTED;
 }
 
 int ObLocalManagementService::update_ddl_task_active_time(const obcall::ObUpdateDDLTaskActiveTimeArg &arg)
