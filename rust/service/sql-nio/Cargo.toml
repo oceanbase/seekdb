@@ -20,13 +20,14 @@ test = false
 
 [features]
 default = ["native-network"]
-native-network = ["dep:mio", "dep:socket2", "dep:libc", "dep:windows-sys"]
-memory-transport = []
+native-network = ["nio/native-network"]
+memory-transport = ["nio/memory-transport"]
 
 [dependencies]
 cxx = "1"
 compression = { path = "../../libraries/compression" }
 config = { path = "../../runtime/config" }
+nio = { path = "../../runtime/nio", default-features = false }
 sql-session = { path = "../session" }
 executor = { path = "../../sql/executor" }
 row-data = { path = "../../shared/row-data" }
@@ -48,20 +49,7 @@ rustls-pki-types = { version = "1", features = ["std"] }
 x509-parser = { version = "0.18", default-features = false }
 
 [target.'cfg(not(target_os = "emscripten"))'.dependencies]
-# mio = epoll (Linux) / kqueue (macOS) / IOCP (Windows), no async runtime.
-# os-ext: mio::windows::NamedPipe for the per-reactor pending-pipe acceptor.
-mio = { version = "1", optional = true, features = ["os-poll", "net", "os-ext"] }
-socket2 = { version = "0.6", optional = true, features = ["all"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 
 [target.'cfg(all(unix, not(target_os = "emscripten")))'.dependencies]
-libc = { version = "0.2", optional = true }
-
-# CreateNamedPipeW for re-armed pipe instances (mio's NamedPipe::new only
-# creates the first) plus its error constants.
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
-  "Win32_Foundation",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Pipes",
-] }
+libc = "0.2"

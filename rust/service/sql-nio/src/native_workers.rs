@@ -36,7 +36,7 @@ use crate::{
     NIO_AUTH_NO_CHANGE,
 };
 use crate::{
-    tls_cipher_name, NioGreetingInfo, ParsedLogin, Stream, NIO_AUTH_OK, NIO_AUTH_REJECTED,
+    tls_cipher_name, NioGreetingInfo, ParsedLogin, NIO_AUTH_OK, NIO_AUTH_REJECTED,
 };
 
 const WORKER_STACK: usize = 4 * 1024 * 1024;
@@ -83,12 +83,10 @@ pub(crate) fn greet(conn: &Conn, greeting: &mut NioGreetingInfo) -> bool {
         return false;
     }
     let guard = conn.mu.lock().unwrap();
-    let peer = match &guard.sock {
-        Stream::Tcp(stream) => match stream.peer_addr() {
-            Ok(address) => address.ip().to_string(),
-            Err(_) => return false,
-        },
-        Stream::Unix(_) => "unix:".into(),
+    let peer = match guard.sock.peer_addr() {
+        Ok(Some(address)) => address.ip().to_string(),
+        Ok(None) => "unix:".into(),
+        Err(_) => return false,
     };
     drop(guard);
     *conn.native_login.lock().unwrap() = Some(PendingLogin {

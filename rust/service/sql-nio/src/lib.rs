@@ -22,24 +22,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-#[cfg(feature = "memory-transport")]
-use std::sync::Weak;
 use std::time::Duration;
-#[cfg(any(test, feature = "memory-transport"))]
+#[cfg(any(test, all(windows, feature = "native-network")))]
 use std::time::Instant;
 
+use nio::TcpKeepaliveConfig;
 #[cfg(feature = "native-network")]
-use mio::net::{TcpListener, TcpStream};
+use nio::native::{bind_tcp_listener, raw_fd, Events, Interest, Poll, Registry, Stream as ConnStream, TcpListener, Token, Waker};
 #[cfg(all(unix, feature = "native-network"))]
-use mio::net::{UnixListener, UnixStream};
+use nio::native::UnixListener;
 #[cfg(all(windows, feature = "native-network"))]
-use mio::windows::NamedPipe;
-#[cfg(feature = "native-network")]
-use mio::{Events, Interest, Poll, Registry, Token, Waker};
+use nio::native::{create_pipe_instance, NamedPipe, Stream};
+#[cfg(feature = "memory-transport")]
+use nio::memory::{raw_fd, ConnStream, Events, Interest, Poll, Registry, Token, Waker};
 #[cfg(feature = "memory-transport")]
 mod memory_transport;
-#[cfg(feature = "memory-transport")]
-use memory_transport::{Events, Interest, Poll, Registry, Token, Waker};
 
 #[cfg(any(
     all(feature = "native-network", feature = "memory-transport"),
@@ -81,10 +78,6 @@ mod row_encode;
 mod stmt_execute;
 mod tls;
 mod wire_diagnostics;
-#[cfg(feature = "native-network")]
-mod transport;
-#[cfg(feature = "memory-transport")]
-use memory_transport as transport;
 
 use crate::capability::{CLIENT_COMPRESS, CLIENT_SSL};
 use crate::compress::{DeframeStep, COMPRESS_HEADER_SIZE};
@@ -107,7 +100,6 @@ pub(crate) use crate::request::*;
 pub(crate) use crate::response_api::*;
 pub(crate) use crate::row_encode::*;
 pub(crate) use crate::tls::*;
-pub(crate) use crate::transport::*;
 
 #[cfg(feature = "native-network")]
 const LISTENER: Token = Token(0);

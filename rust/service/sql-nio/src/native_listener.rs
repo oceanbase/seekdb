@@ -20,7 +20,7 @@ use config::config;
 use sql_session::native_client::SessionDefaults;
 
 use crate::reactor::{build_tls_server_config, NativeListenerOptions, NioReactor, LOCAL_RUN_DIR};
-use crate::transport::TcpKeepaliveConfig;
+use nio::TcpKeepaliveConfig;
 
 // The current launcher has separate start, configuration and shutdown callbacks.
 // Serialize start and stop without holding the listener lock while joining workers.

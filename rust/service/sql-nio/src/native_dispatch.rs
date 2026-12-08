@@ -94,6 +94,14 @@ fn check_reply(reply: Reply) -> Result<Reply, CommandError> {
     }
 }
 
+#[cfg(feature = "native-network")]
+use crate::native_listener::native_listener_port as listener_port;
+
+#[cfg(feature = "memory-transport")]
+fn listener_port() -> u16 {
+    0
+}
+
 pub(crate) fn status_flags(connection: &NativeConnection) -> u16 {
     u16::from(connection.native_in_transaction()) * SERVER_STATUS_IN_TRANS
         | u16::from(connection.native_autocommit()) * SERVER_STATUS_AUTOCOMMIT
@@ -219,7 +227,7 @@ fn dispatch(
                 &mut rows,
                 &mut stream,
                 &mut crate::result_encoder::TextEncoder(MAX_BUFFERED_REPLY),
-                crate::native_listener::native_listener_port,
+                listener_port,
             );
             if let Some(error) = stream.error {
                 return Err(error);

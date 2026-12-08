@@ -12,26 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::*;
+use crate::TcpKeepaliveConfig;
+use std::ffi::c_int;
+#[cfg(not(unix))]
+use std::io::Read;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+pub use mio::net::TcpListener;
+use mio::net::TcpStream;
+#[cfg(unix)]
+pub use mio::net::UnixListener;
+#[cfg(unix)]
+use mio::net::UnixStream;
+#[cfg(windows)]
+pub use mio::windows::NamedPipe;
+pub use mio::{Events, Interest, Poll, Registry, Token, Waker};
 use socket2::{SockRef, TcpKeepalive};
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct TcpKeepaliveConfig {
-    pub(crate) enabled: bool,
-    pub(crate) idle: u32,
-    pub(crate) interval: u32,
-    pub(crate) count: u32,
-}
-
-pub(crate) enum Stream {
+pub enum Stream {
     Tcp(TcpStream),
     #[cfg(unix)]
     Unix(UnixStream),
     #[cfg(windows)]
     Pipe(NamedPipe),
 }
-
-pub(crate) type ConnStream = Stream;
 
 impl From<TcpStream> for Stream {
     fn from(s: TcpStream) -> Self {
@@ -47,8 +53,19 @@ impl From<UnixStream> for Stream {
 }
 
 impl Stream {
+    /// Return the TCP peer or None for a transport confined to the local host.
+    pub fn peer_addr(&self) -> std::io::Result<Option<SocketAddr>> {
+        match self {
+            Self::Tcp(stream) => stream.peer_addr().map(Some),
+            #[cfg(unix)]
+            Self::Unix(_) => Ok(None),
+            #[cfg(windows)]
+            // Named pipes do not supply a trusted peer identity.
+            Self::Pipe(_) => Err(std::io::ErrorKind::Unsupported.into()),
+        }
+    }
 
-    pub(crate) fn apply_tcp_keepalive(&self, config: TcpKeepaliveConfig) -> std::io::Result<()> {
+    pub fn apply_tcp_keepalive(&self, config: TcpKeepaliveConfig) -> std::io::Result<()> {
         let Stream::Tcp(stream) = self else {
             return Ok(());
         };
@@ -65,7 +82,7 @@ impl Stream {
         }
     }
 
-    pub(crate) fn shutdown(&self, how: std::net::Shutdown) -> std::io::Result<()> {
+    pub fn shutdown(&self, how: std::net::Shutdown) -> std::io::Result<()> {
         match self {
             Stream::Tcp(s) => s.shutdown(how),
             #[cfg(unix)]
@@ -155,7 +172,7 @@ impl mio::event::Source for Stream {
 }
 
 #[cfg(windows)]
-pub(crate) fn create_pipe_instance(name_wide: &[u16]) -> std::io::Result<NamedPipe> {
+pub fn create_pipe_instance(name_wide: &[u16]) -> std::io::Result<NamedPipe> {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
@@ -182,7 +199,7 @@ pub(crate) fn create_pipe_instance(name_wide: &[u16]) -> std::io::Result<NamedPi
     Ok(unsafe { NamedPipe::from_raw_handle(handle as RawHandle) })
 }
 
-pub(crate) fn raw_fd(s: &ConnStream) -> c_int {
+pub fn raw_fd(s: &Stream) -> c_int {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -199,4 +216,25 @@ pub(crate) fn raw_fd(s: &ConnStream) -> c_int {
             Stream::Pipe(_) => -1,
         }
     }
+}
+
+#[cfg(unix)]
+pub fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_reuse_address(true)?;
+    if addr.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&SockAddr::from(addr))?;
+    socket.listen(1024)?;
+    let listener: std::net::TcpListener = socket.into();
+    Ok(TcpListener::from_std(listener))
+}
+
+#[cfg(not(unix))]
+pub fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    TcpListener::bind(addr)
 }

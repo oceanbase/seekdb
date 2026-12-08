@@ -820,27 +820,6 @@ fn is_connection_accept_error(kind: std::io::ErrorKind) -> bool {
     )
 }
 
-#[cfg(all(unix, feature = "native-network"))]
-fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
-    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-
-    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
-    socket.set_reuse_address(true)?;
-    if addr.is_ipv6() {
-        socket.set_only_v6(true)?;
-    }
-    socket.set_nonblocking(true)?;
-    socket.bind(&SockAddr::from(addr))?;
-    socket.listen(1024)?;
-    let listener: std::net::TcpListener = socket.into();
-    Ok(TcpListener::from_std(listener))
-}
-
-#[cfg(all(not(unix), feature = "native-network"))]
-fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
-    TcpListener::bind(addr)
-}
-
 #[cfg(feature = "native-network")]
 pub(crate) fn build_tls_server_config(
     certificate: &Path,

@@ -1,0 +1,22 @@
+[package]
+name = "nio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Nonblocking transports and readiness polling for network services"
+
+[features]
+default = ["native-network"]
+native-network = ["dep:mio", "dep:socket2", "dep:windows-sys"]
+memory-transport = []
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+mio = { version = "1", optional = true, features = ["os-poll", "net", "os-ext"] }
+socket2 = { version = "0.6", optional = true, features = ["all"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Pipes",
+] }
