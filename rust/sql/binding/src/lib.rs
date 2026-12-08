@@ -25,6 +25,7 @@ mod defaults;
 pub mod ddl;
 mod delete;
 mod grouping;
+pub mod index_expression;
 mod insert;
 mod lambda;
 mod load;

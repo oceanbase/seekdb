@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX STORAGE_FTS
 #include "sql/generated_dependencies.h"
 #include "ob_fts_index_builder_util.h"
-#include "rust/sql_command.h"
+#include "rust/sql_binding.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include <inttypes.h>
 #include "ob_index_builder_util.h"
@@ -2232,8 +2232,8 @@ int ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column_raw(
   for (size_t i = 0; OB_SUCC(ret) && i < sort_items.count(); ++i) {
     ObColumnSortItem& sort_item = sort_items.at(i);
     if (sort_item.prefix_len_ <= 0 && sort_item.is_func_index_
-        && sql::command::classify_index_expression(sql::sql_bytes(sort_item.column_name_),
-            OB_MAX_COLUMN_NAMES_LENGTH) != sql::command::IndexExpressionKind::Ordinary) {
+        && sql::binding::classify_index_expression(sql::sql_bytes(sort_item.column_name_),
+            OB_MAX_COLUMN_NAMES_LENGTH) != sql::binding::IndexExpressionKind::Ordinary) {
       is_add_column++;
       expr_idx = i;
       expr_def_string = sort_item.column_name_;
@@ -2438,7 +2438,7 @@ int ObMulValueIndexBuilderUtil::generate_multivalue_column(
           pos = 0;
           ObObj default_value;
           char col_name_buf[OB_MAX_COLUMN_NAMES_LENGTH] = {'\0'};
-          const auto array_definition = sql::command::multivalue_array_definition(sql::sql_bytes(expr_def),
+          const auto array_definition = sql::binding::multivalue_array_definition(sql::sql_bytes(expr_def),
               OB_MAX_DEFAULT_VALUE_LENGTH - 1);
           default_value.set_varchar(ObString(static_cast<int32_t>(array_definition.size()),
               reinterpret_cast<const char *>(array_definition.data())));
@@ -2470,8 +2470,8 @@ int ObMulValueIndexBuilderUtil::generate_multivalue_column(
 void ObMulValueIndexBuilderUtil::apply_multivalue_column_flags(const ObString &definition,
     share::schema::ObColumnSchemaV2 &column)
 {
-  using Kind = sql::command::IndexExpressionKind;
-  switch (sql::command::classify_index_expression(sql::sql_bytes(definition), OB_MAX_COLUMN_NAMES_LENGTH)) {
+  using Kind = sql::binding::IndexExpressionKind;
+  switch (sql::binding::classify_index_expression(sql::sql_bytes(definition), OB_MAX_COLUMN_NAMES_LENGTH)) {
     case Kind::JsonQueryArray:
       column.add_column_flag(MULTIVALUE_INDEX_GENERATED_ARRAY_COLUMN_FLAG);
       break;
@@ -2488,8 +2488,8 @@ bool ObMulValueIndexBuilderUtil::is_multivalue_array_column(
 {
   const ObObj& default_value = column_schema.get_orig_default_value();
   const ObString orig_str = default_value.get_string();
-  return sql::command::classify_index_expression(sql::sql_bytes(orig_str), OB_MAX_COLUMN_NAMES_LENGTH)
-      == sql::command::IndexExpressionKind::JsonQueryArray;
+  return sql::binding::classify_index_expression(sql::sql_bytes(orig_str), OB_MAX_COLUMN_NAMES_LENGTH)
+      == sql::binding::IndexExpressionKind::JsonQueryArray;
 }
 
 
@@ -2499,7 +2499,7 @@ bool ObMulValueIndexBuilderUtil::matches_multivalue_array_column(
 {
   const ObString scalar = scalar_column.get_orig_default_value().get_string();
   const ObString array = array_column.get_orig_default_value().get_string();
-  return sql::command::matches_multivalue_array_definition(sql::sql_bytes(scalar), sql::sql_bytes(array),
+  return sql::binding::matches_multivalue_array_definition(sql::sql_bytes(scalar), sql::sql_bytes(array),
       OB_MAX_DEFAULT_VALUE_LENGTH - 1);
 }
 

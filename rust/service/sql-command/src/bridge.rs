@@ -24,7 +24,7 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, IndexDefinitionService, IndexFlavor,
-    GlobalIndexError, GlobalIndexSchemaStep, IndexExpressionKind, IndexStorage,
+    GlobalIndexError, GlobalIndexSchemaStep, IndexStorage,
 };
 use crate::index_name::IndexNameHistory;
 use crate::outline_command::OutlineService;
@@ -532,13 +532,6 @@ mod ffi {
     struct VectorIndexBinding {
         diagnostic: IndexDomainDiagnostic,
         kind: VectorIndexColumnKind,
-    }
-
-    enum IndexExpressionKind {
-        Ordinary,
-        CastArray,
-        JsonQueryScalar,
-        JsonQueryArray,
     }
 
     enum IndexKeyExpressionStatus {
@@ -4521,11 +4514,8 @@ mod ffi {
             has_parameters: bool) -> IndexDomainDiagnostic;
         fn validate_fulltext_index_column(declared: IndexForm, valid: bool, text: bool)
             -> IndexDomainDiagnostic;
-        fn classify_index_expression(expression: &[u8], max_bytes: usize) -> IndexExpressionKind;
         fn bind_index_key_expression(expression: &[u8], max_bytes: usize, form: IndexForm,
             explicit_direction: bool) -> IndexKeyExpression;
-        fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8>;
-        fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool;
         fn validate_index_name(name: &[u8], max_chars: usize, max_bytes: usize) -> IndexNameStatus;
         fn validate_inline_index_name(names: &IndexResolverNames, name: &[u8]) -> IndexNameStatus;
         fn select_resolver_index_name(
@@ -5234,15 +5224,6 @@ fn validate_fulltext_index_column(declared: ffi::IndexForm, valid: bool, text: b
         .map_or_else(Into::into, |()| ffi::IndexDomainDiagnostic::Ok)
 }
 
-fn classify_index_expression(expression: &[u8], max_bytes: usize) -> ffi::IndexExpressionKind {
-    match index_definition::classify_index_expression(expression, max_bytes) {
-        IndexExpressionKind::Ordinary => ffi::IndexExpressionKind::Ordinary,
-        IndexExpressionKind::CastArray => ffi::IndexExpressionKind::CastArray,
-        IndexExpressionKind::JsonQueryScalar => ffi::IndexExpressionKind::JsonQueryScalar,
-        IndexExpressionKind::JsonQueryArray => ffi::IndexExpressionKind::JsonQueryArray,
-    }
-}
-
 fn bind_index_key_expression(
     expression: &[u8],
     max_bytes: usize,
@@ -5262,14 +5243,6 @@ fn bind_index_key_expression(
         },
         Err(_) => rejected(Status::ExplicitMultivalueDirection),
     }
-}
-
-fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8> {
-    index_definition::multivalue_array_definition(scalar, max_bytes).unwrap_or_default()
-}
-
-fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool {
-    index_definition::matches_multivalue_array_definition(scalar, array, max_bytes)
 }
 
 impl From<IndexStorage> for ffi::IndexStorage {

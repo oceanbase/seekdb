@@ -315,7 +315,17 @@ pub(crate) mod ffi {
         error_end: usize,
     }
 
+    enum IndexExpressionKind {
+        Ordinary,
+        CastArray,
+        JsonQueryScalar,
+        JsonQueryArray,
+    }
+
     extern "Rust" {
+        fn classify_index_expression(expression: &[u8], max_bytes: usize) -> IndexExpressionKind;
+        fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8>;
+        fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool;
         fn generated_dependencies(source: &[u8], bounds: SchemaExpressionStackBounds) -> GeneratedDependencies;
         fn compile_schema_column(source: &[u8], mode: SchemaExpressionSqlMode, bounds: SchemaExpressionStackBounds) -> PartitionProgram;
         fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SchemaExpressionSqlMode,
@@ -920,4 +930,22 @@ fn generated_dependencies(source: &[u8], bounds: ffi::SchemaExpressionStackBound
         }
     }
     result
+}
+
+fn classify_index_expression(expression: &[u8], max_bytes: usize) -> ffi::IndexExpressionKind {
+    use crate::index_expression::IndexExpressionKind;
+    match crate::index_expression::classify_index_expression(expression, max_bytes) {
+        IndexExpressionKind::Ordinary => ffi::IndexExpressionKind::Ordinary,
+        IndexExpressionKind::CastArray => ffi::IndexExpressionKind::CastArray,
+        IndexExpressionKind::JsonQueryScalar => ffi::IndexExpressionKind::JsonQueryScalar,
+        IndexExpressionKind::JsonQueryArray => ffi::IndexExpressionKind::JsonQueryArray,
+    }
+}
+
+fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8> {
+    crate::index_expression::multivalue_array_definition(scalar, max_bytes).unwrap_or_default()
+}
+
+fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool {
+    crate::index_expression::matches_multivalue_array_definition(scalar, array, max_bytes)
 }
