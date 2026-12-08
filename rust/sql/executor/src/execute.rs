@@ -50,7 +50,7 @@ pub trait StatementReader {
     type Cursor<'a>: Cursor<Error = Self::Error>
     where
         Self: 'a;
-    type Error: From<sql_scalar::Error> + Clone + Send;
+    type Error: From<scalar::Error> + Clone + Send;
     const INVALID_ROW: Self::Error;
     const WORKER_UNAVAILABLE: Self::Error;
 
@@ -84,12 +84,12 @@ pub trait StatementReader {
 
 pub trait RowEncoder {
     type Output;
-    type Error: From<sql_scalar::Error>;
+    type Error: From<scalar::Error>;
 
     fn encode(
         &mut self,
         layout: &RowLayout,
-        values: impl Iterator<Item = Result<Value, sql_scalar::Error>>,
+        values: impl Iterator<Item = Result<Value, scalar::Error>>,
     ) -> Result<Self::Output, Self::Error>;
 }
 
@@ -135,7 +135,7 @@ fn index_rows<'a, R: StatementReader, O: 'a>(
         let Some(entry) = keys.advance()? else {
             return Ok(None);
         };
-        let ValueRef::Signed(key) = entry.value(1).map_err(sql_scalar::Error::from)? else {
+        let ValueRef::Signed(key) = entry.value(1).map_err(scalar::Error::from)? else {
             return Err(R::INVALID_ROW);
         };
         let mut point = reader.scan(table, RowSelection::PrimaryKey(key))?;
@@ -280,7 +280,7 @@ where
                             return Ok(None);
                         };
                         Ok(Some(
-                            OwnedRow::materialize(layout, &row).map_err(sql_scalar::Error::from)?,
+                            OwnedRow::materialize(layout, &row).map_err(scalar::Error::from)?,
                         ))
                     }))
                 },
@@ -350,7 +350,7 @@ where
                     .map(|slot| {
                         Ok(row
                             .value(slot)
-                            .map_err(sql_scalar::Error::from)?
+                            .map_err(scalar::Error::from)?
                             .into_owned())
                     })
                     .collect::<Result<Vec<_>, R::Error>>()

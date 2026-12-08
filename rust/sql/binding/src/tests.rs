@@ -19,7 +19,7 @@ use sql_types::{
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::ScalarType;
-use sql_parser::{expression::CastTarget, parse, ParseMode, Parsed, SqlMode, StackBounds};
+use parser::{expression::CastTarget, parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
 
 struct TestCatalog;
@@ -30,7 +30,7 @@ fn native_signed_arithmetic_lowers_literals_at_smallint_boundary() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().unwrap();
-    let mut lowering = sql_codegen::Lowering::new(&[]);
+    let mut lowering = codegen::Lowering::new(&[]);
     let roots = query.projection.iter().map(|item| {
         lowering.expression(&item.expression).unwrap_or_else(|error| {
             let ty = item.expression.scalar_type().unwrap();
@@ -47,8 +47,8 @@ fn native_signed_arithmetic_lowers_literals_at_smallint_boundary() {
     }).collect::<Vec<_>>();
     let program = lowering.finish().unwrap();
     let values = roots.into_iter().map(|root| program.evaluate(root, &[]).unwrap()).collect::<Vec<_>>();
-    assert_eq!(values, [sql_scalar::Value::Signed(-32768), sql_scalar::Value::Signed(-32768),
-        sql_scalar::Value::Signed(9)]);
+    use ::scalar::Value;
+    assert_eq!(values, [Value::Signed(-32768), Value::Signed(-32768), Value::Signed(9)]);
 }
 
 #[test]
@@ -476,8 +476,8 @@ fn sampling_preserves_seed_validation_before_the_percentage_range() {
     let Ok(bound) = sample(b"SELECT id FROM db.tab SAMPLE HYBRID INCR(0.000001) SEED(4294967296)") else {
         panic!("sample at the inclusive lower bound");
     };
-    assert!(bound.method == sql_parser::SampleMethod::Hybrid);
-    assert!(bound.scope == sql_parser::SampleScope::Incremental);
+    assert!(bound.method == parser::SampleMethod::Hybrid);
+    assert!(bound.scope == parser::SampleScope::Incremental);
     assert_eq!(bound.percent, 0.000001);
     assert_eq!(bound.seed, Some(4294967296));
     assert!(bound.seed_outside_documented_range());
@@ -548,7 +548,7 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
 
 #[test]
 fn load_source_resolves_row_counts_paths_and_local_duplicate_mode() {
-    use sql_parser::LoadDuplicate;
+    use parser::LoadDuplicate;
 
     let sql = parse_query(b"LOAD DATA INFILE '  , a , , b , ' INTO TABLE t IGNORE 18446744073709551615 ROWS");
     let source = BoundLoadSource::bind(sql.root(), || -> Result<bool, ()> {
@@ -580,7 +580,7 @@ fn load_source_resolves_row_counts_paths_and_local_duplicate_mode() {
 
 #[test]
 fn load_file_format_uses_final_delimiter_bytes_and_session_escape() {
-    use sql_parser::LoadFormatKind as Kind;
+    use parser::LoadFormatKind as Kind;
     let statement = parse_query(b"LOAD DATA INFILE 'a' INTO TABLE t FIELDS ESCAPED BY 'xx' ESCAPED BY X'21' OPTIONALLY ENCLOSED BY 'x' ENCLOSED BY 'y'");
     let format = LoadFileFormat::bind(statement.root(), true).unwrap();
     assert!(format.optionally_enclosed);
@@ -1099,7 +1099,7 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
     let table = &parsed.root().as_query().unwrap().sources()[0];
     let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
     let layout: Vec<_> = columns.iter().map(|column| {
-        (column.id, column.parent, column.output, column.end, column.kind == sql_parser::JsonColumnKind::Nested)
+        (column.id, column.parent, column.output, column.end, column.kind == parser::JsonColumnKind::Nested)
     }).collect();
     assert_eq!(layout, [
         (1, 0, 0, 1, false), (2, 0, 1, 5, true), (3, 2, 1, 3, false),
@@ -2831,7 +2831,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
         .unwrap()
         .unwrap();
     let set = bound.set.as_ref().expect("set query");
-    assert!(set.operator == sql_parser::SetOperator::UnionAll);
+    assert!(set.operator == parser::SetOperator::UnionAll);
     let SetInput::Compound(branches) = &set.input else { panic!("expected compound query") };
     assert_eq!(branches.len(), 2);
     assert!(branches[1].pull_up);

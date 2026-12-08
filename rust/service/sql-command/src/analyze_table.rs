@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::table_copy::TableName;
-use sql_parser::{AnalyzeAction, Node, TableNameSyntax};
+use parser::{AnalyzeAction, Node, TableNameSyntax};
 use std::collections::HashSet;
 
 pub struct TableFact {

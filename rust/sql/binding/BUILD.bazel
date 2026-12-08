@@ -9,19 +9,19 @@ exports_files(
 )
 
 rust_library(
-    name = "sql_binding",
+    name = "binding",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     version = "0.1.0",
     deps = all_crate_deps(normal = True) + [
         "//rust/catalog/metadata:catalog_metadata",
-        "//rust/sql/logical-plan:sql_logical_plan",
+        "//rust/sql/logical-plan:logical_plan",
         "//rust/libraries/json",
         "//rust/runtime/logger",
-        "//rust/sql/parser:sql_parser",
+        "//rust/sql/parser:parser",
         "//rust/shared/sql-decimal:sql_decimal",
-        "//rust/sql/expr:sql_scalar",
+        "//rust/sql/expr:scalar",
         "//rust/shared/sql-types:sql_types",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),

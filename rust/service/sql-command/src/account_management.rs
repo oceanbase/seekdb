@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::account_lock::{append_account, Account};
-use sql_parser::{AccountMutationKind, AccountMutationSyntax, Node};
+use parser::{AccountMutationKind, AccountMutationSyntax, Node};
 
 pub enum CatalogAccount {
     Missing,

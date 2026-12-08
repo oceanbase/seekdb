@@ -14,7 +14,7 @@
 
 use crate::account_lock::Account;
 use crate::role_activation::{AccountLookup, RoleAccount};
-use sql_parser::{Node, RoleMembershipSyntax};
+use parser::{Node, RoleMembershipSyntax};
 
 pub trait MembershipCatalog {
     type Error;

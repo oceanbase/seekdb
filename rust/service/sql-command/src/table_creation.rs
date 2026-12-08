@@ -24,7 +24,7 @@ use crate::partition_definition::PartitionDefinition;
 use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
 use crate::table_storage::{self, KeyLayout, Storage};
-use sql_parser::{DatabaseOption, Node, NodeKind, TablePrimaryKey, TableNameSyntax, TableOrganization, TableSelectMode};
+use parser::{DatabaseOption, Node, NodeKind, TablePrimaryKey, TableNameSyntax, TableOrganization, TableSelectMode};
 
 #[derive(Clone, Copy)]
 pub enum InsertMode {
@@ -233,7 +233,7 @@ impl<'a> TableElementPlan<'a> {
                     continue;
                 }
                 let index = plan.columns.len();
-                let name = sql_parser::name_parts(column.name).last().map_or(&[][..], Node::as_text);
+                let name = parser::name_parts(column.name).last().map_or(&[][..], Node::as_text);
                 plan.columns.push(PlannedColumn { name, declaration: node });
                 TableElementEffect::Column(index)
             } else if matches!(pass, ColumnPass::Declared) {

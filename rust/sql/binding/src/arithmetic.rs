@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
-use sql_parser::BinaryOperator;
+use parser::BinaryOperator;
 
 use crate::types::{ColumnType, ScalarType};
 use crate::{BoundParameter, Expression, QueryContext};
@@ -22,9 +22,9 @@ use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
-pub use sql_logical_plan::ArithmeticOperator;
+pub use logical_plan::ArithmeticOperator;
 
-pub use sql_logical_plan::Arithmetic;
+pub use logical_plan::Arithmetic;
 
 pub(crate) trait BindArithmeticOperator: Sized {
     fn from_syntax(operator: BinaryOperator) -> Option<Self>;

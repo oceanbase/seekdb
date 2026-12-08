@@ -14,7 +14,7 @@
 
 use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
 use crate::native_catalog::Session;
-use sql_parser::TransactionCommand;
+use parser::TransactionCommand;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 

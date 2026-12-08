@@ -14,7 +14,7 @@
 
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
-use sql_parser::{
+use parser::{
     bind_bit_declaration, bind_integer_declaration, bind_string_declaration, bind_temporal_declaration,
     floating_declaration, string_declaration_width, type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
@@ -113,7 +113,7 @@ pub enum ColumnType<'a> {
     Collection,
 }
 
-pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
+pub use parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
@@ -411,7 +411,7 @@ pub fn bind_column_name<'a>(
     database: &[u8],
     table: &[u8],
 ) -> Result<&'a [u8], ColumnNameError<'a>> {
-    let parts = sql_parser::query::name_parts(reference);
+    let parts = parser::query::name_parts(reference);
     let (column, qualifiers) = parts.split_last().ok_or(ColumnNameError::Missing)?;
     match qualifiers {
         [db, _] if db.as_text() != database => {
@@ -448,20 +448,20 @@ pub enum ColumnNullability {
 }
 
 pub(crate) struct GeneratedColumn {
-    pub expression: sql_parser::Span,
+    pub expression: parser::Span,
     pub stored: bool,
     pub pad_char: bool,
 }
 
 pub(crate) fn bind_generated_column(
     node: &Node,
-    definition: &sql_parser::ColumnDefinition<'_>,
+    definition: &parser::ColumnDefinition<'_>,
     pad_char: bool,
 ) -> Option<GeneratedColumn> {
     let expression = node.generated_expression()?.span();
     Some(GeneratedColumn {
         expression,
-        stored: definition.generation == sql_parser::ColumnGeneration::Stored,
+        stored: definition.generation == parser::ColumnGeneration::Stored,
         pad_char,
     })
 }
@@ -539,7 +539,7 @@ impl<'a> ColumnDeclaration<'a> {
             | ColumnType::Temporal(_) | ColumnType::Bit(_)
         ));
         let nullability =
-            if simple_scalar && definition.generation == sql_parser::ColumnGeneration::None {
+            if simple_scalar && definition.generation == parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None
@@ -580,7 +580,7 @@ fn bind_nullability<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
     fn binds_bit_columns_with_the_shared_width_and_ddl_errors() {

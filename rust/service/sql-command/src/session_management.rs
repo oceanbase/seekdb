@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::Node;
+use parser::Node;
 
 #[derive(Clone, Copy)]
 pub enum KillMode {
@@ -119,7 +119,7 @@ impl TableLockCommand {
         enabled: bool,
         mut compile: impl FnMut(&Node) -> Result<u64, E>,
     ) -> Result<Option<Self>, E> {
-        use sql_parser::TableLockSyntax;
+        use parser::TableLockSyntax;
 
         let Some(syntax) = statement.table_lock_command() else {
             return Ok(None);

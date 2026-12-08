@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{CheckConstraintSyntax, Node};
+use parser::{CheckConstraintSyntax, Node};
 
 pub struct CheckConstraint<'a> {
     pub name: Box<[u8]>,
@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn renames_only_checked_columns_and_preserves_literals_and_other_identifiers() {
-        use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+        use parser::{parse, ParseMode, SqlMode, StackBounds};
         let source = br#"(`Old` > 0 AND abs(OLD) < other) OR other = 'OLD' /* OLD */"#;
         let parsed = parse(source, SqlMode::default(), ParseMode::Expression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn renames_partition_expression_lists_using_the_configured_identifier_quotes() {
-        use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+        use parser::{parse, ParseMode, SqlMode, StackBounds};
         let sql = br#"year("a,b"), coalesce(`part`, 0), "a,b""#;
         let mode = SqlMode { ansi_quotes: true, ..SqlMode::default() };
         let parsed = parse(sql, mode, ParseMode::ExpressionList, StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1035,7 +1035,7 @@ mod tests {
         assert_eq!(retained_check_for_drop(&catalog, [99], 1, 3), None);
     }
 
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
     fn rename_skips_dropped_checks_and_stops_before_persisting_a_failed_update() {

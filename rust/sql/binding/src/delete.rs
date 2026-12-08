@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{query::RelationName, Node};
+use parser::{query::RelationName, Node};
 
 use crate::{
     bind_write_from, bound_write_target, supported_identifier, table_name_matches,

@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, NodeKind, VectorMetric, query};
+use parser::{Node, NodeKind, VectorMetric, query};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
 use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
-pub use sql_logical_plan::VectorFunction;
+pub use logical_plan::VectorFunction;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct VectorQueryOptions {
@@ -315,7 +315,7 @@ pub(crate) enum AnnBindingError {
 
 pub(crate) fn bind_native_ann(
     query: &crate::BoundQuery<'_>,
-) -> Result<sql_logical_plan::AnnOrder, AnnBindingError> {
+) -> Result<logical_plan::AnnOrder, AnnBindingError> {
     use AnnBindingError::{InvalidArgument, Unsupported};
     let approximate = query.approximate.as_ref().ok_or(Unsupported)?;
     if !approximate.sort.as_ref().is_some_and(|sort| {
@@ -341,7 +341,7 @@ pub(crate) fn bind_native_ann(
         _ => return Err(Unsupported),
     };
     let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
-    if literal.form != sql_logical_plan::LiteralForm::Text {
+    if literal.form != logical_plan::LiteralForm::Text {
         return Err(Unsupported);
     }
     let json::Document::Array(values) = json::parse(
@@ -365,5 +365,5 @@ pub(crate) fn bind_native_ann(
     if options.refine_k.is_some() || options.drop_ratio_search.is_some() || options.similarity.is_some() {
         return Err(Unsupported);
     }
-    Ok(sql_logical_plan::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
+    Ok(logical_plan::AnnOrder { column, vector, ef_search: options.ef_search.map(|value| value as u32) })
 }

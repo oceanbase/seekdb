@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use sql_parser::{InsertSource, Node, NodeKind};
+use parser::{InsertSource, Node, NodeKind};
 
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
@@ -561,7 +561,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
-        | OperandInput::StringEdit(sql_parser::expression::StringEditFunction::Substring, _, operands)
+        | OperandInput::StringEdit(parser::expression::StringEditFunction::Substring, _, operands)
         | OperandInput::CharsetFunction { values: operands, .. }
         | OperandInput::MapCall(_, operands)
         | OperandInput::ArrayCall(_, operands)

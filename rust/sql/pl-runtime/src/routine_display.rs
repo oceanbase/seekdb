@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{GeometryType, Node, ParseFailure, ParseMode, SqlMode, StackBounds};
+use parser::{GeometryType, Node, ParseFailure, ParseMode, SqlMode, StackBounds};
 
 pub(crate) struct RoutineDisplay {
     pub parameters: Vec<u8>,
@@ -28,7 +28,7 @@ pub(crate) fn read(
     mode: SqlMode,
     bounds: StackBounds,
 ) -> Result<RoutineDisplay, ParseFailure> {
-    let parsed = sql_parser::parse(sql, mode, ParseMode::RoutineDefinition, bounds)?;
+    let parsed = parser::parse(sql, mode, ParseMode::RoutineDefinition, bounds)?;
     let routine = parsed
         .root()
         .create_routine()
@@ -44,7 +44,7 @@ pub(crate) fn read(
     };
     let geometry =
         routine.returns.map_or(31, |returns| {
-            match sql_parser::expression::type_syntax(returns).geometry {
+            match parser::expression::type_syntax(returns).geometry {
                 GeometryType::Geometry => 0,
                 GeometryType::Point => 1,
                 GeometryType::LineString => 2,

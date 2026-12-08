@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::account_lock::Account;
-use sql_parser::{Node, RoleSelection};
+use parser::{Node, RoleSelection};
 
 pub struct RoleAccount {
     pub id: u64,

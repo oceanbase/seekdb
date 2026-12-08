@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 
-use sql_parser::Node;
+use parser::Node;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PartitionSelection {

@@ -15,7 +15,7 @@
 use std::ops::ControlFlow;
 
 use row_data::{RowLayout, Value};
-use sql_executor::StatementWriter;
+use executor::StatementWriter;
 
 use super::{ExecutionError, RowSelection, Statement, StorageTable};
 use crate::native_bridge::ffi::NativeMutation;

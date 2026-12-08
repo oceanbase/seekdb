@@ -31,22 +31,22 @@ The directories immediately under `rust/` group related crates. Each row below n
 | rust/path-utils | `rust/runtime/path-utils` | `path-utils` | — |
 | rust/rpc | `rust/runtime/rpc` | `rpc` | — |
 | rust/in-process | `rust/service/in-process` | `in-process` | file-io |
-| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext, fulltext-analysis, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, sql-binding, sql-command, sql-nio, sql-parser, sql-scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-engine, vector-kernels, wal, xml-parser |
-| extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, sql-binding, sql-codegen, sql-executor, sql-logical-plan, sql-optimizer, sql-parser, sql-scalar, sql-types, table-access, table-scan, transactions |
-| rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, sql-parser, sql-types |
+| rust/seekdb-rust | `rust/service/seekdb-rust` | `seekdb-rust` | compression, config, crypto, file-io, fulltext, fulltext-analysis, fulltext-query, http-client, in-process, json, local, logger, math, mvt, number-parser, path-utils, pl-runtime, regex-engine, spatial-covering, binding, sql-command, sql-nio, parser, scalar, sql-session, standby-rpc, storage-io, table-access, tmp-file, uuid-generator, vector-engine, vector-kernels, wal, xml-parser |
+| extracted | `rust/service/session` | `sql-session` | catalog-metadata, logger, physical-plan, row-data, binding, codegen, executor, logical-plan, optimizer, parser, scalar, sql-types, table-access, table-scan, transactions |
+| rust/sql-command | `rust/service/sql-command` | `sql-command` | config, sql-decimal, parser, sql-types |
 | rust/sql-nio | `rust/service/sql-nio` | `sql-nio` | compression, config, sql-session |
 | extracted | `rust/shared/row-data` | `row-data` | sql-decimal, sql-types |
 | rust/sql-decimal | `rust/shared/sql-decimal` | `sql-decimal` | — |
 | rust/sql-types | `rust/shared/sql-types` | `sql-types` | sql-decimal |
-| rust/sql-binding | `rust/sql/binding` | `sql-binding` | catalog-metadata, json, logger, sql-decimal, sql-logical-plan, sql-parser, sql-scalar, sql-types |
-| rust/sql-executor | `rust/sql/executor` | `sql-executor` | physical-plan, row-data, sql-scalar |
-| rust/sql-scalar | `rust/sql/expr` | `sql-scalar` | row-data, sql-decimal, sql-types |
-| extracted | `rust/sql/logical-plan` | `sql-logical-plan` | sql-parser, sql-types |
-| extracted | `rust/sql/optimizer` | `sql-optimizer` | row-data, sql-logical-plan, sql-types |
-| extracted from optimizer and binder | `rust/sql/codegen` | `sql-codegen` | physical-plan, row-data, sql-logical-plan, sql-optimizer, sql-scalar, sql-types |
-| rust/sql-parser | `rust/sql/parser` | `sql-parser` | sql-types |
-| rust/physical-plan | `rust/sql/physical-plan` | `physical-plan` | sql-scalar |
-| rust/pl-runtime | `rust/sql/pl-runtime` | `pl-runtime` | row-data, sql-decimal, sql-parser, sql-scalar |
+| rust/sql-binding | `rust/sql/binding` | `binding` | catalog-metadata, json, logger, sql-decimal, logical-plan, parser, scalar, sql-types |
+| rust/sql-executor | `rust/sql/executor` | `executor` | physical-plan, row-data, scalar |
+| rust/sql-scalar | `rust/sql/expr` | `scalar` | row-data, sql-decimal, sql-types |
+| extracted | `rust/sql/logical-plan` | `logical-plan` | parser, sql-types |
+| extracted | `rust/sql/optimizer` | `optimizer` | row-data, logical-plan, sql-types |
+| extracted from optimizer and binder | `rust/sql/codegen` | `codegen` | physical-plan, row-data, logical-plan, optimizer, scalar, sql-types |
+| rust/sql-parser | `rust/sql/parser` | `parser` | sql-types |
+| rust/physical-plan | `rust/sql/physical-plan` | `physical-plan` | scalar |
+| rust/pl-runtime | `rust/sql/pl-runtime` | `pl-runtime` | row-data, sql-decimal, parser, scalar |
 | rust/file-io | `rust/storage/file-io` | `file-io` | — |
 | rust/kv | `rust/storage/kv` | `kv` | file-io |
 | rust/storage-io | `rust/storage/storage-io` | `storage-io` | file-io, local |
@@ -62,7 +62,7 @@ All paths in the following table start at `rust/`. Files under `src/` are Rust m
 |---|---|---|
 | `service/sql-nio/src/native_dispatch.rs::dispatch` | `service/session/src/native_connection.rs::native_query`, then `execute_sql` | COM_QUERY payload and authenticated connection → SQL bytes and session SQL mode |
 | `NativeConnection::execute_sql` | `sql/parser/src/parser.rs::parse` | bytes, mode and stack bounds → `Result<Parsed, ParseFailure>` containing the syntax root or diagnostic |
-| `service/session/src/statement/select.rs::prepare` | `Input::resolve`, `service/session/src/native_catalog/mod.rs`, then `sql/binding/src/lib.rs::bind_logical_query` | syntax, session database and authorized catalog snapshot → `sql_logical_plan::LogicalQuery` with relation IDs, column IDs and typed expressions |
+| `service/session/src/statement/select.rs::prepare` | `Input::resolve`, `service/session/src/native_catalog/mod.rs`, then `sql/binding/src/lib.rs::bind_logical_query` | syntax, session database and authorized catalog snapshot → `logical_plan::LogicalQuery` with relation IDs, column IDs and typed expressions |
 | `statement::single_table::plan` and `statement::join::plan` | `sql/optimizer/src/lib.rs::optimize_table` or `optimize_join`, via `optimizer/src/rewrite.rs` | logical query and catalog index eligibility → `OptimizedQuery` with rewritten predicates and the selected scan, key lookup or index nested-loop strategy |
 | `statement::single_table::plan` and `statement::join::plan` | `sql/codegen/src/lib.rs::generate` and `codegen/src/program.rs::Lowering` | optimized query, authorized table handles and scan column order → slot-bound expression program and `PhysicalQuery` |
 | `select::Plan::execute` | `sql/executor/src/execute.rs::execute` | physical Limit/Project/read tree, statement reader and encoder → instantiated operators and pulled batches |

@@ -16,7 +16,7 @@ use crate::database_definition::{
     DatabaseDefinition, DefinitionCatalog, DefinitionError, DefinitionService,
 };
 use crate::ddl_wait::DdlTaskId;
-use sql_parser::{DatabaseRecycleSyntax, ForkDatabaseSyntax, Node, Span};
+use parser::{DatabaseRecycleSyntax, ForkDatabaseSyntax, Node, Span};
 
 #[derive(Debug)]
 pub enum BindError {

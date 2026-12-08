@@ -15,7 +15,7 @@
 use crate::index_drop::{self, DropIndex, DropIndexCatalog};
 use crate::recycle_objects::{self, RecycleCatalog, RecycleCommand, RecycleService};
 use crate::{ddl_wait::DdlTaskId, table_copy::TableName};
-use sql_parser::{Node, TableMutationSyntax, TableNameSyntax};
+use parser::{Node, TableMutationSyntax, TableNameSyntax};
 use std::collections::HashSet;
 
 pub enum DropType {

@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use sql_parser::{
+use parser::{
     expression, setting_assignments, setting_scope, setting_target_value, LiteralKind, Node,
     NodeKind, VariableScope,
 };

@@ -14,7 +14,7 @@
 
 use crate::account_lock::Account;
 use crate::user_creation::{is_encoded_password, Credential, NewUser};
-use sql_parser::{
+use parser::{
     CredentialSyntax, Node, Privilege, PrivilegeChangeSyntax, PrivilegeMutation, PrivilegeObject,
     PrivilegeScope,
 };

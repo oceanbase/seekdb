@@ -15,7 +15,7 @@
 use cxx::UniquePtr;
 use physical_plan::AnnSearch;
 use row_data::Value;
-use sql_executor::CandidateLookup;
+use executor::CandidateLookup;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 

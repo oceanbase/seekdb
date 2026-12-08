@@ -17,7 +17,7 @@ use crate::{
     Slot, WarningScope,
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
-use sql_parser::{
+use parser::{
     bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, decode_binary_literal,
     embedded_sql_symbols,
     expression::{
@@ -45,7 +45,7 @@ use sql_parser::{
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlSqlExpression, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
-use sql_scalar::{
+use scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
@@ -173,7 +173,7 @@ fn scoped_cursor_name(name: &[u8]) -> Option<&[u8]> {
 }
 
 fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
-    use sql_parser::expression::{call_name, call_qualifiers};
+    use parser::expression::{call_name, call_qualifiers};
     node.kind() == NodeKind::Function
         && ((scope.name_exists)(call_name(node).as_bytes())
             || call_qualifiers(node).iter().any(|qualifier| (scope.name_exists)(qualifier.as_text())))
@@ -840,9 +840,9 @@ enum DeclaredType<'a> {
         scale: u64,
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
-    Floating(Result<sql_parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
+    Floating(Result<parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
     String {
-        ty: sql_parser::StringDeclaration,
+        ty: parser::StringDeclaration,
         collation: Option<TextCollation>,
     },
     TextLob {
@@ -989,9 +989,9 @@ impl<'a> CallArgument<'a> {
         let scope = match variable.kind() {
             NodeKind::UserVariable | NodeKind::GetUserVariable => Some(VariableArgumentScope::User),
             NodeKind::SystemVariable => Some(match variable_scope(variable) {
-                sql_parser::VariableScope::Default => VariableArgumentScope::DefaultSystem,
-                sql_parser::VariableScope::Session => VariableArgumentScope::SessionSystem,
-                sql_parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
+                parser::VariableScope::Default => VariableArgumentScope::DefaultSystem,
+                parser::VariableScope::Session => VariableArgumentScope::SessionSystem,
+                parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
                 _ => return None,
             }),
             _ => None,
@@ -1194,7 +1194,7 @@ impl<'a> Assignment<'a> {
         let is_default = value.kind() == NodeKind::Default && target.kind() != NodeKind::UserVariable;
         let scope = match target.kind() {
             NodeKind::UserVariable => SettingScope::User,
-            NodeKind::SystemVariable if setting_scope(assignment) == sql_parser::VariableScope::Global => {
+            NodeKind::SystemVariable if setting_scope(assignment) == parser::VariableScope::Global => {
                 SettingScope::Global
             }
             NodeKind::SystemVariable => SettingScope::Session,
@@ -1407,7 +1407,7 @@ impl<'a> Declaration<'a> {
                 if matches!(syntax.name, TypeName::Float | TypeName::Double)
                     && !syntax.zerofill =>
             {
-                DeclaredType::Floating(sql_parser::floating_declaration(&syntax).transpose()?)
+                DeclaredType::Floating(parser::floating_declaration(&syntax).transpose()?)
             }
             Ok(None) if lob.is_some() => {
                 let kind = lob?;
@@ -1416,7 +1416,7 @@ impl<'a> Declaration<'a> {
                 }
                 let binary = matches!(syntax.name, TypeName::TinyBlob | TypeName::Blob | TypeName::MediumBlob | TypeName::LongBlob);
                 let kind = if kind == LobKind::Regular {
-                    let width = sql_parser::string_declaration_width(&syntax, 0);
+                    let width = parser::string_declaration_width(&syntax, 0);
                     let bytes_per_unit = if binary { 1 } else { 4 };
                     LobKind::from_regular_width(width, std::num::NonZeroU32::new(bytes_per_unit)?)
                 } else {
@@ -1446,7 +1446,7 @@ impl<'a> Declaration<'a> {
             Ok(None) if matches!(syntax.name, TypeName::Enum | TypeName::Set) => {
                 DeclaredType::EnumSet(node_type)
             }
-            Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
+            Ok(None) => match parser::bind_string_declaration(&syntax) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
                         return None;
@@ -3160,7 +3160,7 @@ impl<'a> Binder<'a> {
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
-                    limit: sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                    limit: parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
                 });
             }
         };
@@ -3426,9 +3426,9 @@ impl<'a> Binder<'a> {
             NodeKind::SystemVariable => {
                 let name = host_variable_name(node, false).ok_or(CompileError::Unsupported)?;
                 let scope = match variable_scope(node) {
-                    sql_parser::VariableScope::Default | sql_parser::VariableScope::Session =>
+                    parser::VariableScope::Default | parser::VariableScope::Session =>
                         VariableArgumentScope::SessionSystem,
-                    sql_parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
+                    parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
                     _ => return Err(CompileError::Unsupported),
                 };
                 if !(self.options.system_variable_exists)(name)
@@ -4540,9 +4540,9 @@ impl<'a> Binder<'a> {
 
     fn rewrite_sql_expression(&self, expression: &PlSqlExpression<'a>) -> Result<EmbeddedSql<'a>, CompileError> {
         if !expression.is_query() {
-            let references = sql_parser::embedded_sql_references(expression.expression());
-            for reference in references.into_iter().filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function) {
-                if let Some(qualifier) = sql_parser::expression::call_qualifiers(reference.node).first() {
+            let references = parser::embedded_sql_references(expression.expression());
+            for reference in references.into_iter().filter(|reference| reference.kind == parser::SqlReferenceKind::Function) {
+                if let Some(qualifier) = parser::expression::call_qualifiers(reference.node).first() {
                     let name = qualifier.as_text();
                     if self.lookup(name).is_some()
                         || self.labels[self.visible_label_start..].iter().any(|label| label.name.eq_ignore_ascii_case(name))
@@ -4569,8 +4569,8 @@ impl<'a> Binder<'a> {
         // Embedded SQL resolves non-local names through SQL, including names shared with package state.
         // A scoped PL scalar still needs the package resolver for those names.
         if let Some(scope) = self.options.package_scope.filter(|_| locals_only) {
-            for reference in sql_parser::embedded_sql_references(syntax) {
-                if reference.kind == sql_parser::SqlReferenceKind::Column {
+            for reference in parser::embedded_sql_references(syntax) {
+                if reference.kind == parser::SqlReferenceKind::Column {
                     let parts = name_parts(reference.node);
                     if let Some(first) = parts.first() {
                         let name = first.as_text();
@@ -4663,7 +4663,7 @@ impl<'a> Binder<'a> {
 
     fn mark_bound_package_functions(&mut self, expression: &PlSqlExpression<'a>) {
         if !self.unbound_package_functions.is_empty() {
-            for reference in sql_parser::embedded_sql_references(expression.expression()) {
+            for reference in parser::embedded_sql_references(expression.expression()) {
                 self.unbound_package_functions.remove(&(reference.node as *const Node));
             }
         }
@@ -4720,7 +4720,7 @@ impl<'a> Binder<'a> {
     fn uses_enum_set_arithmetic(&self, input: &Input<'_>, syntax: &Node) -> bool {
         matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
             && matches!(self.input_type(input), Err(CompileError::Unsupported))
-            && sql_parser::uses_arithmetic_operands(syntax, |node| {
+            && parser::uses_arithmetic_operands(syntax, |node| {
                 identifier(node).and_then(|name| self.lookup(name))
                     .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
             })
@@ -5320,7 +5320,7 @@ impl<'a> Binder<'a> {
                                     return Err(CompileError::Unsupported);
                                 }
                                 let package_operand = !expression.is_query() && package_scope.is_some_and(|scope| {
-                                    sql_parser::embedded_sql_references(expression.expression()).iter()
+                                    parser::embedded_sql_references(expression.expression()).iter()
                                         .any(|reference| refers_to_package_function(reference.node, scope))
                                 });
                                 if !selected_overload {
@@ -5718,7 +5718,7 @@ pub enum CompiledParameterDefault {
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
 pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: SqlType) -> bool {
-    if sql_parser::expression::equivalent_expressions(left, right) {
+    if parser::expression::equivalent_expressions(left, right) {
         return true;
     }
     // The declared DECIMAL determines the default's display scale. Compare
@@ -5762,9 +5762,9 @@ pub fn compile_parameter_default(
                 syntax, system_variable_exists, package_name_exists,
             )
                 .map(|expression| match expression {
-                    sql_parser::ParameterDefaultExpression::Scalar => CompiledParameterDefault::SqlExpression,
-                    sql_parser::ParameterDefaultExpression::Variable => CompiledParameterDefault::VariableExpression,
-                    sql_parser::ParameterDefaultExpression::StoredFunction { count, reads_variables } =>
+                    parser::ParameterDefaultExpression::Scalar => CompiledParameterDefault::SqlExpression,
+                    parser::ParameterDefaultExpression::Variable => CompiledParameterDefault::VariableExpression,
+                    parser::ParameterDefaultExpression::StoredFunction { count, reads_variables } =>
                         CompiledParameterDefault::StoredFunctionExpression { count, reads_variables },
                 })),
     }
@@ -5984,7 +5984,7 @@ fn compile_body(
     }
     let unbound_package_functions = options.package_scope.filter(|_| trigger.is_none()).map_or_else(
         HashSet::new,
-        |scope| sql_parser::embedded_sql_references(syntax).into_iter()
+        |scope| parser::embedded_sql_references(syntax).into_iter()
             .filter(|reference| refers_to_package_function(reference.node, scope))
             .map(|reference| reference.node as *const Node)
             .collect(),
@@ -6057,7 +6057,7 @@ fn compile_body(
         .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
     let expressions = match Expressions::prepare(binder.expressions) {
         Ok(expressions) => expressions,
-        Err(sql_scalar::Error::ProgramLimit) => return Ok(None),
+        Err(scalar::Error::ProgramLimit) => return Ok(None),
         Err(_) => return Err(CompileError::InvalidProgram),
     };
     let handlers: Vec<_> = binder

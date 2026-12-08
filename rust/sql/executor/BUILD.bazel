@@ -3,13 +3,13 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "sql_executor",
+    name = "executor",
     srcs = ["src/execute.rs", "src/gather.rs", "src/lib.rs", "src/nested_loop.rs", "src/retrieval.rs", "src/write.rs"],
     edition = "2021",
     deps = [
         "//rust/retrieval/fulltext",
         "//rust/shared/row-data:row_data",
         "//rust/sql/physical-plan:physical_plan",
-        "//rust/sql/expr:sql_scalar",
+        "//rust/sql/expr:scalar",
     ],
 )

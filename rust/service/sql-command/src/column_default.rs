@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use sql_parser::{
+use parser::{
     decode_binary_literal, default_arguments, default_expression, default_literal, default_source,
     BinaryNotation, DefaultArguments, DefaultForm, LiteralKind, Node, Span,
 };

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::ddl_wait::DdlTaskId;
-use sql_parser::{Node, TableCopyKind, TableCopySyntax};
+use parser::{Node, TableCopyKind, TableCopySyntax};
 
 pub struct TableName {
     pub database: Box<[u8]>,

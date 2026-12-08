@@ -1,19 +1,19 @@
 [package]
-name = "sql-binding"
+name = "binding"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [dependencies]
 catalog-metadata = { path = "../../catalog/metadata" }
-sql-logical-plan = { path = "../logical-plan" }
+logical-plan = { path = "../logical-plan" }
 json = { path = "../../libraries/json" }
 logger = { path = "../../runtime/logger" }
 cxx = "=1.0.202"
-sql-parser = { path = "../parser" }
+parser = { path = "../parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
-sql-scalar = { path = "../expr" }
+scalar = { path = "../expr" }
 sql-types = { path = "../../shared/sql-types" }
 
 [dev-dependencies]
-sql-codegen = { path = "../codegen" }
+codegen = { path = "../codegen" }

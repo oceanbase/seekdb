@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::Node;
+use parser::Node;
 
 #[derive(Clone, Copy)]
 pub struct ParallelHint {
@@ -57,7 +57,7 @@ pub fn effective_degree<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use parser::{ParseMode, SqlMode, StackBounds, parse};
 
     #[test]
     fn trailing_zero_keeps_the_explicit_hint_for_ctas_population() {

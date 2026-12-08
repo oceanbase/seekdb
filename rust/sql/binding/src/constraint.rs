@@ -72,7 +72,7 @@ pub(crate) enum StoredExpression {
 }
 
 pub(crate) fn bind_stored_expression(
-    node: &sql_parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
+    node: &parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
     catalog: &impl BindingCatalog,
 ) -> Option<Expression> {
     let table = table.map(|mut table| {
@@ -108,7 +108,7 @@ pub(crate) fn bind_stored_expression(
 }
 
 fn is_text_expression(expression: &Expression) -> bool {
-    use sql_parser::expression::StringEditFunction::{Left, Right, Substring};
+    use parser::expression::StringEditFunction::{Left, Right, Substring};
 
     match expression {
         Expression::Null => true,

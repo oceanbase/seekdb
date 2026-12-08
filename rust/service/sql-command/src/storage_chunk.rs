@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{LiteralKind, Node, NodeKind};
+use parser::{LiteralKind, Node, NodeKind};
 
 const KIB: u64 = 1024;
 

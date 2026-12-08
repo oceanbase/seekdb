@@ -14,7 +14,7 @@
 
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::storage_chunk::{self, Limits};
-use sql_parser::{Node, NodeKind};
+use parser::{Node, NodeKind};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {

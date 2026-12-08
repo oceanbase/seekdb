@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{
+use parser::{
     FrameBound, FrameUnit, LiteralKind, Node,
     expression::{FrameEndpoint, WindowFrame},
 };
@@ -20,7 +20,7 @@ use sql_parser::{
 use crate::scalar::OperandInput;
 use crate::QueryContext;
 
-pub use sql_logical_plan::Frame;
+pub use logical_plan::Frame;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExplicitFrame {
@@ -35,9 +35,9 @@ pub(crate) struct BoundFrame {
     pub offsets: [Option<Box<BoundFrameOffset>>; 2],
 }
 
-pub use sql_logical_plan::BoundFrameOffset;
+pub use logical_plan::BoundFrameOffset;
 
-pub use sql_logical_plan::BoundIntervalUnit;
+pub use logical_plan::BoundIntervalUnit;
 
 pub(crate) struct FrameInput<'sql> {
     pub shape: ExplicitFrame,

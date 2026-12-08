@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::Address;
-use sql_scalar::{NodeId, Value};
+use scalar::{NodeId, Value};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,7 +151,7 @@ impl SignalOperands {
     pub(crate) fn condition(
         &self,
         caught: Option<&Condition>,
-        eval: impl Fn(NodeId) -> Result<Value, sql_scalar::Error>,
+        eval: impl Fn(NodeId) -> Result<Value, scalar::Error>,
     ) -> Result<Condition, crate::Fault> {
         use crate::Fault;
 
@@ -298,8 +298,8 @@ fn scientific_operand(value: f64) -> String {
     format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
 }
 
-pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str, String)> {
-    use sql_scalar::Error;
+pub(crate) fn scalar_overflow(error: scalar::Error) -> Option<(&'static str, String)> {
+    use scalar::Error;
     let (ty, operands) = match error {
         Error::Overflow { operation, left, right } => {
             let operator = operation.sql_operator();
@@ -322,7 +322,7 @@ pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str,
         Error::FloatingOverflow { operation, single_precision, left_bits, right_bits } => {
             let ty = match (single_precision, operation) {
                 (false, _) => "DOUBLE",
-                (true, sql_scalar::FloatingOperation::Div) => "BINARY_FLOAT",
+                (true, scalar::FloatingOperation::Div) => "BINARY_FLOAT",
                 (true, _) => "FLOAT",
             };
             let left = scientific_operand(f64::from_bits(left_bits));
@@ -334,8 +334,8 @@ pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str,
     Some((ty, format!("'({operands})'")))
 }
 
-pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
-    use sql_scalar::Error;
+pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
+    use scalar::Error;
     let (mysql_errno, sqlstate, message) = match error {
         Error::Overflow { .. }
         | Error::UnsignedOverflow { .. }
@@ -366,7 +366,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         Error::NegationOverflow | Error::BitDivisionOutOfRange => {
             (1690, *b"22003", Box::from(&b"value is out of range"[..]))
         }
-        Error::Decimal(sql_scalar::DecimalError::FloatingSourceOutOfRange) => (
+        Error::Decimal(scalar::DecimalError::FloatingSourceOutOfRange) => (
             1264,
             *b"22003",
             Box::from(&b"Result value was out of range when casting varchar to number"[..]),
@@ -375,7 +375,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         | Error::UnsignedOutOfRange { .. }
         | Error::IntegerDomainOutOfRange
         | Error::FloatOutOfRange
-        | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
+        | Error::Decimal(scalar::DecimalError::OutOfRange) => {
             (1264, *b"22003", Box::from(&b"Out of range value for column"[..]))
         }
         _ => return None,

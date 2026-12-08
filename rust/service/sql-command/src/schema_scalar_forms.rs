@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::ffi::{PartitionOp as Op, PartitionProgramStatus as Error, PartitionStep, SchemaCastType};
-use sql_parser::expression::{self, CastTarget, StringCastKind, TemporalCastKind};
-use sql_parser::{Node, NodeKind};
+use parser::expression::{self, CastTarget, StringCastKind, TemporalCastKind};
+use parser::{Node, NodeKind};
 use sql_types::IntegerType;
 
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {

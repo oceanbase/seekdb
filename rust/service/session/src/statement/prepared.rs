@@ -14,7 +14,7 @@
 
 //! Binding for a single prepared primary-key equality.
 
-use sql_parser::{Node, Parsed};
+use parser::{Node, Parsed};
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
 use crate::native_catalog::{
@@ -45,7 +45,7 @@ pub(crate) fn bind_point_select(
 ) -> Result<PointSelect, PointBindError> {
     use PointBindError::{UnknownColumn, Unsupported};
 
-    let shape = sql_binding::prepared_point(statement).ok_or(Unsupported)?;
+    let shape = binding::prepared_point(statement).ok_or(Unsupported)?;
     let source = shape.source;
     let mut catalog = session.catalog()?;
     let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), Access::Select)?;
@@ -70,7 +70,7 @@ pub(crate) fn bind_point_select(
     let output = crate::native_transaction::storage::logical_layout(&layout.columns)
         .and_then(|row| row.column(1).copied())
         .ok_or(Unsupported)?;
-    let plan = sql_codegen::prepare_point(table, 1, output).map_err(|_| Unsupported)?;
+    let plan = codegen::prepare_point(table, 1, output).map_err(|_| Unsupported)?;
     Ok(PointSelect { plan, column, layout })
 }
 
@@ -80,14 +80,14 @@ fn lookup<'a>(columns: &'a [NativeColumnDefinition], name: &[u8]) -> Option<&'a 
 
 pub(crate) struct BinaryPointEncoder;
 
-impl sql_executor::RowEncoder for BinaryPointEncoder {
+impl executor::RowEncoder for BinaryPointEncoder {
     type Output = crate::native_bridge::ffi::NativePointRow;
     type Error = crate::native_transaction::ExecutionError;
 
     fn encode(
         &mut self,
         _: &row_data::RowLayout,
-        mut values: impl Iterator<Item = Result<row_data::Value, sql_scalar::Error>>,
+        mut values: impl Iterator<Item = Result<row_data::Value, scalar::Error>>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::native_transaction::ExecutionError::InvalidHandle;
         let value = values.next().ok_or(InvalidHandle)??;

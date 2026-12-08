@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{AccountIdentity, AccountNameForm, Node, StandaloneRoutineKind};
+use parser::{AccountIdentity, AccountNameForm, Node, StandaloneRoutineKind};
 
 pub struct RoutineActor {
     pub username: Box<[u8]>,

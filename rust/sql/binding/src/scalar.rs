@@ -21,11 +21,11 @@ use crate::vector::BindVector;
 use std::borrow::Cow;
 
 use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
-use sql_parser::expression::{
+use parser::expression::{
     CastTarget, JsonDocumentFunction, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TemporalCastKind, TrimFunction,
 };
-use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
+use parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -80,7 +80,7 @@ pub(crate) fn name_case_collation(
     }
 }
 
-pub use sql_logical_plan::CastOutput;
+pub use logical_plan::CastOutput;
 
 pub(crate) fn cast_target_collation(
     target: CastTarget,
@@ -160,14 +160,14 @@ pub(crate) enum OperandInput<'sql> {
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
     NullIf(&'sql str, Box<[Self]>),
-    MatchAgainst(sql_parser::FulltextMode, &'sql [Node], Box<Self>),
+    MatchAgainst(parser::FulltextMode, &'sql [Node], Box<Self>),
     ElasticMatch { columns: &'sql [Node], search: Box<Self>, options: Box<Self> },
     MatchScore,
     NumericSigns(Box<Self>, usize),
     ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
     MapCall(crate::MapFunction, Box<[Self]>),
     ArrayCall(crate::ArrayFunction, Box<[Self]>),
-    VectorCall(crate::VectorFunction, sql_parser::VectorMetric, Box<[Self]>),
+    VectorCall(crate::VectorFunction, parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Collate { value: Box<Self>, name: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
@@ -266,14 +266,14 @@ impl<'sql> OperandInput<'sql> {
                     _ => return None,
                 };
                 let (bytes, form) = if literal.kind == LiteralKind::Binary {
-                    (Cow::Owned(sql_parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
+                    (Cow::Owned(parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
                 } else {
                     (Cow::Borrowed(literal.text), LiteralForm::Text)
                 };
                 return text_literal(bytes, collation, utf8, form).map(Self::Constant);
             }
             if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
-                let bytes = sql_parser::decode_binary_literal(literal.text, literal.binary_notation);
+                let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(Expression::Literal(Box::new(crate::BoundLiteral {
                     form: LiteralForm::Hex,
                     ty: ColumnType {
@@ -323,7 +323,7 @@ impl<'sql> OperandInput<'sql> {
             return None;
         }
         if let Some(signs) = node.numeric_signs() {
-            use sql_parser::UnaryOperand;
+            use parser::UnaryOperand;
             let operand = match signs.operand {
                 UnaryOperand::Resolve(operand) => Self::read_nested(operand, context, arithmetic_precision, depth + 1)?,
                 UnaryOperand::MinimumInteger(span) => {
@@ -343,7 +343,7 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::NumericSigns(Box::new(operand), signs.negations));
         }
         if let Some((mode, columns, search)) = node.match_against() {
-            use sql_parser::FulltextMode;
+            use parser::FulltextMode;
             if !matches!(mode, FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase) {
                 return None;
             }
@@ -726,7 +726,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Constant(value) => value.clone(),
             Self::MatchAgainst(mode, columns, search) => {
                 if matches!(location, ColumnScope::From | ColumnScope::NamedWindow)
-                    || (*mode == sql_parser::FulltextMode::Phrase
+                    || (*mode == parser::FulltextMode::Phrase
                         && !matches!(location, ColumnScope::Where | ColumnScope::Having))
                 {
                     return Ok(None);
@@ -1352,13 +1352,13 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
     }))
 }
 
-pub(crate) fn json_query_options(node: &sql_parser::Node) -> [u64; 10] {
-    use sql_parser::{JsonResponse, JsonScalars, JsonWrapper, NodeKind};
+pub(crate) fn json_query_options(node: &parser::Node) -> [u64; 10] {
+    use parser::{JsonResponse, JsonScalars, JsonWrapper, NodeKind};
     if node.kind() == NodeKind::Cast {
         // CAST AS ARRAY uses JSON_QUERY with ASIS, WITHOUT ARRAY WRAPPER, and ERROR ON ERROR.
         return [0, 2, 0, 0, 1, 1, 0, 1, 1, 0];
     }
-    let options = sql_parser::expression::json_options(node);
+    let options = parser::expression::json_options(node);
     let scalars = match options.scalars {
         JsonScalars::Allow => 0,
         JsonScalars::Disallow => 1,
@@ -1396,9 +1396,9 @@ pub(crate) fn json_query_options(node: &sql_parser::Node) -> [u64; 10] {
     ]
 }
 
-pub(crate) fn json_value_options(node: &sql_parser::Node) -> ([u64; 6], bool) {
-    use sql_parser::expression::{json_empty_default, json_error_default, json_options};
-    use sql_parser::{JsonResponse, LiteralKind};
+pub(crate) fn json_value_options(node: &parser::Node) -> ([u64; 6], bool) {
+    use parser::expression::{json_empty_default, json_error_default, json_options};
+    use parser::{JsonResponse, LiteralKind};
     let options = json_options(node);
     let response = |response| match response {
         JsonResponse::Error => 0,
@@ -1406,7 +1406,7 @@ pub(crate) fn json_value_options(node: &sql_parser::Node) -> ([u64; 6], bool) {
         JsonResponse::Default => 2,
         _ => 3,
     };
-    let has_null_default = |response, default: &sql_parser::Node| {
+    let has_null_default = |response, default: &parser::Node| {
         response == JsonResponse::Default
             && default.as_literal().is_some_and(|literal| literal.kind == LiteralKind::Null)
     };
@@ -1421,8 +1421,8 @@ fn returns_json(target: &Node) -> bool {
     if target.kind() != NodeKind::CastType {
         return false;
     }
-    let syntax = sql_parser::expression::type_syntax(target);
-    syntax.name == sql_parser::TypeName::Json && syntax.parameters.is_empty()
+    let syntax = parser::expression::type_syntax(target);
+    syntax.name == parser::TypeName::Json && syntax.parameters.is_empty()
         && !syntax.has_charset && !syntax.has_collation
 }
 
@@ -1434,7 +1434,7 @@ pub(crate) fn json_query_input(node: &Node) -> Option<((CastTarget, &[u8]), &Nod
     if node.kind() != NodeKind::JsonQuery {
         return None;
     }
-    let source = sql_parser::expression::json_query_source(node);
+    let source = parser::expression::json_query_source(node);
     let (target, charset) = json_returning_target(source.target)?;
     let options = json_query_options(node);
     let [_, _, _, _, _, asis, _, _, _, multivalue] = options;
@@ -1460,7 +1460,7 @@ pub(crate) enum JsonValueInput<'sql> {
 }
 
 fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
-    let (target, charset) = sql_parser::expression::scalar_cast_type(syntax)?;
+    let (target, charset) = parser::expression::scalar_cast_type(syntax)?;
     match target {
         CastTarget::Json if returns_json(syntax) => {},
         CastTarget::Integer(_) | CastTarget::Decimal { .. }
@@ -1473,7 +1473,7 @@ fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
 }
 
 pub(crate) fn json_value_input(node: &Node) -> Option<JsonValueInput<'_>> {
-    use sql_parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning};
+    use parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning};
     use JsonValueArgument::{Constant, Sql};
     if node.kind() != NodeKind::JsonValue {
         return None;

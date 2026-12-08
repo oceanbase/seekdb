@@ -29,11 +29,11 @@ fulltext = { path = "../../retrieval/fulltext", features = ["cxx"] }
 fulltext-analysis = { path = "../../retrieval/fulltext-analysis", features = ["cxx"] }
 micro-block = { path = "../../storage/micro-block" }
 fulltext-query = { path = "../../retrieval/fulltext-query" }
-sql-parser = { path = "../../sql/parser" }
+parser = { path = "../../sql/parser" }
 sql-command = { path = "../sql-command" }
-sql-scalar = { path = "../../sql/expr", features = ["cxx"] }
+scalar = { path = "../../sql/expr", features = ["cxx"] }
 pl-runtime = { path = "../../sql/pl-runtime" }
-sql-binding = { path = "../../sql/binding" }
+binding = { path = "../../sql/binding" }
 sql-session = { path = "../session" }
 regex-engine = { path = "../../libraries/regex-engine" }
 xml-parser = { path = "../../libraries/xml-parser" }

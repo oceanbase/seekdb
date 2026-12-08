@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{BinaryOperator, Node};
+use parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
@@ -22,11 +22,11 @@ use crate::{
     QueryContext, ValueRef,
 };
 
-pub use sql_logical_plan::Comparison;
+pub use logical_plan::Comparison;
 
-pub use sql_logical_plan::LogicalOperator;
+pub use logical_plan::LogicalOperator;
 
-pub use sql_logical_plan::Predicate;
+pub use logical_plan::Predicate;
 
 pub(crate) struct ImplicitLikeEscape {
     pub(crate) text: &'static [u8],
@@ -73,7 +73,7 @@ impl BindPredicate for Predicate {
             let escape = literal(text)?;
             if let Some(replacement) = replace_with {
                 pattern = Expression::StringEdit {
-                    function: sql_parser::expression::StringEditFunction::Replace,
+                    function: parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
                     operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
                     ty: None,
@@ -446,7 +446,7 @@ pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 
-pub use sql_logical_plan::same_comparison_type;
+pub use logical_plan::same_comparison_type;
 
 
 fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {

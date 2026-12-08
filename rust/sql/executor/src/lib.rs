@@ -23,7 +23,7 @@ use gather::with_partitions;
 
 use physical_plan::Projection;
 use row_data::{Row, Value};
-use sql_scalar::Error;
+use scalar::Error;
 
 fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized)) -> impl Iterator<Item = Result<Value, Error>> + 'a {
     plan.projection.iter().map(|&column| plan.expressions.evaluate_row(column, row))

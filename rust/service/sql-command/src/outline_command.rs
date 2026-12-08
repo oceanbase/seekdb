@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, OutlineMutation, OutlineSyntaxSource, TableNameSyntax};
+use parser::{Node, OutlineMutation, OutlineSyntaxSource, TableNameSyntax};
 
 pub struct OutlineName {
     pub database: Box<[u8]>,

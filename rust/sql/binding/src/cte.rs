@@ -15,7 +15,7 @@
 use crate::scalar::ExpressionScope;
 use std::{cell::RefCell, collections::HashSet};
 
-use sql_parser::{
+use parser::{
     JoinKind, Node, SetOperator,
     query::{CommonTable, Query, WithClause},
 };

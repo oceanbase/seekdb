@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_logical_plan::{Expression, LogicalOperator, LogicalQuery, Predicate, Source};
+use logical_plan::{Expression, LogicalOperator, LogicalQuery, Predicate, Source};
 
 pub(crate) fn query(query: &mut LogicalQuery<'_>) {
     conditions(&mut query.filter);

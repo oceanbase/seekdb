@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{
+use parser::{
     SetOperator,
     query::{Query, SetQuery},
 };
@@ -262,7 +262,7 @@ pub(crate) fn is_null_output(expression: &Expression) -> bool {
             | Expression::JsonDocument { ty: None, .. }
             | Expression::Coalesce { ty: None, .. }
             | Expression::Truncate { ty: None, .. }
-            | Expression::StringLength { kind: sql_parser::expression::StringLengthKind::Characters, ty: None, .. }
+            | Expression::StringLength { kind: parser::expression::StringLengthKind::Characters, ty: None, .. }
             | Expression::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..

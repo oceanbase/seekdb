@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::Node;
+use parser::Node;
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits8, Bits32, Bits64},
@@ -24,7 +24,7 @@ use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 const COLLECTION_COLLATION: u16 = 46;
 const MAX_COLLECTION_LENGTH: i32 = 536_870_911;
 
-pub use sql_logical_plan::ArrayFunction;
+pub use logical_plan::ArrayFunction;
 
 pub(crate) trait BindArray: Sized {
     fn read(node: &Node) -> Option<(Self, &[Node])>;

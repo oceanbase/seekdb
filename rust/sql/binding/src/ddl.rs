@@ -14,7 +14,7 @@
 
 //! Bind the table and index syntax accepted by the native SQL service.
 
-use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
+use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
 
 #[derive(Debug)]
@@ -59,13 +59,13 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub fn create_table(node: &Node) -> Option<sql_parser::CreateTableSyntax<'_>> {
+pub fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
     let ddl = node.create_table()?;
     validate_table_options(&ddl).ok()?;
     Some(ddl)
 }
 
-fn validate_table_options(ddl: &sql_parser::CreateTableSyntax<'_>) -> Result<(), ColumnError> {
+fn validate_table_options(ddl: &parser::CreateTableSyntax<'_>) -> Result<(), ColumnError> {
     if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
         || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
             Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
@@ -93,13 +93,13 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<Column>, ColumnError> {
         if column.generation != ColumnGeneration::None || column.position != ColumnPosition::None {
             return Err(ColumnError::Unsupported);
         }
-        let [name] = sql_parser::name_parts(column.name) else { return Err(ColumnError::Unsupported); };
+        let [name] = parser::name_parts(column.name) else { return Err(ColumnError::Unsupported); };
         let name = name.as_text();
         if columns.iter().any(|column| catalog_metadata::name_matches(false, &column.name, name)) {
             return Err(ColumnError::Unsupported);
         }
-        let syntax = sql_parser::expression::type_syntax(column.data_type);
-        let (kind, size) = match sql_parser::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+        let syntax = parser::expression::type_syntax(column.data_type);
+        let (kind, size) = match parser::bind_integer_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
             Some(integer) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
@@ -167,7 +167,7 @@ fn native_collation(name: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
     fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {

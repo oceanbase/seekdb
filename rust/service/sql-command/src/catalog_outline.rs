@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{insert_outline_hint, scan_sql, ScanOptions, SqlMode};
+use parser::{insert_outline_hint, scan_sql, ScanOptions, SqlMode};
 
 #[derive(Debug)]
 pub(crate) enum OutlineError {

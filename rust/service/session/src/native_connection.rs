@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
+use parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -28,7 +28,7 @@ use crate::native_bridge::ffi::{
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
 use crate::statement::{ddl, explain, select, write, QueryError};
-use sql_codegen::ProgramError;
+use codegen::ProgramError;
 use crate::statement::prepared::{PointBindError, PointSelect, bind_point_select};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
@@ -120,10 +120,10 @@ impl NativeConnection {
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
     ) -> Reply {
-        let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
+        let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
         let timeout = self.variables.timeout(timeout_us);
-        if let Some(reply) = self.transaction_command(sql_parser::transaction_command(transaction), timeout) {
+        if let Some(reply) = self.transaction_command(parser::transaction_command(transaction), timeout) {
             return reply;
         }
         self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink)
@@ -134,7 +134,7 @@ impl NativeConnection {
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
     ) -> Reply {
-        let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
+        let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
         };
         let root = parsed.root();
@@ -220,7 +220,7 @@ impl NativeConnection {
     pub fn native_prepare(
         &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
     ) -> Reply {
-        let Ok(parsed) = sql_parser::parse(
+        let Ok(parsed) = parser::parse(
             sql, SqlMode::default(), ParseMode::Sql, StackBounds { low, high },
         ) else {
             return reply(Code::Syntax);
@@ -371,7 +371,7 @@ fn point_read(
     let mut reader = crate::native_transaction::ReadStatement::for_prepared_point(
         &mut statement, closed, &plan.layout,
     );
-    let result = sql_executor::execute_point(
+    let result = executor::execute_point(
         &plan.plan, key, &mut reader, &mut crate::statement::prepared::BinaryPointEncoder,
     ).map(|row| {
         if let Some(row) = row {

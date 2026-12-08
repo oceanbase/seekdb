@@ -19,7 +19,7 @@ use crate::foreign_key::ForeignKeyDeclaration;
 use crate::partition_definition::PartitionChange;
 use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
-use sql_parser::{
+use parser::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterTableOptionSyntax, DatabaseOption, ExpressionInfo, ExpressionRootFunction, Node, NodeKind,
     TableIndexSyntax, TableNameSyntax, expression_root_function,
@@ -677,7 +677,7 @@ impl TableAlteration {
 #[cfg(test)]
 mod dependency_tests {
     use super::*;
-    use sql_parser::ColumnReference;
+    use parser::ColumnReference;
 
     struct Catalog {
         bad_builtin: bool,

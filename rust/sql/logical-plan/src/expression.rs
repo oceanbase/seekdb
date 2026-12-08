@@ -14,9 +14,9 @@
 
 use std::borrow::Cow;
 
-use sql_parser::expression::CastTarget;
-use sql_parser::{BinaryOperator, LiteralKind, Node};
-use sql_parser::{FrameBound, FrameIntervalUnit, FrameUnit};
+use parser::expression::CastTarget;
+use parser::{BinaryOperator, LiteralKind, Node};
+use parser::{FrameBound, FrameIntervalUnit, FrameUnit};
 use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
@@ -80,7 +80,7 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     Numeric {
-        function: sql_parser::expression::NumericFunction,
+        function: parser::expression::NumericFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
@@ -105,31 +105,31 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     StringEdit {
-        function: sql_parser::expression::StringEditFunction,
+        function: parser::expression::StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     Trim {
-        function: sql_parser::expression::TrimFunction,
+        function: parser::expression::TrimFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     StringLength {
-        kind: sql_parser::expression::StringLengthKind,
+        kind: parser::expression::StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     StringInteger {
-        function: sql_parser::expression::StringIntegerFunction,
+        function: parser::expression::StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
     JsonDocument {
-        function: sql_parser::expression::JsonDocumentFunction,
+        function: parser::expression::JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
@@ -161,7 +161,7 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     MatchAgainst {
-        mode: sql_parser::FulltextMode,
+        mode: parser::FulltextMode,
         columns: Box<[ValueRef]>,
         search: Box<Expression>,
     },

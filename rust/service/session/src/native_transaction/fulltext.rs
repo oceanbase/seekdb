@@ -17,7 +17,7 @@ use fulltext::bm25::{CorpusStats, DocumentCount};
 use fulltext::ranker::{self, DocId, Posting, Source, Start};
 use physical_plan::FulltextSearch;
 use row_data::Value;
-use sql_executor::FulltextSource;
+use executor::FulltextSource;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 

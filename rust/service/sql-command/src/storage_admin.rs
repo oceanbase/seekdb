@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{FreezeTarget, Node, RoleTransition, TracepointOption};
+use parser::{FreezeTarget, Node, RoleTransition, TracepointOption};
 use std::num::NonZeroU64;
 
 #[derive(Debug)]

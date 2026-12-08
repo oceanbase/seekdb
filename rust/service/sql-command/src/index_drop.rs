@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::table_copy::TableName;
-use sql_parser::{DropIndexSyntax, Node};
+use parser::{DropIndexSyntax, Node};
 
 pub struct DropIndexFacts {
     pub table: TableName,

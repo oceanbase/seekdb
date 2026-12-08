@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_scalar::{NodeId, Program, RowLayout};
+use scalar::{NodeId, Program, RowLayout};
 
 pub enum RowSelection {
     Full,
@@ -46,7 +46,7 @@ pub struct FulltextSearch {
 
 pub enum TableAccess<I> {
     Base(RowSelection),
-    Index { storage: I, value: sql_scalar::Value },
+    Index { storage: I, value: scalar::Value },
     ParallelScan,
     Ann(AnnSearch),
     Fulltext(FulltextSearch),

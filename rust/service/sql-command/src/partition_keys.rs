@@ -569,16 +569,16 @@ pub(crate) enum ExpressionListError<E> {
 pub(crate) trait ExpressionBinder {
     type Error;
 
-    fn resolve(&mut self, node: &sql_parser::Node) -> Result<bool, Self::Error>;
+    fn resolve(&mut self, node: &parser::Node) -> Result<bool, Self::Error>;
     fn retain(&mut self) -> Result<(), Self::Error>;
     fn key_count(&self) -> usize;
     fn keys_equal(&self, left: usize, right: usize) -> bool;
 }
 
 pub(crate) fn bind_expression_list<B: ExpressionBinder>(
-    binder: &mut B, node: &sql_parser::Node, field_limit: usize, check_duplicates: bool,
+    binder: &mut B, node: &parser::Node, field_limit: usize, check_duplicates: bool,
 ) -> Result<(), ExpressionListError<B::Error>> {
-    use sql_parser::NodeKind;
+    use parser::NodeKind;
     use ExpressionListError::*;
 
     let explicit_list = node.kind() == NodeKind::ExprList;
@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn expression_list_validates_width_before_binding_and_duplicates_after_binding() {
-        use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+        use parser::{ParseMode, SqlMode, StackBounds, parse};
 
         #[derive(Default)]
         struct Binder {
@@ -1023,7 +1023,7 @@ mod tests {
         impl ExpressionBinder for Binder {
             type Error = usize;
 
-            fn resolve(&mut self, _: &sql_parser::Node) -> Result<bool, usize> {
+            fn resolve(&mut self, _: &parser::Node) -> Result<bool, usize> {
                 self.resolved += 1;
                 if self.fail_at == Some(self.resolved) { Err(self.resolved) } else { Ok(false) }
             }

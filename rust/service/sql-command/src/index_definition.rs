@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::ddl_parallelism::ParallelHint;
-use sql_parser::{CreateIndexSyntax, IndexColumnSyntax, IndexKind, Node, TableIndexSource, TableIndexSyntax};
+use parser::{CreateIndexSyntax, IndexColumnSyntax, IndexKind, Node, TableIndexSource, TableIndexSyntax};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexFlavor {
@@ -576,7 +576,7 @@ pub(crate) fn materialize_inline_index<M: InlineIndexMaterialization>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[derive(Default)]
     struct IndexWriter {

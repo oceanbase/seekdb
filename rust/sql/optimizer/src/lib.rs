@@ -22,7 +22,7 @@ pub use fulltext::{FulltextIndex, optimize_fulltext};
 pub use ann::{optimize_ann, AnnIndex};
 
 use row_data::Value;
-use sql_logical_plan::{
+use logical_plan::{
     ColumnRef, Comparison, Expression, LiteralForm, LogicalQuery, Predicate, RelationId, Source,
     SourceId, ValueRef,
 };
@@ -55,8 +55,8 @@ pub enum AccessStrategy<I> {
     PrimaryKey(i64),
     Index { storage: I, value: Value },
     ParallelScan,
-    Ann { index: AnnIndex, order: sql_logical_plan::AnnOrder, output: u64 },
-    Fulltext { index: FulltextIndex, matched: sql_logical_plan::FulltextMatch, output: u64 },
+    Ann { index: AnnIndex, order: logical_plan::AnnOrder, output: u64 },
+    Fulltext { index: FulltextIndex, matched: logical_plan::FulltextMatch, output: u64 },
 }
 
 /// Catalog and storage facts for selecting one access path on an authorized table.
@@ -224,7 +224,7 @@ pub fn optimize_join<I, E: From<Unsupported>>(
     };
     if !matches!(
         *kind,
-        sql_logical_plan::JoinKind::Inner | sql_logical_plan::JoinKind::Straight
+        logical_plan::JoinKind::Inner | logical_plan::JoinKind::Straight
     ) || !matches!(query.sources.get(*left), Some(Source::Table(RelationId(0))))
         || !matches!(
             query.sources.get(*right),
@@ -267,7 +267,7 @@ pub fn optimize_join<I, E: From<Unsupported>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_logical_plan::{SourceId, Sources};
+    use logical_plan::{SourceId, Sources};
     use sql_types::{IntegerType, IntegerWidth};
 
     #[test]

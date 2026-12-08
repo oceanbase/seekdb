@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::Node;
+use parser::Node;
 
 
 pub enum ParameterLookup {
@@ -22,13 +22,13 @@ pub enum ParameterLookup {
     Unsupported,
 }
 
-pub use sql_logical_plan::ParameterType;
+pub use logical_plan::ParameterType;
 
-pub use sql_logical_plan::BoundParameter;
+pub use logical_plan::BoundParameter;
 
 pub trait ParameterFacts {
     fn parameter(&self, index: usize) -> ParameterLookup;
     fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate>;
 }
 
-pub use sql_logical_plan::ProjectionTemplate;
+pub use logical_plan::ProjectionTemplate;

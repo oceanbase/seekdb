@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use config::config;
-use sql_parser::TableOrganization;
+use parser::TableOrganization;
 
 use crate::scalar_table_option::compressor_name;
 

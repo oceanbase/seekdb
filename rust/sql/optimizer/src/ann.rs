@@ -14,7 +14,7 @@
 
 //! Select a compatible vector index for a bound approximate ordering.
 
-use sql_logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
+use logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 

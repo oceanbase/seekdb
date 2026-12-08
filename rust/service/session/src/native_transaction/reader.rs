@@ -22,7 +22,7 @@ use table_scan::{IndexKey, IndexRange, Scan, ScanRequest};
 use crate::native_catalog::{Access, Table};
 use cxx::UniquePtr;
 use row_data::{Row, RowLayout, Value, ValueRef};
-use sql_executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
+use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_logical_plan::{Expression, FulltextMatch, LiteralForm, Predicate, ValueRef};
-use sql_parser::FulltextMode;
+use logical_plan::{Expression, FulltextMatch, LiteralForm, Predicate, ValueRef};
+use parser::FulltextMode;
 
 pub(crate) fn consume_match(filter: &mut Vec<Predicate>) -> Option<FulltextMatch> {
     let [Predicate::Truth(Expression::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =

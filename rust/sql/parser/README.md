@@ -12,7 +12,7 @@ Rust 调用方通过 `parse` 获取 `Result<Parsed, ParseFailure>`。成功时�
 `Parsed::root` 读取语法树，失败时通过 `ParseFailure::diagnostic` 读取源码范围和预期语法。
 
 ```sh
-cargo test -p sql-parser
+cargo test -p parser
 ```
 
 TODO：对照历史 Bison/Flex 规则审计语法覆盖，并补充组合差分验证。

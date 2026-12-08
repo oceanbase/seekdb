@@ -500,7 +500,7 @@ impl TemporalConverter for RuntimeTemporalConverter {
 
 fn assign_smallint(input: u64, input_unsigned: bool, target_unsigned: bool) -> ffi::SmallintAssignmentResult {
     use ffi::SmallintAssignmentStatus as Status;
-    use sql_scalar::{OverflowPolicy, Value, cast_integer};
+    use scalar::{OverflowPolicy, Value, cast_integer};
 
     let input = if input_unsigned { Value::Unsigned(input) } else { Value::Signed(input as i64) };
     let target = if target_unsigned { Unsigned(Bits16) } else { Signed(Bits16) };

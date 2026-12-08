@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{AccountPrincipal, Node};
+use parser::{AccountPrincipal, Node};
 
 pub(crate) const DEFAULT_HOST: &[u8] = b"%";
 

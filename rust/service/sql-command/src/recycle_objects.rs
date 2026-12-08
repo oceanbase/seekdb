@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::table_copy::TableName;
-use sql_parser::{Node, RecycleObjectSyntax, TableNameSyntax};
+use parser::{Node, RecycleObjectSyntax, TableNameSyntax};
 
 #[derive(Clone, Copy)]
 pub enum RecycledType {

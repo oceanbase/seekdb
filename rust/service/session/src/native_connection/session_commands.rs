@@ -14,13 +14,13 @@
 
 use super::{execution_error, reply, variable_error, Code, NativeConnection, NativeTextResult, Reply};
 use super::transactions::commit_open_connection;
-use sql_parser::{Node, NodeKind};
+use parser::{Node, NodeKind};
 
 impl NativeConnection {
     pub(super) fn session_command(
         &mut self, root: &Node, sql: &[u8], out: &mut NativeTextResult,
     ) -> Option<Reply> {
-        if let Some((charset, collation)) = sql_parser::set_names(root) {
+        if let Some((charset, collation)) = parser::set_names(root) {
             // Admission pins the native connection's UTF-8 profile. Only a
             // declaration of that same profile is supported here.
             return Some(if charset.eq_ignore_ascii_case(b"utf8mb4")

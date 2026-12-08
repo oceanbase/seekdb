@@ -34,7 +34,7 @@ pub trait CatalogSnapshot {
     }
 
     /// Translates the source request against this snapshot. Unsupported inputs can use the host resolver.
-    fn generate_hybrid_query(&self, _source: &sql_parser::Node) -> Option<Vec<u8>> {
+    fn generate_hybrid_query(&self, _source: &parser::Node) -> Option<Vec<u8>> {
         None
     }
 

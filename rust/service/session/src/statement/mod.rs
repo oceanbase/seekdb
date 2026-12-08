@@ -25,7 +25,7 @@ mod output;
 mod single_table;
 
 use crate::native_catalog::CatalogError;
-use sql_codegen::ProgramError;
+use codegen::ProgramError;
 
 pub(crate) enum QueryError {
     Unsupported,
@@ -43,6 +43,6 @@ impl From<ProgramError> for QueryError {
     fn from(error: ProgramError) -> Self { Self::Program(error) }
 }
 
-impl From<sql_optimizer::Unsupported> for QueryError {
-    fn from(_: sql_optimizer::Unsupported) -> Self { Self::Unsupported }
+impl From<optimizer::Unsupported> for QueryError {
+    fn from(_: optimizer::Unsupported) -> Self { Self::Unsupported }
 }

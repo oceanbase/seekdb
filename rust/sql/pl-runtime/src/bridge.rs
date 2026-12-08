@@ -15,7 +15,7 @@
 use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
-use sql_scalar::{
+use scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType, FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy,
     SqlCollation, Temporal, TextCollation, TextType, Truth, Value,
@@ -873,7 +873,7 @@ impl ffi::Scalar {
                 } else {
                     DecimalDisplay::Inferred
                 };
-                Value::Decimal(Arc::new(sql_scalar::Decimal::from_sql_text(&self.bytes).ok()?.with_display(display)))
+                Value::Decimal(Arc::new(scalar::Decimal::from_sql_text(&self.bytes).ok()?.with_display(display)))
             }
             _ => return None,
         })
@@ -1316,7 +1316,7 @@ struct PreparedRoutine(Option<Arc<Program>>);
 fn call_output_fits(width: u8, target_signed: bool, value: &Value) -> bool {
     IntegerWidth::from_bits(width).is_some_and(|width| {
         let target = if target_signed { IntegerType::Signed(width) } else { IntegerType::Unsigned(width) };
-        sql_scalar::cast_integer(target, value, OverflowPolicy::Error).is_ok()
+        scalar::cast_integer(target, value, OverflowPolicy::Error).is_ok()
     })
 }
 
@@ -1348,7 +1348,7 @@ fn prepare(
             .iter()
             .map(|spec| expression(spec, slots))
             .collect::<Option<_>>()?;
-        let expressions = sql_scalar::Program::prepare(nodes).ok()?;
+        let expressions = scalar::Program::prepare(nodes).ok()?;
         let instructions = statements
             .iter()
             .map(|spec| instruction(spec, signals, raised_conditions))
@@ -1539,11 +1539,11 @@ impl From<Event> for ffi::StepResult {
                 result
             }
             Event::Complete(Err(Fault::Scalar(error @ (
-                sql_scalar::Error::Overflow { .. }
-                | sql_scalar::Error::UnsignedOverflow { .. }
-                | sql_scalar::Error::SignedSubtractOverflow { .. }
-                | sql_scalar::Error::MixedIntegerOverflow { .. }
-                | sql_scalar::Error::FloatingOverflow { .. }
+                scalar::Error::Overflow { .. }
+                | scalar::Error::UnsignedOverflow { .. }
+                | scalar::Error::SignedSubtractOverflow { .. }
+                | scalar::Error::MixedIntegerOverflow { .. }
+                | scalar::Error::FloatingOverflow { .. }
             )))) => {
                 let (ty, expression) = crate::conditions::scalar_overflow(error)
                     .expect("arithmetic overflow has an expression");
@@ -1557,38 +1557,38 @@ impl From<Event> for ffi::StepResult {
                     ..Self::new(Kind::Overflow)
                 }
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::InvalidTemporal))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::InvalidTemporal))) => {
                 Self::new(Kind::InvalidTemporal)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::UnexpectedTimeZoneTransition))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::UnexpectedTimeZoneTransition))) => {
                 Self::new(Kind::UnexpectedTimeZoneTransition)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::ValueTooLong))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::ValueTooLong))) => {
                 Self::new(Kind::ValueTooLong)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
+            Event::Complete(Err(Fault::Scalar(scalar::Error::DataTruncated))) => {
                 Self::new(Kind::DataTruncated)
             }
             Event::Complete(Err(Fault::Scalar(
-                sql_scalar::Error::NegationOverflow | sql_scalar::Error::BitDivisionOutOfRange,
+                scalar::Error::NegationOverflow | scalar::Error::BitDivisionOutOfRange,
             ))) => {
                 Self::new(Kind::ArithmeticOutOfRange)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Decimal(
-                sql_scalar::DecimalError::FloatingSourceOutOfRange,
+            Event::Complete(Err(Fault::Scalar(scalar::Error::Decimal(
+                scalar::DecimalError::FloatingSourceOutOfRange,
             )))) => Self::new(Kind::NumericOverflow),
             Event::Complete(Err(Fault::Scalar(
-                sql_scalar::Error::SignedOutOfRange { .. }
-                | sql_scalar::Error::UnsignedOutOfRange { .. }
-                | sql_scalar::Error::IntegerDomainOutOfRange
-                | sql_scalar::Error::FloatOutOfRange
-                | sql_scalar::Error::Decimal(sql_scalar::DecimalError::OutOfRange),
+                scalar::Error::SignedOutOfRange { .. }
+                | scalar::Error::UnsignedOutOfRange { .. }
+                | scalar::Error::IntegerDomainOutOfRange
+                | scalar::Error::FloatOutOfRange
+                | scalar::Error::Decimal(scalar::DecimalError::OutOfRange),
             ))) => {
                 Self::new(Kind::ValueOutOfRange)
             }
@@ -1618,7 +1618,7 @@ impl From<Event> for ffi::StepResult {
 fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> ffi::StepResult {
     runtime.step_with_context(
         FrameId(frame), budget,
-        sql_scalar::TemporalContext { time_zone: None, statement_timestamp: Some(statement_timestamp) },
+        scalar::TemporalContext { time_zone: None, statement_timestamp: Some(statement_timestamp) },
     )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
@@ -1649,7 +1649,7 @@ fn step_with_time_zone(
 ) -> ffi::StepResult {
     runtime.step_with_context(
         FrameId(frame), budget,
-        sql_scalar::TemporalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
+        scalar::TemporalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
     )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
@@ -1669,10 +1669,10 @@ fn evaluate_call_argument_with_time_zone(
 
 fn evaluate_ordered_argument(
     runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
-    time_zone: Option<&dyn sql_scalar::TimestampTimeZone>,
+    time_zone: Option<&dyn scalar::TimestampTimeZone>,
 ) -> ffi::StepResult {
     let request = RequestId { frame: FrameId(frame), ordinal };
-    let context = sql_scalar::TemporalContext { time_zone, statement_timestamp: Some(statement_timestamp) };
+    let context = scalar::TemporalContext { time_zone, statement_timestamp: Some(statement_timestamp) };
     match runtime.evaluate_call_argument(request, index, context) {
         Ok(Ok(value)) => ffi::StepResult {
             returned: value.into(),
@@ -1770,7 +1770,7 @@ fn cancel(runtime: &mut Runtime, frame: u64) -> ffi::StepResult {
 
 fn read_stored_trigger(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> ffi::StoredTriggerText {
     use ffi::StoredTextStatus as Status;
-    let sql = &sql[..sql_parser::normalized_sql_length(sql)];
+    let sql = &sql[..parser::normalized_sql_length(sql)];
     let mut result = ffi::StoredTriggerText {
         status: Status::Empty,
         table_start: 0,
@@ -1785,7 +1785,7 @@ fn read_stored_trigger(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Store
         return result;
     }
     let (mode, bounds) = stored_parse_options(mode, bounds);
-    match sql_parser::parse(sql, mode, sql_parser::ParseMode::Trigger, bounds) {
+    match parser::parse(sql, mode, parser::ParseMode::Trigger, bounds) {
         Ok(parsed) => {
             let source = parsed.expanded_sql();
             result.source.extend_from_slice(if source.is_empty() { sql } else { source });
@@ -1806,7 +1806,7 @@ fn read_stored_trigger(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Store
             if result.source.is_empty() {
                 result.source.extend_from_slice(sql);
             }
-            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit {
+            result.status = if error.kind == parser::ParseErrorKind::StackLimit {
                 Status::StackLimit
             } else {
                 Status::Invalid
@@ -1816,15 +1816,15 @@ fn read_stored_trigger(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Store
     result
 }
 
-fn stored_parse_options(mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> (sql_parser::SqlMode, sql_parser::StackBounds) {
-    let mode = sql_parser::SqlMode {
+fn stored_parse_options(mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> (parser::SqlMode, parser::StackBounds) {
+    let mode = parser::SqlMode {
         ansi_quotes: mode.ansi_quotes,
         no_backslash_escapes: mode.no_backslash_escapes,
         pipes_as_concat: mode.pipes_as_concat,
         high_not_precedence: mode.high_not_precedence,
         real_as_float: mode.real_as_float,
     };
-    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let bounds = parser::StackBounds { low: bounds.low, high: bounds.high };
     (mode, bounds)
 }
 
@@ -1839,7 +1839,7 @@ fn read_routine_display(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Stor
             error_start: 0, error_end: 0, error_source: Vec::new(),
         },
         Err(error) => ffi::RoutineDisplayText {
-            status: if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Invalid },
+            status: if error.kind == parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Invalid },
             has_parameters: false, is_function: false, enum_members: Vec::new(),
             parameters: Vec::new(), body: Vec::new(), geometry: 31,
             error_start: error.diagnostic.span.start, error_end: error.diagnostic.span.end,
@@ -1851,9 +1851,9 @@ fn read_routine_display(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::Stor
 
 fn validate_statistics_method(sql: &[u8], mode: ffi::StoredTextMode, bounds: ffi::StoredStackBounds) -> ffi::StoredTextStatus {
     let (mode, bounds) = stored_parse_options(mode, bounds);
-    match sql_parser::parse(&sql[..sql_parser::normalized_sql_length(sql)], mode, sql_parser::ParseMode::Statistics, bounds) {
+    match parser::parse(&sql[..parser::normalized_sql_length(sql)], mode, parser::ParseMode::Statistics, bounds) {
         Ok(_) => ffi::StoredTextStatus::Ok,
-        Err(error) if error.kind == sql_parser::ParseErrorKind::StackLimit => ffi::StoredTextStatus::StackLimit,
+        Err(error) if error.kind == parser::ParseErrorKind::StackLimit => ffi::StoredTextStatus::StackLimit,
         Err(_) => ffi::StoredTextStatus::Invalid,
     }
 }

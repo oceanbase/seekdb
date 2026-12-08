@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::routine_mutation::RoutineName;
-use sql_parser::{Node, PackageAction, PackagePart};
+use parser::{Node, PackageAction, PackagePart};
 
 pub trait PackageCatalog {
     type Error;

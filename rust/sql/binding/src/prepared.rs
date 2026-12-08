@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{query::NamedTable, BinaryOperator, LiteralKind, Node, Parsed};
+use parser::{query::NamedTable, BinaryOperator, LiteralKind, Node, Parsed};
 
 /// Names from the supported single-parameter prepared SELECT shape.
 pub struct PreparedPoint<'a> {

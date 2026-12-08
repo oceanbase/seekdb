@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{
+use parser::{
     query::{Limit, NullPlacement, SortDirection, SortKey},
     LiteralKind, NodeKind,
 };
@@ -27,11 +27,11 @@ pub enum OrderParameter {
     Constant,
 }
 
-pub use sql_logical_plan::BoundOrder;
+pub use logical_plan::BoundOrder;
 
-pub use sql_logical_plan::BoundLimit;
+pub use logical_plan::BoundLimit;
 
-pub use sql_logical_plan::LimitValue;
+pub use logical_plan::LimitValue;
 
 pub struct BoundTail {
     pub order: Vec<BoundOrder>,
@@ -115,7 +115,7 @@ impl<'sql> TailInput<'sql> {
             if scope == TailScope::Write && limit.offset.is_some() {
                 return None;
             }
-            let operand = |node: &'sql sql_parser::Node| {
+            let operand = |node: &'sql parser::Node| {
                 matches!(
                     node.kind(),
                     NodeKind::Int | NodeKind::Uint | NodeKind::Parameter

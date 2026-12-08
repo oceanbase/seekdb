@@ -15,8 +15,8 @@
 use crate::scalar::ExpressionScope;
 use crate::aggregate::BindAggregate;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
-use sql_parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
-use sql_parser::{expression::WindowSpec, query::SortDirection};
+use parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
+use parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
@@ -30,7 +30,7 @@ use crate::{
     ValueRef,
 };
 
-pub use sql_logical_plan::WindowFunction;
+pub use logical_plan::WindowFunction;
 
 pub(crate) trait BindWindow: Sized {
     fn accepts_arguments(self, count: usize) -> bool;
@@ -61,9 +61,9 @@ impl BindWindow for WindowFunction {
     }
 }
 
-pub use sql_logical_plan::Window;
+pub use logical_plan::Window;
 
-pub use sql_logical_plan::BoundWindowSpec;
+pub use logical_plan::BoundWindowSpec;
 
 #[derive(Debug)]
 pub enum WindowError {
@@ -613,7 +613,7 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
                 collect(&arithmetic.right, columns);
             }
             Expression::Bitwise { operands, .. } | Expression::Round { operands, .. } | Expression::IfNull { operands, .. } | Expression::Coalesce { operands, .. } | Expression::NullIf { operands, .. }
-            | Expression::StringEdit { function: sql_parser::expression::StringEditFunction::Substring, operands, .. }
+            | Expression::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
             | Expression::ArrayCall { operands, .. }
             | Expression::MapCall { operands, .. }
             | Expression::ArrayLambda { operands, .. }

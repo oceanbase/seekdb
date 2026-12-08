@@ -14,8 +14,8 @@
 
 use crate::scalar::ExpressionScope;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
-use sql_parser::{AggregateQuantifier, Node, NodeKind};
-use sql_parser::query::{NullPlacement, SortDirection};
+use parser::{AggregateQuantifier, Node, NodeKind};
+use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
@@ -24,7 +24,7 @@ use crate::{
     QueryContext,
 };
 
-pub use sql_logical_plan::AggregateFunction;
+pub use logical_plan::AggregateFunction;
 
 pub(crate) trait BindAggregate: Sized {
     fn is_statistical(self) -> bool;
@@ -46,7 +46,7 @@ impl BindAggregate for AggregateFunction {
     }
 }
 
-pub use sql_logical_plan::Aggregate;
+pub use logical_plan::Aggregate;
 
 pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{
+use parser::{
     BinaryNotation, ExternalFormatKind, FileOptionKind, FileOutputDefinition, IntoKind,
     LiteralKind, LoadFormatKind, Node, NodeKind, ParameterEffects, decode_binary_literal,
     external_format_option, file_option, load_format_option,
@@ -241,7 +241,7 @@ pub fn bind_file<'sql>(
     Some(output)
 }
 
-pub(crate) fn file_literal_bytes(literal: &sql_parser::ExpressionLiteral<'_>) -> Vec<u8> {
+pub(crate) fn file_literal_bytes(literal: &parser::ExpressionLiteral<'_>) -> Vec<u8> {
     if literal.binary_notation == BinaryNotation::None {
         literal.text.to_vec()
     } else {

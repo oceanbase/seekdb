@@ -22,8 +22,8 @@ use physical_plan::{
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use sql_logical_plan::{Expression, LogicalQuery, Predicate};
-use sql_optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
+use logical_plan::{Expression, LogicalQuery, Predicate};
+use optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{
     BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType,
@@ -32,7 +32,7 @@ use sql_types::{
 
 pub struct GeneratedQuery<'sql, T, I> {
     pub root: PhysicalQuery<T, I>,
-    pub projection: Vec<sql_logical_plan::OutputColumn<'sql>>,
+    pub projection: Vec<logical_plan::OutputColumn<'sql>>,
 }
 
 pub fn generate<'sql, T, I, const N: usize>(
@@ -40,7 +40,7 @@ pub fn generate<'sql, T, I, const N: usize>(
     inputs: [(T, &[u64]); N],
 ) -> Result<GeneratedQuery<'sql, T, I>, ProgramError> {
     let mut inputs = inputs.map(Some);
-    let mut take_input = |sql_logical_plan::RelationId(relation)| {
+    let mut take_input = |logical_plan::RelationId(relation)| {
         inputs
             .get_mut(relation)
             .and_then(Option::take)
@@ -101,7 +101,7 @@ pub fn generate<'sql, T, I, const N: usize>(
                 outer_slot,
                 index,
             };
-            let Some(sql_logical_plan::Source::Join { conditions, .. }) =
+            let Some(logical_plan::Source::Join { conditions, .. }) =
                 plan.query.sources.get(conditions)
             else {
                 return Err(ProgramError::Unsupported);
@@ -205,7 +205,7 @@ pub fn prepare_point<T>(
     payload_slot: usize,
     column: ColumnDesc,
 ) -> Result<physical_plan::PreparedPoint<T>, ProgramError> {
-    let expressions = sql_scalar::Program::prepare(vec![sql_scalar::Node::Input(payload_slot)])?;
+    let expressions = scalar::Program::prepare(vec![scalar::Node::Input(payload_slot)])?;
     Ok(physical_plan::PreparedPoint {
         table,
         project: Projection {

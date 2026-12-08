@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{ForeignKeySyntax, ReferenceAction, ReferenceEvent, TableNameSyntax};
+use parser::{ForeignKeySyntax, ReferenceAction, ReferenceEvent, TableNameSyntax};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NameReservation {

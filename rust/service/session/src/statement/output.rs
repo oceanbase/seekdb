@@ -39,11 +39,11 @@ pub(crate) fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), Qu
 
 pub(crate) struct TextEncoder(pub(crate) usize);
 
-impl sql_executor::RowEncoder for TextEncoder {
+impl executor::RowEncoder for TextEncoder {
     type Output = NativeTextRow;
     type Error = ExecutionError;
 
-    fn encode(&mut self, layout: &row_data::RowLayout, values: impl Iterator<Item = Result<Value, sql_scalar::Error>>)
+    fn encode(&mut self, layout: &row_data::RowLayout, values: impl Iterator<Item = Result<Value, scalar::Error>>)
         -> Result<NativeTextRow, ExecutionError>
     {
         let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * layout.len();

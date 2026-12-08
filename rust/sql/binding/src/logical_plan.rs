@@ -22,8 +22,8 @@ use crate::{
     Expression, OutputTarget, PartitionSelection, Predicate, QueryLock, SelectOptions, ValueRef,
 };
 
-pub type Source = sql_logical_plan::Source<Predicate>;
-pub type Sources = sql_logical_plan::Sources<Predicate>;
+pub type Source = logical_plan::Source<Predicate>;
+pub type Sources = logical_plan::Sources<Predicate>;
 
 pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),
@@ -110,8 +110,8 @@ pub struct BoundTable<'sql> {
     pub(crate) partitions: Option<Box<PartitionSelection>>,
 }
 
-pub use sql_logical_plan::OutputColumn;
+pub use logical_plan::OutputColumn;
 
-pub use sql_logical_plan::ConcatSyntax;
+pub use logical_plan::ConcatSyntax;
 
-pub use sql_logical_plan::BitwiseOperator;
+pub use logical_plan::BitwiseOperator;

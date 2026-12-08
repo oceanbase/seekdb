@@ -15,7 +15,7 @@
 use crate::scalar::ExpressionScope;
 use std::cell::RefCell;
 
-use sql_parser::{
+use parser::{
     query::{Grouping, NullPlacement, SortDirection, SortKey},
     LiteralKind, Node,
 };

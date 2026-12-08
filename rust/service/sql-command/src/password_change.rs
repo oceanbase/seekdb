@@ -14,7 +14,7 @@
 
 use crate::account_lock::Account;
 use crate::user_creation::{ConnectionLimits, LimitKind, TlsPolicy};
-use sql_parser::{Node, TlsField, TlsMode};
+use parser::{Node, TlsField, TlsMode};
 
 pub trait PasswordCatalog {
     type Error;

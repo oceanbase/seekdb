@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
+use logical_plan::{Expression, LogicalQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::{column::ScalarType, IntegerType};
 
 use crate::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};

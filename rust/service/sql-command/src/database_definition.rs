@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{DatabaseDefinitionSyntax, DatabaseOption, Span};
+use parser::{DatabaseDefinitionSyntax, DatabaseOption, Span};
 
 #[derive(Clone, Copy)]
 pub enum EncodingKind {

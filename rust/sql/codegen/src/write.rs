@@ -16,7 +16,7 @@ use physical_plan::{
     write::{Assignment, PhysicalWrite, WriteOperation, WriteRows},
     RowSelection,
 };
-use sql_logical_plan::{AssignmentValue, Expression, LogicalWrite};
+use logical_plan::{AssignmentValue, Expression, LogicalWrite};
 use sql_types::SqlType;
 
 use crate::{Lowering, ProgramError};
@@ -82,10 +82,10 @@ pub fn generate_write(
 
 fn select_rows(
     lowering: &mut Lowering<'_>,
-    filter: &[sql_logical_plan::Predicate],
+    filter: &[logical_plan::Predicate],
     primary_key: Option<u64>,
 ) -> Result<WriteRows, ProgramError> {
-    let selection = sql_optimizer::primary_key_lookup(filter, primary_key)
+    let selection = optimizer::primary_key_lookup(filter, primary_key)
         .map_or(RowSelection::Full, RowSelection::PrimaryKey);
     let condition = filter
         .iter()
@@ -100,7 +100,7 @@ fn select_rows(
 fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
-    assignment: sql_logical_plan::Assignment,
+    assignment: logical_plan::Assignment,
 ) -> Result<Assignment, ProgramError> {
     let slot = columns
         .iter()

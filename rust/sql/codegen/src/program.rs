@@ -16,12 +16,12 @@
 
 use std::sync::Arc;
 
-use sql_scalar::{
+use scalar::{
     BinaryOp, Comparison, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value,
 };
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
-use sql_logical_plan::{
+use logical_plan::{
     ArithmeticOperator, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };
@@ -30,11 +30,11 @@ use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 #[derive(Debug)]
 pub enum ProgramError {
     Unsupported,
-    Evaluation(sql_scalar::Error),
+    Evaluation(scalar::Error),
 }
 
-impl From<sql_scalar::Error> for ProgramError {
-    fn from(value: sql_scalar::Error) -> Self {
+impl From<scalar::Error> for ProgramError {
+    fn from(value: scalar::Error) -> Self {
         Self::Evaluation(value)
     }
 }

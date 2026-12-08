@@ -13,7 +13,7 @@
 // limitations under the License.
 
 pub(crate) fn format_schema_identifier(ident: &[u8], quote: bool, ansi_quotes: bool) -> Vec<u8> {
-    if !quote && !sql_parser::identifier_requires_quotes(ident) {
+    if !quote && !parser::identifier_requires_quotes(ident) {
         return ident.to_vec();
     }
     let mut text = Vec::with_capacity(ident.len() + 2);

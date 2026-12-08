@@ -15,9 +15,9 @@
 //! Adapt authorized catalog columns to the Rust binder.
 
 use catalog_metadata::{self as catalog, ColumnType, ColumnVisibility, RelationLookup, TableName};
-use sql_binding::{catalog::CatalogSnapshot, BindError, ParameterFacts, ParameterLookup, ProjectionTemplate};
-use sql_binding::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
-use sql_parser::Node;
+use binding::{catalog::CatalogSnapshot, BindError, ParameterFacts, ParameterLookup, ProjectionTemplate};
+use binding::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
+use parser::Node;
 use sql_types::IntegerType;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};

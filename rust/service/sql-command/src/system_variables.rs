@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{GlobalAssignmentScope, GlobalVariableSyntax, Node};
+use parser::{GlobalAssignmentScope, GlobalVariableSyntax, Node};
 
 pub struct GlobalVariableUpdate {
     assignments: Vec<GlobalAssignmentScope>,

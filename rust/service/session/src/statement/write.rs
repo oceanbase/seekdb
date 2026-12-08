@@ -14,8 +14,8 @@
 
 //! Adapt session catalog and transaction handles to the SQL write pipeline.
 
-use sql_binding::{QueryContext, StatementContext, WriteKind};
-use sql_parser::Node;
+use binding::{QueryContext, StatementContext, WriteKind};
+use parser::Node;
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
@@ -29,7 +29,7 @@ pub(crate) struct MutationPlan {
 }
 
 pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<MutationPlan, QueryError> {
-    let target = sql_binding::write_target(node).ok_or(QueryError::Unsupported)?;
+    let target = binding::write_target(node).ok_or(QueryError::Unsupported)?;
     let access = match target.kind {
         WriteKind::Insert => Access::Insert,
         WriteKind::Update => Access::Update,
@@ -52,7 +52,7 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
     let columns = columns
         .iter()
         .map(|column| {
-            Some(sql_codegen::WriteColumn {
+            Some(codegen::WriteColumn {
                 id: column.id as u64,
                 ty: logical_type(
                     column.data_type,
@@ -76,7 +76,7 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
         .bind(node, sql, context, &snapshot)
         .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
-    let write = sql_codegen::generate_write(write, &columns)?;
+    let write = codegen::generate_write(write, &columns)?;
     Ok(MutationPlan {
         table,
         access,
@@ -90,7 +90,7 @@ impl MutationPlan {
         statement: &mut Statement<'_, '_>,
     ) -> Result<(u64, u64), ExecutionError> {
         let storage = statement.prepare_storage(&self.table, self.access)?;
-        let result = sql_executor::execute_write(
+        let result = executor::execute_write(
             self.write,
             &mut crate::native_transaction::writer::WriteStatement(statement),
             &storage,

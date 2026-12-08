@@ -15,7 +15,7 @@
 use crate::scalar::ExpressionScope;
 use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
 
-use sql_parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
+use parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
@@ -89,7 +89,7 @@ impl ViewDefinitions {
             }
             Entry::Vacant(entry) => {
                 let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
-                let parsed = sql_parser::parse(&view.definition, self.mode, ParseMode::Sql, bounds).ok()?;
+                let parsed = parser::parse(&view.definition, self.mode, ParseMode::Sql, bounds).ok()?;
                 if parsed.parameters() != 0 || parsed.is_pl() {
                     return None;
                 }
@@ -104,7 +104,7 @@ impl ViewDefinitions {
 
     fn parse_generated(&self, sql: Vec<u8>) -> Option<(&Node, &[u8])> {
         let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
-        let parsed = sql_parser::parse(&sql, self.mode, ParseMode::Sql, bounds).ok()?;
+        let parsed = parser::parse(&sql, self.mode, ParseMode::Sql, bounds).ok()?;
         if parsed.parameters() != 0 || parsed.is_pl() {
             return None;
         }
@@ -137,7 +137,7 @@ impl<'sql> ViewScope<'_, 'sql> {
         self.ancestor.is_some()
     }
 
-    pub(crate) fn parse_generated(self, sql: Vec<u8>) -> Option<(&'sql sql_parser::Node, &'sql [u8])> {
+    pub(crate) fn parse_generated(self, sql: Vec<u8>) -> Option<(&'sql parser::Node, &'sql [u8])> {
         self.definitions?.parse_generated(sql)
     }
 }

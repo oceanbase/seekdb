@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::scalar_table_option::{self, Binding};
-use sql_parser::{IndexParserProperty, Node, NodeKind, Span, VectorIndexParameter};
+use parser::{IndexParserProperty, Node, NodeKind, Span, VectorIndexParameter};
 
 pub(crate) enum IndexOption<'a> {
     Scalar(Binding<'a>),

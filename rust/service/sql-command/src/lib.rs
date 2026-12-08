@@ -114,7 +114,7 @@ pub mod view_definition;
 
 use cache::{CacheCommand, CacheService};
 use configuration::{Configuration, ConfigurationService};
-use sql_parser::{Node, NodeKind};
+use parser::{Node, NodeKind};
 use storage_admin::{StorageCommand, StorageOutcome, StorageService};
 use task::{TaskCancellation, TaskCancellationService, TaskIdError};
 
@@ -217,7 +217,7 @@ impl ManagementCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[derive(Default)]
     struct MergeState {
@@ -280,7 +280,7 @@ mod tests {
 
         fn transition_role(
             &mut self,
-            _: sql_parser::RoleTransition,
+            _: parser::RoleTransition,
             _: bool,
         ) -> Result<(), Self::Error> {
             Err("unexpected role transition")

@@ -3,8 +3,8 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "sql_logical_plan",
+    name = "logical_plan",
     srcs = glob(["src/*.rs"]),
     edition = "2021",
-    deps = ["//rust/shared/sql-types:sql_types", "//rust/sql/parser:sql_parser"],
+    deps = ["//rust/shared/sql-types:sql_types", "//rust/sql/parser:parser"],
 )

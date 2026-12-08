@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, NodeKind};
+use parser::{Node, NodeKind};
 
 use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
@@ -42,7 +42,7 @@ impl BoundAssignment {
     }
 }
 
-pub use sql_logical_plan::AssignmentValue;
+pub use logical_plan::AssignmentValue;
 
 pub(crate) struct AssignmentInput<'sql> {
     target: &'sql [Node],

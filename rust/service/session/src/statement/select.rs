@@ -15,9 +15,9 @@
 //! Bind a text SELECT against one authorized catalog snapshot and select a physical plan.
 
 use catalog_metadata::{Column, RelationLookup, TableName};
-use sql_binding::catalog::CatalogSnapshot;
-use sql_binding::{ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, Source};
-use sql_parser::{JoinKind, Node};
+use binding::catalog::CatalogSnapshot;
+use binding::{ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, Source};
+use parser::{JoinKind, Node};
 
 use crate::native_catalog::{name_matches, Access, Catalog, CatalogError, Session, Table};
 use super::{join, single_table};
@@ -44,7 +44,7 @@ impl Plan {
                 .saturating_add((field.field.size as usize).max(22))
         });
         let max_rows = (budget / row_upper_bound).clamp(1, 64);
-        sql_executor::execute(
+        executor::execute(
             self.root,
             &mut reader,
             &mut TextEncoder(budget),
@@ -61,7 +61,7 @@ pub(crate) struct Input {
     pub slots: Vec<u64>,
     pub key_id: Option<u64>,
     columns: Vec<Column>,
-    pub ann_indexes: Vec<sql_optimizer::AnnIndex>,
+    pub ann_indexes: Vec<optimizer::AnnIndex>,
     pub(crate) ordinary_columns: bool,
     pub(crate) fulltext_columns: bool,
 }
@@ -69,7 +69,7 @@ pub(crate) struct Input {
 impl Input {
     fn resolve(
         catalog: &mut Catalog<'_>,
-        source: &sql_parser::query::NamedTable<'_>,
+        source: &parser::query::NamedTable<'_>,
     ) -> Result<Self, QueryError> {
         if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
             return Err(QueryError::Unsupported);
@@ -164,7 +164,7 @@ impl ParameterFacts for Snapshot {
 
 pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan, QueryError> {
     let query = node.as_query().ok_or(QueryError::Unsupported)?;
-    let parallel = sql_binding::native_read_parallel(query).ok_or(QueryError::Unsupported)?;
+    let parallel = binding::native_read_parallel(query).ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else {
         return Err(QueryError::Unsupported);
     };
@@ -195,7 +195,7 @@ pub(crate) fn prepare(session: &Session, node: &Node, sql: &[u8]) -> Result<Plan
     }
     let snapshot = Snapshot(inputs);
     let context = QueryContext::for_session(session.database_name(), parallel);
-    let bound = sql_binding::bind_logical_query(node, sql, context, &snapshot)
+    let bound = binding::bind_logical_query(node, sql, context, &snapshot)
         .map_err(binding_error)?
         .ok_or(QueryError::Unsupported)?;
     match bound.sources.single_root() {

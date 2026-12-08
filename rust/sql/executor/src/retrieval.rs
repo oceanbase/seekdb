@@ -24,7 +24,7 @@ const BATCH_ROWS: usize = 64;
 
 /// Performs a heap lookup under the snapshot used to search the index.
 pub trait CandidateLookup {
-    type Error: From<sql_scalar::Error>;
+    type Error: From<scalar::Error>;
 
     fn lookup(&mut self, key: u64) -> Result<Option<Value>, Self::Error>;
     fn check_cancelled(&self) -> Result<(), Self::Error>;
@@ -32,7 +32,7 @@ pub trait CandidateLookup {
 
 /// An analyzed query and its physical posting streams on one snapshot.
 pub trait FulltextSource: Source {
-    type Error: From<sql_scalar::Error>;
+    type Error: From<scalar::Error>;
 
     fn terms(&self) -> usize;
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Value>, Self::Error>;
@@ -85,7 +85,7 @@ impl<'a, S: FulltextSource> BatchSource for FulltextScan<'a, S> {
             }
             for hit in &hits[..count] {
                 if let Some(value) = self.source.lookup_document(hit.id)? {
-                    rows.push(OwnedRow::new(self.layout, vec![value]).map_err(sql_scalar::Error::from)?);
+                    rows.push(OwnedRow::new(self.layout, vec![value]).map_err(scalar::Error::from)?);
                 }
             }
         }
@@ -115,7 +115,7 @@ impl<'a, S: CandidateLookup> BatchSource for AnnScan<'a, S> {
             self.source.check_cancelled()?;
             let Some(key) = self.candidates.next() else { break };
             if let Some(value) = self.source.lookup(key)? {
-                rows.push(OwnedRow::new(self.layout, vec![value]).map_err(sql_scalar::Error::from)?);
+                rows.push(OwnedRow::new(self.layout, vec![value]).map_err(scalar::Error::from)?);
             }
         }
         Ok((!rows.is_empty()).then_some(rows))

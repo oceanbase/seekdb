@@ -61,12 +61,12 @@ pub(crate) fn bind_rows(
 }
 
 pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
-    rows: &'sql [sql_parser::Node],
+    rows: &'sql [parser::Node],
     context: crate::QueryContext<'_>,
     catalog: &C,
 ) -> Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>, BindError<C::Error>> {
     use crate::{types::ScalarType, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, Expression, Namespace, OperandInput};
-    use sql_parser::query::row_elements;
+    use parser::query::row_elements;
 
     let layout = bind_rows(rows.iter().map(|row| row_elements(row).len()), RowTarget::Query,
                            context.values_source_max_columns);

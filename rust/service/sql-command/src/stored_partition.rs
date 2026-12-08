@@ -18,7 +18,7 @@ use super::ffi::{
 };
 use crate::partition_expression::{check, Check, Expression, Stage};
 use crate::partition_keys::{stored_function_source, StoredFunctionKind};
-use sql_parser::{
+use parser::{
     BinaryOperator, LiteralKind, Node, NodeKind, ParseErrorKind, ParseMode, StackBounds,
     UnaryOperator,
 };
@@ -59,7 +59,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
             pending.extend(operands.into_iter().rev().map(Visit::Input));
         } else if node.kind() == NodeKind::Parenthesized {
             pending.push(Visit::Input(
-                sql_parser::expression::parenthesized_expression(node),
+                parser::expression::parenthesized_expression(node),
             ));
         } else if let Some(parts) = node.column_path() {
             let name = parts.last().ok_or(Status::InvalidExpression)?;
@@ -88,7 +88,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Status> {
             let mut instruction = step(operation, 0, literal.integer, literal.text);
             if literal.kind == LiteralKind::Binary {
                 instruction.value =
-                    sql_parser::decode_binary_literal(literal.text, literal.binary_notation);
+                    parser::decode_binary_literal(literal.text, literal.binary_notation);
             }
             instruction.charset =
                 if literal.kind == LiteralKind::NationalString && !literal.concatenated {
@@ -189,7 +189,7 @@ pub(super) fn compile_stored_partition(
                 low: bounds.low,
                 high: bounds.high,
             };
-            let parsed = sql_parser::parse(&sql, mode.into(), ParseMode::Expression, bounds)
+            let parsed = parser::parse(&sql, mode.into(), ParseMode::Expression, bounds)
                 .map_err(|error| {
                     if error.kind == ParseErrorKind::StackLimit {
                         Status::StackLimit
@@ -220,7 +220,7 @@ pub(super) fn compile_schema_column(
         low: bounds.low,
         high: bounds.high,
     };
-    let result = sql_parser::parse(source, mode.into(), ParseMode::Expression, bounds)
+    let result = parser::parse(source, mode.into(), ParseMode::Expression, bounds)
         .map_err(|error| {
             if error.kind == ParseErrorKind::StackLimit {
                 Status::StackLimit

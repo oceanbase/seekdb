@@ -18,7 +18,7 @@ use std::{
     ops::Range,
 };
 
-use sql_parser::Node;
+use parser::Node;
 
 use crate::grouping::GroupScope;
 use crate::cte::CteScope;
@@ -179,8 +179,8 @@ pub(crate) fn bind_subquery<'sql, E>(
         return Ok(None);
     };
     if scope.lambda.is_some_and(|lambda| {
-        sql_parser::embedded_sql_symbols(syntax, frame.original_sql).iter().any(|symbol| {
-            symbol.node.kind() == sql_parser::NodeKind::Column
+        parser::embedded_sql_symbols(syntax, frame.original_sql).iter().any(|symbol| {
+            symbol.node.kind() == parser::NodeKind::Column
                 && lambda.lambda_parameter(&symbol.name).is_some()
         })
     }) {

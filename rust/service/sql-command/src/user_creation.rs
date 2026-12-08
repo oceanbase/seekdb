@@ -14,7 +14,7 @@
 
 use crate::account_lock::{append_account, Account};
 use crate::account_management::{AccountMutationError, AccountWrite};
-use sql_parser::{CredentialSyntax, Node, TlsField, TlsMode, TlsRequirement};
+use parser::{CredentialSyntax, Node, TlsField, TlsMode, TlsRequirement};
 
 pub struct TlsPolicy {
     pub mode: TlsMode,
@@ -58,7 +58,7 @@ pub struct ConnectionLimits {
 }
 
 impl ConnectionLimits {
-    pub fn bind(syntax: &sql_parser::AccountLimits<'_>) -> Result<Self, LimitKind> {
+    pub fn bind(syntax: &parser::AccountLimits<'_>) -> Result<Self, LimitKind> {
         let limit = |nodes: &[Node], kind| {
             nodes
                 .first()

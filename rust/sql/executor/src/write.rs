@@ -17,7 +17,7 @@ use physical_plan::{
     RowSelection,
 };
 use row_data::{OwnedRow, Row, RowLayout, Value};
-use sql_scalar::{Error, Program};
+use scalar::{Error, Program};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {

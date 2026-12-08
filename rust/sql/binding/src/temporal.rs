@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use sql_logical_plan::TemporalKind;
+pub use logical_plan::TemporalKind;
 
 pub enum TemporalValue {
     Valid { value: i64, scale: i16 },
@@ -30,6 +30,6 @@ pub enum TemporalConversionError {
     System(i32),
 }
 
-pub use sql_logical_plan::TemporalLiteralValue;
+pub use logical_plan::TemporalLiteralValue;
 
-pub use sql_logical_plan::BoundTemporalLiteral;
+pub use logical_plan::BoundTemporalLiteral;

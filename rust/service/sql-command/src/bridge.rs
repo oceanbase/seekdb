@@ -42,7 +42,7 @@ use crate::table_creation::{
     TableDefinitionCompiler, TableElementEffect,
 };
 use crate::view_definition::ViewChange;
-use sql_parser::StandaloneRoutineKind;
+use parser::StandaloneRoutineKind;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -9228,17 +9228,17 @@ fn refill_table_checks(writer: Pin<&mut ffi::CheckRefillWriter>, count: usize) -
 
 fn generated_dependencies(source: &[u8], bounds: ffi::CatalogStackBounds) -> ffi::GeneratedDependencies {
     use ffi::GeneratedDependencyStatus as Status;
-    use sql_parser::ExpressionRootFunction;
-    use sql_parser::{GeneratedColumnReferences as References, GeneratedColumnRole as Role};
+    use parser::ExpressionRootFunction;
+    use parser::{GeneratedColumnReferences as References, GeneratedColumnRole as Role};
     let mut result = ffi::GeneratedDependencies {
         role: ffi::GeneratedColumnRole::Ordinary,
         columns: Vec::new(), function: String::new(), json_query: false, status: Status::Ok,
         error_source: Vec::new(), error_start: 0, error_end: 0,
     };
-    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
-    match sql_parser::inspect_expression(source, Default::default(), bounds) {
+    let bounds = parser::StackBounds { low: bounds.low, high: bounds.high };
+    match parser::inspect_expression(source, Default::default(), bounds) {
         Ok(info) => {
-            let metadata = sql_parser::generated_column_metadata(&info);
+            let metadata = parser::generated_column_metadata(&info);
             result.role = match metadata.role {
                 Role::Ordinary => ffi::GeneratedColumnRole::Ordinary,
                 Role::Multivalue => ffi::GeneratedColumnRole::Multivalue,
@@ -9268,7 +9268,7 @@ fn generated_dependencies(source: &[u8], bounds: ffi::CatalogStackBounds) -> ffi
                 References::Qualified => Status::QualifiedColumn,
                 References::WildcardOrMissing => Status::MissingColumn,
             };
-            match sql_parser::expression_root_function(&info) {
+            match parser::expression_root_function(&info) {
                 ExpressionRootFunction::JsonQuery => result.json_query = true,
                 ExpressionRootFunction::Builtin => result.function = info.function_name,
                 ExpressionRootFunction::Other => {}
@@ -9280,7 +9280,7 @@ fn generated_dependencies(source: &[u8], bounds: ffi::CatalogStackBounds) -> ffi
             }
         }
         Err(error) => {
-            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
+            result.status = if error.kind == parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
             result.error_start = error.diagnostic.span.start;
             result.error_end = error.diagnostic.span.end;
             result.error_source = error.expanded_sql;
@@ -9294,13 +9294,13 @@ fn read_catalog_expression(source: &[u8], form: ffi::StoredExpressionForm, mode:
     let mut result = ffi::StoredExpressionText {
         source: Vec::new(), columns: Vec::new(), status: Status::Ok, error_start: 0, error_end: 0,
     };
-    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let bounds = parser::StackBounds { low: bounds.low, high: bounds.high };
     let entry = if form == ffi::StoredExpressionForm::PartitionKeys {
-        sql_parser::ParseMode::ExpressionList
+        parser::ParseMode::ExpressionList
     } else {
-        sql_parser::ParseMode::Expression
+        parser::ParseMode::Expression
     };
-    match sql_parser::parse(source, mode.into(), entry, bounds) {
+    match parser::parse(source, mode.into(), entry, bounds) {
         Ok(parsed) => {
             result.source = if parsed.expanded_sql().is_empty() { source } else { parsed.expanded_sql() }.to_vec();
             parsed.column_occurrences(|name, qualified| {
@@ -9315,7 +9315,7 @@ fn read_catalog_expression(source: &[u8], form: ffi::StoredExpressionForm, mode:
             });
         }
         Err(error) => {
-            result.status = if error.kind == sql_parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
+            result.status = if error.kind == parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
             result.source = if error.expanded_sql.is_empty() { source.to_vec() } else { error.expanded_sql };
             result.error_start = error.diagnostic.span.start;
             result.error_end = error.diagnostic.span.end;
@@ -15409,7 +15409,7 @@ fn statement_digest_text(
     use crate::digest::DigestError;
     use ffi::DigestStatus as Status;
     let mode = mode.into();
-    let bounds = sql_parser::StackBounds { low: bounds.low, high: bounds.high };
+    let bounds = parser::StackBounds { low: bounds.low, high: bounds.high };
     let result = crate::digest::digest_text(sql, mode, preserve_case, no_unsigned_subtraction, bounds);
     let (status, text, error_start, error_end) = match result {
         Ok(text) => (Status::Ok, text, 0, 0),
@@ -15423,7 +15423,7 @@ fn statement_digest_text(
     ffi::DigestText { status, text, error_start, error_end }
 }
 
-impl From<ffi::SqlTextMode> for sql_parser::SqlMode {
+impl From<ffi::SqlTextMode> for parser::SqlMode {
     fn from(mode: ffi::SqlTextMode) -> Self {
         Self {
         ansi_quotes: mode.ansi_quotes,
@@ -15454,13 +15454,13 @@ use stored_partition::{compile_schema_column, compile_stored_partition};
 
 
 fn ddl_text_prefix(sql: &[u8], mode: ffi::SqlTextMode, bounds: ffi::SqlTextStackBounds) -> ffi::DdlTextPrefix {
-    if sql_parser::is_single_statement(sql) {
+    if parser::is_single_statement(sql) {
         return ffi::DdlTextPrefix { length: sql.len(), available: true, stack_limit: false };
     }
-    let split = sql_parser::split_sql(sql, mode.into(), true, sql_parser::StackBounds { low: bounds.low, high: bounds.high });
+    let split = parser::split_sql(sql, mode.into(), true, parser::StackBounds { low: bounds.low, high: bounds.high });
     ffi::DdlTextPrefix {
         length: split.ends.first().copied().unwrap_or(0),
         available: !split.ends.is_empty(),
-        stack_limit: split.failed && split.error_kind == sql_parser::ParseErrorKind::StackLimit,
+        stack_limit: split.failed && split.error_kind == parser::ParseErrorKind::StackLimit,
     }
 }

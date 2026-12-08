@@ -17,7 +17,7 @@
 use std::sync::{Condvar, Mutex, atomic::AtomicBool};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sql_parser::Node;
+use parser::Node;
 use table_access::table_create::{self, ColumnKind, FIRST_USER_COLUMN_ID};
 
 use crate::native_bridge::ffi::{
@@ -72,20 +72,20 @@ impl Drop for PublicationLease {
 }
 
 pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
-    let ddl = sql_binding::ddl::create_table(node).ok_or(QueryError::Unsupported)?;
+    let ddl = binding::ddl::create_table(node).ok_or(QueryError::Unsupported)?;
     let mut catalog = session.catalog()?;
     let (database, table, occupied) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
-    let columns = sql_binding::ddl::bind_columns(ddl.elements).map_err(|error| match error {
-        sql_binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
-        sql_binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
+    let columns = binding::ddl::bind_columns(ddl.elements).map_err(|error| match error {
+        binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
+        binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
     })?.into_iter().enumerate().map(|(slot, column)| NativeCreateColumn {
         id: FIRST_USER_COLUMN_ID + slot as u64,
         name: column.name,
         kind: match column.kind {
-            sql_binding::ddl::ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
-            sql_binding::ddl::ColumnKind::Varbinary => NativeColumnType::Varbinary,
-            sql_binding::ddl::ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
+            binding::ddl::ColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
+            binding::ddl::ColumnKind::Varbinary => NativeColumnType::Varbinary,
+            binding::ddl::ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
         },
         size: column.size,
         key: column.key,
@@ -104,7 +104,7 @@ pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<
 }
 
 pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
-    let index = sql_binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?;
+    let index = binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?;
     let key_name = &index.column;
     let mut catalog = session.catalog()?;
     let base = catalog.resolve(index.database, index.table, Access::Index)?;

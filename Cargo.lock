@@ -168,6 +168,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
+name = "binding"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "codegen",
+ "cxx",
+ "json",
+ "logger",
+ "logical-plan",
+ "parser",
+ "scalar",
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,6 +309,18 @@ name = "clap_lex"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
+
+[[package]]
+name = "codegen"
+version = "0.1.0"
+dependencies = [
+ "logical-plan",
+ "optimizer",
+ "physical-plan",
+ "row-data",
+ "scalar",
+ "sql-types",
+]
 
 [[package]]
 name = "codespan-reporting"
@@ -530,6 +558,16 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "executor"
+version = "0.1.0"
+dependencies = [
+ "fulltext",
+ "physical-plan",
+ "row-data",
+ "scalar",
 ]
 
 [[package]]
@@ -1010,6 +1048,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "logical-plan"
+version = "0.1.0"
+dependencies = [
+ "parser",
+ "sql-types",
+]
+
+[[package]]
 name = "logos"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1240,6 +1286,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "optimizer"
+version = "0.1.0"
+dependencies = [
+ "logical-plan",
+ "row-data",
+ "sql-types",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1260,6 +1315,15 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
+]
+
+[[package]]
+name = "parser"
+version = "0.1.0"
+dependencies = [
+ "peg",
+ "psm",
+ "sql-types",
 ]
 
 [[package]]
@@ -1319,7 +1383,7 @@ dependencies = [
 name = "physical-plan"
 version = "0.1.0"
 dependencies = [
- "sql-scalar",
+ "scalar",
 ]
 
 [[package]]
@@ -1359,10 +1423,10 @@ name = "pl-runtime"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "parser",
  "row-data",
+ "scalar",
  "sql-decimal",
- "sql-parser",
- "sql-scalar",
 ]
 
 [[package]]
@@ -1700,6 +1764,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "scalar"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "row-data",
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1715,6 +1789,7 @@ checksum = "d68f2ec51b097e4c1a75b681a8bec621909b5e91f15bb7b840c4f2f7b01148b2"
 name = "seekdb-rust"
 version = "0.1.0"
 dependencies = [
+ "binding",
  "compression",
  "config",
  "crypto",
@@ -1731,15 +1806,14 @@ dependencies = [
  "micro-block",
  "mvt",
  "number-parser",
+ "parser",
  "path-utils",
  "pl-runtime",
  "regex-engine",
+ "scalar",
  "spatial-covering",
- "sql-binding",
  "sql-command",
  "sql-nio",
- "sql-parser",
- "sql-scalar",
  "sql-session",
  "standby-rpc",
  "storage-io",
@@ -1908,41 +1982,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "sql-binding"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "cxx",
- "json",
- "logger",
- "sql-codegen",
- "sql-decimal",
- "sql-logical-plan",
- "sql-parser",
- "sql-scalar",
- "sql-types",
-]
-
-[[package]]
-name = "sql-codegen"
-version = "0.1.0"
-dependencies = [
- "physical-plan",
- "row-data",
- "sql-logical-plan",
- "sql-optimizer",
- "sql-scalar",
- "sql-types",
-]
-
-[[package]]
 name = "sql-command"
 version = "0.1.0"
 dependencies = [
  "config",
  "cxx",
+ "parser",
  "sql-decimal",
- "sql-parser",
  "sql-types",
 ]
 
@@ -1951,24 +1997,6 @@ name = "sql-decimal"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
-]
-
-[[package]]
-name = "sql-executor"
-version = "0.1.0"
-dependencies = [
- "fulltext",
- "physical-plan",
- "row-data",
- "sql-scalar",
-]
-
-[[package]]
-name = "sql-logical-plan"
-version = "0.1.0"
-dependencies = [
- "sql-parser",
- "sql-types",
 ]
 
 [[package]]
@@ -1990,51 +2018,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "sql-optimizer"
-version = "0.1.0"
-dependencies = [
- "row-data",
- "sql-logical-plan",
- "sql-types",
-]
-
-[[package]]
-name = "sql-parser"
-version = "0.1.0"
-dependencies = [
- "peg",
- "psm",
- "sql-types",
-]
-
-[[package]]
-name = "sql-scalar"
-version = "0.1.0"
-dependencies = [
- "cxx",
- "row-data",
- "sql-decimal",
- "sql-types",
-]
-
-[[package]]
 name = "sql-session"
 version = "0.1.0"
 dependencies = [
+ "binding",
  "catalog-metadata",
+ "codegen",
  "cxx",
+ "executor",
  "fulltext",
  "logger",
+ "logical-plan",
+ "optimizer",
+ "parser",
  "physical-plan",
  "ring",
  "row-data",
- "sql-binding",
- "sql-codegen",
- "sql-executor",
- "sql-logical-plan",
- "sql-optimizer",
- "sql-parser",
- "sql-scalar",
+ "scalar",
  "sql-types",
  "subtle",
  "table-access",

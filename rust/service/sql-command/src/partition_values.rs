@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, NodeKind};
+use parser::{Node, NodeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Family {
@@ -782,7 +782,7 @@ mod tests {
             Step::ReserveRow(4), Step::AppendRowGroup,
         ]);
     }
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
     fn range_key_rewrite_requires_columns_for_nonintegral_range_types() {

@@ -20,9 +20,9 @@ use std::{
 };
 
 use crate::{Source, SourceId, Sources};
-use sql_logical_plan::{CoalescedColumn, JoinKey};
+use logical_plan::{CoalescedColumn, JoinKey};
 
-use sql_parser::{
+use parser::{
     query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
     JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
 };
@@ -85,7 +85,7 @@ pub(crate) struct JsonTableColumn<'sql> {
     pub parent: i32,
     pub output: usize,
     pub end: usize,
-    pub kind: sql_parser::JsonColumnKind,
+    pub kind: parser::JsonColumnKind,
     pub name: &'sql [u8],
     pub name_quoted: bool,
     pub name_status: JsonTableName,
@@ -102,9 +102,9 @@ pub(crate) fn bind_json_table_columns(
     table: &Node,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
 ) -> Vec<JsonTableColumn<'_>> {
-    use sql_parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
-    use sql_parser::query::identifier_is_quoted;
-    use sql_parser::JsonColumnKind;
+    use parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
+    use parser::query::identifier_is_quoted;
+    use parser::JsonColumnKind;
 
     fn append<'sql>(
         nodes: &'sql [Node],
@@ -979,7 +979,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     check_table_alias(scope, &[], name, context)?;
     let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
     let columns = layout.iter()
-        .filter(|column| column.kind != sql_parser::JsonColumnKind::Nested)
+        .filter(|column| column.kind != parser::JsonColumnKind::Nested)
         .map(|column| Column {
             id: column.output as u64,
             name: column.name.to_vec(),
@@ -1002,7 +1002,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
 }
 
 fn json_table_column_type(column: &JsonTableColumn<'_>) -> ColumnType {
-    use sql_parser::{JsonColumnKind, TypeName};
+    use parser::{JsonColumnKind, TypeName};
     use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
 
     let mut ty = ColumnType {
@@ -1021,7 +1021,7 @@ fn json_table_column_type(column: &JsonTableColumn<'_>) -> ColumnType {
         ty.length = i32::from(ty.precision);
         return ty;
     }
-    let syntax = sql_parser::expression::type_syntax(sql_parser::expression::json_column_type(column.syntax));
+    let syntax = parser::expression::type_syntax(parser::expression::json_column_type(column.syntax));
     let width = match syntax.name {
         TypeName::TinyInteger | TypeName::Boolean => Bits8,
         TypeName::SmallInteger => Bits16,
@@ -1253,11 +1253,11 @@ impl<'sql> JoinInput<'sql> {
             table.null_extended = true;
         }
         let kind = match kind {
-            JoinKind::Inner => sql_logical_plan::JoinKind::Inner,
-            JoinKind::Straight => sql_logical_plan::JoinKind::Straight,
-            JoinKind::Left => sql_logical_plan::JoinKind::Left,
-            JoinKind::Right => sql_logical_plan::JoinKind::Right,
-            JoinKind::Full => sql_logical_plan::JoinKind::Full,
+            JoinKind::Inner => logical_plan::JoinKind::Inner,
+            JoinKind::Straight => logical_plan::JoinKind::Straight,
+            JoinKind::Left => logical_plan::JoinKind::Left,
+            JoinKind::Right => logical_plan::JoinKind::Right,
+            JoinKind::Full => logical_plan::JoinKind::Full,
             _ => return Ok(None),
         };
         Ok(Some(Source::Join {

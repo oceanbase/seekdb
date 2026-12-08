@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::index_definition::IndexFlavor;
-use sql_parser::IndexColumnSyntax;
+use parser::IndexColumnSyntax;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Diagnostic {
@@ -510,7 +510,7 @@ pub(crate) fn validate_key<C: KeyCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
     fn key_storage_records_only_new_spatial_columns_and_stops_on_vector_rejection() {

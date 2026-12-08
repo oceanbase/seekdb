@@ -66,7 +66,7 @@ use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLoo
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
-use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
+use parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use temporal::{
     BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
@@ -104,7 +104,7 @@ pub use logical_plan::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundStatement, BoundTable, BoundValuesColumn,
     BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub use sql_logical_plan::{Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub use ::logical_plan::{Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -354,7 +354,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
 }
 
 /// Admit the SQL clauses implemented by the native read pipeline.
-pub fn native_read_parallel(query: sql_parser::query::Query<'_>) -> Option<bool> {
+pub fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
     if !query.has_only_projection_source_filter_limit() && !query.has_only_approximate_read_clauses() {
         return None;
     }
@@ -366,7 +366,7 @@ pub fn native_read_parallel(query: sql_parser::query::Query<'_>) -> Option<bool>
     let limit = match query.limit() {
         None => None,
         Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, sql_parser::LiteralKind::Integer | sql_parser::LiteralKind::Unsigned))?
+            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
             .integer),
         _ => return None,
     };
@@ -378,11 +378,11 @@ pub fn native_read_parallel(query: sql_parser::query::Query<'_>) -> Option<bool>
 
 /// Bind a native read while leaving executable predicate rewrites to the optimizer.
 pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
-    node: &'sql sql_parser::Node,
+    node: &'sql parser::Node,
     source: &'sql [u8],
     mut context: QueryContext<'sql>,
     catalog: &C,
-) -> Result<Option<sql_logical_plan::LogicalQuery<'sql>>, BindError<C::Error>> {
+) -> Result<Option<::logical_plan::LogicalQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
     let Some(bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
     let ann = if bound.approximate.is_some() {
@@ -405,7 +405,7 @@ pub fn bind_logical_query<'sql, C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         }
     }
-    Ok(Some(sql_logical_plan::LogicalQuery {
+    Ok(Some(::logical_plan::LogicalQuery {
         sources: bound.sources,
         filter,
         projection: bound.projection,
@@ -687,7 +687,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         let span = item.expression().span();
                         let source = original_sql.get(span.start..span.end)?;
                         source.is_ascii().then(|| {
-                            sql_parser::projection_names(item, source, context.parameterization, false).alias
+                            parser::projection_names(item, source, context.parameterization, false).alias
                         })
                     });
                     let matches_alias = |name: &[u8]| {
@@ -791,7 +791,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             .as_ref()
             .is_some_and(|template| template.null_literal);
         let names =
-            sql_parser::projection_names(item, source, context.parameterization, null_template);
+            parser::projection_names(item, source, context.parameterization, null_template);
         projection.push(OutputColumn {
             expression,
             source_name: Cow::Borrowed(names.expression),

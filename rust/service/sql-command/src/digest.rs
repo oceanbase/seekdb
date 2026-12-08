@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{
+use parser::{
     LiteralKind, NodeKind, ParameterAction, ParameterError, ParameterMode, ParameterOptions,
     ParameterToken, ParseErrorKind, ParseMode, ScanOptions, SqlMode, StackBounds,
 };
@@ -44,7 +44,7 @@ pub(crate) fn digest_text(
     stack: StackBounds,
 ) -> Result<Vec<u8>, DigestError> {
     let bounds = || StackBounds { low: stack.low, high: stack.high };
-    let split = sql_parser::split_sql(query, mode, false, bounds());
+    let split = parser::split_sql(query, mode, false, bounds());
     if split.failed && split.error_kind == ParseErrorKind::StackLimit {
         return Err(DigestError::Stack);
     }
@@ -53,11 +53,11 @@ pub(crate) fn digest_text(
     for end in split.ends {
         let statement = &query[start..end];
         start = end;
-        let sql = &statement[..sql_parser::normalized_sql_length(statement)];
+        let sql = &statement[..parser::normalized_sql_length(statement)];
         if sql.is_empty() {
             return Err(DigestError::Empty);
         }
-        let parsed = sql_parser::parse(sql, mode, ParseMode::Sql, bounds()).map_err(|error| {
+        let parsed = parser::parse(sql, mode, ParseMode::Sql, bounds()).map_err(|error| {
             if error.kind == ParseErrorKind::StackLimit {
                 return DigestError::Stack;
             }
@@ -92,12 +92,12 @@ pub(crate) fn digest_text(
 
 fn format_dml(
     sql: &[u8],
-    parsed: &sql_parser::Parsed,
+    parsed: &parser::Parsed,
     mode: SqlMode,
     preserve_case: bool,
     no_unsigned_subtraction: bool,
 ) -> Result<Vec<u8>, DigestError> {
-    let scan = sql_parser::scan_sql(sql, ScanOptions {
+    let scan = parser::scan_sql(sql, ScanOptions {
         mode, parameterize: true, filter_hints: false, format: true, batch_statement: false, preserve_case,
     });
     if !scan.error.is_empty() {
@@ -122,7 +122,7 @@ fn format_dml(
             action: ParameterAction::Normal,
         }
     }).collect();
-    let policy = sql_parser::parameterize(parsed.root(), sql, &tokens, ParameterOptions {
+    let policy = parser::parameterize(parsed.root(), sql, &tokens, ParameterOptions {
         mode: ParameterMode::Text, outline: true, from_pl: false, no_unsigned_subtraction,
         projection_names: false, projection_name_limit: 0, parameter_base: 0,
     });
@@ -130,12 +130,12 @@ fn format_dml(
     for (token, policy) in tokens.iter_mut().zip(&policy.tokens) {
         token.action = policy.action;
     }
-    let classification = sql_parser::classify_parameter_tokens(&tokens, policy.tokens.len(), false);
+    let classification = parser::classify_parameter_tokens(&tokens, policy.tokens.len(), false);
     check_parameterization(classification.error)?;
     for (token, action) in tokens.iter_mut().zip(classification.actions) {
         token.action = action;
     }
-    let result = sql_parser::rewrite_parameter_sql(&scan.sql, &tokens, true);
+    let result = parser::rewrite_parameter_sql(&scan.sql, &tokens, true);
     check_parameterization(result.error)?;
     Ok(result.sql)
 }

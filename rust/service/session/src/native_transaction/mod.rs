@@ -670,12 +670,12 @@ mod tests {
     }
 }
 
-impl From<sql_scalar::Error> for ExecutionError {
-    fn from(error: sql_scalar::Error) -> Self { scalar_error(error) }
+impl From<scalar::Error> for ExecutionError {
+    fn from(error: scalar::Error) -> Self { scalar_error(error) }
 }
 
-pub(crate) fn scalar_error(error: impl Into<sql_scalar::Error>) -> ExecutionError {
-    use sql_scalar::Error;
+pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
+    use scalar::Error;
     ExecutionError::Engine(match error.into() {
         Error::Overflow { .. } | Error::UnsignedOverflow { .. } | Error::SignedSubtractOverflow { .. }
         | Error::MixedIntegerOverflow { .. } | Error::NegationOverflow => -4157,

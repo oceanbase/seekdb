@@ -15,7 +15,7 @@
 use crate::routine_definition::{select_definer, RoutineActor, RoutineDefiner};
 use crate::routine_mutation::RoutineName;
 use crate::table_copy::TableName;
-use sql_parser::{CreateTriggerSyntax, Node, TriggerOrderSyntax, TriggerSyntax};
+use parser::{CreateTriggerSyntax, Node, TriggerOrderSyntax, TriggerSyntax};
 
 pub struct TriggerOrdering {
     pub database_qualified: bool,

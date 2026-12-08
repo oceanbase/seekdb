@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{IndexHintKind, Node, NodeKind, SampleMethod, SampleScope, query};
+use parser::{IndexHintKind, Node, NodeKind, SampleMethod, SampleScope, query};
 
 pub(crate) struct Sampling {
     pub(crate) method: SampleMethod,
@@ -35,7 +35,7 @@ pub(crate) enum SamplingError {
 }
 
 pub(crate) fn bind_sampling(syntax: &Node) -> Result<Sampling, SamplingError> {
-    use sql_parser::expression::integer_literal_value;
+    use parser::expression::integer_literal_value;
 
     let clause = query::sampling_clause(syntax);
     let percent = match clause.percent.kind() {
@@ -84,7 +84,7 @@ pub(crate) enum QueryHint<'sql> {
 pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
     let mut names = hints.iter()
         .filter(|hint| hint.kind() == NodeKind::QbName)
-        .map(|hint| sql_parser::query::hint_query_block(hint).as_text())
+        .map(|hint| parser::query::hint_query_block(hint).as_text())
         .filter(|name| !name.is_empty() && name.len() <= maximum_length);
     match (names.next(), names.next()) {
         (Some(name), None) => name,
@@ -116,7 +116,7 @@ pub(crate) fn bind_query_hints(
                         && value.literal().is_some_and(|value| value.text.eq_ignore_ascii_case(b"true"))
                 }) => { enable_hidden_rowid |= allow_stored_rowid_hint; }
             NodeKind::QueryTimeout => items.push(QueryHint::Timeout(
-                sql_parser::expression::integer_literal_value(query::hint_timeout(hint)) as i64,
+                parser::expression::integer_literal_value(query::hint_timeout(hint)) as i64,
             )),
             _ => items.push(QueryHint::AccessPath(bind_access_path_hint(hint, maximum_length)?)),
         }

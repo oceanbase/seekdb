@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, NodeKind, Span, TableRowFormat};
+use parser::{Node, NodeKind, Span, TableRowFormat};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Context {

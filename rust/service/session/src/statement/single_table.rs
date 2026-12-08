@@ -15,7 +15,7 @@
 //! Adapt authorized single-table reads to the optimizer and code generator.
 
 use physical_plan::ReadSource;
-use sql_parser::{IndexHintKind, Node};
+use parser::{IndexHintKind, Node};
 use crate::native_bridge::ffi::{NativePointColumn, NativeTextColumn};
 use crate::native_catalog::name_matches;
 use crate::native_transaction::Statement;
@@ -24,21 +24,21 @@ use super::{output::wire_type, select::Plan, QueryError};
 struct AuthorizedIndexes<'a, 'session, F> {
     catalog: &'a mut crate::native_catalog::Catalog<'session>,
     table: &'a crate::native_catalog::Table,
-    ann_indexes: Vec<sql_optimizer::AnnIndex>,
+    ann_indexes: Vec<optimizer::AnnIndex>,
     ordinary_columns: bool,
     fulltext_columns: bool,
     allowed: F,
 }
 
-impl<F: Fn(&[u8]) -> bool> sql_optimizer::TableIndexes for AuthorizedIndexes<'_, '_, F> {
+impl<F: Fn(&[u8]) -> bool> optimizer::TableIndexes for AuthorizedIndexes<'_, '_, F> {
     type Storage = crate::native_transaction::IndexStorage;
     type Error = QueryError;
 
-    fn ann(&mut self) -> Result<Vec<sql_optimizer::AnnIndex>, QueryError> {
+    fn ann(&mut self) -> Result<Vec<optimizer::AnnIndex>, QueryError> {
         Ok(std::mem::take(&mut self.ann_indexes))
     }
 
-    fn fulltext(&mut self) -> Result<Vec<sql_optimizer::FulltextIndex>, QueryError> {
+    fn fulltext(&mut self) -> Result<Vec<optimizer::FulltextIndex>, QueryError> {
         if !self.fulltext_columns {
             return Err(QueryError::Unsupported);
         }
@@ -53,13 +53,13 @@ impl<F: Fn(&[u8]) -> bool> sql_optimizer::TableIndexes for AuthorizedIndexes<'_,
         Ok(())
     }
 
-    fn secondary(&mut self, filter: &[sql_logical_plan::Predicate], base_key: u64)
+    fn secondary(&mut self, filter: &[logical_plan::Predicate], base_key: u64)
         -> Result<Option<(Self::Storage, row_data::Value)>, QueryError>
     {
         for fact in self.catalog.indexes(self.table)? {
             if (self.allowed)(&fact.name) {
                 if let Some(storage) = Statement::index_storage(self.catalog, fact, base_key)? {
-                    if let Some(value) = sql_optimizer::index_search_key(filter, storage.key_column) {
+                    if let Some(value) = optimizer::index_search_key(filter, storage.key_column) {
                         return Ok(Some((storage, value)));
                     }
                 }
@@ -71,12 +71,12 @@ impl<F: Fn(&[u8]) -> bool> sql_optimizer::TableIndexes for AuthorizedIndexes<'_,
 
 pub(crate) fn plan(
     catalog: &mut crate::native_catalog::Catalog<'_>, input: super::select::Input,
-    index_hints: &[Node], bound: sql_logical_plan::LogicalQuery<'_>, parallel: bool,
+    index_hints: &[Node], bound: logical_plan::LogicalQuery<'_>, parallel: bool,
 ) -> Result<Plan, QueryError> {
     let super::select::Input {
         table, alias, slots: ids, key_id, ann_indexes, ordinary_columns, fulltext_columns, ..
     } = input;
-    use sql_parser::query::{index_hint_kind, index_hint_names};
+    use parser::query::{index_hint_kind, index_hint_names};
     let hint = match index_hints {
         [] => None,
         [hint] => Some((index_hint_kind(hint), index_hint_names(hint))),
@@ -89,18 +89,18 @@ pub(crate) fn plan(
         })
     };
     let policy = match hint {
-        None => sql_optimizer::IndexPolicy::Automatic,
-        Some((IndexHintKind::Force, _)) => sql_optimizer::IndexPolicy::ForceIndex,
-        _ if allowed(b"PRIMARY") => sql_optimizer::IndexPolicy::AllowPrimary,
-        _ => sql_optimizer::IndexPolicy::ExcludePrimary,
+        None => optimizer::IndexPolicy::Automatic,
+        Some((IndexHintKind::Force, _)) => optimizer::IndexPolicy::ForceIndex,
+        _ if allowed(b"PRIMARY") => optimizer::IndexPolicy::AllowPrimary,
+        _ => optimizer::IndexPolicy::ExcludePrimary,
     };
-    let optimized = sql_optimizer::optimize_native_table(
+    let optimized = optimizer::optimize_native_table(
         bound, key_id, policy, parallel, &mut AuthorizedIndexes {
             catalog, table: &table, ann_indexes, ordinary_columns, fulltext_columns, allowed,
         },
     )?;
-    let sql_codegen::GeneratedQuery { root, projection } =
-        sql_codegen::generate(optimized, [(table, &ids)])?;
+    let codegen::GeneratedQuery { root, projection } =
+        codegen::generate(optimized, [(table, &ids)])?;
     let ReadSource::Table { table, .. } = &root.input.input else { return Err(QueryError::Unsupported) };
     let (database, table_name) = table.names();
     let mut fields = Vec::with_capacity(projection.len());
@@ -121,10 +121,10 @@ pub(crate) fn plan(
 
 #[cfg(test)]
 mod tests {
-    use sql_binding::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
+    use binding::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
     use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
     use row_data::Value;
-    use sql_codegen::Lowering;
+    use codegen::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
 
     #[test]

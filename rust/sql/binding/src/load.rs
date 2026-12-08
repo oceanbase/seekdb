@@ -19,7 +19,7 @@ use crate::case::BindCase;
 use crate::predicate::BindPredicate;
 use std::{borrow::Cow, collections::HashSet};
 
-use sql_parser::{LoadFormatKind, Node, NodeKind};
+use parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
     scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
@@ -111,7 +111,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let mut operands = vec![document, path];
         operands.extend(arguments.map(crate::scalar::json_option_integer));
         return Ok(crate::scalar::json_returning(
-            sql_parser::expression::JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), context, collation,
         ));
     }
     if let Some(input) = crate::scalar::json_value_input(input) {
@@ -132,11 +132,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             operands.push(value);
         }
         return Ok(crate::scalar::json_returning(
-            sql_parser::expression::JsonDocumentFunction::Value(target), "json_value", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Value(target), "json_value", operands.into_boxed_slice(), context, collation,
         ));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
-        use sql_parser::expression::ScalarFunction;
+        use parser::expression::ScalarFunction;
         let mut operands = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let Some(value) = bind_set_value(argument, context, catalog, depth + 1)? else {
@@ -272,7 +272,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }));
     }
     if let Some(signs) = input.numeric_signs() {
-        use sql_parser::UnaryOperand;
+        use parser::UnaryOperand;
         let operand = match signs.operand {
             UnaryOperand::Resolve(node) => bind_set_value(node, context, catalog, depth + 1)?,
             UnaryOperand::MinimumInteger(span) => i16::try_from(span.len()).ok().map(|length| {
@@ -324,7 +324,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             (Some(operator), _, _) => Operator::Arithmetic(operator),
             (_, Some(operator), _) => Operator::Bitwise(operator),
             (_, _, Some(operator)) => Operator::Comparison(operator),
-            _ if operator == sql_parser::BinaryOperator::Concat => Operator::Concat,
+            _ if operator == parser::BinaryOperator::Concat => Operator::Concat,
             _ => return Ok(None),
         };
         let Some(left) = bind_set_value(left, context, catalog, depth + 1)? else {
@@ -382,7 +382,7 @@ pub enum LoadHintWarning {
 }
 
 pub fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> BoundLoadHints<'_> {
-    use sql_parser::LoadHint;
+    use parser::LoadHint;
     let mut hints = BoundLoadHints::default();
     for node in nodes {
         match node.load_hint() {

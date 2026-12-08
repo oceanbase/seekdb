@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::table_copy::TableName;
-use sql_parser::{Node, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy};
+use parser::{Node, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy};
 
 pub struct Column {
     pub name: Box<[u8]>,
