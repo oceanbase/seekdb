@@ -12,18 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Write table and column definitions and the corresponding creation history.
+//! Complete catalog row writes for tables and indexes.
 
-use catalog_metadata::change::RelationDefinition;
-use catalog_metadata::column_history::ColumnKind;
-use sql_types::IntegerWidth;
 use std::borrow::Cow;
 
-use crate::catalog::{append_ddl_operations, timestamp_micros, DdlOperation};
-use crate::FieldValue::{Bytes, Integer, Null, TimestampMicros, Unsigned};
-use crate::{Error, Result, Statement};
-use crate::catalog_write::CatalogRows;
-use super::{COLUMN_REVISIONS, LIVE_COLUMNS, LIVE_RELATIONS, ORIGINAL_VERSION, RELATION_HISTORY};
+use catalog_metadata::change::{RelationDefinition, RelationRemoval};
+use catalog_metadata::column_history::ColumnKind;
+use sql_types::IntegerWidth;
+use table_access::catalog::{
+    append_ddl_operations, append_tablet_tombstones, delete_tablet_mappings,
+    timestamp_micros, DdlOperation,
+};
+use table_access::CatalogTable::{self, *};
+use table_access::FieldValue::{Bytes, Integer, Null, TimestampMicros, Unsigned};
+use table_access::{Error, Result, Statement};
+
+use super::CatalogRows;
+
+const LIVE_RELATIONS: &[CatalogTable] = &[
+    TableDefinitions,
+    TablesByDataTable,
+    TablesByDatabaseAndName,
+    TablesByName,
+];
+const RELATION_HISTORY: &[CatalogTable] = &[TableHistory, TableHistoryByDataTable];
+const LIVE_COLUMNS: &[CatalogTable] = &[ColumnDefinitions, ColumnsByTableAndName, ColumnsByName];
+const COLUMN_REVISIONS: &[CatalogTable] = &[ColumnHistory];
+const ORIGINAL_VERSION: &[CatalogTable] = &[OriginalTableVersion];
 
 fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
@@ -68,7 +83,7 @@ impl StagedRelation<'_> {
 
 /// Write the table and column definitions before the caller creates the tablet.
 /// The publication owns the transaction and final catalog marker.
-pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
+pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
     let name = relation.catalog_name();
     let table_id = integer_id(relation.table_id)?;
     let database_id = integer_id(relation.definition.database_id)?;
@@ -223,7 +238,7 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
     }
 
     if autoincrement != 0 {
-        crate::auto_increment::create(statement, table_id, autoincrement)?;
+        table_access::auto_increment::create(statement, table_id, autoincrement)?;
     }
 
     const CREATE_TABLE: i64 = 4;
@@ -255,4 +270,51 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
 
 fn integer_id(id: u64) -> Result<i64> {
     i64::try_from(id).map_err(|_| Error::InvalidData)
+}
+
+pub(crate) fn remove(
+    statement: &mut Statement<'_>, relation: &RelationRemoval, revision: i64, sql: &[u8],
+) -> Result<()> {
+    let id = i64::try_from(relation.id.0).map_err(|_| Error::InvalidArgument)?;
+    let owner = i64::try_from(relation.base.map_or(0, |id| id.0)).map_err(|_| Error::InvalidArgument)?;
+    let table = Integer(id);
+    let version = Integer(revision);
+    let deleted = Integer(1);
+
+    let mut columns = Vec::new();
+    statement.reader().scan_integer_prefix(ColumnDefinitions, id, &["column_id"], |row| {
+        columns.push(row.integer(0)?.ok_or(Error::InvalidData)?);
+        Ok(())
+    })?;
+    let history = CatalogRows::resolve(statement, COLUMN_REVISIONS)?;
+    for column in columns {
+        history.insert(statement, &[
+            ("table_id", table), ("column_id", Integer(column)),
+            ("schema_version", version), ("is_deleted", deleted),
+        ])?;
+    }
+    let history = CatalogRows::resolve(statement, RELATION_HISTORY)?;
+    history.insert(statement, &[
+        ("table_id", table), ("schema_version", version),
+        ("data_table_id", Integer(owner)), ("is_deleted", deleted),
+    ])?;
+    CatalogRows::resolve(statement, LIVE_COLUMNS)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, LIVE_RELATIONS)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, ORIGINAL_VERSION)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, &[AutoIncrement])?.erase_prefix(statement, id)?;
+
+    let index = owner != 0;
+    append_ddl_operations(statement, [DdlOperation {
+        version: revision,
+        kind: if index { 18 } else { 2 },
+        database: i64::try_from(relation.database).map_err(|_| Error::InvalidArgument)?,
+        table: id,
+        table_name: &relation.name,
+        sql: if index { b"" } else { sql },
+        ..Default::default()
+    }])?;
+
+    let tablets = [relation.tablet];
+    delete_tablet_mappings(statement, &tablets)?;
+    append_tablet_tombstones(statement, revision, &tablets)
 }

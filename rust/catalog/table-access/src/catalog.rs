@@ -244,7 +244,7 @@ pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
         .ok_or(Error::EndOfIteration)
 }
 
-pub(crate) fn reserve_tablet_id(statement: &mut Statement<'_>) -> Result<u64> {
+pub fn reserve_tablet_id(statement: &mut Statement<'_>) -> Result<u64> {
     reserve_id(statement, TABLET_ID_COUNTER.as_bytes())
 }
 
@@ -609,7 +609,7 @@ pub struct DdlOperation<'a> {
     pub sql: &'a [u8],
 }
 
-pub(crate) fn timestamp_micros() -> Result<i64> {
+pub fn timestamp_micros() -> Result<i64> {
     use std::time::{SystemTime, UNIX_EPOCH};
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)

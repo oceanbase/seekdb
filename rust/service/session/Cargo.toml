@@ -8,6 +8,7 @@ publish = false
 sql = { path = "../../sql" }
 fulltext = { path = "../../retrieval/fulltext" }
 transactions = { path = "../../transaction/transactions" }
+catalog = { path = "../../catalog/catalog" }
 catalog-metadata = { path = "../../catalog/metadata" }
 optimizer = { path = "../../sql/optimizer" }
 codegen = { path = "../../sql/codegen" }

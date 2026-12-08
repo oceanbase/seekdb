@@ -1,0 +1,11 @@
+[package]
+name = "catalog"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+catalog-metadata = { path = "../metadata" }
+sql-types = { path = "../../shared/sql-types" }
+table-access = { path = "../table-access" }
+transactions = { path = "../../transaction/transactions" }

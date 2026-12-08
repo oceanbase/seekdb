@@ -201,7 +201,7 @@ pub(crate) fn find_table_revision<T>(
 }
 
 /// Resolve the currently published physical table layout in this snapshot.
-pub(crate) fn live_table_version(
+pub fn live_table_version(
     statement: &ReadStatement<'_>,
     table: CatalogTable,
 ) -> Result<i64> {

@@ -21,13 +21,13 @@ use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition,
 use catalog_metadata::name_matches;
 use transactions::{SavepointStatement, WriteTransaction};
 
-use crate::catalog::{
+use table_access::catalog::{
     committed_schema_version, finish_catalog_change, reserve_tablet_id, visit_databases,
 };
-use crate::catalog_write::{database, relation};
-pub use crate::catalog_write::relation::StagedRelation;
-use crate::tables::{visit_definitions, visit_indexes};
-use crate::{Error, Result, Statement};
+use crate::write::{database, relation};
+use crate::StagedRelation;
+use table_access::tables::{visit_definitions, visit_indexes};
+use table_access::{Error, Result, Statement};
 
 const STALE: Error = Error::Engine(-5627);
 pub const DATABASE_EXISTS: Error = Error::Engine(-5158);
@@ -172,7 +172,7 @@ impl<'tx> CatalogEdit<'_, 'tx> {
             Ok(())
         })?;
         let revision = self.next_revision()?;
-        database::stage(
+        database::create(
             &mut Statement::from_handle(self.statement.handle()),
             definition,
             id.0,
@@ -227,8 +227,8 @@ impl<'tx> CatalogEdit<'_, 'tx> {
     /// Stage deletion of one ordinary table and its local indexes.
     /// The caller must remove the resulting tablets in this same transaction.
     pub fn drop_table(&mut self, id: ObjectId, expected: i64, sql: &[u8]) -> Result<Vec<u64>> {
-        use crate::relations::Relation;
-        use crate::tables::{auxiliary_tables, AuxiliaryTableKind};
+        use table_access::relations::Relation;
+        use table_access::tables::{auxiliary_tables, AuxiliaryTableKind};
 
         self.require_table(id, expected)?;
         let statement = Statement::from_handle(self.statement.handle());
@@ -281,6 +281,13 @@ impl<'tx> CatalogEdit<'_, 'tx> {
     pub fn remove_relation(&mut self, target: &RelationRemoval, sql: &[u8]) -> Result<()> {
         let revision = self.next_revision()?;
         relation::remove(&mut Statement::from_handle(self.statement.handle()), target, revision, sql)
+    }
+
+    /// Stage the removal of a database already resolved by the caller.
+    /// The caller owns its membership and dependency decisions.
+    pub fn remove_database(&mut self, id: ObjectId, sql: &[u8]) -> Result<()> {
+        let revision = self.next_revision()?;
+        database::remove(&mut Statement::from_handle(self.statement.handle()), id.0, revision, sql)
     }
 
     fn next_revision(&mut self) -> Result<i64> {

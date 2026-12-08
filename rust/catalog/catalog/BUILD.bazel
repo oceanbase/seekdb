@@ -1,0 +1,16 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "catalog",
+    crate_root = "src/lib.rs",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2021",
+    deps = [
+        "//rust/catalog/metadata:catalog_metadata",
+        "//rust/catalog/table-access:table_access",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/transaction/transactions",
+    ],
+)

@@ -22,7 +22,7 @@ use crate::{with_transaction, CatalogTable, Error, FieldValue, PrimaryKey, Resul
 
 const TABLE: CatalogTable = CatalogTable::AutoIncrement;
 
-pub(crate) fn create(statement: &mut Statement<'_>, table: i64, column: i64) -> Result<()> {
+pub fn create(statement: &mut Statement<'_>, table: i64, column: i64) -> Result<()> {
     use FieldValue::{Integer, Null, TimestampMicros, Unsigned};
 
     let version = live_table_version(&statement.reader(), TABLE)?;

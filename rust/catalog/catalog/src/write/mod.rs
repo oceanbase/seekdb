@@ -17,19 +17,18 @@
 pub(crate) mod database;
 pub(crate) mod relation;
 
-use crate::bridge::ffi::CatalogLayout;
-use crate::tables::live_table_version;
-use crate::{CatalogTable, FieldValue, Result, Statement};
+use table_access::tables::live_table_version;
+use table_access::{CatalogTable, FieldValue, Result, Statement, TableLayout};
 
 /// All physical tables that store one logical row, with the base table first.
-struct CatalogRows(Vec<CatalogLayout>);
+struct CatalogRows(Vec<TableLayout>);
 
 impl CatalogRows {
     fn resolve(statement: &Statement<'_>, tables: &[CatalogTable]) -> Result<Self> {
         let reader = statement.reader();
         let layouts = tables.iter()
-            .map(|&table| Ok(CatalogLayout {
-                table: table as u64,
+            .map(|&table| Ok(TableLayout {
+                table,
                 version: live_table_version(&reader, table)?,
             }))
             .collect::<Result<_>>()?;

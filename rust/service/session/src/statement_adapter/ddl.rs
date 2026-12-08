@@ -21,7 +21,7 @@ use parser::{CreateTableSyntax, Node, TableNameSyntax};
 use sql::DdlStatement;
 use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition};
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
-use table_access::publication::{CatalogEdit, CatalogWriter, reserve_tablets};
+use catalog::{CatalogEdit, CatalogWriter, reserve_tablets};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
@@ -365,7 +365,7 @@ fn publish_database(session: &Session, name: &[u8], sql: &[u8], if_not_exists: b
         let mut catalog = session.catalog().map_err(publication_error)?;
         let (name, exists) = catalog.create_database_target(name).map_err(publication_error)?;
         if exists {
-            return if if_not_exists { Ok(()) } else { Err(table_access::publication::DATABASE_EXISTS) };
+            return if if_not_exists { Ok(()) } else { Err(catalog::DATABASE_EXISTS) };
         }
         let case_sensitive = catalog.ddl_identity().2 == 0;
         let published = writer.publish(deadline, allocate_revision, |catalog| {
