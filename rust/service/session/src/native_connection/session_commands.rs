@@ -14,9 +14,47 @@
 
 use super::{execution_error, reply, variable_error, Code, NativeConnection, NativeTextResult, Reply};
 use super::transactions::commit_open_connection;
-use parser::{Node, NodeKind};
+use parser::{Node, NodeKind, ShowWarnings};
+use crate::native_bridge::ffi::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow};
 
 impl NativeConnection {
+    pub(super) fn show_warnings(&self, show: ShowWarnings) -> NativeTextResult {
+        let column = |name: &[u8], kind, size| NativeTextColumn {
+            field: NativePointColumn {
+                database: Vec::new(),
+                table: Vec::new(),
+                original_table: Vec::new(),
+                name: name.to_vec(),
+                original_name: Vec::new(),
+                size,
+                nullable: false,
+            },
+            kind,
+            is_unsigned: false,
+        };
+        let cell = |bytes: Vec<u8>| NativeTextCell { bytes, is_null: false };
+        match show {
+            ShowWarnings::Count => NativeTextResult {
+                columns: vec![column(b"@@session.warning_count", NativeColumnType::Signed64, 20)],
+                rows: vec![NativeTextRow { cells: vec![cell(self.warnings.len().to_string().into_bytes())] }],
+            },
+            ShowWarnings::Rows { offset, count } => NativeTextResult {
+                columns: vec![
+                    column(b"Level", NativeColumnType::Utf8mb4GeneralCi, 28),
+                    column(b"Code", NativeColumnType::Signed32, 11),
+                    column(b"Message", NativeColumnType::Utf8mb4GeneralCi, 2048),
+                ],
+                rows: self.warnings.iter()
+                    .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                    .take(usize::try_from(count).unwrap_or(usize::MAX))
+                    .map(|(code, message)| NativeTextRow { cells: vec![
+                        cell(b"Warning".to_vec()), cell(code.to_string().into_bytes()), cell(message.clone()),
+                    ] })
+                    .collect(),
+            },
+        }
+    }
+
     pub(super) fn session_command(
         &mut self, root: &Node, sql: &[u8], out: &mut NativeTextResult, mysql_port: impl Fn() -> u16,
     ) -> Option<Reply> {

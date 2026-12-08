@@ -236,7 +236,7 @@ fn dispatch(
                 } else {
                     reply.affected_rows
                 };
-                writer.ok(affected)?;
+                writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())?;
             } else {
                 reply_to_query(writer, rows)?;
             }
@@ -574,13 +574,17 @@ impl PacketWriter<'_> {
     }
 
     fn ok(&mut self, affected_rows: u64) -> Result<(), CommandError> {
+        self.query_ok(affected_rows, 0, 0)
+    }
+
+    fn query_ok(&mut self, affected_rows: u64, insert_id: u64, warnings: u16) -> Result<(), CommandError> {
         let view = NioMysqlOkView {
             affected_rows,
-            last_insert_id: 0,
+            last_insert_id: insert_id,
             capability_flags: self.caps,
             behavior_flags: 0,
             status_flags: self.status,
-            warnings: 0,
+            warnings,
             reserved: 0,
             message: bytes(b""),
             changed_schema: bytes(b""),

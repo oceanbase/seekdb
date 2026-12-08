@@ -51,22 +51,45 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
-    let ddl = node.create_table()?;
-    validate_table_options(&ddl).ok()?;
-    Some(ddl)
+pub struct CreateTable<'a> {
+    pub syntax: parser::CreateTableSyntax<'a>,
+    pub ignored_engines: Vec<&'a [u8]>,
 }
 
-fn validate_table_options(ddl: &parser::CreateTableSyntax<'_>) -> Result<(), ColumnError> {
-    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
-        || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
+pub enum CreateTableError {
+    Unsupported,
+    InvalidEngine,
+}
+
+pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
+    let syntax = node.create_table().ok_or(CreateTableError::Unsupported)?;
+    let ignored_engines = validate_table_options(&syntax)?;
+    Ok(CreateTable { syntax, ignored_engines })
+}
+
+fn validate_table_options<'a>(
+    ddl: &parser::CreateTableSyntax<'a>,
+) -> Result<Vec<&'a [u8]>, CreateTableError> {
+    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty() {
+        return Err(CreateTableError::Unsupported);
+    }
+    let mut ignored_engines = Vec::new();
+    for option in ddl.options {
+        if let Some(engine) = option.table_option_engine() {
+            let name = engine.as_text();
+            if !name.eq_ignore_ascii_case(b"InnoDB") && !name.eq_ignore_ascii_case(b"MyISAM") {
+                return Err(CreateTableError::InvalidEngine);
+            }
+            ignored_engines.push(name);
+        } else if !matches!(option.table_encoding_option(),
             Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
             && !matches!(option.table_encoding_option(),
-                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text())))
-    {
-        return Err(ColumnError::Unsupported);
+                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text()))
+        {
+            return Err(CreateTableError::Unsupported);
+        }
     }
-    Ok(())
+    Ok(ignored_engines)
 }
 
 pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
@@ -131,11 +154,13 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let mut nullable = true;
         let mut allow_null = false;
         let mut default = None;
+        let mut autoincrement = false;
         for attribute in column.attributes {
             match attribute.kind() {
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
+                NodeKind::AutoIncrement if !autoincrement => autoincrement = true,
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
                 }
@@ -149,6 +174,7 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
             FIRST_USER_COLUMN_ID + columns.len() as i64,
             name.to_vec(), kind, size, i64::from(key), nullable,
         );
+        definition.storage.autoincrement = autoincrement;
         if let Some(bytes) = default {
             definition.storage.has_current_default = true;
             definition.storage.has_original_default = true;
@@ -168,6 +194,9 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
+        if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
+            return Err(ColumnError::Unsupported);
+        }
         if column.key_position != 0 {
             if explicit_null || !matches!(column.data_type, ColumnKind::Signed(_)) {
                 return Err(ColumnError::Unsupported);

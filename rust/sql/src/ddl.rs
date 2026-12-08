@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{CreateTableSyntax, DatabaseDefinitionSyntax, Node, NodeKind};
+use parser::{ DatabaseDefinitionSyntax, Node, NodeKind};
 
 use crate::QueryError;
 
 pub enum DdlStatement<'sql> {
-    CreateTable(CreateTableSyntax<'sql>),
+    CreateTable(binding::ddl::CreateTable<'sql>),
     CreateIndex(binding::ddl::CreateIndex<'sql>),
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
 }
@@ -26,7 +26,10 @@ pub enum DdlStatement<'sql> {
 pub fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, QueryError<E>> {
     let ddl = match node.kind() {
         NodeKind::CreateTable => DdlStatement::CreateTable(
-            binding::ddl::create_table(node).ok_or(QueryError::Unsupported)?,
+            binding::ddl::create_table(node).map_err(|error| match error {
+                binding::ddl::CreateTableError::Unsupported => QueryError::Unsupported,
+                binding::ddl::CreateTableError::InvalidEngine => QueryError::Syntax,
+            })?,
         ),
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?,

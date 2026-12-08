@@ -53,6 +53,8 @@ pub struct NativeConnection {
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
+    warnings: Vec<(u16, Vec<u8>)>,
+    statement_insert_id: u64,
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
 }
@@ -83,6 +85,8 @@ impl NativeConnection {
             prepared: BTreeMap::new(),
             next_statement: 1,
             closed: None,
+            warnings: Vec::new(),
+            statement_insert_id: 0,
             _connection_id: connection,
         }
     }
@@ -104,6 +108,14 @@ impl NativeConnection {
         self.transaction.is_some()
     }
 
+    pub fn statement_insert_id(&self) -> u64 {
+        self.statement_insert_id
+    }
+
+    pub fn warning_count(&self) -> u16 {
+        u16::try_from(self.warnings.len()).unwrap_or(u16::MAX)
+    }
+
     pub fn native_use_database(&mut self, name: &[u8]) -> Reply {
         match self.session.use_database(name) {
             Ok(()) => reply(Code::Ok),
@@ -123,10 +135,12 @@ impl NativeConnection {
         encoder: &mut impl executor::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
+        self.statement_insert_id = 0;
         let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
         let timeout = self.variables.timeout(timeout_us);
         if let Some(reply) = self.transaction_command(parser::transaction_command(transaction), timeout) {
+            self.warnings.clear();
             return reply;
         }
         self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink, encoder, mysql_port)
@@ -140,9 +154,15 @@ impl NativeConnection {
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
+            self.warnings.clear();
             return reply(Code::Syntax);
         };
         let root = parsed.root();
+        if let Some(show) = root.show_warnings() {
+            *out = self.show_warnings(show);
+            return reply(Code::Ok);
+        }
+        self.warnings.clear();
         if let Some(reply) = self.session_command(root, sql, out, mysql_port) {
             return reply;
         }
@@ -192,7 +212,11 @@ impl NativeConnection {
             Ok(ddl) => ddl,
             Err(error) => return query_error(error),
         };
-        if let Some(ddl) = ddl {
+        if let Some(mut ddl) = ddl {
+            let engines = match &mut ddl {
+                sql::DdlStatement::CreateTable(table) => std::mem::take(&mut table.ignored_engines),
+                _ => Vec::new(),
+            };
             let request = match ddl::bind(&self.session, ddl, sql) {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
@@ -202,10 +226,19 @@ impl NativeConnection {
                     return execution_error(error);
                 }
             }
-            let Some(request) = request else { return reply(Code::Ok); };
-            let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
-            return if code == 0 { reply(Code::Ok) }
-                else { execution_error(ExecutionError::Engine(code)) };
+            if let Some(request) = request {
+                let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
+                if code != 0 {
+                    return execution_error(ExecutionError::Engine(code));
+                }
+            }
+            self.warnings.extend(engines.into_iter().map(|name| {
+                let mut message = b"Unknown storage engine '".to_vec();
+                message.extend_from_slice(name);
+                message.push(b'\'');
+                (1286, message)
+            }));
+            return reply(Code::Ok);
         }
         let plan = match write::bind(&self.session, sql, root) {
             Ok(plan) => plan,
@@ -215,8 +248,9 @@ impl NativeConnection {
         let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
             write::execute(plan, statement)
         });
-        result.map_or_else(execution_error, |(matched, changed)| Reply {
-            matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
+        result.map_or_else(execution_error, |(matched, changed, first_insert_id)| {
+            self.statement_insert_id = first_insert_id;
+            Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }
         })
     }
 
@@ -340,6 +374,7 @@ fn variable_error(error: VariableError) -> Reply {
 
 fn query_error(error: QueryError) -> Reply {
     match error {
+        QueryError::Syntax => reply(Code::Syntax),
         QueryError::Catalog(error) => query_catalog_error(error),
         QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),

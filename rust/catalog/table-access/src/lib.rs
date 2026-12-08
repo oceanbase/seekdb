@@ -14,6 +14,7 @@
 
 //! Transactional reads and writes of internal tables.
 
+pub mod auto_increment;
 mod bridge;
 pub mod catalog;
 pub mod columns;

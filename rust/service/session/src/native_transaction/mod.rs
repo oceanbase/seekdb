@@ -296,7 +296,7 @@ impl Statement<'_, '_> {
         let tablet_id = catalog.require_base_storage(table, true).map_err(ExecutionError::Catalog)?;
         let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
         if columns.iter().any(|column| {
-            !column.visible || column.generated || column.storage.autoincrement
+            !column.visible || column.generated || (column.storage.autoincrement && column.key_position != 1)
                 || column.data_type == NativeColumnType::Other
         }) {
             return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));

@@ -78,6 +78,8 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
     let tablet_id = integer_id(relation.tablet_id)?;
     let revision = Integer(relation.revision);
     let is_index = relation.definition.base.is_some();
+    let autoincrement = relation.definition.columns.iter()
+        .find(|column| column.storage.autoincrement).map_or(0, |column| column.id);
     let max_column_id = relation.definition
         .columns
         .iter()
@@ -119,7 +121,7 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         ("session_id", zero),
         ("tablet_size", Integer(128 * 1024 * 1024)),
         ("pctfree", Integer(10)),
-        ("autoinc_column_id", zero),
+        ("autoinc_column_id", Integer(autoincrement)),
         ("auto_increment", Unsigned(1)),
         ("read_only", zero),
         ("rowkey_split_pos", zero),
@@ -200,7 +202,7 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
             ("data_scale", Integer(i64::from(column.storage.scale))),
             ("zero_fill", zero),
             ("nullable", Integer(i64::from(column.nullable))),
-            ("autoincrement", zero),
+            ("autoincrement", Integer(i64::from(column.storage.autoincrement))),
             ("is_hidden", zero),
             ("on_update_current_timestamp", zero),
             ("orig_default_value_v2", if column.storage.has_original_default {
@@ -230,6 +232,10 @@ pub(crate) fn stage(statement: &mut Statement<'_>, relation: &StagedRelation<'_>
         fields.push(("is_deleted", zero));
         insert_fields(statement, &column_history, &fields)?;
         previous = id;
+    }
+
+    if autoincrement != 0 {
+        crate::auto_increment::create(statement, table_id, autoincrement)?;
     }
 
     const CREATE_TABLE: i64 = 4;

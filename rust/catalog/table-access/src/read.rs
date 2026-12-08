@@ -49,6 +49,7 @@ pub enum CatalogTable {
     SystemStatistics = 1011,
     OutlineHistory = 1019,
     ForeignKeyColumnHistory = 1023,
+    AutoIncrement = 1024,
     RoutineHistory = 1027,
     PackageHistory = 1031,
     OriginalTableVersion = 1033,

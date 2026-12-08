@@ -24,6 +24,7 @@ pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExp
 pub use write::{prepare_write, ColumnDefault, MutationPlan, WriteColumn, WriteKind, WriteTable};
 
 pub enum QueryError<E> {
+    Syntax,
     Unsupported,
     InvalidArgument,
     UnknownColumn,

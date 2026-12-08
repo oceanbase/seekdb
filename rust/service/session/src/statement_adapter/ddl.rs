@@ -59,7 +59,7 @@ pub(crate) fn bind<'sql>(
     session: &Session, ddl: DdlStatement<'_>, sql: &'sql [u8],
 ) -> Result<Option<Plan<'sql>>, QueryError> {
     match ddl {
-        DdlStatement::CreateTable(ddl) => bind_create(session, ddl, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::CreateTable(ddl) => bind_create(session, ddl.syntax, sql).map(|plan| plan.map(Plan::Relation)),
         DdlStatement::CreateIndex(index) => bind_create_index(session, index, sql).map(|plan| plan.map(Plan::Relation)),
         DdlStatement::CreateDatabase { name, if_not_exists } => {
             let (name, exists) = session.catalog()?.create_database_target(name)?;
@@ -171,7 +171,7 @@ fn bind_create_index(
     };
     if !matches!(primary.data_type, ColumnKind::Signed(_))
         || columns[1..].iter().any(|column| column.key_position != 0)
-        || columns.iter().any(|column| !column.visible || column.generated || column.storage.autoincrement
+        || columns.iter().any(|column| !column.visible || column.generated
             || column.data_type == ColumnKind::Other || column.storage.descending)
     {
         return Err(QueryError::Unsupported);
