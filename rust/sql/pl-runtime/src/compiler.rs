@@ -3848,7 +3848,7 @@ impl<'a> Binder<'a> {
                         input: self.coerce_numeric_comparison(input, value_type, domain),
                         lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain),
                         upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain),
-                        collation: None,
+                        collations: [None; 2],
                         fixed_scales: [
                             self.fixed_double_scale(value, lower)?,
                             self.fixed_double_scale(value, upper)?,
@@ -3861,7 +3861,7 @@ impl<'a> Binder<'a> {
                     input: self.bind_comparison_input(value, ty)?,
                     lower: self.bind_comparison_input(lower, ty)?,
                     upper: self.bind_comparison_input(upper, ty)?,
-                    collation: Self::comparison_collation(ty)?,
+                    collations: [Self::comparison_collation(ty)?; 2],
                     fixed_scales: [
                         self.fixed_double_scale(value, lower)?,
                         self.fixed_double_scale(value, upper)?,

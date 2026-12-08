@@ -16,7 +16,7 @@ use parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range};
+use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
     BindError, ColumnScope, Expression,
     QueryContext, ValueRef,
@@ -159,7 +159,8 @@ impl BindPredicate for Predicate {
         // Outer joins still need the ordinary null test for null-extended rows.
         let null = Self::NullTest { operand: operand.clone(), negated: false };
         let equal = Self::Compare {
-            operator: Comparison::Equal, left: operand, right: Expression::TemporalLiteral(zero),
+            operator: Comparison::Equal, comparison_type: bound_statement::ComparisonType::Value,
+            left: operand, right: Expression::TemporalLiteral(zero),
         };
         Self::Logical {
             operator: LogicalOperator::Or,
@@ -320,6 +321,7 @@ impl<'sql> PredicateInput<'sql> {
                 )? else { return Ok(None); };
                 Predicate::Compare {
                     operator: *operator,
+                    comparison_type: bound_statement::ComparisonType::Value,
                     left,
                     right: Expression::Quantified { query: Box::new(query), any: *any },
                 }
@@ -341,11 +343,12 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
-                if !bind_comparison(&mut left, &mut right) {
+                let Some(comparison_type) = bind_comparison(&mut left, &mut right) else {
                     return Ok(None);
-                }
+                };
                 Predicate::Compare {
                     operator: *operator,
+                    comparison_type,
                     left,
                     right,
                 }
@@ -371,10 +374,11 @@ impl<'sql> PredicateInput<'sql> {
                     values.push(value);
                 }
                 bind_membership_subject(&mut subject, &values);
+                let comparison_type = membership_comparison_type(&subject, &values);
                 if context.defer_predicate_rewrite {
-                    Predicate::Membership { subject, values, negated: *negated }
+                    Predicate::Membership { subject, values, comparison_type, negated: *negated }
                 } else {
-                    Predicate::membership(subject, values, *negated)
+                    Predicate::membership(subject, values, comparison_type, *negated)
                 }
             }
             Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
@@ -387,13 +391,13 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
-                if !bind_range(&mut subject, &mut lower, &mut upper) {
+                let Some(comparison_types) = bind_range(&mut subject, &mut lower, &mut upper) else {
                     return Ok(None);
-                }
+                };
                 if context.defer_predicate_rewrite {
-                    Predicate::Between { subject, lower, upper, negated: *negated }
+                    Predicate::Between { subject, lower, upper, comparison_types, negated: *negated }
                 } else {
-                    Predicate::between(subject, lower, upper, *negated)
+                    Predicate::between(subject, lower, upper, comparison_types, *negated)
                 }
             }
         };

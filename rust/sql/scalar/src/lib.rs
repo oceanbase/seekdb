@@ -799,7 +799,7 @@ pub enum Node {
         input: NodeId,
         lower: NodeId,
         upper: NodeId,
-        collation: Option<TextCollation>,
+        collations: [Option<TextCollation>; 2],
         fixed_scales: [Option<u8>; 2],
         negated: bool,
     },
@@ -1179,7 +1179,7 @@ impl Program {
                 let matches = child(*input)?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
-            Node::Between { input, lower, upper, collation, fixed_scales, negated } => {
+            Node::Between { input, lower, upper, collations, fixed_scales, negated } => {
                 let value = child(*input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
@@ -1189,9 +1189,9 @@ impl Program {
                 let upper = child(*upper)?;
                 let value = value.as_ref();
                 let result = if (!lower.is_null()
-                    && compare_bound(value, lower.as_ref(), *collation, fixed_scales[0])?.is_lt())
+                    && compare_bound(value, lower.as_ref(), collations[0], fixed_scales[0])?.is_lt())
                     || (!upper.is_null()
-                        && compare_bound(value, upper.as_ref(), *collation, fixed_scales[1])?.is_gt())
+                        && compare_bound(value, upper.as_ref(), collations[1], fixed_scales[1])?.is_gt())
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {

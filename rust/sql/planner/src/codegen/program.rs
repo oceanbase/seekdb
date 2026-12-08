@@ -22,7 +22,7 @@ use scalar::{
 use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
 use bound_statement::{
-    ArithmeticOperator, BoundParameter, Comparison as BoundComparison, Expression, LiteralForm, LogicalOperator,
+    ArithmeticOperator, BoundParameter, Comparison as BoundComparison, ComparisonType, Expression, LiteralForm, LogicalOperator,
     Predicate, RelationId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -139,6 +139,7 @@ impl<'a> Lowering<'a> {
         let node = match predicate {
             Predicate::Compare {
                 operator,
+                comparison_type,
                 left,
                 right,
             } => {
@@ -153,13 +154,17 @@ impl<'a> Lowering<'a> {
                 };
                 let left = self.expression(left)?;
                 let right = self.expression(right)?;
-                Node::Binary(BinaryOp::Compare(operator), left, right)
+                let operation = match comparison_type {
+                    ComparisonType::Value => BinaryOp::Compare(operator),
+                    ComparisonType::Text(collation) => BinaryOp::CompareText(operator, *collation),
+                };
+                Node::Binary(operation, left, right)
             }
-            Predicate::Between { subject, lower, upper, negated } => Node::Between {
+            Predicate::Between { subject, lower, upper, comparison_types, negated } => Node::Between {
                 input: self.expression(subject)?,
                 lower: self.expression(lower)?,
                 upper: self.expression(upper)?,
-                collation: None,
+                collations: comparison_types.map(ComparisonType::collation),
                 fixed_scales: [None, None],
                 negated: *negated,
             },
@@ -195,9 +200,6 @@ impl<'a> Lowering<'a> {
         target: SqlType,
     ) -> Result<NodeId, ProgramError> {
         let input = self.expression(expression)?;
-        if let Node::Parameter { expected, .. } = &mut self.nodes[input] {
-            *expected = Some(target);
-        }
         self.assign_input(input, target)
     }
 

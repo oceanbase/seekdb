@@ -24,7 +24,7 @@ use crate::native_bridge::ffi::NativeStorageColumn;
 
 use crate::native_catalog::{Access, Session, Table};
 use super::{columns::catalog_column, QueryError};
-use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
+use crate::native_transaction::{ExecutionError, Statement};
 
 pub(crate) type MutationPlan = sql_engine::MutationPlan<Table>;
 
@@ -44,16 +44,15 @@ pub(crate) fn bind(session: &Session, statement: WriteSource<'_>, parameters: bo
         ).map_err(QueryError::Catalog)?;
         let mut columns = catalog.columns(&table).map_err(QueryError::Catalog)?;
         columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
-        let mut bound_columns = columns.iter().map(catalog_column).collect::<Result<Vec<_>, _>>()?;
+        let (mut bound_columns, columns): (Vec<_>, Vec<_>) = columns.iter().map(|column| {
+            let bound = catalog_column(column)?;
+            let ty = bound.ty.sql_type(CollationCoercibility::Implicit).ok_or(QueryError::Unsupported)?;
+            let write = sql_engine::WriteColumn {
+                id: bound.id, ty, default: column_default(ty, &column.storage),
+            };
+            Ok((bound, write))
+        }).collect::<Result<Vec<_>, QueryError>>()?.into_iter().unzip();
         bound_columns.sort_by_key(|column| column.id);
-        let columns = columns.iter().map(|column| {
-            let ty = logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?;
-            Some(sql_engine::WriteColumn {
-                id: column.id as u64,
-                ty,
-                default: column_default(ty, &column.storage),
-            })
-        }).collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
         let (database, name) = table.names();
         let database = database.to_vec();
         let name = name.to_vec();

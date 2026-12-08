@@ -116,7 +116,7 @@ fn lower(
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
-        AssignmentValue::Scalar(expr) => lowering.assignment(&expr, column.ty)?,
+        AssignmentValue::Scalar(expr) => lowering.assignment(&expr, assignment.target_type)?,
     };
     Ok(Assignment { slot, value })
 }

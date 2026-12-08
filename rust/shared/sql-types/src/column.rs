@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! SQL type declarations and their qualifiers, shared by schemas and expressions.
+
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlType,
+    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlCollation, SqlType,
     TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
@@ -33,27 +35,44 @@ pub struct ColumnType {
     pub collation: u16,
 }
 
+const UTF8MB4_BIN: u16 = 46;
+const UTF8MB4_UNICODE_CI: u16 = 224;
+
 impl ColumnType {
-    /// Convert the catalog type families supported by the native SQL planner.
-    pub fn native_sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
+    /// Translate a declaration when its value type is representable by `SqlType`.
+    pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
-            ScalarType::Integer(Signed(width)) => SqlType::Integer(Signed(width)),
+            ScalarType::Integer(ty) => SqlType::Integer(ty),
             ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
             ).ok()?),
-            ScalarType::Character | ScalarType::Varchar if self.collation == UTF8MB4_GENERAL_CI => {
-                let ty = CharacterType {
-                    max_chars: u32::try_from(self.length).ok()?,
-                    text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
-                };
-                if self.scalar == ScalarType::Character { SqlType::Char(ty) } else { SqlType::Varchar(ty) }
-            }
-            ScalarType::Varchar if self.collation == BINARY_COLLATION => {
-                SqlType::Varbinary(BinaryStringType {
-                    max_bytes: u32::try_from(self.length).ok()?,
-                    coercibility,
-                })
+            ScalarType::Character | ScalarType::Varchar => {
+                let length = u32::try_from(self.length).ok()?;
+                if self.collation == BINARY_COLLATION {
+                    let ty = BinaryStringType { max_bytes: length, coercibility };
+                    if self.scalar == ScalarType::Character {
+                        SqlType::Binary(ty)
+                    } else {
+                        SqlType::Varbinary(ty)
+                    }
+                } else {
+                    if !self.length_in_characters {
+                        return None;
+                    }
+                    let collation = match self.collation {
+                        UTF8MB4_GENERAL_CI => SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+                        UTF8MB4_BIN => SqlCollation::Native(TextCollation::Utf8mb4Bin),
+                        UTF8MB4_UNICODE_CI => SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi),
+                        other => SqlCollation::Other(other),
+                    };
+                    let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
+                    if self.scalar == ScalarType::Character {
+                        SqlType::Char(ty)
+                    } else {
+                        SqlType::Varchar(ty)
+                    }
+                }
             }
             _ => return None,
         })

@@ -250,6 +250,32 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     assert_eq!(run(&sum, [Value::Signed(3), Value::Signed(1)]), [vec![Value::Null]]);
 }
 
+#[test]
+fn result_layout_uses_bound_predicate_types_and_nullability() {
+    let parsed = parse_text(
+        b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("expected SELECT"));
+    let TextStatement::Sql(statement) = parsed else {
+        panic!("expected SQL statement");
+    };
+    let Statement::Select { query, .. } = statement.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else {
+            panic!("expected SELECT");
+        };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected predicate projection"));
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
+    let mut values = Vec::new();
+    plan.execute(&mut PointReader, NonZeroUsize::MIN, |columns, batch| {
+        assert!(columns.iter().map(|column| column.descriptor).eq(expected));
+        values.extend(batch);
+        Ok(())
+    }).unwrap();
+    assert_eq!(values, [vec![Value::Signed(1), Value::Signed(0), Value::Signed(0), Value::Null]]);
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum TransactionFailure {
     Duplicate,

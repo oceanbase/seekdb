@@ -1300,10 +1300,11 @@ impl<'sql> JoinInput<'sql> {
             if !comparable_columns(left, right) {
                 return Ok(None);
             }
+            let left_expr = Expression::Column(left);
+            let right_expr = Expression::Column(right);
+            let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
             conditions.push(Predicate::Compare {
-                operator: Comparison::Equal,
-                left: Expression::Column(left),
-                right: Expression::Column(right),
+                operator: Comparison::Equal, comparison_type, left: left_expr, right: right_expr,
             });
             let coalesced = if self.kind == JoinKind::Full {
                 let Some(ty) = coalesced_column_type(left, right, context.connection_collation) else {

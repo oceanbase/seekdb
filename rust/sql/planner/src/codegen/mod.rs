@@ -22,9 +22,9 @@ use physical_plan::{
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, Expression, BoundQuery, Predicate};
+use bound_statement::{AggregateFunction, Expression, ExpressionType, BoundQuery, Predicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
-use sql_types::{BinaryStringType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
+use sql_types::SqlType;
 
 pub struct GeneratedQuery<'sql, T, I> {
     pub root: PhysicalQuery<T, I>,
@@ -234,31 +234,11 @@ fn project_query<T, I>(
 }
 
 fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-    let result = |ty, nullable| Ok(ColumnDesc { ty, nullable });
-    let ty = match expression {
-        Expression::Column(column) => column.ty(),
-        Expression::Literal(literal) => literal.ty,
-        Expression::Aggregate(aggregate) => aggregate.ty.ok_or(ProgramError::Unsupported)?,
-        Expression::Arithmetic(arithmetic) => arithmetic.ty.ok_or(ProgramError::Unsupported)?,
-        Expression::SignedInteger { .. } | Expression::Boolean(_) => return result(signed, false),
-        Expression::UnsignedInteger { .. } => return result(unsigned, false),
-        Expression::Predicate(_) | Expression::Negate(_) => return result(signed, true),
-        Expression::Null => return result(SqlType::Null, true),
-        Expression::Parameter(_) => return result(SqlType::Varbinary(BinaryStringType {
-            max_bytes: u32::from(u16::MAX),
-            coercibility: CollationCoercibility::Coercible,
-        }), true),
-        _ => return Err(ProgramError::Unsupported),
-    };
-    let coercibility = if matches!(expression, Expression::Literal(_)) {
-        CollationCoercibility::Coercible
-    } else {
-        CollationCoercibility::Implicit
-    };
-    let logical = ty.native_sql_type(coercibility).ok_or(ProgramError::Unsupported)?;
-    result(logical, ty.nullable)
+    match expression.result_type() {
+        ExpressionType::Resolved { ty, nullable } => Ok(ColumnDesc { ty, nullable }),
+        ExpressionType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { ty, nullable: true }),
+        _ => Err(ProgramError::Unsupported),
+    }
 }
 
 mod write;
@@ -286,6 +266,7 @@ mod tests {
         let text_type = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit);
         let mut compiler = Lowering::new(&[19, 21, 16]);
         let equivalent = compiler.predicate(&Predicate::Compare {
+            comparison_type: bound_statement::ComparisonType::Text(TextCollation::Utf8mb4GeneralCi),
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();

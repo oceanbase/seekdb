@@ -18,7 +18,8 @@ use crate::{
     BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
     Predicate, StatementContext,
 };
-use bound_statement::{Assignment, BoundWrite};
+use crate::type_rules::bind_assignment;
+use bound_statement::BoundWrite;
 
 pub enum WriteKind {
     Insert,
@@ -111,15 +112,13 @@ impl WriteTarget<'_> {
                         InsertRow::Defaults => Vec::new(),
                         InsertRow::Error { error, .. } => return Err(error),
                     };
-                    rows.push(
-                        insert
-                            .columns
-                            .iter()
-                            .map(|col| col.id)
-                            .zip(assignments)
-                            .map(|(column, value)| Assignment { column, value })
-                            .collect(),
-                    );
+                    let Some(row) = insert.columns.iter().zip(assignments)
+                        .map(|(column, value)| bind_assignment(column.id, column.ty, value))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return Ok(None);
+                    };
+                    rows.push(row);
                 }
                 BoundWrite::Insert(rows)
             }
@@ -127,14 +126,14 @@ impl WriteTarget<'_> {
                 let Some(filter) = filter(update.filter?) else {
                     return Ok(None);
                 };
-                let assignments = update
-                    .assignments
-                    .into_iter()
-                    .map(|assignment| Assignment {
-                        column: assignment.target.id,
-                        value: assignment.value,
-                    })
-                    .collect();
+                let Some(assignments) = update.assignments.into_iter()
+                    .map(|assignment| bind_assignment(
+                        assignment.target.id, assignment.target.ty, assignment.value,
+                    ))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Ok(None);
+                };
                 BoundWrite::Update {
                     filter,
                     assignments,

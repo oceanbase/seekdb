@@ -1114,7 +1114,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 input,
                 lower,
                 upper,
-                collation: native_collation(spec.text_kind),
+                collations: [native_collation(spec.text_kind); 2],
                 fixed_scales: [None; 2],
                 negated: spec.op == Op::NotBetween,
             })

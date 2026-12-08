@@ -14,17 +14,26 @@
 
 //! Comparison admissibility and prepared parameter types.
 
-use bound_statement::{BoundParameter, Expression, ValueRef, same_comparison_type};
-use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, column::ScalarType};
+use bound_statement::{
+    Assignment, AssignmentValue, BoundParameter, ComparisonType, Expression, ExpressionType,
+    ValueRef, same_comparison_type,
+};
+use sql_types::{
+    BinaryStringType, CollationCoercibility, SqlCollation, SqlType, TextType,
+    column::{ColumnType, ScalarType},
+};
 
-pub(crate) fn bind_comparison(left: &mut Expression, right: &mut Expression) -> bool {
+pub(crate) fn bind_comparison(
+    left: &mut Expression,
+    right: &mut Expression,
+) -> Option<ComparisonType> {
     if !comparable_expressions(left, right) {
-        return false;
+        return None;
     }
     let (left_type, right_type) = (comparison_input_type(left), comparison_input_type(right));
     constrain_parameter(left, right_type);
     constrain_parameter(right, left_type);
-    true
+    Some(comparison_type(left, right))
 }
 
 pub(crate) fn bind_membership_item(subject: &Expression, value: &mut Expression) -> bool {
@@ -43,15 +52,18 @@ pub(crate) fn bind_range(
     subject: &mut Expression,
     lower: &mut Expression,
     upper: &mut Expression,
-) -> bool {
+) -> Option<[ComparisonType; 2]> {
     if !comparable_expressions(subject, lower) || !comparable_expressions(subject, upper) {
-        return false;
+        return None;
     }
     let subject_type = comparison_input_type(subject);
     constrain_parameter(subject, common_input_type([&*lower, &*upper]));
     constrain_parameter(lower, subject_type);
     constrain_parameter(upper, subject_type);
-    true
+    Some([
+        comparison_type(subject, lower),
+        comparison_type(subject, upper),
+    ])
 }
 
 fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expression>) -> Option<SqlType> {
@@ -70,21 +82,80 @@ fn constrain_parameter(expression: &mut Expression, ty: Option<SqlType>) {
 }
 
 fn comparison_input_type(expression: &Expression) -> Option<SqlType> {
-    match expression {
-        Expression::UnsignedInteger { .. } => Some(SqlType::Integer(IntegerType::Unsigned(
-            IntegerWidth::Bits64,
-        ))),
-        Expression::Boolean(_) | Expression::Negate(_) | Expression::Predicate(_) => {
-            Some(SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)))
+    match expression.result_type() {
+        ExpressionType::Resolved { ty, .. } if ty != SqlType::Null => Some(ty),
+        _ => None,
+    }
+}
+
+pub(crate) fn bind_assignment(
+    column: u64,
+    declared_type: ColumnType,
+    mut value: AssignmentValue,
+) -> Option<Assignment> {
+    let target_type = declared_type.sql_type(CollationCoercibility::Implicit)?;
+    if let AssignmentValue::Scalar(expression) = &mut value {
+        constrain_parameter(expression, Some(target_type));
+    }
+    Some(Assignment {
+        column,
+        target_type,
+        value,
+    })
+}
+
+pub(crate) fn bind_projection_parameter(expression: &mut Expression) {
+    constrain_parameter(
+        expression,
+        Some(SqlType::Varbinary(BinaryStringType {
+            max_bytes: BinaryStringType::MAX_VARBINARY_BYTES,
+            coercibility: CollationCoercibility::Coercible,
+        })),
+    );
+}
+
+pub(crate) fn comparison_type(left: &Expression, right: &Expression) -> ComparisonType {
+    fn text(operand: &Expression) -> Option<TextType> {
+        let ty = match operand.result_type() {
+            ExpressionType::Resolved { ty, .. }
+            | ExpressionType::Parameter { expected: Some(ty) } => ty,
+            _ => return None,
+        };
+        match ty {
+            SqlType::Varchar(ty) | SqlType::Char(ty) => Some(ty.text),
+            _ => None,
         }
-        _ => {
-            let coercibility = if matches!(expression, Expression::Literal(_)) {
-                CollationCoercibility::Coercible
-            } else {
-                CollationCoercibility::Implicit
-            };
-            expression.scalar_type()?.native_sql_type(coercibility)
-        }
+    }
+
+    let (Some(left), Some(right)) = (text(left), text(right)) else {
+        return ComparisonType::Value;
+    };
+    let collation = if left.collation == right.collation || left.coercibility < right.coercibility {
+        left.collation
+    } else if right.coercibility < left.coercibility {
+        right.collation
+    } else {
+        return ComparisonType::Value;
+    };
+    match collation {
+        SqlCollation::Native(collation) => ComparisonType::Text(collation),
+        SqlCollation::Other(_) => ComparisonType::Value,
+    }
+}
+
+pub(crate) fn membership_comparison_type(
+    subject: &Expression,
+    values: &[Expression],
+) -> ComparisonType {
+    let mut comparisons = values
+        .iter()
+        .filter(|value| !matches!(value, Expression::Null))
+        .map(|value| comparison_type(subject, value));
+    let first = comparisons.next().unwrap_or_default();
+    if comparisons.all(|comparison| comparison == first) {
+        first
+    } else {
+        ComparisonType::Value
     }
 }
 

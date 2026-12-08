@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{Expression, Predicate};
+use sql_types::SqlType;
 
 pub enum AssignmentValue {
     Default,
@@ -21,6 +22,7 @@ pub enum AssignmentValue {
 
 pub struct Assignment {
     pub column: u64,
+    pub target_type: SqlType,
     pub value: AssignmentValue,
 }
 

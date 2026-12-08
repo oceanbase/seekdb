@@ -230,7 +230,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(upper) = bind_set_value(upper, context, catalog, depth + 1)? else {
             return Ok(None);
         };
-        let predicate = Predicate::between(subject, lower, upper, negated);
+        let comparison_types = [
+            crate::type_rules::comparison_type(&subject, &lower),
+            crate::type_rules::comparison_type(&subject, &upper),
+        ];
+        let predicate = Predicate::between(subject, lower, upper, comparison_types, negated);
         return Ok(Some(Expression::Predicate(Box::new(predicate))));
     }
     if let Some((subject, values, negated)) = input.membership_list() {
@@ -247,7 +251,8 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             };
             operands.push(value);
         }
-        let predicate = Predicate::membership(subject, operands, negated);
+        let comparison_type = crate::type_rules::membership_comparison_type(&subject, &operands);
+        let predicate = Predicate::membership(subject, operands, comparison_type, negated);
         return Ok(Some(Expression::Predicate(Box::new(predicate))));
     }
     if let Some((value, name)) = input.explicit_collation() {
@@ -343,7 +348,8 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 ty: None,
             },
             Operator::Comparison(operator) => {
-                Expression::Predicate(Box::new(Predicate::Compare { operator, left, right }))
+                let comparison_type = crate::type_rules::comparison_type(&left, &right);
+                Expression::Predicate(Box::new(Predicate::Compare { operator, comparison_type, left, right }))
             }
             Operator::Concat => Expression::Concat {
                 syntax: crate::ConcatSyntax::Operator, operands: Box::new([left, right]), ty: None,

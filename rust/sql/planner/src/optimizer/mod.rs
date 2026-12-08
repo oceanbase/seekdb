@@ -151,6 +151,7 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
                 operator: Comparison::Equal,
                 left,
                 right,
+                ..
             } => Some([(left, right), (right, left)]),
             _ => None,
         })
@@ -185,7 +186,7 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
         matches!(expression, Expression::Column(ValueRef::Column(column)) if column.id == id)
     };
     for predicate in filter {
-        if let Predicate::Between { subject, lower, upper, negated: false } = predicate {
+        if let Predicate::Between { subject, lower, upper, negated: false, .. } = predicate {
             if primary(subject) {
                 if let (Some(lower), Some(upper)) = (key_operand(lower), key_operand(upper)) {
                     return Some(KeyAccess::Range { lower, upper });
@@ -194,7 +195,7 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
         }
     }
     let bound = |direction| filter.iter().find_map(|predicate| match predicate {
-        Predicate::Compare { operator, left, right } if *operator == direction && primary(left) =>
+        Predicate::Compare { operator, left, right, .. } if *operator == direction && primary(left) =>
             key_operand(right),
         _ => None,
     });
@@ -295,6 +296,7 @@ pub(super) fn optimize_join<I, E: From<Unsupported>>(
         operator: Comparison::Equal,
         left: Expression::Column(ValueRef::Column(left)),
         right: Expression::Column(ValueRef::Column(right)),
+        ..
     }] = conditions.as_slice()
     else {
         return Err(Unsupported.into());
@@ -366,6 +368,7 @@ mod tests {
                 roots: vec![root],
             },
             filter: vec![Predicate::Membership {
+                comparison_type: bound_statement::ComparisonType::Value,
                 subject: Expression::Column(ValueRef::Column(column)),
                 values: vec![Expression::SignedInteger {
                     value: 7,

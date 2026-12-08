@@ -710,7 +710,7 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
         panic!("expected a membership expression");
     };
     let Predicate::Membership {
-        subject: Expression::UserVariable(name), values, negated: false,
+        subject: Expression::UserVariable(name), values, negated: false, ..
     } = predicate.as_ref() else {
         panic!("expected a file variable and a list");
     };
@@ -725,6 +725,7 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
             operator: Comparison::NotEqual,
             left: Expression::UserVariable(name),
             right: Expression::SignedInteger { value: 2, .. },
+            ..
         } if name == b"field")
     ));
 }
@@ -742,6 +743,7 @@ fn load_set_between_keeps_the_three_operand_order() {
             lower: Expression::SignedInteger { value: 10, .. },
             upper: Expression::UserVariable(limit),
             negated: true,
+            ..
         } if field == b"field" && limit == b"limit")
     ));
 }
@@ -2329,6 +2331,23 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
 }
 
 #[test]
+fn binds_text_collation_on_the_range_before_planning() {
+    let sql = b"SELECT 'a' BETWEEN ? AND ?";
+    let parsed = parse_query(sql);
+    let bound = bind_native_read(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Predicate(predicate) = &bound.projection[0].expression else {
+        panic!("expected a predicate projection");
+    };
+    let Predicate::Between { comparison_types, .. } = predicate.as_ref() else {
+        panic!("expected a bound range");
+    };
+    let expected = bound_statement::ComparisonType::Text(sql_types::TextCollation::Utf8mb4GeneralCi);
+    assert_eq!(*comparison_types, [expected; 2]);
+}
+
+#[test]
 fn update_binds_ordered_assignments_before_filter_diagnostics() {
     let sql = b"UPDATE db.tab t SET t.id = ?, t.secret = id, t.id = DEFAULT WHERE missing = 1";
     let parsed = parse_query(sql);
@@ -2489,6 +2508,7 @@ fn binds_nested_row_membership_with_null_elements() {
         subject: Expression::Row(row),
         values,
         negated: true,
+        ..
     } = membership.as_ref()
     else {
         panic!("expected row NOT IN");

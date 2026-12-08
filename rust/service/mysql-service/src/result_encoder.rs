@@ -57,6 +57,7 @@ impl RowEncoder for ResultEncoder {
 }
 
 pub(crate) fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
+    let general_ci = sql_types::SqlCollation::Native(sql_types::TextCollation::Utf8mb4GeneralCi);
     Some(match ty {
         SqlType::Decimal(ty) if ty.scale() == 0 => (NativeColumnType::DecimalResult, u32::from(ty.precision()) + 1, false),
         SqlType::Null => (NativeColumnType::Other, 0, false),
@@ -68,8 +69,12 @@ pub(crate) fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
             let (kind, size) = NativeColumnType::signed_column(width);
             (kind, size, unsigned)
         }
-        SqlType::Varchar(ty) => (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false),
-        SqlType::Char(ty) => (NativeColumnType::Utf8mb4CharGeneralCi, ty.max_chars.saturating_mul(4), false),
+        SqlType::Varchar(ty) if ty.text.collation == general_ci => {
+            (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false)
+        }
+        SqlType::Char(ty) if ty.text.collation == general_ci => {
+            (NativeColumnType::Utf8mb4CharGeneralCi, ty.max_chars.saturating_mul(4), false)
+        }
         SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
         _ => return None,
     })

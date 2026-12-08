@@ -355,6 +355,9 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
     let Some(mut bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
+    for column in &mut bound.projection {
+        type_rules::bind_projection_parameter(&mut column.expression);
+    }
     if bound.approximate.is_some() {
         bound.ann = match vector::bind_native_ann(&bound) {
             Ok(order) => Some(order),

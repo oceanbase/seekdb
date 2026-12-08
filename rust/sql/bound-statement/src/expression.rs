@@ -23,7 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
-    SqlType,
+    CollationCoercibility, SqlType, TextCollation,
 };
 
 use crate::{BoundLiteral, ColumnRef, ValueRef};
@@ -359,6 +359,15 @@ pub enum VectorFunction {
     Norm,
 }
 
+/// Result information available on the bound tree before physical lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpressionType {
+    Resolved { ty: SqlType, nullable: bool },
+    Parameter { expected: Option<SqlType> },
+    Unresolved,
+    Unrepresentable,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum BoundParameter {
     Prepare { index: usize, expected: Option<SqlType> },
@@ -391,6 +400,23 @@ pub enum Comparison {
     GreaterEqual,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComparisonType {
+    /// Compare the resolved scalar values using their value representation.
+    #[default]
+    Value,
+    Text(TextCollation),
+}
+
+impl ComparisonType {
+    pub fn collation(self) -> Option<TextCollation> {
+        match self {
+            Self::Value => None,
+            Self::Text(collation) => Some(collation),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum LogicalOperator {
     And,
@@ -410,6 +436,7 @@ pub enum Predicate {
     },
     Compare {
         operator: Comparison,
+        comparison_type: ComparisonType,
         left: Expression,
         right: Expression,
     },
@@ -423,11 +450,13 @@ pub enum Predicate {
         subject: Expression,
         lower: Expression,
         upper: Expression,
+        comparison_types: [ComparisonType; 2],
         negated: bool,
     },
     Membership {
         subject: Expression,
         values: Vec<Expression>,
+        comparison_type: ComparisonType,
         negated: bool,
     },
     Exists {
@@ -697,6 +726,34 @@ impl Expression {
             Self::Predicate(predicate) => predicate.uses_parameter(),
             Self::Row(items) => items.iter().any(Expression::uses_parameter),
             _ => false,
+        }
+    }
+
+    pub fn result_type(&self) -> ExpressionType {
+        use ExpressionType::{Parameter, Resolved, Unresolved};
+        match self {
+            Self::Null | Self::Parameter(BoundParameter::Value { ty: ParameterType::Null, .. }) => {
+                Resolved { ty: SqlType::Null, nullable: true }
+            }
+            Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
+            Self::Negate(operand) => Resolved {
+                ty: SqlType::Integer(Signed(Bits64)),
+                nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
+            },
+            _ => {
+                let Some(ty) = self.scalar_type() else {
+                    return Unresolved;
+                };
+                let coercibility = match self {
+                    Self::Literal(_) => CollationCoercibility::Coercible,
+                    Self::Collate { .. } => CollationCoercibility::Explicit,
+                    _ => CollationCoercibility::Implicit,
+                };
+                match ty.sql_type(coercibility) {
+                    Some(sql_type) => Resolved { ty: sql_type, nullable: ty.nullable },
+                    None => ExpressionType::Unrepresentable,
+                }
+            }
         }
     }
 

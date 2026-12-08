@@ -14,11 +14,13 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use crate::{BoundParameter, Comparison, Expression, LogicalOperator, ParameterType, Predicate};
+use crate::{BoundParameter, Comparison, ComparisonType, Expression, LogicalOperator, ParameterType, Predicate};
 use sql_types::column::{ColumnType, ScalarType};
 
 impl Predicate {
-    pub fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
+    pub fn membership(
+        subject: Expression, mut values: Vec<Expression>, comparison_type: ComparisonType, negated: bool,
+    ) -> Self {
         if values.len() == 1 {
             Self::Compare {
                 operator: if negated {
@@ -26,6 +28,7 @@ impl Predicate {
                 } else {
                     Comparison::Equal
                 },
+                comparison_type,
                 left: subject,
                 right: values.pop().unwrap(),
             }
@@ -33,6 +36,7 @@ impl Predicate {
             Self::Membership {
                 subject,
                 values,
+                comparison_type,
                 negated,
             }
         }
@@ -42,12 +46,14 @@ impl Predicate {
         subject: Expression,
         lower: Expression,
         upper: Expression,
+        comparison_types: [ComparisonType; 2],
         negated: bool,
     ) -> Self {
         if matching_constant_types(&lower, &upper) {
-            let comparison = |operator, left, right| {
+            let comparison = |operator, comparison_type, left, right| {
                 Expression::Predicate(Box::new(Predicate::Compare {
                     operator,
+                    comparison_type,
                     left,
                     right,
                 }))
@@ -55,8 +61,8 @@ impl Predicate {
             let bounds = Predicate::Logical {
                 operator: LogicalOperator::And,
                 operands: vec![
-                    comparison(Comparison::GreaterEqual, subject.clone(), lower),
-                    comparison(Comparison::LessEqual, subject, upper),
+                    comparison(Comparison::GreaterEqual, comparison_types[0], subject.clone(), lower),
+                    comparison(Comparison::LessEqual, comparison_types[1], subject, upper),
                 ],
             };
             if negated {
@@ -69,6 +75,7 @@ impl Predicate {
                 subject,
                 lower,
                 upper,
+                comparison_types,
                 negated,
             }
         }

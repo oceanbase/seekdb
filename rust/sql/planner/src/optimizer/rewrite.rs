@@ -74,22 +74,24 @@ fn predicate(value: &mut Predicate) {
                 Predicate::Membership {
                     mut subject,
                     mut values,
+                    comparison_type,
                     negated,
                 } => {
                     expression(&mut subject);
                     values.iter_mut().for_each(expression);
-                    Predicate::membership(subject, values, negated)
+                    Predicate::membership(subject, values, comparison_type, negated)
                 }
                 Predicate::Between {
                     mut subject,
                     mut lower,
                     mut upper,
+                    comparison_types,
                     negated,
                 } => {
                     expression(&mut subject);
                     expression(&mut lower);
                     expression(&mut upper);
-                    Predicate::between(subject, lower, upper, negated)
+                    Predicate::between(subject, lower, upper, comparison_types, negated)
                 }
                 _ => unreachable!(),
             };
