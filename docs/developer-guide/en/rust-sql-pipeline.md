@@ -96,7 +96,7 @@ Restore table schema validation in Rust before publishing a DDL change and when 
 
 ## Event-driven row lock waits TODO
 
-Add event-driven row lock waits after Rust owns transactions and row locks.
+Add event-driven row lock waits after the transaction subsystem moves to Rust.
 The lock manager should wake the waiting SQL statement when the lock is
 released and report timeouts, deadlocks, and cancellation. Verify that an
 unlock during waiter registration cannot lose the wakeup.
