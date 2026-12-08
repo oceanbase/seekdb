@@ -20,6 +20,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "share/ob_ddl_error_message_table_operator.h"
+#include "share/ob_timezone_mgr.h"
 #include "rootserver/ob_ddl_service_launcher.h"
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
@@ -426,6 +427,22 @@ void ObDDLTask::add_event_info(const share::ObDDLTaskStatus status)
 int ObDDLTask::deep_copy_table_arg(common::ObIAllocator &allocator, const ObDDLArg &source_arg, ObDDLArg &dest_arg)
 {
   return deep_copy_ddl_arg(allocator, source_arg, dest_arg);
+}
+
+int ObDDLTask::deep_copy_table_arg(ObIAllocator &allocator,
+                                   const ObAlterTableArg &source_arg,
+                                   ObAlterTableArg &dest_arg)
+{
+  int ret = OB_SUCCESS;
+  ObTZMapWrap snapshot;
+  snapshot.set_tz_map(source_arg.tz_info_wrap_.get_tz_info_offset().get_tz_info_map());
+  // A recovered task has serialized time zone settings but no process-local map.
+  if (snapshot.get_tz_map() == nullptr && OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator, source_arg, dest_arg))) {
+  } else {
+    dest_arg.set_tz_info_map(snapshot.get_tz_map());
+  }
+  return ret;
 }
 
 static int check_vec_drop_index_finish(const int64_t task_id,
