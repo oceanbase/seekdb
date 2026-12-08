@@ -22,7 +22,7 @@ _DEPS = all_crate_deps(normal = True) + [
     "//rust/storage/micro-block:micro_block",
     "//rust/retrieval/fulltext-query:fulltext_query",
     "//rust/sql/parser:parser",
-    "//rust/sql/expr:scalar",
+    "//rust/sql/scalar:scalar",
     "//rust/sql/pl-runtime:pl_runtime",
     "//rust/sql/binding:binding",
     "//rust/service/session:sql_session",

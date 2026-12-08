@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 sql-types = { path = "../../shared/sql-types" }
 row-data = { path = "../../shared/row-data" }
-scalar = { path = "../expr" }
+scalar = { path = "../scalar" }
 parser = { path = "../parser" }
 sql-decimal = { path = "../../shared/sql-decimal" }
 cxx = "1"

@@ -8,4 +8,4 @@ publish = false
 fulltext = { path = "../../retrieval/fulltext" }
 row-data = { path = "../../shared/row-data" }
 physical-plan = { path = "../physical-plan" }
-scalar = { path = "../expr" }
+scalar = { path = "../scalar" }

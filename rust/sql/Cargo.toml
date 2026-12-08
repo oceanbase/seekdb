@@ -13,7 +13,7 @@ planner = { path = "planner" }
 parser = { path = "parser" }
 physical-plan = { path = "physical-plan" }
 row-data = { path = "../shared/row-data" }
-scalar = { path = "expr" }
+scalar = { path = "scalar" }
 sql-types = { path = "../shared/sql-types" }
 
 [dev-dependencies]

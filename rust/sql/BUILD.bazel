@@ -12,7 +12,7 @@ rust_library(
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/binding:binding",
         "//rust/sql/executor:executor",
-        "//rust/sql/expr:scalar",
+        "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
         "//rust/sql/planner:planner",
         "//rust/sql/parser:parser",

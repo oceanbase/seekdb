@@ -9,5 +9,5 @@ catalog-metadata = { path = "../../catalog/metadata" }
 bound-statement = { path = "../bound-statement" }
 physical-plan = { path = "../physical-plan" }
 row-data = { path = "../../shared/row-data" }
-scalar = { path = "../expr" }
+scalar = { path = "../scalar" }
 sql-types = { path = "../../shared/sql-types" }

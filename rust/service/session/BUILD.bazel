@@ -22,7 +22,7 @@ rust_library(
         "//rust/sql/executor:executor",
         "//rust/runtime/logger:logger",
         "//rust/sql/parser:parser",
-        "//rust/sql/expr:scalar",
+        "//rust/sql/scalar:scalar",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/catalog/table-access:table_access",

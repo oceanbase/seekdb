@@ -31,7 +31,7 @@ micro-block = { path = "../../storage/micro-block" }
 fulltext-query = { path = "../../retrieval/fulltext-query" }
 parser = { path = "../../sql/parser" }
 sql-command = { path = "../sql-command" }
-scalar = { path = "../../sql/expr", features = ["cxx"] }
+scalar = { path = "../../sql/scalar", features = ["cxx"] }
 pl-runtime = { path = "../../sql/pl-runtime" }
 binding = { path = "../../sql/binding" }
 sql-session = { path = "../session" }

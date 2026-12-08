@@ -10,6 +10,6 @@ rust_library(
         "//rust/retrieval/fulltext",
         "//rust/shared/row-data:row_data",
         "//rust/sql/physical-plan:physical_plan",
-        "//rust/sql/expr:scalar",
+        "//rust/sql/scalar:scalar",
     ],
 )
