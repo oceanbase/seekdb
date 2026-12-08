@@ -7,7 +7,8 @@ description: Prepare, describe, submit, and update seekdb pull requests for feat
 
 ## Submission Goal
 
-Write one sentence in `变更摘要` stating what the PR changes and its effect.
+Write one sentence in `变更摘要` naming the concrete problem or unmet need
+and how this PR addresses it.
 In `变更说明`, use `解决方案` for features and engineering tasks and
 `根因与修复` for bug fixes. A PR that also fixes an independent defect can
 use both. Describe how a user exercises a feature or what an engineering
