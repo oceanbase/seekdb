@@ -55,6 +55,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/ob_server_options.h"
 #include "share/ob_timezone_mgr.h"
+#include "share/ob_internal_table_change_notifier.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "observer/omt/ob_server_runtime.h"
@@ -702,6 +703,7 @@ ObServer::ObServer()
     conn_res_mgr_(),
     disk_usage_report_task_()
 {
+  gctx_.internal_table_change_notifier_ = &internal_table_change_notifier_;
 }
 
 ObServer::~ObServer()
@@ -1103,6 +1105,10 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy server runtime");
     server_runtime_controller_.destroy();
     FLOG_INFO("server runtime destroyed");
+
+    FLOG_INFO("begin to destroy internal table change notifier");
+    internal_table_change_notifier_.destroy();
+    FLOG_INFO("internal table change notifier destroyed");
 
     FLOG_INFO("begin to destroy query retry ctrl");
     ObQueryRetryCtrl::destroy();

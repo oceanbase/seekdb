@@ -42,6 +42,7 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/data_plane:virtual_tx_data",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
+    "//src/share:internal_table_change_notifier",
     "//src/pl:pl_interface",
     "//src/pl:pl_internal_headers",
     "//src/query:ai_endpoint_admin",
