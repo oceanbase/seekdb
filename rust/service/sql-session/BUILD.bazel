@@ -16,8 +16,8 @@ rust_library(
     version = "0.1.0",
     deps = all_crate_deps(normal = True) + [
         "//rust/retrieval/fulltext",
-        "//rust/catalog/metadata:catalog_metadata",
-        "//rust/sql",
+        "//rust/catalog/catalog-metadata:catalog_metadata",
+        "//rust/sql/sql-engine:sql_engine",
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/executor:executor",
         "//rust/runtime/logger:logger",

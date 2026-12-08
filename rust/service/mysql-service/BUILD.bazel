@@ -41,7 +41,7 @@ rust_library(
         "//rust/libraries/compression",
         "//rust/runtime/config",
         "//rust/runtime/nio",
-        "//rust/service/session:sql_session",
+        "//rust/service/sql-session:sql_session",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
     ] + all_crate_deps(normal = True),

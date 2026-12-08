@@ -14,7 +14,7 @@
 
 //! Binding for a single prepared primary-key equality.
 
-use sql::PointQuery;
+use sql_engine::PointQuery;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
 use crate::native_catalog::{
@@ -30,9 +30,9 @@ pub(crate) struct PointSelect {
 pub(crate) fn bind_point_select(
     session: &Session, query: PointQuery<'_>,
 ) -> Result<PointSelect, super::QueryError> {
-    use sql::QueryError::{UnknownColumn, Unsupported};
+    use sql_engine::QueryError::{UnknownColumn, Unsupported};
 
-    let (plan, (column, layout)) = sql::prepare_point(query, |shape| -> Result<_, super::QueryError> {
+    let (plan, (column, layout)) = sql_engine::prepare_point(query, |shape| -> Result<_, super::QueryError> {
         let source = shape.source;
         let mut catalog = session.catalog()?;
         let table = catalog.resolve(source.database, source.name, Access::Select)?;

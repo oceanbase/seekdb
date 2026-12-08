@@ -25,7 +25,7 @@ _DEPS = all_crate_deps(normal = True) + [
     "//rust/sql/scalar:scalar",
     "//rust/sql/pl-runtime:pl_runtime",
     "//rust/sql/binding:binding",
-    "//rust/service/session:sql_session",
+    "//rust/service/sql-session:sql_session",
     "//rust/libraries/regex-engine:regex_engine",
     "//rust/libraries/xml-parser:xml_parser",
     "//rust/libraries/compression",

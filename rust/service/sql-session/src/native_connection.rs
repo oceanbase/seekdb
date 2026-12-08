@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sql::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement};
+use sql_engine::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -60,7 +60,7 @@ pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
 
 /// Delivery callbacks run on the SQL worker within the live statement.
 pub trait TextResultSink {
-    fn column(&self, column: sql::SelectColumn) -> Option<NativeTextColumn>;
+    fn column(&self, column: sql_engine::SelectColumn) -> Option<NativeTextColumn>;
     fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
         deadline: std::time::Instant) -> bool;
     fn rows(&mut self, rows: &[NativeTextRow]) -> bool;
@@ -123,7 +123,7 @@ impl NativeConnection {
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
         let timeout = self.variables.timeout(timeout_us);
-        match sql::parse_text(sql, bounds) {
+        match sql_engine::parse_text(sql, bounds) {
             Ok(TextStatement::Transaction(command)) => self.transaction_command(command, timeout),
             Ok(TextStatement::Sql(parsed)) => self.execute_sql(
                 parsed, timeout, ddl_timeout_us, response_budget, out, sink, encoder, mysql_port,
@@ -161,7 +161,7 @@ impl NativeConnection {
                 let deadline = std::time::Instant::now() + timeout;
                 let mut started = false;
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                let result = sql::run_statement(&host, &mut self.transaction, autocommit, |statement| {
+                let result = sql_engine::run_statement(&host, &mut self.transaction, autocommit, |statement| {
                     select::execute(plan, statement, response_budget, encoder, host.closed, |fields, rows| {
                         if !started {
                             started = sink.begin(fields, in_transaction, autocommit, deadline);
@@ -206,7 +206,7 @@ impl NativeConnection {
                     Err(error) => return query_error(error),
                 };
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
+                let result = sql_engine::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
                     write::execute(plan, statement)
                 });
                 result.map_or_else(execution_error, |(matched, changed)| Reply {
@@ -219,7 +219,7 @@ impl NativeConnection {
     pub fn native_prepare(
         &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
     ) -> Reply {
-        let parsed = match sql::parse_prepare(sql, StackBounds { low, high }) {
+        let parsed = match sql_engine::parse_prepare(sql, StackBounds { low, high }) {
             Ok(parsed) => parsed,
             Err(PrepareError::Syntax) => return reply(Code::Syntax),
             Err(PrepareError::Unsupported) => return reply(Code::Unsupported),
@@ -277,7 +277,7 @@ impl NativeConnection {
             let host = SessionStatementHost {
                 session: &self.session, timeout: self.variables.timeout(60_000_000), closed: self.closed.as_deref(),
             };
-            let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
+            let result = sql_engine::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
                 point_read(statement, plan, key, row, encoder, host.closed)
             });
             if let Err(error) = result {

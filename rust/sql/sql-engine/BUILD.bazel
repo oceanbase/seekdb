@@ -3,11 +3,11 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "sql",
+    name = "sql_engine",
     srcs = glob(["src/*.rs"]),
     edition = "2021",
     deps = [
-        "//rust/catalog/metadata:catalog_metadata",
+        "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/binding:binding",

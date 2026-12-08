@@ -121,7 +121,7 @@ MODULES = {
         "headers": ["include/temporal_converter.h"],
     },
     "native-sql": {
-        "package": "//rust/service/session",
+        "package": "//rust/service/sql-session",
         "bridge": "src/native_bridge.rs",
         "headers": ["include/native_catalog.h", "include/native_transaction.h"],
     },

@@ -1,0 +1,20 @@
+[package]
+name = "sql-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+binding = { workspace = true }
+catalog-metadata = { workspace = true }
+executor = { workspace = true }
+bound-statement = { workspace = true }
+planner = { workspace = true }
+parser = { workspace = true }
+physical-plan = { workspace = true }
+row-data = { workspace = true }
+scalar = { workspace = true }
+sql-types = { workspace = true }
+
+[dev-dependencies]
+fulltext = { workspace = true }

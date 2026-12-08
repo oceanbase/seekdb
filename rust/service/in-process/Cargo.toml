@@ -10,6 +10,6 @@ crate-type = ["rlib"]
 test = false
 
 [dependencies]
-file-io = { path = "../../storage/file-io" }
+file-io = { workspace = true }
 cxx = "1"
 libc = "0.2"

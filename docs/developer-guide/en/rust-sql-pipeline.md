@@ -1,8 +1,8 @@
 # Rust workspace and the native SELECT pipeline
 
-The directories immediately under `rust/` group related crates. Each row below names an actual crate directory containing a Cargo manifest and a Bazel package. The first column gives its location at `4a34a55a5`. Cargo package names remain stable when a source directory moves. The manifest graph contains no duplicate local package names. The runtime configuration crate retains its existing name.
+This page records an earlier layout and replay of the native SELECT pipeline. In the table, the first column gives the crate location at `4a34a55a5` and the second gives its location at the time of that replay. See [the Rust SQL module layout](rust-sql-module-layout.md) for the current directory convention and Cargo dependency paths.
 
-| Previous crate directory | Current crate directory | Cargo package | Direct production workspace dependencies |
+| Previous crate directory | Crate directory at replay | Cargo package | Direct production workspace dependencies |
 |---|---|---|---|
 | bazel/prost-codegen | `bazel/prost-codegen` | `prost-codegen` | — |
 | extracted | `rust/catalog/metadata` | `catalog-metadata` | sql-types |

@@ -1,6 +1,8 @@
 # Rust SQL module layout
 
-The native SQL entry lives in [the `sql` crate](../../../rust/sql). A caller supplies authorized catalog access and a transaction adapter. The SQL entry manages parsing, binding, planning, and statement execution. Workers keep ownership of their sessions while a statement runs.
+The native SQL entry lives in [the `sql-engine` crate](../../../rust/sql/sql-engine). A caller supplies authorized catalog access and a transaction adapter. The SQL entry manages parsing, binding, planning, and statement execution. Workers keep ownership of their sessions while a statement runs.
+
+The directories immediately under `rust/` group related crates. Each Rust product crate lives one level below its group, and its directory name matches its Cargo package name. For example, `rust/sql` groups the SQL crates and `rust/sql/sql-engine` contains the SQL entry crate.
 
 ## SQL dependencies
 
@@ -14,9 +16,9 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `planner` depends on `bound-statement`, `physical-plan`, and `scalar`. Its optimizer selects an access strategy. Its code generator turns that strategy into a physical plan. `OptimizedQuery` is private to the planner.
 - `executor` depends on `physical-plan` and `scalar`. It opens readers against the statement snapshot and produces result batches.
 - `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
-- `sql` composes parsing, binding, planning, and execution. It translates stage errors into statement errors before they reach the caller.
+- `sql-engine` composes parsing, binding, planning, and execution. It translates stage errors into statement errors before they reach the caller.
 
-The [SQL manifests](../../../rust/sql/Cargo.toml) declare these edges. Build and test with the same direct dependencies in Cargo and Bazel.
+Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. Build and test with the same direct dependencies in Cargo and Bazel.
 
 ## Service dependencies
 
@@ -24,7 +26,7 @@ The [SQL manifests](../../../rust/sql/Cargo.toml) declare these edges. Build and
 
 `mysql-service` depends on `sql-session` for authenticated connections. Each SQL worker keeps its sessions. The reactor delivers requests and sends responses. The worker applies backpressure to the live statement as it encodes and streams a result.
 
-`sql-session` calls the `sql` entry and supplies catalog, transaction, and storage adapters. The reader and writer implementations use the executor and physical plan contracts. Result encoding uses the incremental `row-data::RowEncoder` interface. A typed caller can use `SelectPlan::execute` directly.
+`sql-session` calls the `sql-engine` entry and supplies catalog, transaction, and storage adapters. The reader and writer implementations use the executor and physical plan contracts. Result encoding uses the incremental `row-data::RowEncoder` interface. A typed caller can use `SelectPlan::execute` directly.
 
 Some catalog, storage, and legacy schema paths still use `sql-command` through CXX. Trace each caller before moving its rules or removing its bridge. The native MySQL dispatcher has its own SQL entry. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
 
@@ -51,7 +53,7 @@ Use Cargo to build the smallest crate that owns the changed interface. Use the s
 
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
-cargo test --offline --locked -p binding -p planner -p executor -p sql --lib
+cargo test --offline --locked -p binding -p planner -p executor -p sql-engine --lib
 ./build.py build seekdb
 ```
 

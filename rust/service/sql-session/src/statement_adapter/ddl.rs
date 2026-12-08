@@ -17,7 +17,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sql::{CreateTable, DdlStatement, InlineIndex};
+use sql_engine::{CreateTable, DdlStatement, InlineIndex};
 use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, DatabaseDefinition, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
 use table_access::publication::CatalogWriter;
 
@@ -83,9 +83,9 @@ fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Op
         id: FIRST_USER_COLUMN_ID + slot as u64,
         name: column.name,
         kind: match column.kind {
-            sql::DdlColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
-            sql::DdlColumnKind::Varbinary => NativeColumnType::Varbinary,
-            sql::DdlColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
+            sql_engine::DdlColumnKind::Signed(width) => NativeColumnType::signed_column(width).0,
+            sql_engine::DdlColumnKind::Varbinary => NativeColumnType::Varbinary,
+            sql_engine::DdlColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
         },
         size: column.size,
         key: column.key,
@@ -104,7 +104,7 @@ fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Op
 }
 
 fn bind_create_index(
-    session: &Session, index: sql::CreateIndex<'_>, sql: &[u8],
+    session: &Session, index: sql_engine::CreateIndex<'_>, sql: &[u8],
 ) -> Result<Option<CreatePlan>, QueryError> {
     let key_name = &index.column;
     let mut catalog = session.catalog()?;

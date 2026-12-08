@@ -9,4 +9,4 @@ description = "Local transactional storage with a disk backed copy-on-write B+ t
 crate-type = ["rlib"]
 
 [dependencies]
-file-io = { path = "../file-io" }
+file-io = { workspace = true }

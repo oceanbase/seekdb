@@ -5,11 +5,11 @@ edition = "2021"
 publish = false
 
 [dependencies]
-catalog-metadata = { path = "../../catalog/metadata" }
-bound-statement = { path = "../bound-statement" }
-json = { path = "../../libraries/json" }
-logger = { path = "../../runtime/logger" }
+catalog-metadata = { workspace = true }
+bound-statement = { workspace = true }
+json = { workspace = true }
+logger = { workspace = true }
 cxx = "=1.0.202"
-parser = { path = "../parser" }
-sql-decimal = { path = "../../shared/sql-decimal" }
-sql-types = { path = "../../shared/sql-types" }
+parser = { workspace = true }
+sql-decimal = { workspace = true }
+sql-types = { workspace = true }

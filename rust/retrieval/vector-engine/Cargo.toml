@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 cxx = "1"
-vector-kernels = { path = "../../libraries/vector-kernels" }
+vector-kernels = { workspace = true }

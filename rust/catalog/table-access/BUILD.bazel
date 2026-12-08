@@ -14,7 +14,7 @@ rust_library(
     version = "0.1.0",
     deps = all_crate_deps(normal = True) + [
         "//rust/libraries/json",
-        "//rust/catalog/metadata:catalog_metadata",
+        "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/storage/table-scan:table_scan",
         "//rust/transaction/transactions",
         "//rust/shared/sql-decimal:sql_decimal",

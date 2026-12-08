@@ -9,5 +9,5 @@ crate-type = ["rlib"]
 
 [dependencies]
 cxx = "1"
-file-io = { path = "../../storage/file-io" }
+file-io = { workspace = true }
 log = "0.4"

@@ -8,6 +8,6 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
-file-io = { path = "../../storage/file-io", features = ["cxx"] }
-kv = { path = "../../storage/kv" }
+file-io = { workspace = true, features = ["cxx"] }
+kv = { workspace = true }
 cxx = "1"

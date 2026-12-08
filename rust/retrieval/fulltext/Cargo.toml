@@ -12,4 +12,4 @@ cxx = ["dep:cxx"]
 cxx = { version = "1", optional = true }
 # Match the portable math used by the SQL runtime.
 libm = { version = "=0.2.16", default-features = false }
-fulltext-query = { path = "../fulltext-query" }
+fulltext-query = { workspace = true }

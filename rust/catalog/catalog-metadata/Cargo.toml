@@ -5,4 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-sql-types = { path = "../../shared/sql-types" }
+sql-types = { workspace = true }

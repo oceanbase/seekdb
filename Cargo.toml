@@ -4,6 +4,57 @@
 resolver = "2"
 members = ["rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
 
+[workspace.dependencies]
+binding = { path = "rust/sql/binding" }
+bound-statement = { path = "rust/sql/bound-statement" }
+catalog-metadata = { path = "rust/catalog/catalog-metadata" }
+compression = { path = "rust/libraries/compression" }
+config = { path = "rust/runtime/config" }
+crypto = { path = "rust/libraries/crypto" }
+executor = { path = "rust/sql/executor" }
+file-io = { path = "rust/storage/file-io" }
+fulltext = { path = "rust/retrieval/fulltext" }
+fulltext-analysis = { path = "rust/retrieval/fulltext-analysis" }
+fulltext-query = { path = "rust/retrieval/fulltext-query" }
+http-client = { path = "rust/runtime/http-client" }
+in-process = { path = "rust/service/in-process" }
+json = { path = "rust/libraries/json" }
+kv = { path = "rust/storage/kv" }
+local = { path = "rust/runtime/local" }
+logger = { path = "rust/runtime/logger" }
+math = { path = "rust/libraries/math" }
+micro-block = { path = "rust/storage/micro-block" }
+mvt = { path = "rust/libraries/mvt" }
+mysql-service = { path = "rust/service/mysql-service", default-features = false }
+nio = { path = "rust/runtime/nio", default-features = false }
+number-parser = { path = "rust/libraries/number-parser" }
+parser = { path = "rust/sql/parser" }
+path-utils = { path = "rust/runtime/path-utils" }
+physical-plan = { path = "rust/sql/physical-plan" }
+pl-runtime = { path = "rust/sql/pl-runtime" }
+planner = { path = "rust/sql/planner" }
+regex-engine = { path = "rust/libraries/regex-engine" }
+row-data = { path = "rust/shared/row-data" }
+rpc = { path = "rust/runtime/rpc" }
+scalar = { path = "rust/sql/scalar" }
+spatial-covering = { path = "rust/libraries/spatial-covering" }
+sql-command = { path = "rust/service/sql-command" }
+sql-decimal = { path = "rust/shared/sql-decimal" }
+sql-engine = { path = "rust/sql/sql-engine" }
+sql-session = { path = "rust/service/sql-session" }
+sql-types = { path = "rust/shared/sql-types" }
+standby-rpc = { path = "rust/replication/standby-rpc" }
+storage-io = { path = "rust/storage/storage-io" }
+table-access = { path = "rust/catalog/table-access" }
+table-scan = { path = "rust/storage/table-scan" }
+tmp-file = { path = "rust/storage/tmp-file" }
+transactions = { path = "rust/transaction/transactions" }
+uuid-generator = { path = "rust/libraries/uuid-generator" }
+vector-engine = { path = "rust/retrieval/vector-engine" }
+vector-kernels = { path = "rust/libraries/vector-kernels" }
+wal = { path = "rust/replication/wal" }
+xml-parser = { path = "rust/libraries/xml-parser" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

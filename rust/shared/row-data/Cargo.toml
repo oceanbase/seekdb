@@ -6,5 +6,5 @@ publish = false
 description = "Shared typed values, row layouts and owned row images"
 
 [dependencies]
-sql-decimal = { path = "../sql-decimal" }
-sql-types = { path = "../sql-types" }
+sql-decimal = { workspace = true }
+sql-types = { workspace = true }

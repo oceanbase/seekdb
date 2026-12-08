@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql::SessionCommand;
+use sql_engine::SessionCommand;
 
 use super::{execution_error, reply, variable_error, Code, NativeConnection, NativeTextResult, Reply};
 use super::transactions::commit_open_connection;

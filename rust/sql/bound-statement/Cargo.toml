@@ -5,5 +5,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
-catalog-metadata = { path = "../../catalog/metadata" }
-sql-types = { path = "../../shared/sql-types" }
+catalog-metadata = { workspace = true }
+sql-types = { workspace = true }

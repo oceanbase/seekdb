@@ -19,7 +19,7 @@ use super::QueryError;
 use super::select::Plan;
 
 pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), QueryError> {
-        let sql::SelectExplanation { table, access, key } = plan.explain(|index| &index.fact.name)
+        let sql_engine::SelectExplanation { table, access, key } = plan.explain(|index| &index.fact.name)
             .ok_or(QueryError::Unsupported)?;
         let (_, table) = table.names();
         for name in [b"access".as_slice(), b"table", b"key"] {

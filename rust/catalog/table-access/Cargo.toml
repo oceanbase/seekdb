@@ -6,10 +6,10 @@ publish = false
 description = "Transactional access to internal tables on the database storage engine"
 
 [dependencies]
-catalog-metadata = { path = "../metadata" }
+catalog-metadata = { workspace = true }
 cxx = "1"
-json = { path = "../../libraries/json" }
-sql-decimal = { path = "../../shared/sql-decimal" }
-sql-types = { path = "../../shared/sql-types" }
-table-scan = { path = "../../storage/table-scan" }
-transactions = { path = "../../transaction/transactions" }
+json = { workspace = true }
+sql-decimal = { workspace = true }
+sql-types = { workspace = true }
+table-scan = { workspace = true }
+transactions = { workspace = true }

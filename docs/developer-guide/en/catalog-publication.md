@@ -12,7 +12,7 @@ state the DDL makes visible to other statements.
    from multiple DDL clauses in the DDL plan.
 3. Add object version checks for any existing database or base table the change
    relies on. Use
-   [`ChangeSet`](../../../rust/catalog/metadata/src/change.rs) to pass the
+   [`ChangeSet`](../../../rust/catalog/catalog-metadata/src/change.rs) to pass the
    definitions and checks to the catalog writer.
 
 The current creation path supports databases, tables, and ordinary local indexes.

@@ -5,9 +5,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
-catalog-metadata = { path = "../../catalog/metadata" }
-bound-statement = { path = "../bound-statement" }
-physical-plan = { path = "../physical-plan" }
-row-data = { path = "../../shared/row-data" }
-scalar = { path = "../scalar" }
-sql-types = { path = "../../shared/sql-types" }
+catalog-metadata = { workspace = true }
+bound-statement = { workspace = true }
+physical-plan = { workspace = true }
+row-data = { workspace = true }
+scalar = { workspace = true }
+sql-types = { workspace = true }

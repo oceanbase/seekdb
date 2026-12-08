@@ -14,7 +14,7 @@
 
 use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
 use crate::{native_catalog::Session, native_transaction::Statement};
-use sql::TransactionCommand;
+use sql_engine::TransactionCommand;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -55,7 +55,7 @@ pub(super) struct SessionStatementHost<'a> {
     pub closed: Option<&'a AtomicBool>,
 }
 
-impl<'session> sql::StatementHost for SessionStatementHost<'session> {
+impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
     type Transaction = ActiveTransaction;
     type Statement<'txn> = Statement<'txn, 'session>;
     type Error = ExecutionError;

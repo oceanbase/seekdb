@@ -14,14 +14,14 @@
 
 //! Adapt authorized session catalog and transaction handles for SQL mutations.
 
-use sql::{WriteKind, WriteSource, WriteTable};
+use sql_engine::{WriteKind, WriteSource, WriteTable};
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
 use super::{columns::catalog_column, QueryError};
 use crate::native_transaction::{storage::logical_type, ExecutionError, Statement};
 
-pub(crate) type MutationPlan = sql::MutationPlan<Table>;
+pub(crate) type MutationPlan = sql_engine::MutationPlan<Table>;
 
 fn access(kind: &WriteKind) -> Access {
     match kind {
@@ -32,7 +32,7 @@ fn access(kind: &WriteKind) -> Access {
 }
 
 pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<MutationPlan, QueryError> {
-    sql::prepare_write(statement, |source, kind| {
+    sql_engine::prepare_write(statement, |source, kind| {
         let mut catalog = session.catalog().map_err(QueryError::Catalog)?;
         let table = catalog.resolve(
             source.database, source.name, access(kind),
@@ -42,7 +42,7 @@ pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<Muta
         let mut bound_columns = columns.iter().map(catalog_column).collect::<Result<Vec<_>, _>>()?;
         bound_columns.sort_by_key(|column| column.id);
         let columns = columns.iter().map(|column| {
-            Some(sql::WriteColumn {
+            Some(sql_engine::WriteColumn {
                 id: column.id as u64,
                 ty: logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?,
                 has_current_default: column.storage.has_current_default,

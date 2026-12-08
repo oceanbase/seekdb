@@ -13,40 +13,40 @@ native-network = ["mysql-service/native-network"]
 native-http = ["dep:http-client"]
 
 [dependencies]
-table-access = { path = "../../catalog/table-access" }
-tmp-file = { path = "../../storage/tmp-file", features = ["cxx"] }
-wal = { path = "../../replication/wal" }
-mvt = { path = "../../libraries/mvt" }
-file-io = { path = "../../storage/file-io", features = ["cxx"] }
-storage-io = { path = "../../storage/storage-io", features = ["cxx"] }
-mysql-service = { path = "../mysql-service", default-features = false }
-logger = { path = "../../runtime/logger" }
-number-parser = { path = "../../libraries/number-parser" }
-config = { path = "../../runtime/config" }
-local = { path = "../../runtime/local" }
-in-process = { path = "../in-process" }
-fulltext = { path = "../../retrieval/fulltext", features = ["cxx"] }
-fulltext-analysis = { path = "../../retrieval/fulltext-analysis", features = ["cxx"] }
-micro-block = { path = "../../storage/micro-block" }
-fulltext-query = { path = "../../retrieval/fulltext-query" }
-parser = { path = "../../sql/parser" }
-sql-command = { path = "../sql-command" }
-scalar = { path = "../../sql/scalar", features = ["cxx"] }
-pl-runtime = { path = "../../sql/pl-runtime" }
-binding = { path = "../../sql/binding" }
-sql-session = { path = "../session" }
-regex-engine = { path = "../../libraries/regex-engine" }
-xml-parser = { path = "../../libraries/xml-parser" }
-compression = { path = "../../libraries/compression" }
-crypto = { path = "../../libraries/crypto" }
-spatial-covering = { path = "../../libraries/spatial-covering" }
-uuid-generator = { path = "../../libraries/uuid-generator" }
-json = { path = "../../libraries/json" }
-http-client = { path = "../../runtime/http-client", optional = true }
+table-access = { workspace = true }
+tmp-file = { workspace = true, features = ["cxx"] }
+wal = { workspace = true }
+mvt = { workspace = true }
+file-io = { workspace = true, features = ["cxx"] }
+storage-io = { workspace = true, features = ["cxx"] }
+mysql-service = { workspace = true }
+logger = { workspace = true }
+number-parser = { workspace = true }
+config = { workspace = true }
+local = { workspace = true }
+in-process = { workspace = true }
+fulltext = { workspace = true, features = ["cxx"] }
+fulltext-analysis = { workspace = true, features = ["cxx"] }
+micro-block = { workspace = true }
+fulltext-query = { workspace = true }
+parser = { workspace = true }
+sql-command = { workspace = true }
+scalar = { workspace = true, features = ["cxx"] }
+pl-runtime = { workspace = true }
+binding = { workspace = true }
+sql-session = { workspace = true }
+regex-engine = { workspace = true }
+xml-parser = { workspace = true }
+compression = { workspace = true }
+crypto = { workspace = true }
+spatial-covering = { workspace = true }
+uuid-generator = { workspace = true }
+json = { workspace = true }
+http-client = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-standby-rpc = { path = "../../replication/standby-rpc" }
-math = { path = "../../libraries/math" }
-vector-kernels = { path = "../../libraries/vector-kernels" }
-vector-engine = { path = "../../retrieval/vector-engine" }
-path-utils = { path = "../../runtime/path-utils" }
+standby-rpc = { workspace = true }
+math = { workspace = true }
+vector-kernels = { workspace = true }
+vector-engine = { workspace = true }
+path-utils = { workspace = true }

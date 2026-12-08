@@ -3,7 +3,7 @@
 # dev/ and build/ mark test and build dependencies.
 
 # SQL (rust/sql)
-sql:
+sql-engine:
     binding
     bound-statement
     catalog-metadata
@@ -130,7 +130,7 @@ sql-session:
     physical-plan
     row-data
     scalar
-    sql
+    sql-engine
     sql-types
     table-access
     table-scan

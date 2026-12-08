@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use sql::{SessionValue, VariableAssignment, VariableProjection, VariableValue};
+use sql_engine::{SessionValue, VariableAssignment, VariableProjection, VariableValue};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error};
 
 use catalog_metadata::revision::{Revision, StoredValue};

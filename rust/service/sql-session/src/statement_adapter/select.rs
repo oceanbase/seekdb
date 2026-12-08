@@ -14,7 +14,7 @@
 
 //! Adapt an authenticated session to SELECT planning and result delivery.
 
-use sql::{QuerySource, ReadCatalog, ReadTable, SelectPlan, TableReference};
+use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectPlan, TableReference};
 
 use crate::native_bridge::ffi::{NativeTextCell, NativeTextColumn, NativeTextRow};
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
@@ -43,7 +43,7 @@ pub(crate) fn execute(
 pub(crate) fn prepare(
     session: &Session, query: QuerySource<'_>,
 ) -> Result<SelectPlan<Table, IndexStorage>, QueryError> {
-    sql::prepare_select(session.database_name(), query, || session.catalog().map(AuthorizedCatalog))
+    sql_engine::prepare_select(session.database_name(), query, || session.catalog().map(AuthorizedCatalog))
 }
 
 struct AuthorizedCatalog<'a>(Catalog<'a>);

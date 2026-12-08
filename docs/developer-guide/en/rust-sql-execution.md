@@ -1,6 +1,6 @@
 # Rust SQL execution boundaries
 
-The following inventory and replay record describe the historical baseline at `4a34a55a5`. See [the current workspace and production SELECT path](rust-sql-pipeline.md) for the migrated crate and module locations.
+The following inventory and replay record describe the historical baseline at `4a34a55a5`. See [the Rust SQL module layout](rust-sql-module-layout.md) for current crate and module locations.
 
 The native text query enters through sql-binding's native connection. Binding resolves authorized catalog identities, chooses an access path and lowers scalar expressions. The executor evaluates a physical projection against the statement's borrowed storage row. Engine transactions and statement savepoints live below this adapter in table-access. The SQL adapter owns session-specific validation and result encoding.
 

@@ -6,7 +6,7 @@ publish = false
 description = "seekdb runtime log backend using the unmodified spdlog-rs async pool."
 
 [dependencies]
-file-io = { path = "../../storage/file-io" }
+file-io = { workspace = true }
 spdlog-rs = { version = "=0.5.3", features = ["multi-thread"] }
 chrono = "0.4"
 libc = "0.2"

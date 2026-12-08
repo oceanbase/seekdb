@@ -5,4 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-sql-decimal = { path = "../sql-decimal" }
+sql-decimal = { workspace = true }

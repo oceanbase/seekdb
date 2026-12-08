@@ -1999,23 +1999,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sql"
-version = "0.1.0"
-dependencies = [
- "binding",
- "bound-statement",
- "catalog-metadata",
- "executor",
- "fulltext",
- "parser",
- "physical-plan",
- "planner",
- "row-data",
- "scalar",
- "sql-types",
-]
-
-[[package]]
 name = "sql-command"
 version = "0.1.0"
 dependencies = [
@@ -2034,6 +2017,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-engine"
+version = "0.1.0"
+dependencies = [
+ "binding",
+ "bound-statement",
+ "catalog-metadata",
+ "executor",
+ "fulltext",
+ "parser",
+ "physical-plan",
+ "planner",
+ "row-data",
+ "scalar",
+ "sql-types",
+]
+
+[[package]]
 name = "sql-session"
 version = "0.1.0"
 dependencies = [
@@ -2046,7 +2046,7 @@ dependencies = [
  "ring",
  "row-data",
  "scalar",
- "sql",
+ "sql-engine",
  "sql-types",
  "subtle",
  "table-access",

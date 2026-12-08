@@ -510,8 +510,8 @@ pub(crate) mod ffi {
     }
 
     unsafe extern "C++" {
-        include!("rust/service/session/include/native_catalog.h");
-        include!("rust/service/session/include/native_transaction.h");
+        include!("rust/service/sql-session/include/native_catalog.h");
+        include!("rust/service/sql-session/include/native_transaction.h");
 
         #[namespace = "oceanbase::table_access"]
         type EngineStatement = table_access::point_adapter::EngineStatement;
