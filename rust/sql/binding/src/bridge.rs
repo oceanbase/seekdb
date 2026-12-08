@@ -277,7 +277,46 @@ pub(crate) mod ffi {
         steps: Vec<PartitionStep>,
     }
 
+    enum GeneratedDependencyStatus { Ok, Syntax, StackLimit, QualifiedColumn, MissingColumn }
+    #[repr(u8)]
+    enum GeneratedColumnRole {
+        Ordinary,
+        Multivalue,
+        VectorId,
+        VectorType,
+        Vector,
+        VectorScn,
+        VectorKey,
+        VectorData,
+        VectorChunk,
+        IvfCenterId,
+        IvfCenterVector,
+        IvfDataVector,
+        IvfMetaId,
+        IvfMetaVector,
+        IvfPqCenterId,
+        IvfPqCenterIds,
+        SparseDimension,
+        SparseValue,
+        WordSegment,
+        WordCount,
+        DocumentLength,
+        Spatial,
+    }
+
+    struct GeneratedDependencies {
+        role: GeneratedColumnRole,
+        columns: Vec<String>,
+        function: String,
+        json_query: bool,
+        status: GeneratedDependencyStatus,
+        error_source: Vec<u8>,
+        error_start: usize,
+        error_end: usize,
+    }
+
     extern "Rust" {
+        fn generated_dependencies(source: &[u8], bounds: SchemaExpressionStackBounds) -> GeneratedDependencies;
         fn compile_schema_column(source: &[u8], mode: SchemaExpressionSqlMode, bounds: SchemaExpressionStackBounds) -> PartitionProgram;
         fn compile_stored_partition(source: &[u8], explicit_key: bool, mode: SchemaExpressionSqlMode,
                                     bounds: SchemaExpressionStackBounds) -> PartitionProgram;
@@ -819,4 +858,66 @@ fn compile_stored_partition(
     schema_expression_program(crate::schema_expression::compile_stored_partition(
         source, explicit_key, mode.into(), bounds.into(),
     ))
+}
+
+fn generated_dependencies(source: &[u8], bounds: ffi::SchemaExpressionStackBounds) -> ffi::GeneratedDependencies {
+    use ffi::GeneratedDependencyStatus as Status;
+    use parser::ExpressionRootFunction;
+    use parser::{GeneratedColumnReferences as References, GeneratedColumnRole as Role};
+    let mut result = ffi::GeneratedDependencies {
+        role: ffi::GeneratedColumnRole::Ordinary,
+        columns: Vec::new(), function: String::new(), json_query: false, status: Status::Ok,
+        error_source: Vec::new(), error_start: 0, error_end: 0,
+    };
+    match parser::inspect_expression(source, Default::default(), bounds.into()) {
+        Ok(info) => {
+            let metadata = parser::generated_column_metadata(&info);
+            result.role = match metadata.role {
+                Role::Ordinary => ffi::GeneratedColumnRole::Ordinary,
+                Role::Multivalue => ffi::GeneratedColumnRole::Multivalue,
+                Role::VectorId => ffi::GeneratedColumnRole::VectorId,
+                Role::VectorType => ffi::GeneratedColumnRole::VectorType,
+                Role::Vector => ffi::GeneratedColumnRole::Vector,
+                Role::VectorScn => ffi::GeneratedColumnRole::VectorScn,
+                Role::VectorKey => ffi::GeneratedColumnRole::VectorKey,
+                Role::VectorData => ffi::GeneratedColumnRole::VectorData,
+                Role::VectorChunk => ffi::GeneratedColumnRole::VectorChunk,
+                Role::IvfCenterId => ffi::GeneratedColumnRole::IvfCenterId,
+                Role::IvfCenterVector => ffi::GeneratedColumnRole::IvfCenterVector,
+                Role::IvfDataVector => ffi::GeneratedColumnRole::IvfDataVector,
+                Role::IvfMetaId => ffi::GeneratedColumnRole::IvfMetaId,
+                Role::IvfMetaVector => ffi::GeneratedColumnRole::IvfMetaVector,
+                Role::IvfPqCenterId => ffi::GeneratedColumnRole::IvfPqCenterId,
+                Role::IvfPqCenterIds => ffi::GeneratedColumnRole::IvfPqCenterIds,
+                Role::SparseDimension => ffi::GeneratedColumnRole::SparseDimension,
+                Role::SparseValue => ffi::GeneratedColumnRole::SparseValue,
+                Role::WordSegment => ffi::GeneratedColumnRole::WordSegment,
+                Role::WordCount => ffi::GeneratedColumnRole::WordCount,
+                Role::DocumentLength => ffi::GeneratedColumnRole::DocumentLength,
+                Role::Spatial => ffi::GeneratedColumnRole::Spatial,
+            };
+            result.status = match metadata.references {
+                References::Valid => Status::Ok,
+                References::Qualified => Status::QualifiedColumn,
+                References::WildcardOrMissing => Status::MissingColumn,
+            };
+            match parser::expression_root_function(&info) {
+                ExpressionRootFunction::JsonQuery => result.json_query = true,
+                ExpressionRootFunction::Builtin => result.function = info.function_name,
+                ExpressionRootFunction::Other => {}
+            }
+            if matches!(result.status, Status::Ok) {
+                result.columns = info.columns.into_iter()
+                    .filter_map(|column| column.parts.into_iter().next())
+                    .collect();
+            }
+        }
+        Err(error) => {
+            result.status = if error.kind == parser::ParseErrorKind::StackLimit { Status::StackLimit } else { Status::Syntax };
+            result.error_start = error.diagnostic.span.start;
+            result.error_end = error.diagnostic.span.end;
+            result.error_source = error.expanded_sql;
+        }
+    }
+    result
 }

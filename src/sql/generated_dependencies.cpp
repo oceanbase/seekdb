@@ -14,7 +14,7 @@
 
 #include "sql/generated_dependencies.h"
 
-#include "rust/sql_command.h"
+#include "rust/sql_binding.h"
 #include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/parse_diagnostic.h"
 #include "sql/parser_stack.h"
@@ -25,11 +25,11 @@ using namespace common;
 
 namespace {
 int read_generated(const ObString &source, ObIAllocator &allocator, ObItemType *root,
-                   command::GeneratedColumnRole *role, ObIArray<ObString> &columns)
+                   binding::GeneratedColumnRole *role, ObIArray<ObString> &columns)
 {
-  return run_parser<command::CatalogStackBounds>([&](auto bounds, bool &stack_limit) -> int {
-    auto info = command::generated_dependencies(sql_bytes(source), bounds);
-    using Status = command::GeneratedDependencyStatus;
+  return run_parser<binding::SchemaExpressionStackBounds>([&](auto bounds, bool &stack_limit) -> int {
+    auto info = binding::generated_dependencies(sql_bytes(source), bounds);
+    using Status = binding::GeneratedDependencyStatus;
     switch (info.status) {
       case Status::Syntax: return report_parse_error(info.error_source.empty() ? source : syntax_text(info.error_source),
                                                     info.error_start, info.error_end);
@@ -65,9 +65,9 @@ int read_generated_dependencies(const ObString &source, ObIAllocator &allocator,
 }
 
 int read_generated_column_metadata(const ObString &source, ObIAllocator &allocator,
-                                   command::GeneratedColumnRole &role, ObIArray<ObString> &columns)
+                                   binding::GeneratedColumnRole &role, ObIArray<ObString> &columns)
 {
-  role = command::GeneratedColumnRole::Ordinary;
+  role = binding::GeneratedColumnRole::Ordinary;
   return read_generated(source, allocator, nullptr, &role, columns);
 }
 } // namespace oceanbase::sql

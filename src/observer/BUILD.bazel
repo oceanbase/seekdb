@@ -194,7 +194,6 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":observer_internal_interface",
         "//rust:config_headers",
-        "//rust:sql_command_headers",
         "//rust:vector_engine_headers",
         "//rust:startup_config_headers",
     ] + _OBSERVER_NON_OBLIB_NATIVE_DEPS + [

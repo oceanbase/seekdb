@@ -20,10 +20,10 @@
 #include "query/engine/expr/ob_item_type.h"
 
 namespace oceanbase::sql {
-namespace command { enum class GeneratedColumnRole : uint8_t; }
+namespace binding { enum class GeneratedColumnRole : uint8_t; }
 
 int read_generated_column_metadata(const common::ObString &source, common::ObIAllocator &allocator,
-                                   command::GeneratedColumnRole &role, common::ObIArray<common::ObString> &columns);
+                                   binding::GeneratedColumnRole &role, common::ObIArray<common::ObString> &columns);
 int read_generated_dependencies(const common::ObString &source, common::ObIAllocator &allocator,
                                 ObItemType &root, common::ObIArray<common::ObString> &columns);
 }

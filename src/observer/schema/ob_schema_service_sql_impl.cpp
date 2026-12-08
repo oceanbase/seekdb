@@ -18,7 +18,7 @@
 #include "sql/generated_dependencies.h"
 #include "rust/config.h"
 #include "rust/native_sql.h"
-#include "rust/sql_command.h"
+#include "rust/sql_binding.h"
 #include "rust/table_access.h"
 #include "ob_schema_service_sql_impl.h"
 #include <algorithm>
@@ -3352,7 +3352,7 @@ int ObSchemaRetrieveUtils::cascaded_generated_column(ObTableSchema &table_schema
   int ret = OB_SUCCESS;
   ObString col_def;
   ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
-  sql::command::GeneratedColumnRole role = sql::command::GeneratedColumnRole::Ordinary;
+  sql::binding::GeneratedColumnRole role = sql::binding::GeneratedColumnRole::Ordinary;
   ObArray<ObString> columns_names;
   ObColumnSchemaV2 *col_schema = NULL;
   if (column.is_generated_column()) {
@@ -3367,7 +3367,7 @@ int ObSchemaRetrieveUtils::cascaded_generated_column(ObTableSchema &table_schema
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::read_generated_column_metadata(col_def, allocator, role, columns_names))) {
       } else {
-        using Role = sql::command::GeneratedColumnRole;
+        using Role = sql::binding::GeneratedColumnRole;
         switch (role) {
           case Role::VectorId:
             column.add_column_flag(GENERATED_VEC_VID_COLUMN_FLAG);
