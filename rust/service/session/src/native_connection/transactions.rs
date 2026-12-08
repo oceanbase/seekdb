@@ -14,19 +14,19 @@
 
 use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
 use crate::{native_catalog::Session, native_transaction::Statement};
-use parser::TransactionCommand;
+use sql::TransactionCommand;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 impl NativeConnection {
     pub(super) fn transaction_command(&mut self, command: TransactionCommand, timeout: Duration)
-        -> Option<Reply>
+        -> Reply
     {
-        let reply = match command {
+        match command {
             TransactionCommand::Begin => {
                 if let Some(transaction) = self.transaction.take() {
                     if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
-                        return Some(execution_error(error));
+                        return execution_error(error);
                     }
                 }
                 match ActiveTransaction::begin(&self.session, timeout) {
@@ -45,9 +45,7 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => return None,
-        };
-        Some(reply)
+        }
     }
 }
 

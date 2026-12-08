@@ -17,8 +17,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parser::{CreateTableSyntax, Node};
-use sql::DdlStatement;
+use sql::{CreateTable, DdlStatement, InlineIndex};
 use catalog_metadata::change::{BaseRelation, ChangeSet, Column, ColumnKind, DatabaseDefinition, ObjectChange, Precondition, RelationDefinition, FIRST_USER_COLUMN_ID};
 use table_access::publication::CatalogWriter;
 
@@ -75,16 +74,11 @@ pub(crate) struct CreatePlan {
     inline_indexes: Vec<InlineIndex>,
 }
 
-struct InlineIndex {
-    name: Vec<u8>,
-    slot: usize,
-}
-
-fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
+fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
     let mut catalog = session.catalog()?;
-    let (database, table, occupied) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
+    let (database, table, occupied) = catalog.create_target(ddl.target.database, ddl.target.name)?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
-    let elements = sql::bind_create_table_elements(ddl.elements)?;
+    let elements = ddl.bind_elements()?;
     let columns = elements.columns.into_iter().enumerate().map(|(slot, column)| NativeCreateColumn {
         id: FIRST_USER_COLUMN_ID + slot as u64,
         name: column.name,
@@ -97,7 +91,6 @@ fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Res
         key: column.key,
         nullable: column.nullable,
     }).collect::<Vec<_>>();
-    let inline_indexes = bind_inline_indexes(&elements.indexes, &columns)?;
     if occupied {
         return if ddl.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5020).into()) };
     }
@@ -107,37 +100,7 @@ fn bind_create(session: &Session, ddl: CreateTableSyntax<'_>, sql: &[u8]) -> Res
         table, sql: sql.to_vec(), columns,
         index_base_id: 0, index_base_version: 0, index_base_tablet: 0, index_key_slot: 0,
         index_base_layout: NativeRowLayout { columns: Vec::new(), key_columns: 0 },
-    }, inline_indexes }))
-}
-
-fn bind_inline_indexes(elements: &[&Node], columns: &[NativeCreateColumn]) -> Result<Vec<InlineIndex>, QueryError> {
-    use parser::{IndexKind, IndexMethod, TableIndexSource};
-    let mut indexes = Vec::<InlineIndex>::new();
-    for element in elements {
-        let Some(TableIndexSource::Explicit(index)) = element.table_index_source() else {
-            return Err(QueryError::Unsupported);
-        };
-        let name = index.name.filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
-            .ok_or(QueryError::Unsupported)?;
-        let mut keys = index.columns();
-        let key = keys.next().ok_or(QueryError::Unsupported)?;
-        if index.kind != IndexKind::Normal || index.method != IndexMethod::Default
-            || index.partition.is_some() || !index.options.is_empty() || keys.len() != 0
-            || key.prefix.is_some() || key.explicit_direction {
-            return Err(QueryError::Unsupported);
-        }
-        if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
-            return Err(CatalogError::Engine(-5025).into());
-        }
-        let column = key.plain_name.ok_or(QueryError::Unsupported)?;
-        let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
-            .ok_or(QueryError::UnknownColumn)?;
-        if columns[slot].key {
-            return Err(QueryError::Unsupported);
-        }
-        indexes.push(InlineIndex { name: name.to_vec(), slot });
-    }
-    Ok(indexes)
+    }, inline_indexes: elements.indexes }))
 }
 
 fn bind_create_index(

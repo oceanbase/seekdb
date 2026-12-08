@@ -15,10 +15,9 @@
 use binding::{QueryContext, StatementContext};
 use catalog_metadata::Table;
 use executor::StatementWriter;
-use parser::{query::NamedTable, Node};
 use physical_plan::write::PhysicalWrite;
 
-use crate::{catalog::Snapshot, QueryError};
+use crate::{catalog::Snapshot, QueryError, TableReference, WriteSource};
 
 pub use binding::WriteKind;
 pub use planner::WriteColumn;
@@ -38,11 +37,12 @@ pub struct MutationPlan<T> {
 }
 
 pub fn prepare_write<T, E>(
-    node: &Node, source: &[u8],
-    resolve: impl FnOnce(&NamedTable<'_>, &WriteKind) -> Result<WriteTable<T>, QueryError<E>>,
+    statement: WriteSource<'_>,
+    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, QueryError<E>>,
 ) -> Result<MutationPlan<T>, QueryError<E>> {
+    let WriteSource { node, source } = statement;
     let target = binding::write_target(node).ok_or(QueryError::Unsupported)?;
-    let table = resolve(&target.source, &target.kind)?;
+    let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
         query: QueryContext::for_session(&table.database, false),
         safe_updates: false,

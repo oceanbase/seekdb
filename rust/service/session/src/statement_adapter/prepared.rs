@@ -14,7 +14,7 @@
 
 //! Binding for a single prepared primary-key equality.
 
-use parser::{Node, Parsed};
+use sql::PointQuery;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
 use crate::native_catalog::{
@@ -28,14 +28,14 @@ pub(crate) struct PointSelect {
 }
 
 pub(crate) fn bind_point_select(
-    session: &Session, statement: &Parsed,
+    session: &Session, query: PointQuery<'_>,
 ) -> Result<PointSelect, super::QueryError> {
     use sql::QueryError::{UnknownColumn, Unsupported};
 
-    let (plan, (column, layout)) = sql::prepare_point(statement, |shape| -> Result<_, super::QueryError> {
+    let (plan, (column, layout)) = sql::prepare_point(query, |shape| -> Result<_, super::QueryError> {
         let source = shape.source;
         let mut catalog = session.catalog()?;
-        let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), Access::Select)?;
+        let table = catalog.resolve(source.database, source.name, Access::Select)?;
         let columns = catalog.columns(&table)?;
         let bound_key = lookup(&columns, shape.key).ok_or(UnknownColumn)?;
         let bound_payload = lookup(&columns, shape.payload).ok_or(UnknownColumn)?;
@@ -46,9 +46,9 @@ pub(crate) fn bind_point_select(
         let (database, table_name) = table.names();
         let column = NativePointColumn {
             database: database.to_vec(),
-            table: source.alias.map_or(table_name, Node::as_text).to_vec(),
+            table: shape.table_alias.unwrap_or(table_name).to_vec(),
             original_table: table_name.to_vec(),
-            name: shape.alias.map_or(payload.name.as_slice(), Node::as_text).to_vec(),
+            name: shape.output_alias.unwrap_or(&payload.name).to_vec(),
             original_name: payload.name.clone(),
             size: payload.size,
             nullable: payload.nullable,

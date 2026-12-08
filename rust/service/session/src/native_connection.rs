@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds};
+use sql::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -122,138 +122,124 @@ impl NativeConnection {
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
-        let sql = sql[..parser::normalized_sql_length(sql)].trim_ascii();
-        let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
         let timeout = self.variables.timeout(timeout_us);
-        if let Some(reply) = self.transaction_command(parser::transaction_command(transaction), timeout) {
-            return reply;
+        match sql::parse_text(sql, bounds) {
+            Ok(TextStatement::Transaction(command)) => self.transaction_command(command, timeout),
+            Ok(TextStatement::Sql(parsed)) => self.execute_sql(
+                parsed, timeout, ddl_timeout_us, response_budget, out, sink, encoder, mysql_port,
+            ),
+            Err(_) => reply(Code::Syntax),
         }
-        self.execute_sql(sql, timeout, ddl_timeout_us, bounds, response_budget, out, sink, encoder, mysql_port)
     }
 
     fn execute_sql(
-        &mut self, sql: &[u8], timeout: Duration, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
+        &mut self, parsed: ParsedStatement<'_>, timeout: Duration, ddl_timeout_us: i64, response_budget: usize,
         out: &mut NativeTextResult,
         sink: &mut impl TextResultSink,
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
-        let Ok(parsed) = parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
-            return reply(Code::Syntax);
+        let statement = match parsed.classify() {
+            Ok(statement) => statement,
+            Err(error) => return query_error(error),
         };
-        let root = parsed.root();
-        if let Some(reply) = self.session_command(root, sql, out, mysql_port) {
-            return reply;
-        }
-        let explained = root.explained_select();
-        if root.kind() == NodeKind::Select || explained.is_some() {
-            let select = explained.unwrap_or(root);
-            let plan = select::prepare(&self.session, select, sql).and_then(|plan| {
-                plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
-            });
-            let plan = match plan {
-                Ok(plan) if explained.is_some() => {
-                    return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok));
-                }
-                Ok(plan) => plan,
-                Err(error) => return query_error(error),
-            };
-            let autocommit = self.variables.autocommit;
-            let in_transaction = self.transaction.is_some() || !autocommit;
-            let deadline = std::time::Instant::now() + timeout;
-            let mut started = false;
-            let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-            let result = sql::run_statement(&host, &mut self.transaction, autocommit, |statement| {
-                select::execute(plan, statement, response_budget, encoder, host.closed, |fields, rows| {
-                    if !started {
-                        started = sink.begin(fields, in_transaction, autocommit, deadline);
+        match statement {
+            Statement::Session(command) => self.session_command(command, out, mysql_port),
+            Statement::Select { query, explain } => {
+                let plan = select::prepare(&self.session, query).and_then(|plan| {
+                    plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
+                });
+                let plan = match plan {
+                    Ok(plan) if explain => {
+                        return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok));
+                    }
+                    Ok(plan) => plan,
+                    Err(error) => return query_error(error),
+                };
+                let autocommit = self.variables.autocommit;
+                let in_transaction = self.transaction.is_some() || !autocommit;
+                let deadline = std::time::Instant::now() + timeout;
+                let mut started = false;
+                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+                let result = sql::run_statement(&host, &mut self.transaction, autocommit, |statement| {
+                    select::execute(plan, statement, response_budget, encoder, host.closed, |fields, rows| {
                         if !started {
+                            started = sink.begin(fields, in_transaction, autocommit, deadline);
+                            if !started {
+                                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
+                            }
+                        }
+                        if !sink.rows(&rows) {
                             return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
                         }
+                        Ok(())
+                    })
+                });
+                match result {
+                    Ok(fields) if !started
+                        && !sink.begin(&fields, self.transaction.is_some(), autocommit, deadline) =>
+                    {
+                        execution_error(ExecutionError::Engine(QUERY_INTERRUPTED))
                     }
-                    if !sink.rows(&rows) {
-                        return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-                    }
-                    Ok(())
-                })
-            });
-            return match result {
-                Ok(fields) if !started
-                    && !sink.begin(&fields, self.transaction.is_some(), autocommit, deadline) =>
-                {
-                    execution_error(ExecutionError::Engine(QUERY_INTERRUPTED))
-                }
-                Ok(_) => reply(Code::Ok),
-                Err(error) => execution_error(error),
-            };
-        }
-        let ddl = match sql::prepare_ddl(root) {
-            Ok(ddl) => ddl,
-            Err(error) => return query_error(error),
-        };
-        if let Some(ddl) = ddl {
-            let request = match ddl::bind(&self.session, ddl, sql) {
-                Ok(request) => request,
-                Err(error) => return query_error(error),
-            };
-            if let Some(transaction) = self.transaction.take() {
-                if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
-                    return execution_error(error);
+                    Ok(_) => reply(Code::Ok),
+                    Err(error) => execution_error(error),
                 }
             }
-            let Some(request) = request else { return reply(Code::Ok); };
-            let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
-            return if code == 0 { reply(Code::Ok) }
-                else { execution_error(ExecutionError::Engine(code)) };
+            Statement::Ddl { command, source } => {
+                let request = match ddl::bind(&self.session, command, source) {
+                    Ok(request) => request,
+                    Err(error) => return query_error(error),
+                };
+                if let Some(transaction) = self.transaction.take() {
+                    if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
+                        return execution_error(error);
+                    }
+                }
+                let Some(request) = request else { return reply(Code::Ok); };
+                let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
+                if code == 0 { reply(Code::Ok) }
+                else { execution_error(ExecutionError::Engine(code)) }
+            }
+            Statement::Write(source) => {
+                let plan = match write::bind(&self.session, source) {
+                    Ok(plan) => plan,
+                    Err(error) => return query_error(error),
+                };
+                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+                let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
+                    write::execute(plan, statement)
+                });
+                result.map_or_else(execution_error, |(matched, changed)| Reply {
+                    matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
+                })
+            }
         }
-        let plan = match write::bind(&self.session, sql, root) {
-            Ok(plan) => plan,
-            Err(error) => return query_error(error),
-        };
-        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-        let result = sql::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
-            write::execute(plan, statement)
-        });
-        result.map_or_else(execution_error, |(matched, changed)| Reply {
-            matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
-        })
     }
 
     pub fn native_prepare(
         &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
     ) -> Reply {
-        let Ok(parsed) = parser::parse(
-            sql, SqlMode::default(), ParseMode::Sql, StackBounds { low, high },
-        ) else {
-            return reply(Code::Syntax);
+        let parsed = match sql::parse_prepare(sql, StackBounds { low, high }) {
+            Ok(parsed) => parsed,
+            Err(PrepareError::Syntax) => return reply(Code::Syntax),
+            Err(PrepareError::Unsupported) => return reply(Code::Unsupported),
+            Err(PrepareError::TooManyParameters) => return reply(Code::TooManyStatements),
         };
-        let Some(query) = parsed.root().as_query() else {
-            return reply(Code::Unsupported);
-        };
-        let Ok(count) = u16::try_from(parsed.parameters()) else {
-            return reply(Code::TooManyStatements);
-        };
+        let count = parsed.parameters();
         let id = self.next_statement;
         let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
             return reply(Code::TooManyStatements);
         };
-        let prepared = if query.sources().is_empty() {
-            if count == 0 || query.projections().len() != usize::from(count)
-                || parsed.named_parameters() || !query.has_only_projection_source_filter()
-                || query.projections().any(|p| p.alias().is_some() || p.expression().literal()
-                    .is_none_or(|literal| literal.kind != LiteralKind::Placeholder))
-            {
-                return reply(Code::Unsupported);
-            }
-            PreparedStatement::Projection
-        } else {
-            match bind_point_select(&self.session, &parsed) {
+        let prepared = match parsed.shape() {
+            Some(PreparedShape::Projection) => PreparedStatement::Projection,
+            Some(PreparedShape::Point(query)) => match bind_point_select(&self.session, query) {
                 Ok(plan) => {
                     columns.push(plan.column.clone());
                     PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
                 }
                 Err(error) => return query_error(error),
-            }
+            },
+            None => return reply(Code::Unsupported),
         };
         self.next_statement = next;
         self.prepared.insert(id, prepared);
@@ -341,6 +327,7 @@ fn query_error(error: QueryError) -> Reply {
         QueryError::Catalog(error) => query_catalog_error(error),
         QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),
+        QueryError::DuplicateIndex => execution_error(ExecutionError::Engine(-5025)),
         QueryError::Unsupported => reply(Code::Unsupported),
         QueryError::Evaluation(error) => execution_error(crate::native_transaction::scalar_error(error)),
     }

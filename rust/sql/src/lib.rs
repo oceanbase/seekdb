@@ -17,17 +17,23 @@
 mod catalog;
 mod ddl;
 mod select;
+mod statement;
 mod write;
 mod transaction;
 pub use transaction::{run_statement, StatementHost};
-pub use ddl::{bind_create_table_elements, prepare_ddl, CreateIndex, CreateTableElements, DdlColumn, DdlColumnKind, DdlStatement};
+pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlColumn, DdlColumnKind, DdlStatement, InlineIndex};
 pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
+pub use statement::{parse_prepare, parse_text, ParsedPrepare, ParsedStatement, PointQuery,
+    PrepareError, PreparedShape, QuerySource, SessionCommand, SessionValue, StackBounds, Statement,
+    SyntaxError, TableReference, TextStatement, TransactionCommand, VariableAssignment,
+    VariableProjection, VariableValue, WriteSource};
 pub use write::{prepare_write, MutationPlan, WriteColumn, WriteKind, WriteTable};
 
 pub enum QueryError<E> {
     Unsupported,
     InvalidArgument,
     UnknownColumn,
+    DuplicateIndex,
     Catalog(E),
     Evaluation(scalar::Error),
 }
@@ -63,11 +69,10 @@ mod tests;
 
 /// Prepare the native single-key SELECT using the caller's authorized table layout.
 pub fn prepare_point<T, M, E>(
-    statement: &parser::Parsed,
-    resolve: impl FnOnce(binding::PreparedPoint<'_>) -> Result<(T, row_data::ColumnDesc, M), QueryError<E>>,
+    query: PointQuery<'_>,
+    resolve: impl FnOnce(PointQuery<'_>) -> Result<(T, row_data::ColumnDesc, M), QueryError<E>>,
 ) -> Result<(physical_plan::PreparedPoint<T>, M), QueryError<E>> {
-    let shape = binding::prepared_point(statement).ok_or(QueryError::Unsupported)?;
-    let (table, output, metadata) = resolve(shape)?;
+    let (table, output, metadata) = resolve(query)?;
     let point = planner::prepare_point(table, 1, output).map_err(|_| QueryError::Unsupported)?;
     Ok((point, metadata))
 }

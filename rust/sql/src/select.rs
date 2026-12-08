@@ -24,7 +24,7 @@ use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKi
 use physical_plan::{PhysicalQuery, ReadSource, RowSelection, TableAccess};
 use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
 
-use crate::{catalog::Snapshot, QueryError};
+use crate::{catalog::Snapshot, QueryError, QuerySource, TableReference};
 
 /// Access to tables and indexes authorized for this statement.
 pub trait ReadCatalog {
@@ -32,7 +32,7 @@ pub trait ReadCatalog {
     type Index;
     type Error;
 
-    fn resolve(&mut self, source: &NamedTable<'_>) -> Result<ReadTable<Self::Table>, QueryError<Self::Error>>;
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Table>, QueryError<Self::Error>>;
     fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn find_index<V>(
@@ -169,9 +169,10 @@ fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
 
 /// Bind and plan a SELECT against the caller's authorized catalog.
 pub fn prepare_select<C: ReadCatalog>(
-    database: &[u8], node: &Node, sql: &[u8],
+    database: &[u8], query: QuerySource<'_>,
     catalog: impl FnOnce() -> Result<C, C::Error>,
 ) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
+    let QuerySource { node, source: sql } = query;
     let query = node.as_query().ok_or(QueryError::Unsupported)?;
     let parallel = native_read_parallel(query).ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else { return Err(QueryError::Unsupported) };
@@ -226,7 +227,7 @@ fn resolve<C: ReadCatalog>(
     if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
         return Err(QueryError::Unsupported);
     }
-    let table = catalog.resolve(source)?;
+    let table = catalog.resolve(source.into())?;
     let alias = source.alias.unwrap_or(source.name).as_text().to_vec();
     Ok(Input { table, alias })
 }

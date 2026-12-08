@@ -14,8 +14,7 @@
 
 //! Adapt an authenticated session to SELECT planning and result delivery.
 
-use parser::{query::NamedTable, Node};
-use sql::{ReadCatalog, ReadTable, SelectPlan};
+use sql::{QuerySource, ReadCatalog, ReadTable, SelectPlan, TableReference};
 
 use crate::native_bridge::ffi::{NativeTextCell, NativeTextColumn, NativeTextRow};
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
@@ -42,9 +41,9 @@ pub(crate) fn execute(
 }
 
 pub(crate) fn prepare(
-    session: &Session, node: &Node, source: &[u8],
+    session: &Session, query: QuerySource<'_>,
 ) -> Result<SelectPlan<Table, IndexStorage>, QueryError> {
-    sql::prepare_select(session.database_name(), node, source, || session.catalog().map(AuthorizedCatalog))
+    sql::prepare_select(session.database_name(), query, || session.catalog().map(AuthorizedCatalog))
 }
 
 struct AuthorizedCatalog<'a>(Catalog<'a>);
@@ -54,10 +53,10 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
     type Index = IndexStorage;
     type Error = CatalogError;
 
-    fn resolve(&mut self, source: &NamedTable<'_>) -> Result<ReadTable<Table>, QueryError> {
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Table>, QueryError> {
         let table = self.0.resolve(
-            source.database.map(Node::as_text),
-            source.name.as_text(),
+            source.database,
+            source.name,
             Access::Select,
         )?;
         let mut physical = self.0.columns(&table)?;

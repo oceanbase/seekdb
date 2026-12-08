@@ -14,8 +14,7 @@
 
 //! Adapt authorized session catalog and transaction handles for SQL mutations.
 
-use parser::Node;
-use sql::{WriteKind, WriteTable};
+use sql::{WriteKind, WriteSource, WriteTable};
 use sql_types::CollationCoercibility;
 
 use crate::native_catalog::{Access, Session, Table};
@@ -32,11 +31,11 @@ fn access(kind: &WriteKind) -> Access {
     }
 }
 
-pub(crate) fn bind(session: &Session, source_sql: &[u8], node: &Node) -> Result<MutationPlan, QueryError> {
-    sql::prepare_write(node, source_sql, |source, kind| {
+pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<MutationPlan, QueryError> {
+    sql::prepare_write(statement, |source, kind| {
         let mut catalog = session.catalog().map_err(QueryError::Catalog)?;
         let table = catalog.resolve(
-            source.database.map(Node::as_text), source.name.as_text(), access(kind),
+            source.database, source.name, access(kind),
         ).map_err(QueryError::Catalog)?;
         let mut columns = catalog.columns(&table).map_err(QueryError::Catalog)?;
         columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));

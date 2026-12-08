@@ -21,7 +21,6 @@ rust_library(
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/executor:executor",
         "//rust/runtime/logger:logger",
-        "//rust/sql/parser:parser",
         "//rust/sql/scalar:scalar",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",

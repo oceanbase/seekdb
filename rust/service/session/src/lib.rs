@@ -28,7 +28,7 @@ mod runtime_settings;
 /// Native command inputs and outputs shared with the MySQL service.
 pub mod native_client {
     pub use sql::SelectColumn;
-    pub use parser::StackBounds;
+    pub use sql::StackBounds;
     pub use crate::connection_id::ConnectionId;
     #[cfg(not(target_os = "emscripten"))]
     pub use crate::native_auth::fresh_challenge;

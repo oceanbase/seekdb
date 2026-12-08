@@ -14,16 +14,15 @@
 
 use std::{num::NonZeroUsize, ops::RangeInclusive};
 
-use catalog_metadata::{Column, ColumnType, ColumnVisibility, Table};
+use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
-use catalog_metadata::FulltextIndex;
-use parser::{ParseMode, SqlMode, StackBounds, query::NamedTable};
 use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
 
-use crate::{prepare_select, QueryError, ReadCatalog, ReadTable};
+use crate::{parse_text, prepare_select, QueryError, ReadCatalog, ReadTable, StackBounds, Statement,
+    TableReference, TextStatement};
 
 #[derive(Debug, Clone)]
 struct StorageError;
@@ -38,8 +37,8 @@ impl ReadCatalog for LocalCatalog {
     type Index = ();
     type Error = StorageError;
 
-    fn resolve(&mut self, source: &NamedTable<'_>) -> Result<ReadTable<()>, QueryError<StorageError>> {
-        assert_eq!(source.name.as_text(), b"sample");
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, QueryError<StorageError>> {
+        assert_eq!(source.name, b"sample");
         Ok(ReadTable {
             handle: (),
             database: b"test".to_vec(),
@@ -168,10 +167,12 @@ impl FulltextSource for PointReader {
 #[test]
 fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let source = b"SELECT id + 1 AS n FROM sample WHERE id = 7";
-    let parsed = parser::parse(source, SqlMode::default(), ParseMode::Sql, StackBounds {
+    let TextStatement::Sql(parsed) = parse_text(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let plan = prepare_select(b"test", parsed.root(), source, || Ok(LocalCatalog))
+    }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
+    let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
     let columns = plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |columns, batch| {
@@ -186,10 +187,12 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
 #[test]
 fn native_signed_arithmetic_preserves_smallint_boundary() {
     let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
-    let parsed = parser::parse(source, SqlMode::default(), ParseMode::Sql, StackBounds {
+    let TextStatement::Sql(parsed) = parse_text(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let plan = prepare_select(b"test", parsed.root(), source, || Ok(LocalCatalog))
+    }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
+    let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
     plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |_, batch| {

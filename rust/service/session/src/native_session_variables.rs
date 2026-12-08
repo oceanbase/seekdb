@@ -14,10 +14,7 @@
 
 use std::time::Duration;
 
-use parser::{
-    expression, setting_assignments, setting_scope, setting_target_value, LiteralKind, Node,
-    NodeKind, VariableScope,
-};
+use sql::{SessionValue, VariableAssignment, VariableProjection, VariableValue};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error};
 
 use catalog_metadata::revision::{Revision, StoredValue};
@@ -154,16 +151,11 @@ impl Variable {
         }
     }
 
-    fn parse_value(self, value: &Node, defaults: SessionDefaults) -> Result<i64, VariableError> {
-        if value.kind() == NodeKind::Default {
-            return Ok(self.read(defaults.variables()));
-        }
-        let literal = value.literal().ok_or(VariableError::Invalid)?;
-        let integer = match literal.kind {
-            LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean => {
-                i64::try_from(literal.integer).map_err(|_| VariableError::Invalid)?
-            }
-            LiteralKind::String if matches!(self, Self::Autocommit) => match literal.text {
+    fn parse_value(self, value: VariableValue<'_>, defaults: SessionDefaults) -> Result<i64, VariableError> {
+        let integer = match value {
+            VariableValue::Default => return Ok(self.read(defaults.variables())),
+            VariableValue::Integer(value) => i64::try_from(value).map_err(|_| VariableError::Invalid)?,
+            VariableValue::Text(text) if matches!(self, Self::Autocommit) => match text {
                 name if name.eq_ignore_ascii_case(b"on") || name == b"1" => 1,
                 name if name.eq_ignore_ascii_case(b"off") || name == b"0" => 0,
                 _ => return Err(VariableError::Invalid),
@@ -213,97 +205,48 @@ impl SessionVariables {
         Duration::from_micros((self.query_timeout_us as u64).min(transport_limit_us))
     }
 
-    pub(crate) fn change(self, root: &Node, defaults: SessionDefaults) -> Result<Self, VariableError> {
-        let [assignment] = setting_assignments(root) else {
-            return Err(VariableError::Unsupported);
-        };
-        let (target, value) = setting_target_value(assignment).ok_or(VariableError::Unsupported)?;
-        if setting_scope(assignment) == VariableScope::Global
-            || target.kind() == NodeKind::UserVariable
-        {
-            return Err(VariableError::Unsupported);
-        }
-        let variable = Variable::named(target.as_text())?;
-        let value = variable.parse_value(value, defaults)?;
+    pub(crate) fn change(self, assignment: VariableAssignment<'_>, defaults: SessionDefaults) -> Result<Self, VariableError> {
+        let variable = Variable::named(assignment.name)?;
+        let value = variable.parse_value(assignment.value, defaults)?;
         let mut next = self;
         variable.write(&mut next, value);
         Ok(next)
     }
 
-    /// Recognize standalone projections backed by session or instance settings.
     pub(crate) fn project(
         self,
-        root: &Node,
-        sql: &[u8],
+        projections: Vec<VariableProjection<'_>>,
         mysql_port: impl Fn() -> u16,
-    ) -> Option<Result<NativeTextResult, VariableError>> {
-        let query = root.as_query()?;
-        if !query.has_only_projection_source_filter()
-            || !query.sources().is_empty()
-            || query.filter().is_some()
-        {
-            return None;
-        }
-        if !query
-            .projections()
-            .any(|projection| {
-                let expression = projection.expression();
-                expression.kind() == NodeKind::SystemVariable || is_mysql_port(expression)
-            })
-        {
-            return None;
-        }
-        Some((|| {
-            let mut out = NativeTextResult::default();
-            let mut row = NativeTextRow {
-                cells: Vec::with_capacity(query.projections().len()),
+    ) -> Result<NativeTextResult, VariableError> {
+        let mut out = NativeTextResult::default();
+        let mut row = NativeTextRow {
+            cells: Vec::with_capacity(projections.len()),
+        };
+        for projection in projections {
+            let value = match projection.value.ok_or(VariableError::Unsupported)? {
+                SessionValue::MysqlPort => i64::from(mysql_port()),
+                SessionValue::Variable(name) => Variable::named(name)?.read(self),
             };
-            for projection in query.projections() {
-                let expression = projection.expression();
-                let value = if is_mysql_port(expression) {
-                    i64::from(mysql_port())
-                } else {
-                    if expression.kind() != NodeKind::SystemVariable
-                        || expression::variable_scope(expression) == VariableScope::Global
-                    {
-                        return Err(VariableError::Unsupported);
-                    }
-                    let variable = Variable::named(expression::variable_name(expression).as_bytes())?;
-                    variable.read(self)
-                };
-                let span = expression.span();
-                let name = match projection.alias() {
-                    Some(alias) => alias.as_text(),
-                    None => sql
-                        .get(span.start..span.end)
-                        .ok_or(VariableError::Invalid)?,
-                };
-                out.columns.push(NativeTextColumn {
-                    field: NativePointColumn {
-                        database: Vec::new(),
-                        table: Vec::new(),
-                        original_table: Vec::new(),
-                        name: name.to_vec(),
-                        original_name: Vec::new(),
-                        size: 20,
-                        nullable: false,
-                    },
-                    kind: NativeColumnType::Signed64,
-                    is_unsigned: false,
-                });
-                row.cells.push(NativeTextCell {
-                    bytes: value.to_string().into_bytes(),
-                    is_null: false,
-                });
-            }
-            out.rows.push(row);
-            Ok(out)
-        })())
+            let name = projection.name.ok_or(VariableError::Invalid)?;
+            out.columns.push(NativeTextColumn {
+                field: NativePointColumn {
+                    database: Vec::new(),
+                    table: Vec::new(),
+                    original_table: Vec::new(),
+                    name: name.to_vec(),
+                    original_name: Vec::new(),
+                    size: 20,
+                    nullable: false,
+                },
+                kind: NativeColumnType::Signed64,
+                is_unsigned: false,
+            });
+            row.cells.push(NativeTextCell {
+                bytes: value.to_string().into_bytes(),
+                is_null: false,
+            });
+        }
+        out.rows.push(row);
+        Ok(out)
     }
-}
-
-
-fn is_mysql_port(expression: &Node) -> bool {
-    expression.unqualified_function()
-        .is_some_and(|(name, args)| name.eq_ignore_ascii_case("mysql_port") && args.is_empty())
 }

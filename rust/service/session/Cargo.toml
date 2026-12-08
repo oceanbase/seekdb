@@ -15,7 +15,6 @@ cxx = "=1.0.202"
 physical-plan = { path = "../../sql/physical-plan" }
 executor = { path = "../../sql/executor" }
 logger = { path = "../../runtime/logger" }
-parser = { path = "../../sql/parser" }
 scalar = { path = "../../sql/scalar" }
 sql-types = { path = "../../shared/sql-types" }
 table-access = { path = "../../catalog/table-access" }
