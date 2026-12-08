@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{borrow::Cow, collections::HashSet};
+use std::borrow::Cow;
 
 use catalog_metadata::Column;
 use parser::{Node, SampleMethod, SampleScope, SetOperator, query};
@@ -375,26 +375,5 @@ impl BoundRelation<'_> {
 impl Sampling {
     pub fn seed_outside_documented_range(&self) -> bool {
         self.seed.is_some_and(|seed| seed > i64::from(u32::MAX))
-    }
-}
-
-impl PartitionSelection {
-    /// Each catalog lookup returns the selected partition's physical leaf IDs in schema order.
-    pub fn bind<E>(
-        nodes: &[Node],
-        fold: impl Fn(&[u8]) -> Vec<u8>,
-        mut lookup: impl FnMut(&[u8]) -> Result<Vec<u64>, E>,
-    ) -> Result<Self, (Vec<u8>, E)> {
-        let mut selection = Self::default();
-        let mut seen = HashSet::new();
-        for node in nodes {
-            let name = fold(node.as_text());
-            match lookup(&name) {
-                Ok(ids) => selection.ids.extend(ids.into_iter().filter(|id| seen.insert(*id))),
-                Err(error) => return Err((name, error)),
-            }
-            selection.names.push(name);
-        }
-        Ok(selection)
     }
 }

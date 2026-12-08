@@ -571,7 +571,7 @@ fn load_file_format_uses_final_delimiter_bytes_and_session_escape() {
 fn explicit_partitions_preserve_names_leaf_order_and_first_error() {
     let sql = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE t PARTITION (Sp1,P0,SP1,P1)");
     let nodes = sql.root().load_partitions().unwrap();
-    let bound = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| match name {
+    let bound = crate::partition::bind_partition_selection(nodes, <[u8]>::to_ascii_lowercase, |name| match name {
         b"sp1" => Ok(vec![11]),
         b"p0" => Ok(vec![10, 11]),
         b"p1" => Ok(vec![12, 13]),
@@ -581,7 +581,7 @@ fn explicit_partitions_preserve_names_leaf_order_and_first_error() {
     assert_eq!(bound.names, [b"sp1".as_slice(), b"p0", b"sp1", b"p1"]);
 
     let mut requests = Vec::new();
-    let result = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| {
+    let result = crate::partition::bind_partition_selection(nodes, <[u8]>::to_ascii_lowercase, |name| {
         requests.push(name.to_vec());
         if name == b"sp1" { Ok(vec![11]) } else { Err(1735) }
     });

@@ -12,4 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use bound_statement::{PartitionSelection};
+use std::collections::HashSet;
+
+use parser::Node;
+
+pub use bound_statement::PartitionSelection;
+
+/// Each catalog lookup returns the selected partition's physical leaf IDs in schema order.
+pub(crate) fn bind_partition_selection<E>(
+    nodes: &[Node],
+    fold: impl Fn(&[u8]) -> Vec<u8>,
+    mut lookup: impl FnMut(&[u8]) -> Result<Vec<u64>, E>,
+) -> Result<PartitionSelection, (Vec<u8>, E)> {
+    let mut selection = PartitionSelection::default();
+    let mut seen = HashSet::new();
+    for node in nodes {
+        let name = fold(node.as_text());
+        match lookup(&name) {
+            Ok(ids) => selection.ids.extend(ids.into_iter().filter(|id| seen.insert(*id))),
+            Err(error) => return Err((name, error)),
+        }
+        selection.names.push(name);
+    }
+    Ok(selection)
+}

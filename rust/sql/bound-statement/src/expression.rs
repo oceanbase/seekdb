@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use sql_types::cast::CastTarget;
-use parser::{BinaryOperator, LiteralKind, Node};
+use parser::LiteralKind;
 use parser::{FrameBound, FrameIntervalUnit, FrameUnit};
 use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
@@ -642,51 +642,6 @@ impl ConcatSyntax<&str> {
             Self::Operator => ConcatSyntax::Operator,
             Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
         }
-    }
-}
-
-impl Comparison {
-    pub fn from_binary(operator: BinaryOperator) -> Option<Self> {
-        Some(match operator {
-            BinaryOperator::Equal => Self::Equal,
-            BinaryOperator::NullSafeEqual => Self::NullSafeEqual,
-            BinaryOperator::NotEqual => Self::NotEqual,
-            BinaryOperator::Less => Self::Less,
-            BinaryOperator::LessEqual => Self::LessEqual,
-            BinaryOperator::Greater => Self::Greater,
-            BinaryOperator::GreaterEqual => Self::GreaterEqual,
-            _ => return None,
-        })
-    }
-}
-
-impl LogicalOperator {
-    pub fn read_operands<'sql>(
-        operator: BinaryOperator,
-        left: &'sql Node,
-        right: &'sql Node,
-    ) -> Option<(Self, impl Iterator<Item = &'sql Node>)> {
-        let logical = match operator {
-            BinaryOperator::LogicalAnd => Self::And,
-            BinaryOperator::LogicalOr => Self::Or,
-            BinaryOperator::LogicalXor => Self::Xor,
-            _ => return None,
-        };
-        let mut pending = vec![right, left];
-        let operands = std::iter::from_fn(move || {
-            while let Some(node) = pending.pop() {
-                if let Some((_, left, right)) = node
-                    .binary_expression()
-                    .filter(|(kind, ..)| *kind == operator && logical != Self::Xor)
-                {
-                    pending.extend([right, left]);
-                } else {
-                    return Some(node);
-                }
-            }
-            None
-        });
-        Some((logical, operands))
     }
 }
 

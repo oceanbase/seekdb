@@ -998,7 +998,7 @@ fn bind_source_partitions(
 ) -> Option<()> {
     if !partitions.is_empty() {
         if let BoundRelation::Table(table) = relation {
-            table.partitions = Some(Box::new(PartitionSelection::bind(
+            table.partitions = Some(Box::new(partition::bind_partition_selection(
                 partitions,
                 |name| catalog.fold_partition_name(name),
                 |name| catalog.read_partition_ids(table.id, name).ok_or(()),

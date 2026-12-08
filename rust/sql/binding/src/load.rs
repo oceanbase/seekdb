@@ -16,7 +16,7 @@ use crate::arithmetic::NumericSigns;
 use crate::arithmetic::BindArithmeticOperator;
 use crate::scalar::BindBitwise;
 use crate::case::BindCase;
-use crate::predicate::BindPredicate;
+use crate::predicate::{comparison, logical_operands, BindPredicate};
 use std::{borrow::Cow, collections::HashSet};
 
 use parser::{LoadFormatKind, Node, NodeKind};
@@ -24,7 +24,7 @@ use parser::{LoadFormatKind, Node, NodeKind};
 use crate::{
     scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
     Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
-    ColumnScope, Comparison, Expression, LogicalOperator, Namespace, OperandInput, ParameterFacts,
+    ColumnScope, Comparison, Expression, Namespace, OperandInput, ParameterFacts,
     Predicate, QueryContext,
 };
 
@@ -300,7 +300,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }));
     }
     if let Some((operator, left, right)) = input.binary_expression() {
-        if let Some((operator, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+        if let Some((operator, inputs)) = logical_operands(operator, left, right) {
             let mut operands = Vec::new();
             for input in inputs {
                 let Some(operand) = bind_set_value(input, context, catalog, depth + 1)? else {
@@ -319,7 +319,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let operator = match (
             ArithmeticOperator::from_syntax(operator),
             BitwiseOperator::from_binary(operator),
-            Comparison::from_binary(operator),
+            comparison(operator),
         ) {
             (Some(operator), _, _) => Operator::Arithmetic(operator),
             (_, Some(operator), _) => Operator::Bitwise(operator),

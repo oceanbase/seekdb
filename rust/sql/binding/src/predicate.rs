@@ -28,6 +28,47 @@ pub use bound_statement::LogicalOperator;
 
 pub use bound_statement::Predicate;
 
+pub(crate) fn comparison(operator: BinaryOperator) -> Option<Comparison> {
+    Some(match operator {
+        BinaryOperator::Equal => Comparison::Equal,
+        BinaryOperator::NullSafeEqual => Comparison::NullSafeEqual,
+        BinaryOperator::NotEqual => Comparison::NotEqual,
+        BinaryOperator::Less => Comparison::Less,
+        BinaryOperator::LessEqual => Comparison::LessEqual,
+        BinaryOperator::Greater => Comparison::Greater,
+        BinaryOperator::GreaterEqual => Comparison::GreaterEqual,
+        _ => return None,
+    })
+}
+
+pub(crate) fn logical_operands<'sql>(
+    operator: BinaryOperator,
+    left: &'sql Node,
+    right: &'sql Node,
+) -> Option<(LogicalOperator, impl Iterator<Item = &'sql Node>)> {
+    let logical = match operator {
+        BinaryOperator::LogicalAnd => LogicalOperator::And,
+        BinaryOperator::LogicalOr => LogicalOperator::Or,
+        BinaryOperator::LogicalXor => LogicalOperator::Xor,
+        _ => return None,
+    };
+    let mut pending = vec![right, left];
+    let operands = std::iter::from_fn(move || {
+        while let Some(node) = pending.pop() {
+            if let Some((_, left, right)) = node
+                .binary_expression()
+                .filter(|(kind, ..)| *kind == operator && logical != LogicalOperator::Xor)
+            {
+                pending.extend([right, left]);
+            } else {
+                return Some(node);
+            }
+        }
+        None
+    });
+    Some((logical, operands))
+}
+
 pub(crate) struct ImplicitLikeEscape {
     pub(crate) text: &'static [u8],
     pub(crate) replace_with: Option<&'static [u8]>,
@@ -192,11 +233,11 @@ impl<'sql> PredicateInput<'sql> {
             return (!values.is_empty()).then_some(Self::Membership(subject, values, negated));
         }
         let (operator, left, right) = node.binary_expression()?;
-        if let Some((logical, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+        if let Some((logical, inputs)) = logical_operands(operator, left, right) {
             let operands = inputs.map(read).collect::<Option<Vec<_>>>()?;
             return Some(Self::Logical(logical, operands));
         }
-        let comparison = Comparison::from_binary(operator)?;
+        let comparison = comparison(operator)?;
         if let Some((query, any)) = right.quantified_subquery() {
             Some(Self::QueryComparison(
                 comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
