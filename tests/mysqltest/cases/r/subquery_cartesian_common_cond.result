@@ -8,17 +8,17 @@ insert into t2 values (1);
 select subq.a
 from (select distinct a, b, 88 as c2 from t0 limit 10) subq
 where subq.c2 in (
-  select json_object('k', cast(null as char))
-  from t1 right join t2 on subq.a < subq.b
-  where t1.p <= subq.a
+select json_object('k', cast(null as char))
+from t1 right join t2 on subq.a < subq.b
+where t1.p <= subq.a
 );
 a
 select subq.a
 from (select distinct a, b, json_object('k', null) as c2 from t0 limit 10) subq
 where subq.c2 in (
-  select json_object('k', cast(null as char))
-  from t1 right join t2 on subq.a < subq.b
-  where t1.p <= subq.a
+select json_object('k', cast(null as char))
+from t1 right join t2 on subq.a < subq.b
+where t1.p <= subq.a
 );
 a
 10
