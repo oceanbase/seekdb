@@ -121,34 +121,6 @@ struct RowWidthReader
   }
 };
 
-RowWidthColumn read_row_width_column(const RowWidthReader &reader, size_t slot) noexcept
-{
-  using namespace common;
-  const auto *column = reader.column(slot);
-  if (column == nullptr) {
-    return {OB_ERR_UNEXPECTED, false, false, false, false, false, false};
-  }
-  const auto type = column->get_data_type();
-  return {OB_SUCCESS, column->is_column_stored_in_sstable(), column->is_fulltext_column(),
-      ob_is_string_type(type) || ob_is_json(type) || ob_is_geometry(type),
-      column->is_rowkey_column(), column->is_string_lob(), is_lob_storage(type)};
-}
-
-RowWidthLength read_row_width_length(const RowWidthReader &reader, size_t slot, bool for_change) noexcept
-{
-  int64_t bytes = 0;
-  const int ret = reader.column(slot)->get_byte_length(bytes, for_change);
-  return {ret, bytes};
-}
-
-static RowWidthLayout row_width_layout(const share::schema::ObTableSchema &table)
-{
-  using namespace common;
-  return {table.is_view_table(), table.is_table() || table.is_tmp_table(), table.is_storage_index_table(),
-      is_inner_table(table.get_table_id()), OB_MAX_USER_ROW_LENGTH, OB_MAX_OBJECT_NAME_LENGTH,
-      OB_MAX_VARCHAR_LENGTH_KEY, table.get_lob_inrow_threshold()};
-}
-
 struct ColumnTypeReader
 {
   const share::schema::ObColumnSchemaV2 &source;
@@ -484,7 +456,6 @@ struct AlterColumnReader
   ColumnTypeReader type_pair;
 
   RowWidthReader replacement() const { return {table, &type_pair.source, &destination}; }
-  int check_row_width() const { return table.check_row_length(&type_pair.source, &destination); }
 };
 
 static AlterColumnStorage alter_column_storage(const share::schema::ObColumnSchemaV2 &column)
@@ -530,12 +501,9 @@ AlterColumnKey read_alter_column_key(const AlterColumnReader &reader, size_t slo
 
 RowWidthLength measure_alter_column_key(const AlterColumnReader &reader, size_t slot) noexcept
 {
-  return read_row_width_length(reader.replacement(), slot, false);
-}
-
-int32_t alter_column_row_width(const AlterColumnReader &reader) noexcept
-{
-  return reader.check_row_width();
+  int64_t bytes = 0;
+  const int ret = reader.replacement().column(slot)->get_byte_length(bytes, false);
+  return {ret, bytes};
 }
 
 int32_t report_alter_column_error(
@@ -646,58 +614,6 @@ static int check_alter_column_storage(const share::schema::ObTableSchema &table,
   return check_alter_column_admission(reader, online, layout, change);
 }
 
-struct SchemaColumnReader
-{
-  const share::schema::ObTableSchema &table;
-};
-
-SchemaColumnFacts read_schema_column(const SchemaColumnReader &reader, size_t slot) noexcept
-{
-  using namespace common;
-  const auto *column = reader.table.column_begin()[slot];
-  SchemaColumnFacts result{};
-  if (column != nullptr) {
-    const auto type = column->get_data_type();
-    result.present = true;
-    result.id = column->get_column_id();
-    result.rowkey_position = column->get_rowkey_position() > 0;
-    result.rowkey = column->is_rowkey_column();
-    result.indexed = column->is_index_column();
-    result.user_index_key = column->get_index_position() != 0;
-    result.partition_key = column->is_part_key_column();
-    result.subpartition_key = column->is_subpart_key_column();
-    result.hidden = column->is_hidden();
-    result.shadow = column->is_shadow_column();
-    result.stored = column->is_column_stored_in_sstable();
-    result.fulltext = column->is_fulltext_column();
-    result.declared_length = column->get_data_length();
-    if (type == ObVarcharType) {
-      result.column_type = SchemaColumnType::Varchar;
-    } else if (ob_is_text_tc(type) || ob_is_json_tc(type) || ob_is_geometry_tc(type)) {
-      result.column_type = SchemaColumnType::Lob;
-      result.lob_limit = ObAccuracy::MAX_ACCURACY[type].get_length();
-    } else {
-      result.column_type = SchemaColumnType::Other;
-    }
-  }
-  return result;
-}
-
-RowWidthLength measure_schema_varchar(const SchemaColumnReader &reader, size_t slot) noexcept
-{
-  int64_t bytes = 0;
-  const int ret = reader.table.column_begin()[slot]->get_byte_length(bytes, false);
-  return {ret, bytes};
-}
-
-void warn_schema_column_id(const SchemaColumnReader &reader, size_t slot) noexcept
-{
-  using namespace common;
-  const auto *column = reader.table.column_begin()[slot];
-  LOG_WARN_RET(OB_INVALID_ERROR, "column id is greater than max_used_column_id",
-               "column_name", column->get_column_name(),
-               "column_id", column->get_column_id(), "max_used_column_id", reader.table.get_max_used_column_id());
-}
 } // namespace oceanbase::sql::command
 
 namespace oceanbase
@@ -1849,86 +1765,9 @@ int ObTableSchema::assign_constraint(const ObTableSchema &src_schema)
   return ret;
 }
 
-int ObTableSchema::check_valid(const bool count_varchar_size_by_byte) const
+int ObTableSchema::check_valid(const bool) const
 {
-  const sql::command::SchemaColumnLayout layout{
-    ObSimpleTableSchemaV2::is_valid(), is_view_table(), is_virtual_table(table_id_),
-    is_sys_table() || is_vir_table(), is_index_table(), is_table() || is_tmp_table(),
-    is_storage_index_table(), column_array_ != nullptr,
-    {rowkey_column_num_, index_column_num_, part_key_column_num_, subpart_key_column_num_},
-    OB_MAX_ROWKEY_COLUMN_NUMBER, OB_MAX_PARTITION_KEY_COLUMN_NUMBER, max_used_column_id_,
-    OB_MAX_TMP_COLUMN_ID, OB_MAX_VARCHAR_LENGTH, OB_MAX_OBJECT_NAME_LENGTH, get_lob_inrow_threshold(),
-    OB_MAX_USER_ROW_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH, OB_MAX_ROW_KEY_LENGTH
-  };
-  const auto result = sql::command::validate_schema_columns({*this}, layout, column_cnt_, count_varchar_size_by_byte);
-  using Status = sql::command::SchemaColumnStatus;
-  const int64_t amount = result.amount;
-  const int64_t limit = result.limit;
-  switch (result.status) {
-    case Status::Allowed:
-      return result.code;
-    case Status::BaseSchema:
-      LOG_WARN_RET(OB_INVALID_ERROR, "schema is invalid", K_(error_ret));
-      break;
-    case Status::RowkeyCount:
-      LOG_WARN_RET(OB_INVALID_ERROR, "invalid rowkey_column_num:", K_(table_name), K_(rowkey_column_num));
-      break;
-    case Status::NoPrimaryKey:
-      LOG_WARN_RET(OB_INVALID_ERROR, "no primary key specified:", K_(table_name));
-      break;
-    case Status::IndexCount:
-      LOG_WARN_RET(OB_INVALID_ERROR, "invalid index_column_num", K_(table_name), K_(index_column_num));
-      break;
-    case Status::PartitionCount:
-      LOG_WARN_RET(OB_INVALID_ERROR, "partition key column num invalid", K_(table_name),
-                   K_(part_key_column_num), K(OB_MAX_PARTITION_KEY_COLUMN_NUMBER));
-      break;
-    case Status::MissingColumnArray:
-      LOG_WARN_RET(OB_INVALID_ERROR, "The column_array is NULL.");
-      break;
-    case Status::MissingColumn:
-      LOG_WARN_RET(OB_INVALID_ERROR, "The column is NULL.");
-      break;
-    case Status::ColumnId:
-      break;
-    case Status::VarcharLength:
-    case Status::LobLength: {
-      const auto *column = column_array_[result.slot];
-      const bool varchar = result.status == Status::VarcharLength;
-      const int64_t maximum = varchar ? OB_MAX_VARCHAR_LENGTH : limit;
-      LOG_WARN_RET(OB_INVALID_ERROR, varchar ? "length of varchar column is larger than the max allowed length"
-                                           : "length of text/blob column is larger than the max allowed length",
-                   "data_length", column->get_data_length(), "column_name", column->get_column_name(), K(maximum));
-      break;
-    }
-    case Status::RowWidth: {
-      LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar columns is larger than the max allowed length",
-                   "varchar_col_total_length", amount, "max_row_length", limit);
-      const ObString &name = column_array_[result.slot]->get_column_name_str();
-      LOG_USER_ERROR(OB_ERR_VARCHAR_TOO_LONG, static_cast<int>(amount), limit, name.ptr());
-      break;
-    }
-    case Status::RowkeyWidth:
-      LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar primary key columns is larger than the max allowed length",
-                   "rowkey_varchar_col_length", amount, "max_rowkey_length", limit);
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, limit);
-      return OB_ERR_TOO_LONG_KEY_LENGTH;
-    case Status::RowkeyMismatch:
-      LOG_WARN_RET(OB_INVALID_ERROR, "rowkey_column_num not equal with defined_num",
-                   K_(rowkey_column_num), "def_rowkey_col", amount, K_(table_name));
-      break;
-    case Status::IndexMismatch:
-      LOG_WARN_RET(OB_INVALID_ERROR, "index_column_num not equal with defined_num",
-                   K_(index_column_num), "def_index_col", amount, K_(table_name));
-      break;
-    case Status::PartitionMismatch:
-      LOG_WARN_RET(OB_INVALID_ERROR, "partition key column num not equal with the defined num",
-                   K_(part_key_column_num), "def_part_key_col", amount, K_(table_name));
-      break;
-    default:
-      return OB_ERR_UNEXPECTED;
-  }
-  return OB_INVALID_ERROR;
+  return ObSimpleTableSchemaV2::is_valid() ? OB_SUCCESS : OB_INVALID_ERROR;
 }
 
 bool ObTableSchema::is_valid() const
@@ -3694,35 +3533,6 @@ int ObTableSchema::check_column_can_be_altered_online(
     const ObColumnSchemaV2 *src_column, ObColumnSchemaV2 *dst_column) const
 {
   return sql::command::check_alter_column_storage(*this, src_column, dst_column, true);
-}
-
-int ObTableSchema::check_row_length(
-    const ObColumnSchemaV2 *src_schema,
-    const ObColumnSchemaV2 *dst_schema) const
-{
-  if (dst_schema == nullptr) {
-    return OB_INVALID_ARGUMENT;
-  }
-  const auto layout = sql::command::row_width_layout(*this);
-  const auto check = src_schema == nullptr ? sql::command::RowWidthCheck::Add
-                                           : sql::command::RowWidthCheck::Replace;
-  const auto width = sql::command::check_schema_row_width({*this, src_schema, dst_schema},
-      check, layout, column_cnt_);
-  int ret = width.code;
-  if (width.oversized) {
-    ret = OB_ERR_TOO_BIG_ROWSIZE;
-    const int64_t max_row_length = layout.internal_table ? INT64_MAX : layout.user_limit;
-    SQL_RESV_LOG(WARN, "row_length is larger than max_row_length",
-                 K(ret), K(width.row_bytes), K(width.rowkey_bytes), K(max_row_length), K(column_cnt_));
-  }
-  return ret;
-}
-
-int ObTableSchema::check_row_length() const
-{
-  const auto width = sql::command::check_schema_row_width({*this, nullptr, nullptr},
-      sql::command::RowWidthCheck::Complete, sql::command::row_width_layout(*this), column_cnt_);
-  return width.oversized ? OB_ERR_TOO_BIG_ROWSIZE : width.code;
 }
 
 void ObTableSchema::reset_column_info()

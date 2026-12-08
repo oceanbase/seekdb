@@ -1151,86 +1151,6 @@ mod ffi {
         index: usize,
     }
 
-    struct SchemaColumnCounts {
-        rowkey: i64,
-        index: i64,
-        partition: i64,
-        subpartition: i64,
-    }
-
-    struct SchemaColumnLayout {
-        base_valid: bool,
-        view: bool,
-        virtual_table: bool,
-        internal_width_limits: bool,
-        index_table: bool,
-        virtual_columns_unstored: bool,
-        storage_index: bool,
-        column_array_present: bool,
-        counts: SchemaColumnCounts,
-        max_index_columns: i64,
-        max_partition_columns: i64,
-        max_used_column_id: u64,
-        max_temporary_column_id: u64,
-        varchar_limit: i64,
-        fulltext_word_bytes: i64,
-        lob_inrow_bytes: i64,
-        user_row_bytes: i64,
-        user_rowkey_bytes: i64,
-        internal_rowkey_bytes: i64,
-    }
-
-    enum SchemaColumnType {
-        Varchar,
-        Lob,
-        Other,
-    }
-
-    struct SchemaColumnFacts {
-        present: bool,
-        id: u64,
-        rowkey_position: bool,
-        rowkey: bool,
-        indexed: bool,
-        user_index_key: bool,
-        partition_key: bool,
-        subpartition_key: bool,
-        hidden: bool,
-        shadow: bool,
-        stored: bool,
-        fulltext: bool,
-        declared_length: i64,
-        column_type: SchemaColumnType,
-        lob_limit: i64,
-    }
-
-    enum SchemaColumnStatus {
-        Allowed,
-        BaseSchema,
-        RowkeyCount,
-        NoPrimaryKey,
-        IndexCount,
-        PartitionCount,
-        MissingColumnArray,
-        MissingColumn,
-        ColumnId,
-        VarcharLength,
-        LobLength,
-        RowWidth,
-        RowkeyWidth,
-        RowkeyMismatch,
-        IndexMismatch,
-        PartitionMismatch,
-    }
-
-    struct SchemaColumnResult {
-        code: i32,
-        status: SchemaColumnStatus,
-        slot: usize,
-        amount: i64,
-        limit: i64,
-    }
-
     enum ColumnStorageMetadata {
         EnumSet,
         Collection,
@@ -2088,43 +2008,9 @@ mod ffi {
         RowkeyLob,
     }
 
-    enum RowWidthCheck {
-        Add,
-        Replace,
-        Complete,
-    }
-
-    struct RowWidthLayout {
-        view: bool,
-        virtual_columns_unstored: bool,
-        storage_index: bool,
-        internal_table: bool,
-        user_limit: i64,
-        fulltext_word_bytes: i64,
-        lob_rowkey_bytes: i64,
-        lob_inrow_threshold: i64,
-    }
-
-    struct RowWidthColumn {
-        code: i32,
-        stored: bool,
-        fulltext: bool,
-        variable_width: bool,
-        rowkey: bool,
-        string_lob: bool,
-        lob_storage: bool,
-    }
-
     struct RowWidthLength {
         code: i32,
         bytes: i64,
-    }
-
-    struct RowWidthResult {
-        code: i32,
-        oversized: bool,
-        row_bytes: i64,
-        rowkey_bytes: i64,
     }
 
     struct HeapIndexCoverageFacts {
@@ -5121,10 +5007,6 @@ mod ffi {
         fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
         type HeapIndexCoverageReader;
-        type SchemaColumnReader;
-        fn read_schema_column(reader: &SchemaColumnReader, slot: usize) -> SchemaColumnFacts;
-        fn measure_schema_varchar(reader: &SchemaColumnReader, slot: usize) -> RowWidthLength;
-        fn warn_schema_column_id(reader: &SchemaColumnReader, slot: usize);
         type ColumnTypeReader;
         fn compare_column_member(reader: &ColumnTypeReader, position: usize) -> bool;
         fn compare_collection_type(reader: &ColumnTypeReader) -> ColumnTypeComparison;
@@ -5252,11 +5134,7 @@ mod ffi {
         fn alter_column_require_non_null(reader: Pin<&mut AlterColumnReader>);
         fn read_alter_column_key(reader: &AlterColumnReader, slot: usize) -> AlterColumnKey;
         fn measure_alter_column_key(reader: &AlterColumnReader, slot: usize) -> RowWidthLength;
-        fn alter_column_row_width(reader: &AlterColumnReader) -> i32;
         fn report_alter_column_error(reader: &AlterColumnReader, status: AlterColumnStatus, limit: i64) -> i32;
-        type RowWidthReader;
-        fn read_row_width_column(reader: &RowWidthReader, slot: usize) -> RowWidthColumn;
-        fn read_row_width_length(reader: &RowWidthReader, slot: usize, for_change: bool) -> RowWidthLength;
         fn read_heap_index_member(reader: &HeapIndexCoverageReader, slot: usize) -> HeapIndexMember;
         fn read_partition_coverage_column(
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
@@ -5677,12 +5555,6 @@ mod ffi {
         fn check_alter_column_admission(
             reader: Pin<&mut AlterColumnReader>, online: bool, table: &AlterColumnTable, change: &AlterColumnChange,
         ) -> i32;
-        fn check_schema_row_width(
-            reader: &RowWidthReader, check: RowWidthCheck, layout: RowWidthLayout, count: usize,
-        ) -> RowWidthResult;
-        fn validate_schema_columns(
-            reader: &SchemaColumnReader, layout: &SchemaColumnLayout, count: usize, count_varchar_bytes: bool,
-        ) -> SchemaColumnResult;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -13244,104 +13116,6 @@ fn check_index_partition_coverage(
     }
 }
 
-struct SchemaColumnCatalog<'a>(&'a ffi::SchemaColumnReader);
-
-impl crate::schema_columns::Reader for SchemaColumnCatalog<'_> {
-    type Error = i32;
-
-    fn column(&self, slot: usize) -> Option<crate::schema_columns::Column> {
-        use crate::schema_columns::{Column, ColumnType};
-        let fact = ffi::read_schema_column(self.0, slot);
-        fact.present.then_some(Column {
-            id: fact.id,
-            rowkey_position: fact.rowkey_position,
-            rowkey: fact.rowkey,
-            indexed: fact.indexed,
-            user_index_key: fact.user_index_key,
-            partition_key: fact.partition_key,
-            subpartition_key: fact.subpartition_key,
-            hidden: fact.hidden,
-            shadow: fact.shadow,
-            stored: fact.stored,
-            fulltext: fact.fulltext,
-            declared_length: fact.declared_length,
-            column_type: match fact.column_type {
-                ffi::SchemaColumnType::Varchar => ColumnType::Varchar,
-                ffi::SchemaColumnType::Lob => ColumnType::Lob { maximum: fact.lob_limit },
-                _ => ColumnType::Other,
-            },
-        })
-    }
-
-    fn varchar_bytes(&self, slot: usize) -> Result<i64, i32> {
-        let length = ffi::measure_schema_varchar(self.0, slot);
-        service_result(length.code).map(|()| length.bytes)
-    }
-
-    fn warn_column_id(&self, slot: usize) {
-        ffi::warn_schema_column_id(self.0, slot);
-    }
-}
-
-fn validate_schema_columns(
-    reader: &ffi::SchemaColumnReader,
-    layout: &ffi::SchemaColumnLayout,
-    count: usize,
-    count_varchar_bytes: bool,
-) -> ffi::SchemaColumnResult {
-    use crate::schema_columns::{self, ColumnCounts, Error, Invalid, Layout};
-    use ffi::SchemaColumnStatus as Status;
-
-    let layout = Layout {
-        base_valid: layout.base_valid,
-        view: layout.view,
-        virtual_table: layout.virtual_table,
-        internal_width_limits: layout.internal_width_limits,
-        index_table: layout.index_table,
-        virtual_columns_unstored: layout.virtual_columns_unstored,
-        storage_index: layout.storage_index,
-        column_array_present: layout.column_array_present,
-        counts: ColumnCounts {
-            rowkey: layout.counts.rowkey, index: layout.counts.index,
-            partition: layout.counts.partition, subpartition: layout.counts.subpartition,
-        },
-        max_index_columns: layout.max_index_columns,
-        max_partition_columns: layout.max_partition_columns,
-        max_used_column_id: layout.max_used_column_id,
-        max_temporary_column_id: layout.max_temporary_column_id,
-        varchar_limit: layout.varchar_limit,
-        fulltext_word_bytes: layout.fulltext_word_bytes,
-        lob_inrow_bytes: layout.lob_inrow_bytes,
-        user_row_bytes: layout.user_row_bytes,
-        user_rowkey_bytes: layout.user_rowkey_bytes,
-        internal_rowkey_bytes: layout.internal_rowkey_bytes,
-    };
-    match schema_columns::validate(&SchemaColumnCatalog(reader), &layout, count, count_varchar_bytes) {
-        Ok(()) => ffi::SchemaColumnResult { code: 0, status: Status::Allowed, slot: 0, amount: 0, limit: 0 },
-        Err(Error::Read(code)) => ffi::SchemaColumnResult { code, status: Status::Allowed, slot: 0, amount: 0, limit: 0 },
-        Err(Error::Invalid { slot, reason }) => {
-            let (status, amount, limit) = match reason {
-                Invalid::BaseSchema => (Status::BaseSchema, 0, 0),
-                Invalid::RowkeyCount => (Status::RowkeyCount, 0, 0),
-                Invalid::NoPrimaryKey => (Status::NoPrimaryKey, 0, 0),
-                Invalid::IndexCount => (Status::IndexCount, 0, 0),
-                Invalid::PartitionCount => (Status::PartitionCount, 0, 0),
-                Invalid::MissingColumnArray => (Status::MissingColumnArray, 0, 0),
-                Invalid::MissingColumn => (Status::MissingColumn, 0, 0),
-                Invalid::ColumnId => (Status::ColumnId, 0, 0),
-                Invalid::VarcharLength => (Status::VarcharLength, 0, 0),
-                Invalid::LobLength { maximum } => (Status::LobLength, 0, maximum),
-                Invalid::RowWidth { bytes, limit } => (Status::RowWidth, bytes, limit),
-                Invalid::RowkeyWidth { bytes, limit } => (Status::RowkeyWidth, bytes, limit),
-                Invalid::RowkeyMismatch { actual } => (Status::RowkeyMismatch, actual, 0),
-                Invalid::IndexMismatch { actual } => (Status::IndexMismatch, actual, 0),
-                Invalid::PartitionMismatch { actual } => (Status::PartitionMismatch, actual, 0),
-            };
-            ffi::SchemaColumnResult { code: 0, status, slot, amount, limit }
-        }
-    }
-}
-
 struct ColumnTypeMetadata<'a>(&'a ffi::ColumnTypeReader);
 
 impl crate::column_storage_type::CompareMetadata for ColumnTypeMetadata<'_> {
@@ -15051,10 +14825,6 @@ impl crate::alter_column_admission::Catalog for AlterColumnCatalog<'_> {
         service_result(result.code).map(|()| result.bytes)
     }
 
-    fn check_row_width(&self) -> Result<(), i32> {
-        service_result(ffi::alter_column_row_width(&self.0))
-    }
-
     fn system_restriction(&self, restriction: crate::alter_column_admission::Restriction) {
         ffi::report_alter_column_error(&self.0, alter_column_status(restriction), 0);
     }
@@ -15141,65 +14911,6 @@ fn check_alter_column_admission(
         Err(Error::Unsupported(restriction)) => (alter_column_status(restriction), 0),
     };
     ffi::report_alter_column_error(&catalog.0, status, limit)
-}
-
-struct SchemaRowWidth<'a>(&'a ffi::RowWidthReader);
-
-impl crate::row_width::Reader for SchemaRowWidth<'_> {
-    type Error = i32;
-
-    fn column(&self, slot: usize) -> Result<crate::row_width::Column, i32> {
-        let fact = ffi::read_row_width_column(self.0, slot);
-        service_result(fact.code)?;
-        Ok(crate::row_width::Column {
-            stored: fact.stored,
-            fulltext: fact.fulltext,
-            variable_width: fact.variable_width,
-            rowkey: fact.rowkey,
-            string_lob: fact.string_lob,
-            lob_storage: fact.lob_storage,
-        })
-    }
-
-    fn byte_length(&self, slot: usize, for_change: bool) -> Result<i64, i32> {
-        let fact = ffi::read_row_width_length(self.0, slot, for_change);
-        service_result(fact.code).map(|()| fact.bytes)
-    }
-}
-
-fn check_schema_row_width(
-    reader: &ffi::RowWidthReader,
-    check: ffi::RowWidthCheck,
-    layout: ffi::RowWidthLayout,
-    count: usize,
-) -> ffi::RowWidthResult {
-    use crate::row_width::{self, Check, Error, TableLayout};
-
-    let check = match check {
-        ffi::RowWidthCheck::Add => Check::Add,
-        ffi::RowWidthCheck::Replace => Check::Replace,
-        ffi::RowWidthCheck::Complete => Check::Complete,
-        _ => return ffi::RowWidthResult {
-            code: ERR_UNEXPECTED, oversized: false, row_bytes: 0, rowkey_bytes: 0,
-        },
-    };
-    let layout = TableLayout {
-        view: layout.view,
-        virtual_columns_unstored: layout.virtual_columns_unstored,
-        storage_index: layout.storage_index,
-        internal_table: layout.internal_table,
-        user_limit: layout.user_limit,
-        fulltext_word_bytes: layout.fulltext_word_bytes,
-        lob_rowkey_bytes: layout.lob_rowkey_bytes,
-        lob_inrow_threshold: layout.lob_inrow_threshold,
-    };
-    let (code, oversized, row_bytes, rowkey_bytes) =
-        match row_width::validate(&SchemaRowWidth(reader), check, layout, count) {
-            Ok(()) => (0, false, 0, 0),
-            Err(Error::Read(code)) => (code, false, 0, 0),
-            Err(Error::TooWide { row, rowkey }) => (0, true, row, rowkey),
-        };
-    ffi::RowWidthResult { code, oversized, row_bytes, rowkey_bytes }
 }
 
 fn check_heap_index_coverage(

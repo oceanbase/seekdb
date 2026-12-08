@@ -90,6 +90,10 @@ Parser projection accessors expose the expression, explicit alias and source spa
 | DDL, accounts, session commands, routines and embedded SQL | SQL command, session, PL compiler | Parser describes the written command. The owning consumer applies catalog and session policy. |
 | Fulltext, vector, JSON, hints and index shapes | Binding and native planning | Parser exposes written options and arguments. Binding resolves them. Optimizer owns execution eligibility and access selection. |
 
+## Schema validation TODO
+
+Restore table schema validation in Rust before publishing a DDL change and when accepting schema during startup or recovery. The removed `check_schema_row_width` covered row and row-key width for column additions, replacements and complete definitions. The removed `validate_schema_columns` checked column IDs and lengths, key and partition column counts, and total row and row-key widths. During this transition, the C++ table-schema entry point checks the base table metadata. Column validity, column count, and the separate ALTER key-width checks still apply.
+
 ## Build and replay record
 
 * `eb770c5a9` moved the original crate sources and build inputs together. `1bcff7728` separated the shared row representation from scalar evaluation. `574491e9b` connected the bound read graph to the shared physical executor and moved catalog and transaction ownership.

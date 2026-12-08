@@ -1368,7 +1368,6 @@ public:
   static int check_is_exactly_same_type(const ObColumnSchemaV2 &src_column,
                                         const ObColumnSchemaV2 &dst_column,
                                         bool &is_same);
-  int check_row_length() const;
 
   int get_column_schema_in_same_col_group(uint64_t column_id, uint64_t udt_set_id,
                                           common::ObIArray<ObColumnSchemaV2 *> &column_group) const;
@@ -1467,8 +1466,6 @@ private:
   ObColumnSchemaV2 *get_column_schema_by_id_internal(const uint64_t column_id) const;
   ObColumnSchemaV2 *get_column_schema_by_name_internal(const common::ObString &column_name) const;
   friend struct sql::command::AlterColumnReader;
-  int check_row_length(const ObColumnSchemaV2 *src_schema,
-                       const ObColumnSchemaV2 *dst_schema) const;
   const ObConstraint *get_constraint_internal(
       std::function<bool(const ObConstraint *val)> func) const;
   int check_need_convert_id_hash_array(bool &need_convert_id_hash_array) const;
@@ -2068,9 +2065,6 @@ int ObTableSchema::add_column(const ColumnType &column)
     SHARE_SCHEMA_LOG(ERROR, "Fail to allocate memory", KR(ret), "size", sizeof(ColumnType));
   }
   if (OB_FAIL(ret)) {
-  } else if (!is_view_table()
-            && OB_FAIL(check_row_length(NULL, &column))) {
-    SHARE_SCHEMA_LOG(WARN, "check row length failed", KR(ret), K(table_id_), K(column));
   } else {
     if (NULL == (local_column = new (buf) ColumnType(allocator_))) {
       ret = common::OB_ERR_UNEXPECTED;

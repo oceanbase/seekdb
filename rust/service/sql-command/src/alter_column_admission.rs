@@ -76,7 +76,6 @@ pub(crate) trait Catalog {
     fn require_non_null(&mut self);
     fn key_column(&self, slot: usize) -> Result<KeyColumn, Self::Error>;
     fn key_width(&self, slot: usize) -> Result<i64, Self::Error>;
-    fn check_row_width(&self) -> Result<(), Self::Error>;
     fn system_restriction(&self, restriction: Restriction);
 }
 
@@ -208,7 +207,7 @@ pub(crate) fn admit<C: Catalog>(
         }
         validate_key(catalog, table, change)?;
     }
-    catalog.check_row_width().map_err(Error::Catalog)
+    Ok(())
 }
 
 fn validate_key<C: Catalog>(
@@ -285,11 +284,6 @@ mod tests {
             assert_eq!(slot, 0);
             self.calls.borrow_mut().push("key width");
             Ok(64)
-        }
-
-        fn check_row_width(&self) -> Result<(), Self::Error> {
-            self.calls.borrow_mut().push("row width");
-            Ok(())
         }
 
         fn system_restriction(&self, restriction: Restriction) {
@@ -376,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn only_counts_real_non_lob_key_columns_before_checking_row_width() {
+    fn only_counts_real_non_lob_key_columns() {
         let mut catalog = TestCatalog::default();
         let mut table = Table {
             supports_alter: true,
@@ -401,6 +395,6 @@ mod tests {
         change.heap_rowkey = true;
         catalog.calls.get_mut().clear();
         assert_eq!(admit(&mut catalog, Mode::Online, &table, &change), Ok(()));
-        assert_eq!(*catalog.calls.get_mut(), ["name", "key width", "row width"]);
+        assert_eq!(*catalog.calls.get_mut(), ["name", "key width"]);
     }
 }
