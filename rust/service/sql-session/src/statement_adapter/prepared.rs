@@ -16,15 +16,22 @@
 
 use sql_engine::PointQuery;
 
-use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
+use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativeRowLayout, NativePointColumn, NativeTextColumn};
 use crate::native_catalog::{
-    Access, Session, Table, name_matches, point_layout, row_columns,
+    Access, Session, Table, name_matches, storage_column,
 };
 
 pub(crate) struct PointSelect {
     pub plan: physical_plan::PreparedPoint<Table>,
-    pub column: NativePointColumn,
+    column: NativePointColumn,
+    kind: NativeColumnType,
     pub layout: NativeRowLayout,
+}
+
+impl PointSelect {
+    pub(crate) fn wire_column(&self) -> NativeTextColumn {
+        NativeTextColumn { kind: self.kind, field: self.column.clone(), is_unsigned: false }
+    }
 }
 
 pub(crate) fn bind_point_select(
@@ -32,15 +39,21 @@ pub(crate) fn bind_point_select(
 ) -> Result<PointSelect, super::QueryError> {
     use sql_engine::QueryError::{UnknownColumn, Unsupported};
 
-    let (plan, (column, layout)) = sql_engine::prepare_point(query, |shape| -> Result<_, super::QueryError> {
+    let (plan, (column, kind, layout)) = sql_engine::prepare_point(query, |shape| -> Result<_, super::QueryError> {
         let source = shape.source;
         let mut catalog = session.catalog()?;
         let table = catalog.resolve(source.database, source.name, Access::Select)?;
-        let columns = catalog.columns(&table)?;
+        let mut columns = catalog.columns(&table)?;
+        columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
         let bound_key = lookup(&columns, shape.key).ok_or(UnknownColumn)?;
         let bound_payload = lookup(&columns, shape.payload).ok_or(UnknownColumn)?;
-        let (key, payload) = row_columns(&columns).ok_or(Unsupported)?;
-        if !std::ptr::eq(bound_key, key) || !std::ptr::eq(bound_payload, payload) {
+        let (key, payload) = (bound_key, bound_payload);
+        if key.key_position != 1 || payload.key_position != 0
+            || columns.iter().filter(|column| column.key_position != 0).count() != 1
+            || !matches!(key.data_type, NativeColumnType::Signed32 | NativeColumnType::Signed64)
+            || !(payload.data_type == NativeColumnType::Varbinary || payload.data_type.is_utf8mb4())
+            || columns.iter().any(|column| !column.visible || column.generated)
+        {
             return Err(Unsupported);
         }
         let (database, table_name) = table.names();
@@ -50,16 +63,21 @@ pub(crate) fn bind_point_select(
             original_table: table_name.to_vec(),
             name: shape.output_alias.unwrap_or(&payload.name).to_vec(),
             original_name: payload.name.clone(),
-            size: payload.size,
+            size: if payload.data_type.is_utf8mb4() { payload.size.saturating_mul(4) } else { payload.size },
             nullable: payload.nullable,
         };
-        let layout = point_layout(key, payload);
-        let output = crate::native_transaction::storage::logical_layout(&layout.columns)
-            .and_then(|row| row.column(1).copied())
+        let payload_slot = columns.iter().position(|candidate| candidate.id == payload.id)
             .ok_or(Unsupported)?;
-        Ok((table, output, (column, layout)))
+        let layout = NativeRowLayout {
+            columns: columns.iter().map(storage_column).collect(),
+            key_columns: 1,
+        };
+        let output = crate::native_transaction::storage::logical_layout(&layout.columns)
+            .and_then(|row| row.column(payload_slot).copied())
+            .ok_or(Unsupported)?;
+        Ok((table, payload_slot, output, (column, payload.data_type, layout)))
     })?;
-    Ok(PointSelect { plan, column, layout })
+    Ok(PointSelect { plan, column, kind, layout })
 }
 
 fn lookup<'a>(columns: &'a [NativeColumnDefinition], name: &[u8]) -> Option<&'a NativeColumnDefinition> {

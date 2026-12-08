@@ -135,10 +135,17 @@ pub(crate) fn logical_type(
             max_bytes: size,
             coercibility,
         }),
-        NativeColumnType::Utf8mb4GeneralCi => SqlType::Varchar(CharacterType {
-            max_chars: size,
-            text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
-        }),
+        kind if kind.is_utf8mb4() => {
+            let ty = CharacterType {
+                max_chars: size,
+                text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
+            };
+            if kind == NativeColumnType::Utf8mb4CharGeneralCi {
+                SqlType::Char(ty)
+            } else {
+                SqlType::Varchar(ty)
+            }
+        }
         kind => SqlType::Integer(IntegerType::Signed(kind.signed_width()?)),
     })
 }

@@ -62,6 +62,7 @@ fn wire_type(ty: SqlType) -> Option<(NativeColumnType, u32, bool)> {
             (kind, size, unsigned)
         }
         SqlType::Varchar(ty) => (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false),
+        SqlType::Char(ty) => (NativeColumnType::Utf8mb4CharGeneralCi, ty.max_chars.saturating_mul(4), false),
         SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
         _ => return None,
     })
@@ -96,7 +97,7 @@ impl RowEncoder for BinaryPointEncoder {
             row_data::Value::Null => Ok(Self::Output {
                 found: true, is_null: true, payload: Vec::new(),
             }),
-            row_data::Value::Binary(payload) => Ok(Self::Output {
+            row_data::Value::Binary(payload) | row_data::Value::Text(payload, _) => Ok(Self::Output {
                 found: true, is_null: false, payload: payload.to_vec(),
             }),
             _ => Err(InvalidHandle),

@@ -183,11 +183,16 @@ fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
         ScalarType::Integer(IntegerType::Signed(width)) => {
             SqlType::Integer(IntegerType::Signed(width))
         }
-        ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
-            SqlType::Varchar(CharacterType {
+        ScalarType::Character | ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI => {
+            let text = CharacterType {
                 max_chars: ty.length as u32,
                 text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, coercibility),
-            })
+            };
+            if ty.scalar == ScalarType::Character {
+                SqlType::Char(text)
+            } else {
+                SqlType::Varchar(text)
+            }
         }
         ScalarType::Varchar if ty.collation == BINARY_COLLATION => {
             SqlType::Varbinary(BinaryStringType {
@@ -218,7 +223,7 @@ pub fn prepare_point<T>(
 }
 
 mod write;
-pub use write::{generate_write, WriteColumn};
+pub use write::{generate_write, ColumnDefault, WriteColumn};
 
 #[cfg(test)]
 mod tests {

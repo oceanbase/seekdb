@@ -137,6 +137,7 @@ fn accounts(statement: &ReadStatement<'_>, id: i64) -> table_access::Result<Vec<
             "priv_delete",
             "priv_create",
             "priv_index",
+            "priv_drop",
         ],
         |row| {
             let id = integer(&row, 0)?;
@@ -206,12 +207,13 @@ fn read_grants(
         "priv_delete",
         "priv_create",
         "priv_index",
+        "priv_drop",
         "table_name",
     ];
     let projection = if table_level {
         &fields[..]
     } else {
-        &fields[..9]
+        &fields[..10]
     };
     statement.scan_integer_prefix(source, id, projection, |row| {
         let version = integer(&row, 0)?;
@@ -223,7 +225,7 @@ fn read_grants(
         };
         let database = name(2)?.to_vec();
         let table = if table_level {
-            name(9)?.to_vec()
+            name(10)?.to_vec()
         } else {
             Vec::new()
         };
@@ -247,7 +249,7 @@ fn integer(row: &ProjectedRow<'_>, index: usize) -> table_access::Result<i64> {
 
 fn privilege_bits(row: &ProjectedRow<'_>, first: usize) -> table_access::Result<u8> {
     let mut mask = 0;
-    for bit in 0..6 {
+    for bit in 0..7 {
         if integer(row, first + bit)? == 1 {
             mask |= 1 << bit;
         }

@@ -59,8 +59,12 @@ fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccoun
     if !peer_allowed(name, request.peer, request.starting, &policy.invited_nodes) {
         return Err(reply(Code::PeerDenied));
     }
-    // MySQL handshake collation ID 45 is utf8mb4_general_ci.
-    if request.collation != 45 || request.auth_plugin != b"mysql_native_password" {
+    const UTF8_GENERAL_CI: u16 = 33;
+    const UTF8MB4_GENERAL_CI: u16 = 45;
+    // The server treats the legacy utf8 character set as an alias for utf8mb4.
+    if !matches!(request.collation, UTF8_GENERAL_CI | UTF8MB4_GENERAL_CI)
+        || request.auth_plugin != b"mysql_native_password"
+    {
         return Err(reply(Code::Unsupported));
     }
     for (id, revision) in login_candidates(version, name).map_err(query_catalog_error)? {

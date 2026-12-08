@@ -14,42 +14,13 @@
 
 //! Read column history through the catalog transaction and select visible definitions.
 
-use catalog_metadata::column_history::ColumnKind;
+pub use catalog_metadata::column_history::{ColumnDefinition, ColumnStorage};
 use crate::{CatalogTable, Error, ProjectedRow};
 
 pub enum ColumnHistoryError {
     Storage(Error),
     InvalidRevision,
     Missing,
-}
-
-pub struct ColumnDefinition {
-    pub id: i64,
-    pub name: Vec<u8>,
-    pub data_type: ColumnKind,
-    pub size: u32,
-    pub key_position: i64,
-    pub nullable: bool,
-    pub visible: bool,
-    pub generated: bool,
-    pub not_null_relied: bool,
-    pub not_null_validated: bool,
-    pub not_null_enabled: bool,
-    pub storage: ColumnStorage,
-}
-
-pub struct ColumnStorage {
-    pub id: u64,
-    pub precision: i16,
-    pub scale: i16,
-    pub descending: bool,
-    pub autoincrement: bool,
-    pub skip_index_attr: u64,
-    pub has_original_default: bool,
-    pub original_default: Vec<u8>,
-    pub has_current_default: bool,
-    pub current_default_is_expression: bool,
-    pub current_default: Vec<u8>,
 }
 
 const GENERATED: i64 = (1 << 0) | (1 << 1);

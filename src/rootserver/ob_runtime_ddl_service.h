@@ -69,7 +69,6 @@ struct ObSysStat
   // Runtime-local identifiers.
   Item ob_max_used_normal_rowid_table_tablet_id_;
   Item ob_max_used_sys_pl_object_id_;
-  Item ob_max_used_object_id_;
 };
 class ObRuntimeDDLService
 {

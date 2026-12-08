@@ -28,7 +28,6 @@ const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
 const BASELINE_SCHEMA_VERSION: &str = "baseline_schema_version";
 /// The baseline is unset until the bootstrap journal has been published.
 pub const UNSET_BASELINE_SCHEMA_VERSION: i64 = -1;
-const OBJECT_ID_COUNTER: &str = "ob_max_used_object_id";
 const TABLET_ID_COUNTER: &str = "ob_max_used_non_primary_key_table_tablet_id";
 const UNKNOWN_SCHEMA_STATUS: crate::ffi::SchemaStatusValues = crate::ffi::SchemaStatusValues {
     snapshot_timestamp: -1,
@@ -245,13 +244,8 @@ pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
         .ok_or(Error::EndOfIteration)
 }
 
-/// Reserve the identifiers for one unpartitioned relation before creating its tablet.
-pub(crate) fn reserve_object_id(statement: &mut Statement<'_>) -> Result<u64> {
-    reserve_id(statement, OBJECT_ID_COUNTER.as_bytes())
-}
-
-pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
-    Ok((reserve_object_id(statement)?, reserve_id(statement, TABLET_ID_COUNTER.as_bytes())?))
+pub fn reserve_tablet_id(statement: &mut Statement<'_>) -> Result<u64> {
+    reserve_id(statement, TABLET_ID_COUNTER.as_bytes())
 }
 
 fn reserve_id(statement: &mut Statement<'_>, name: &[u8]) -> Result<u64> {
@@ -291,7 +285,7 @@ pub(crate) fn seed_initial_id_counters(statement: &mut Statement<'_>) -> Result<
     use FieldValue::{Bytes, Integer, TimestampMicros};
 
     let tablet_floor = positive_catalog_id(crate::bridge::ffi::first_mapped_tablet_id())?;
-    let counters: [(&str, &[u8], i64); 5] = [
+    let counters: [(&str, &[u8], i64); 4] = [
         ("ob_max_used_server_id", b"max used server id", 0),
         ("ob_max_used_ddl_task_id", b"max used ddl task id", 1),
         (
@@ -303,11 +297,6 @@ pub(crate) fn seed_initial_id_counters(statement: &mut Statement<'_>) -> Result<
             "ob_max_used_sys_pl_object_id",
             b"max used sys pl object id",
             SYSTEM_ROUTINE_ID_FLOOR,
-        ),
-        (
-            OBJECT_ID_COUNTER,
-            b"max used object id",
-            crate::catalog_bootstrap::identity::initial_database_id_floor(),
         ),
     ];
     let table = CatalogTable::SystemStatistics;
@@ -620,7 +609,7 @@ pub struct DdlOperation<'a> {
     pub sql: &'a [u8],
 }
 
-pub(crate) fn timestamp_micros() -> Result<i64> {
+pub fn timestamp_micros() -> Result<i64> {
     use std::time::{SystemTime, UNIX_EPOCH};
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)

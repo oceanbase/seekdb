@@ -14,8 +14,13 @@
 
 //! Adapt authorized session catalog and transaction handles for SQL mutations.
 
-use sql_engine::{WriteKind, WriteSource, WriteTable};
-use sql_types::CollationCoercibility;
+use std::sync::Arc;
+
+use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
+use scalar::Value;
+use sql_engine::{ColumnDefault, WriteKind, WriteSource, WriteTable};
+use sql_types::{CollationCoercibility, IntegerType, SqlType};
+use crate::native_bridge::ffi::NativeStorageColumn;
 
 use crate::native_catalog::{Access, Session, Table};
 use super::{columns::catalog_column, QueryError};
@@ -42,10 +47,11 @@ pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<Muta
         let mut bound_columns = columns.iter().map(catalog_column).collect::<Result<Vec<_>, _>>()?;
         bound_columns.sort_by_key(|column| column.id);
         let columns = columns.iter().map(|column| {
+            let ty = logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?;
             Some(sql_engine::WriteColumn {
                 id: column.id as u64,
-                ty: logical_type(column.data_type, column.size, CollationCoercibility::Implicit)?,
-                has_current_default: column.storage.has_current_default,
+                ty,
+                default: column_default(ty, &column.storage),
             })
         }).collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
         let (database, name) = table.names();
@@ -58,7 +64,35 @@ pub(crate) fn bind(session: &Session, statement: WriteSource<'_>) -> Result<Muta
     })
 }
 
-pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
+fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
+    if !storage.has_current_default {
+        return ColumnDefault::Absent;
+    }
+    if storage.current_default_is_expression {
+        return ColumnDefault::Unsupported;
+    }
+    if let SqlType::Integer(IntegerType::Signed(width)) = ty {
+        if let Ok(IntegerDefault::Signed(value)) =
+            decode_integer(IntegerType::Signed(width), &storage.current_default)
+        {
+            return ColumnDefault::Constant(Value::Signed(value));
+        }
+    }
+    if let SqlType::Char(ty) | SqlType::Varchar(ty) = ty {
+        if std::str::from_utf8(&storage.current_default).is_ok() {
+            return ColumnDefault::Constant(Value::Text(Arc::from(storage.current_default.as_slice()), ty.text));
+        }
+    }
+    ColumnDefault::Unsupported
+}
+
+pub(crate) fn execute(plan: MutationPlan, statement: &mut Statement<'_, '_>) -> Result<(u64, u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
-    plan.execute(&mut crate::native_transaction::writer::WriteStatement(statement), &storage)
+    let mut writer = crate::native_transaction::writer::WriteStatement {
+        statement,
+        generate_ids: matches!(plan.kind, WriteKind::Insert),
+        first_insert_id: 0,
+    };
+    let (matched, changed) = plan.execute(&mut writer, &storage)?;
+    Ok((matched, changed, writer.first_insert_id))
 }

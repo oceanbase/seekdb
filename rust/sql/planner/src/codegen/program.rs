@@ -182,7 +182,20 @@ impl<'a> Lowering<'a> {
         expression: &Expression,
         target: SqlType,
     ) -> Result<NodeId, ProgramError> {
-        let mut input = self.expression(expression)?;
+        let input = self.expression(expression)?;
+        self.assign_input(input, target)
+    }
+
+    pub(crate) fn constant_assignment(
+        &mut self,
+        value: Value,
+        target: SqlType,
+    ) -> Result<NodeId, ProgramError> {
+        let input = self.push(Node::Constant(value));
+        self.assign_input(input, target)
+    }
+
+    fn assign_input(&mut self, mut input: NodeId, target: SqlType) -> Result<NodeId, ProgramError> {
         if matches!(target, SqlType::Varbinary(_)) {
             input = self.push(Node::ToBinary(input));
         }

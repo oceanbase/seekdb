@@ -20,7 +20,7 @@ use physical_plan::write::PhysicalWrite;
 use crate::{catalog::Snapshot, QueryError, TableReference, WriteSource};
 
 pub use binding::WriteKind;
-pub use planner::WriteColumn;
+pub use planner::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,

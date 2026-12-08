@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 
 use sql_session::native_client::{
     fresh_challenge, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
-    NativeConnectionCode, NativeConnectionResult, SessionDefaults,
+    NativeConnectionCode, NativeConnectionResult, SessionDefaults, MYSQL_COMPATIBILITY_VERSION,
 };
 
 use crate::bridge::ffi::ResponseStatus;
@@ -94,7 +94,7 @@ pub(crate) fn greet(conn: &Conn, greeting: &mut NioGreetingInfo) -> bool {
         challenge,
         peer,
     });
-    let version = b"5.7.25";
+    let version = MYSQL_COMPATIBILITY_VERSION;
     greeting.version[..version.len()].copy_from_slice(version);
     greeting.version_len = version.len() as i64;
     greeting.scramble = challenge;

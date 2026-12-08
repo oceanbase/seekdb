@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource};
+use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
-pub use binding::ddl::{Column as DdlColumn, ColumnKind as DdlColumnKind, CreateIndex};
+pub use binding::ddl::CreateIndex;
+use catalog_metadata::column_history::ColumnDefinition;
 
 use crate::{QueryError, TableReference};
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
 }
@@ -28,15 +30,32 @@ pub enum DdlStatement<'sql> {
 pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, QueryError<E>> {
     let ddl = match node.kind() {
         NodeKind::CreateTable => {
-            let ddl = binding::ddl::create_table(node).ok_or(QueryError::Unsupported)?;
+            let ddl = binding::ddl::create_table(node).map_err(|error| match error {
+                binding::ddl::CreateTableError::Unsupported => QueryError::Unsupported,
+                binding::ddl::CreateTableError::InvalidEngine => QueryError::Syntax,
+            })?;
+            let syntax = ddl.syntax;
             DdlStatement::CreateTable(CreateTable {
                 target: TableReference {
-                    database: ddl.name.database.map(Node::as_text),
-                    name: ddl.name.table.as_text(),
+                    database: syntax.name.database.map(Node::as_text),
+                    name: syntax.name.table.as_text(),
                 },
-                if_not_exists: ddl.if_not_exists,
-                elements: ddl.elements,
+                if_not_exists: syntax.if_not_exists,
+                ignored_engines: ddl.ignored_engines,
+                elements: syntax.elements,
             })
+        }
+        NodeKind::DropTable => {
+            let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
+                node.table_mutation()
+            else {
+                return Err(QueryError::Unsupported);
+            };
+            let relations = relations.iter().map(|relation| {
+                let name = TableNameSyntax::from_relation(relation);
+                TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() }
+            }).collect();
+            DdlStatement::DropTables { relations, if_exists }
         }
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?,
@@ -60,11 +79,12 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, Qu
 pub struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
+    pub ignored_engines: Vec<&'sql [u8]>,
     elements: &'sql [Node],
 }
 
 pub struct CreateTableElements {
-    pub columns: Vec<DdlColumn>,
+    pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
 }
 
@@ -87,7 +107,7 @@ impl CreateTable<'_> {
     }
 }
 
-fn bind_inline_indexes<E>(elements: &[&Node], columns: &[DdlColumn]) -> Result<Vec<InlineIndex>, QueryError<E>> {
+fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> Result<Vec<InlineIndex>, QueryError<E>> {
     use catalog_metadata::name_matches;
 
     let mut indexes = Vec::<InlineIndex>::new();
@@ -111,7 +131,7 @@ fn bind_inline_indexes<E>(elements: &[&Node], columns: &[DdlColumn]) -> Result<V
         let column = key.plain_name.ok_or(QueryError::Unsupported)?;
         let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
             .ok_or(QueryError::UnknownColumn)?;
-        if columns[slot].key {
+        if columns[slot].key_position != 0 {
             return Err(QueryError::Unsupported);
         }
         indexes.push(InlineIndex { name: name.to_vec(), slot });

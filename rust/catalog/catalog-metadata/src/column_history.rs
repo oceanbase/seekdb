@@ -13,10 +13,12 @@
 // limitations under the License.
 
 /// The stored column type and collation numbers come from the catalog schema.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
     Varbinary,
     Utf8mb4,
+    Utf8mb4Char,
     Other,
 }
 
@@ -27,6 +29,7 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
         (22, 45) => ColumnKind::Utf8mb4,
+        (23, 45) => ColumnKind::Utf8mb4Char,
         _ => ColumnKind::Other,
     }
 }
@@ -47,4 +50,73 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> 
         10 => Unsigned(Bits64),
         _ => return None,
     })
+}
+
+#[derive(Clone)]
+pub struct ColumnDefinition {
+    pub id: i64,
+    pub name: Vec<u8>,
+    pub data_type: ColumnKind,
+    pub size: u32,
+    pub key_position: i64,
+    pub nullable: bool,
+    pub visible: bool,
+    pub generated: bool,
+    pub not_null_relied: bool,
+    pub not_null_validated: bool,
+    pub not_null_enabled: bool,
+    pub storage: ColumnStorage,
+}
+
+#[derive(Clone)]
+pub struct ColumnStorage {
+    pub id: u64,
+    pub precision: i16,
+    pub scale: i16,
+    pub descending: bool,
+    pub autoincrement: bool,
+    pub skip_index_attr: u64,
+    pub has_original_default: bool,
+    pub original_default: Vec<u8>,
+    pub has_current_default: bool,
+    pub current_default_is_expression: bool,
+    pub current_default: Vec<u8>,
+}
+
+impl ColumnDefinition {
+    pub fn for_create(
+        id: i64,
+        name: Vec<u8>,
+        data_type: ColumnKind,
+        size: u32,
+        key_position: i64,
+        nullable: bool,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            data_type,
+            size,
+            key_position,
+            nullable,
+            visible: true,
+            generated: false,
+            not_null_relied: false,
+            not_null_validated: false,
+            not_null_enabled: false,
+            storage: ColumnStorage {
+                id: id as u64,
+                precision: -1,
+                scale: -1,
+                descending: false,
+                autoincrement: false,
+                skip_index_attr: 0,
+                has_original_default: false,
+                original_default: Vec::new(),
+                has_current_default: false,
+                current_default_is_expression: false,
+                current_default: Vec::new(),
+            },
+        }
+    }
 }

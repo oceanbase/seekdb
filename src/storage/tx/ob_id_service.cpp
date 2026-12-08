@@ -15,6 +15,7 @@
  */
 
 #include "ob_id_service.h"
+#include "rust/id_allocator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_timestamp_service.h"
 #include "ob_trans_id_service.h"
@@ -26,6 +27,58 @@ using namespace share;
 using namespace wal;
 namespace transaction
 {
+struct CatalogObjectIdLog::AllocatorState final : id_allocator::IReservationLog
+{
+  explicit AllocatorState(CatalogObjectIdLog &log)
+      : log_(log), catalog_oids_(id_allocator::new_allocator(OB_INITIAL_TEST_DATABASE_ID, 256, INT64_MAX))
+  {}
+
+  uint64_t recovered_floor() const noexcept override
+  {
+    return static_cast<uint64_t>(ATOMIC_LOAD(&log_.last_id_));
+  }
+
+  int32_t reserve(uint64_t upper, int64_t deadline) const noexcept override
+  {
+    return log_.reserve_through(static_cast<int64_t>(upper), deadline);
+  }
+
+  CatalogObjectIdLog &log_;
+  rust::Box<id_allocator::Allocator> catalog_oids_;
+};
+
+CatalogObjectIdLog::CatalogObjectIdLog() = default;
+CatalogObjectIdLog::~CatalogObjectIdLog() = default;
+
+int CatalogObjectIdLog::init()
+{
+  service_type_ = CatalogObjectIdService;
+  cb_.reset();
+  allocator_.reset(new(std::nothrow) AllocatorState(*this));
+  return allocator_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
+}
+
+int CatalogObjectIdLog::allocate(uint64_t count, int64_t deadline, uint64_t &last)
+{
+  return allocator_ == nullptr ? OB_NOT_INIT
+      : allocator_->catalog_oids_->allocate_ids(*allocator_, count, deadline, last);
+}
+
+int CatalogObjectIdLog::reserve_through(const int64_t upper, const int64_t deadline)
+{
+  while (ATOMIC_LOAD(&limited_id_) < upper) {
+    if (common::ObTimeUtility::current_time() >= deadline) {
+      return OB_TIMEOUT;
+    }
+    const int ret = submit_log_with_lock_(upper, upper);
+    if (ret != OB_SUCCESS && ret != OB_EAGAIN) {
+      return ret;
+    }
+    ob_usleep(1000);
+  }
+  return OB_SUCCESS;
+}
+
 void ObIDService::reset()
 {
   service_type_ = INVALID_ID_SERVICE_TYPE;
@@ -368,6 +421,9 @@ int ObIDService::get_id_service(const int64_t id_service_type, ObIDService *&id_
   case transaction::ObIDService::TransIDService:
     id_service = (ObIDService *)::oceanbase::share::server_service<::oceanbase::transaction::ObTransIDService>();
     break;
+  case transaction::ObIDService::CatalogObjectIdService:
+    id_service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+    break;
   default:
     ret = OB_ERR_UNEXPECTED;
     TRANS_LOG(ERROR, "get wrong id_service_type", K(ret), K(id_service_type));
@@ -421,6 +477,13 @@ int ObPresistIDLogCb::serialize_ls_log(ObPresistIDLog &ls_log, int64_t service_t
 {
   int ret = OB_SUCCESS;
   switch (service_type) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      logservice::ObLogBaseHeader base_header(logservice::ObLogBaseType::CATALOG_OBJECT_ID_LOG_BASE_TYPE,
+                                               logservice::ObReplayBarrierType::NO_NEED_BARRIER,
+                                               service_type);
+      ret = base_header.serialize(log_buf_, MAX_LOG_BUFF_SIZE, pos_);
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       logservice::ObLogBaseHeader
         base_header(logservice::ObLogBaseType::TIMESTAMP_LOG_BASE_TYPE,
@@ -457,6 +520,16 @@ int ObPresistIDLogCb::on_success()
   int ret = OB_SUCCESS;
 
   switch (id_srv_type_) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      auto *service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+      if (OB_ISNULL(service)) {
+        ret = OB_NOT_INIT;
+      } else {
+        service->test_lock();
+        ret = service->handle_submit_callback(true, limited_id_, log_ts_);
+      }
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       transaction::ObTimestampService *timestamp_service = nullptr;
       if (OB_ISNULL(timestamp_service = ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampService>())) {
@@ -498,6 +571,16 @@ int ObPresistIDLogCb::on_failure()
   int ret = OB_SUCCESS;
 
   switch (id_srv_type_) {
+    case ObIDService::ServiceType::CatalogObjectIdService: {
+      auto *service = ::oceanbase::share::server_service<CatalogObjectIdLog>();
+      if (OB_ISNULL(service)) {
+        ret = OB_NOT_INIT;
+      } else {
+        service->test_lock();
+        ret = service->handle_submit_callback(false, limited_id_, log_ts_);
+      }
+      break;
+    }
     case ObIDService::ServiceType::TimestampService: {
       transaction::ObTimestampService *timestamp_service = nullptr;
       if (OB_ISNULL(timestamp_service = ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampService>())) {

@@ -7,6 +7,7 @@ members = ["rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar",
 [workspace.dependencies]
 binding = { path = "rust/sql/binding" }
 bound-statement = { path = "rust/sql/bound-statement" }
+catalog = { path = "rust/catalog/catalog" }
 catalog-metadata = { path = "rust/catalog/catalog-metadata" }
 compression = { path = "rust/libraries/compression" }
 config = { path = "rust/runtime/config" }
@@ -17,6 +18,7 @@ fulltext = { path = "rust/retrieval/fulltext" }
 fulltext-analysis = { path = "rust/retrieval/fulltext-analysis" }
 fulltext-query = { path = "rust/retrieval/fulltext-query" }
 http-client = { path = "rust/runtime/http-client" }
+id-allocator = { path = "rust/runtime/id-allocator" }
 in-process = { path = "rust/service/in-process" }
 json = { path = "rust/libraries/json" }
 kv = { path = "rust/storage/kv" }

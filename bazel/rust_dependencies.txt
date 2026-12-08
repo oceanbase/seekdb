@@ -43,6 +43,7 @@ sql-decimal:
 sql-types: sql-decimal
 
 # Catalog (rust/catalog)
+catalog: catalog-metadata sql-types table-access transactions
 catalog-metadata: sql-types
 table-access:
     catalog-metadata
@@ -76,6 +77,7 @@ vector-engine: vector-kernels
 # Runtime (rust/runtime)
 config: kv local
 http-client:
+id-allocator:
 local: file-io kv
 logger: file-io
 nio:
@@ -95,6 +97,7 @@ seekdb-rust:
     fulltext-analysis
     fulltext-query
     http-client
+    id-allocator
     in-process
     json
     local
@@ -121,6 +124,7 @@ seekdb-rust:
     wal
     xml-parser
 sql-session:
+    catalog
     catalog-metadata
     executor
     fulltext

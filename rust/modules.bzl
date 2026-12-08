@@ -75,6 +75,11 @@ MODULES = {
         "deps": [":local_headers"],
     },
     "startup-config": {"package": "//rust/runtime/config", "bridge": "src/startup_bridge.rs"},
+    "id-allocator": {
+        "package": "//rust/runtime/id-allocator",
+        "bridge": "src/bridge.rs",
+        "headers": ["include/reservation_log.h"],
+    },
     "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
     "number-parser": {"package": "//rust/libraries/number-parser", "bridge": "src/bridge.rs"},
     "sql-nio": {

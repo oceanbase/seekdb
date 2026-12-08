@@ -19,7 +19,7 @@
 mod codegen;
 mod optimizer;
 
-pub use codegen::{prepare_point, GeneratedQuery, ProgramError, WriteColumn};
+pub use codegen::{prepare_point, ColumnDefault, GeneratedQuery, ProgramError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundWrite};

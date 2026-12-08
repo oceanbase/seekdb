@@ -80,7 +80,12 @@ int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
       type.set_collation_level(CS_LEVEL_IMPLICIT);
       break;
     case NativeColumnType::Utf8mb4GeneralCi:
-      type.set_varchar();
+    case NativeColumnType::Utf8mb4CharGeneralCi:
+      if (kind == NativeColumnType::Utf8mb4CharGeneralCi) {
+        type.set_char();
+      } else {
+        type.set_varchar();
+      }
       type.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
       type.set_collation_level(CS_LEVEL_IMPLICIT);
       break;
@@ -125,8 +130,7 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
   if (type_ret != OB_SUCCESS) {
     return type_ret;
   }
-  const bool string_column = column.data_type == NativeColumnType::Varbinary
-      || column.data_type == NativeColumnType::Utf8mb4GeneralCi;
+  const bool string_column = ob_is_string_type(type.get_type());
   if (column.id > UINT32_MAX || column.size > INT32_MAX) {
     return OB_INVALID_ARGUMENT;
   }
@@ -565,7 +569,8 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
       if (OB_SUCC(ret)) {
         const auto kind = layout.columns[0].data_type;
         const auto order = kind == NativeColumnType::Varbinary ? LocalIndexOrder::Binary
-            : kind == NativeColumnType::Utf8mb4GeneralCi ? LocalIndexOrder::Utf8mb4GeneralCi : LocalIndexOrder::Signed;
+            : (kind == NativeColumnType::Utf8mb4GeneralCi || kind == NativeColumnType::Utf8mb4CharGeneralCi)
+                ? LocalIndexOrder::Utf8mb4GeneralCi : LocalIndexOrder::Signed;
         state->datum_range = {state->range_start, state->range_end, layout.key_columns, order};
         scan.datum_scan_range_ = &state->datum_range;
       }

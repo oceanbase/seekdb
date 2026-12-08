@@ -23,6 +23,7 @@ pub struct StackBounds {
 
 pub struct SyntaxError;
 
+#[derive(Clone, Copy)]
 pub enum TransactionCommand {
     Begin,
     Commit,
@@ -59,16 +60,20 @@ pub enum Statement<'sql> {
 
 pub fn parse_text(sql: &[u8], bounds: StackBounds) -> Result<TextStatement<'_>, SyntaxError> {
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
+    if let Some(transaction) = transaction_command(source) {
+        return Ok(TextStatement::Transaction(transaction));
+    }
+    Ok(TextStatement::Sql(ParsedStatement { parsed: parse(source, bounds)?, source }))
+}
+
+fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
     let command = source.strip_suffix(b";").unwrap_or(source).trim_ascii_end();
-    let transaction = match parser::transaction_command(command) {
-        parser::TransactionCommand::Begin => TransactionCommand::Begin,
-        parser::TransactionCommand::Commit => TransactionCommand::Commit,
-        parser::TransactionCommand::Rollback => TransactionCommand::Rollback,
-        parser::TransactionCommand::None => {
-            return Ok(TextStatement::Sql(ParsedStatement { parsed: parse(source, bounds)?, source }));
-        }
-    };
-    Ok(TextStatement::Transaction(transaction))
+    match parser::transaction_command(command) {
+        parser::TransactionCommand::Begin => Some(TransactionCommand::Begin),
+        parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
+        parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
+        parser::TransactionCommand::None => None,
+    }
 }
 
 impl ParsedStatement<'_> {
@@ -105,11 +110,17 @@ pub enum PrepareError {
 }
 
 pub struct ParsedPrepare {
-    parsed: Parsed,
+    source: PrepareSource,
     parameters: u16,
 }
 
+enum PrepareSource {
+    Transaction(TransactionCommand),
+    Query(Parsed),
+}
+
 pub enum PreparedShape<'sql> {
+    Transaction(TransactionCommand),
     Projection,
     Point(PointQuery<'sql>),
 }
@@ -136,21 +147,28 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
 }
 
 pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<ParsedPrepare, PrepareError> {
+    if let Some(command) = transaction_command(source.trim_ascii()) {
+        return Ok(ParsedPrepare { source: PrepareSource::Transaction(command), parameters: 0 });
+    }
     let parsed = parse(source, bounds).map_err(|_| PrepareError::Syntax)?;
     if parsed.root().as_query().is_none() {
         return Err(PrepareError::Unsupported);
     }
     let parameters = u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)?;
-    Ok(ParsedPrepare { parsed, parameters })
+    Ok(ParsedPrepare { source: PrepareSource::Query(parsed), parameters })
 }
 
 impl ParsedPrepare {
     pub fn parameters(&self) -> u16 { self.parameters }
 
     pub fn shape(&self) -> Option<PreparedShape<'_>> {
-        let query = self.parsed.root().as_query()?;
+        let parsed = match &self.source {
+            PrepareSource::Transaction(command) => return Some(PreparedShape::Transaction(*command)),
+            PrepareSource::Query(parsed) => parsed,
+        };
+        let query = parsed.root().as_query()?;
         if !query.sources().is_empty() {
-            let point = binding::prepared_point(&self.parsed)?;
+            let point = binding::prepared_point(parsed)?;
             return Some(PreparedShape::Point(PointQuery {
                 source: TableReference::from(&point.source),
                 table_alias: point.source.alias.map(Node::as_text),
@@ -160,7 +178,7 @@ impl ParsedPrepare {
             }));
         }
         if self.parameters == 0 || query.projections().len() != usize::from(self.parameters)
-            || self.parsed.named_parameters() || !query.has_only_projection_source_filter()
+            || parsed.named_parameters() || !query.has_only_projection_source_filter()
             || query.projections().any(|p| p.alias().is_some() || p.expression().literal()
                 .is_none_or(|literal| literal.kind != LiteralKind::Placeholder))
         {
@@ -173,7 +191,8 @@ impl ParsedPrepare {
 pub enum SessionCommand<'sql> {
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
-    ReadVariables(Vec<VariableProjection<'sql>>),
+    ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
+    ShowWarnings(parser::ShowWarnings),
 }
 
 pub struct VariableAssignment<'sql> {
@@ -196,9 +215,14 @@ pub struct VariableProjection<'sql> {
 pub enum SessionValue<'sql> {
     Variable(&'sql [u8]),
     MysqlPort,
+    Version,
+    VersionComment,
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    if let Some(show) = root.show_warnings() {
+        return Some(SessionCommand::ShowWarnings(show));
+    }
     if let Some((charset, collation)) = parser::set_names(root) {
         return Some(SessionCommand::SetNames { charset, collation });
     }
@@ -206,7 +230,7 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         return Some(SessionCommand::SetVariable(variable_assignment(root)));
     }
     let query = root.as_query()?;
-    if !query.has_only_projection_source_filter()
+    if !query.has_only_projection_source_filter_limit()
         || !query.sources().is_empty()
         || query.filter().is_some()
         || !query.projections().any(|projection| {
@@ -220,10 +244,17 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let expression = projection.expression();
         let value = if is_mysql_port(expression) {
             Some(SessionValue::MysqlPort)
-        } else if expression.kind() == NodeKind::SystemVariable
-            && parser::expression::variable_scope(expression) != VariableScope::Global
-        {
-            Some(SessionValue::Variable(parser::expression::variable_name(expression).as_bytes()))
+        } else if expression.kind() == NodeKind::SystemVariable {
+            let name = parser::expression::variable_name(expression).as_bytes();
+            if name.eq_ignore_ascii_case(b"version_comment") {
+                Some(SessionValue::VersionComment)
+            } else if name.eq_ignore_ascii_case(b"version") {
+                Some(SessionValue::Version)
+            } else if parser::expression::variable_scope(expression) != VariableScope::Global {
+                Some(SessionValue::Variable(name))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -232,7 +263,16 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
             .or_else(|| sql.get(span.start..span.end));
         VariableProjection { value, name }
     }).collect();
-    Some(SessionCommand::ReadVariables(projections))
+    let has_row = if let Some(limit) = query.limit() {
+        let integer = |node: &Node| node.literal()
+            .filter(|literal| matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned))
+            .map(|literal| literal.integer);
+        integer(limit.count).zip(limit.offset.map_or(Some(0), integer))
+            .map(|(count, offset)| count != 0 && offset == 0)
+    } else {
+        Some(true)
+    };
+    Some(SessionCommand::ReadVariables { projections, has_row })
 }
 
 fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {

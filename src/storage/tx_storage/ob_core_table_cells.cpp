@@ -1856,6 +1856,99 @@ int32_t EngineStatement::insert_catalog_fields(rust::Slice<const CatalogLayout> 
       : ret;
 }
 
+int32_t EngineStatement::erase_catalog_prefix(rust::Slice<const CatalogLayout> layouts, int64_t prefix) noexcept
+{
+  if (layouts.empty() || prefix <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObArenaAllocator arena("CatalogErase");
+  ObSEArray<ObTableSchema, 4> schemas;
+  int ret = OB_SUCCESS;
+  for (const auto &layout : layouts) {
+    ObTableSchema schema(&arena);
+    if (OB_FAIL(read_table_definition(layout.table, schema))) {
+      return ret;
+    }
+    schema.set_schema_version(layout.version);
+    if (OB_FAIL(schemas.push_back(schema))) {
+      return ret;
+    }
+  }
+
+  const auto &source = schemas.at(0);
+  const auto *key = source.get_rowkey_info().get_column(0);
+  const auto *key_column = key == nullptr ? nullptr : source.get_column_schema(key->column_id_);
+  if (key_column == nullptr || key_column->get_data_type() != ObIntType) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const int64_t width = source.get_rowkey_column_num();
+  ObSEArray<ObObj, 4> first;
+  ObSEArray<ObObj, 4> last;
+  if (OB_FAIL(first.prepare_allocate(width)) || OB_FAIL(last.prepare_allocate(width))) {
+    return ret;
+  }
+  first.at(0).set_int(prefix);
+  last.at(0) = first.at(0);
+  for (int64_t i = 1; i < width; ++i) {
+    first.at(i).set_min_value();
+    last.at(i).set_max_value();
+  }
+  ObNewRange range;
+  range.table_id_ = source.get_table_id();
+  range.start_key_.assign(first.get_data(), width);
+  range.end_key_.assign(last.get_data(), width);
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+
+  using Projection = std::optional<PhysicalRowProjection>;
+  std::unique_ptr<Projection[]> projections(new (std::nothrow) Projection[layouts.size()]);
+  if (projections == nullptr) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  for (int64_t i = 0; i < schemas.count(); ++i) {
+    const auto &schema = schemas.at(i);
+    auto &projection = projections[i].emplace(CoreTableStatement{tx_, snapshot_, deadline_}, schema, arena);
+    ObSEArray<ObColDesc, 16> descriptors;
+    if (OB_FAIL(schema.get_column_ids(descriptors))) {
+      return ret;
+    }
+    for (const auto &descriptor : descriptors) {
+      if (OB_FAIL(projection.columns.push_back(descriptor.col_id_))) {
+        return ret;
+      }
+    }
+    if (OB_FAIL(projection.row.init(arena, projection.columns.count()))
+        || OB_FAIL(projection.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+      return ret;
+    }
+  }
+
+  const auto &columns = projections[0]->columns;
+  return visit_catalog_rows(tx_, source, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+      range, columns, snapshot_, arena, deadline_, [&](const ObStorageDatum *row) {
+    for (int64_t i = schemas.count() - 1; i >= 0; --i) {
+      auto &projection = *projections[i];
+      for (int64_t j = 0; j < projection.columns.count(); ++j) {
+        const auto id = projection.columns.at(j);
+        int64_t source_slot = 0;
+        while (source_slot < columns.count() && columns.at(source_slot) != id) {
+          ++source_slot;
+        }
+        if (source_slot == columns.count()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        projection.row.storage_datums_[j] = row[source_slot];
+      }
+      touched_storage_ = true;
+      const int code = projection.writer.erase(projection.row);
+      if (code != OB_SUCCESS) {
+        return code;
+      }
+    }
+    return OB_SUCCESS;
+  });
+}
+
 int32_t EngineStatement::register_catalog_change() noexcept
 {
   auto *transactions = share::server_service<transaction::ObTransService>();

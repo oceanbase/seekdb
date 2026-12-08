@@ -224,7 +224,7 @@ impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
             }
             Value::Text(bytes, _) | Value::Binary(bytes)
                 if matches!(index.layout.columns[0].data_type,
-                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi) => IndexKey::Bytes(bytes),
+                    NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi | NativeColumnType::Utf8mb4CharGeneralCi) => IndexKey::Bytes(bytes),
             _ => return Err(ExecutionError::InvalidHandle),
         };
         let request = ScanRequest {

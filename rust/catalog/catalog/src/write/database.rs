@@ -16,21 +16,23 @@
 
 use catalog_metadata::change::DatabaseDefinition;
 
-use crate::catalog::{append_ddl_operations, timestamp_micros, DdlOperation};
-use crate::tables::live_table_version;
-use crate::{CatalogTable, Error, Result, Statement};
-use crate::FieldValue::{Bytes, Integer, TimestampMicros};
+use table_access::catalog::{append_ddl_operations, timestamp_micros, DdlOperation};
+use super::CatalogRows;
+use table_access::{CatalogTable, Error, Result, Statement};
+use table_access::FieldValue::{Bytes, Integer, TimestampMicros};
 
-pub(crate) fn stage(statement: &mut Statement<'_>, definition: &DatabaseDefinition<'_>,
+const LIVE_DATABASES: &[CatalogTable] = &[CatalogTable::Databases, CatalogTable::DatabasesByName];
+const DATABASE_HISTORY: &[CatalogTable] = &[CatalogTable::DatabaseHistory];
+
+pub(crate) fn create(statement: &mut Statement<'_>, definition: &DatabaseDefinition<'_>,
     id: u64, revision: i64) -> Result<()> {
     const ADD_DATABASE: i64 = 202;
     const UTF8MB4_GENERAL_CI: i64 = 45;
     let id = i64::try_from(id).map_err(|_| Error::InvalidData)?;
     let now = TimestampMicros(timestamp_micros()?);
-    let name_key = [("database_name", Bytes(definition.name)), ("database_id", Integer(id))];
     let definition_fields = [
-        name_key[0],
-        name_key[1],
+        ("database_name", Bytes(definition.name)),
+        ("database_id", Integer(id)),
         ("collation_type", Integer(UTF8MB4_GENERAL_CI)),
         ("comment", Bytes(b"")),
         ("read_only", Integer(0)),
@@ -38,18 +40,30 @@ pub(crate) fn stage(statement: &mut Statement<'_>, definition: &DatabaseDefiniti
         ("gmt_create", now),
         ("gmt_modified", now),
     ];
-    let reader = statement.reader();
-    let current = live_table_version(&reader, CatalogTable::Databases)?;
-    let by_name = live_table_version(&reader, CatalogTable::DatabasesByName)?;
-    let history = live_table_version(&reader, CatalogTable::DatabaseHistory)?;
-    statement.insert_tuple(CatalogTable::Databases, current, definition_fields)?;
-    statement.insert_tuple(CatalogTable::DatabasesByName, by_name, name_key)?;
+    let current = CatalogRows::resolve(statement, LIVE_DATABASES)?;
+    let history = CatalogRows::resolve(statement, DATABASE_HISTORY)?;
+    current.insert(statement, &definition_fields)?;
     let mut history_fields = [("is_deleted", Integer(0)); 10];
     history_fields[..8].copy_from_slice(&definition_fields);
     history_fields[8] = ("schema_version", Integer(revision));
-    statement.insert_tuple(CatalogTable::DatabaseHistory, history, history_fields)?;
+    history.insert(statement, &history_fields)?;
     append_ddl_operations(statement, [DdlOperation {
         version: revision, kind: ADD_DATABASE, database: id, sql: definition.source_sql,
+        ..Default::default()
+    }])
+}
+
+pub(crate) fn remove(statement: &mut Statement<'_>, id: u64, revision: i64, sql: &[u8]) -> Result<()> {
+    const DEL_DATABASE: i64 = 204;
+    let id = i64::try_from(id).map_err(|_| Error::InvalidArgument)?;
+    CatalogRows::resolve(statement, LIVE_DATABASES)?.erase_prefix(statement, id)?;
+    CatalogRows::resolve(statement, DATABASE_HISTORY)?.insert(statement, &[
+        ("database_id", Integer(id)),
+        ("schema_version", Integer(revision)),
+        ("is_deleted", Integer(1)),
+    ])?;
+    append_ddl_operations(statement, [DdlOperation {
+        version: revision, kind: DEL_DATABASE, database: id, sql,
         ..Default::default()
     }])
 }

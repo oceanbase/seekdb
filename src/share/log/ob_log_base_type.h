@@ -124,6 +124,7 @@ enum ObLogBaseType
   SYSTEM_PACKAGE_LOAD_SERVICE_LOG_BASE_TYPE = 61,
   // for internal table change notifier (timezone, SRS, etc.)
   INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE = 62,
+  CATALOG_OBJECT_ID_LOG_BASE_TYPE = 63,
   // pay attention!!!
   // add log type in log_base_type_to_string
   // max value
@@ -156,6 +157,8 @@ int log_base_type_to_string(const ObLogBaseType log_type,
     strncpy(str ,"TIMESTAMP", str_len);
   } else if (log_type == TRANS_ID_LOG_BASE_TYPE) {
     strncpy(str ,"TRANS_ID", str_len);
+  } else if (log_type == CATALOG_OBJECT_ID_LOG_BASE_TYPE) {
+    strncpy(str, "CATALOG_OBJECT_ID", str_len);
   } else if (log_type == GC_LS_LOG_BASE_TYPE) {
     strncpy(str ,"GC_LS", str_len);
   } else if (log_type == MAJOR_FREEZE_LOG_BASE_TYPE) {

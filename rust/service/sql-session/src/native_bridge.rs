@@ -491,6 +491,7 @@ pub(crate) mod ffi {
         Utf8mb4GeneralCi,
         Signed8,
         Signed24,
+        Utf8mb4CharGeneralCi,
     }
 
     #[derive(Clone)]
@@ -521,9 +522,11 @@ pub(crate) mod ffi {
         fn open_partition(self: &ScanSnapshot, table: u64, tablet: u64, catalog_version: i64,
             version: i64, layout: &NativeRowLayout, first: i64, last: i64, code: &mut i32) -> UniquePtr<NativeScanRow>;
         fn physical_schema_version(version: &mut i64) -> i32;
+        fn allocate_native_object_id(deadline: i64, id: &mut u64) -> i32;
         fn allocate_native_schema_revision(version: &mut i64) -> i32;
         fn create_native_tablet(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
             catalog_name: &[u8], id: u64, tablet: u64, version: i64) -> i32;
+        fn remove_native_tablets(statement: Pin<&mut EngineStatement>, tablets: &[u64]) -> i32;
         fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;
         fn refresh_physical_catalog(expected_version: i64, deadline: i64) -> i32;
         fn insert_native_point(
@@ -601,6 +604,10 @@ impl ffi::NativeColumnType {
             Self::Signed64 => Some(IntegerWidth::Bits64),
             _ => None,
         }
+    }
+
+    pub fn is_utf8mb4(self) -> bool {
+        matches!(self, Self::Utf8mb4GeneralCi | Self::Utf8mb4CharGeneralCi)
     }
 
     pub fn signed_column(width: sql_types::IntegerWidth) -> (Self, u32) {

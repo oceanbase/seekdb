@@ -1,50 +1,38 @@
 # Add a catalog change for a Rust DDL statement
 
-Use one catalog snapshot during binding. Submit one change set for each catalog
-state the DDL makes visible to other statements.
+Use one catalog snapshot during binding. Execute one statement's catalog
+changes in one DDL transaction.
 
-## Bind the change
+## Bind the objects
 
-1. Read the objects the DDL references at the statement's catalog version. Use
-   [`CatalogSnapshot`](../../../rust/catalog/table-access/src/snapshot.rs) for the
-   version cutoff. Apply name resolution and access checks in SQL.
-2. Build the final definition of each changed object. Keep intermediate changes
-   from multiple DDL clauses in the DDL plan.
-3. Add object version checks for any existing database or base table the change
-   relies on. Use
-   [`ChangeSet`](../../../rust/catalog/catalog-metadata/src/change.rs) to pass the
-   definitions and checks to the catalog writer.
+1. Resolve referenced objects at the statement's catalog version and check SQL
+   permissions. Use [`CatalogSnapshot`](../../../rust/catalog/table-access/src/snapshot.rs)
+   for the version cutoff.
+2. Build the object definitions in [`catalog-metadata`](../../../rust/catalog/catalog-metadata/src/change.rs).
+   Use the same column definition for binding, storage, and catalog reads.
+3. Keep the expected versions of existing databases and tables in the DDL plan.
+   Recheck those versions inside the catalog write transaction.
 
-The current creation path supports databases, tables, and ordinary local indexes.
-For an
-index created with its base table, put the base first and give the index a
-`BaseRelation::Created` reference to that entry. Use `BaseRelation::Existing`
-and a table version check for a standalone index.
+## Publish the objects
 
-## Publish the change
+Call [`CatalogWriter::publish`](../../../rust/catalog/catalog/src/publication.rs)
+and perform the object operations inside its transaction. Get an object ID
+from the instance's WAL-backed allocator before each create operation. Pass
+the allocated ID and object definition to the catalog writer.
 
-Call [`CatalogWriter::publish`](../../../rust/catalog/table-access/src/publication.rs).
-The writer checks the object versions and names before staging definitions. It
-assigns object and tablet IDs and resolves references to objects in the batch.
+For an inline index, create the base table first and pass its returned object
+ID to the index operation. For a standalone index, verify the existing base
+table version before staging the index. Create tablets and backfill indexes in
+the same transaction as the catalog records.
 
-Use the storage callback to create a tablet or backfill an index in the same
-transaction. The callback receives the staged relation and its resolved
-identities. A database reserves an object ID and skips the storage callback. The catalog writer writes the operation journal, end marker, and
-published version. A successful return contains the committed version.
-
-Keep C++ schema cache readiness in the DDL caller for storage paths that
-require it. A refresh error occurs after catalog commit. Handle it as a
-post-commit failure.
-
-For a new object kind, add its definition and change variant in
-`catalog-metadata`. Add its catalog rows, history, and journal mapping to the
-publication implementation in `table-access`. Use the same publication
-transaction and end marker.
+The writer appends the end marker and advances the committed catalog version
+after all operations succeed. Refresh the schema cache after commit. Handle a
+refresh error as a post-commit failure.
 
 ## Verify publication
 
 Create a table with an inline index, insert a row, and query it through the
-index. This exercises a batch with two related objects.
+index. This exercises two object operations in one DDL transaction.
 
 ```sql
 CREATE TABLE catalog_example (

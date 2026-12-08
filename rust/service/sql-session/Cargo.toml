@@ -8,6 +8,7 @@ publish = false
 sql-engine = { workspace = true }
 fulltext = { workspace = true }
 transactions = { workspace = true }
+catalog = { workspace = true }
 catalog-metadata = { workspace = true }
 table-scan = { workspace = true }
 row-data = { workspace = true }

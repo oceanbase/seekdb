@@ -27,8 +27,10 @@
 #include "rootserver/freeze/ob_major_freeze_helper.h"
 #include "rust/native_sql.h"
 #include "share/ob_schema_status_proxy.h"
+#include "share/ob_rpc_struct.h"
 #include "share/ob_core_table_cells.h"
 #include "storage/tx/ob_trans_service.h"
+#include "storage/tx/ob_id_service.h"
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
@@ -531,8 +533,7 @@ static int build_native_tablet_schema(const sql::binding::NativeCreateTable &req
         reinterpret_cast<const char *>(definition.name.data()))))) {
     } else {
       column.set_meta_type(type);
-      column.set_charset_type(definition.kind == NativeColumnType::Utf8mb4GeneralCi
-          ? CHARSET_UTF8MB4 : CHARSET_BINARY);
+      column.set_charset_type(ObCharset::charset_type_by_coll(type.get_collation_type()));
       ret = schema.add_column(column);
     }
   }
@@ -736,6 +737,12 @@ int32_t stage_native_table(table_access::EngineStatement &statement, const Nativ
   return rootserver::stage_native_create_table(statement, request, id, tablet, version);
 }
 
+int32_t allocate_native_object_id(int64_t deadline, uint64_t &id) noexcept
+{
+  auto *allocator = share::server_service<transaction::CatalogObjectIdLog>();
+  return allocator == nullptr ? common::OB_NOT_INIT : allocator->allocate(1, deadline, id);
+}
+
 int32_t allocate_native_schema_revision(int64_t &version) noexcept
 {
   return share::schema::ObMultiVersionSchemaService::get_instance().gen_new_schema_version(version);
@@ -751,6 +758,39 @@ int32_t create_native_tablet(table_access::EngineStatement &statement, const Nat
   return ret == common::OB_SUCCESS
       ? rootserver::create_native_relation_tablet(statement, request, schema, version)
       : ret;
+}
+int32_t remove_native_tablets(table_access::EngineStatement &statement,
+    rust::Slice<const uint64_t> tablets) noexcept
+{
+  using namespace common;
+  auto *service = share::server_service<transaction::ObTransService>();
+  if (service == nullptr) {
+    return OB_NOT_INIT;
+  }
+  ObSEArray<ObTabletID, 8> ids;
+  int ret = OB_SUCCESS;
+  for (const auto tablet : tablets) {
+    if (OB_FAIL(ids.push_back(ObTabletID(tablet)))) {
+      return ret;
+    }
+  }
+  obcall::ObBatchRemoveTabletArg arg;
+  ObArenaAllocator arena("NativeTbtDrop");
+  if (OB_FAIL(arg.init(ids))) {
+  } else {
+    const int64_t size = arg.get_serialize_size();
+    char *buffer = static_cast<char *>(arena.alloc(size));
+    int64_t position = 0;
+    if (buffer == nullptr) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(arg.serialize(buffer, size, position))) {
+    } else {
+      statement.mark_storage_written();
+      ret = service->register_mds_into_tx(statement.descriptor(),
+          transaction::ObTxDataSourceType::DELETE_TABLET_NEW_MDS, buffer, position);
+    }
+  }
+  return ret;
 }
 } // namespace oceanbase::sql::binding
 

@@ -91,7 +91,7 @@ pub use scan::scan_sql;
 pub use embedded_sql::{is_supported_cursor_query, rewrite_cursor_query, embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands, ParameterDefaultExpression, PlSqlExpression};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
-pub use command::{set_names, setting_assignments, setting_scope, setting_target_value};
+pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, setting_target_value};
 pub use ddl::TablePrimaryKey;
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};

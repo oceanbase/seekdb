@@ -296,7 +296,7 @@ impl Statement<'_, '_> {
         let tablet_id = catalog.require_base_storage(table, true).map_err(ExecutionError::Catalog)?;
         let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
         if columns.iter().any(|column| {
-            !column.visible || column.generated || column.storage.autoincrement
+            !column.visible || column.generated || (column.storage.autoincrement && column.key_position != 1)
                 || column.data_type == NativeColumnType::Other
         }) {
             return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
@@ -401,7 +401,9 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, layout: &NativeRowLayout,
     ) -> Result<StorageTable, ExecutionError> {
         self.validate(table, Access::Select)?;
-        let tablet_id = self.require_row_storage(table, layout)?;
+        let tablet_id = self.session.catalog()
+            .and_then(|mut catalog| catalog.require_base_storage(table, true))
+            .map_err(ExecutionError::Catalog)?;
         let row_layout = storage::logical_layout(&layout.columns).ok_or(ExecutionError::InvalidHandle)?;
         Ok(StorageTable {
             id: table.id(),
@@ -588,7 +590,7 @@ fn read_field(
         (Cell::Null, _) if nullable => Ok(cell),
         (Cell::Signed(value), ty) if signed_value_fits(ty, value) => Ok(cell),
         (Cell::Bytes(_), NativeColumnType::Varbinary) => Ok(cell),
-        (Cell::Bytes(bytes), NativeColumnType::Utf8mb4GeneralCi) =>
+        (Cell::Bytes(bytes), kind) if kind.is_utf8mb4() =>
             std::str::from_utf8(bytes).map(|_| cell).map_err(|_| INVALID_PHYSICAL_ROW),
         _ => Err(INVALID_PHYSICAL_ROW),
     }
@@ -600,8 +602,15 @@ fn decode_value(
     Ok(match read_field(cell, data_type, nullable)? {
         Cell::Null => ValueRef::Null,
         Cell::Signed(value) => ValueRef::Signed(value),
-        Cell::Bytes(bytes) if data_type == NativeColumnType::Utf8mb4GeneralCi =>
-            ValueRef::Text(bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit)),
+        Cell::Bytes(bytes) if data_type.is_utf8mb4() => {
+            let bytes = if data_type == NativeColumnType::Utf8mb4CharGeneralCi {
+                let end = bytes.iter().rposition(|&byte| byte != b' ').map_or(0, |index| index + 1);
+                &bytes[..end]
+            } else {
+                bytes
+            };
+            ValueRef::Text(bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit))
+        }
         Cell::Bytes(bytes) => ValueRef::Binary(bytes),
     })
 }

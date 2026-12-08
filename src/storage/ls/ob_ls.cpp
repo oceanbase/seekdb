@@ -652,6 +652,7 @@ int ObLS::register_common_service()
 
   REGISTER_REPLAY_CHECKPOINT_HANDLER(TIMESTAMP_LOG_BASE_TYPE, ::oceanbase::share::server_service<::oceanbase::transaction::ObTimestampService>());
   REGISTER_REPLAY_CHECKPOINT_HANDLER(TRANS_ID_LOG_BASE_TYPE, ::oceanbase::share::server_service<::oceanbase::transaction::ObTransIDService>());
+  REGISTER_REPLAY_CHECKPOINT_HANDLER(CATALOG_OBJECT_ID_LOG_BASE_TYPE, ::oceanbase::share::server_service<::oceanbase::transaction::CatalogObjectIdLog>());
   if (OB_SUCC(ret) &&
       OB_FAIL(register_composition_log_handler_(MAJOR_FREEZE_LOG_BASE_TYPE))) {
   }
@@ -773,6 +774,7 @@ void ObLS::unregister_common_service_()
   UNREGISTER_FROM_LOGSERVICE(MEDIUM_COMPACTION_LOG_BASE_TYPE, &medium_compaction_clog_handler_);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TIMESTAMP_LOG_BASE_TYPE);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TRANS_ID_LOG_BASE_TYPE);
+  UNREGISTER_REPLAY_CHECKPOINT_HANDLER(CATALOG_OBJECT_ID_LOG_BASE_TYPE);
   unregister_log_handlers_(MAJOR_FREEZE_LOG_BASE_TYPE);
   checkpoint_executor_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);

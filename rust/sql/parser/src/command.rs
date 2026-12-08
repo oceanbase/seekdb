@@ -406,3 +406,29 @@ pub(crate) fn diagnostics_items(statement: &Node) -> &[Node] {
 pub(crate) fn diagnostics_target(item: &Node) -> &Node {
     &item.children[0]
 }
+
+
+/// A diagnostic command keeps the previous statement's warning list available.
+pub enum ShowWarnings {
+    Count,
+    Rows { offset: u64, count: u64 },
+}
+
+impl Node {
+    pub fn show_warnings(&self) -> Option<ShowWarnings> {
+        if self.kind != Kind::ShowWarnings {
+            return None;
+        }
+        if self.value != 0 {
+            return Some(ShowWarnings::Count);
+        }
+        let limit = &self.children[0];
+        if limit.kind == Kind::Missing {
+            return Some(ShowWarnings::Rows { offset: 0, count: u64::MAX });
+        }
+        Some(ShowWarnings::Rows {
+            offset: limit.children[0].value,
+            count: limit.children[1].value,
+        })
+    }
+}

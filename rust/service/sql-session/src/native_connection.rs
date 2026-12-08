@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use sql_engine::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement};
+use sql_engine::{ParsedStatement, PrepareError, PreparedShape, StackBounds, Statement, TextStatement, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
+    NativeKeyKind, NativeKeyValue, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult, NativeTextRow,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
@@ -37,6 +37,7 @@ mod transactions;
 use transactions::{commit_open_connection, SessionStatementHost};
 
 enum PreparedStatement {
+    Transaction(TransactionCommand),
     Projection,
     Point {
         plan: PointSelect,
@@ -52,8 +53,16 @@ pub struct NativeConnection {
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
+    warnings: Vec<Diagnostic>,
+    statement_insert_id: u64,
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
+}
+
+pub(crate) struct Diagnostic {
+    pub(crate) level: &'static [u8],
+    pub(crate) code: u16,
+    pub(crate) message: Vec<u8>,
 }
 
 pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
@@ -82,6 +91,8 @@ impl NativeConnection {
             prepared: BTreeMap::new(),
             next_statement: 1,
             closed: None,
+            warnings: Vec::new(),
+            statement_insert_id: 0,
             _connection_id: connection,
         }
     }
@@ -103,6 +114,14 @@ impl NativeConnection {
         self.transaction.is_some()
     }
 
+    pub fn statement_insert_id(&self) -> u64 {
+        self.statement_insert_id
+    }
+
+    pub fn warning_count(&self) -> u16 {
+        u16::try_from(self.warnings.len()).unwrap_or(u16::MAX)
+    }
+
     pub fn native_use_database(&mut self, name: &[u8]) -> Reply {
         match self.session.use_database(name) {
             Ok(()) => reply(Code::Ok),
@@ -122,13 +141,20 @@ impl NativeConnection {
         encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
         mysql_port: impl Fn() -> u16,
     ) -> Reply {
+        self.statement_insert_id = 0;
         let timeout = self.variables.timeout(timeout_us);
         match sql_engine::parse_text(sql, bounds) {
-            Ok(TextStatement::Transaction(command)) => self.transaction_command(command, timeout),
+            Ok(TextStatement::Transaction(command)) => {
+                self.warnings.clear();
+                self.transaction_command(command, timeout)
+            }
             Ok(TextStatement::Sql(parsed)) => self.execute_sql(
                 parsed, timeout, ddl_timeout_us, response_budget, out, sink, encoder, mysql_port,
             ),
-            Err(_) => reply(Code::Syntax),
+            Err(_) => {
+                self.warnings.clear();
+                reply(Code::Syntax)
+            }
         }
     }
 
@@ -141,8 +167,14 @@ impl NativeConnection {
     ) -> Reply {
         let statement = match parsed.classify() {
             Ok(statement) => statement,
-            Err(error) => return query_error(error),
+            Err(error) => {
+                self.warnings.clear();
+                return query_error(error);
+            }
         };
+        if !matches!(statement, Statement::Session(sql_engine::SessionCommand::ShowWarnings(_))) {
+            self.warnings.clear();
+        }
         match statement {
             Statement::Session(command) => self.session_command(command, out, mysql_port),
             Statement::Select { query, explain } => {
@@ -185,7 +217,11 @@ impl NativeConnection {
                     Err(error) => execution_error(error),
                 }
             }
-            Statement::Ddl { command, source } => {
+            Statement::Ddl { mut command, source } => {
+                let engines = match &mut command {
+                    sql_engine::DdlStatement::CreateTable(table) => std::mem::take(&mut table.ignored_engines),
+                    _ => Vec::new(),
+                };
                 let request = match ddl::bind(&self.session, command, source) {
                     Ok(request) => request,
                     Err(error) => return query_error(error),
@@ -195,10 +231,19 @@ impl NativeConnection {
                         return execution_error(error);
                     }
                 }
-                let Some(request) = request else { return reply(Code::Ok); };
-                let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref());
-                if code == 0 { reply(Code::Ok) }
-                else { execution_error(ExecutionError::Engine(code)) }
+                if let Some(request) = request {
+                    let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut self.warnings);
+                    if code != 0 {
+                        return execution_error(ExecutionError::Engine(code));
+                    }
+                }
+                self.warnings.extend(engines.into_iter().map(|name| {
+                    let mut message = b"Unknown storage engine '".to_vec();
+                    message.extend_from_slice(name);
+                    message.push(b'\'');
+                    Diagnostic { level: b"Warning", code: 1286, message }
+                }));
+                reply(Code::Ok)
             }
             Statement::Write(source) => {
                 let plan = match write::bind(&self.session, source) {
@@ -209,15 +254,16 @@ impl NativeConnection {
                 let result = sql_engine::run_statement(&host, &mut self.transaction, self.variables.autocommit, |statement| {
                     write::execute(plan, statement)
                 });
-                result.map_or_else(execution_error, |(matched, changed)| Reply {
-                    matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
+                result.map_or_else(execution_error, |(matched, changed, first_insert_id)| {
+                    self.statement_insert_id = first_insert_id;
+                    Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }
                 })
             }
         }
     }
 
     pub fn native_prepare(
-        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
+        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativeTextColumn>,
     ) -> Reply {
         let parsed = match sql_engine::parse_prepare(sql, StackBounds { low, high }) {
             Ok(parsed) => parsed,
@@ -226,24 +272,41 @@ impl NativeConnection {
             Err(PrepareError::TooManyParameters) => return reply(Code::TooManyStatements),
         };
         let count = parsed.parameters();
-        let id = self.next_statement;
-        let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
-            return reply(Code::TooManyStatements);
-        };
         let prepared = match parsed.shape() {
+            Some(PreparedShape::Transaction(command)) => PreparedStatement::Transaction(command),
             Some(PreparedShape::Projection) => PreparedStatement::Projection,
             Some(PreparedShape::Point(query)) => match bind_point_select(&self.session, query) {
                 Ok(plan) => {
-                    columns.push(plan.column.clone());
+                    columns.push(plan.wire_column());
                     PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
                 }
                 Err(error) => return query_error(error),
             },
             None => return reply(Code::Unsupported),
         };
+        self.register_prepared(prepared, count)
+    }
+
+    fn register_prepared(&mut self, prepared: PreparedStatement, count: u16) -> Reply {
+        let id = self.next_statement;
+        let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
+            return reply(Code::TooManyStatements);
+        };
         self.next_statement = next;
         self.prepared.insert(id, prepared);
         Reply { statement_id: id, count, ..reply(Code::Ok) }
+    }
+
+    pub fn execute_prepared_transaction(&mut self, id: u32, tail: &[u8]) -> Option<Reply> {
+        let Some(PreparedStatement::Transaction(command)) = self.prepared.get(&id) else {
+            return None;
+        };
+        if !tail.is_empty() {
+            return Some(reply(Code::MalformedExecute));
+        }
+        self.warnings.clear();
+        self.statement_insert_id = 0;
+        Some(self.transaction_command(*command, self.variables.timeout(60_000_000)))
     }
 
     pub fn native_point_parameter(&self, id: u32, meta: &mut NativePointParameter) -> Reply {
@@ -252,14 +315,14 @@ impl NativeConnection {
                 *meta = *parameter;
                 reply(Code::Ok)
             }
-            Some(PreparedStatement::Projection) => reply(Code::Unsupported),
+            Some(PreparedStatement::Projection | PreparedStatement::Transaction(_)) => reply(Code::Unsupported),
             None => reply(Code::UnknownStatement),
         }
     }
 
     pub fn native_point_select(
         &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
-        columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+        columns: &mut Vec<NativeTextColumn>, row: &mut NativePointRow,
         encoder: &mut impl row_data::RowEncoder<Output = NativePointRow, Error = ExecutionError>,
     ) -> Reply {
         let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
@@ -288,7 +351,7 @@ impl NativeConnection {
         }) {
             return query_catalog_error(error);
         }
-        columns.push(plan.column.clone());
+        columns.push(plan.wire_column());
         reply(Code::Ok)
     }
 
@@ -318,12 +381,14 @@ fn variable_error(error: VariableError) -> Reply {
         VariableError::Unsupported => return reply(Code::Unsupported),
         VariableError::Unknown => -5044,
         VariableError::Invalid => -5145,
+        VariableError::Engine(code) => code,
     };
     Reply { engine_error, ..reply(Code::Engine) }
 }
 
 fn query_error(error: QueryError) -> Reply {
     match error {
+        QueryError::Syntax => reply(Code::Syntax),
         QueryError::Catalog(error) => query_catalog_error(error),
         QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
         QueryError::UnknownColumn => reply(Code::UnknownColumn),

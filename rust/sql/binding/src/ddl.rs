@@ -14,22 +14,14 @@
 
 //! Bind the table and index syntax accepted by the native SQL service.
 
-use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, IntegerType, IntegerWidth};
+use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, IntegerType};
+use catalog_metadata::change::FIRST_USER_COLUMN_ID;
+use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 
 #[derive(Debug)]
 pub enum ColumnError { Unsupported, UnknownColumn }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ColumnKind { Signed(IntegerWidth), Varbinary, Utf8mb4 }
-
-pub struct Column {
-    pub name: Vec<u8>,
-    pub kind: ColumnKind,
-    pub size: u32,
-    pub key: bool,
-    pub nullable: bool,
-}
 
 pub struct CreateIndex<'a> {
     pub database: Option<&'a [u8]>,
@@ -59,30 +51,53 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
-pub fn create_table(node: &Node) -> Option<parser::CreateTableSyntax<'_>> {
-    let ddl = node.create_table()?;
-    validate_table_options(&ddl).ok()?;
-    Some(ddl)
+pub struct CreateTable<'a> {
+    pub syntax: parser::CreateTableSyntax<'a>,
+    pub ignored_engines: Vec<&'a [u8]>,
 }
 
-fn validate_table_options(ddl: &parser::CreateTableSyntax<'_>) -> Result<(), ColumnError> {
-    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
-        || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
+pub enum CreateTableError {
+    Unsupported,
+    InvalidEngine,
+}
+
+pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
+    let syntax = node.create_table().ok_or(CreateTableError::Unsupported)?;
+    let ignored_engines = validate_table_options(&syntax)?;
+    Ok(CreateTable { syntax, ignored_engines })
+}
+
+fn validate_table_options<'a>(
+    ddl: &parser::CreateTableSyntax<'a>,
+) -> Result<Vec<&'a [u8]>, CreateTableError> {
+    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty() {
+        return Err(CreateTableError::Unsupported);
+    }
+    let mut ignored_engines = Vec::new();
+    for option in ddl.options {
+        if let Some(engine) = option.table_option_engine() {
+            let name = engine.as_text();
+            if !name.eq_ignore_ascii_case(b"InnoDB") && !name.eq_ignore_ascii_case(b"MyISAM") {
+                return Err(CreateTableError::InvalidEngine);
+            }
+            ignored_engines.push(name);
+        } else if !matches!(option.table_encoding_option(),
             Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
             && !matches!(option.table_encoding_option(),
-                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text())))
-    {
-        return Err(ColumnError::Unsupported);
+                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text()))
+        {
+            return Err(CreateTableError::Unsupported);
+        }
     }
-    Ok(())
+    Ok(ignored_engines)
 }
 
-pub fn bind_columns(elements: &[Node]) -> Result<Vec<Column>, ColumnError> {
+pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_column_elements(elements)
 }
 
-pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<Column>, ColumnError> {
-    let mut columns: Vec<Column> = Vec::new();
+pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
+    let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
     for item in elements {
@@ -121,9 +136,18 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
                 }
                 let kind = match syntax.name {
                     TypeName::VarBinary => ColumnKind::Varbinary,
-                    TypeName::VarChar if !syntax.binary
+                    TypeName::VarChar | TypeName::Char if !syntax.binary
                         && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
-                        && (!syntax.has_collation || native_collation(syntax.collation)) => ColumnKind::Utf8mb4,
+                        && (!syntax.has_collation || native_collation(syntax.collation)) => {
+                        if syntax.name == TypeName::Char {
+                            if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
+                                return Err(ColumnError::Unsupported);
+                            }
+                            ColumnKind::Utf8mb4Char
+                        } else {
+                            ColumnKind::Utf8mb4
+                        }
+                    }
                     _ => return Err(ColumnError::Unsupported),
                 };
                 (kind, syntax.length as u32)
@@ -132,39 +156,108 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let mut key = false;
         let mut nullable = true;
         let mut allow_null = false;
+        let mut default = None;
+        let mut autoincrement = false;
         for attribute in column.attributes {
             match attribute.kind() {
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
-                NodeKind::Collation if kind == ColumnKind::Utf8mb4 && native_collation(attribute.as_text()) => (),
+                NodeKind::AutoIncrement if !autoincrement => autoincrement = true,
+                NodeKind::ColumnDefault if default.is_none() => {
+                    default = Some(column_default(kind, size, attribute)?);
+                }
+                NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char)
+                    && native_collation(attribute.as_text()) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
         }
         explicit_nullable.push(allow_null);
-        columns.push(Column {
-            name: name.to_vec(), kind, size, key, nullable,
-        });
+        let mut definition = ColumnDefinition::for_create(
+            FIRST_USER_COLUMN_ID + columns.len() as i64,
+            name.to_vec(), kind, size, i64::from(key), nullable,
+        );
+        definition.storage.autoincrement = autoincrement;
+        if let Some(bytes) = default {
+            definition.storage.has_current_default = true;
+            definition.storage.has_original_default = true;
+            definition.storage.current_default = bytes.clone();
+            definition.storage.original_default = bytes;
+        }
+        columns.push(definition);
     }
     if let Some(name) = table_primary {
-        if columns.iter().any(|column| column.key) {
+        if columns.iter().any(|column| column.key_position != 0) {
             return Err(ColumnError::Unsupported);
         }
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
-            .ok_or(ColumnError::UnknownColumn)?.key = true;
+            .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key).count() != 1 {
+    if columns.iter().filter(|column| column.key_position != 0).count() != 1 {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
-        if column.key {
-            if explicit_null || !matches!(column.kind, ColumnKind::Signed(_)) {
+        if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
+            return Err(ColumnError::Unsupported);
+        }
+        if column.key_position != 0 {
+            if explicit_null || !matches!(column.data_type, ColumnKind::Signed(_)) {
                 return Err(ColumnError::Unsupported);
             }
             column.nullable = false;
         }
     }
     Ok(columns)
+}
+
+fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u8>, ColumnError> {
+    use parser::DefaultForm;
+
+    let syntax = parser::default_expression(attribute);
+    let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
+    if let ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char = kind {
+        if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
+            || !literal.charset.is_empty() || literal.concatenated
+        {
+            return Err(ColumnError::Unsupported);
+        }
+        let text = std::str::from_utf8(literal.text).map_err(|_| ColumnError::Unsupported)?;
+        if text.chars().count() > size as usize {
+            return Err(ColumnError::Unsupported);
+        }
+        return Ok(literal.text.to_vec());
+    }
+    let ColumnKind::Signed(width) = kind else {
+        return Err(ColumnError::Unsupported);
+    };
+    let text = match (syntax.form, literal.kind) {
+        (DefaultForm::Literal, LiteralKind::String)
+            if literal.charset.is_empty() && !literal.concatenated =>
+        {
+            std::str::from_utf8(literal.text)
+                .map_err(|_| ColumnError::Unsupported)?.trim_ascii().to_owned()
+        }
+        (DefaultForm::Literal | DefaultForm::Positive | DefaultForm::NegateValue
+            | DefaultForm::MinimumInteger, LiteralKind::Integer | LiteralKind::Unsigned) =>
+        {
+            let value = if literal.kind == LiteralKind::Integer {
+                i128::from(literal.integer as i64)
+            } else {
+                i128::from(literal.integer)
+            };
+            if matches!(syntax.form, DefaultForm::NegateValue | DefaultForm::MinimumInteger) {
+                (-value).to_string()
+            } else {
+                value.to_string()
+            }
+        }
+        _ => return Err(ColumnError::Unsupported),
+    };
+    let IntegerDefault::Signed(value) = decode_integer(IntegerType::Signed(width), text.as_bytes())
+        .map_err(|_| ColumnError::Unsupported)? else {
+            return Err(ColumnError::Unsupported);
+        };
+    Ok(value.to_string().into_bytes())
 }
 
 fn native_collation(name: &[u8]) -> bool {
@@ -175,6 +268,34 @@ fn native_collation(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn fixed_text_default_distinguishes_empty_string_from_no_default() {
+        let sql = b"CREATE TABLE labels (id INT PRIMARY KEY, c CHAR(120) DEFAULT '' NOT NULL, d CHAR(60))";
+        let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
+        assert!(columns[1].data_type == ColumnKind::Utf8mb4Char);
+        assert_eq!(columns[1].size, 120);
+        assert!(columns[1].storage.has_current_default);
+        assert!(columns[1].storage.current_default.is_empty());
+        assert!(!columns[2].storage.has_current_default);
+    }
+
+    #[test]
+    fn create_binds_integer_defaults_as_catalog_bytes() {
+        let sql = b"CREATE TABLE sbtest1 (id INTEGER NOT NULL, k INTEGER DEFAULT '0' NOT NULL, n TINYINT DEFAULT -128, PRIMARY KEY (id))";
+        let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
+        assert!(!columns[0].storage.has_current_default);
+        for (column, expected) in [(&columns[1], b"0".as_slice()), (&columns[2], b"-128".as_slice())] {
+            assert!(column.storage.has_original_default);
+            assert!(column.storage.has_current_default);
+            assert_eq!(column.storage.original_default, expected);
+            assert_eq!(column.storage.current_default, expected);
+        }
+    }
 
     #[test]
     fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
@@ -191,7 +312,7 @@ mod tests {
             let columns = bind_columns(ddl.elements)
                 .unwrap_or_else(|_| panic!("cannot bind {}", String::from_utf8_lossy(sql)));
             assert_eq!(columns.len(), 4);
-            assert!(columns[1].key && !columns[1].nullable);
+            assert!(columns[1].key_position == 1 && !columns[1].nullable);
         }
     }
 }

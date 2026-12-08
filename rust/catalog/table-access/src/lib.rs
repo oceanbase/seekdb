@@ -14,6 +14,7 @@
 
 //! Transactional reads and writes of internal tables.
 
+pub mod auto_increment;
 mod bridge;
 pub mod catalog;
 pub mod columns;
@@ -31,9 +32,6 @@ pub mod partitions;
 mod read;
 pub mod relations;
 pub mod schema_versions;
-pub mod table_create;
-mod database_create;
-pub mod publication;
 pub mod snapshot;
 pub mod tables;
 pub mod timezone;
@@ -128,13 +126,26 @@ pub struct LockedCell<'stmt> {
 
 /// Values explicitly supplied for a physical catalog tuple.
 #[derive(Clone, Copy, PartialEq)]
-enum FieldValue<'a> {
+pub enum FieldValue<'a> {
     Null,
     Integer(i64),
     Unsigned(u64),
     DecimalInteger(i64),
     TimestampMicros(i64),
     Bytes(&'a [u8]),
+}
+
+/// Physical catalog table and its published layout version.
+#[derive(Clone, Copy)]
+pub struct TableLayout {
+    pub table: CatalogTable,
+    pub version: i64,
+}
+
+impl From<TableLayout> for ffi::CatalogLayout {
+    fn from(layout: TableLayout) -> Self {
+        Self { table: layout.table as u64, version: layout.version }
+    }
 }
 
 impl<'a> From<(&'a str, FieldValue<'a>)> for ffi::WriteField<'a> {
@@ -216,6 +227,21 @@ impl Statement<'_> {
                 .as_mut()
                 .insert_tuple(table as u64, version, &fields),
         )
+    }
+
+    /// Insert a row into an explicit base table and its declared projections.
+    pub fn insert_catalog_fields(
+        &mut self, layouts: &[TableLayout], fields: &[(&str, FieldValue<'_>)],
+    ) -> Result<()> {
+        let layouts: Vec<_> = layouts.iter().copied().map(Into::into).collect();
+        let fields: Vec<_> = fields.iter().copied().map(Into::into).collect();
+        checked(self.engine.as_mut().insert_catalog_fields(&layouts, &fields))
+    }
+
+    /// Delete rows by an integer key prefix from explicitly supplied projections.
+    pub fn erase_catalog_prefix(&mut self, layouts: &[TableLayout], prefix: i64) -> Result<()> {
+        let layouts: Vec<_> = layouts.iter().copied().map(Into::into).collect();
+        checked(self.engine.as_mut().erase_catalog_prefix(&layouts, prefix))
     }
 
     /// Delete one tuple using its complete physical before image.

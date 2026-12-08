@@ -15,13 +15,15 @@
 use std::time::Duration;
 
 use sql_engine::{SessionValue, VariableAssignment, VariableProjection, VariableValue};
-use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error};
+use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
 use catalog_metadata::revision::{Revision, StoredValue};
 use crate::native_bridge::ffi::{
     NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult,
     NativeTextRow,
 };
+
+pub const MYSQL_COMPATIBILITY_VERSION: &[u8] = b"5.7.25";
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionVariables {
@@ -77,34 +79,10 @@ impl SessionOverrides {
                 let value = match override_value {
                     Some(value) => value,
                     None => {
-                        let mut visible = Revision::default();
-                        statement.scan_text_prefix(
-                            CatalogTable::SystemVariableHistory,
-                            name,
-                            &["name", "schema_version", "is_deleted", "value"],
-                            |row| {
-                                let stored_name = row.bytes(0)?.ok_or(Error::NullValue)?;
-                                let revision = row.integer(1)?.ok_or(Error::NullValue)?;
-                                if !name.eq_ignore_ascii_case(stored_name)
-                                    || revision < 0 || revision > version
-                                {
-                                    return Ok(());
-                                }
-                                let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
-                                let text = row.bytes(3)?;
-                                visible.observe(revision, || {
-                                    if deleted {
-                                        StoredValue::Deleted
-                                    } else {
-                                        text.and_then(|value| std::str::from_utf8(value).ok())
-                                            .and_then(|value| variable.parse_text(value).ok())
-                                            .map_or(StoredValue::Invalid, StoredValue::Value)
-                                    }
-                                });
-                                Ok(())
-                            },
-                        )?;
-                        match visible.value() {
+                        match system_variable_at(statement, version, name, |value| {
+                            std::str::from_utf8(value).ok()
+                                .and_then(|value| variable.parse_text(value).ok())
+                        })? {
                             Some(StoredValue::Value(value)) => value,
                             Some(StoredValue::Invalid) => return Err(Error::Unexpected),
                             None | Some(StoredValue::Deleted) => variable.read(variables),
@@ -198,6 +176,7 @@ pub(crate) enum VariableError {
     Unsupported,
     Unknown,
     Invalid,
+    Engine(i32),
 }
 
 impl SessionVariables {
@@ -216,16 +195,20 @@ impl SessionVariables {
     pub(crate) fn project(
         self,
         projections: Vec<VariableProjection<'_>>,
+        has_row: Option<bool>,
         mysql_port: impl Fn() -> u16,
     ) -> Result<NativeTextResult, VariableError> {
+        let has_row = has_row.ok_or(VariableError::Unsupported)?;
         let mut out = NativeTextResult::default();
         let mut row = NativeTextRow {
             cells: Vec::with_capacity(projections.len()),
         };
         for projection in projections {
-            let value = match projection.value.ok_or(VariableError::Unsupported)? {
-                SessionValue::MysqlPort => i64::from(mysql_port()),
-                SessionValue::Variable(name) => Variable::named(name)?.read(self),
+            let (bytes, kind, size) = match projection.value.ok_or(VariableError::Unsupported)? {
+                SessionValue::MysqlPort => integer_result(i64::from(mysql_port())),
+                SessionValue::Variable(name) => integer_result(Variable::named(name)?.read(self)),
+                SessionValue::Version => text_result(MYSQL_COMPATIBILITY_VERSION.to_vec()),
+                SessionValue::VersionComment => text_result(version_comment()?),
             };
             let name = projection.name.ok_or(VariableError::Invalid)?;
             out.columns.push(NativeTextColumn {
@@ -235,18 +218,70 @@ impl SessionVariables {
                     original_table: Vec::new(),
                     name: name.to_vec(),
                     original_name: Vec::new(),
-                    size: 20,
+                    size,
                     nullable: false,
                 },
-                kind: NativeColumnType::Signed64,
+                kind,
                 is_unsigned: false,
             });
             row.cells.push(NativeTextCell {
-                bytes: value.to_string().into_bytes(),
+                bytes,
                 is_null: false,
             });
         }
-        out.rows.push(row);
+        if has_row { out.rows.push(row); }
         Ok(out)
     }
+}
+
+fn integer_result(value: i64) -> (Vec<u8>, NativeColumnType, u32) {
+    (value.to_string().into_bytes(), NativeColumnType::Signed64, 20)
+}
+
+fn text_result(value: Vec<u8>) -> (Vec<u8>, NativeColumnType, u32) {
+    let size = u32::try_from(value.len()).unwrap_or(u32::MAX);
+    (value, NativeColumnType::Utf8mb4GeneralCi, size)
+}
+
+fn version_comment() -> Result<Vec<u8>, VariableError> {
+    read_transaction(|statement| {
+        let version = committed_schema_version(statement)?;
+        match system_variable_at(statement, version, b"version_comment", |value| Some(value.to_vec()))? {
+            Some(StoredValue::Value(value)) => Ok(value),
+            _ => Err(Error::Unexpected),
+        }
+    })
+    .map_err(|error| VariableError::Engine(error.code()))
+}
+
+pub(crate) fn system_variable_at<T>(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    name: &[u8],
+    decode: impl Fn(&[u8]) -> Option<T>,
+) -> Result<Option<StoredValue<T>>, Error> {
+    let mut visible = Revision::default();
+    statement.scan_text_prefix(
+        CatalogTable::SystemVariableHistory,
+        name,
+        &["name", "schema_version", "is_deleted", "value"],
+        |row| {
+            let stored_name = row.bytes(0)?.ok_or(Error::NullValue)?;
+            let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+            if !stored_name.eq_ignore_ascii_case(name) || revision < 0 || revision > version {
+                return Ok(());
+            }
+            let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+            let value = row.bytes(3)?;
+            visible.observe(revision, || {
+                if deleted {
+                    StoredValue::Deleted
+                } else {
+                    value.and_then(&decode).map_or(StoredValue::Invalid, StoredValue::Value)
+                }
+            });
+            Ok(())
+        },
+    )?;
+    Ok(visible.value())
 }

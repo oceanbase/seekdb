@@ -1012,6 +1012,9 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_timestamp_service_))) { SERVER_LOG(WARN, "mods_timestamp_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_timestamp_access_))) { SERVER_LOG(WARN, "mods_timestamp_access_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_trans_id_service_))) { SERVER_LOG(WARN, "mods_trans_id_service_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_catalog_object_id_log_))) {
+    SERVER_LOG(WARN, "catalog object ID service allocation failed", KR(ret));
+  }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_unique_id_service_))) { SERVER_LOG(WARN, "mods_unique_id_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_schema_runtime_service_))) { SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_memstore_freezer_))) { SERVER_LOG(WARN, "mods_memstore_freezer_ fail", KR(ret)); }
@@ -1088,6 +1091,7 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(tablet_autoincrement_admin, share::ObITabletAutoincrementAdmin);
     BIND_SERVICE(sql_proxy, common::ObMySQLProxy);
     BIND_SERVICE(trans_id_service, transaction::ObTransIDService);
+    BIND_SERVICE(catalog_object_id_log, transaction::CatalogObjectIdLog);
     BIND_SERVICE(tablet_runtime_meta_updater, observer::ObTabletRuntimeMetaUpdater);
     BIND_SERVICE(sstable_merge_info_mgr, storage::ObSSTableMergeInfoMgr);
     BIND_SERVICE(rb_mem_mgr, common::ObRbMemMgr);
@@ -1178,6 +1182,9 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObTimestampService::server_module_init(mods_timestamp_service_))) { SERVER_LOG(WARN, "mods_timestamp_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObTimestampAccess::server_module_init(mods_timestamp_access_))) { SERVER_LOG(WARN, "mods_timestamp_access_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObTransIDService::server_module_init(mods_trans_id_service_))) { SERVER_LOG(WARN, "mods_trans_id_service_ fail", KR(ret)); }
+  if (OB_SUCC(ret) && OB_FAIL(mods_catalog_object_id_log_->init())) {
+    SERVER_LOG(WARN, "catalog object ID service initialization failed", KR(ret));
+  }
   if (OB_SUCC(ret) && OB_FAIL(ObUniqueIDService::server_module_init(mods_unique_id_service_))) { SERVER_LOG(WARN, "mods_unique_id_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObSchemaRuntimeService::server_module_init(
       mods_schema_runtime_service_, schema_service_))) {
@@ -1371,6 +1378,7 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_memstore_freezer_);
   server_module_destroy_default(mods_schema_runtime_service_);
   server_module_destroy_default(mods_unique_id_service_);
+  server_module_destroy_default(mods_catalog_object_id_log_);
   server_module_destroy_default(mods_trans_id_service_);
   server_module_destroy_default(mods_timestamp_access_);
   server_module_destroy_default(mods_timestamp_service_);

@@ -24,6 +24,7 @@ logger = { workspace = true }
 number-parser = { workspace = true }
 config = { workspace = true }
 local = { workspace = true }
+id-allocator = { workspace = true }
 in-process = { workspace = true }
 fulltext = { workspace = true, features = ["cxx"] }
 fulltext-analysis = { workspace = true, features = ["cxx"] }

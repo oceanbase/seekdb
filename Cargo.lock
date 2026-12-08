@@ -253,6 +253,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
+name = "catalog"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "sql-types",
+ "table-access",
+ "transactions",
+]
+
+[[package]]
 name = "catalog-metadata"
 version = "0.1.0"
 dependencies = [
@@ -896,6 +906,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "id-allocator"
+version = "0.1.0"
+dependencies = [
+ "cxx",
 ]
 
 [[package]]
@@ -1815,6 +1832,7 @@ dependencies = [
  "fulltext-analysis",
  "fulltext-query",
  "http-client",
+ "id-allocator",
  "in-process",
  "json",
  "local",
@@ -2026,6 +2044,7 @@ dependencies = [
 name = "sql-session"
 version = "0.1.0"
 dependencies = [
+ "catalog",
  "catalog-metadata",
  "cxx",
  "executor",

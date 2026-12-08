@@ -157,6 +157,7 @@ int ObCheckpointExecutor::get_physical_restore_checkpoint_scn(SCN &checkpoint_sc
       // this checkpoint. Other handlers restore their state from SSTables.
       if (ObLogBaseType::TIMESTAMP_LOG_BASE_TYPE == i
           || ObLogBaseType::TRANS_ID_LOG_BASE_TYPE == i
+          || ObLogBaseType::CATALOG_OBJECT_ID_LOG_BASE_TYPE == i
           || OB_ISNULL(handlers_[i])) {
       } else {
         const SCN rec_scn = handlers_[i]->get_rec_scn();

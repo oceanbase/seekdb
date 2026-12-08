@@ -56,6 +56,7 @@ const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
+const MYSQL_TYPE_STRING: u32 = 254;
 const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
 
 pub(crate) enum NativeCommandAction {
@@ -243,7 +244,7 @@ fn dispatch(
                 } else {
                     reply.affected_rows
                 };
-                writer.ok(affected)?;
+                writer.query_ok(affected, connection.statement_insert_id(), connection.warning_count())?;
             } else {
                 reply_to_query(writer, rows)?;
             }
@@ -267,7 +268,14 @@ fn dispatch(
             let tail = body
                 .get(10..)
                 .ok_or_else(|| sql_error(Code::MalformedExecute))?;
-            execute_point(connection, writer, command.scalar0 as u32, tail)?;
+            let statement = command.scalar0 as u32;
+            if let Some(reply) = connection.execute_prepared_transaction(statement, tail) {
+                check_reply(reply)?;
+                writer.status = status_flags(connection);
+                writer.ok(0)?;
+            } else {
+                execute_point(connection, writer, statement, tail)?;
+            }
         }
         _ => return Err(sql_error(Code::Unsupported)),
     }
@@ -324,7 +332,7 @@ fn execute_point(
     };
     writer.status = status_flags(connection);
     writer.header(1)?;
-    writer.field(&point_field(column))?;
+    writer.field(&text_field(column))?;
     writer.eof()?;
     if row.found {
         writer.row(RowProtocol::Binary, &[cell(row.is_null, &row.payload)])?;
@@ -408,7 +416,7 @@ fn reply_to_query(writer: &mut PacketWriter<'_>, rows: NativeTextResult) -> Resu
 fn reply_to_prepare(
     writer: &mut PacketWriter<'_>,
     reply: Reply,
-    columns: &[NativePointColumn],
+    columns: &[NativeTextColumn],
 ) -> Result<(), CommandError> {
     let result_count = if columns.is_empty() {
         reply.count
@@ -429,7 +437,7 @@ fn reply_to_prepare(
     for _ in 0..reply.count {
         writer.field(&parameter)?;
     }
-    if writer.caps & CLIENT_DEPRECATE_EOF == 0 {
+    if reply.count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
     }
     if columns.is_empty() {
@@ -438,10 +446,10 @@ fn reply_to_prepare(
         }
     } else {
         for column in columns {
-            writer.field(&point_field(column))?;
+            writer.field(&text_field(column))?;
         }
     }
-    if writer.caps & CLIENT_DEPRECATE_EOF == 0 {
+    if result_count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
     }
     Ok(())
@@ -494,9 +502,10 @@ fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
         NativeColumnType::Signed32 => MYSQL_TYPE_LONG,
         NativeColumnType::Signed64 => MYSQL_TYPE_LONGLONG,
         NativeColumnType::Other => MYSQL_TYPE_NULL,
+        NativeColumnType::Utf8mb4CharGeneralCi => MYSQL_TYPE_STRING,
         _ => MYSQL_TYPE_VAR_STRING,
     };
-    if column.kind == NativeColumnType::Utf8mb4GeneralCi {
+    if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
     if column.kind != NativeColumnType::Varbinary {
@@ -580,13 +589,17 @@ impl PacketWriter<'_> {
     }
 
     fn ok(&mut self, affected_rows: u64) -> Result<(), CommandError> {
+        self.query_ok(affected_rows, 0, 0)
+    }
+
+    fn query_ok(&mut self, affected_rows: u64, insert_id: u64, warnings: u16) -> Result<(), CommandError> {
         let view = NioMysqlOkView {
             affected_rows,
-            last_insert_id: 0,
+            last_insert_id: insert_id,
             capability_flags: self.caps,
             behavior_flags: 0,
             status_flags: self.status,
-            warnings: 0,
+            warnings,
             reserved: 0,
             message: bytes(b""),
             changed_schema: bytes(b""),

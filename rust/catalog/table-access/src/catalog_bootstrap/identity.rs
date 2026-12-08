@@ -73,12 +73,6 @@ const DATABASES: [InitialDatabase; 6] = [
 
 pub(crate) const DATABASE_REVISION_COUNT: usize = 2 * DATABASES.len();
 
-pub(crate) fn initial_database_id_floor() -> i64 {
-    DATABASES
-        .iter()
-        .fold(0, |highest, database| highest.max(database.id))
-}
-
 struct IdentityLayout {
     current: (CatalogTable, i64),
     index: (CatalogTable, i64),
