@@ -37,7 +37,7 @@ impl Maintenance {
         instance: &Instance,
         history_floor: u64,
     ) -> Result<Option<MaintenanceReport>, Error> {
-        match self.maintain(instance, history_floor) {
+        let report = match self.maintain(instance, history_floor) {
             Err(
                 Error::Wal(wal::Error::ApplyPending)
                 | Error::Transaction(transaction::Error::EffectsPending)
@@ -49,7 +49,14 @@ impl Maintenance {
                 ))),
             ) => Ok(None),
             result => result,
-        }
+        }?;
+        // A quiet tablet can still hold obsolete physical versions while
+        // commits on other tablets keep the flush path busy.
+        instance
+            .tablets()
+            .compact_next_tablet(instance.engine(), ROW_BUDGET)
+            .map_err(Error::Tablet)?;
+        Ok(report)
     }
 
     fn maintain(
@@ -68,9 +75,6 @@ impl Maintenance {
         }
         let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
         if self.observed_lsn == Some(applied.curr_lsn) {
-            tablets
-                .compact_next_tablet(engine, ROW_BUDGET)
-                .map_err(Error::Tablet)?;
             let report = if eviction.is_empty() {
                 None
             } else {
@@ -157,6 +161,87 @@ impl Maintenance {
 mod tests {
     use super::*;
     use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn ongoing_commits_do_not_starve_physical_history_compaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let busy = instance.create_table("incoming", b"schema").unwrap();
+            let engine = instance.engine();
+            let mut maintenance = Maintenance::default();
+            let mut write = |tablet, value| {
+                let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                let statement = engine.begin_statement(&tx).unwrap();
+                engine
+                    .write_statement_batch(
+                        &tx,
+                        &statement,
+                        tablet,
+                        &[Mutation::put(b"key", &[value])],
+                    )
+                    .unwrap();
+                engine.end_statement(&tx, &statement, false).unwrap();
+                let version = engine.commit(&tx).unwrap();
+                maintenance.tick(&instance, version).unwrap();
+            };
+            write(tablet, 1);
+            let old = engine.snapshot(None).unwrap();
+            for value in 2..=5 {
+                write(tablet, value);
+            }
+            let reader = instance.tablets().pin_read(tablet, &old).unwrap();
+            assert_eq!(
+                &*reader.get_many(&[b"key"]).unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .value,
+                &[1]
+            );
+            drop(reader);
+            drop(old);
+            instance
+                .tablets()
+                .resume_reclamation(engine, tablet, Instant::now() + Duration::from_secs(10))
+                .unwrap();
+            assert!(!engine.tablets_for_freeze(0).unwrap().contains(&tablet));
+            for value in 6..=9 {
+                write(busy, value);
+            }
+            assert!(
+                instance
+                    .tablets()
+                    .pin(tablet)
+                    .unwrap()
+                    .versions()
+                    .unwrap()
+                    .count()
+                    <= 2
+            );
+            tablet
+        };
+        let instance = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let reader = instance.tablets().pin_read(tablet, &snapshot).unwrap();
+        assert_eq!(
+            &*reader.get_many(&[b"key"]).unwrap()[0]
+                .as_ref()
+                .unwrap()
+                .value,
+            &[5]
+        );
+        assert!(
+            instance
+                .tablets()
+                .pin(tablet)
+                .unwrap()
+                .versions()
+                .unwrap()
+                .count()
+                <= 2
+        );
+    }
 
     #[test]
     fn retirement_must_be_in_the_selected_checkpoint_before_physically_reclaiming() {
