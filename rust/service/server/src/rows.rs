@@ -30,11 +30,11 @@ use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
-use tablet_storage::{TabletRead, TabletScan};
-use transaction::{Mutation, ScanRange, Snapshot, TabletId, Transaction};
+use tablet_storage::TabletScan;
+use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::Instance;
+use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
 
 const BOUNDS: sql_engine::StackBounds = sql_engine::StackBounds {
     low: 0,
@@ -424,8 +424,7 @@ impl ReadCatalog for Access<'_> {
 
 pub(crate) struct PinnedTable {
     table: Table,
-    read: TabletRead,
-    indexes: Vec<(TabletId, TabletRead)>,
+    rows: PinnedRows,
 }
 
 impl PinnedTable {
@@ -444,7 +443,8 @@ impl PinnedTable {
             .as_ref()
             .map_or(Unbounded, |key| Included(key.as_slice()));
         let rows = self
-            .read
+            .rows
+            .table
             .scan(ScanRange {
                 lower,
                 upper,
@@ -516,27 +516,13 @@ impl StatementReader for Access<'_> {
     const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
 
     fn prepare(&mut self, table: &Table) -> Result<PinnedTable, QueryError> {
-        let read = self
+        let rows = self
             .instance
-            .tablets()
-            .pin_read(table.tablet, &self.snapshot)
-            .map_err(QueryError::tablet)?;
-        let indexes = table
-            .indexes
-            .iter()
-            .map(|index| {
-                let read = self
-                    .instance
-                    .tablets()
-                    .pin_read(index.tablet, &self.snapshot)
-                    .map_err(QueryError::tablet)?;
-                Ok((index.tablet, read))
-            })
-            .collect::<Result<_, QueryError>>()?;
+            .pin_table(&self.snapshot, table.tablet, &table.indexes)
+            .map_err(QueryError::storage)?;
         Ok(PinnedTable {
             table: table.clone(),
-            read,
-            indexes,
+            rows,
         })
     }
 
@@ -561,6 +547,7 @@ impl StatementReader for Access<'_> {
             return Err(QueryError::Unsupported);
         };
         let (_, index) = table
+            .rows
             .indexes
             .iter()
             .find(|(id, _)| id == index)
@@ -669,63 +656,26 @@ pub(crate) struct Writer<'a> {
     pub statement: &'a transaction::Statement,
 }
 
-impl Writer<'_> {
-    fn indexes(
-        &self,
-        table: &Table,
-        primary: &[u8],
-        before: Option<&[Value]>,
-        after: Option<&[Value]>,
-    ) -> Result<(), QueryError> {
-        let engine = self.instance.engine();
-        for index in &table.indexes {
-            let old = before
-                .map(|row| table.index_key(index.column, index.unique, primary, row))
-                .transpose()?
-                .flatten();
-            let new = after
-                .map(|row| table.index_key(index.column, index.unique, primary, row))
-                .transpose()?
-                .flatten();
-            if old == new {
-                continue;
-            }
-            if let Some(key) = &old {
-                engine
-                    .write_statement_batch(
-                        self.tx,
-                        self.statement,
-                        index.tablet,
-                        &[Mutation::delete_row(key, Some(key), primary)],
-                    )
-                    .map_err(QueryError::Transaction)?;
-            }
-            if let Some(key) = &new {
-                if index.unique {
-                    self.instance
-                        .tablets()
-                        .insert_batch(
-                            engine,
-                            self.tx,
-                            self.statement,
-                            index.tablet.into(),
-                            &[Mutation::insert(key, primary)],
-                        )
-                        .map_err(QueryError::tablet)?;
-                } else {
-                    engine
-                        .write_statement_batch(
-                            self.tx,
-                            self.statement,
-                            index.tablet,
-                            &[Mutation::put(key, primary)],
-                        )
-                        .map_err(QueryError::Transaction)?;
-                }
-            }
-        }
-        Ok(())
+impl From<engine_runtime::Error> for QueryError {
+    fn from(error: engine_runtime::Error) -> Self {
+        Self::storage(error)
     }
+}
+
+fn index_keys<'a>(
+    table: &'a Table,
+    primary: &'a [u8],
+    before: Option<&'a [Value]>,
+    after: Option<&'a [Value]>,
+) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
+    table.indexes.iter().map(move |index| {
+        let encode = |row| table.index_key(index.column, index.unique, primary, row);
+        Ok(IndexKeys {
+            index,
+            before: before.map(encode).transpose()?.flatten(),
+            after: after.map(encode).transpose()?.flatten(),
+        })
+    })
 }
 
 impl StatementWriter for Writer<'_> {
@@ -756,32 +706,31 @@ impl StatementWriter for Writer<'_> {
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
         let key = row_key(row)?;
         let value = storage.table.encode(row)?;
-        self.instance
-            .tablets()
-            .insert_batch(
-                self.instance.engine(),
-                self.tx,
-                self.statement,
-                storage.table.write_target,
-                &[Mutation::insert(&key, &value)],
-            )
-            .map_err(QueryError::tablet)?;
-        self.indexes(&storage.table, &key, None, Some(row))
+        self.instance.write_row(
+            self.tx,
+            self.statement,
+            storage.table.write_target,
+            RowWrite::Insert {
+                key: &key,
+                value: &value,
+            },
+            index_keys(&storage.table, &key, None, Some(row)),
+        )
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
         let key = row_key(row)?;
         let old = storage.table.encode(row)?;
-        self.instance
-            .engine()
-            .write_statement_batch(
-                self.tx,
-                self.statement,
-                storage.table.write_target,
-                &[Mutation::delete_row(&key, Some(&key), &old)],
-            )
-            .map_err(QueryError::Transaction)?;
-        self.indexes(&storage.table, &key, Some(row), None)
+        self.instance.write_row(
+            self.tx,
+            self.statement,
+            storage.table.write_target,
+            RowWrite::Delete {
+                key: &key,
+                before: &old,
+            },
+            index_keys(&storage.table, &key, Some(row), None),
+        )
     }
 
     fn update(
@@ -794,15 +743,16 @@ impl StatementWriter for Writer<'_> {
         let key = row_key(before)?;
         let old = storage.table.encode(before)?;
         let new = storage.table.encode(after)?;
-        self.instance
-            .engine()
-            .write_statement_batch(
-                self.tx,
-                self.statement,
-                storage.table.write_target,
-                &[Mutation::update(&key, &new, &old)],
-            )
-            .map_err(QueryError::Transaction)?;
-        self.indexes(&storage.table, &key, Some(before), Some(after))
+        self.instance.write_row(
+            self.tx,
+            self.statement,
+            storage.table.write_target,
+            RowWrite::Update {
+                key: &key,
+                before: &old,
+                after: &new,
+            },
+            index_keys(&storage.table, &key, Some(before), Some(after)),
+        )
     }
 }
