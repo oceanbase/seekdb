@@ -13,3 +13,11 @@ engine-runtime = { workspace = true }
 mysql-wire = { workspace = true, features = ["native-password"] }
 sql-engine = { workspace = true }
 transaction = { workspace = true }
+catalog-metadata = { workspace = true }
+executor = { workspace = true }
+fulltext = { workspace = true }
+physical-plan = { workspace = true }
+row-data = { workspace = true }
+scalar = { workspace = true }
+sql-types = { workspace = true }
+tablet-storage = { workspace = true }

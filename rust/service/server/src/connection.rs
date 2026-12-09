@@ -16,9 +16,10 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::session::Session;
+use crate::session::{Reply, Session};
 use engine_runtime::Instance;
 use mysql_wire::{capability as caps, handshake, login, native_password, packet};
+use row_data::Value;
 
 const CAPABILITIES: u32 = caps::CLIENT_PROTOCOL_41
     | caps::CLIENT_TRANSACTIONS
@@ -68,7 +69,12 @@ pub(crate) fn serve(
             Some((&1, [])) => return Ok(()),
             Some((&14, [])) => send_ok(&mut stream, 1, session.status())?,
             Some((&3, query)) => match session.query(query) {
-                Ok(()) => send_ok(&mut stream, 1, session.status())?,
+                Ok(Reply::Ok(affected)) => {
+                    send_affected(&mut stream, 1, session.status(), affected)?
+                }
+                Ok(Reply::Rows(columns, rows)) => {
+                    send_rows(&mut stream, session.status(), columns, rows)?
+                }
                 Err(error) => error.send(&mut stream)?,
             },
             _ => send_error(&mut stream, 1, 1047, b"08S01", b"Unknown command")?,
@@ -97,6 +103,12 @@ fn read_packet(stream: &mut TcpStream, sequence: u8, body: &mut Vec<u8>) -> io::
 }
 
 fn send_packet(stream: &mut TcpStream, sequence: u8, payload: &[u8]) -> io::Result<()> {
+    if payload.len() >= packet::MAX_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response packet too large",
+        ));
+    }
     let mut bytes = Vec::with_capacity(packet::HEADER_SIZE + payload.len());
     packet::write_header(&mut bytes, payload.len(), sequence);
     bytes.extend_from_slice(payload);
@@ -121,4 +133,106 @@ pub(crate) fn send_error(
     payload.extend_from_slice(state);
     payload.extend_from_slice(message);
     send_packet(stream, sequence, &payload)
+}
+
+fn lenenc(out: &mut Vec<u8>, value: u64) {
+    match value {
+        0..=250 => out.push(value as u8),
+        251..=0xffff => {
+            out.push(0xfc);
+            out.extend_from_slice(&(value as u16).to_le_bytes());
+        }
+        0x10000..=0xffffff => {
+            out.push(0xfd);
+            out.extend_from_slice(&value.to_le_bytes()[..3]);
+        }
+        _ => {
+            out.push(0xfe);
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+}
+
+fn field_bytes(out: &mut Vec<u8>, value: &[u8]) {
+    lenenc(out, value.len() as u64);
+    out.extend_from_slice(value);
+}
+
+fn send_affected(
+    stream: &mut TcpStream,
+    sequence: u8,
+    status: u16,
+    affected: u64,
+) -> io::Result<()> {
+    let mut body = vec![0];
+    lenenc(&mut body, affected);
+    body.push(0);
+    body.extend_from_slice(&status.to_le_bytes());
+    body.extend_from_slice(&[0, 0]);
+    send_packet(stream, sequence, &body)
+}
+
+fn send_rows(
+    stream: &mut TcpStream,
+    status: u16,
+    columns: Vec<sql_engine::SelectColumn>,
+    rows: Vec<Vec<Value>>,
+) -> io::Result<()> {
+    let mut sequence = 1_u8;
+    let mut send = |payload: &[u8]| {
+        let result = send_packet(stream, sequence, payload);
+        sequence = sequence.wrapping_add(1);
+        result
+    };
+    let mut payload = Vec::new();
+    lenenc(&mut payload, columns.len() as u64);
+    send(&payload)?;
+    for column in columns {
+        payload.clear();
+        for value in [
+            b"def".as_slice(),
+            &column.database,
+            &column.table,
+            &column.original_table,
+            &column.name,
+            &column.original_name,
+        ] {
+            field_bytes(&mut payload, value);
+        }
+        let (charset, size, ty, flags) = match column.descriptor.ty {
+            sql_types::SqlType::Integer(kind) => {
+                let unsigned = matches!(kind, sql_types::IntegerType::Unsigned(_));
+                (63_u16, 20_u32, 8_u8, u16::from(unsigned) << 5)
+            }
+            sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
+                (45, ty.max_chars.saturating_mul(4), 253, 0)
+            }
+            _ => (45, 1024, 253, 0),
+        };
+        let flags = flags | u16::from(!column.descriptor.nullable);
+        payload.push(0x0c);
+        payload.extend_from_slice(&charset.to_le_bytes());
+        payload.extend_from_slice(&size.to_le_bytes());
+        payload.push(ty);
+        payload.extend_from_slice(&flags.to_le_bytes());
+        payload.extend_from_slice(&[0, 0, 0]);
+        send(&payload)?;
+    }
+    let [lo, hi] = status.to_le_bytes();
+    let eof = [0xfe, 0, 0, lo, hi];
+    send(&eof)?;
+    for row in rows {
+        payload.clear();
+        for value in row {
+            match value {
+                Value::Null => payload.push(0xfb),
+                Value::Signed(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
+                Value::Unsigned(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
+                Value::Text(value, _) | Value::Binary(value) => field_bytes(&mut payload, &value),
+                _ => return Err(io::Error::other("unsupported result cell")),
+            }
+        }
+        send(&payload)?;
+    }
+    send(&eof)
 }

@@ -1953,9 +1953,17 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "catalog-metadata",
  "engine-runtime",
+ "executor",
+ "fulltext",
  "mysql-wire",
+ "physical-plan",
+ "row-data",
+ "scalar",
  "sql-engine",
+ "sql-types",
+ "tablet-storage",
  "transaction",
 ]
 

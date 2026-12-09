@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod connection;
+mod rows;
 mod session;
 
 use std::env;
