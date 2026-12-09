@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 OceanBase. SPDX-License-Identifier: Apache-2.0
-"""Generate configuration storage, CXX declarations and C++ checker dispatch."""
+"""Generate the Rust configuration registry."""
 
 import argparse
 from pathlib import Path
@@ -73,14 +73,8 @@ def catalog(parameters):
         for field in FIELDS) + " },\n" for p in parameters)
 
 
-def generate_bridge(parameters, internal_state):
-    code = [PRELUDE, FUNCTIONS, CALLBACKS]
-    for p in parameters:
-        name, kind = p["name"], p["type"]
-        code.append(f"        fn {name}() -> {TYPES[kind]};\n")
-        if kind == "MOMENT":
-            code.append(f"        fn {name}_parts() -> MomentTime;\n")
-    code.append("    }\n}\n")
+def generate_registry(parameters, internal_state):
+    code = [PRELUDE]
     for p in parameters:
         name, kind = p["name"], p["type"]
         storage, ty = name.upper(), TYPES[kind]
@@ -104,7 +98,7 @@ def generate_bridge(parameters, internal_state):
             code.append(f"static {storage}: {atomic} = {atomic}::new({default});\n"
                         f"pub fn {name}() -> {ty} {{ {value} }}\n")
         if kind == "MOMENT":
-            code.append(f"pub fn {name}_parts() -> bridge::MomentTime {{ parse_moment_parts(&{name}()) }}\n")
+            code.append(f"pub fn {name}_parts() -> MomentTime {{ parse_moment_parts(&{name}()) }}\n")
     code += ["pub static CATALOG: &[ParameterMeta] = &[\n", catalog(parameters),
              "];\npub fn find(name: &str) -> Option<&'static ParameterMeta> {\n"
              "CATALOG.iter().find(|parameter| parameter.name.eq_ignore_ascii_case(name))\n}\n",
@@ -128,28 +122,16 @@ def generate_bridge(parameters, internal_state):
     return "".join(code)
 
 
-def generate_checkers(parameters):
-    code = [CHECKERS]
-    for p in parameters:
-        checker = p["checker"]
-        if checker and not checker.startswith("rust:"):
-            if "::" not in checker:
-                checker = "common::" + checker
-            code.append(f"  if (0 == key.case_compare({quoted(p['name'])})) {{ {checker} checker; return checker.check(value); }}\n")
-    return "".join(code) + "  return true;\n}\n}} // namespace oceanbase::config\n"
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("parameters", "internal-state", "rust-output", "checkers-output"):
+    for name in ("parameters", "internal-state", "rust-output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--default-log-level", choices=("OB_LOG_LEVEL_ERROR", "OB_LOG_LEVEL_DBA_WARN"),
                         default="OB_LOG_LEVEL_ERROR")
     args = parser.parse_args()
     declared = parameters(args.parameters, args.default_log_level)
     state = parameters(args.internal_state, args.default_log_level)
-    args.rust_output.write_text(generate_bridge(declared, state), encoding="utf-8")
-    args.checkers_output.write_text(generate_checkers(declared), encoding="utf-8")
+    args.rust_output.write_text(generate_registry(declared, state), encoding="utf-8")
 
 
 PRELUDE = '''use std::sync::{OnceLock, RwLock};
@@ -164,77 +146,30 @@ pub edit_level: &'static str,
 pub description: &'static str,
 pub checker: &'static str,
 }
-#[cxx::bridge(namespace = "oceanbase::config")]
-pub(crate) mod bridge {
-struct MomentTime {
-disabled: bool,
-hour: u8,
-minute: u8,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MomentTime {
+pub disabled: bool,
+pub hour: u8,
+pub minute: u8,
 }
-enum VectorTaskWindow {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorTaskWindow {
 Inactive,
 Active,
 Invalid,
 ClockUnavailable,
 }
-struct ParameterRow {
-name: String,
-data_type: String,
-value: String,
-info: String,
-section: String,
-scope: String,
-source: String,
-edit_level: String,
-default_value: String,
+pub struct ParameterRow {
+pub name: String,
+pub data_type: String,
+pub value: String,
+pub info: String,
+pub section: String,
+pub scope: String,
+pub source: String,
+pub edit_level: String,
+pub default_value: String,
 }
-struct Status {
-ok: bool,
-commit_uncertain: bool,
-message: String,
-}
-struct RoleStateRecord {
-active: u8,
-pending: u8,
-status: u8,
-cutover_scn: u64,
-}
-unsafe extern "C++" {
-include!("rust/runtime/config/include/check_callback.h");
-include!("rust/local.h");
-#[namespace = "oceanbase::local"]
-type Store = local::Store;
-type CheckCallback;
-fn check(self: &CheckCallback) -> i32;
-}
-extern "Rust" {
-'''
-
-FUNCTIONS = '''        fn parameter_count() -> usize;
-        fn parameter_row(index: usize) -> ParameterRow;
-        fn parameter_exists(name: &str) -> bool;
-        fn parameter_readonly(name: &str) -> bool;
-        fn parameter_default(name: &str) -> String;
-        fn parameter_valid(name: &str, value: &str) -> bool;
-        fn generation() -> i64;
-        fn server_create_time() -> i64;
-        fn server_role_info() -> String;
-        fn read_server_role_state() -> RoleStateRecord;
-        fn vector_task_window() -> VectorTaskWindow;
-'''
-
-CALLBACKS = '''        #[cxx_name = "load_active"]
-fn load_active_status(store: &Store, startup: bool) -> Status;
-#[cxx_name = "save_bootstrap"]
-fn save_bootstrap_status(store: &Store) -> Status;
-#[cxx_name = "bootstrap_set"]
-fn bootstrap_set_status(name: &CxxString, value: &CxxString) -> Status;
-#[cxx_name = "update_internal_state"]
-fn update_internal_state_status(store: &Store, name: &CxxString, value: &CxxString) -> Status;
-#[cxx_name = "update_server_role_state"]
-fn update_server_role_state_status(store: &Store, value: RoleStateRecord) -> Status;
-#[cxx_name = "update_checked"]
-fn update_checked_status(store: &Store, name: &CxxString, value: &CxxString, reset: bool, callback: &CheckCallback) -> Status;
 '''
 
 QUERIES = '''pub fn parameter_count() -> usize { CATALOG.len() }
@@ -242,7 +177,7 @@ pub fn parameter_exists(name: &str) -> bool { find(name).is_some() }
 pub fn parameter_readonly(name: &str) -> bool { find(name).is_some_and(|meta| meta.edit_level == "READONLY") }
 pub fn parameter_default(name: &str) -> String { find(name).map(|meta| meta.default.to_owned()).unwrap_or_default() }
 pub fn parameter_valid(name: &str, value: &str) -> bool { validate(name, value).is_ok() }
-pub fn parameter_row(index: usize) -> bridge::ParameterRow {
+pub fn parameter_row(index: usize) -> ParameterRow {
 let meta = &CATALOG[index];
 let data_type = match meta.kind {
 "INT" | "INT_WITH_CHECKER" => "INT",
@@ -254,7 +189,7 @@ let data_type = match meta.kind {
 "MODE" => "MODE",
 _ => "STRING",
 };
-bridge::ParameterRow {
+ParameterRow {
 name: meta.name.to_owned(),
 data_type: data_type.to_owned(),
 value: effective_value(meta.name).expect("catalogued parameter"),
@@ -266,16 +201,6 @@ edit_level: meta.edit_level.to_owned(),
 default_value: meta.default.to_owned(),
 }
 }
-'''
-
-CHECKERS = '''// Generated from the Rust instance parameter catalog.
-#pragma once
-#include "share/config/ob_config_helper.h"
-#include "lib/string/ob_string.h"
-namespace oceanbase { namespace config {
-inline bool check_parameter(const char *name, const char *value) {
-if (nullptr == name || nullptr == value) return false;
-const common::ObString key = common::ObString::make_string(name);
 '''
 
 if __name__ == "__main__":

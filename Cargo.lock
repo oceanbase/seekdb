@@ -129,6 +129,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "config"
+version = "0.1.0"
+dependencies = [
+ "kv",
+ "libc",
+]
+
+[[package]]
 name = "cxx"
 version = "1.0.202"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -415,6 +423,14 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "local"
+version = "0.1.0"
+dependencies = [
+ "file-io",
+ "kv",
+]
 
 [[package]]
 name = "log"
@@ -990,6 +1006,15 @@ name = "sql-types"
 version = "0.1.0"
 dependencies = [
  "sql-decimal",
+]
+
+[[package]]
+name = "storage-io"
+version = "0.1.0"
+dependencies = [
+ "file-io",
+ "libc",
+ "tokio",
 ]
 
 [[package]]

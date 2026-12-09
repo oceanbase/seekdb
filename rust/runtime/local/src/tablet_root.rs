@@ -16,19 +16,19 @@
 use crate::records::{self, Cell, Error, Result, Schema};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Block = 0,
     EmptyShell = 1,
     Descriptor = 4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Owner {
+pub enum Owner {
     Legacy,
     Rust,
 }
 
-pub(crate) struct Root {
+pub struct Root {
     pub id: u64,
     pub kind: Kind,
     pub owner: Owner,
@@ -72,7 +72,7 @@ fn decode(schema: &Schema, actual_key: &[u8], bytes: &[u8]) -> Result<Root> {
     Ok(Root { id, kind, owner, bytes })
 }
 
-pub(crate) fn publish(
+pub fn publish(
     store: &kv::Store,
     schema: &Schema,
     id: u64,
@@ -112,7 +112,7 @@ pub(crate) fn publish(
     Ok(())
 }
 
-pub(crate) fn remove(store: &kv::Store, schema: &Schema, id: u64) -> Result<()> {
+pub fn remove(store: &kv::Store, schema: &Schema, id: u64) -> Result<()> {
     let key = key(schema, id)?;
     let mut write = store.begin()?;
     write.delete(&key)?;
@@ -120,7 +120,7 @@ pub(crate) fn remove(store: &kv::Store, schema: &Schema, id: u64) -> Result<()> 
     Ok(())
 }
 
-pub(crate) fn get(store: &kv::Store, schema: &Schema, id: u64) -> Result<Option<Root>> {
+pub fn get(store: &kv::Store, schema: &Schema, id: u64) -> Result<Option<Root>> {
     let key = key(schema, id)?;
     store
         .get(&key)?
@@ -129,7 +129,7 @@ pub(crate) fn get(store: &kv::Store, schema: &Schema, id: u64) -> Result<Option<
 }
 
 /// Keep one metadata snapshot pinned for the complete startup enumeration.
-pub(crate) fn visit(
+pub fn visit(
     store: &kv::Store,
     schema: &Schema,
     mut visitor: impl FnMut(Root) -> bool,

@@ -1,23 +1,17 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("//rust/storage/storage-io:features.bzl", "FEATURES")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(
-    ["src/bridge.rs", "include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h", "features.bzl"],
-    visibility = ["//rust:__pkg__"],
-)
+exports_files(["features.bzl"], visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "storage_io",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
-    edition = crate_edition(),
-    version = "0.1.0",
-    crate_features = select(FEATURES),
-    deps = all_crate_deps(normal = True) + ["//rust/storage/file-io:file_io_with_cxx", "//rust/runtime/local"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(),
-    tags = ["no-remote"],
+    edition = "2021",
+    crate_features = select({
+        "//bazel:storage_io_ownership_test_support_enabled": ["ownership-test-support"],
+        "//conditions:default": [],
+    }),
+    deps = ["//rust/storage/file-io:file_io", "@rust_crates//:tokio"],
 )

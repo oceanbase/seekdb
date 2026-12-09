@@ -29,13 +29,6 @@ MODULES = {
     },
     "fulltext-query": {"package": "//rust/retrieval/fulltext-query", "bridge": "src/bridge.rs"},
     "file-io": {"package": "//rust/storage/file-io", "bridge": "src/bridge.rs", "features": IO_FEATURES},
-    "storage-io": {
-        "package": "//rust/storage/storage-io",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h"],
-        "deps": [":file_io_headers", ":local_headers"],
-        "features": IO_FEATURES,
-    },
     "tmp-file": {"package": "//rust/storage/tmp-file", "bridge": "src/bridge.rs"},
     "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
     "fulltext-analysis": {
@@ -61,19 +54,6 @@ MODULES = {
         "headers": ["include/service.h"],
         "exclude_platforms": ["emscripten"],
     },
-    "local": {
-        "package": "//rust/runtime/local",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/callbacks.h"],
-        "deps": [":file_io_headers"],
-    },
-    "config": {
-        "package": "//rust/runtime/config",
-        "bridge": "generated_config.rs",
-        "headers": ["include/check_callback.h", "config_checkers.h"],
-        "deps": [":local_headers"],
-    },
-    "startup-config": {"package": "//rust/runtime/config", "bridge": "src/startup_bridge.rs"},
     "id-allocator": {
         "package": "//rust/runtime/id-allocator",
         "bridge": "src/bridge.rs",

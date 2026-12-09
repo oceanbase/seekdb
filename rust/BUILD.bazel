@@ -19,8 +19,7 @@ package(default_visibility = ["//visibility:private"])
 
 rust_modules(
     modules = MODULES,
-    retired_modules = ["wal", "transaction", "tablet_storage"],
-    generated_headers = ["//rust/runtime/config:config_checkers.h"],
+    retired_modules = ["wal", "transaction", "tablet_storage", "storage_io", "local", "config", "startup_config"],
 )
 
 filegroup(

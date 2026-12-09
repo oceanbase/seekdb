@@ -21,12 +21,6 @@ pub use named::{NamedOpenedFile, NamedOwner, NamedSnapshot, OwnerPhase};
 mod drop_witness;
 #[cfg(any(test, feature = "ownership-test-support"))]
 pub use drop_witness::DropWitness;
-#[cfg(feature = "cxx")]
-mod bridge;
-#[cfg(feature = "cxx")]
-pub use bridge::{ffi, new_service_handle, RequestOptions, SchemaMaintenanceWorker, SchemaRefreshRequests, ServiceHandle, StandbyLogPoll};
-#[cfg(feature = "cxx")]
-mod file_session;
 mod header;
 mod service;
 mod startup_capacity;

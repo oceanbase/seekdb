@@ -8,6 +8,7 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
-file-io = { workspace = true, features = ["cxx"] }
 kv = { workspace = true }
-cxx = "1"
+
+[dev-dependencies]
+file-io = { workspace = true }

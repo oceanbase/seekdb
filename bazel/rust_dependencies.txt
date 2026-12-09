@@ -48,7 +48,8 @@ catalog-metadata: sql-types
 engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
-tablet-storage: dev/wal file-io kv transaction
+storage-io: file-io
+tablet-storage: dev/wal kv transaction
 
 # Transactions (rust/transaction)
 transaction: wal
@@ -61,6 +62,8 @@ fulltext: fulltext-query
 fulltext-query:
 
 # Runtime (rust/runtime)
+config: kv
+local: dev/file-io kv
 
 # Services (rust/service)
 mysql-wire:

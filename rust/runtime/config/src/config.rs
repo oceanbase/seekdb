@@ -14,10 +14,6 @@
 
 include!(env!("CONFIG_RS"));
 
-use crate::bridge::{
-    bootstrap_set_status, load_active_status, save_bootstrap_status, update_checked_status,
-    update_internal_state_status, update_server_role_state_status,
-};
 use crate::role_state::RoleState;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -48,10 +44,6 @@ pub fn server_role_state() -> Option<RoleState> {
 
 fn publish_role_state(state: Option<RoleState>) {
     *SERVER_ROLE_INFO.write().expect("role state lock poisoned") = state;
-}
-
-fn read_server_role_state() -> bridge::RoleStateRecord {
-    crate::bridge::role_state_record(server_role_state())
 }
 
 fn configured() -> &'static Mutex<BTreeMap<String, String>> {
@@ -277,8 +269,7 @@ fn parse_vector_task_window(value: &str) -> Result<Option<std::ops::RangeInclusi
     Ok(Some(begin..=end))
 }
 
-fn vector_task_window() -> bridge::VectorTaskWindow {
-    use bridge::VectorTaskWindow;
+pub fn vector_task_window() -> VectorTaskWindow {
     match parse_vector_task_window(&vector_index_optimize_duty_time()) {
         Ok(Some(window)) => match crate::clock::local_seconds_since_midnight() {
             Some(current) if window.contains(&current) => VectorTaskWindow::Active,
@@ -636,16 +627,16 @@ pub fn snapshot(names: &[&str]) -> Result<Vec<String>, crate::Error> {
         .collect()
 }
 
-fn parse_moment_parts(value: &str) -> bridge::MomentTime {
+fn parse_moment_parts(value: &str) -> MomentTime {
     if value.eq_ignore_ascii_case("disable") {
-        bridge::MomentTime {
+        MomentTime {
             disabled: true,
             hour: 0,
             minute: 0,
         }
     } else {
         let (hour, minute) = value.split_once(':').expect("validated moment");
-        bridge::MomentTime {
+        MomentTime {
             disabled: false,
             hour: hour.parse().expect("validated hour"),
             minute: minute.parse().expect("validated minute"),

@@ -73,35 +73,3 @@ fn prepare_redo_directory(redo_dir: &Path) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
-
-#[cfg(feature = "cxx")]
-pub(crate) fn probe_startup_layout(
-    data_file: &[u8],
-    redo_dir: &[u8],
-) -> crate::ffi::StartupLayoutProbe {
-    use crate::ffi::{StartupLayoutMode, StartupLayoutProbe};
-    use file_io::bridge::legacy_path;
-
-    let result = legacy_path(data_file).and_then(|data_file| {
-        let redo_dir = legacy_path(redo_dir)?;
-        inspect_startup_layout(&data_file, &redo_dir)
-    });
-    match result {
-        Ok(layout) => StartupLayoutProbe {
-            mode: match layout.mode {
-                StartupMode::Initialize => StartupLayoutMode::Initialize,
-                StartupMode::Recover => StartupLayoutMode::Recover,
-                StartupMode::Inconsistent => StartupLayoutMode::Inconsistent,
-            },
-            data_file_exists: layout.data_file_exists,
-            redo_empty: layout.redo_empty,
-            message: String::new(),
-        },
-        Err(error) => StartupLayoutProbe {
-            mode: StartupLayoutMode::IoFailure,
-            data_file_exists: false,
-            redo_empty: false,
-            message: error.to_string(),
-        },
-    }
-}

@@ -15,12 +15,10 @@
 use std::cell::Cell;
 use std::sync::Mutex;
 
-mod bridge;
 mod clock;
 pub mod config;
 pub mod role_state;
 pub mod startup;
-mod startup_bridge;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {

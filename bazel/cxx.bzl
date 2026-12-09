@@ -64,15 +64,14 @@ def _config_generate_impl(ctx):
             "--internal-state", ctx.file.internal_state.path,
             "--default-log-level", ctx.attr.default_log_level,
             "--rust-output", ctx.outputs.rust.path,
-            "--checkers-output", ctx.outputs.checkers.path,
         ],
         inputs = [ctx.file.script, ctx.file.parameters, ctx.file.internal_state] + ctx.files._yaml,
-        outputs = [ctx.outputs.rust, ctx.outputs.checkers],
+        outputs = [ctx.outputs.rust],
         env = {"PYTHONPATH": ctx.file._yaml_init.dirname + "/..", "PYTHONDONTWRITEBYTECODE": "1"},
         mnemonic = "ConfigGenerate",
-        progress_message = "Generating configuration interfaces",
+        progress_message = "Generating Rust configuration registry",
     )
-    return [DefaultInfo(files = depset([ctx.outputs.rust, ctx.outputs.checkers]))]
+    return [DefaultInfo(files = depset([ctx.outputs.rust]))]
 
 config_generate = rule(
     implementation = _config_generate_impl,
@@ -82,7 +81,6 @@ config_generate = rule(
         "internal_state": attr.label(allow_single_file = True, mandatory = True),
         "default_log_level": attr.string(mandatory = True),
         "rust": attr.output(mandatory = True),
-        "checkers": attr.output(mandatory = True),
         "_python": attr.label(default = "@host_tools//:python", allow_single_file = True, cfg = "exec"),
         "_yaml": attr.label(default = "@pyyaml//:files"),
         "_yaml_init": attr.label(default = "@pyyaml//:lib/yaml/__init__.py", allow_single_file = True),

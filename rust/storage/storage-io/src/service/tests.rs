@@ -830,7 +830,6 @@ fn fallible_preparation_retains_last_target_and_charge_until_guard_is_released()
             if failure != 3 {
                 assert!(result.is_err());
             }
-            #[cfg(feature = "cxx")]
             if failure == 3 {
                 assert!(
                     admission
