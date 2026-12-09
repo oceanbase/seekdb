@@ -479,6 +479,30 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn scalar_subquery_enforces_cardinality_when_pulled() {
+    let run = |sql: &[u8], nullable: bool| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
+        assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
+        let mut output = None;
+        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+            output = batches.next_batch(NonZeroUsize::MIN)?;
+            assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
+            Ok(())
+        })?;
+        Ok::<_, StorageError>(output)
+    };
+    assert_eq!(run(b"SELECT (SELECT 42)", false).unwrap(), Some(vec![vec![Value::Signed(42)]]));
+    assert_eq!(run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(), Some(vec![vec![Value::Null]]));
+    assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
+    assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true).unwrap().is_none());
+}
+
+#[test]
 fn inline_queries_read_bound_output_ordinals() {
     let run = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

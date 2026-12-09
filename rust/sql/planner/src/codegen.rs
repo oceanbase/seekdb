@@ -132,6 +132,33 @@ pub(super) fn generate_inline<'sql, T, I>(
     Ok(plan)
 }
 
+pub(super) fn generate_scalar_subquery<'sql, T, I>(
+    query: BoundQuery<'sql>, child: LoweredQuery<'sql, T, I>,
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    let [column] = query.projection.as_slice() else { return Err(LoweringError::Unsupported) };
+    if !matches!(column.expression, BoundExpr::Subquery { index: 0, width: 1, set: false, .. })
+        || query.sources.single_root().is_some() || !query.filter.is_empty() || !query.order.is_empty()
+        || query.grouping.is_some() || query.options.distinct || query.approximate.is_some()
+    {
+        return Err(LoweringError::Unsupported);
+    }
+    let Some(value) = child.layout.column(0).filter(|_| child.layout.len() == 1) else {
+        return Err(LoweringError::Unsupported);
+    };
+    let mut source = &child.plan;
+    while let PhysicalNode::Projection { input, .. } = source {
+        source = input;
+    }
+    let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
+    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan) };
+    let count = limit_count(&query)?;
+    if count == 0 {
+        plan = PhysicalNode::Limit { input: Box::new(plan), count };
+    }
+    let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
+    Ok(LoweredQuery { plan, layout, parameter_types: child.parameter_types, output_columns: query.projection })
+}
+
 fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
     Ok(match &query.limit {
         None => u64::MAX,

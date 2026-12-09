@@ -271,6 +271,28 @@ fn instantiate<R: StatementReader>(
                     Ok(None)
                 }));
             }
+            PhysicalNode::ScalarSubquery { input } => {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
+                    let mut pending = true;
+                    run(&mut Scan(|| {
+                        if !std::mem::take(&mut pending) {
+                            return Ok(None);
+                        }
+                        check()?;
+                        let row = match child.next_batch(NonZeroUsize::MIN)? {
+                            None => vec![Value::Null],
+                            Some(mut batch) => {
+                                let row = batch.pop().filter(|row| row.len() == 1).ok_or(scalar::Error::InvalidRow)?;
+                                if !batch.is_empty() || child.next_batch(NonZeroUsize::MIN)?.is_some() {
+                                    return Err(scalar::Error::SubqueryCardinality.into());
+                                }
+                                row
+                            }
+                        };
+                        Ok(pipeline.evaluate(RowValues::Owned(row))?)
+                    }))
+                });
+            }
             PhysicalNode::Scan { table, access } => {
                 return scan(table, access, &pipeline, reader, control, run);
             }

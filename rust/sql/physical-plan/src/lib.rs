@@ -106,6 +106,7 @@ pub enum ProjectedExpr {
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
+    ScalarSubquery { input: Box<Self> },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
@@ -121,7 +122,7 @@ impl<T, I> PhysicalNode<T, I> {
         match self {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
-            Self::Aggregate { input, .. } | Self::Limit { input, .. } => Some(input),
+            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }
     }

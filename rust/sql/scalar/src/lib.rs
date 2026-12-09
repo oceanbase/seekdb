@@ -181,6 +181,7 @@ pub enum Error {
     StringTooLong,
     ValueTooLong,
     DataTruncated,
+    SubqueryCardinality,
     NegationOverflow,
     NumericFunctionOverflow,
     BitDivisionOutOfRange,

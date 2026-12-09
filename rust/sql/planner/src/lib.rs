@@ -37,10 +37,15 @@ where
 }
 
 pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
-    query: BoundQuery<'_>,
+    mut query: BoundQuery<'_>,
 ) -> Result<LoweredQuery<'_, T, I>, E> {
     if query.set.is_some() {
         return Ok(codegen::generate_set_values(query)?);
+    }
+    if !query.subqueries.is_empty() {
+        let [child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
+        optimizer::check_native_query(&query)?;
+        return Ok(codegen::generate_scalar_subquery(query, plan_singleton::<_, _, E>(child)?)?);
     }
     optimizer::check_native_query(&query)?;
     if query.sources.single_root().is_some() || query.ann.is_some() {
