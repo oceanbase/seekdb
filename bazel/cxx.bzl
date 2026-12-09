@@ -51,6 +51,7 @@ def cxx_bridge(name, src, hdrs = [], deps = [], cfgs = []):
         name = name + "_bridge",
         srcs = [name + ".cc"],
         deps = [":" + name + "_headers"],
+        target_compatible_with = ["@platforms//:incompatible"],
         visibility = ["//rust:__subpackages__"],
     )
 

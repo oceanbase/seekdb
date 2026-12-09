@@ -11,6 +11,7 @@ exports_files(
 
 rust_library(
     name = "binding_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "binding",
     crate_features = ["cxx"],
     crate_root = "src/lib.rs",

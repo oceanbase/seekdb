@@ -5,6 +5,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "planner_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "planner",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",

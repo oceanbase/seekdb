@@ -8,6 +8,7 @@ exports_files(["src/bridge.rs", "src/rank_bridge.rs", "include/posting_source.h"
 
 rust_library(
     name = "fulltext_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "fulltext",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),

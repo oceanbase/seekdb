@@ -8,6 +8,7 @@ exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
     name = "fulltext_query_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "fulltext_query",
     crate_features = ["cxx"],
     crate_root = "src/lib.rs",

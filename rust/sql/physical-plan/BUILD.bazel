@@ -5,6 +5,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "physical_plan_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "physical_plan",
     srcs = ["src/lib.rs", "src/write.rs"],
     edition = "2021",

@@ -11,6 +11,7 @@ exports_files(
 
 rust_library(
     name = "tablet_storage_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "tablet_storage",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",

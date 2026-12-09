@@ -8,6 +8,7 @@ exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
     name = "scalar_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "scalar",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),

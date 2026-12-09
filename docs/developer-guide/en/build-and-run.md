@@ -30,7 +30,7 @@ On Windows, use `python build.py` with the same commands. For C++ test targets, 
 
 The Cargo workspace manifest, lockfile, and toolchain pin live at the repository root. Each crate has a BUILD.bazel using standard rules_rust rules. Community dependencies, aliases, and editions come from crate_universe through all_crate_deps, aliases, and crate_edition; local dependencies, source inputs, and enabled features are explicit in BUILD files. Local dependency edges must also be declared in Cargo.toml for Cargo users.
 
-Use rust/runtime/logger/BUILD.bazel as a small example, or rust/runtime/config/BUILD.bazel for generated inputs. Add a module that belongs in the final archive to rust/service/seekdb-rust's Cargo.toml, BUILD.bazel, and src/lib.rs. CXX interfaces are registered in rust/modules.bzl, which also collects bridge objects for the final C++ link. Share feature constants between a Rust target and its CXX generator when needed, as mysql-service does. New modules do not require changes to MODULE.bazel, SDK initialization, or the C++ link list.
+Use rust/service/server/BUILD.bazel and Cargo.toml as the entry points for the standalone server. Declare new server dependencies in both build files. The CXX header definitions in rust/modules.bzl belong to the retired C++ callers.
 
 Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and the patched standard library prepared by `init --wasm`. Cargo target dependencies select the platform's community dependencies; the shared mysql-service feature map selects native networking or Wasm memory transport for both Rust and CXX. Ordinary builds track manifest and lockfile changes without another init.
 

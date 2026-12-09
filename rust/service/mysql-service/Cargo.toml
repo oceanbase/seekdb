@@ -13,8 +13,6 @@ too_many_arguments = "allow"
 
 [lib]
 name = "mysql_service"
-# rlib for tests and Rust consumers. seekdb-rust assembles the production
-# static archive so logging and networking share one runtime and allocator.
 crate-type = ["rlib"]
 test = false
 

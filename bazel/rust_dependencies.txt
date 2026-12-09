@@ -42,121 +42,32 @@ sql-decimal:
 sql-types: sql-decimal
 
 # Catalog (rust/catalog)
-catalog: catalog-metadata sql-types table-access transactions
 catalog-metadata: sql-types
-table-access:
-    catalog-metadata
-    json
-    sql-decimal
-    sql-types
-    table-scan
-    transactions
 
 # Storage (rust/storage)
 engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
-micro-block:
-storage-io: file-io local
-table-scan: row-data sql-types
 tablet-storage: dev/wal file-io kv transaction
-tmp-file: file-io
 
 # Transactions (rust/transaction)
 transaction: wal
-transactions:
 
 # Replication (rust/replication)
-standby-rpc: rpc
 wal: file-io
 
 # Retrieval (rust/retrieval)
 fulltext: fulltext-query
-fulltext-analysis:
 fulltext-query:
-vector-engine: vector-kernels
 
 # Runtime (rust/runtime)
-config: kv local
-http-client:
-id-allocator:
-local: file-io kv
-logger: file-io
-nio:
-path-utils:
-rpc:
 
 # Services (rust/service)
-in-process: file-io
 mysql-wire:
 server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction
-mysql-service: compression config mysql-wire nio row-data sql-session sql-types
-seekdb-rust:
-    binding
-    compression
-    config
-    crypto
-    file-io
-    fulltext
-    fulltext-analysis
-    fulltext-query
-    http-client
-    id-allocator
-    in-process
-    json
-    local
-    logger
-    math
-    micro-block
-    mvt
-    mysql-service
-    number-parser
-    parser
-    path-utils
-    pl-runtime
-    regex-engine
-    scalar
-    spatial-covering
-    sql-session
-    standby-rpc
-    storage-io
-    table-access
-    tablet-storage
-    tmp-file
-    transaction
-    uuid-generator
-    vector-engine
-    vector-kernels
-    wal
-    xml-parser
-sql-session:
-    catalog
-    catalog-metadata
-    executor
-    fulltext
-    logger
-    mysql-wire
-    physical-plan
-    row-data
-    scalar
-    sql-engine
-    sql-types
-    table-access
-    table-scan
-    transactions
 
 # Libraries (rust/libraries)
-compression:
-crypto:
 json:
-math:
-mvt:
-number-parser:
-regex-engine:
-spatial-covering:
-uuid-generator:
-vector-kernels:
-xml-parser:
 
 # Build tooling (bazel/prost-codegen)
 prost-codegen:

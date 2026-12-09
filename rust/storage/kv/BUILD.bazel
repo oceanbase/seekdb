@@ -6,6 +6,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
     name = "kv_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "kv",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),

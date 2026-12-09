@@ -8,6 +8,7 @@ exports_files(["include/commit_notification.h", "src/bridge.rs"], visibility = [
 
 rust_library(
     name = "transaction_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
     crate_name = "transaction",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
