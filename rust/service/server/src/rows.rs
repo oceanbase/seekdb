@@ -55,6 +55,17 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    pub(crate) fn identity(&self) -> (TabletId, u64) {
+        (self.tablet, self.revision as u64)
+    }
+
+    pub(crate) fn max_primary_key(&self) -> Option<u64> {
+        match self.layout.column(0)?.ty {
+            SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
+            _ => None,
+        }
+    }
+
     pub(crate) fn layout_for(
         columns: Vec<ColumnDefinition>,
     ) -> Result<TableLayout, QueryError> {

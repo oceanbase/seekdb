@@ -78,7 +78,7 @@ path-utils:
 
 # Services (rust/service)
 mysql-wire:
-server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
+server: catalog-metadata engine-runtime executor fulltext mysql-wire parser physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:

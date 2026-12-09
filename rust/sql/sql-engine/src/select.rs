@@ -109,13 +109,24 @@ impl<T, I> CompiledQuery<T, I> {
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
     ) -> Option<SelectExplanation<'a, T>> {
+        let (table, access) = self.scan()?;
+        let (access, key) = scan_explanation(access, index_name);
+        Some(SelectExplanation { table, access, key })
+    }
+
+    pub fn primary_point_table(&self) -> Option<&T> {
+        let (table, access) = self.scan()?;
+        matches!(access, ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))))
+            .then_some(table)
+    }
+
+    fn scan(&self) -> Option<(&T, &ScanAccess<I>)> {
         let mut node = &self.plan.root;
         while let Some(input) = node.unary_input() {
             node = input;
         }
         let PhysicalNode::Scan { table, access } = node else { return None };
-        let (access, key) = scan_explanation(access, index_name);
-        Some(SelectExplanation { table, access, key })
+        Some((table, access))
     }
 
     pub fn explain_extended<'a>(

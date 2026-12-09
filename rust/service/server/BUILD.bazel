@@ -19,6 +19,7 @@ rust_binary(
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/executor:executor",
+        "//rust/sql/parser:parser",
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/scalar:scalar",
         "//rust/sql/sql-engine:sql_engine",

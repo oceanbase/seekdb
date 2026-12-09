@@ -12,6 +12,7 @@ path = "src/main.rs"
 variables = { workspace = true }
 engine-runtime = { workspace = true }
 libc = "0.2"
+parser = { workspace = true }
 mysql-wire = { workspace = true, features = ["native-password"] }
 sql-engine = { workspace = true }
 transaction = { workspace = true }
@@ -23,3 +24,6 @@ row-data = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
 tablet-storage = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

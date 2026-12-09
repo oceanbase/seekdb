@@ -31,7 +31,10 @@ use transaction::{Isolation, Transaction};
 
 use crate::{connection::send_error, settings_view};
 
+mod point_reads;
 mod write;
+
+use point_reads::{PointRead, PointReads};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
 pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
@@ -202,16 +205,32 @@ pub(crate) struct PreparedMetadata {
     pub columns: Vec<sql_engine::SelectColumn>,
 }
 
-fn parse(source: &[u8]) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
+fn parse(source: &[u8], settings: sql_engine::CompileSettings) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
     sql_engine::parse_statement(
         source,
         sql_engine::StackBounds { low: 0, high: usize::MAX },
-        Default::default(),
+        settings,
     ).map_err(|_| QueryError::Syntax)
 }
 
+type ReadPlan = sql_engine::CompiledQuery<Table, transaction::TabletId>;
+
+enum ReadExecution {
+    Ordinary(ReadPlan, Vec<Value>),
+    Point(Arc<ReadPlan>, Value),
+}
+
+impl ReadExecution {
+    fn parts(&self) -> (&ReadPlan, &[Value]) {
+        match self {
+            Self::Ordinary(plan, values) => (plan, values),
+            Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
+        }
+    }
+}
+
 fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, parameters: bool)
-    -> Result<sql_engine::CompiledQuery<Table, transaction::TabletId>, QueryError>
+    -> Result<ReadPlan, QueryError>
 {
     sql_engine::prepare_select(access.database, query, parameters, || Ok(Access {
         instance: access.instance,
@@ -274,6 +293,7 @@ pub(crate) struct Session<'a> {
     active: Option<Transaction>,
     settings: SessionSettings,
     next: TransactionOverrides,
+    point_reads: PointReads,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -294,6 +314,7 @@ impl<'a> Session<'a> {
             active: None,
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
+            point_reads: PointReads::default(),
         }
     }
 
@@ -324,8 +345,12 @@ impl<'a> Session<'a> {
         &self.database
     }
 
+    fn compile_settings(&self) -> sql_engine::CompileSettings {
+        sql_engine::CompileSettings::default()
+    }
+
     pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
-        let parsed = parse(source)?;
+        let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             sql_engine::PrepareError::Unsupported => QueryError::Unsupported,
             sql_engine::PrepareError::TooManyParameters => QueryError::TooManyStatements,
@@ -366,7 +391,7 @@ impl<'a> Session<'a> {
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        let parsed = parse(query)?;
+        let settings = self.compile_settings();
         let current_database;
         let (database, parameters) = match prepared {
             Some((database, parameters)) => (database, Some(parameters)),
@@ -375,6 +400,14 @@ impl<'a> Session<'a> {
                 (current_database.as_str(), None)
             }
         };
+        let database = database.as_bytes();
+        let point = parameters.is_none().then(|| PointRead::recognize(query)).flatten();
+        if let Some(point) = point.filter(|point| self.point_reads.contains(database, *point, settings)) {
+            return self.execute_read(database, &mut emit, |access, cache| {
+                cache.compile(access, point, None, settings)
+            });
+        }
+        let parsed = parse(query, settings)?;
         match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
             Statement::Transaction(command) => self.transaction(command).map(|()| Reply::Ok(0)),
             Statement::Session(SessionCommand::UseDatabase(database)) => {
@@ -417,8 +450,8 @@ impl<'a> Session<'a> {
             Statement::Select {
                 query,
                 explain: None,
-            } => self.read(database.as_bytes(), query, parameters, &mut emit),
-            Statement::Write(write) => self.write(database.as_bytes(), write, parameters),
+            } => self.read(database, query, parameters, point, &mut emit),
+            Statement::Write(write) => self.write(database, write, parameters),
             _ => Err(QueryError::Unsupported),
         }
     }
@@ -428,6 +461,7 @@ impl<'a> Session<'a> {
         database: &[u8],
         query: sql_engine::QuerySource<'_>,
         parameters: Option<&[Parameter<'_>]>,
+        point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             u16,
             &[sql_engine::SelectColumn],
@@ -438,6 +472,27 @@ impl<'a> Session<'a> {
             let rows = settings_view::select(database, query, &self.config.snapshot())?;
             return self.emit_settings(rows, emit);
         }
+        let settings = self.compile_settings();
+        self.execute_read(database, emit, |access, cache| {
+            if let Some(point) = point {
+                return cache.compile(access, point, Some(query), settings);
+            }
+            let plan = compile_read(access, query, parameters.is_some())?;
+            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
+            Ok(ReadExecution::Ordinary(plan, parameters))
+        })
+    }
+
+    fn execute_read(
+        &mut self,
+        database: &[u8],
+        emit: &mut impl FnMut(
+            u16,
+            &[sql_engine::SelectColumn],
+            Vec<Vec<Value>>,
+        ) -> Result<(), QueryError>,
+        compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
+    ) -> Result<Reply, QueryError> {
         let temporary = self.active.is_none()
             && self.autocommit()
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
@@ -451,12 +506,12 @@ impl<'a> Session<'a> {
         };
         let result = (|| {
             let access = self.read_access(database)?;
-            let plan = compile_read(&access, query, parameters.is_some())?;
+            let execution = compile(&access, &mut self.point_reads)?;
+            let (plan, parameters) = execution.parts();
             // A single row can contain a large LOB. Let socket backpressure
             // suspend the scan before the executor materializes the next row.
             let columns = plan.columns();
-            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
-            plan.execute(&parameters, &access, Default::default(), Default::default(), |mut batches| {
+            plan.execute(parameters, &access, Default::default(), Default::default(), |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                     emit(status, columns, batch)?;
                 }
