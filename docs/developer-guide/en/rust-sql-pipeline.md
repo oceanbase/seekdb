@@ -69,7 +69,7 @@ This page records an earlier layout and replay of the native SELECT pipeline. In
 
 A query plan owns one root. Filters, projections, sort, distinct, aggregation, and limits each own their input. An index nested loop join owns an outer plan and a correlated index probe. Plain `EXPLAIN` reports `access`, `table`, and `key` for a scan. `EXPLAIN EXTENDED` walks the operator tree and describes filters, projections, and access paths.
 
-The executor owns cursors, sort and aggregate buffers, and parallel workers for one execution. It can evaluate adjacent filters and projections directly against a borrowed row. A second projection reads the first projection's output, as when the executor discards hidden ORDER BY columns after sorting.
+The executor owns cursors, sort and aggregate buffers, and parallel workers for one execution. It can evaluate adjacent filters and projections directly against a borrowed row. A second projection reads the first projection's output, as when the executor discards hidden ORDER BY columns after sorting. Within one projection, repeated eligible expressions share a row-local result. The evaluator populates that result when the first consumer reaches the expression. CASE, AND, and OR still decide which branches run. Clock calls and operations that emit warnings keep their own evaluation.
 
 `CompiledQuery::execute` gives the caller `QueryBatches`. The caller reads the layout and pulls batches with `next_batch` while the statement is live. Returning from the callback closes the stream, releases cursors, and joins partition workers. The execution receives its deadline and connection cancellation signal through `ReadControl`. MySQL pulls the same typed rows as internal callers and owns the wire fields and encoders.
 
@@ -81,17 +81,21 @@ Primary bounds and secondary index keys restrict candidate rows. SQL rechecks th
 
 ## Statement and transaction lifetime
 
-The session owns the active transaction and the registry of prepared plans. Text and prepared commands run through the same compiled query, write, or transaction dispatch. A prepared plan compiles again when the database, catalog publication, or compile settings change. The MySQL statement ID and cached parameter types remain valid across compilation.
+The session owns the active transaction and the registry of prepared plans. Text and prepared commands run through the same compiled query, write, or transaction dispatch. A prepared plan compiles again when the database, catalog publication, compile settings, or active role set changes. The MySQL statement ID and cached parameter types remain valid across compilation. SET ROLE NONE, DEFAULT, and ALL can change the effective privileges on a prepared handle. Strictness, zero-date policy, and fractional rounding apply at execution without invalidating the compiled plan. Before binding, reads and writes resolve the current grants and role edges for the session.
 
-The MySQL worker records the request receipt time. A supported `SELECT` hint supplies the query timeout in place of `ob_query_timeout`. The transport cap and transaction expiration also constrain execution. A write retry carries the original compiled write, parameters, clock, and deadline. Statement rollback finishes before the retry. The session closes implicit autocommit transactions after statement completion. Explicit transactions retain their earlier successful statements.
+The MySQL worker records the request receipt time. A positive `QUERY_TIMEOUT` hint on a supported SELECT, INSERT, UPDATE, or DELETE supplies the query timeout in place of `ob_query_timeout`. The transport cap and transaction expiration also constrain execution. DDL uses its separate RPC budget from request receipt and can commit an open transaction before publishing catalog changes. DDL checks for interruption before that implicit commit, while waiting to publish, and during index backfill. A committed catalog update still attempts physical cache refresh. A write retry carries the original compiled write, parameters, clock, and deadline. The first lock conflict sets the lock-wait deadline, bounded by the statement deadline. Statement rollback finishes before the retry. The session closes implicit autocommit transactions after statement completion. Explicit transactions retain their earlier successful statements.
+
+A literal `KILL QUERY` from the same authenticated account can reach an active statement even when its SQL worker is occupied. The per-statement cancellation signal reaches operators, write retries, DDL publication, and the response writer. The current statement can return 1317 after sending some rows. The connection stays open and earlier statements in an explicit transaction retain their effects. Cross-account administrative cancellation and interruption inside an already-blocked engine call remain open.
 
 ## Compilation and evaluation settings
 
-Parsing reads the client character set and lexical `sql_mode` flags. Binding reads the connection collation and the modes that affect type resolution. `SET NAMES` assigns the client, connection, and result settings together. Native SQL accepts `utf8mb4` and `binary`, including the C++ aliases `utf8` and `utf8mb3`. Each execution decodes binary-protocol text parameters with the active client setting. The result writer uses the current result character set for metadata and row encoding.
+Parsing reads the client character set and lexical `sql_mode` flags. Binding reads the connection collation and the modes that affect type resolution. `SET NAMES` assigns the client, connection, and result settings together. Native SQL accepts `utf8mb4` and `binary`, including the C++ aliases `utf8` and `utf8mb3`. Each execution decodes binary-protocol text parameters with the active client setting. The result writer uses the current result character set for metadata and row encoding. Binding resolves comparison collations and sets the result collation for CONCAT and searched CASE. Physical evaluation consumes the resolved rules. Sort, grouping, and distinct compare output text using its stored collation.
 
-At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. Fixed offsets and names from the published time zone catalog take effect on the next execution, including for an existing prepared statement. A named zone contributes a snapshot of the transition rules. A write retry retains the original snapshot. Native storage TIMESTAMP and SQL tests for daylight saving gaps and overlaps remain open.
+At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. Fixed offsets and names from the published time zone catalog take effect on the next execution, including for an existing prepared statement. A named zone contributes a snapshot of the transition rules. A write retry retains the original snapshot.
 
-The native warning collector retains diagnostics for `SHOW WARNINGS` and exposes the warning count on text and binary protocol completions. `CONVERT(... USING utf8mb4)` reports invalid UTF-8. Strict DML can report division by zero through the same diagnostic state. PL uses the shared evaluator, and native delivery of evaluator warnings into the PL diagnostics area remains open.
+Numeric `FROM_UNIXTIME` converts each UTC instant independently. Typed `UNIX_TIMESTAMP` converts a local DATETIME or reads an already stored TIMESTAMP instant. Nullable DATETIME and explicitly nullable TIMESTAMP columns use the packed calendar and UTC storage representations respectively. Assignment supports canonical text and typed binary prepared values. The result writer converts stored TIMESTAMP values using the current execution's zone and retains DATETIME values in local calendar time. A strict TIMESTAMP write rejects a nonexistent local time in a daylight saving gap. A strict malformed DATETIME or TIMESTAMP assignment reports the target column and input row. The tested permissive mode stores malformed values as zero, and strict NO_ZERO_DATE rejects zero during assignment.
+
+The native warning collector retains diagnostics for `SHOW WARNINGS` and exposes the warning count on text and binary protocol completions. `CONVERT(... USING utf8mb4)` reports invalid UTF-8. Strict DML records division by zero, overlong values, integer range failures, and invalid temporal assignments in the same diagnostic state. Permissive writes clamp supported integer targets and truncate supported text and binary targets with warnings. The diagnostic identifies the assignment and input row. Earlier rows from a failed multi-row write roll back with its savepoint. PL uses the shared evaluator and receives arithmetic overflow diagnostics through its runtime handler stack. Delivery of evaluator warnings into the host PL diagnostics area remains open.
 
 The design follows DataFusion's child operators and schema-bearing pull streams, DuckDB's batch boundary, and PostgreSQL's separation of plans from execution state and cached plans. [DataFusion ExecutionPlan](https://docs.rs/datafusion/latest/datafusion/physical_plan/trait.ExecutionPlan.html) · [DuckDB execution format](https://duckdb.org/docs/current/internals/vector) · [PostgreSQL PlanState](https://github.com/postgres/postgres/blob/master/src/include/nodes/execnodes.h) · [PostgreSQL plan cache](https://github.com/postgres/postgres/blob/master/src/backend/utils/cache/plancache.c)
 
@@ -149,36 +153,48 @@ roots directly. The PL CXX bridge resolves input indices during preparation.
 Comparisons, membership predicates, lengths, and branch conditions can borrow
 input values. A projected value owns its output bytes after the input cursor
 advances. Prefix projections shrink the input row buffer. Filters compact
-owned batches in place. A projection can reuse a prior output for a repeated,
-deterministic expression. `CASE`, `AND`, and `OR` evaluate their branches on demand.
+owned batches in place. The planner identifies reusable physical expressions
+within a projection. The evaluator stores each reached reusable value in a
+slot scoped to one input row, including when a consumer appears in a branch
+of `CASE`, `AND`, or `OR`.
 
 Grouped aggregates sort the bound grouping keys and keep the current group
 across input batches. They use the same key comparison as sort and distinct.
 The values operator supplies literal rows for `UNION` and `UNION ALL`. A
 sorted input can supply one `ROW_NUMBER` window with partition and ordering
-keys. A tableless derived relation or single nonrecursive CTE binds output
+keys. Equal sort keys retain input order, which keeps the original value picked by DISTINCT and GROUP BY stable for the same input stream. A tableless derived relation or single nonrecursive CTE binds output
 ordinals to the child's physical plan. An uncorrelated scalar subquery with a
 tableless child returns NULL for zero rows and raises a cardinality error on
 the second row.
 
 Sort, distinct, grouping, windows, and index probes charge retained state to
 a statement memory budget. Internal execution can override the default
-64 MiB budget. The executor releases charges with its operator state on
-completion, failure, or cancellation. External spill remains open.
+64 MiB budget. After reaching the memory limit, native sorting can store
+non-key text and binary payloads in a temporary file. Sorting still keeps its
+comparison keys and row locations in memory. A statement can spill up to
+512 MiB by default. The executor closes the file and releases its memory and
+disk charges on completion, failure, or cancellation. External merge runs
+and spill for the other operators remain open.
 
 The native planner rejects general correlated subqueries, recursive or
 multiply referenced CTEs, general table-derived relations, additional window
-functions, `INTERSECT`, and `EXCEPT`. Column-oriented evaluation and sharing
-of expressions within conditional trees remain open.
+functions, `INTERSECT`, and `EXCEPT`. Column-oriented kernels and reuse across
+operator boundaries remain open.
 
 ## Character sets and collations
 
 Binding resolves the collation for supported comparisons, concatenation,
 explicit `COLLATE`, and `CASE`. Scalar evaluation consumes the bound
-conversion and comparison rules. Sorting, grouping, and duplicate elimination
-use the same key comparison. Index joins use the storage key types supported
-by their access path. General collation-aware hash keys and diagnostic parity
-for all collation conflicts and implicit conversions remain open.
+conversion and comparison rules. An explicit collation can survive concatenation
+and CASE. For supported UTF-8 collations, a column's implicit collation takes
+precedence over a text literal. Conflicting explicit collations produce error
+1267 and a corresponding `SHOW WARNINGS` row. Sorting, grouping, and duplicate
+elimination use the same key comparison. Index joins use the storage key types
+supported by their access path. The shared UTF-8 text key uses that same
+equality for hashing with binary, general, and Unicode collations. The
+native relational operators currently use sorting and index probes. General
+hash operators and diagnostic parity for implicit collation conflicts and
+conversions remain open.
 
 ## Build and replay record
 
