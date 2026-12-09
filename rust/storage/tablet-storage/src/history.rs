@@ -14,10 +14,10 @@ use std::{num::NonZeroUsize, ops::Bound, sync::TryLockError};
 
 use transaction::{Engine, TabletId};
 
-use crate::{Error, TabletStore, prefix, publication::MAJOR_BASELINE_KEY};
+use crate::{Error, TabletStore, metadata::Key};
 
 pub(crate) fn read_floor(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
-    snapshot.get(&prefix(3, tablet))?.map_or(Ok(0), |value| {
+    snapshot.get(&Key::HistoryFloor.for_tablet(tablet))?.map_or(Ok(0), |value| {
         let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
         Ok(u64::from_be_bytes(bytes))
     })
@@ -49,9 +49,9 @@ impl TabletStore {
             Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
         };
         let snapshot = self.store.snapshot()?;
-        let root_range = kv::Range::prefix(&[0]);
+        let root_range = Key::Root.range();
         let key = if let Some(last) = *after {
-            let range = kv::Range { start: Bound::Excluded(prefix(0, last).to_vec()), ..root_range.clone() };
+            let range = kv::Range { start: Bound::Excluded(Key::Root.for_tablet(last).to_vec()), ..root_range.clone() };
             snapshot.scan(range)?.next_key().transpose()?
         } else {
             None
@@ -61,8 +61,7 @@ impl TabletStore {
             None => snapshot.scan(root_range)?.next_key().transpose()?,
         };
         let tablet = key.map(|key| {
-            let [0, id @ ..] = key.as_slice() else { return Err(Error::Corrupt) };
-            let tablet = TabletId(u64::from_be_bytes(id.try_into().map_err(|_| Error::Corrupt)?));
+            let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
             if tablet.0 == 0 { Err(Error::Corrupt) } else { Ok(tablet) }
         }).transpose()?;
         *after = tablet;
@@ -78,8 +77,8 @@ impl TabletStore {
         budget: NonZeroUsize,
     ) -> Result<bool, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        let tombstone = prefix(5, tablet);
-        let root_key = prefix(0, tablet);
+        let tombstone = Key::Retired.for_tablet(tablet);
+        let root_key = Key::Root.for_tablet(tablet);
         let pinned = self.tables.snapshot()?;
         let references = pinned.tables(tablet)?;
         if !references.is_empty() {
@@ -101,7 +100,7 @@ impl TabletStore {
         write.commit()?;
 
         let snapshot = self.store.snapshot()?;
-        let range = kv::Range::prefix(&prefix(crate::major_sum::MAJOR_SUM_KEY, tablet));
+        let range = kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
         let mut records = snapshot.scan(range)?;
         let mut keys = Vec::new();
         for _ in 0..budget.get().min(256) {
@@ -114,8 +113,8 @@ impl TabletStore {
             write.delete(&key)?;
         }
         if !more {
-            for kind in [3, 5, 6, crate::sequence::SEQUENCE_KEY, MAJOR_BASELINE_KEY] {
-                write.delete(&prefix(kind, tablet))?;
+            for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                write.delete(&key.for_tablet(tablet))?;
             }
         }
         write.commit()?;
@@ -173,7 +172,7 @@ impl TabletStore {
         let expected = physical.table_references();
         let replacement = writer.finish()?.map(std::sync::Arc::new).into_iter().collect::<Vec<_>>();
         self.tables.publish(tablet, &expected, &replacement, |write| {
-            write.put(&prefix(3, tablet), &floor.to_be_bytes())
+            write.put(&Key::HistoryFloor.for_tablet(tablet), &floor.to_be_bytes())
         })?;
         Ok(removed)
     }

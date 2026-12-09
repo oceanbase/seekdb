@@ -24,7 +24,7 @@ use transaction::{
 
 use crate::{
     BackfillAttempt, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletRoot, TabletStore,
-    backfill_log, prefix, sstable, table_set,
+    backfill_log, metadata::Key, sstable, table_set,
 };
 
 struct StagedBackfill {
@@ -99,11 +99,10 @@ pub struct TabletRestorePoint {
     pub attempt: Option<BackfillAttempt>,
 }
 
-pub(crate) const MAJOR_BASELINE_KEY: u8 = 9;
 
 impl PhysicalTablet {
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
-        self.snapshot.get(&prefix(MAJOR_BASELINE_KEY, self.tablet))?.map(|value| {
+        self.snapshot.get(&Key::MajorBaseline.for_tablet(self.tablet))?.map(|value| {
             let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
             let version = u64::from_be_bytes(bytes);
             if version == 0 || version > self.published_through() {
@@ -149,7 +148,7 @@ impl TabletStore {
         }
         physical.check_history(version)?;
         let mut write = self.store.begin()?;
-        write.put(&prefix(MAJOR_BASELINE_KEY, tablet), &version.to_be_bytes())?;
+        write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
         write.commit()?;
         Ok(())
     }
@@ -211,7 +210,7 @@ impl TabletStore {
             return if version == attempt.base_version { Ok(()) } else { Err(Error::StaleRoot) };
         }
 
-        let attempt_key = prefix(6, tablet);
+        let attempt_key = Key::BackfillAttempt.for_tablet(tablet);
         let current = old.attempt;
         if let Some(current) = current {
             if current.base_version != attempt.base_version {
@@ -227,7 +226,7 @@ impl TabletStore {
             // take effect together. WAL can replay either selected generation.
             let root = TabletRoot { coverage: None, backfill: Some(Backfill::Pending(attempt.source)) };
             self.tables.publish(tablet, &expected, &[], |write| {
-                write.put(&prefix(0, tablet), &root.encode())?;
+                write.put(&Key::Root.for_tablet(tablet), &root.encode())?;
                 write.put(&attempt_key, &attempt.encode())
             })?;
         } else {
@@ -286,13 +285,13 @@ impl TabletStore {
             |write| {
                 for (attempt, coverage, staged) in &updates {
                     let tablet = coverage.tablet;
-                    write.put(&prefix(3, tablet), &staged.floor.to_be_bytes())?;
-                    if staged.clear_attempt && !write.delete(&prefix(6, tablet))? {
+                    write.put(&Key::HistoryFloor.for_tablet(tablet), &staged.floor.to_be_bytes())?;
+                    if staged.clear_attempt && !write.delete(&Key::BackfillAttempt.for_tablet(tablet))? {
                         return Err(kv::Error::Corrupt("missing finishing backfill attempt"));
                     }
                     let complete = Backfill::Published { source: attempt.source, version: attempt.base_version };
                     let root = TabletRoot { coverage: Some(*coverage), backfill: Some(complete) };
-                    write.put(&prefix(0, tablet), &root.encode())?;
+                    write.put(&Key::Root.for_tablet(tablet), &root.encode())?;
                 }
                 Ok(())
             },
@@ -380,9 +379,9 @@ impl TabletStore {
         }
 
         let _guard = self.lock_publisher(tablet)?;
-        let root_key = prefix(0, tablet);
+        let root_key = Key::Root.for_tablet(tablet);
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&root_key)?.is_some() || snapshot.get(&prefix(5, tablet))?.is_some() {
+        if snapshot.get(&root_key)?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
             return Err(Error::StaleRoot);
         }
         drop(snapshot);
@@ -411,16 +410,16 @@ impl TabletStore {
         let root = TabletRoot { coverage, backfill }.encode();
         self.tables.publish(tablet, &[], &tables, |write| {
             if let Some(attempt) = attempt {
-                write.put(&prefix(6, tablet), &attempt.encode())?;
+                write.put(&Key::BackfillAttempt.for_tablet(tablet), &attempt.encode())?;
             }
             if history_floor > 0 {
-                write.put(&prefix(3, tablet), &history_floor.to_be_bytes())?;
+                write.put(&Key::HistoryFloor.for_tablet(tablet), &history_floor.to_be_bytes())?;
             }
             if sequence > 1 {
-                write.put(&prefix(crate::sequence::SEQUENCE_KEY, tablet), &sequence.to_be_bytes())?;
+                write.put(&Key::Sequence.for_tablet(tablet), &sequence.to_be_bytes())?;
             }
             if let Some(version) = major_baseline {
-                write.put(&prefix(MAJOR_BASELINE_KEY, tablet), &version.to_be_bytes())?;
+                write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
             }
             for sum in major_sums {
                 write.put(&crate::major_sum::sum_key(tablet, sum.version), &sum.encode())?;
@@ -497,7 +496,7 @@ impl TabletStore {
             tables.push(Arc::new(table));
         }
         self.tables.publish(tablet, &expected, &tables, |write| {
-            write.put(&prefix(0, tablet), &root)
+            write.put(&Key::Root.for_tablet(tablet), &root)
         })?;
         Ok(InstalledFlush { coverage, boundary })
     }

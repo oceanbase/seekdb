@@ -20,9 +20,8 @@ use std::{
 
 use transaction::{TabletId, visit_column_row};
 
-use crate::{Error, PhysicalTablet, TabletStore, committed_scan::CommittedScan, prefix};
+use crate::{Error, PhysicalTablet, TabletStore, committed_scan::CommittedScan, metadata::Key};
 
-pub(crate) const MAJOR_SUM_KEY: u8 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MajorColumnSum {
@@ -218,7 +217,7 @@ impl PhysicalTablet {
     ) -> Result<impl Iterator<Item = Result<MajorColumnSum, Error>> + '_, Error> {
         let range = kv::Range {
             start: Bound::Included(sum_key(self.tablet, upper.min(self.published_through()))),
-            ..kv::Range::prefix(&prefix(MAJOR_SUM_KEY, self.tablet))
+            ..kv::Range::prefix(&Key::MajorSum.for_tablet(self.tablet))
         };
         Ok(self.snapshot.scan(range)?.map(|row| {
             let (key, value) = row?;
@@ -232,7 +231,7 @@ impl PhysicalTablet {
 }
 
 pub(crate) fn sum_key(tablet: TabletId, version: u64) -> Vec<u8> {
-    let mut key = prefix(MAJOR_SUM_KEY, tablet).to_vec();
+    let mut key = Key::MajorSum.for_tablet(tablet).to_vec();
     key.extend_from_slice(&(!version).to_be_bytes());
     key
 }

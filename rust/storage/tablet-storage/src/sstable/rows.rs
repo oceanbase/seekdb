@@ -19,7 +19,7 @@ use micro_block::{Cell, FlatDatum, FlatFinishOptions, FlatWriter};
 use transaction::FrozenTabletData;
 
 use super::{Result, Sstable, Writer, append_index, index_writer};
-use crate::{PhysicalRow, decode_key, prefix, row_prefix};
+use crate::{PhysicalRow, decode_key, row_namespace, row_prefix};
 
 const COLUMNS: usize = 3;
 const MAX_INLINE_PAYLOAD: usize = 256 * 1024;
@@ -218,7 +218,7 @@ impl Rows<'_> {
     fn load(&self, index: usize) -> Result<Vec<StoredRow>> {
         let block = self.table.read_macroblock(index)?;
         let block = block.open()?;
-        let owner = prefix(1, self.table.tablet);
+        let owner = row_namespace(self.table.tablet);
         let bounds = (
             self.bounds.start.as_ref().map(Vec::as_slice),
             self.bounds.end.as_ref().map(Vec::as_slice),

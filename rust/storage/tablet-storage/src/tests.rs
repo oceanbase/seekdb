@@ -607,7 +607,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     let table = Arc::new(writer.finish().unwrap().unwrap());
     assert_eq!(table.macroblock_count(), 3);
     let reference = table.reference();
-    let manifest_key = prefix(0, tablet);
+    let manifest_key = Key::Root.for_tablet(tablet);
     let root = TabletRoot {
         coverage: Some(TabletPublication {
             tablet,
@@ -866,7 +866,7 @@ fn check_interrupted_restore(directory: &Path) {
 
     let store = TabletStore::open(directory).unwrap();
     assert!(store.store.snapshot().unwrap()
-        .scan(kv::Range::prefix(&prefix(1, tablet))).unwrap().next_key().is_none());
+        .scan(kv::Range::prefix(&row_namespace(tablet))).unwrap().next_key().is_none());
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.restore_point(), point);
     assert_eq!(physical.versions().unwrap().count(), 3);
@@ -963,7 +963,7 @@ fn check_history_compaction(directory: &Path) {
     assert!(store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     for kind in 0..=5 {
         assert!(store.store.snapshot().unwrap()
-            .scan(kv::Range::prefix(&prefix(kind, tablet))).unwrap().next_key().is_none());
+            .scan(kv::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next_key().is_none());
     }
     assert_eq!(store.pin(adjacent).unwrap().get(b"key", idle_version)
         .unwrap().unwrap().data.payload(), b"current");
@@ -1077,7 +1077,7 @@ fn check_backfill_wal(directory: &Path) {
     primary.apply_backfill_record(&batch.payload, version).unwrap();
     let pinned = primary.pin(tablet).unwrap();
     assert_eq!(pinned.tables.len(), 1, "replay must reuse the staged SSTable");
-    assert!(pinned.snapshot.scan(kv::Range::prefix(&prefix(1, tablet)))
+    assert!(pinned.snapshot.scan(kv::Range::prefix(&row_namespace(tablet)))
         .unwrap().next_key().is_none());
     drop(pinned);
     let stale = initial.rows_effect([(b"abandoned".as_slice(), b"old".as_slice())]).unwrap();
@@ -1353,8 +1353,8 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         store.publish(interrupted),
         Err(Error::UnsupportedRow)
     ));
-    assert!(store.store.get(&prefix(2, tablet)).unwrap().is_none());
-    assert!(store.store.snapshot().unwrap().scan(kv::Range::prefix(&prefix(1, tablet)))
+    assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
+    assert!(store.store.snapshot().unwrap().scan(kv::Range::prefix(&row_namespace(tablet)))
         .unwrap().next_key().is_none());
     drop(store);
 
@@ -1385,12 +1385,12 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     let published = store.pin(tablet).unwrap();
     assert_eq!(published.tables.len(), 2);
     assert!(published.snapshot
-        .scan(kv::Range::prefix(&prefix(1, tablet)))
+        .scan(kv::Range::prefix(&row_namespace(tablet)))
         .unwrap()
         .next_key()
         .is_none());
     drop(published);
-    assert!(store.store.get(&prefix(2, tablet)).unwrap().is_none());
+    assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
     assert_eq!(before.versions().unwrap().count(), 1);
     assert_eq!(before.coverage(), Some(base));
     assert_eq!(

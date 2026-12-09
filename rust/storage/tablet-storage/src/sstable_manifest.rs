@@ -24,9 +24,8 @@ use storage_io::{
 };
 use transaction::TabletId;
 
-use crate::{prefix, sstable};
+use crate::{metadata::Key, sstable};
 
-const MANIFEST_KEY: u8 = 10;
 const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug)]
@@ -190,7 +189,7 @@ impl Store {
                 replacement.extend_from_slice(&reference.encode());
                 candidates.insert(identity(reference), Arc::clone(table));
             }
-            let key = prefix(MANIFEST_KEY, tablet);
+            let key = Key::Manifest.for_tablet(tablet);
             let old = txn.get(&key)?;
             if decode(old.as_deref())?.as_slice() != expected {
                 return Err(Error::Stale);
@@ -245,7 +244,7 @@ impl Snapshot {
     }
 
     pub fn tables(&self, tablet: TabletId) -> Result<Vec<Arc<sstable::Sstable>>> {
-        let bytes = self.metadata.get(&prefix(MANIFEST_KEY, tablet))?;
+        let bytes = self.metadata.get(&Key::Manifest.for_tablet(tablet))?;
         decode(bytes.as_deref())?
             .into_iter()
             .map(|reference| find(&self.tables, tablet, reference).map(Arc::clone))
@@ -259,13 +258,9 @@ fn reachable(
 ) -> Result<HashMap<Identity, (TabletId, BlockObjectRef)>> {
     let mut tables = HashMap::new();
     for snapshot in std::iter::once(selected).chain(fallback) {
-        for record in snapshot.scan(kv::Range::prefix(&[MANIFEST_KEY]))? {
+        for record in snapshot.scan(Key::Manifest.range())? {
             let (key, bytes) = record?;
-            let raw = key
-                .get(1..)
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or(Error::Corrupt)?;
-            let tablet = TabletId(u64::from_be_bytes(raw));
+            let tablet = Key::Manifest.tablet(&key).ok_or(Error::Corrupt)?;
             if tablet.0 == 0 {
                 return Err(Error::Corrupt);
             }

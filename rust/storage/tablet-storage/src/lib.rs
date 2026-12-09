@@ -24,6 +24,7 @@ mod fork;
 pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 pub mod frozen_sstable;
 mod history;
+mod metadata;
 mod image;
 pub mod macro_block;
 mod major_sum;
@@ -50,6 +51,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use metadata::Key;
 use transaction::{
     CommitProgress, EffectCommit, EffectCommitError, Engine, FrozenTabletData, Isolation, PointChange, ScanRange,
     StorageEffect, TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
@@ -752,8 +754,8 @@ impl TabletStore {
         let _guards = self.lock_publishers(tablets.iter().copied())?;
         let mut write = self.store.begin()?;
         for &tablet in tablets {
-            let key = prefix(0, tablet);
-            if write.get(&prefix(5, tablet))?.is_some() {
+            let key = Key::Root.for_tablet(tablet);
+            if write.get(&Key::Retired.for_tablet(tablet))?.is_some() {
                 return Err(Error::StaleRoot);
             }
             match write.get(&key)? {
@@ -798,9 +800,8 @@ impl TabletStore {
         // The checkpoint can replace WAL records for catalog registrations
         // and pending backfills even when it has no evicted row dependencies.
         // Rotate the fallback past every tablet effect visible at capture.
-        const CHECKPOINT_FENCE_KEY: &[u8] = &[11];
         let mut write = self.store.begin()?;
-        write.put(CHECKPOINT_FENCE_KEY, &replay_lsn.to_be_bytes())?;
+        write.put(metadata::CHECKPOINT_FENCE, &replay_lsn.to_be_bytes())?;
         write.commit()?;
 
         let (current, fallback) = self.store.recovery_snapshots()?;
@@ -831,7 +832,7 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<Option<TabletPublication>, Error> {
         Ok(snapshot
-            .get(&prefix(0, tablet))?
+            .get(&Key::Root.for_tablet(tablet))?
             .map(|root| TabletRoot::decode(tablet, &root))
             .transpose()?
             .and_then(|root| root.coverage))
@@ -845,11 +846,11 @@ impl TabletStore {
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
         let snapshot = self.tables.snapshot()?;
         snapshot.metadata()
-            .scan(kv::Range::prefix(&[0]))?
+            .scan(Key::Root.range())?
             .map(|record| {
                 let (key, _) = record?;
-                let id = key[1..].try_into().map_err(|_| Error::Corrupt)?;
-                Self::pin_root(&snapshot, TabletId(u64::from_be_bytes(id)))
+                let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
+                Self::pin_root(&snapshot, tablet)
             })
             .collect()
     }
@@ -859,7 +860,7 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<PhysicalTablet, Error> {
         let snapshot = manifest.metadata().pin_same_root()?;
-        let root = snapshot.get(&prefix(0, tablet))?.ok_or(Error::UnregisteredTablet(tablet))?;
+        let root = snapshot.get(&Key::Root.for_tablet(tablet))?.ok_or(Error::UnregisteredTablet(tablet))?;
         let tables = manifest.tables(tablet)?;
         let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
         let history_floor = history::read_floor(&snapshot, tablet)?;
@@ -870,7 +871,7 @@ impl TabletStore {
             return Err(Error::Corrupt);
         }
         let attempt = if let Some(Backfill::Pending(source)) = backfill {
-            snapshot.get(&prefix(6, tablet))?.map(|bytes| {
+            snapshot.get(&Key::BackfillAttempt.for_tablet(tablet))?.map(|bytes| {
                 let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
                 if !rest.is_empty() || attempt.tablet != tablet || attempt.source != source {
                     return Err(Error::Corrupt);
@@ -1108,7 +1109,7 @@ impl PhysicalTablet {
     }
 
     fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> kv::Range {
-        let mut range = kv::Range::prefix(&prefix(1, self.tablet));
+        let mut range = kv::Range::prefix(&row_namespace(self.tablet));
         range.start = match lower {
             Bound::Unbounded => range.start,
             Bound::Included(key) => Bound::Included(row_prefix(self.tablet, key)),
@@ -1179,14 +1180,12 @@ fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<us
     ends
 }
 
-fn prefix(kind: u8, tablet: TabletId) -> [u8; 9] {
-    let mut key = [kind; 9];
-    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
-    key
+fn row_namespace(tablet: TabletId) -> [u8; 9] {
+    metadata::tablet_prefix(1, tablet)
 }
 
 fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut key = prefix(1, tablet).to_vec();
+    let mut key = row_namespace(tablet).to_vec();
     for &byte in row {
         key.push(byte);
         if byte == 0 {

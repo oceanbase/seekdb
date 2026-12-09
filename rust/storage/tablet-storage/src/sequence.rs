@@ -19,12 +19,11 @@ use std::time::Instant;
 
 use transaction::{EffectKind, Engine, StorageEffect, TabletId};
 
-use crate::{Error, TabletStore, prefix};
+use crate::{Error, TabletStore, metadata::Key};
 
-pub(crate) const SEQUENCE_KEY: u8 = 7;
 
 pub(crate) fn next_sequence(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
-    snapshot.get(&prefix(SEQUENCE_KEY, tablet))?
+    snapshot.get(&Key::Sequence.for_tablet(tablet))?
         .map_or(Ok(1), |bytes| decode_sequence(&bytes))
 }
 
@@ -36,7 +35,7 @@ fn decode_sequence(bytes: &[u8]) -> Result<u64, Error> {
 impl TabletStore {
     pub fn sequence_upper_bound(&self, tablet: TabletId) -> Result<u64, Error> {
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&prefix(0, tablet))?.is_none() {
+        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_none() {
             return Err(Error::UnregisteredTablet(tablet));
         }
         next_sequence(&snapshot, tablet)
@@ -96,8 +95,8 @@ impl TabletStore {
         }
 
         let mut write = self.store.begin()?;
-        if write.get(&prefix(0, tablet))?.is_some() {
-            let key = prefix(SEQUENCE_KEY, tablet);
+        if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+            let key = Key::Sequence.for_tablet(tablet);
             let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
             if reserved > current {
                 write.put(&key, &reserved.to_be_bytes())?;

@@ -15,7 +15,7 @@ use std::{ops::Bound, time::Instant};
 
 use transaction::FrozenTabletData;
 
-use crate::{Error, PhysicalTablet, prefix, row_prefix};
+use crate::{Error, PhysicalTablet, row_namespace, row_prefix};
 
 #[derive(Default)]
 pub(crate) struct CommittedScan {
@@ -34,7 +34,7 @@ impl CommittedScan {
         deadline: Instant,
         mut visit: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        let mut range = kv::Range::prefix(&prefix(1, physical.tablet));
+        let mut range = kv::Range::prefix(&row_namespace(physical.tablet));
         if !self.resume.is_empty() {
             range.start = Bound::Excluded(self.resume.clone());
         }
