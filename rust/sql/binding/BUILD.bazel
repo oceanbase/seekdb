@@ -10,7 +10,8 @@ exports_files(
 )
 
 rust_library(
-    name = "binding",
+    name = "binding_with_cxx",
+    crate_name = "binding",
     crate_features = ["cxx"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
@@ -19,7 +20,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/sql/bound-statement:bound_statement",
-        "//rust/libraries/json",
+        "//rust/libraries/json:json_with_cxx",
         "//rust/sql/parser:parser",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",
@@ -33,7 +34,7 @@ native_rust_library(
     crate_name = "binding",
     deps = [
         "//rust/catalog/catalog-metadata:catalog_metadata",
-        "//rust/libraries/json:json_native",
+        "//rust/libraries/json:json",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/bound-statement:bound_statement",

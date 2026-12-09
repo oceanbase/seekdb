@@ -7,13 +7,14 @@ package(default_visibility = ["//rust:__subpackages__"])
 exports_files(["src/bridge.rs", "src/rank_bridge.rs", "include/posting_source.h"], visibility = ["//rust:__pkg__"])
 
 rust_library(
-    name = "fulltext",
+    name = "fulltext_with_cxx",
+    crate_name = "fulltext",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     version = "0.1.0",
     crate_features = ["cxx"],
-    deps = all_crate_deps(normal = True) + ["//rust/retrieval/fulltext-query:fulltext_query"],
+    deps = all_crate_deps(normal = True) + ["//rust/retrieval/fulltext-query:fulltext_query_with_cxx"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],
@@ -28,7 +29,7 @@ rust_test(
 native_rust_library(
     crate_name = "fulltext",
     deps = [
-        "//rust/retrieval/fulltext-query:fulltext_query_native",
+        "//rust/retrieval/fulltext-query:fulltext_query",
         "@rust_crates//:libm",
     ],
 )

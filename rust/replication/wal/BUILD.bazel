@@ -7,13 +7,14 @@ package(default_visibility = ["//rust:__subpackages__"])
 exports_files(["src/bridge.rs", "include/callbacks.h"], visibility = ["//rust:__pkg__"])
 
 rust_library(
-    name = "wal",
+    name = "wal_with_cxx",
+    crate_name = "wal",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     crate_features = ["cxx-bridge"],
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//rust/storage/file-io:file_io"],
+    deps = all_crate_deps(normal = True) + ["//rust/storage/file-io:file_io_with_cxx"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],
@@ -27,7 +28,7 @@ rust_test(
 native_rust_library(
     crate_name = "wal",
     deps = [
-        "//rust/storage/file-io:file_io_native",
+        "//rust/storage/file-io:file_io",
         "@rust_crates//:log",
     ],
 )

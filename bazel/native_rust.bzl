@@ -4,7 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 def native_rust_library(crate_name, deps):
     rust_library(
-        name = crate_name + "_native",
+        name = crate_name,
         crate_name = crate_name,
         crate_root = "src/lib.rs",
         srcs = native.glob(

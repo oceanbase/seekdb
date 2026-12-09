@@ -28,7 +28,7 @@ rust_library(
     rustc_env = {"CONFIG_RS": "$(execpath generated_config.rs)"},
     edition = crate_edition(),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//rust/storage/kv", "//rust/runtime/local"],
+    deps = all_crate_deps(normal = True) + ["//rust/storage/kv:kv_with_cxx", "//rust/runtime/local"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],

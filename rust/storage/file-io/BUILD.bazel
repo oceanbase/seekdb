@@ -8,7 +8,8 @@ package(default_visibility = ["//rust:__subpackages__"])
 exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
-    name = "file_io",
+    name = "file_io_with_cxx",
+    crate_name = "file_io",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),

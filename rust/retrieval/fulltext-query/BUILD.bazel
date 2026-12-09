@@ -7,7 +7,8 @@ package(default_visibility = ["//rust:__subpackages__"])
 exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
-    name = "fulltext_query",
+    name = "fulltext_query_with_cxx",
+    crate_name = "fulltext_query",
     crate_features = ["cxx"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),

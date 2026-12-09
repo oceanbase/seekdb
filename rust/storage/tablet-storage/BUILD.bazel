@@ -10,15 +10,16 @@ exports_files(
 )
 
 rust_library(
-    name = "tablet_storage",
+    name = "tablet_storage_with_cxx",
+    crate_name = "tablet_storage",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     edition = crate_edition(),
     crate_features = ["cxx-bridge"],
     deps = all_crate_deps(normal = True) + [
-        "//rust/storage/file-io:file_io",
-        "//rust/storage/kv",
-        "//rust/transaction/transaction",
+        "//rust/storage/file-io:file_io_with_cxx",
+        "//rust/storage/kv:kv_with_cxx",
+        "//rust/transaction/transaction:transaction_with_cxx",
     ],
     tags = ["no-remote"],
 )
@@ -26,13 +27,13 @@ rust_library(
 rust_test(
     name = "tablet_storage_test",
     crate = ":tablet_storage",
-    deps = ["//rust/replication/wal"],
+    deps = ["//rust/replication/wal:wal_with_cxx"],
 )
 
 native_rust_library(
     crate_name = "tablet_storage",
     deps = [
-        "//rust/storage/kv:kv_native",
-        "//rust/transaction/transaction:transaction_native",
+        "//rust/storage/kv:kv",
+        "//rust/transaction/transaction:transaction",
     ],
 )
