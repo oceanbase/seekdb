@@ -75,6 +75,9 @@ mysql-wire:
 server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction
 
 # Libraries (rust/libraries)
+uuid-generator:
+spatial-covering:
+math:
 xml-parser:
 number-parser:
 vector-kernels:

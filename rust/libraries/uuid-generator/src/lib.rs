@@ -15,14 +15,28 @@
 //! UUID v1 generation with one process-wide node ID and clock sequence.
 //! Every platform uses a random node without reading network-interface addresses.
 
-mod bridge;
-
-use bridge::ffi::Code;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::{ContextV1, Timestamp, Uuid};
 
-type Result<T> = std::result::Result<T, Code>;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Entropy,
+    Clock,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Entropy => formatter.write_str("could not obtain random bytes for a UUID"),
+            Self::Clock => formatter.write_str("system time is before the Unix epoch"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+type Result<T> = std::result::Result<T, Error>;
 static GENERATOR: OnceLock<Result<Generator>> = OnceLock::new();
 
 pub fn generate() -> Result<Uuid> {
@@ -59,7 +73,7 @@ impl Generator {
     fn generate(&self) -> Result<Uuid> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|_| Code::Clock)?;
+            .map_err(|_| Error::Clock)?;
         Ok(self.at(now.as_secs(), now.subsec_nanos()))
     }
 
@@ -72,5 +86,5 @@ impl Generator {
 }
 
 fn random_bytes(output: &mut [u8]) -> Result<()> {
-    getrandom::fill(output).map_err(|_| Code::Entropy)
+    getrandom::fill(output).map_err(|_| Error::Entropy)
 }

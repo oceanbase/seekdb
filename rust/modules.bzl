@@ -47,7 +47,6 @@ MODULES = {
         "headers": ["include/sdk.h"],
         "deps": ["//rust/libraries/crypto:sdk_headers"],
     },
-    "spatial-covering": {"package": "//rust/libraries/spatial-covering", "bridge": "src/bridge.rs"},
     "http-client": {
         "package": "//rust/runtime/http-client",
         "bridge": "src/bridge.rs",
@@ -69,8 +68,6 @@ MODULES = {
         "bridge": "src/native_bridge.rs",
         "headers": ["include/native_catalog.h", "include/native_transaction.h"],
     },
-    "uuid-generator": {"package": "//rust/libraries/uuid-generator", "bridge": "src/bridge.rs"},
-    "math": {"package": "//rust/libraries/math", "bridge": "src/bridge.rs"},
     "vector-engine": {
         "package": "//rust/retrieval/vector-engine",
         "bridge": "src/bridge.rs",
