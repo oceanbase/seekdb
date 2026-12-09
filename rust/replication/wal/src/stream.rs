@@ -1070,6 +1070,17 @@ impl Stream {
         })
     }
 
+    /// Resolve a retained replay boundary without accepting offsets inside records or padding.
+    pub fn replay_boundary(&self, lsn: u64) -> Result<Option<BaseInfo>> {
+        let state = self.lock_for_write()?;
+        state.check_open()?;
+        if lsn < state.manifest.base_lsn || lsn > state.end_lsn {
+            return Ok(None);
+        }
+        let previous = state.previous_info(lsn)?;
+        Ok((previous.curr_lsn == lsn).then_some(previous))
+    }
+
     /// Retain the segment containing `lsn` and all later segments until the handle is dropped.
     pub fn retain_for_read(&self, lsn: u64) -> Result<ReadRetention> {
         self.retain_read_position(Some(lsn))
@@ -1989,7 +2000,7 @@ impl State {
             if record.lsn >= lsn {
                 break;
             }
-            previous = base_after_record(lsn, &record);
+            previous = base_after_record(record.end_lsn(), &record);
         }
         Ok(previous)
     }

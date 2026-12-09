@@ -39,6 +39,7 @@ pub enum Error {
     Wal(wal::Error),
     Transaction(transaction::Error),
     Tablet(tablet_storage::Error),
+    TabletWalMismatch(transaction::TabletPublication),
     MissingWal,
     StandbyRole,
     DemotedRole,
@@ -145,6 +146,7 @@ impl Instance {
             }
             Err(error) => return Err(Error::Tablet(error)),
         }
+        validate_tablet_wal(&tablets, &stream)?;
         let recovery = replay(&tablets, &stream, checkpoint.as_deref())?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::Transaction)?;
@@ -216,6 +218,33 @@ impl Drop for Instance {
         self.engine.retire();
         self.wal.stop();
     }
+}
+
+fn validate_tablet_wal(tablets: &TabletStore, stream: &Stream) -> Result<(), Error> {
+    let wal = stream.progress().map_err(Error::Wal)?;
+    let base = stream.base_info(wal.base_lsn).map_err(Error::Wal)?;
+    for tablet in tablets.pin_all().map_err(Error::Tablet)? {
+        let Some(root) = tablet.coverage() else {
+            continue;
+        };
+        if root.replay_lsn > wal.end_lsn || root.through > wal.end_scn {
+            return Err(Error::TabletWalMismatch(root));
+        }
+        // WAL before the retained base is covered by the recovery checkpoint.
+        // A retained publication position can still be checked against its SCN.
+        let matches_wal = if root.replay_lsn < wal.base_lsn {
+            root.through <= base.prev_scn
+        } else {
+            stream
+                .replay_boundary(root.replay_lsn)
+                .map_err(Error::Wal)?
+                .is_some_and(|position| position.prev_scn == root.through)
+        };
+        if !matches_wal {
+            return Err(Error::TabletWalMismatch(root));
+        }
+    }
+    Ok(())
 }
 
 fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Recovery, Error> {

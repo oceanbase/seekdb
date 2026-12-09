@@ -70,6 +70,91 @@ fn restart_combines_checkpoint_tablet_and_wal_tail() {
 }
 
 #[test]
+fn startup_requires_tablet_roots_to_match_installed_wal() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let instance = Instance::open(path).unwrap();
+    let tablet = instance.create_table("events", b"schema").unwrap();
+    insert(&instance, tablet, b"old", b"before checkpoint", true);
+    instance.checkpoint().unwrap();
+    let old_position = instance.engine().applied_wal_position(0).unwrap();
+    drop(instance);
+
+    let wal = path.join("wal");
+    let old_wal = path.join("old-wal");
+    std::fs::create_dir(&old_wal).unwrap();
+    for entry in std::fs::read_dir(&wal).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), old_wal.join(entry.file_name())).unwrap();
+    }
+
+    let instance = Instance::open_existing(path).unwrap();
+    insert(&instance, tablet, b"new", b"after checkpoint", true);
+    instance
+        .tablets()
+        .flush(instance.engine(), tablet)
+        .unwrap()
+        .unwrap();
+    let current_position = instance.engine().applied_wal_position(0).unwrap();
+    let invalid_positions = [
+        ("wrong-scn", current_position.curr_lsn),
+        ("inside-record", old_position.curr_lsn - 1),
+    ];
+    for (name, lsn) in invalid_positions {
+        let store = tablet_storage::TabletStore::open(&path.join(name)).unwrap();
+        for root in instance.tablets().pin_all().unwrap() {
+            let (through, replay_lsn) = if root.id() == tablet {
+                (old_position.prev_scn, lsn)
+            } else {
+                (current_position.prev_scn, current_position.curr_lsn)
+            };
+            let mut image = Vec::new();
+            root.write_image(&mut image, through, replay_lsn).unwrap();
+            store.read_image(root.id(), image.as_slice()).unwrap();
+        }
+    }
+    // The physical root is durable, but the transaction checkpoint is still the first one.
+    drop(instance);
+    let current_wal = path.join("current-wal");
+    std::fs::rename(&wal, &current_wal).unwrap();
+    std::fs::rename(old_wal, &wal).unwrap();
+    assert!(
+        matches!(
+            Instance::open_existing(path),
+            Err(engine_runtime::Error::TabletWalMismatch(root)) if root.tablet == tablet
+        ),
+        "startup admitted a root from beyond WAL end"
+    );
+
+    std::fs::rename(&wal, path.join("rejected-wal")).unwrap();
+    std::fs::rename(current_wal, &wal).unwrap();
+    let tablets = path.join("tablet");
+    let current_tablets = path.join("current-tablets");
+    std::fs::rename(&tablets, &current_tablets).unwrap();
+    for (name, lsn) in invalid_positions {
+        let invalid = path.join(name);
+        std::fs::rename(&invalid, &tablets).unwrap();
+        assert!(
+            matches!(
+                Instance::open_existing(path),
+                Err(engine_runtime::Error::TabletWalMismatch(root))
+                    if root.tablet == tablet && root.replay_lsn == lsn
+            ),
+            "startup accepted {name} at LSN {lsn}"
+        );
+        std::fs::rename(&tablets, &invalid).unwrap();
+    }
+    std::fs::rename(current_tablets, &tablets).unwrap();
+
+    let instance = Instance::open_existing(path).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let reader = instance.tablets().pin_read(tablet, &snapshot).unwrap();
+    let rows = reader.get_many(&[b"old", b"new"]).unwrap();
+    assert_eq!(&*rows[0].as_ref().unwrap().value, b"before checkpoint");
+    assert_eq!(&*rows[1].as_ref().unwrap().value, b"after checkpoint");
+}
+
+#[test]
 fn startup_rejects_missing_live_table_and_index_roots() {
     for remove_index in [false, true] {
         let dir = tempfile::tempdir().unwrap();
