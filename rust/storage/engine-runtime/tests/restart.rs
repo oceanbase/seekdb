@@ -70,6 +70,83 @@ fn restart_combines_checkpoint_tablet_and_wal_tail() {
 }
 
 #[test]
+fn startup_rejects_missing_live_table_and_index_roots() {
+    for remove_index in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Instance::open(dir.path()).unwrap();
+        let base = instance.create_table("events", b"event schema").unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        instance
+            .create_index("events", table.revision, b"idx", 2, false, |key, _| {
+                Ok(Some(key.to_vec()))
+            })
+            .unwrap();
+        drop(snapshot);
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        let missing = if remove_index {
+            table.indexes[0].tablet
+        } else {
+            base
+        };
+        drop(snapshot);
+
+        // The checkpoint carries the catalog, but there are no flushed rows
+        // whose coverage would prove that this empty tablet must exist.
+        instance.checkpoint().unwrap();
+        instance
+            .tablets()
+            .remove_retired_tablet(missing, std::num::NonZeroUsize::MIN)
+            .unwrap();
+        drop(instance);
+        assert!(
+            matches!(
+                Instance::open(dir.path()),
+                Err(engine_runtime::Error::Tablet(tablet_storage::Error::UnregisteredTablet(id)))
+                    if id == missing
+            ),
+            "startup accepted a missing root for {missing:?}"
+        );
+    }
+}
+
+#[test]
+fn startup_finishes_bootstrapping_an_empty_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let wal = dir.path().join("wal");
+    std::fs::create_dir(&wal).unwrap();
+    let env = wal::Env::new(wal.to_str().unwrap(), 0);
+    env.start().unwrap();
+    env.create(
+        wal::BaseInfo {
+            curr_lsn: 0,
+            prev_lsn: 0,
+            prev_scn: 0,
+            prev_log_id: 0,
+            prev_accumulated_checksum: 0,
+        },
+        0,
+    )
+    .unwrap();
+    env.stop();
+
+    let instance = Instance::open(dir.path()).unwrap();
+    let tablet = instance.create_table("events", b"event schema").unwrap();
+    drop(instance);
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    assert_eq!(
+        instance
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap()
+            .tablet,
+        tablet,
+    );
+}
+
+#[test]
 fn standby_seeds_from_physical_roots_and_resumes_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let primary_path = directory.path().join("primary");

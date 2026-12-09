@@ -20,8 +20,8 @@ use std::{
 
 use tablet_storage::TabletStore;
 use transaction::{
-    BaseRow, CommitProgress, EffectKind, InsertBase, Isolation, Mutation, ScanRange, Snapshot,
-    Statement, StorageEffect, TabletId, Transaction,
+    BaseRow, CommitProgress, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
+    Snapshot, Statement, StorageEffect, TabletId, Transaction,
 };
 
 use crate::{Error, Instance};
@@ -126,6 +126,28 @@ impl Table {
             schema_version: Some(self.revision),
         }
     }
+}
+
+pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Result<(), Error> {
+    let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
+    let catalog = tablets.pin_read(TABLET, &snapshot).map_err(Error::Tablet)?;
+    let rows = catalog
+        .scan(ScanRange {
+            lower: Unbounded,
+            upper: Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        })
+        .map_err(Error::Tablet)?;
+    for row in rows {
+        let (_, row) = row.map_err(Error::Tablet)?;
+        let table = Table::decode(&row.value)?;
+        tablets.pin(table.tablet).map_err(Error::Tablet)?;
+        for index in table.indexes {
+            tablets.pin(index.tablet).map_err(Error::Tablet)?;
+        }
+    }
+    Ok(())
 }
 
 impl Instance {

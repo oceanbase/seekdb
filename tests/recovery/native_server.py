@@ -54,12 +54,65 @@ def connect(port, password):
                            autocommit=True, connect_timeout=3, read_timeout=30, write_timeout=30)
 
 
-def reject_start(binary, directory, password, role):
+def reject_start(binary, directory, password, reason):
     rejected = subprocess.run(
         [binary, directory, "127.0.0.1:0"], env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
         capture_output=True, text=True, timeout=10,
     )
-    assert rejected.returncode and role in rejected.stderr, rejected
+    assert rejected.returncode and reason in rejected.stderr, rejected
+
+
+def run_startup_validation(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "startup-validation"
+    log = work / "startup-validation.log"
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
+            cursor.execute("INSERT INTO events VALUES (1, 10)")
+
+    tablets = directory / "tablet"
+    saved = work / "saved-tablets"
+    tablets.rename(saved)
+    reject_start(binary, directory, password, "UnregisteredTablet(TabletId(1))")
+    if tablets.exists():
+        tablets.rename(work / "empty-replacement")
+    saved.rename(tablets)
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT value FROM events WHERE id=1")
+            assert cursor.fetchall() == ((10,),)
+
+
+def run_crash_with_open_transaction(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "open-transaction"
+    log = work / "open-transaction.log"
+    with ExitStack() as sessions:
+        with server(binary, directory, password, log) as (_, port):
+            writer = sessions.enter_context(closing(connect(port, password)))
+            with writer.cursor() as cursor:
+                cursor.execute("CREATE TABLE recovery(id BIGINT PRIMARY KEY, data LONGBLOB)")
+                cursor.execute("INSERT INTO recovery VALUES (1, X'01')")
+                cursor.execute("START TRANSACTION")
+                # The row is larger than one WAL record and cannot remain in the redo buffer.
+                payload = "ab" * (4 * 1024 * 1024)
+                cursor.execute(f"INSERT INTO recovery VALUES (2, X'{payload}')")
+                cursor.execute("SELECT id FROM recovery WHERE id=2")
+                assert cursor.fetchall() == ((2,),)
+
+    select = "SELECT id, data FROM recovery ORDER BY id"
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute(select)
+            assert cursor.fetchall() == ((1, b"\x01"),)
+            cursor.execute("INSERT INTO recovery VALUES (2, X'02')")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute(select)
+            assert cursor.fetchall() == ((1, b"\x01"), (2, b"\x02"))
 
 
 def replica(binary, action, primary, standby):
@@ -290,13 +343,15 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        run_startup_validation(binary, Path(directory))
+        run_crash_with_open_transaction(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
-    print("Native MySQL transaction modes, index lifecycle, savepoints, concurrent writes, "
-          f"WAL recycling, {recovery}, and shutdown passed")
+    print("Native MySQL startup validation, open-transaction crash, transaction modes, index "
+          f"lifecycle, savepoints, concurrent writes, WAL recycling, {recovery}, and shutdown passed")
 
 
 if __name__ == "__main__":

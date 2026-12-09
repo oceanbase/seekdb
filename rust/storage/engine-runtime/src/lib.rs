@@ -130,8 +130,20 @@ impl Instance {
             }
             Err(error) => return Err(Error::Wal(error)),
         };
-        tablets.register(catalog::TABLET).map_err(Error::Tablet)?;
+        match tablets.pin(catalog::TABLET) {
+            Ok(_) => {}
+            Err(tablet_storage::Error::UnregisteredTablet(_))
+                if initialize
+                    && checkpoint.is_none()
+                    && stream.progress().map_err(Error::Wal)?.end_lsn == 0
+                    && tablets.is_empty().map_err(Error::Tablet)? =>
+            {
+                tablets.register(catalog::TABLET).map_err(Error::Tablet)?;
+            }
+            Err(error) => return Err(Error::Tablet(error)),
+        }
         let engine = recover(&tablets, &stream, checkpoint.as_deref())?;
+        catalog::validate_live_roots(&engine, &tablets)?;
         Ok(Self {
             engine: Arc::new(engine),
             ddl: Mutex::new(()),
