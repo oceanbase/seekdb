@@ -211,8 +211,8 @@ impl SessionVariables {
         Duration::from_micros(self.transaction_timeout_us as u64)
     }
 
-    pub(crate) fn timeout(self, transport_limit_us: u64) -> Duration {
-        Duration::from_micros((self.query_timeout_us as u64).min(transport_limit_us))
+    pub(crate) fn timeout(self, transport_limit_us: u64, hint_us: Option<u64>) -> Duration {
+        Duration::from_micros(hint_us.unwrap_or(self.query_timeout_us as u64).min(transport_limit_us))
     }
 
     pub(crate) fn change(self, assignment: VariableAssignment<'_>, defaults: SessionDefaults) -> Result<Self, VariableError> {

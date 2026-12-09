@@ -89,13 +89,14 @@ fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Option<AccessPat
 
 pub(crate) fn bind_query_hints(
     hints: &[Node], maximum_length: usize, hidden_rowid_visible: bool,
-    allow_stored_rowid_hint: bool,
+    allow_stored_rowid_hint: bool, native_parallel_hint: bool,
 ) -> Option<QueryHints<'_>> {
     let mut items = Vec::new();
     let mut enable_hidden_rowid = false;
     for hint in hints {
         match hint.kind() {
             NodeKind::QbName => {}
+            NodeKind::Parallel if native_parallel_hint && hint.explicit_parallel_hint_degree() == Some(2) => {}
             NodeKind::OptParam
                 if (hidden_rowid_visible || allow_stored_rowid_hint)
                     && hint.optimizer_parameter().is_some_and(|(name, value)| {

@@ -340,6 +340,18 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
 }
 
 #[test]
+fn parallel_select_retains_its_statement_timeout() {
+    let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = ?";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
+    let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    assert_eq!(plan.timeout_hint_us(), Some(700_000));
+}
+
+#[test]
 fn membership_uses_three_valued_logic_for_lists() {
     let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

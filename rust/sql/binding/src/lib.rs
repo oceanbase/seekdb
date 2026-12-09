@@ -491,13 +491,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             })
         });
     }
-    let hints = match query.hints() {
-        [hint] if context.native_parallel_hint && hint.explicit_parallel_hint_degree() == Some(2) => &[][..],
-        hints => hints,
-    };
     let Some(hints) = options::bind_query_hints(
-        hints, context.max_query_block_name_len, context.hidden_rowid_visible,
-        context.allow_stored_rowid_hint && view.inside_definition(),
+        query.hints(), context.max_query_block_name_len, context.hidden_rowid_visible,
+        context.allow_stored_rowid_hint && view.inside_definition(), context.native_parallel_hint,
     ) else {
         return Ok(None);
     };

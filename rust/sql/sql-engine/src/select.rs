@@ -74,6 +74,7 @@ pub struct CompiledQuery<T, I> {
     layout: RowLayout,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
+    timeout_hint_us: Option<u64>,
 }
 
 pub struct SelectExplanation<'a, T> {
@@ -83,6 +84,10 @@ pub struct SelectExplanation<'a, T> {
 }
 
 impl<T, I> CompiledQuery<T, I> {
+    pub fn timeout_hint_us(&self) -> Option<u64> {
+        self.timeout_hint_us
+    }
+
     pub fn columns(&self) -> &[SelectColumn] {
         &self.columns
     }
@@ -125,12 +130,22 @@ impl<T, I> CompiledQuery<T, I> {
 }
 
 /// Admit the SQL clauses implemented by the native read pipeline.
-fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
-    let parallel = match query.hints() {
-        [] => false,
-        [hint] if hint.explicit_parallel_hint_degree() == Some(2) => true,
-        _ => return None,
-    };
+fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Option<u64>)> {
+    let mut parallel = false;
+    let mut timeout = None;
+    for hint in query.hints() {
+        if !parallel && hint.explicit_parallel_hint_degree() == Some(2) {
+            parallel = true;
+        } else if hint.kind() == parser::NodeKind::QueryTimeout && timeout.is_none() {
+            let timeout_us = parser::expression::integer_literal_value(parser::query::hint_timeout(hint));
+            if timeout_us == 0 || timeout_us > i64::MAX as u64 {
+                return None;
+            }
+            timeout = Some(timeout_us);
+        } else {
+            return None;
+        }
+    }
     let limit = match query.limit() {
         None => None,
         Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
@@ -141,7 +156,7 @@ fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
     if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
         return None;
     }
-    Some(parallel)
+    Some((parallel, timeout))
 }
 
 /// Bind and plan a SELECT against the caller's authorized catalog.
@@ -151,7 +166,7 @@ pub fn prepare_select<C: ReadCatalog>(
 ) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let QuerySource { node, source: sql, settings } = query;
     let query = node.as_query().ok_or(StatementError::Unsupported)?;
-    let parallel = native_read_parallel(query).ok_or(StatementError::Unsupported)?;
+    let (parallel, timeout_hint_us) = native_read_options(query).ok_or(StatementError::Unsupported)?;
     let mut catalog = catalog().map_err(StatementError::Catalog)?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
@@ -187,7 +202,7 @@ pub fn prepare_select<C: ReadCatalog>(
     }), parameters);
     let bound = binding::bind_native_read(node, sql, context, &snapshot)?
         .ok_or(StatementError::Unsupported)?;
-    match bound.sources.single_root() {
+    let mut plan = match bound.sources.single_root() {
         Some(Source::Table(_)) => {
             let [input] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
             plan_table(&mut catalog, input, index_hints, bound, parallel)
@@ -201,7 +216,9 @@ pub fn prepare_select<C: ReadCatalog>(
         }
         None if inputs.is_empty() => make_plan(planner::plan_singleton::<_, _, StatementError<C::Error>>(bound)?, |_| None),
         None => Err(StatementError::Unsupported),
-    }
+    }?;
+    plan.timeout_hint_us = timeout_hint_us;
+    Ok(plan)
 }
 
 fn resolve<C: ReadCatalog>(
@@ -318,5 +335,5 @@ fn make_plan<'a, T, I, E>(
             name: item.display_name.into_owned(), original_name: item.source_name.into_owned(),
         })
     }).collect::<Result<_, StatementError<E>>>()?;
-    Ok(CompiledQuery { plan, layout, parameter_types, columns })
+    Ok(CompiledQuery { plan, layout, parameter_types, columns, timeout_hint_us: None })
 }

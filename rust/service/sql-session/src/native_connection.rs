@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use sql_engine::{ParsedStatement, StackBounds, Statement, StatementDeadline, StatementTime, TransactionCommand};
 
@@ -167,9 +167,8 @@ impl NativeConnection {
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         self.statement_insert_id = 0;
-        let timeout = self.variables.timeout(timeout_us);
         match sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) {
-            Ok(parsed) => self.execute_sql(parsed, statement_time, timeout, ddl_timeout_us, out, sink, mysql_port),
+            Ok(parsed) => self.execute_sql(parsed, statement_time, timeout_us, ddl_timeout_us, out, sink, mysql_port),
             Err(_) => {
                 self.warnings.clear();
                 reply(Code::Syntax).into()
@@ -178,7 +177,7 @@ impl NativeConnection {
     }
 
     fn execute_sql(
-        &mut self, parsed: ParsedStatement<'_>, statement_time: StatementTime, timeout: Duration, ddl_timeout_us: i64,
+        &mut self, parsed: ParsedStatement<'_>, statement_time: StatementTime, transport_limit_us: u64, ddl_timeout_us: i64,
         out: &mut NativeTextResult,
         sink: &mut impl QueryResultSink,
         mysql_port: impl Fn() -> u16,
@@ -232,7 +231,7 @@ impl NativeConnection {
                 reply(Code::Ok).into()
             }
             executable => match self.compile_statement(executable, false) {
-                Ok(plan) => self.run_compiled(plan, Vec::new(), statement_time, timeout, sink),
+                Ok(plan) => self.run_compiled(plan, Vec::new(), statement_time, transport_limit_us, sink),
                 Err(error) => statement_error(error).into(),
             }
         }
@@ -257,10 +256,14 @@ impl NativeConnection {
 
     fn run_compiled(
         &mut self, plan: CompiledStatement, parameters: Vec<row_data::Value>,
-        statement_time: StatementTime, timeout: Duration,
+        statement_time: StatementTime, transport_limit_us: u64,
         sink: &mut impl QueryResultSink,
     ) -> StatementReply {
-        let deadline = statement_time.deadline(timeout);
+        let hint = match &plan {
+            CompiledStatement::Query(plan) => plan.timeout_hint_us(),
+            _ => None,
+        };
+        let deadline = statement_time.deadline(self.variables.timeout(transport_limit_us, hint));
         if Instant::now() >= deadline.instant {
             return execution_error(ExecutionError::Engine(QUERY_TIMEOUT)).into();
         }
