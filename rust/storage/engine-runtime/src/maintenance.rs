@@ -66,7 +66,7 @@ impl Maintenance {
                 .resume_reclamation(engine, *tablet, Instant::now() + Duration::from_secs(1))
                 .map_err(Error::Tablet)?;
         }
-        let applied = instance.stream.applied_tail().map_err(Error::Wal)?;
+        let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
         if self.observed_lsn == Some(applied.curr_lsn) {
             tablets
                 .compact_next_tablet(engine, ROW_BUDGET)
@@ -146,5 +146,54 @@ impl Maintenance {
                 .map_err(Error::Tablet)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn flushes_earlier_commits_while_a_later_wal_group_is_pending() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = Instance::open(directory.path()).unwrap();
+        let tablet = instance.create_table("events", b"schema").unwrap();
+        let engine = instance.engine();
+        let payload = vec![0x42; 1024 * 1024];
+        for key in 0..18_u8 {
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&tx).unwrap();
+            instance
+                .tablets()
+                .insert_batch(
+                    engine,
+                    &tx,
+                    &statement,
+                    tablet.into(),
+                    &[Mutation::insert(&[key], &payload)],
+                )
+                .unwrap();
+            engine.end_statement(&tx, &statement, false).unwrap();
+            engine.commit(&tx).unwrap();
+        }
+        let pending = instance
+            .stream
+            .submit_for_apply(b"held apply", 0)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let cutoff = engine.applied_wal_position(0).unwrap();
+        assert!(cutoff.curr_lsn >= wal::BLOCK_SIZE);
+
+        Maintenance::default().tick(&instance, 0).unwrap();
+        let installed = instance.tablets().pin(tablet).unwrap().coverage().unwrap();
+        assert_eq!(installed.replay_lsn, cutoff.curr_lsn);
+        assert_eq!(installed.through, cutoff.prev_scn);
+        assert_eq!(
+            instance.stream.applied_tail(),
+            Err(wal::Error::ApplyPending)
+        );
+        pending.mark_applied().unwrap();
     }
 }
