@@ -26,20 +26,7 @@ MODULES = {
             "include/vector_task.h",
         ],
     },
-    "fulltext-query": {"package": "//rust/retrieval/fulltext-query", "bridge": "src/bridge.rs"},
     "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
-    "fulltext-analysis": {
-        "package": "//rust/retrieval/fulltext-analysis",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/charset.h"],
-    },
-    "fulltext": {"package": "//rust/retrieval/fulltext", "bridge": "src/bridge.rs"},
-    "fulltext-ranking": {
-        "package": "//rust/retrieval/fulltext",
-        "bridge": "src/rank_bridge.rs",
-        "headers": ["include/posting_source.h"],
-        "deps": [":fulltext_headers"],
-    },
     "micro-block": {
         "package": "//rust/storage/micro-block",
         "bridge": "src/bridge.rs",

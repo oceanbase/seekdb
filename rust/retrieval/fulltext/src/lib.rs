@@ -17,10 +17,5 @@
 pub mod bm25;
 pub mod query;
 
-#[cfg(feature = "cxx")]
-mod bridge;
 
 pub mod ranker;
-
-#[cfg(feature = "cxx")]
-mod rank_bridge;

@@ -17,8 +17,6 @@ mod dictionary;
 mod ik;
 mod segment;
 
-#[cfg(feature = "cxx")]
-mod bridge;
 
 pub use config::{AnalyzerConfig, ConfigError, Parser};
 

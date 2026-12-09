@@ -61,6 +61,7 @@ wal: file-io
 # Retrieval (rust/retrieval)
 fulltext: fulltext-query
 fulltext-query:
+fulltext-analysis:
 
 # Runtime (rust/runtime)
 config: kv

@@ -10,7 +10,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = [
-        "//rust/retrieval/fulltext:fulltext_with_cxx",
+        "//rust/retrieval/fulltext:fulltext",
         "//rust/shared/row-data:row_data",
         "//rust/sql/physical-plan:physical_plan_with_cxx",
         "//rust/sql/scalar:scalar_with_cxx",
