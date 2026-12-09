@@ -181,9 +181,12 @@ pub(super) fn replay(
         match cursor.next(tail.durable_end_scn).map_err(Error::Wal)? {
             Next::Entry if cursor.end_lsn() <= tail.durable_end_lsn => {
                 recovery
-                    .apply_record_with_effects(cursor.lsn(), cursor.scn(), cursor.payload(), |pending| {
-                        catalog::install_effects(tablets, &pending.effects)
-                    })
+                    .apply_record_with_effects(
+                        cursor.lsn(),
+                        cursor.scn(),
+                        cursor.payload(),
+                        |pending| catalog::install_effects(tablets, &pending.effects),
+                    )
                     .map_err(|error| match error {
                         EffectCommitError::Install(error) => error,
                         EffectCommitError::Transaction(error) => Error::Transaction(error),

@@ -979,7 +979,13 @@ mod tests {
         else {
             panic!("create must wait for tablet installation");
         };
-        instance.tablets.register(roots[0]).unwrap();
-        drop(receipt);
+        let failed = receipt.install(|_| {
+            instance.tablets.register(roots[0]).map_err(Error::Tablet)?;
+            Err(Error::InvalidCatalog)
+        });
+        assert!(matches!(
+            failed,
+            Err(EffectCommitError::Install(Error::InvalidCatalog))
+        ));
     }
 }
