@@ -95,6 +95,10 @@ impl SqlMode {
         self.has(26) && (self.has(21) || self.has(22))
     }
 
+    pub fn truncate_temporal_fraction(self) -> bool {
+        self.has(33)
+    }
+
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
             ansi_quotes: self.has(2),

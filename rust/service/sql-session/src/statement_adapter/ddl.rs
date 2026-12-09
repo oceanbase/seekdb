@@ -441,11 +441,13 @@ fn storage_request(
             ColumnKind::Varbinary => NativeColumnType::Varbinary,
             ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
             ColumnKind::Utf8mb4Char => NativeColumnType::Utf8mb4CharGeneralCi,
+            ColumnKind::Timestamp => NativeColumnType::Timestamp,
             ColumnKind::Other => return Err(table_access::Error::InvalidArgument),
         };
         Ok(NativeCreateColumn {
             id: column.storage.id, name: column.name.clone(), kind,
             size: column.size, key: column.key_position != 0, nullable: column.nullable,
+            precision: column.storage.precision, scale: column.storage.scale,
         })
     }).collect::<table_access::Result<Vec<_>>>()?;
     let (base_version, base_tablet, key_slot, layout) = match &plan.index_base {

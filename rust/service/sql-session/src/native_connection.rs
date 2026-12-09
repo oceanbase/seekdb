@@ -66,6 +66,7 @@ struct PendingWrite {
     lock_timeout: Option<Duration>,
     lock_wait_deadline: Option<Instant>,
     division_by_zero_is_error: bool,
+    truncate_temporal_fraction: bool,
 }
 
 pub struct NativeConnection {
@@ -138,6 +139,7 @@ pub trait QueryResultSink {
     fn consume(
         &mut self, batches: sql_engine::QueryBatches<'_, ExecutionError>,
         in_transaction: bool, autocommit: bool, deadline: Instant,
+        time_zone: Option<&dyn row_data::TimestampTimeZone>,
     ) -> Result<bool, ExecutionError>;
 }
 
@@ -378,6 +380,7 @@ impl NativeConnection {
                     lock_timeout: self.variables.lock_timeout(),
                     lock_wait_deadline: None,
                     division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
+                    truncate_temporal_fraction: self.variables.compile_settings().sql_mode.truncate_temporal_fraction(),
                 })
             }
         }
@@ -408,6 +411,7 @@ impl NativeConnection {
         let mut evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
         evaluation.warning = Some(&warn);
         evaluation.division_by_zero_is_error = pending.division_by_zero_is_error;
+        evaluation.truncate_temporal_fraction = pending.truncate_temporal_fraction;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
                 let control = statement.read_control(host.deadline, host.closed);
@@ -533,7 +537,7 @@ fn run_select(
         deadline = control.deadline().unwrap_or(deadline);
         let reader = ReadStatement::new(statement);
         plan.execute(parameters, &reader, control, eval, |batches| {
-            started = sink.consume(batches, in_transaction, autocommit, deadline)?;
+            started = sink.consume(batches, in_transaction, autocommit, deadline, eval.time_zone)?;
             Ok(())
         })
     });

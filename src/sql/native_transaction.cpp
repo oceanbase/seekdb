@@ -74,6 +74,7 @@ int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
     case NativeColumnType::Signed24: type.set_mediumint(); break;
     case NativeColumnType::Signed32: type.set_int32(); break;
     case NativeColumnType::Signed64: type.set_int(); break;
+    case NativeColumnType::Timestamp: type.set_timestamp(); break;
     case NativeColumnType::Varbinary:
       type.set_varchar();
       type.set_collation_type(CS_TYPE_BINARY);

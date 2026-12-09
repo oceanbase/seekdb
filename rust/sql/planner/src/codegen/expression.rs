@@ -339,6 +339,9 @@ impl<'a> Lowering<'a> {
     }
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if let SqlType::Temporal(sql_types::TemporalType::Timestamp(precision)) = target {
+            return self.build(PhysicalExprKind::AssignSqlTimestamp { input, precision });
+        }
         if matches!(target, SqlType::Varbinary(_)) {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }

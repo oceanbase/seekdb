@@ -26,6 +26,7 @@ pub(crate) fn catalog_column(column: &NativeColumnDefinition) -> Result<catalog:
     let scalar = match column.data_type {
         NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi => ScalarType::Varchar,
         NativeColumnType::Utf8mb4CharGeneralCi => ScalarType::Character,
+        NativeColumnType::Timestamp => ScalarType::Timestamp,
         kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(StatementError::Unsupported)?)),
     };
     catalog_typed_column(column, scalar)

@@ -65,6 +65,7 @@ const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
 const MYSQL_TYPE_DATETIME: u32 = 12;
+const MYSQL_TYPE_TIMESTAMP: u32 = 7;
 const MYSQL_TYPE_NEWDECIMAL: u32 = 246;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
 const MYSQL_TYPE_STRING: u32 = 254;
@@ -439,6 +440,7 @@ impl QueryResultSink for QueryStream<'_, '_> {
         in_transaction: bool,
         autocommit: bool,
         deadline: Instant,
+        time_zone: Option<&dyn row_data::TimestampTimeZone>,
     ) -> Result<bool, ExecutionError> {
         if batches.layout().len() != self.fields.len() {
             return Err(ExecutionError::InvalidHandle);
@@ -453,7 +455,7 @@ impl QueryResultSink for QueryStream<'_, '_> {
         let interrupted = ExecutionError::Engine(QUERY_INTERRUPTED);
         let mut scratch = Vec::with_capacity(self.fields.len());
         while let Some(batch) = batches.next_batch(max_rows)? {
-            let rows = batch.into_iter().map(|row| encoder.encode(&self.fields, row))
+            let rows = batch.into_iter().map(|row| encoder.encode(&self.fields, row, time_zone))
                 .collect::<Result<Vec<_>, _>>()?;
             if !self.started && !self.begin(in_transaction, autocommit, deadline) {
                 return Err(interrupted);
@@ -587,6 +589,7 @@ fn mysql_type(kind: NativeColumnType) -> u32 {
         NativeColumnType::Other => MYSQL_TYPE_NULL,
         NativeColumnType::DecimalResult => MYSQL_TYPE_NEWDECIMAL,
         NativeColumnType::DateTimeResult => MYSQL_TYPE_DATETIME,
+        NativeColumnType::Timestamp => MYSQL_TYPE_TIMESTAMP,
         NativeColumnType::Utf8mb4CharGeneralCi => MYSQL_TYPE_STRING,
         _ => MYSQL_TYPE_VAR_STRING,
     }
@@ -601,7 +604,7 @@ fn text_field(column: &NativeTextColumn, charset: Option<CharacterSet>) -> NioMy
     } else if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
-    if !matches!(column.kind, NativeColumnType::Varbinary | NativeColumnType::DateTimeResult) {
+    if !matches!(column.kind, NativeColumnType::Varbinary | NativeColumnType::DateTimeResult | NativeColumnType::Timestamp) {
         field.flags &= !BINARY_FLAG;
     }
     if column.is_unsigned {

@@ -34,7 +34,10 @@ pub(crate) struct ResultEncoder {
 }
 
 impl ResultEncoder {
-    pub(crate) fn encode(&self, fields: &[NativeTextColumn], values: Vec<Value>) -> Result<Vec<EncodedCell>, ExecutionError> {
+    pub(crate) fn encode(
+        &self, fields: &[NativeTextColumn], values: Vec<Value>,
+        time_zone: Option<&dyn row_data::TimestampTimeZone>,
+    ) -> Result<Vec<EncodedCell>, ExecutionError> {
         if values.len() != fields.len() {
             return Err(ExecutionError::InvalidHandle);
         }
@@ -55,6 +58,20 @@ impl ResultEncoder {
                     self.datetime(calendar, field.decimals)
                 }
                 Value::Temporal(Temporal::CalendarDateTime(calendar)) => self.datetime(calendar, field.decimals),
+                Value::Temporal(value @ Temporal::Timestamp(_)) => {
+                    use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, TemporalInputs};
+                    let precision = sql_types::FractionalSecondsPrecision::new(u64::from(field.decimals))
+                        .ok_or(ExecutionError::InvalidHandle)?;
+                    let local = value.assign(
+                        TemporalType::DateTime(precision), FractionalSecondsMode::Truncate,
+                        DateRepresentation::Calendar, TemporalInputs { time_zone, statement_timestamp: None },
+                        OverflowPolicy::Error,
+                    ).map_err(|_| ExecutionError::InvalidHandle)?;
+                    let Some(Temporal::CalendarDateTime(calendar)) = local else {
+                        return Err(ExecutionError::InvalidHandle);
+                    };
+                    self.datetime(calendar, field.decimals)
+                }
                 _ => return Err(ExecutionError::InvalidHandle),
             };
             if let EncodedCell::Bytes(bytes) = &cell {
@@ -131,8 +148,12 @@ pub(crate) fn wire_type(ty: SqlType) -> Option<WireType> {
             result.kind = NativeColumnType::Varbinary;
             result.size = ty.max_bytes;
         }
-        SqlType::Temporal(TemporalType::DateTime(precision)) => {
-            result.kind = NativeColumnType::DateTimeResult;
+        SqlType::Temporal(TemporalType::DateTime(precision) | TemporalType::Timestamp(precision)) => {
+            result.kind = if matches!(ty, SqlType::Temporal(TemporalType::Timestamp(_))) {
+                NativeColumnType::Timestamp
+            } else {
+                NativeColumnType::DateTimeResult
+            };
             result.decimals = precision.digits();
             result.size = 19 + u32::from(result.decimals) + u32::from(result.decimals > 0);
         }

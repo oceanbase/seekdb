@@ -533,6 +533,11 @@ static int build_native_tablet_schema(const sql::binding::NativeCreateTable &req
         reinterpret_cast<const char *>(definition.name.data()))))) {
     } else {
       column.set_meta_type(type);
+      if (definition.kind == sql::binding::NativeColumnType::Timestamp) {
+        column.set_data_length(0);
+        column.set_data_precision(definition.precision);
+        column.set_data_scale(definition.scale);
+      }
       column.set_charset_type(ObCharset::charset_type_by_coll(type.get_collation_type()));
       ret = schema.add_column(column);
     }

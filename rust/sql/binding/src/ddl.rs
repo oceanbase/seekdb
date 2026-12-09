@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, IntegerType};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, IntegerType, TemporalDeclaration};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -121,14 +121,23 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let integer = syntax.integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
-        let (kind, size) = match integer {
-            Some(integer) => {
+        let temporal_precision = match parser::temporal_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+            Some(TemporalDeclaration::Timestamp(digits)) =>
+                Some(FractionalSecondsPrecision::new(digits).ok_or(ColumnError::Unsupported)?),
+            _ => None,
+        };
+        let (kind, size) = match (integer, temporal_precision) {
+            (Some(integer), _) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
                 let size = sql_types::column::integer_display_precision(integer.ty) as u32;
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
             }
-            None => {
+            (None, Some(precision)) => (
+                ColumnKind::Timestamp,
+                19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
+            ),
+            (None, None) => {
                 if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
                     || syntax.length > u64::from(BinaryStringType::MAX_VARBINARY_BYTES)
                 {
@@ -172,12 +181,19 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
                 _ => return Err(ColumnError::Unsupported),
             }
         }
+        if kind == ColumnKind::Timestamp && !allow_null {
+            return Err(ColumnError::Unsupported);
+        }
         explicit_nullable.push(allow_null);
         let mut definition = ColumnDefinition::for_create(
             FIRST_USER_COLUMN_ID + columns.len() as i64,
             name.to_vec(), kind, size, i64::from(key), nullable,
         );
         definition.storage.autoincrement = autoincrement;
+        if let Some(precision) = temporal_precision {
+            definition.storage.scale = i16::from(precision.digits());
+            definition.storage.precision = 19 + i16::from(precision.digits());
+        }
         if let Some(bytes) = default {
             definition.storage.has_current_default = true;
             definition.storage.has_original_default = true;

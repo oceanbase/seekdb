@@ -45,6 +45,7 @@ pub struct EvalContext<'a> {
     pub statement_timestamp: Option<i64>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
+    pub truncate_temporal_fraction: bool,
     pub control: ExecutionControl<'a>,
 }
 
@@ -159,6 +160,16 @@ fn compare_temporal_in_choice(
         )?.ok_or(Error::InvalidTemporal)
     };
     as_datetime(left)?.compare(as_datetime(right)?).ok_or(Error::TypeMismatch)
+}
+
+fn canonical_datetime(
+    bytes: &[u8], precision: FractionalSecondsPrecision, mode: FractionalSecondsMode,
+) -> Option<Temporal> {
+    if matches!(bytes, b"0000-00-00" | b"0000-00-00 00:00:00") {
+        return Some(Temporal::DateTime(None));
+    }
+    Temporal::parse_canonical_literal(bytes, TemporalType::DateTime(precision), DateRepresentation::Epoch, mode)
+        .or_else(|| Temporal::parse_canonical_literal(bytes, TemporalType::Date, DateRepresentation::Epoch, mode))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -965,6 +976,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         dates: DateRepresentation,
         overflow: OverflowPolicy,
     },
+    AssignSqlTimestamp { input: T, precision: FractionalSecondsPrecision },
     TryInteger(T),
     ReinterpretInteger {
         input: T,
@@ -1120,6 +1132,9 @@ impl<T> PhysicalExprKind<T> {
                 dates,
                 overflow,
             },
+            Self::AssignSqlTimestamp { input, precision } => PhysicalExprKind::AssignSqlTimestamp {
+                input: map(input)?, precision,
+            },
             Self::TryInteger(value) => PhysicalExprKind::TryInteger(map(value)?),
             Self::ReinterpretInteger { input, signed } => PhysicalExprKind::ReinterpretInteger {
                 input: map(input)?,
@@ -1210,6 +1225,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
             | Self::AssignTemporal { input, .. }
+            | Self::AssignSqlTimestamp { input, .. }
             | Self::ReinterpretInteger { input, .. }
             | Self::AssignDecimal { input, .. }
             | Self::CastEnumSet { input, .. }
@@ -1814,16 +1830,8 @@ impl PhysicalExpr {
                 let target = TemporalType::DateTime(*precision);
                 let temporal = match input.as_ref() {
                     ValueRef::Temporal(value) => Some(value),
-                    ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
-                        if matches!(bytes, b"0000-00-00" | b"0000-00-00 00:00:00") {
-                            Some(Temporal::DateTime(None))
-                        } else {
-                            Temporal::parse_canonical_literal(bytes, target, DateRepresentation::Epoch, FractionalSecondsMode::Round)
-                                .or_else(|| Temporal::parse_canonical_literal(
-                                    bytes, TemporalType::Date, DateRepresentation::Epoch, FractionalSecondsMode::Round,
-                                ))
-                        }
-                    }
+                    ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) =>
+                        canonical_datetime(bytes, *precision, FractionalSecondsMode::Round),
                     ValueRef::Null => None,
                     _ => return Err(Error::TypeMismatch),
                 };
@@ -1839,6 +1847,27 @@ impl PhysicalExpr {
                 Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context.temporal(), *overflow)?.map_or(Value::Null, Value::Temporal)),
                 _ => Err(Error::TypeMismatch),
             },
+            PhysicalExprKind::AssignSqlTimestamp { input, precision } => {
+                let input = operand(input)?;
+                let mode = if context.truncate_temporal_fraction {
+                    FractionalSecondsMode::Truncate
+                } else {
+                    FractionalSecondsMode::Round
+                };
+                let temporal = match input.as_ref() {
+                    ValueRef::Null => return Ok(Value::Null),
+                    ValueRef::Temporal(value) => value,
+                    ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
+                        let full = FractionalSecondsPrecision::new(6).unwrap();
+                        canonical_datetime(bytes, full, mode).ok_or(Error::InvalidTemporal)?
+                    }
+                    _ => return Err(Error::TypeMismatch),
+                };
+                temporal.assign(
+                    TemporalType::Timestamp(*precision), mode, DateRepresentation::Epoch,
+                    context.temporal(), OverflowPolicy::Error,
+                )?.map(Value::Temporal).ok_or(Error::InvalidTemporal)
+            }
             PhysicalExprKind::TryInteger(input) => match child(input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
                 result => result,

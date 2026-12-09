@@ -19,6 +19,7 @@ pub enum ColumnKind {
     Varbinary,
     Utf8mb4,
     Utf8mb4Char,
+    Timestamp,
     Other,
 }
 
@@ -30,6 +31,7 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
         (22, 63) => ColumnKind::Varbinary,
         (22, 45) => ColumnKind::Utf8mb4,
         (23, 45) => ColumnKind::Utf8mb4Char,
+        (18, 63) => ColumnKind::Timestamp,
         _ => ColumnKind::Other,
     }
 }

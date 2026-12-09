@@ -353,6 +353,8 @@ pub(crate) mod ffi {
         name: Vec<u8>,
         kind: NativeColumnType,
         size: u32,
+        precision: i16,
+        scale: i16,
         key: bool,
         nullable: bool,
     }
@@ -475,6 +477,7 @@ pub(crate) mod ffi {
         Utf8mb4CharGeneralCi,
         DecimalResult,
         DateTimeResult,
+        Timestamp,
     }
 
     #[derive(Clone)]

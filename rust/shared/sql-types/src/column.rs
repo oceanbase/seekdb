@@ -47,6 +47,9 @@ impl ColumnType {
             ScalarType::DateTime | ScalarType::MysqlDateTime => SqlType::Temporal(TemporalType::DateTime(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),
+            ScalarType::Timestamp => SqlType::Temporal(TemporalType::Timestamp(
+                FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
+            )),
             ScalarType::Character | ScalarType::Varchar => {
                 let length = u32::try_from(self.length).ok()?;
                 if self.collation == BINARY_COLLATION {

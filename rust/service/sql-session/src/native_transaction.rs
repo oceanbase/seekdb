@@ -554,6 +554,9 @@ pub(crate) fn backfill_native_index(
 }
 
 fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
+    if let Value::Temporal(row_data::Temporal::Timestamp(epoch)) = value {
+        return Ok(to_write_cell(Cell::Signed(epoch.unwrap_or(STORAGE_ZERO_TIMESTAMP))));
+    }
     let cell = Cell::try_from(value.as_ref()).map_err(|_| ExecutionError::InvalidHandle)?;
     Ok(to_write_cell(cell))
 }
@@ -581,9 +584,21 @@ fn read_field(
     }
 }
 
+// ObTimeConverter::ZERO_DATETIME is the on-disk value of a zero TIMESTAMP.
+const STORAGE_ZERO_TIMESTAMP: i64 = -9_223_372_022_400_000_000;
+
 fn decode_value(
     cell: NativePointCell<'_>, data_type: NativeColumnType, nullable: bool,
 ) -> Result<ValueRef<'_>, ExecutionError> {
+    if data_type == NativeColumnType::Timestamp {
+        return match physical_cell(cell, true)? {
+            Cell::Signed(epoch) => Ok(ValueRef::Temporal(row_data::Temporal::Timestamp(
+                (epoch != STORAGE_ZERO_TIMESTAMP).then_some(epoch),
+            ))),
+            Cell::Null if nullable => Ok(ValueRef::Null),
+            _ => Err(INVALID_PHYSICAL_ROW),
+        };
+    }
     Ok(match read_field(cell, data_type, nullable)? {
         Cell::Null => ValueRef::Null,
         Cell::Signed(value) => ValueRef::Signed(value),
@@ -685,6 +700,7 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
         Error::StringTooLong | Error::ValueTooLong => -5167,
         Error::SubqueryCardinality => -5153,
         Error::DivisionByZero => -4078,
+        Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition => -4219,
         Error::Interrupted(reason) => return reason.into(),
         Error::TypeMismatch | Error::ProgramLimit => -4007,
         _ => -4016,

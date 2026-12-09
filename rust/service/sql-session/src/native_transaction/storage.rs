@@ -14,7 +14,7 @@
 
 use row_data::{ColumnDesc, Error, Row, RowLayout, ValueRef};
 use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, IntegerType, SqlType, TextCollation,
+    BinaryStringType, CharacterType, CollationCoercibility, FractionalSecondsPrecision, IntegerType, SqlType, TemporalType, TextCollation,
     TextType,
 };
 
@@ -124,6 +124,7 @@ pub(crate) fn logical_layout(columns: &[NativeStorageColumn]) -> Option<RowLayou
                 ty: logical_type(
                     column.data_type,
                     column.size,
+                    column.scale,
                     CollationCoercibility::Implicit,
                 )?,
                 nullable: column.nullable_for_read,
@@ -136,9 +137,13 @@ pub(crate) fn logical_layout(columns: &[NativeStorageColumn]) -> Option<RowLayou
 pub(crate) fn logical_type(
     kind: NativeColumnType,
     size: u32,
+    scale: i16,
     coercibility: CollationCoercibility,
 ) -> Option<SqlType> {
     Some(match kind {
+        NativeColumnType::Timestamp => SqlType::Temporal(TemporalType::Timestamp(
+            FractionalSecondsPrecision::new(u64::try_from(scale).ok()?)?,
+        )),
         NativeColumnType::Varbinary => SqlType::Varbinary(BinaryStringType {
             max_bytes: size,
             coercibility,
