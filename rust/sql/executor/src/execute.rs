@@ -257,6 +257,20 @@ fn instantiate<R: StatementReader>(
                     Ok(pipeline.evaluate(RowValues::Owned(Vec::new()))?)
                 }));
             }
+            PhysicalNode::Values { rows } => {
+                let mut rows = rows.iter();
+                return run(&mut Scan(|| {
+                    for row in rows.by_ref() {
+                        check()?;
+                        let values = row.iter().map(|expr| expr.evaluate_without_row(parameters, eval))
+                            .collect::<Result<_, _>>()?;
+                        if let Some(values) = pipeline.evaluate(RowValues::Owned(values))? {
+                            return Ok(Some(values));
+                        }
+                    }
+                    Ok(None)
+                }));
+            }
             PhysicalNode::Scan { table, access } => {
                 return scan(table, access, &pipeline, reader, control, run);
             }

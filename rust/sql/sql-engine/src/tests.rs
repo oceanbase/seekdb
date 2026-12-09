@@ -479,6 +479,31 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn literal_union_respects_duplicates_nulls_and_global_order() {
+    let run = |sql: &[u8]| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
+        let mut rows = Vec::new();
+        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                rows.extend(batch);
+            }
+            Ok(())
+        }).unwrap();
+        rows
+    };
+    assert_eq!(run(b"SELECT 7 AS n UNION ALL SELECT NULL UNION ALL SELECT 7 ORDER BY n DESC"), [
+        vec![Value::Signed(7)], vec![Value::Signed(7)], vec![Value::Null],
+    ]);
+    assert_eq!(run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 1"), [vec![Value::Signed(1)]]);
+    assert_eq!(run(b"SELECT NULL UNION SELECT NULL"), [vec![Value::Null]]);
+}
+
+#[test]
 fn grouped_counts_pull_across_multiple_output_batches() {
     let sql = b"SELECT id, COUNT(*), COUNT(id) FROM sample WHERE id BETWEEN 1 AND 4 GROUP BY id ORDER BY id DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

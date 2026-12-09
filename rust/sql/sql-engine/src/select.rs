@@ -151,6 +151,7 @@ fn describe_node<'a, T, I>(
     write!(description, "{:indent$}", "")?;
     match node {
         PhysicalNode::OneRow => write!(description, "One row"),
+        PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
         PhysicalNode::Scan { table, access } => {
             let (access, key) = scan_explanation(access, index_name);
             write!(description, "{} on {}", name(access), name(table_name(table)))?;

@@ -39,6 +39,9 @@ where
 pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'_>,
 ) -> Result<LoweredQuery<'_, T, I>, E> {
+    if query.set.is_some() {
+        return Ok(codegen::generate_set_values(query)?);
+    }
     optimizer::check_native_query(&query)?;
     if query.sources.single_root().is_some() || query.ann.is_some() {
         return Err(Unsupported.into());

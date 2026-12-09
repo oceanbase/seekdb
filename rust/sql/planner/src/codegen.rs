@@ -16,6 +16,8 @@
 
 mod expression;
 pub use expression::{Lowering, LoweringError};
+mod set;
+pub(super) use set::generate_set_values;
 
 use physical_plan::{
     AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, ProjectedExpr, Projection, SortKey,
