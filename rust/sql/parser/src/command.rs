@@ -47,6 +47,10 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
+    pub fn transaction_settings(&self) -> Option<TransactionSetting> {
+        (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
+    }
+
     pub fn table_lock_command(&self) -> Option<TableLockSyntax<'_>> {
         match self.kind {
             Kind::LockTables => Some(TableLockSyntax::Lock(TableLocks(self.children.iter()))),

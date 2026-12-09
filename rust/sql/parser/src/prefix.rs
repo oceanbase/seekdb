@@ -28,6 +28,20 @@ pub fn transaction_command(sql: &[u8]) -> TransactionCommand {
     }
 }
 
+impl crate::Node {
+    /// Transaction control without access mode or consistent snapshot options.
+    pub fn simple_transaction_command(&self) -> TransactionCommand {
+        use crate::NodeKind;
+
+        match self.kind() {
+            NodeKind::Begin if self.children.is_empty() => TransactionCommand::Begin,
+            NodeKind::Commit => TransactionCommand::Commit,
+            NodeKind::Rollback => TransactionCommand::Rollback,
+            _ => TransactionCommand::None,
+        }
+    }
+}
+
 pub fn insert_outline_hint(sql: &[u8], hint: &[u8], mode: SqlMode) -> Vec<u8> {
     let Ok(sql) = grammar::executable_sql(sql, mode, true) else {
         return Vec::new();

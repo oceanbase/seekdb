@@ -27,9 +27,9 @@ pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, Inlin
 pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
 pub use statement::{parse_prepare, parse_text, ParsedStatement, PrepareStatement,
     PrepareError, QuerySource, SessionCommand, SessionValue, StackBounds, Statement,
-    SyntaxError, TableReference, TextStatement, TransactionCommand, VariableAssignment,
+    SavepointCommand, SyntaxError, TableReference, TextStatement, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
-pub use parser::ShowWarnings;
+pub use parser::{ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 pub use write::{prepare_write, ColumnDefault, MutationPlan, WriteColumn, WriteKind, WriteTable};
 
 pub enum QueryError<E> {

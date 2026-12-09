@@ -20,7 +20,8 @@ use std::{io, num::NonZeroUsize, sync::Arc};
 
 use engine_runtime::Instance;
 use sql_engine::{
-    DdlStatement, SessionCommand, StackBounds, Statement, TextStatement, TransactionCommand,
+    DdlStatement, SavepointCommand, SessionCommand, StackBounds, Statement, TextStatement,
+    TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting, VariableScope,
     VariableValue,
 };
 use transaction::{Isolation, Transaction};
@@ -38,6 +39,7 @@ pub(crate) enum QueryError {
     Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
     UnknownTable,
+    ActiveTransaction,
     Evaluation(scalar::Error),
     Transaction(transaction::Error),
 }
@@ -83,8 +85,16 @@ impl QueryError {
             Self::Storage(error) if matches!(*error, engine_runtime::Error::TableNotFound) => {
                 (1051, b"42S02", "Unknown table")
             }
+            Self::ActiveTransaction => (
+                1568,
+                b"25001",
+                "Transaction characteristics cannot be changed while a transaction is in progress",
+            ),
             Self::UnknownTable => (1146, b"42S02", "Unknown table"),
             Self::InvalidRow => (1366, b"HY000", "Invalid row value"),
+            Self::Transaction(transaction::Error::InvalidSavepoint) => {
+                (1305, b"42000", "SAVEPOINT does not exist")
+            }
             Self::Transaction(transaction::Error::DuplicateKey { .. }) => {
                 (1062, b"23000", "Duplicate key")
             }
@@ -102,6 +112,8 @@ pub(crate) struct Session<'a> {
     instance: &'a Instance,
     active: Option<Transaction>,
     autocommit: bool,
+    isolation: Isolation,
+    next_isolation: Option<Isolation>,
 }
 
 impl<'a> Session<'a> {
@@ -110,6 +122,8 @@ impl<'a> Session<'a> {
             instance,
             active: None,
             autocommit: true,
+            isolation: Isolation::RepeatableRead,
+            next_isolation: None,
         }
     }
 
@@ -155,6 +169,12 @@ impl<'a> Session<'a> {
                         self.autocommit = enabled;
                         Ok(Reply::Ok(0))
                     }
+                    Statement::Session(SessionCommand::SetTransaction(settings)) => {
+                        self.set_transaction(settings).map(|()| Reply::Ok(0))
+                    }
+                    Statement::Session(SessionCommand::Savepoint(point)) => {
+                        self.savepoint(point).map(|()| Reply::Ok(0))
+                    }
                     Statement::Ddl { command, source } => {
                         self.ddl(command, source).map(|()| Reply::Ok(0))
                     }
@@ -170,7 +190,20 @@ impl<'a> Session<'a> {
     }
 
     fn read(&mut self, query: sql_engine::QuerySource<'_>) -> Result<Reply, QueryError> {
-        self.with_statement(|access, _| {
+        let temporary = self.active.is_none() && self.autocommit && self.next_isolation.is_some();
+        if self.active.is_none() && (!self.autocommit || temporary) {
+            self.begin()?;
+        }
+        let result = (|| {
+            let snapshot = self
+                .instance
+                .engine()
+                .snapshot(self.active.as_ref())
+                .map_err(QueryError::Transaction)?;
+            let mut access = Access {
+                instance: self.instance,
+                snapshot,
+            };
             let plan = sql_engine::prepare_select(DATABASE, query, false, || {
                 Ok(Access {
                     instance: access.instance,
@@ -180,28 +213,39 @@ impl<'a> Session<'a> {
             .map_err(QueryError::plan)?;
             let mut rows = Vec::new();
             let mut bytes = 0_usize;
-            let columns = plan.execute(access, NonZeroUsize::new(64).unwrap(), |_, batch| {
-                for row in &batch {
-                    bytes = bytes
-                        .saturating_add(row.len().saturating_mul(std::mem::size_of::<Value>()));
-                    for value in row {
-                        match value {
-                            Value::Text(value, _) | Value::Binary(value) => {
-                                bytes = bytes.saturating_add(value.len());
+            let columns =
+                plan.execute(&mut access, NonZeroUsize::new(64).unwrap(), |_, batch| {
+                    for row in &batch {
+                        bytes = bytes
+                            .saturating_add(row.len().saturating_mul(std::mem::size_of::<Value>()));
+                        for value in row {
+                            match value {
+                                Value::Text(value, _) | Value::Binary(value) => {
+                                    bytes = bytes.saturating_add(value.len());
+                                }
+                                Value::Null | Value::Signed(_) | Value::Unsigned(_) => {}
+                                _ => return Err(QueryError::Unsupported),
                             }
-                            Value::Null | Value::Signed(_) | Value::Unsigned(_) => {}
-                            _ => return Err(QueryError::Unsupported),
                         }
                     }
-                }
-                if bytes > 32 * 1024 * 1024 {
-                    return Err(QueryError::Unsupported);
-                }
-                rows.extend(batch);
-                Ok(())
-            })?;
+                    if bytes > 32 * 1024 * 1024 {
+                        return Err(QueryError::Unsupported);
+                    }
+                    rows.extend(batch);
+                    Ok(())
+                })?;
             Ok(Reply::Rows(columns, rows))
-        })
+        })();
+        if temporary {
+            let command = if result.is_ok() {
+                TransactionCommand::Commit
+            } else {
+                TransactionCommand::Rollback
+            };
+            let finish = self.transaction(command);
+            return result.and_then(|reply| finish.map(|()| reply));
+        }
+        result
     }
 
     fn write(&mut self, write: sql_engine::WriteSource<'_>) -> Result<Reply, QueryError> {
@@ -224,8 +268,13 @@ impl<'a> Session<'a> {
     ) -> Result<T, QueryError> {
         let instance = self.instance;
         let engine = instance.engine();
-        sql_engine::run_statement(
-            &Host(instance),
+        let host = Host {
+            instance,
+            isolation: self.isolation,
+            next: std::cell::Cell::new(self.next_isolation),
+        };
+        let result = sql_engine::run_statement(
+            &host,
             &mut self.active,
             self.autocommit,
             |(tx, statement)| {
@@ -241,7 +290,9 @@ impl<'a> Session<'a> {
                     },
                 )
             },
-        )
+        );
+        self.next_isolation = host.next.get();
+        result
     }
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
@@ -287,6 +338,72 @@ impl<'a> Session<'a> {
         }
     }
 
+    fn set_transaction(&mut self, settings: TransactionSetting) -> Result<(), QueryError> {
+        if settings.access != TransactionAccess::Default {
+            return Err(QueryError::Unsupported);
+        }
+        let isolation = match settings.isolation {
+            TransactionIsolation::ReadCommitted => Isolation::ReadCommitted,
+            TransactionIsolation::RepeatableRead => Isolation::RepeatableRead,
+            _ => return Err(QueryError::Unsupported),
+        };
+        match settings.scope {
+            VariableScope::Session => {
+                if let Some(tx) = self.active.as_mut() {
+                    self.instance
+                        .engine()
+                        .update_idle_isolation(tx, isolation)
+                        .map_err(QueryError::Transaction)?;
+                }
+                self.isolation = isolation;
+            }
+            VariableScope::Default if self.active.is_none() => {
+                self.next_isolation = Some(isolation)
+            }
+            VariableScope::Default => return Err(QueryError::ActiveTransaction),
+            VariableScope::Global => return Err(QueryError::Unsupported),
+        }
+        Ok(())
+    }
+
+    fn begin(&mut self) -> Result<(), QueryError> {
+        let isolation = self.next_isolation.unwrap_or(self.isolation);
+        self.active = Some(
+            self.instance
+                .engine()
+                .begin(isolation, false)
+                .map_err(QueryError::Transaction)?,
+        );
+        self.next_isolation = None;
+        Ok(())
+    }
+
+    fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
+        let engine = self.instance.engine();
+        let result = match command {
+            SavepointCommand::Create(name) => {
+                if self.active.is_none() && !self.autocommit {
+                    self.begin()?;
+                }
+                match self.active.as_ref() {
+                    Some(tx) => engine.savepoint_named(tx, name),
+                    None => Ok(()),
+                }
+            }
+            SavepointCommand::Rollback(name) => self
+                .active
+                .as_ref()
+                .ok_or(transaction::Error::InvalidSavepoint)
+                .and_then(|tx| engine.rollback_to_named(tx, name)),
+            SavepointCommand::Release(name) => self
+                .active
+                .as_ref()
+                .ok_or(transaction::Error::InvalidSavepoint)
+                .and_then(|tx| engine.release_savepoint_named(tx, name)),
+        };
+        result.map_err(QueryError::Transaction)
+    }
+
     fn transaction(&mut self, command: TransactionCommand) -> Result<(), QueryError> {
         let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
@@ -301,11 +418,7 @@ impl<'a> Session<'a> {
             }
         }
         if matches!(command, TransactionCommand::Begin) {
-            self.active = Some(
-                engine
-                    .begin(Isolation::RepeatableRead, false)
-                    .map_err(QueryError::Transaction)?,
-            );
+            self.begin()?;
         }
         Ok(())
     }
@@ -319,7 +432,11 @@ impl Drop for Session<'_> {
     }
 }
 
-struct Host<'a>(&'a Instance);
+struct Host<'a> {
+    instance: &'a Instance,
+    isolation: Isolation,
+    next: std::cell::Cell<Option<Isolation>>,
+}
 
 impl sql_engine::StatementHost for Host<'_> {
     type Transaction = Transaction;
@@ -327,10 +444,14 @@ impl sql_engine::StatementHost for Host<'_> {
     type Error = QueryError;
 
     fn begin(&self) -> Result<Transaction, QueryError> {
-        self.0
+        let isolation = self.next.get().unwrap_or(self.isolation);
+        let tx = self
+            .instance
             .engine()
-            .begin(Isolation::RepeatableRead, false)
-            .map_err(QueryError::Transaction)
+            .begin(isolation, false)
+            .map_err(QueryError::Transaction)?;
+        self.next.set(None);
+        Ok(tx)
     }
 
     fn begin_statement<'tx>(
@@ -338,7 +459,7 @@ impl sql_engine::StatementHost for Host<'_> {
         tx: &'tx mut Transaction,
     ) -> Result<Self::Statement<'tx>, QueryError> {
         let statement = self
-            .0
+            .instance
             .engine()
             .begin_statement(tx)
             .map_err(QueryError::Transaction)?;
@@ -350,14 +471,14 @@ impl sql_engine::StatementHost for Host<'_> {
         (tx, statement): Self::Statement<'_>,
         succeeded: bool,
     ) -> Result<(), QueryError> {
-        self.0
+        self.instance
             .engine()
             .end_statement(tx, &statement, !succeeded)
             .map_err(QueryError::Transaction)
     }
 
     fn commit(&self, tx: Transaction) -> Result<(), QueryError> {
-        self.0
+        self.instance
             .engine()
             .commit(&tx)
             .map(|_| ())
@@ -365,7 +486,10 @@ impl sql_engine::StatementHost for Host<'_> {
     }
 
     fn rollback(&self, tx: Transaction) -> Result<(), QueryError> {
-        self.0.engine().abort(&tx).map_err(QueryError::Transaction)
+        self.instance
+            .engine()
+            .abort(&tx)
+            .map_err(QueryError::Transaction)
     }
 
     fn is_write_conflict(&self, error: &QueryError) -> bool {

@@ -63,12 +63,20 @@ pub fn parse_text(sql: &[u8], bounds: StackBounds) -> Result<TextStatement<'_>, 
     if let Some(transaction) = transaction_command(source) {
         return Ok(TextStatement::Transaction(transaction));
     }
-    Ok(TextStatement::Sql(ParsedStatement { parsed: parse(source, bounds)?, source }))
+    let parsed = parse(source, bounds)?;
+    if let Some(command) = map_transaction(parsed.root().simple_transaction_command()) {
+        return Ok(TextStatement::Transaction(command));
+    }
+    Ok(TextStatement::Sql(ParsedStatement { parsed, source }))
 }
 
 fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
     let command = source.strip_suffix(b";").unwrap_or(source).trim_ascii_end();
-    match parser::transaction_command(command) {
+    map_transaction(parser::transaction_command(command))
+}
+
+fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
+    match command {
         parser::TransactionCommand::Begin => Some(TransactionCommand::Begin),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
@@ -140,7 +148,15 @@ pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<PrepareStatem
     }
 }
 
+pub enum SavepointCommand<'sql> {
+    Create(&'sql [u8]),
+    Rollback(&'sql [u8]),
+    Release(&'sql [u8]),
+}
+
 pub enum SessionCommand<'sql> {
+    SetTransaction(parser::TransactionSetting),
+    Savepoint(SavepointCommand<'sql>),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
@@ -172,6 +188,18 @@ pub enum SessionValue<'sql> {
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    if let Some(settings) = root.transaction_settings() {
+        return Some(SessionCommand::SetTransaction(settings));
+    }
+    let point = match root.kind() {
+        NodeKind::Savepoint => Some(SavepointCommand::Create(root.as_text())),
+        NodeKind::RollbackSavepoint => Some(SavepointCommand::Rollback(root.as_text())),
+        NodeKind::ReleaseSavepoint => Some(SavepointCommand::Release(root.as_text())),
+        _ => None,
+    };
+    if let Some(point) = point {
+        return Some(SessionCommand::Savepoint(point));
+    }
     if let Some(show) = root.show_warnings() {
         return Some(SessionCommand::ShowWarnings(show));
     }
