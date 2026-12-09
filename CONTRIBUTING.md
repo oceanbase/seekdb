@@ -29,11 +29,10 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 Install the supported toolchain first, then build the Release target:
 
 ```bash
-./build.py init
 ./build.py build seekdb
 ```
 
-The seekdb binary is generated at `build/bin/src/observer/seekdb`.
+The seekdb binary is generated at `target/release/seekdb`.
 
 Build the existing C++ test on Linux without running it:
 

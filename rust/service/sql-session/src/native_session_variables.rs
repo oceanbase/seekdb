@@ -205,8 +205,9 @@ impl SessionVariables {
         };
         for projection in projections {
             let (bytes, kind, size) = match projection.value.ok_or(VariableError::Unsupported)? {
+                SessionValue::GlobalVariable(_) => return Err(VariableError::Unsupported),
                 SessionValue::MysqlPort => integer_result(i64::from(mysql_port())),
-                SessionValue::Variable(name) => integer_result(Variable::named(name)?.read(self)),
+                SessionValue::Variable(name, _) => integer_result(Variable::named(name)?.read(self)),
                 SessionValue::Version => text_result(MYSQL_COMPATIBILITY_VERSION.to_vec()),
                 SessionValue::VersionComment => text_result(version_comment()?),
             };

@@ -10,4 +10,3 @@ row-data = { workspace = true }
 scalar = { workspace = true }
 parser = { workspace = true }
 sql-decimal = { workspace = true }
-cxx = "1"

@@ -1335,8 +1335,6 @@ impl<T> Drop for Request<T> {
     }
 }
 
-#[cfg(feature = "cxx")]
-pub mod bridge;
 
 #[cfg(test)]
 mod tests;

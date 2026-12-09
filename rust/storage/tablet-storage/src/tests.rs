@@ -52,7 +52,7 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     let wal_dir = directory.join("wal");
     std::fs::create_dir(&wal_dir).unwrap();
     let wal = Stream::create(
-        wal_dir.to_str().unwrap(),
+        &wal_dir,
         BaseInfo {
             curr_lsn: 0,
             prev_lsn: 0,
@@ -61,7 +61,7 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
             prev_accumulated_checksum: 0,
         },
         0,
-    );
+    ).unwrap();
     let mut recovery = Recovery::open(wal, None).unwrap();
     recovery.enable_history_retention();
     recovery.validate_physical_coverage(&[]).unwrap();
@@ -196,7 +196,7 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     let store = TabletStore::open(physical_dir).unwrap();
     let restored = store.pin(tablet).unwrap();
     assert_eq!(restored.coverage(), Some(coverage));
-    let wal = Stream::open(wal_dir.to_str().unwrap());
+    let wal = Stream::open(&wal_dir).unwrap();
     let mut recovery = Recovery::open(wal.clone(), Some(checkpoint.bytes())).unwrap();
     let incomplete = TabletStore::open(directory.join("incomplete")).unwrap();
     incomplete.register(tablet).unwrap();
@@ -893,9 +893,9 @@ fn check_history_compaction(directory: &Path) {
     std::fs::create_dir(directory).unwrap();
     let wal_dir = directory.join("wal");
     std::fs::create_dir(&wal_dir).unwrap();
-    let wal = Stream::create(wal_dir.to_str().unwrap(), BaseInfo {
+    let wal = Stream::create(&wal_dir, BaseInfo {
         curr_lsn: 0, prev_lsn: 0, prev_scn: 0, prev_log_id: 0, prev_accumulated_checksum: 0,
-    }, 0);
+    }, 0).unwrap();
     let mut recovery = Recovery::open(wal, None).unwrap();
     recovery.enable_history_retention();
     recovery.seal(0).unwrap();
@@ -1010,9 +1010,9 @@ fn check_backfill_wal(directory: &Path) {
 
     let log = directory.join("wal");
     std::fs::create_dir_all(&log).unwrap();
-    let wal = Stream::create(log.to_str().unwrap(), BaseInfo {
+    let wal = Stream::create(&log, BaseInfo {
         curr_lsn: 0, prev_lsn: 0, prev_scn: 0, prev_log_id: 0, prev_accumulated_checksum: 0,
-    }, 0);
+    }, 0).unwrap();
     let mut recovery = Recovery::open(wal.clone(), None).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
     recovery.seal(0).unwrap();

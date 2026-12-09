@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-pub(crate) mod native;
+pub(crate) mod linux_aio;
 #[cfg(test)]
 mod tests;
 
@@ -357,7 +357,7 @@ pub trait CompletionListener: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug)]
 pub enum BackendKind {
     Worker { threads: usize },
-    NativeAio,
+    LinuxAio,
 }
 
 #[derive(Default)]
@@ -477,7 +477,7 @@ struct Shared {
     port: Mutex<Arc<CompletionPort>>,
     listener: OnceLock<Arc<dyn CompletionListener>>,
     #[cfg(target_os = "linux")]
-    wake: Option<Arc<native::EventFd>>,
+    wake: Option<Arc<linux_aio::EventFd>>,
 }
 
 impl Shared {
@@ -592,21 +592,21 @@ impl Backend {
                     "worker count must be between one and depth",
                 ));
             }
-            BackendKind::NativeAio => 1,
+            BackendKind::LinuxAio => 1,
         };
         #[cfg(not(target_os = "linux"))]
-        if matches!(kind, BackendKind::NativeAio) {
+        if matches!(kind, BackendKind::LinuxAio) {
             return Err(io::ErrorKind::Unsupported.into());
         }
         #[cfg(target_os = "linux")]
-        let context = if matches!(kind, BackendKind::NativeAio) {
-            Some(native::Context::new(depth)?)
+        let context = if matches!(kind, BackendKind::LinuxAio) {
+            Some(linux_aio::Context::new(depth)?)
         } else {
             None
         };
         let shared = Arc::new(Shared {
             depth,
-            native: matches!(kind, BackendKind::NativeAio),
+            native: matches!(kind, BackendKind::LinuxAio),
             discard: AtomicBool::new(false),
             state: Mutex::new(State {
                 accepting: true,
@@ -640,7 +640,7 @@ impl Backend {
         let mut backend = Self {
             shared,
             joins: Vec::new(),
-            native: matches!(kind, BackendKind::NativeAio),
+            native: matches!(kind, BackendKind::LinuxAio),
             runtime: None,
         };
         #[cfg(target_os = "linux")]

@@ -673,10 +673,6 @@ impl BlockFile {
         self.inner.hold(HeldBlocks::new(members)?)
     }
 
-    #[cfg(feature = "cxx")]
-    pub(crate) fn is_live(&self, id: BlockId) -> bool {
-        self.inner.lock().allocated_mut(id).is_ok()
-    }
 
     #[cfg(test)]
     pub(crate) fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
@@ -868,6 +864,7 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     fn allocated_mut(&mut self, id: BlockId) -> Result<&mut Slot, BlockError> {
         let slot = self.slots.get_mut(id.position()?)
             .ok_or(BlockError::InvalidBlock(id.index))?;

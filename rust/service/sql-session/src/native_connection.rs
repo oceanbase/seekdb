@@ -163,7 +163,7 @@ impl NativeConnection {
     ) -> StatementReply {
         self.statement_insert_id = 0;
         let timeout = self.variables.timeout(timeout_us);
-        match sql_engine::parse_text(sql, bounds) {
+        match sql_engine::parse_text_with_stack_bounds(sql, bounds) {
             Ok(TextStatement::Transaction(command)) => {
                 self.warnings.clear();
                 self.transaction_command(command, timeout).into()

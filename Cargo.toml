@@ -1,7 +1,7 @@
 # Cargo workspace for the SeekDB server and its Rust crates.
 [workspace]
 resolver = "2"
-members = ["rust/service/server", "rust/storage/engine-runtime", "rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
+members = ["rust/service/server", "rust/libraries/uuid-generator", "rust/libraries/spatial-covering", "rust/libraries/math", "rust/runtime/id-allocator", "rust/storage/micro-block", "rust/libraries/xml-parser", "rust/libraries/number-parser", "rust/libraries/vector-kernels", "rust/libraries/compression", "rust/runtime/path-utils", "rust/runtime/local", "rust/runtime/variables", "rust/storage/storage-io", "rust/storage/tmp-file", "rust/retrieval/fulltext-analysis", "rust/storage/engine-runtime", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
 default-members = ["rust/service/server"]
 
 [workspace.dependencies]
@@ -10,7 +10,7 @@ bound-statement = { path = "rust/sql/bound-statement" }
 catalog = { path = "rust/catalog/catalog" }
 catalog-metadata = { path = "rust/catalog/catalog-metadata" }
 compression = { path = "rust/libraries/compression" }
-config = { path = "rust/runtime/config" }
+variables = { path = "rust/runtime/variables" }
 crypto = { path = "rust/libraries/crypto" }
 engine-runtime = { path = "rust/storage/engine-runtime" }
 executor = { path = "rust/sql/executor" }
@@ -29,7 +29,6 @@ math = { path = "rust/libraries/math" }
 micro-block = { path = "rust/storage/micro-block" }
 mvt = { path = "rust/libraries/mvt" }
 mysql-wire = { path = "rust/service/mysql-wire" }
-mysql-service = { path = "rust/service/mysql-service", default-features = false }
 nio = { path = "rust/runtime/nio", default-features = false }
 number-parser = { path = "rust/libraries/number-parser" }
 parser = { path = "rust/sql/parser" }

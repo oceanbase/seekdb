@@ -1,23 +1,7 @@
 load("//bazel:native_rust.bzl", "native_rust_library")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 
 package(default_visibility = ["//rust:__subpackages__"])
-
-exports_files(["src/bridge.rs", "src/rank_bridge.rs", "include/posting_source.h"], visibility = ["//rust:__pkg__"])
-
-rust_library(
-    name = "fulltext",
-    crate_root = "src/lib.rs",
-    srcs = glob(["src/**/*.rs"]),
-    edition = crate_edition(),
-    version = "0.1.0",
-    crate_features = ["cxx"],
-    deps = all_crate_deps(normal = True) + ["//rust/retrieval/fulltext-query:fulltext_query"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(),
-    tags = ["no-remote"],
-)
 
 rust_test(
     name = "fulltext_test",
@@ -28,7 +12,7 @@ rust_test(
 native_rust_library(
     crate_name = "fulltext",
     deps = [
-        "//rust/retrieval/fulltext-query:fulltext_query_native",
+        "//rust/retrieval/fulltext-query:fulltext_query",
         "@rust_crates//:libm",
     ],
 )

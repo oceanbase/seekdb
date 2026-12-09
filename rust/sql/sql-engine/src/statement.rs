@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, UnaryOperand, VariableScope};
 
 use crate::{ddl, DdlStatement, QueryError};
 
@@ -52,6 +52,14 @@ pub struct WriteSource<'sql> {
     pub(crate) source: &'sql [u8],
 }
 
+impl QuerySource<'_> {
+    pub fn single_table(&self) -> Option<TableReference<'_>> {
+        let query = self.node.as_query()?;
+        let [source] = query.sources() else { return None };
+        Some(TableReference::from(&source.as_named_table()?))
+    }
+}
+
 pub enum Statement<'sql> {
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: bool },
@@ -59,7 +67,14 @@ pub enum Statement<'sql> {
     Write(WriteSource<'sql>),
 }
 
-pub fn parse_text(sql: &[u8], bounds: StackBounds) -> Result<TextStatement<'_>, SyntaxError> {
+pub fn parse_text(sql: &[u8]) -> Result<TextStatement<'_>, SyntaxError> {
+    parse_text_with_stack_bounds(sql, StackBounds { low: 0, high: usize::MAX })
+}
+
+pub fn parse_text_with_stack_bounds(
+    sql: &[u8],
+    bounds: StackBounds,
+) -> Result<TextStatement<'_>, SyntaxError> {
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     if let Some(transaction) = transaction_command(source) {
         return Ok(TextStatement::Transaction(transaction));
@@ -136,7 +151,7 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
 }
 
 pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<PrepareStatement<'_>, PrepareError> {
-    match parse_text(source, bounds).map_err(|_| PrepareError::Syntax)? {
+    match parse_text_with_stack_bounds(source, bounds).map_err(|_| PrepareError::Syntax)? {
         TextStatement::Transaction(command) => Ok(PrepareStatement::Transaction(command)),
         TextStatement::Sql(statement) => {
             if statement.parsed.named_parameters() {
@@ -161,6 +176,8 @@ pub enum SessionCommand<'sql> {
     Savepoint(SavepointCommand<'sql>),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
+    SetGlobalVariables(Vec<VariableAssignment<'sql>>),
+    ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
     ShowWarnings(parser::ShowWarnings),
 }
@@ -173,6 +190,9 @@ pub struct VariableAssignment<'sql> {
 pub enum VariableValue<'sql> {
     Default,
     Integer(u64),
+    NegativeInteger(u64),
+    Decimal { text: &'sql [u8], negative: bool },
+    Null,
     Text(&'sql [u8]),
     Invalid,
 }
@@ -183,7 +203,8 @@ pub struct VariableProjection<'sql> {
 }
 
 pub enum SessionValue<'sql> {
-    Variable(&'sql [u8]),
+    Variable(&'sql [u8], VariableScope),
+    GlobalVariable(&'sql [u8]),
     MysqlPort,
     Version,
     VersionComment,
@@ -211,8 +232,25 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     if let Some((charset, collation)) = parser::set_names(root) {
         return Some(SessionCommand::SetNames { charset, collation });
     }
+    if let Some((scope, like)) = root.variables_filter() {
+        return Some(SessionCommand::ShowVariables { scope, like });
+    }
     if root.kind() == NodeKind::VariableSet {
-        return Some(SessionCommand::SetVariable(variable_assignment(root)));
+        let assignments = parser::setting_assignments(root);
+        if assignments.first().is_some_and(|first| parser::setting_scope(first) == VariableScope::Global) {
+            let global = assignments.iter().map(|assignment| {
+                if parser::setting_scope(assignment) == VariableScope::Session {
+                    return None;
+                }
+                variable_assignment(assignment)
+            }).collect::<Option<Vec<_>>>();
+            return Some(global.map_or(SessionCommand::SetVariable(None), SessionCommand::SetGlobalVariables));
+        }
+        let single = match assignments {
+            [assignment] => variable_assignment(assignment),
+            _ => None,
+        };
+        return Some(SessionCommand::SetVariable(single));
     }
     let query = root.as_query()?;
     if !query.has_only_projection_source_filter_limit()
@@ -235,10 +273,10 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
                 Some(SessionValue::VersionComment)
             } else if name.eq_ignore_ascii_case(b"version") {
                 Some(SessionValue::Version)
-            } else if parser::expression::variable_scope(expression) != VariableScope::Global {
-                Some(SessionValue::Variable(name))
+            } else if parser::expression::variable_scope(expression) == VariableScope::Global {
+                Some(SessionValue::GlobalVariable(name))
             } else {
-                None
+                Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
             }
         } else {
             None
@@ -260,28 +298,52 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     Some(SessionCommand::ReadVariables { projections, has_row })
 }
 
-fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {
-    let [assignment] = parser::setting_assignments(root) else { return None };
+fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
     let (target, value) = parser::setting_target_value(assignment)?;
-    if parser::setting_scope(assignment) == VariableScope::Global
-        || target.kind() == NodeKind::UserVariable
-    {
+    if target.kind() == NodeKind::UserVariable {
         return None;
     }
-    let value = if value.kind() == NodeKind::Default {
-        VariableValue::Default
-    } else {
-        match value.literal() {
-            Some(literal) => match literal.kind {
-                LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
-                    VariableValue::Integer(literal.integer),
-                LiteralKind::String => VariableValue::Text(literal.text),
-                _ => VariableValue::Invalid,
-            },
-            None => VariableValue::Invalid,
+    Some(VariableAssignment { name: target.as_text(), value: variable_value(value) })
+}
+
+fn variable_value(node: &Node) -> VariableValue<'_> {
+    if node.kind() == NodeKind::Default {
+        return VariableValue::Default;
+    }
+    let (node, negative) = match node.numeric_signs() {
+        Some(signs) => {
+            let negative = signs.negations % 2 != 0;
+            match signs.operand {
+                UnaryOperand::Resolve(node) => (node, negative),
+                UnaryOperand::MinimumInteger(_) => {
+                    return numeric_value(LiteralKind::Integer, 1 << 63, b"", !negative);
+                }
+                UnaryOperand::Literal { kind, integer, text } => {
+                    return numeric_value(kind, integer, text, negative);
+                }
+            }
         }
+        None => (node, false),
     };
-    Some(VariableAssignment { name: target.as_text(), value })
+    match node.literal() {
+        Some(literal) => match literal.kind {
+            LiteralKind::String if !negative => VariableValue::Text(literal.text),
+            LiteralKind::Null if !negative => VariableValue::Null,
+            kind => numeric_value(kind, literal.integer, literal.text, negative),
+        },
+        None => VariableValue::Invalid,
+    }
+}
+
+fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -> VariableValue<'_> {
+    match kind {
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean if negative =>
+            VariableValue::NegativeInteger(integer),
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
+            VariableValue::Integer(integer),
+        LiteralKind::Decimal => VariableValue::Decimal { text, negative },
+        _ => VariableValue::Invalid,
+    }
 }
 
 fn is_mysql_port(expression: &Node) -> bool {

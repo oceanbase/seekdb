@@ -256,6 +256,62 @@ pub enum Next {
     BlockedByReplayablePoint,
 }
 
+pub enum Read<T> {
+    Record(T),
+    End,
+    Blocked,
+}
+
+pub struct LogEntry<'a> {
+    pub lsn: u64,
+    pub scn: u64,
+    pub end_lsn: u64,
+    pub payload: &'a [u8],
+}
+
+pub struct LogGroup<'a> {
+    pub end_lsn: u64,
+    pub group: ImportedGroup<'a>,
+}
+
+pub struct EntryCursor(Cursor);
+pub struct GroupCursor(Cursor);
+
+impl EntryCursor {
+    pub fn read(&mut self, through_scn: u64) -> Result<Read<LogEntry<'_>>> {
+        let cursor = &mut self.0;
+        Ok(match cursor.next(through_scn)? {
+            Next::Entry => Read::Record(LogEntry {
+                lsn: cursor.lsn(),
+                scn: cursor.scn(),
+                end_lsn: cursor.end_lsn(),
+                payload: cursor.payload(),
+            }),
+            Next::End => Read::End,
+            Next::BlockedByReplayablePoint => Read::Blocked,
+        })
+    }
+}
+
+impl GroupCursor {
+    pub fn read(&mut self) -> Result<Option<LogGroup<'_>>> {
+        let cursor = &mut self.0;
+        match cursor.next(u64::MAX)? {
+            Next::Entry => Ok(Some(LogGroup {
+                end_lsn: cursor.end_lsn(),
+                group: ImportedGroup {
+                    source_lsn: cursor.lsn(),
+                    source_scn: cursor.scn(),
+                    zero_padding_before: cursor.zero_padding_before(),
+                    bytes: cursor.bytes(),
+                },
+            })),
+            Next::End => Ok(None),
+            Next::BlockedByReplayablePoint => Err(Error::Corrupt),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct RecordMeta {
     lsn: u64,
@@ -510,45 +566,8 @@ pub struct Cursor {
 }
 
 impl Stream {
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn failed(error: Error) -> Self {
-        Self::from_result(Err(error))
-    }
 
-    fn from_result(result: Result<State>) -> Self {
-        let state = result.unwrap_or_else(|error| State {
-            directory: PathBuf::new(),
-            manifest_writer: None,
-            append_file: None,
-            manifest: Manifest {
-                base_lsn: 0,
-                previous: BaseInfo {
-                    curr_lsn: 0,
-                    prev_lsn: 0,
-                    prev_scn: 0,
-                    prev_log_id: 0,
-                    prev_accumulated_checksum: 0,
-                },
-                ref_scn: 0,
-            },
-            segments: BTreeMap::new(),
-            last_record: None,
-            end_lsn: 0,
-            end_scn: 0,
-            reserved_end_lsn: 0,
-            reserved_end_scn: 0,
-            next_log_id: 1,
-            accumulated_checksum: 0,
-            integrity: false,
-            closed: false,
-            io_in_progress: false,
-            unflushed_appends: 0,
-            pending_apply: BTreeMap::new(),
-            read_retention: BTreeMap::new(),
-            failed: Some(error),
-            #[cfg(test)]
-            fail_append_plan: false,
-        });
+    fn from_state(state: State) -> Self {
         Self {
             inner: Arc::new(StreamInner {
                 durable_end_lsn: AtomicU64::new(state.end_lsn),
@@ -569,12 +588,12 @@ impl Stream {
         }
     }
 
-    pub fn create(path: &str, base: BaseInfo, ref_scn: u64) -> Self {
-        Self::from_result(create_state(Path::new(path), base, ref_scn))
+    pub fn create(path: impl AsRef<Path>, base: BaseInfo, ref_scn: u64) -> Result<Self> {
+        create_state(path.as_ref(), base, ref_scn).map(Self::from_state)
     }
 
-    pub fn open(path: &str) -> Self {
-        Self::from_result(open_state(Path::new(path), file_io::read_exact_at))
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        open_state(path.as_ref(), file_io::read_exact_at).map(Self::from_state)
     }
 
     /// Whether the WAL has no durable history and can accompany new tablet metadata.
@@ -649,7 +668,7 @@ impl Stream {
             .map_err(|_| Error::Invalid)
     }
 
-    #[cfg(any(feature = "cxx-bridge", test))]
+    #[cfg(test)]
     pub(crate) fn set_failure_callback<F>(&self, callback: F) -> Result<()>
     where
         F: Fn(&WriteFailure) + Send + Sync + 'static,
@@ -1284,6 +1303,14 @@ impl Stream {
         Ok(())
     }
 
+    pub fn entries(&self, lsn: u64) -> EntryCursor {
+        EntryCursor(self.cursor(lsn, false))
+    }
+
+    pub fn groups(&self, lsn: u64) -> GroupCursor {
+        GroupCursor(self.cursor(lsn, true))
+    }
+
     pub fn cursor(&self, lsn: u64, group_mode: bool) -> Cursor {
         Cursor::new(Arc::clone(&self.inner), lsn, group_mode)
     }
@@ -1899,7 +1926,6 @@ impl State {
         if let Some(callback) = callback {
             callback(&failure);
         } else {
-            #[cfg(not(feature = "cxx-bridge"))]
             log::error!(
                 "WAL write failed: {:?} during {} at {:?} (OS error {:?})",
                 failure.code, failure.operation, failure.path, failure.raw_os_error
@@ -2727,7 +2753,7 @@ mod tests {
     #[test]
     fn applied_tail_stops_at_first_pending_native_record_in_mixed_stream() {
         let directory = Directory::new();
-        let stream = Stream::create(directory.0.to_str().unwrap(), base(), 0);
+        let stream = Stream::create(&directory.0, base(), 0).unwrap();
         let prefix = stream.append(b"legacy log", 10).unwrap();
         let first = stream.submit_for_apply(b"native first", 20).unwrap();
         let middle = stream.submit(b"legacy in between", 25).unwrap();
@@ -2752,7 +2778,7 @@ mod tests {
     #[test]
     fn applied_segment_boundary_excludes_padding_with_an_unapplied_scn() {
         let directory = Directory::new();
-        let stream = Stream::create(directory.0.to_str().unwrap(), base(), 0);
+        let stream = Stream::create(&directory.0, base(), 0).unwrap();
         let payload = vec![1; MAX_LOG_BODY_SIZE];
         for _ in 0..4 {
             stream.append(&payload, 0).unwrap();
@@ -2770,7 +2796,7 @@ mod tests {
     #[test]
     fn local_append_fence_drains_shared_stream_without_blocking_import() {
         let source_dir = Directory::new();
-        let source = Stream::create(source_dir.0.to_str().unwrap(), base(), 0);
+        let source = Stream::create(&source_dir.0, base(), 0).unwrap();
         let native = source.clone();
         let first = native.submit_durable(b"before fence", 10).unwrap();
         let position = first.position();
@@ -2786,7 +2812,7 @@ mod tests {
         assert_eq!(source.progress().unwrap().end_lsn, position.end_lsn);
 
         let replica_dir = Directory::new();
-        let replica = Stream::create(replica_dir.0.to_str().unwrap(), base(), 0);
+        let replica = Stream::create(&replica_dir.0, base(), 0).unwrap();
         replica.set_local_append_enabled(false).unwrap();
         let mut groups = source.cursor(0, true);
         assert_eq!(groups.next(u64::MAX).unwrap(), Next::Entry);
@@ -2803,17 +2829,17 @@ mod tests {
     fn creation_requires_an_existing_directory() {
         let directory = Directory::new();
         fs::remove_dir(&directory.0).unwrap();
-        let path = directory.0.to_string_lossy().into_owned();
+        let path = &directory.0;
 
-        assert_eq!(Stream::create(&path, base(), 0).status(), Err(Error::NotFound));
+        assert!(matches!(Stream::create(path, base(), 0), Err(Error::NotFound)));
         assert!(!directory.0.exists());
     }
 
     #[test]
     fn acknowledged_records_survive_reopen_and_torn_tail_is_removed() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let first = stream.append(b"one", 10).unwrap();
         let second = stream.append(b"two", 11).unwrap();
         assert_eq!(first.lsn, GROUP_HEADER_SIZE as u64);
@@ -2824,7 +2850,7 @@ mod tests {
         file.seek(SeekFrom::Start(physical_offset(second.end_lsn)))
             .unwrap();
         file.write_all(b"torn").unwrap();
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert!(reopened.status().unwrap());
         let progress = reopened.progress().unwrap();
         assert_eq!(progress.end_lsn, second.end_lsn);
@@ -2841,8 +2867,8 @@ mod tests {
     #[test]
     fn complete_tail_group_survives_reopen() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let confirmed = stream.append(b"confirmed", 10).unwrap();
         let complete_end_lsn;
         {
@@ -2871,7 +2897,7 @@ mod tests {
         }
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(
             reopened.progress().unwrap().end_lsn,
             complete_end_lsn
@@ -2890,14 +2916,14 @@ mod tests {
     #[test]
     fn incomplete_staged_segment_is_removed_on_reopen() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let confirmed = stream.append(b"confirmed", 10).unwrap();
         drop(stream);
         let staged = directory.0.join(STAGED_SEGMENT_FILE);
         fs::write(&staged, b"torn segment header").unwrap();
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.status(), Ok(true));
         assert_eq!(reopened.progress().unwrap().end_lsn, confirmed.end_lsn);
         assert!(!staged.exists());
@@ -2909,20 +2935,21 @@ mod tests {
     #[test]
     fn segment_header_read_failure_preserves_confirmed_segment() {
         let directory = Directory::new();
-        let path = directory.0.to_str().unwrap();
-        let stream = Stream::create(path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let confirmed = stream.append(b"confirmed", 10).unwrap();
         drop(stream);
 
         let segment = segment_path(&directory.0, 0);
         let original = fs::read(&segment).unwrap();
-        let failed = Stream::from_result(open_state(&directory.0, |_, _, _| {
+        let failed = open_state(&directory.0, |_, _, _| {
             Err(std::io::Error::other("injected segment header read failure"))
-        }));
-        assert_eq!((failed.status(), segment.exists()), (Err(Error::Io), true));
+        });
+        assert!(matches!(failed, Err(Error::Io)));
+        assert!(segment.exists());
         assert_eq!(fs::read(segment).unwrap(), original);
 
-        let reopened = Stream::open(path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.progress().unwrap().end_lsn, confirmed.end_lsn);
         let mut cursor = reopened.cursor(confirmed.lsn, false);
         assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
@@ -2932,8 +2959,8 @@ mod tests {
     #[test]
     fn segment_header_corruption_preserves_published_segment() {
         let directory = Directory::new();
-        let path = directory.0.to_str().unwrap();
-        let stream = Stream::create(path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         stream.append(b"confirmed", 10).unwrap();
         drop(stream);
 
@@ -2942,15 +2969,15 @@ mod tests {
         original[0] ^= 1;
         fs::write(&segment, &original).unwrap();
 
-        assert_eq!(Stream::open(path).status(), Err(Error::Corrupt));
+        assert!(matches!(Stream::open(path), Err(Error::Corrupt)));
         assert_eq!(fs::read(segment).unwrap(), original);
     }
 
     #[test]
     fn segment_publication_preserves_existing_file() {
         let directory = Directory::new();
-        let path = directory.0.to_str().unwrap();
-        let stream = Stream::create(path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let published = segment_path(&directory.0, 0);
         fs::write(&published, b"existing segment").unwrap();
 
@@ -2961,8 +2988,8 @@ mod tests {
     #[test]
     fn confirmed_corruption_is_not_truncated() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         stream.append(b"one", 10).unwrap();
         stream.append(b"two", 11).unwrap();
         drop(stream);
@@ -2977,7 +3004,7 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
 
-        assert_eq!(Stream::open(&path).status(), Err(Error::Corrupt));
+        assert!(matches!(Stream::open(path), Err(Error::Corrupt)));
         assert_eq!(fs::metadata(segment).unwrap().len(), original_length);
         assert_eq!(
             fs::metadata(segment_path(&directory.0, 0)).unwrap().len(),
@@ -2988,8 +3015,8 @@ mod tests {
     #[test]
     fn recovery_validates_the_tail_without_scanning_old_segment_data() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let large = vec![7; 1024 * 1024];
         for index in 0..70 {
             stream.append(&large, index + 1).unwrap();
@@ -3010,7 +3037,7 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.status(), Ok(true));
         assert_eq!(reopened.locate_by_scn(65), Ok(expected_scn_position));
         assert_eq!(reopened.locate_by_lsn(tail.lsn), Ok(100));
@@ -3024,8 +3051,8 @@ mod tests {
     #[test]
     fn committed_short_zero_padding_survives_reopen() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let payload_len = BLOCK_SIZE as usize - GROUP_HEADER_SIZE - ENTRY_HEADER_SIZE - 32;
         let entry = encode_entry(&vec![7; payload_len], 10, false).unwrap();
         let group = encode_group(&entry, 0, 10, 1, 0, false).unwrap();
@@ -3039,7 +3066,7 @@ mod tests {
         assert_eq!(cursor.payload(), b"next");
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.status(), Ok(true));
         let mut cursor = reopened.cursor(0, false);
         cursor.next(u64::MAX).unwrap();
@@ -3052,8 +3079,8 @@ mod tests {
     #[test]
     fn standby_imports_short_zero_padding_on_the_following_group() {
         let source_directory = Directory::new();
-        let source_path = source_directory.0.to_string_lossy();
-        let source = Stream::create(&source_path, base(), 0);
+        let source_path = &source_directory.0;
+        let source = Stream::create(source_path, base(), 0).unwrap();
         let group_overhead = GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE;
         let padding = 32;
         let mut payload_remaining = BLOCK_SIZE as usize - 5 * group_overhead - padding;
@@ -3067,8 +3094,8 @@ mod tests {
         source.append(b"after", 16).unwrap();
 
         let target_directory = Directory::new();
-        let target_path = target_directory.0.to_string_lossy();
-        let target = Stream::create(&target_path, base(), 0);
+        let target_path = &target_directory.0;
+        let target = Stream::create(target_path, base(), 0).unwrap();
         let mut source_cursor = source.cursor(0, true);
         for _ in 0..5 {
             assert_eq!(source_cursor.next(u64::MAX), Ok(Next::Entry));
@@ -3127,7 +3154,7 @@ mod tests {
         );
         drop(target);
 
-        let reopened = Stream::open(&target_path);
+        let reopened = Stream::open(target_path).unwrap();
         let mut cursor = reopened.cursor(resume_lsn, true);
         assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
         assert_eq!(cursor.lsn(), BLOCK_SIZE);
@@ -3140,8 +3167,8 @@ mod tests {
     #[test]
     fn checkpoint_is_persistent_and_old_segments_disappear() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let large = vec![7; 1024 * 1024];
         for index in 0..70 {
             stream.append(&large, index + 1).unwrap();
@@ -3161,7 +3188,7 @@ mod tests {
         let expected_begin_scn = stream.progress().unwrap().begin_scn;
         drop(stream);
         fs::rename(saved, &obsolete).unwrap();
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.progress().unwrap().base_lsn, checkpoint);
         assert_eq!(reopened.base_info(checkpoint).unwrap(), expected_base);
         assert_eq!(reopened.progress().unwrap().begin_scn, expected_begin_scn);
@@ -3171,8 +3198,8 @@ mod tests {
     #[test]
     fn read_retention_bounds_recycling_until_the_last_reader_drops() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let payload = vec![b'r'; 1024 * 1024];
         let mut retained_lsn = None;
         while stream.progress().unwrap().end_lsn < 2 * BLOCK_SIZE {
@@ -3215,8 +3242,8 @@ mod tests {
             (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + MAX_LOG_BODY_SIZE) as u64;
 
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let apply = stream.submit_for_apply(b"needs application", 10).unwrap().wait().unwrap();
         while stream.progress().unwrap().end_lsn < BLOCK_SIZE {
             let remaining = BLOCK_SIZE - stream.progress().unwrap().end_lsn;
@@ -3253,7 +3280,7 @@ mod tests {
         assert_eq!(block_id(appended.lsn), 1);
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.status(), Ok(true));
         assert_eq!(reopened.progress().unwrap().base_lsn, BLOCK_SIZE);
         assert_eq!(reopened.progress().unwrap().end_lsn, appended.end_lsn);
@@ -3266,8 +3293,8 @@ mod tests {
     #[test]
     fn checkpoint_failure_preserves_segments_and_empty_gc_is_idempotent() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let large = vec![7; 1024 * 1024];
         for index in 0..70 {
             stream.append(&large, index + 1).unwrap();
@@ -3301,7 +3328,7 @@ mod tests {
         );
         drop(stream);
         assert_eq!(
-            Stream::open(&path).progress().unwrap().base_lsn,
+            Stream::open(path).unwrap().progress().unwrap().base_lsn,
             BLOCK_SIZE
         );
     }
@@ -3309,13 +3336,13 @@ mod tests {
     #[test]
     fn manifest_reopen_uses_latest_intact_generation() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         stream.append(b"one", 10).unwrap();
         let second = stream.append(b"two", 11).unwrap();
         drop(stream);
 
-        let stream = Stream::open(&path);
+        let stream = Stream::open(path).unwrap();
         assert_eq!(stream.progress().unwrap().end_lsn, second.end_lsn);
         assert_eq!(
             stream
@@ -3343,7 +3370,7 @@ mod tests {
         file.sync_all().unwrap();
         drop(file);
 
-        let stream = Stream::open(&path);
+        let stream = Stream::open(path).unwrap();
         assert_eq!(stream.status(), Ok(true));
         assert_eq!(stream.progress().unwrap().end_lsn, second.end_lsn);
         let mut cursor = stream.cursor(0, false);
@@ -3357,8 +3384,8 @@ mod tests {
     #[test]
     fn cursor_owns_current_bytes_but_does_not_pin_old_segments() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let large = vec![7; 1024 * 1024];
         for index in 0..70 {
             stream.append(&large, index + 1).unwrap();
@@ -3375,15 +3402,15 @@ mod tests {
     #[test]
     fn imported_groups_require_the_exact_next_position() {
         let source_directory = Directory::new();
-        let source_path = source_directory.0.to_string_lossy().into_owned();
-        let source = Stream::create(&source_path, base(), 0);
+        let source_path = &source_directory.0;
+        let source = Stream::create(source_path, base(), 0).unwrap();
         source.append(b"one", 10).unwrap();
         let mut cursor = source.cursor(0, true);
         cursor.next(u64::MAX).unwrap();
         let bytes = cursor.bytes().to_vec();
         let target_directory = Directory::new();
-        let target_path = target_directory.0.to_string_lossy().into_owned();
-        let target = Stream::create(&target_path, base(), 0);
+        let target_path = &target_directory.0;
+        let target = Stream::create(target_path, base(), 0).unwrap();
         assert_eq!(import(&target, 1, 10, &bytes), Err(Error::Invalid));
         assert_eq!(import(&target, 0, 11, &bytes), Err(Error::Invalid));
         let mut corrupted = bytes.clone();
@@ -3423,7 +3450,7 @@ mod tests {
     #[test]
     fn seek_known_entry_reads_the_containing_group() {
         let directory = Directory::new();
-        let stream = Stream::create(directory.0.to_str().unwrap(), base(), 0);
+        let stream = Stream::create(&directory.0, base(), 0).unwrap();
         let mut entries = encode_entry(b"first", 10, false).unwrap();
         entries.extend(encode_entry(b"second", 11, false).unwrap());
         let group = encode_group(&entries, 0, 11, 1, 0, false).unwrap();
@@ -3444,8 +3471,8 @@ mod tests {
     #[test]
     fn imported_batches_publish_together() {
         let source_directory = Directory::new();
-        let source_path = source_directory.0.to_string_lossy().into_owned();
-        let source = Stream::create(&source_path, base(), 0);
+        let source_path = &source_directory.0;
+        let source = Stream::create(source_path, base(), 0).unwrap();
         source.append(b"one", 10).unwrap();
         source.append(b"two", 11).unwrap();
         source.append(b"three", 12).unwrap();
@@ -3465,12 +3492,12 @@ mod tests {
             .collect();
 
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let target = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let target = Stream::create(path, base(), 0).unwrap();
         let result = target.append_imported(&groups).unwrap();
         assert_eq!(result.end_lsn, source.progress().unwrap().end_lsn);
         drop(target);
-        let target = Stream::open(&path);
+        let target = Stream::open(path).unwrap();
         let mut cursor = target.cursor(0, false);
         for payload in [b"one".as_slice(), b"two", b"three"] {
             cursor.next(u64::MAX).unwrap();
@@ -3478,8 +3505,8 @@ mod tests {
         }
 
         let rejected_directory = Directory::new();
-        let rejected_path = rejected_directory.0.to_string_lossy().into_owned();
-        let rejected = Stream::create(&rejected_path, base(), 0);
+        let rejected_path = &rejected_directory.0;
+        let rejected = Stream::create(rejected_path, base(), 0).unwrap();
         let mut corrupted = records[1].2.clone();
         let last = corrupted.len() - 1;
         corrupted[last] ^= 1;
@@ -3510,8 +3537,8 @@ mod tests {
             (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + MAX_LOG_BODY_SIZE) as u64;
 
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let mut expected = Vec::new();
         for (index, size) in [OLD_NORMAL_LIMIT - 1, OLD_NORMAL_LIMIT, OLD_NORMAL_LIMIT + 1]
             .into_iter()
@@ -3560,13 +3587,13 @@ mod tests {
             }
             assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
         };
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.status(), Ok(true));
         verify(&reopened);
 
         let target_directory = Directory::new();
-        let target_path = target_directory.0.to_string_lossy().into_owned();
-        let target = Stream::create(&target_path, base(), 0);
+        let target_path = &target_directory.0;
+        let target = Stream::create(target_path, base(), 0).unwrap();
         let mut groups = reopened.cursor(0, true);
         for (lsn, scn, _) in &expected {
             groups.next(u64::MAX).unwrap();
@@ -3576,7 +3603,7 @@ mod tests {
         }
         assert_eq!(groups.next(u64::MAX), Ok(Next::End));
         drop(target);
-        let target = Stream::open(&target_path);
+        let target = Stream::open(target_path).unwrap();
         assert_eq!(target.status(), Ok(true));
         verify(&target);
     }
@@ -3584,8 +3611,8 @@ mod tests {
     #[test]
     fn scn_lookup_returns_a_readable_segment_boundary() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         stream.append(b"one", 10).unwrap();
         stream.append(b"two", 20).unwrap();
 
@@ -3597,8 +3624,8 @@ mod tests {
     #[test]
     fn imported_groups_preserve_every_entry_position() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let mut payload = encode_entry(b"one", 10, false).unwrap();
         let first_entry_len = payload.len() as u64;
         payload.extend(encode_entry(b"two", 10, false).unwrap());
@@ -3618,7 +3645,7 @@ mod tests {
         assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         let second_lsn = first_entry_len + GROUP_HEADER_SIZE as u64;
         assert_eq!(reopened.locate_by_lsn(second_lsn), Ok(11));
         let mut cursor = reopened.cursor(second_lsn, false);
@@ -3632,8 +3659,8 @@ mod tests {
     #[test]
     fn entry_cursor_honors_replayable_point_within_a_group() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let mut payload = encode_entry(b"one", 10, false).unwrap();
         payload.extend(encode_entry(b"two", 11, false).unwrap());
         payload.extend(encode_entry(b"three", 12, false).unwrap());
@@ -3656,8 +3683,8 @@ mod tests {
     #[test]
     fn only_group_cursor_returns_padding() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let entry = encode_entry(&[0; 8], 10, true).unwrap();
         let group = encode_group(&entry, 0, 10, 1, 0, true).unwrap();
         import(&stream, 0, 10, &group).unwrap();
@@ -3678,8 +3705,8 @@ mod tests {
     #[test]
     fn entry_cursor_reports_position_after_skipping_trailing_padding() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let entry = encode_entry(&[0; 8], 10, true).unwrap();
         let group = encode_group(&entry, 0, 10, 1, 0, true).unwrap();
         let end_lsn = group.len() as u64;
@@ -3698,8 +3725,8 @@ mod tests {
         const WRITERS: usize = 8;
         const WRITES_PER_WRITER: usize = 16;
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Arc::new(Stream::create(&path, base(), 0));
+        let path = &directory.0;
+        let stream = Arc::new(Stream::create(path, base(), 0).unwrap());
         let barrier = Arc::new(Barrier::new(WRITERS));
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut threads = Vec::new();
@@ -3735,7 +3762,7 @@ mod tests {
         assert_eq!(positions.len(), WRITERS * WRITES_PER_WRITER);
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         let mut actual = BTreeSet::new();
         let mut cursor = reopened.cursor(GROUP_HEADER_SIZE as u64, false);
         loop {
@@ -3753,7 +3780,7 @@ mod tests {
     #[test]
     fn tracked_batch_rejects_invalid_input_without_reserving_a_prefix() {
         let directory = Directory::new();
-        let stream = Stream::create(&directory.0.to_string_lossy(), base(), 0);
+        let stream = Stream::create(&directory.0, base(), 0).unwrap();
         let start = stream.applied_tail().unwrap();
         for records in [Vec::new(), vec![vec![1], vec![]], vec![vec![1]; MAX_APPEND_BATCH_REQUESTS + 1]] {
             assert!(matches!(stream.submit_owned_batch_for_apply(records), Err(Error::Invalid)));
@@ -3779,7 +3806,7 @@ mod tests {
     #[test]
     fn grouped_appends_return_each_groups_own_application_receipts() {
         let directory = Directory::new();
-        let stream = Stream::create(&directory.0.to_string_lossy(), base(), 0);
+        let stream = Stream::create(&directory.0, base(), 0).unwrap();
         let start = stream.applied_tail().unwrap();
         let groups = vec![vec![vec![1], vec![2]], vec![vec![3], vec![4], vec![5]]];
         let mut tickets = stream.submit_grouped_for_apply(groups.clone()).unwrap().into_iter();
@@ -3812,8 +3839,8 @@ mod tests {
     #[test]
     fn accepted_append_plan_failure_is_reported_without_publishing_progress() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let (failures, received_failures) = std::sync::mpsc::channel();
         stream
             .set_failure_callback(move |failure| {
@@ -3847,14 +3874,14 @@ mod tests {
             received_flushes.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Empty),
         );
-        assert_eq!(Stream::open(&path).progress().unwrap().end_lsn, 0);
+        assert_eq!(Stream::open(path).unwrap().progress().unwrap().end_lsn, 0);
     }
 
     #[test]
     fn imported_append_only_reports_terminal_persistence_failure() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let (failures, received_failures) = std::sync::mpsc::channel();
         stream
             .set_failure_callback(move |failure| {
@@ -3889,8 +3916,8 @@ mod tests {
         const APPENDS: u64 = 256;
 
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let mut expected_end_lsn = 0;
         for index in 0..APPENDS {
             expected_end_lsn = stream
@@ -3901,7 +3928,7 @@ mod tests {
         stream.close().unwrap();
         drop(stream);
 
-        let reopened = Stream::open(&path);
+        let reopened = Stream::open(path).unwrap();
         assert_eq!(reopened.progress().unwrap().end_lsn, expected_end_lsn);
         let mut cursor = reopened.cursor(GROUP_HEADER_SIZE as u64, false);
         for index in 0..APPENDS {
@@ -3914,8 +3941,8 @@ mod tests {
     #[test]
     fn checkpoints_must_be_segment_boundaries() {
         let directory = Directory::new();
-        let path = directory.0.to_string_lossy().into_owned();
-        let stream = Stream::create(&path, base(), 0);
+        let path = &directory.0;
+        let stream = Stream::create(path, base(), 0).unwrap();
         let appended = stream.append(b"one", 10).unwrap();
         assert!(matches!(
             stream.set_base_lsn(appended.lsn),

@@ -4,7 +4,9 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "physical_plan",
+    name = "physical_plan_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
+    crate_name = "physical_plan",
     srcs = ["src/lib.rs", "src/write.rs"],
     edition = "2021",
     deps = [
@@ -14,5 +16,5 @@ rust_library(
 
 native_rust_library(
     crate_name = "physical_plan",
-    deps = ["//rust/sql/scalar:scalar_native"],
+    deps = ["//rust/sql/scalar:scalar"],
 )

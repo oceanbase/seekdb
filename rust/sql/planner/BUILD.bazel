@@ -4,7 +4,9 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "planner",
+    name = "planner_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
+    crate_name = "planner",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = [
@@ -13,7 +15,7 @@ rust_library(
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
-        "//rust/sql/physical-plan:physical_plan",
+        "//rust/sql/physical-plan:physical_plan_with_cxx",
     ],
 )
 
@@ -24,7 +26,7 @@ native_rust_library(
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/bound-statement:bound_statement",
-        "//rust/sql/physical-plan:physical_plan_native",
-        "//rust/sql/scalar:scalar_native",
+        "//rust/sql/physical-plan:physical_plan",
+        "//rust/sql/scalar:scalar",
     ],
 )

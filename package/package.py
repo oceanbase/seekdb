@@ -115,10 +115,7 @@ def stage(destination, artifacts, dependencies, layout, version, release, compon
             shutil.copytree(binary_package / "lib", destination / "lib", dirs_exist_ok=True)
         (binary / executable).chmod(0o755)
     else:
-        output = artifacts / "src/observer"
-        if layout == "windows":
-            output /= "seekdb"
-        source_binary = seekdb_bin or output / executable
+        source_binary = seekdb_bin or artifacts / "rust/service/server" / executable
         if layout == "windows":
             for name in json.loads(source_binary.with_name("seekdb.exe.runtime.json").read_text()):
                 if Path(name).name != name:

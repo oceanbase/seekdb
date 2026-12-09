@@ -3644,7 +3644,7 @@ impl<'a> Binder<'a> {
         text: Option<TextType>,
     ) -> Result<Option<TextCollation>, CompileError> {
         match text.map(|ty| ty.collation) {
-            Some(SqlCollation::Native(collation)) => Ok(Some(collation)),
+            Some(SqlCollation::Supported(collation)) => Ok(Some(collation)),
             Some(SqlCollation::Other(_)) => Err(CompileError::Unsupported),
             None => Ok(None),
         }

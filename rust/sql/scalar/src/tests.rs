@@ -83,7 +83,7 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
 #[test]
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let text_type = TextType {
-        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        collation: SqlCollation::Supported(TextCollation::Utf8mb4GeneralCi),
         coercibility: CollationCoercibility::Implicit,
     };
     let definition = |kind, labels: &[&[u8]]| {
@@ -173,7 +173,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 #[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
     let text_type = TextType {
-        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        collation: SqlCollation::Supported(TextCollation::Utf8mb4GeneralCi),
         coercibility: CollationCoercibility::Implicit,
     };
     let program = Program::prepare(vec![
@@ -799,7 +799,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     let target = CharacterType {
         max_chars: 2,
         text: TextType {
-            collation: SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi),
+            collation: SqlCollation::Supported(TextCollation::Utf8mb4UnicodeCi),
             coercibility: CollationCoercibility::Implicit,
         },
     };

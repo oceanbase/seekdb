@@ -64,11 +64,6 @@ impl Recovery {
         self.checkpoint_scn
     }
 
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn reader(&self) -> &Arc<Reader> {
-        &self.reader
-    }
-
     pub fn open(wal: Stream, checkpoint: Option<&[u8]>) -> Result<Self> {
         Self::open_inner(wal, checkpoint, false)
     }

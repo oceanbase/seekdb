@@ -7,7 +7,7 @@ if (( $# > 1 )); then
   exit 64
 fi
 mkdir -p "bin${VER:-}" lib tools etc debug
-install -m 0755 "$artifacts/src/observer/seekdb" "bin${VER:-}/seekdb"
+install -m 0755 "$artifacts/rust/service/server/seekdb" "bin${VER:-}/seekdb"
 install -m 0644 "$source_dir/tools/default_srs_data_mysql.sql" etc/
 obshell="$source_dir/deps/prebuilt/native/bin/obshell"
 if [[ -f "$obshell" && "$(uname -s)" == "Linux" ]]; then

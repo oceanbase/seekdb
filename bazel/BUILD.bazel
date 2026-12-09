@@ -5,7 +5,7 @@ rust_dependency_check(
     name = "rust_dependency_check",
     graph = "@rust_workspace_metadata//:dependencies.json",
     policy = "rust_dependencies.txt",
-    visibility = ["//rust/service/seekdb-rust:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 exports_files([

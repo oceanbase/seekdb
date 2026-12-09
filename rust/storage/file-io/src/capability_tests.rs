@@ -154,7 +154,7 @@ fn actual_directory_probe_removes_temporary_name() {
         capability,
         DirectoryCapabilities::BufferedWorker
             | DirectoryCapabilities::DirectWorker
-            | DirectoryCapabilities::DirectNativeAio
+            | DirectoryCapabilities::DirectLinuxAio
     ));
     #[cfg(any(target_vendor = "apple", windows))]
     assert!(matches!(
@@ -195,8 +195,6 @@ fn short_and_corrupt_synchronous_transfers_are_io_errors() {
         let (result, calls) = with_faults(&[fault], || probe_directory(&directory.0));
         let error = result.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        #[cfg(feature = "cxx")]
-        assert_eq!(crate::bridge::error_number(error), libc::EIO);
         assert!(!calls.contains(&Stage::Sync));
         #[cfg(not(target_os = "emscripten"))]
         assert_eq!(calls.last(), Some(&Stage::Close));
@@ -301,7 +299,7 @@ fn emscripten_cleanup_preserves_io_then_close_error_precedence() {
 #[cfg(target_os = "linux")]
 #[test]
 fn actual_probe_exercises_all_three_success_outcomes() {
-    use crate::asynchronous::native::tests::{
+    use crate::asynchronous::linux_aio::tests::{
         with_faults as native_faults, Call, Fault as NativeFault,
     };
     let directory = Directory::new();
@@ -321,7 +319,7 @@ fn actual_probe_exercises_all_three_success_outcomes() {
     assert_eq!(direct.unwrap(), DirectoryCapabilities::DirectWorker);
     assert_eq!(
         probe_directory(&directory.0).unwrap(),
-        DirectoryCapabilities::DirectNativeAio
+        DirectoryCapabilities::DirectLinuxAio
     );
     directory.assert_empty();
 }
@@ -420,7 +418,7 @@ fn synchronous_interruption_retries_real_file_transfers() {
         ],
         || probe_directory(&directory.0),
     );
-    assert_eq!(result.unwrap(), DirectoryCapabilities::DirectNativeAio);
+    assert_eq!(result.unwrap(), DirectoryCapabilities::DirectLinuxAio);
     assert_eq!(
         calls.iter().filter(|&&stage| stage == Stage::Write).count(),
         2
@@ -435,7 +433,7 @@ fn synchronous_interruption_retries_real_file_transfers() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cleanup_preserves_primary_errors_and_defeats_tentative_fallback() {
-    use crate::asynchronous::native::tests::{
+    use crate::asynchronous::linux_aio::tests::{
         with_faults as native_faults, Call, Fault as NativeFault,
     };
     let directory = Directory::new();

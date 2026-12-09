@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use file_io::ExclusiveFile;
 use tablet_storage::{PhysicalTablet, TabletStore};
 use transaction::Checkpoint;
-use wal::{BaseInfo, ImportedGroup, Next, ReadRetention, Stream};
+use wal::{BaseInfo, ReadRetention, Stream};
 
 use crate::{
     Error, Instance,
@@ -107,7 +107,8 @@ impl Baseline<'_> {
 
         let wal_path = directory.join("wal");
         fs::create_dir(&wal_path)?;
-        let stream = Stream::create(path_str(&wal_path)?, self.wal_base, self.wal_base.prev_scn);
+        let stream = Stream::create(&wal_path, self.wal_base, self.wal_base.prev_scn)
+            .map_err(Error::Wal)?;
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
         copy_wal(self.stream, &stream, self.wal_base, self.position)?;
         replay(&tablets, &stream, Some(self.image.bytes()))?;
@@ -151,21 +152,17 @@ fn copy_wal(source: &Stream, target: &Stream, start: BaseInfo, end: BaseInfo) ->
     {
         return Err(Error::ReplicationPosition);
     }
-    let mut cursor = source.cursor(start.curr_lsn, true);
+    let mut cursor = source.groups(start.curr_lsn);
     let mut position = start.curr_lsn;
     while position < end.curr_lsn {
-        if cursor.next(end.prev_scn).map_err(Error::Wal)? != Next::Entry
-            || cursor.end_lsn() > end.curr_lsn
-        {
+        let Some(record) = cursor.read().map_err(Error::Wal)? else {
+            return Err(Error::ReplicationPosition);
+        };
+        if record.end_lsn > end.curr_lsn {
             return Err(Error::ReplicationPosition);
         }
         position = target
-            .append_imported(&[ImportedGroup {
-                source_lsn: cursor.lsn(),
-                source_scn: cursor.scn(),
-                zero_padding_before: cursor.zero_padding_before(),
-                bytes: cursor.bytes(),
-            }])
+            .append_imported(&[record.group])
             .map_err(Error::Wal)?
             .end_lsn;
     }
@@ -182,9 +179,8 @@ impl Standby {
         if !directory.join(STANDBY_ROLE).try_exists()? {
             return Err(Error::StandbyRole);
         }
-        let stream = Stream::open(path_str(&directory.join("wal"))?);
+        let stream = Stream::open(directory.join("wal")).map_err(Error::Wal)?;
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
-        stream.status().map_err(Error::Wal)?;
         Ok(Self {
             directory,
             stream,
@@ -253,7 +249,7 @@ impl Standby {
     }
 
     fn catch_up_with(&mut self, primary: &Path) -> Result<BaseInfo, Error> {
-        let source = Stream::open(path_str(&primary.join("wal"))?);
+        let source = Stream::open(primary.join("wal")).map_err(Error::Wal)?;
         source.set_local_append_enabled(false).map_err(Error::Wal)?;
         let tip = source.applied_tail().map_err(Error::Wal)?;
         copy_wal(&source, &self.stream, self.position()?, tip)?;
@@ -268,9 +264,4 @@ impl Drop for Standby {
     fn drop(&mut self) {
         let _ = self.stream.close();
     }
-}
-
-fn path_str(path: &Path) -> io::Result<&str> {
-    path.to_str()
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }

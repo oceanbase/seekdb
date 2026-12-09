@@ -16,8 +16,10 @@ use std::io;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+
 use std::time::Duration;
 
+use variables::Key;
 use engine_runtime::{Error, Instance, Maintenance};
 
 pub(crate) struct Worker {
@@ -26,14 +28,14 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn start(instance: Arc<Instance>) -> io::Result<Self> {
+    pub(crate) fn start(instance: Arc<Instance>, config: Arc<variables::instance::Config>) -> io::Result<Self> {
         let (stop, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("storage-maintenance".to_owned())
             .spawn(move || {
                 let mut maintenance = Maintenance::default();
                 let mut last_recycled = 0;
-                while receiver.recv_timeout(Duration::from_secs(1))
+                while receiver.recv_timeout(Duration::from_millis(config.snapshot().effective.integer(Key::MAINTENANCE_INTERVAL_MS)))
                     == Err(RecvTimeoutError::Timeout)
                 {
                     match tick(&instance, &mut maintenance) {

@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -26,11 +27,22 @@ def wait_for_log(process, log, pattern):
     raise AssertionError(f"did not observe {pattern!r} in {log.read_text()}")
 
 
+def initialize(binary, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    if not (directory / "etc" / "seekdb.conf").is_file():
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        subprocess.run([binary, "init", f"--mysql-port={port}"], cwd=directory,
+                       capture_output=True, text=True, check=True, timeout=10)
+
+
 @contextmanager
 def server(binary, directory, password, log, stop=signal.SIGKILL):
+    initialize(binary, directory)
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary, directory, "127.0.0.1:0"], stderr=stderr,
+            [binary], cwd=directory, stderr=stderr,
             env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
         )
         try:
@@ -57,8 +69,9 @@ def connect(port, password, database=None):
 
 
 def reject_start(binary, directory, password, reason):
+    initialize(binary, directory)
     rejected = subprocess.run(
-        [binary, directory, "127.0.0.1:0"], env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
+        [binary], cwd=directory, env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
         capture_output=True, text=True, timeout=10,
     )
     assert rejected.returncode and reason in rejected.stderr, rejected

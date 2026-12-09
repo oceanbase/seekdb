@@ -17,8 +17,6 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-#[cfg(feature = "cxx")]
-mod bridge;
 use sql_types::collation;
 
 mod enumset;
@@ -1304,7 +1302,7 @@ impl Program {
                     Value::Null => return Ok(Value::Null),
                     Value::Text(bytes, text) if matches!(&self.nodes[root], Node::CharacterLength(_)) =>
                         match text.collation {
-                            SqlCollation::Native(_) => utf8_character_widths(&bytes).count(),
+                            SqlCollation::Supported(_) => utf8_character_widths(&bytes).count(),
                             SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                         },
                     Value::Binary(bytes) | Value::Text(bytes, _) => bytes.len(),
@@ -1392,7 +1390,7 @@ impl Program {
                     value @ Value::Null => Ok(value),
                     Value::Text(bytes, source)
                         if matches!((target.text.collation, source.collation),
-                            (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                            (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
                     {
                         assign_character(bytes, *target, *overflow, *assignment)
                     }
@@ -1403,7 +1401,7 @@ impl Program {
                 value @ Value::Null => Ok(value),
                 Value::Text(bytes, source)
                     if matches!((target.text.collation, source.collation),
-                        (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                        (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
                 {
                     let limit = target.kind.max_bytes() as usize;
                     if bytes.len() <= limit {

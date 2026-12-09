@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(feature = "cxx-bridge")]
-mod bridge;
 mod env;
 mod format;
 pub mod replay;
@@ -22,6 +20,8 @@ mod stream;
 pub use env::Env;
 pub use format::{crc64, Error, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
 pub use stream::{
-    AppendResult, ApplyProgress, BaseInfo, CheckpointRecycleBoundary, Cursor, DurableAppend, DurableApply, EntryPosition, ImportedGroup,
-    Next, ReadRetention, RecoveryBounds, Stream, TrackedAppend, TrackedAppendBatch, MAX_APPEND_BATCH_BYTES, MAX_APPEND_BATCH_REQUESTS,
+    AppendResult, ApplyProgress, BaseInfo, CheckpointRecycleBoundary, Cursor, DurableAppend,
+    DurableApply, EntryCursor, EntryPosition, GroupCursor, ImportedGroup, LogEntry, LogGroup,
+    Next, Read, ReadRetention, RecoveryBounds, Stream, TrackedAppend, TrackedAppendBatch,
+    MAX_APPEND_BATCH_BYTES, MAX_APPEND_BATCH_REQUESTS,
 };

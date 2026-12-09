@@ -54,7 +54,7 @@ impl Fixture {
 
     fn create_wal(&self) -> Stream {
         Stream::create(
-            self.0.to_str().unwrap(),
+            &self.0,
             BaseInfo {
                 curr_lsn: 0,
                 prev_lsn: 0,
@@ -63,7 +63,7 @@ impl Fixture {
                 prev_accumulated_checksum: 0,
             },
             0,
-        )
+        ).unwrap()
     }
 
     fn reopen(&self) -> Engine {
@@ -78,7 +78,7 @@ impl Drop for Fixture {
 }
 
 fn recovery(path: &Path) -> Engine {
-    replay_wal(Stream::open(path.to_str().unwrap()), None, &[]).unwrap()
+    replay_wal(Stream::open(&path).unwrap(), None, &[]).unwrap()
 }
 
 
@@ -554,7 +554,7 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
         engine.rollback_to(&writer, &savepoint).unwrap();
         engine.commit(&writer).unwrap();
     }
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let mut stream = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
     let ChangePoll::Ready(commit) = stream.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap() else {
         panic!("missing column update");
@@ -705,7 +705,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
         let engine = fixture.reopen();
         check(&engine, version);
     }
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
     let budget = NonZeroUsize::new(32).unwrap();
     let ChangePoll::Ready(insert) = changes.poll(u64::MAX, budget).unwrap() else {
@@ -722,7 +722,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
         before: columns(&[(16, b"old"), (18, b"first")]),
     }));
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let engine = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     check(&engine, version);
 }
@@ -915,7 +915,7 @@ fn fragmented_redo_is_one_visible_row_after_restart_and_in_change_stream() {
 
     let engine = fixture.reopen();
     assert_eq!(read(&engine, &engine.snapshot(None).unwrap()).as_deref(), Some(value.as_slice()));
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
     let ChangePoll::Ready(commit) = changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap() else {
         panic!("missing fragmented commit");
@@ -929,7 +929,7 @@ fn fragmented_redo_is_one_visible_row_after_restart_and_in_change_stream() {
 
     let checkpoint = engine.checkpoint().unwrap();
     drop(engine);
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let engine = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     assert_eq!(read(&engine, &engine.snapshot(None).unwrap()).as_deref(), Some(value.as_slice()));
 }
@@ -956,7 +956,7 @@ fn recovery_discards_a_durable_prefix_of_fragmented_redo() {
     let engine = fixture.reopen();
     assert_eq!(engine.outcome(id), Ok(Some(Outcome::Aborted)));
     assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
     assert_eq!(changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap(), ChangePoll::CaughtUp);
 }
@@ -2462,7 +2462,7 @@ fn tombstones_preserve_storage_rowkeys_across_recovery() {
     wal.close().unwrap();
 
     for from_checkpoint in [false, true] {
-        let wal = Stream::open(fixture.0.to_str().unwrap());
+        let wal = Stream::open(&fixture.0).unwrap();
         let engine = if from_checkpoint {
             replay_wal(wal.clone(), Some(checkpoint.bytes()), &[]).unwrap()
         } else {
@@ -2615,7 +2615,7 @@ fn frozen_tablet_counts_presence_across_savepoints_and_recovery() {
     counts(&engine);
     drop(engine);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let engine = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     counts(&engine);
     let unknown = engine.begin(Isolation::ReadCommitted, false).unwrap();
@@ -2952,7 +2952,7 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
             .any(|bytes| bytes == discarded));
     }
     wal.close().unwrap();
-    let engine = replay_wal(Stream::open(fixture.0.to_str().unwrap()), Some(checkpoint.bytes()), &[])
+    let engine = replay_wal(Stream::open(&fixture.0).unwrap(), Some(checkpoint.bytes()), &[])
     .unwrap();
     let reopened = engine.snapshot(None).unwrap();
     assert_eq!(engine.outcome(aborted.id()), Ok(Some(Outcome::Aborted)));
@@ -3010,7 +3010,7 @@ fn retained_row_bytes_follow_staging_and_reclamation() {
     assert_eq!(engine.reader().retained_row_bytes(), first);
     drop(engine);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let restored = replay_wal(wal, Some(image.bytes()), &[]).unwrap();
     assert_eq!(restored.reader().retained_row_bytes(), first);
 }
@@ -3162,7 +3162,7 @@ fn checkpoint_covers_a_long_transaction_and_reopens_after_wal_recycling() {
     wal.close().unwrap();
 
     let bytes = fs::read(&checkpoint_path).unwrap();
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     assert!(matches!(
         replay_wal(wal.clone(), None, &[]),
         Err(Error::InvalidLog)
@@ -4815,7 +4815,7 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
         wal::BLOCK_SIZE
     );
     drop(wal);
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     assert!(matches!(
         ChangeStream::open(wal.clone(), ChangeCheckpoint::default()),
         Err(Error::Wal(wal::Error::OutLower))
@@ -5102,7 +5102,7 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     drop(engine);
     drop(wal);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let mut recovery = Recovery::open(wal.clone(), None).unwrap();
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(progress.base_lsn, false);
@@ -5198,7 +5198,7 @@ fn replay_restores_unpublished_effects_before_catalog_is_visible() {
     drop(engine);
     drop(wal);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     assert!(matches!(
         replay_wal(wal.clone(), None, &[]),
         Err(Error::EffectsPending)
@@ -5403,7 +5403,7 @@ fn checkpoint_reclaims_retired_tablet_rows_only_after_snapshot_release() {
     drop(engine);
 
     let restored =
-        replay_wal(Stream::open(fixture.0.to_str().unwrap()), Some(image.bytes()), &[])
+        replay_wal(Stream::open(&fixture.0).unwrap(), Some(image.bytes()), &[])
             .unwrap();
     restored.checkpoint().unwrap();
     assert_eq!(restored.outcome(writer_id), Ok(None));
@@ -5852,7 +5852,7 @@ fn object_locks_keep_their_claims_through_installation_and_restart() {
     drop(engine);
     drop(wal);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let engine = Arc::new(replay_wal(wal.clone(), Some(&image), &[]).unwrap());
     assert_eq!(engine.held_object_locks().unwrap(), held);
     let release = begin(&engine);
@@ -5861,7 +5861,7 @@ fn object_locks_keep_their_claims_through_installation_and_restart() {
     drop(engine);
     drop(wal);
 
-    let wal = Stream::open(fixture.0.to_str().unwrap());
+    let wal = Stream::open(&fixture.0).unwrap();
     let restored = replay_wal(wal, Some(&image), &[]).unwrap();
     assert!(restored.held_object_locks().unwrap().is_empty());
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation, Record};
+use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation};
 use crate::FileIdentity;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -26,7 +26,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FindClose, FindExInfoStandard, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, WIN32_FIND_DATAW,
 };
@@ -375,35 +375,8 @@ impl Stream {
             .position(|&unit| unit == 0)
             .ok_or(io::ErrorKind::InvalidData)?;
         let name = OsString::from_wide(&data.cFileName[..length]);
-        // The legacy record observes the next name's hash. It is not an object identity.
-        let offset = if let Some(next) = self.take_data()? {
-            let hash = next
-                .cFileName
-                .iter()
-                .take(260)
-                .take_while(|&&unit| unit != 0)
-                .fold(5381_u32, |hash, &unit| {
-                    hash.wrapping_mul(33).wrapping_add(u32::from(unit))
-                });
-            self.next = Next::Cached;
-            i64::from(hash & 0x7fff_ffff)
-        } else {
-            i64::from(i32::MAX)
-        };
         owner.verify(&self.path)?;
-        Ok(Some(Entry {
-            name,
-            record: Record {
-                offset,
-                raw_type: match data.dwFileAttributes {
-                    attr if attr & FILE_ATTRIBUTE_DEVICE != 0 => 0x2000,
-                    attr if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 => 0xa000,
-                    attr if attr & FILE_ATTRIBUTE_DIRECTORY != 0 => 0x4000,
-                    _ => 0x8000,
-                },
-                ..Record::default()
-            },
-        }))
+        Ok(Some(Entry { name }))
     }
 
     pub(super) fn close(mut self) -> io::Result<()> {

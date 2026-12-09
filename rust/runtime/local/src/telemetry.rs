@@ -14,12 +14,10 @@
 
 //! Durable state for the single startup telemetry delivery.
 
-use crate::bridge::ffi::{Action, Aggregate, Compare};
-use crate::records::{Assignment, Cell, Mutation, Predicate, Query, RowCursor, Schema};
+use crate::records::{Action, Aggregate, Compare, Assignment, Cell, Mutation, Predicate, Query, RowCursor, Schema};
 use crate::Store;
 use std::sync::Arc;
 
-pub use crate::bridge::ffi::Schema as SchemaDescriptor;
 pub use crate::records::Error;
 
 const ID: usize = 0;
@@ -37,10 +35,9 @@ pub struct Outbox<'a> {
 }
 
 impl<'a> Outbox<'a> {
-    pub fn new(store: &'a Store, descriptor: &SchemaDescriptor) -> Result<Self, Error> {
-        let store = store.kv().map_err(|_| Error::Invalid)?;
+    pub fn new(store: &'a Store, schema: Arc<Schema>) -> Self {
         let record = Query {
-            table: Arc::new(Schema::from_descriptor(descriptor)?),
+            table: schema,
             columns: vec![PAYLOAD, SENT],
             predicates: vec![Predicate {
                 column: ID,
@@ -52,7 +49,7 @@ impl<'a> Outbox<'a> {
             offset: 0,
             aggregate: Aggregate::None,
         };
-        Ok(Self { store, record })
+        Self { store, record }
     }
 
     pub fn read(&self) -> Result<Option<Delivery>, Error> {

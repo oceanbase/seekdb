@@ -1,43 +1,21 @@
 load("//bazel:native_rust.bzl", "native_rust_library")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@rust_crates//:crates.bzl", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(
-    ["src/bridge.rs", "include/index_range_reader.h", "include/tablet_image_stream.h"],
-    visibility = ["//rust:__pkg__"],
-)
-
-rust_library(
-    name = "tablet_storage",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/lib.rs",
-    edition = crate_edition(),
-    crate_features = ["cxx-bridge"],
-    deps = all_crate_deps(normal = True) + [
+native_rust_library(
+    crate_name = "tablet_storage",
+    deps = [
         "//rust/storage/file-io:file_io",
-        "//rust/storage/kv",
+        "//rust/storage/kv:kv",
         "//rust/storage/micro-block:micro_block",
         "//rust/storage/storage-io:storage_io",
-        "//rust/transaction/transaction",
+        "//rust/transaction/transaction:transaction",
     ],
-    tags = ["no-remote"],
 )
 
 rust_test(
     name = "tablet_storage_test",
     crate = ":tablet_storage",
-    deps = ["//rust/replication/wal"],
-)
-
-native_rust_library(
-    crate_name = "tablet_storage",
-    deps = [
-        "//rust/storage/file-io:file_io_native",
-        "//rust/storage/kv:kv_native",
-        "//rust/storage/micro-block:micro_block_native",
-        "//rust/storage/storage-io:storage_io_native",
-        "//rust/transaction/transaction:transaction_native",
-    ],
+    deps = ["//rust/replication/wal:wal"],
 )

@@ -1279,5 +1279,5 @@ pub fn integral_literal_precision(
     }
 }
 
-mod native_write;
-pub use native_write::{write_target, WriteKind};
+mod write;
+pub use write::{write_target, WriteKind};

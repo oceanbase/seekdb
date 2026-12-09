@@ -1,4 +1,4 @@
-"""Generate CXX bindings and configuration before compiling either language."""
+"""Generate CXX bindings before compiling either language."""
 
 load("//bazel:defs.bzl", "cc_library")
 
@@ -51,39 +51,6 @@ def cxx_bridge(name, src, hdrs = [], deps = [], cfgs = []):
         name = name + "_bridge",
         srcs = [name + ".cc"],
         deps = [":" + name + "_headers"],
+        target_compatible_with = ["@platforms//:incompatible"],
         visibility = ["//rust:__subpackages__"],
     )
-
-def _config_generate_impl(ctx):
-    ctx.actions.run(
-        executable = ctx.file._python,
-        arguments = [
-            ctx.file.script.path,
-            "--parameters", ctx.file.parameters.path,
-            "--internal-state", ctx.file.internal_state.path,
-            "--default-log-level", ctx.attr.default_log_level,
-            "--rust-output", ctx.outputs.rust.path,
-            "--checkers-output", ctx.outputs.checkers.path,
-        ],
-        inputs = [ctx.file.script, ctx.file.parameters, ctx.file.internal_state] + ctx.files._yaml,
-        outputs = [ctx.outputs.rust, ctx.outputs.checkers],
-        env = {"PYTHONPATH": ctx.file._yaml_init.dirname + "/..", "PYTHONDONTWRITEBYTECODE": "1"},
-        mnemonic = "ConfigGenerate",
-        progress_message = "Generating configuration interfaces",
-    )
-    return [DefaultInfo(files = depset([ctx.outputs.rust, ctx.outputs.checkers]))]
-
-config_generate = rule(
-    implementation = _config_generate_impl,
-    attrs = {
-        "script": attr.label(allow_single_file = True, mandatory = True),
-        "parameters": attr.label(allow_single_file = True, mandatory = True),
-        "internal_state": attr.label(allow_single_file = True, mandatory = True),
-        "default_log_level": attr.string(mandatory = True),
-        "rust": attr.output(mandatory = True),
-        "checkers": attr.output(mandatory = True),
-        "_python": attr.label(default = "@host_tools//:python", allow_single_file = True, cfg = "exec"),
-        "_yaml": attr.label(default = "@pyyaml//:files"),
-        "_yaml_init": attr.label(default = "@pyyaml//:lib/yaml/__init__.py", allow_single_file = True),
-    },
-)

@@ -6,9 +6,9 @@ package(default_visibility = ["//rust:__subpackages__"])
 native_rust_library(
     crate_name = "engine_runtime",
     deps = all_crate_deps(normal = True) + [
-        "//rust/replication/wal:wal_native",
-        "//rust/storage/file-io:file_io_native",
-        "//rust/storage/tablet-storage:tablet_storage_native",
-        "//rust/transaction/transaction:transaction_native",
+        "//rust/replication/wal:wal",
+        "//rust/storage/file-io:file_io",
+        "//rust/storage/tablet-storage:tablet_storage",
+        "//rust/transaction/transaction:transaction",
     ],
 )

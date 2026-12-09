@@ -7,4 +7,3 @@ publish = false
 [dependencies]
 file-io = { workspace = true }
 tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
-cxx = { version = "=1.0.202", optional = true }

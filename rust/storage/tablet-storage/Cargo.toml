@@ -4,11 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[features]
-cxx-bridge = ["dep:cxx", "file-io/cxx", "transaction/cxx-bridge"]
-
 [dependencies]
-cxx = { version = "1", optional = true }
 file-io = { workspace = true }
 kv = { workspace = true }
 micro-block = { workspace = true }

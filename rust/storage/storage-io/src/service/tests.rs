@@ -287,7 +287,7 @@ fn native_service_retires_block_lease_before_consumed_buffer_is_released() {
         .register_device(DeviceConfig {
             id: DEVICE,
             worker: backend(),
-            native: Some(Backend::new(BackendKind::NativeAio, 4).unwrap()),
+            native: Some(Backend::new(BackendKind::LinuxAio, 4).unwrap()),
         })
         .unwrap();
     let written = service
@@ -830,7 +830,6 @@ fn fallible_preparation_retains_last_target_and_charge_until_guard_is_released()
             if failure != 3 {
                 assert!(result.is_err());
             }
-            #[cfg(feature = "cxx")]
             if failure == 3 {
                 assert!(
                     admission

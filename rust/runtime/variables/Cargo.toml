@@ -1,0 +1,18 @@
+[package]
+name = "variables"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Instance and session variables for the Rust server"
+
+[lib]
+name = "variables"
+crate-type = ["rlib"]
+
+[dependencies]
+sql-decimal = { workspace = true }
+
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10.0"
+sql-decimal = { workspace = true }

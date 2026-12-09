@@ -12,15 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(feature = "cxx-bridge")]
-mod bridge;
-#[cfg(feature = "cxx-bridge")]
-pub use bridge::{
-    BridgeCode, BridgeInsertResult, BridgeWrite, BridgeWriteTarget, EngineHandle, FrozenTabletHandle,
-    FrozenTabletPage, RecoveryHandle, SnapshotHandle, StatementHandle, StorageCommitHandle,
-    TransactionHandle, WriteBranchHandle, decode_insert_writes,
-    insert_decoded_batches,
-};
 mod change_stream;
 mod checkpoint;
 mod column_row;

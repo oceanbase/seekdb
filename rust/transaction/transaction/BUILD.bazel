@@ -1,23 +1,8 @@
 load("//bazel:native_rust.bzl", "native_rust_library")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rust_crates//:crates.bzl", "crate_edition")
 
 package(default_visibility = ["//rust:__subpackages__"])
-
-exports_files(["include/commit_notification.h", "src/bridge.rs"], visibility = ["//rust:__pkg__"])
-
-rust_library(
-    name = "transaction",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/lib.rs",
-    edition = crate_edition(),
-    crate_features = ["cxx-bridge"],
-    deps = all_crate_deps(normal = True) + ["//rust/replication/wal:wal"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(),
-    tags = ["no-remote"],
-    version = "0.1.0",
-)
 
 rust_test(
     name = "transaction_test",
@@ -25,14 +10,14 @@ rust_test(
 )
 
 rust_test(
-    name = "native_wal_test",
-    srcs = ["src/test_support.rs", "tests/native_wal.rs"],
-    crate_root = "tests/native_wal.rs",
+    name = "wal_integration_test",
+    srcs = ["src/test_support.rs", "tests/wal_integration.rs"],
+    crate_root = "tests/wal_integration.rs",
     edition = crate_edition(),
     deps = [":transaction", "//rust/replication/wal:wal"],
 )
 
 native_rust_library(
     crate_name = "transaction",
-    deps = ["//rust/replication/wal:wal_native"],
+    deps = ["//rust/replication/wal:wal"],
 )

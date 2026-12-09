@@ -542,12 +542,12 @@ seekdb 的混合检索 + 多模引擎同样适用于经典 AI 工作负载：
 # 克隆仓库
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-./build.py init
 ./build.py build seekdb
 mkdir -p ~/seekdb/bin
-cp build/bin/src/observer/seekdb ~/seekdb/bin
+cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
-./bin/seekdb
+./bin/seekdb init --listen-address=127.0.0.1 --mysql-port=2881
+SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
 ```
 
 本例中工作目录为 $HOME/seekdb，请使用一个全新的空目录进行测试。详细说明请参见[开发者指南](docs/developer-guide/en/README.md)。

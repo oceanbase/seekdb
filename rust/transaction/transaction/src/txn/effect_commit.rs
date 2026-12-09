@@ -21,9 +21,6 @@ use super::{
     TransactionOperation, TxId,
 };
 
-#[cfg(feature = "cxx-bridge")]
-use super::Reader;
-
 /// Result of a storage-aware commit.
 #[must_use]
 pub enum CommitProgress {
@@ -65,11 +62,6 @@ impl EffectCommit {
             apply: Some(apply),
             effects,
         }
-    }
-
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn reader(&self) -> &Arc<Reader> {
-        self.engine.reader()
     }
 
     pub fn version(&self) -> u64 {

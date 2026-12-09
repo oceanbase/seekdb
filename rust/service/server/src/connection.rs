@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::session::{QueryError, Reply, Session};
+use crate::session::{QueryError, Reply, SERVER_STATUS_AUTOCOMMIT, Session};
 use engine_runtime::Instance;
 use mysql_wire::{capability as caps, handshake, login, native_password, packet};
 use row_data::Value;
@@ -34,21 +34,24 @@ const MAX_LOGIN: usize = 1024 * 1024;
 pub(crate) fn serve(
     stream: &mut TcpStream,
     instance: &Instance,
+    config: &variables::instance::Config,
     id: u32,
     verifier: &[u8],
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut session = Session::new(instance);
+    let settings = config.snapshot();
+    let greeting_status =
+        u16::from(settings.effective.boolean(variables::Key::AUTOCOMMIT)) * SERVER_STATUS_AUTOCOMMIT;
     let scramble =
         native_password::fresh_challenge().ok_or_else(|| io::Error::other("generate challenge"))?;
     stream.write_all(&handshake::build_greeting(
         id,
         &scramble,
-        b"8.0.0-seekdb",
+        settings.effective.text(variables::Key::VERSION).as_bytes(),
         CAPABILITIES,
-        session.status(),
+        greeting_status,
     ))?;
     let mut request = Vec::new();
     let sequence = read_message(stream, 1, MAX_LOGIN, &mut request)?;
@@ -61,6 +64,7 @@ pub(crate) fn serve(
     let Some(authenticated) = authenticated else {
         return send_error(stream, sequence, 1045, b"28000", b"Access denied");
     };
+    let mut session = Session::new(instance, config);
     if let Some(database) =
         field(&request, authenticated.db).filter(|database| !database.is_empty())
     {
@@ -251,6 +255,9 @@ impl<'a> ResultWriter<'a> {
                     Value::Unsigned(value) => {
                         field_bytes(&mut self.row, value.to_string().as_bytes())
                     }
+                    Value::Decimal(value) => {
+                        field_bytes(&mut self.row, value.to_sql_text().as_bytes())
+                    }
                     Value::Text(value, _) | Value::Binary(value) => {
                         field_bytes(&mut self.row, &value)
                     }
@@ -294,10 +301,16 @@ fn send_columns(
         ] {
             field_bytes(&mut payload, value);
         }
+        let mut decimals = 0;
         let (charset, size, ty, flags) = match column.descriptor.ty {
             sql_types::SqlType::Integer(kind) => {
                 let unsigned = matches!(kind, sql_types::IntegerType::Unsigned(_));
                 (63_u16, 20_u32, 8_u8, u16::from(unsigned) << 5)
+            }
+            sql_types::SqlType::Decimal(ty) => {
+                decimals = ty.scale();
+                let digits = (ty.precision() - decimals).max(1) + decimals;
+                (63, u32::from(digits) + 1 + u32::from(decimals > 0), 246, 0)
             }
             sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
                 (45, ty.max_chars.saturating_mul(4), 253, 0)
@@ -313,7 +326,7 @@ fn send_columns(
         payload.extend_from_slice(&size.to_le_bytes());
         payload.push(ty);
         payload.extend_from_slice(&flags.to_le_bytes());
-        payload.extend_from_slice(&[0, 0, 0]);
+        payload.extend_from_slice(&[decimals, 0, 0]);
         sequence = send_message(stream, sequence, &payload)?;
     }
     send_eof(stream, sequence, status)

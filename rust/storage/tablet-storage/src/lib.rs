@@ -14,22 +14,18 @@
 
 //! Durable committed tablet versions and their publication boundary.
 
-#[cfg(feature = "cxx-bridge")]
-mod bridge;
 mod backfill_log;
 mod committed_scan;
 mod flush;
 pub use flush::FlushOutcome;
 mod fork;
 pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
-pub mod frozen_sstable;
 mod history;
 mod metadata;
 mod image;
 pub mod macro_block;
 mod major_sum;
 pub use major_sum::{MajorColumnSum, MajorSumBuild};
-pub mod index_read;
 mod publication;
 mod verification;
 pub use verification::{IndexCheck, IndexColumn, IndexVerification, RowDigest};

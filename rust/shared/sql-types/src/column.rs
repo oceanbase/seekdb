@@ -58,7 +58,7 @@ impl ColumnType {
                         return None;
                     }
                     let collation = TextCollation::from_catalog_id(self.collation)
-                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Native);
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
                     let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
                     if self.scalar == ScalarType::Character {
                         SqlType::Char(ty)
@@ -78,7 +78,7 @@ impl ColumnType {
                     SqlType::Blob(kind)
                 } else {
                     let collation = TextCollation::from_catalog_id(self.collation)
-                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Native);
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
                     SqlType::Text(TextLobType { kind, text: TextType { collation, coercibility } })
                 }
             }

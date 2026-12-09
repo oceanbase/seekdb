@@ -1,0 +1,26 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+cargo_build_script(
+    name = "generate_catalog",
+    srcs = ["build.rs"],
+    crate_root = "build.rs",
+    data = ["variables.yaml"],
+    edition = "2021",
+    pkg_name = "variables",
+    deps = [
+        "//rust/shared/sql-decimal:sql_decimal",
+        "@rust_crates//:serde",
+        "@rust_crates//:serde_yaml_ng",
+    ],
+)
+
+rust_library(
+    name = "variables",
+    crate_root = "src/lib.rs",
+    srcs = ["src/lib.rs", "src/instance.rs", "src/variables.rs"],
+    deps = [":generate_catalog", "//rust/shared/sql-decimal:sql_decimal"],
+    edition = "2021",
+)

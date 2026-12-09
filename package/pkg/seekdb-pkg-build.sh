@@ -79,7 +79,7 @@ MACOS_MINIMUM_OS=15.0
 # ---------------------------------------------------------------------------
 # Validate build artifacts
 # ---------------------------------------------------------------------------
-SEEKDB_BIN="$SEEKDB_BUILD/src/observer/seekdb"
+SEEKDB_BIN="$SEEKDB_BUILD/rust/service/server/seekdb"
 [[ -x "$SEEKDB_BIN" ]] || die "seekdb binary not found: $SEEKDB_BIN (set SEEKDB_BUILD to existing macOS artifacts)"
 
 # ---------------------------------------------------------------------------

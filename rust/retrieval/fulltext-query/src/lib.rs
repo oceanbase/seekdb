@@ -15,8 +15,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
-#[cfg(feature = "cxx")]
-mod bridge;
 
 #[derive(Clone, Copy, Debug)]
 pub enum SearchOccurrence {
@@ -85,7 +83,6 @@ impl SearchNode {
     pub fn occurrence(&self) -> SearchOccurrence {
         self.occurrence
     }
-
 }
 
 peg::parser! {
@@ -174,27 +171,26 @@ impl ScoreProgram {
         }
     }
 
-    fn bind_slots(&mut self, slot_by_term: &[usize]) -> bool {
+    pub fn bind_slots(&mut self, slot_by_term: &[usize]) -> bool {
+        if self.instructions.iter().any(|instruction| {
+            matches!(instruction, Instruction::Read { slot, .. } if *slot >= slot_by_term.len())
+        }) {
+            return false;
+        }
         for instruction in &mut self.instructions {
             if let Instruction::Read { slot, .. } = instruction {
-                let Some(&bound) = slot_by_term.get(*slot) else {
-                    return false;
-                };
-                *slot = bound;
+                *slot = slot_by_term[*slot];
             }
         }
         true
     }
 
-    fn evaluate(&self, relevance: &[f64], result: &mut f64) -> bool {
+    pub fn evaluate(&self, relevance: &[f64]) -> Option<f64> {
         let mut values = Vec::new();
         for op in &self.instructions {
             match *op {
                 Instruction::Read { slot, occurrence } => {
-                    let Some(&value) = relevance.get(slot) else {
-                        return false;
-                    };
-                    values.push((occurrence, value));
+                    values.push((occurrence, *relevance.get(slot)?));
                 }
                 Instruction::Reduce { count, occurrence } => {
                     let start = values.len() - count;
@@ -229,11 +225,9 @@ impl ScoreProgram {
                 }
             }
         }
-        if let [(_, value)] = values.as_slice() {
-            *result = *value;
-            true
-        } else {
-            false
+        match values.as_slice() {
+            [(_, value)] => Some(*value),
+            _ => None,
         }
     }
 }
@@ -273,16 +267,14 @@ mod tests {
         let mut query = compile_query(b"+bird -cat bird");
         assert!(query.valid && query.duplicates);
         assert_eq!(query.terms, ["bird", "cat"]);
+        assert!(!query.program.bind_slots(&[1]));
         assert!(query.program.bind_slots(&[1, 0]));
-        let mut value = 0.;
         for (scores, expected) in [([0., 2.], 4.), ([1., 2.], -1.), ([0., 0.], -1.)] {
-            assert!(query.program.evaluate(&scores, &mut value));
-            assert_eq!(value, expected);
+            assert_eq!(query.program.evaluate(&scores), Some(expected));
         }
-        assert!(!query.program.evaluate(&[0.], &mut value));
+        assert_eq!(query.program.evaluate(&[0.]), None);
         let nested = compile_query(b"(a b) -c");
-        assert!(nested.program.evaluate(&[2., 3., 1.], &mut value));
-        assert_eq!(value, 5.);
+        assert_eq!(nested.program.evaluate(&[2., 3., 1.]), Some(5.));
         assert!(!compile_query(b"(a").valid);
         assert!(compile_query(b"()").terms.is_empty());
     }
