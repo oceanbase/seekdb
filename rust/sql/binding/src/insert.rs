@@ -20,7 +20,7 @@ use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
     ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, QueryContext,
-    RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target,
+    RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
@@ -74,7 +74,10 @@ const VALUES_ALIAS_RELATION: RelationId = RelationId(1);
 impl DuplicateKeyScope<'_, '_> {
     pub(crate) fn is_row_alias_column(&self, column: ColumnRef) -> bool {
         column.relation == VALUES_ALIAS_RELATION
-            && self.alias.as_ref().is_some_and(|alias| column.id < alias.target_columns.len() as u64)
+            && self.alias.as_ref().is_some_and(|alias| matches!(
+                column.identity, crate::ColumnIdentity::Output(crate::OutputOrdinal(index))
+                    if index < alias.target_columns.len()
+            ))
     }
 
     pub(crate) fn bind_column<E>(
@@ -93,8 +96,8 @@ impl DuplicateKeyScope<'_, '_> {
         };
         Ok(if inserted_value {
             match value {
-                ValueRef::Column(column) => Some(BoundExpr::InsertedValue(column)),
-                ValueRef::Coalesced { .. } => None,
+                BoundColumnRef::Column(column) => Some(BoundExpr::InsertedValue(column)),
+                BoundColumnRef::Coalesced { .. } => None,
             }
         } else {
             Some(BoundExpr::Column(value))
@@ -110,7 +113,7 @@ impl DuplicateKeyScope<'_, '_> {
         accepts: impl FnOnce(ColumnRef) -> bool,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
         let Some(select) = self.select else { return Ok(None) };
-        let ValueRef::Column(column) = crate::namespace::bind_catalog_column(
+        let BoundColumnRef::Column(column) = crate::namespace::bind_catalog_column(
             path, select.namespace, context, ColumnScope::FieldList, catalog,
         )? else {
             return Ok(None);
@@ -138,7 +141,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: QueryContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<ValueRef, BindError<E>> {
+    ) -> Result<BoundColumnRef, BindError<E>> {
         let target_scope =
             || crate::namespace::bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog);
         let Some(alias) = &self.alias else {
@@ -173,9 +176,9 @@ impl DuplicateKeyScope<'_, '_> {
                         .get(index)
                         .map_or(column.name.as_slice(), Node::as_text);
                     catalog.identifier_names_equal(output_name, name)
-                        .then_some(ValueRef::Column(ColumnRef {
+                        .then_some(BoundColumnRef::Column(ColumnRef {
                             relation: VALUES_ALIAS_RELATION,
-                            id: index as u64,
+                            identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
                             ty: column.ty,
                             generated: false,
                         }))

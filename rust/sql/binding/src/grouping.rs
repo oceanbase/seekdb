@@ -25,7 +25,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
     matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
-    OutputColumn, QueryContext, ValueRef,
+    OutputColumn, QueryContext, BoundColumnRef,
 };
 
 pub use bound_statement::{BindingWarning, BoundGrouping};
@@ -136,7 +136,7 @@ impl<'sql> GroupingInput<'sql> {
 
 fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
     BoundExpr::OutputColumn {
-        index,
+        index: crate::OutputOrdinal(index),
         ty: column.expression.scalar_type(),
     }
 }
@@ -235,7 +235,7 @@ fn matched_column<E>(
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
     catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Option<ValueRef> {
+) -> Option<BoundColumnRef> {
     let BoundExpr::Column(value) = scope.target(expression) else {
         return None;
     };
@@ -243,14 +243,14 @@ fn matched_column<E>(
         return None;
     };
     match *value {
-        ValueRef::Column(reference) => {
+        BoundColumnRef::Column(reference) => {
             let table = &scope.tables[reference.relation.0];
             let column = table.columns.iter()
                 .find(|column| catalog.identifier_names_equal(&column.name, name.as_text()))?;
-            (column.id == reference.id && matches_qualifiers(qualifier, &table.relation, context))
+            (table.column_ref(column).identity == reference.identity && matches_qualifiers(qualifier, &table.relation, context))
                 .then_some(*value)
         }
-        ValueRef::Coalesced { .. } => {
+        BoundColumnRef::Coalesced { .. } => {
             (bind_catalog_column(path, scope, context, ColumnScope::Having, catalog).ok() == Some(*value))
                 .then_some(*value)
         }

@@ -26,7 +26,7 @@ use physical_plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use bound_statement::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundQuery, BoundPredicate, RelationId, Source,
-    SourceId, ValueRef,
+    SourceId, BoundColumnRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::{CollationCoercibility, TextCollation, TextType};
@@ -157,7 +157,7 @@ fn equalities(filter: &[BoundPredicate], id: u64) -> impl Iterator<Item = (&Colu
         })
         .flatten()
         .filter_map(move |(column, value)| match column {
-            BoundExpr::Column(ValueRef::Column(column)) if column.id == id => {
+            BoundExpr::Column(BoundColumnRef::Column(column)) if column.catalog_id() == Some(bound_statement::CatalogColumnId(id)) => {
                 Some((column, value))
             }
             _ => None,
@@ -183,7 +183,7 @@ pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> 
 
 fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelection> {
     let primary = |expression: &BoundExpr| {
-        matches!(expression, BoundExpr::Column(ValueRef::Column(column)) if column.id == id)
+        matches!(expression, BoundExpr::Column(BoundColumnRef::Column(column)) if column.catalog_id() == Some(bound_statement::CatalogColumnId(id)))
     };
     for predicate in filter {
         if let BoundPredicate::Between { subject, lower, upper, negated: false, .. } = predicate {
@@ -294,8 +294,8 @@ pub(super) fn optimize_join<I, E: From<Unsupported>>(
     }
     let [BoundPredicate::Compare {
         operator: Comparison::Equal,
-        left: BoundExpr::Column(ValueRef::Column(left)),
-        right: BoundExpr::Column(ValueRef::Column(right)),
+        left: BoundExpr::Column(BoundColumnRef::Column(left)),
+        right: BoundExpr::Column(BoundColumnRef::Column(right)),
         ..
     }] = conditions.as_slice()
     else {
@@ -313,7 +313,8 @@ pub(super) fn optimize_join<I, E: From<Unsupported>>(
     {
         return Err(Unsupported.into());
     }
-    let index = find_index(primary_key, inner_key.id)?.ok_or(Unsupported)?;
+    let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
+    let index = find_index(primary_key, inner_column.0)?.ok_or(Unsupported)?;
     let strategy = ReadStrategy::IndexNestedLoop {
         outer_key: *outer_key,
         inner: inner_key.relation,
@@ -335,7 +336,7 @@ mod tests {
         let root = SourceId(0);
         let column = ColumnRef {
             relation,
-            id: 17,
+            identity: bound_statement::ColumnIdentity::Catalog(bound_statement::CatalogColumnId(17)),
             generated: false,
             ty: sql_types::column::ColumnType {
                 scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
@@ -369,7 +370,7 @@ mod tests {
             },
             filter: vec![BoundPredicate::Membership {
                 comparison_type: bound_statement::ComparisonType::Value,
-                subject: BoundExpr::Column(ValueRef::Column(column)),
+                subject: BoundExpr::Column(BoundColumnRef::Column(column)),
                 values: vec![BoundExpr::SignedInteger {
                     value: 7,
                     length: 1,
@@ -382,7 +383,7 @@ mod tests {
         };
         let plan = optimize_table::<(), Unsupported>(
             query,
-            Some(column.id),
+            Some(column.catalog_id().unwrap().0),
             IndexPolicy::Automatic,
             false,
             |_, _| panic!("the primary-key lookup needs no secondary index"),

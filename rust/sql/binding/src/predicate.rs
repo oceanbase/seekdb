@@ -19,7 +19,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
     BindError, ColumnScope, BoundExpr,
-    QueryContext, ValueRef,
+    QueryContext, BoundColumnRef,
 };
 
 pub use bound_statement::Comparison;
@@ -138,10 +138,10 @@ impl BindPredicate for BoundPredicate {
         sql_auto_is_null: bool,
     ) -> Self {
         let column = match &operand {
-            BoundExpr::Column(ValueRef::Column(reference)) if location == ColumnScope::Where && !negated => {
+            BoundExpr::Column(BoundColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
                 let table = &scope.tables[reference.relation.0];
                 match table.relation {
-                    crate::BoundRelation::Table(_) => table.columns.iter().find(|column| column.id == reference.id),
+                    crate::BoundRelation::Table(_) => table.columns.iter().find(|column| Some(crate::CatalogColumnId(column.id)) == reference.catalog_id()),
                     _ => None,
                 }
             }

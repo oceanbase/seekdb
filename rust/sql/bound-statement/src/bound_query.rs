@@ -18,7 +18,7 @@ use catalog_metadata::Column;
 use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
 use sql_types::column::ColumnType;
 
-use crate::{AnnOrder, BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, ValueRef};
+use crate::{AnnOrder, BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, BoundColumnRef};
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
@@ -29,7 +29,7 @@ pub struct BoundQuery<'sql> {
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources<BoundPredicate>,
     pub filter: Vec<BoundPredicate>,
-    pub named_window_columns: Vec<ValueRef>,
+    pub named_window_columns: Vec<BoundColumnRef>,
     pub grouping: Option<BoundGrouping>,
     pub having: Vec<BoundPredicate>,
     pub warnings: Vec<BindingWarning>,

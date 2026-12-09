@@ -35,8 +35,8 @@ fn signed(value: i64) -> Node {
 fn mixed_integer_operators_use_the_declared_result_sign() {
     let strict = DivisionByZero::Error;
     let program = prepare_expressions(vec![
-        Node::Input(0),
-        Node::Input(1),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Unsigned(IntegerOperation::Div, strict), 0, 1),
         Node::Binary(BinaryOp::ModSigned(strict), 0, 1),
         Node::Binary(BinaryOp::Unsigned(IntegerOperation::Mod, strict), 0, 1),
@@ -221,7 +221,7 @@ fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
 #[test]
 fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         signed(i64::MIN),
         signed(-1),
         signed(0),
@@ -267,8 +267,8 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
         signed(i64::MAX),
         Node::Constant(Value::Unsigned(u64::MAX)),
         Node::Constant(Value::Unsigned(i64::MAX as u64)),
-        Node::Input(0),
-        Node::Input(1),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 2),
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 1, 3),
         Node::Binary(BinaryOp::Compare(Comparison::Lt), 4, 5),
@@ -318,8 +318,8 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
         DecimalType::new(65, 0).unwrap().exact_add_sub_type(left.exact_type()).is_err()
     );
     let program = prepare_expressions(vec![
-        Node::Input(0),
-        Node::Input(1),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type), 0, 1),
     ])
     .unwrap();
@@ -353,8 +353,8 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
     assert_eq!(ty.scale(), 18);
     let destination = DecimalType::new(12, 4).unwrap();
     let program = prepare_expressions(vec![
-        Node::Input(0),
-        Node::Input(1),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
         Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error).unwrap(),
     ]).unwrap();
@@ -374,8 +374,8 @@ fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", wide).unwrap();
 
     let program = prepare_expressions(vec![
-        Node::Input(0),
-        Node::Input(1),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
         Node::Constant(Value::Decimal(Arc::new(sum.clone()))),
         Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide), 0, 1),
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 3, 2),
@@ -430,7 +430,7 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
     let width = IntegerWidth::Bits8;
     let target = IntegerType::Signed(width);
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::CastInteger {
             input: 0,
             target,
@@ -587,7 +587,7 @@ fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
 fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
     let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error).unwrap(),
         Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
@@ -603,7 +603,7 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
     let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
     let tiny = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, signed, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, unsigned, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, tiny, OverflowPolicy::Clamp).unwrap(),
@@ -621,7 +621,7 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 fn set_mask_to_signed_bigint_checks_the_rounded_double() {
     let target = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::ToDouble(0),
         Node::assignment(1, target, OverflowPolicy::Error).unwrap(),
         Node::assignment(1, target, OverflowPolicy::Clamp).unwrap(),
@@ -645,9 +645,9 @@ fn set_mask_to_signed_bigint_checks_the_rounded_double() {
 #[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = prepare_expressions(vec![
-        Node::Input(0),
-        Node::Input(1),
-        Node::Input(2),
+        Node::Input(crate::InputSlot(0)),
+        Node::Input(crate::InputSlot(1)),
+        Node::Input(crate::InputSlot(2)),
         signed(1),
         signed(2),
         signed(0),
@@ -686,7 +686,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
         text: TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit),
     };
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error).unwrap(),
         Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
@@ -707,7 +707,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
     let target = SqlType::Text(TextLobType { kind: LobKind::Tiny, text });
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
@@ -728,7 +728,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     let target = SqlType::Blob(LobKind::Tiny);
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
@@ -743,7 +743,7 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 #[test]
 fn json_assignment_keeps_the_document_and_sql_null_distinct() {
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, SqlType::Json, OverflowPolicy::Error).unwrap(),
         Node::IsNull(1),
     ]).unwrap();
@@ -758,7 +758,7 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
 #[test]
 fn geometry_assignment_preserves_srid_and_wkb() {
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, SqlType::Geometry, OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let mut bytes = 4326_u32.to_le_bytes().to_vec();
@@ -791,7 +791,7 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
         coercibility: CollationCoercibility::Implicit,
     });
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
         Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ])
@@ -816,7 +816,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
         },
     };
     let program = prepare_expressions(vec![
-        Node::Input(0),
+        Node::Input(crate::InputSlot(0)),
         Node::assignment(0, SqlType::Char(target), OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
             input: 0,
@@ -886,10 +886,10 @@ mod rows {
         )
         .unwrap();
         let expr = prepare_expressions(vec![
-            Node::Input(0),
+            Node::Input(crate::InputSlot(0)),
             Node::Constant(Value::Signed(1)),
             Node::Binary(BinaryOp::AddSigned, 0, 1),
-            Node::Input(1),
+            Node::Input(crate::InputSlot(1)),
         ])
         .unwrap();
         let reads = Cell::new([0, 0]);

@@ -27,8 +27,8 @@ type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
 fn compare(left: &Row, right: &Row, keys: &[SortKey]) -> Result<Ordering, Error> {
     for key in keys {
-        let left = left.get(key.slot).ok_or(Error::InvalidRow)?.as_ref();
-        let right = right.get(key.slot).ok_or(Error::InvalidRow)?.as_ref();
+        let left = left.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
+        let right = right.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
         let nulls = if key.nulls_first {
             NullOrder::First
         } else {
@@ -211,7 +211,7 @@ where
             (self.check)()?;
             for row in batch {
                 for (sum, state) in self.sums.iter().zip(&mut states) {
-                    let number = match row.get(sum.slot).ok_or(Error::InvalidRow)? {
+                    let number = match row.get(sum.slot.0).ok_or(Error::InvalidRow)? {
                         Value::Null => continue,
                         Value::Signed(value) => i128::from(*value),
                         Value::Unsigned(value) => i128::from(*value),

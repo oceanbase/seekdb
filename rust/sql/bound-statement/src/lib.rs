@@ -38,22 +38,42 @@ pub enum LiteralForm {
     Decimal,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogColumnId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputOrdinal(pub usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnIdentity {
+    Catalog(CatalogColumnId),
+    Output(OutputOrdinal),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnRef {
     pub relation: RelationId,
-    /// Catalog column identifier for a base table, output ordinal for a derived table.
-    pub id: u64,
+    pub identity: ColumnIdentity,
     pub ty: ColumnType,
     pub generated: bool,
 }
 
+impl ColumnRef {
+    pub fn catalog_id(self) -> Option<CatalogColumnId> {
+        match self.identity {
+            ColumnIdentity::Catalog(id) => Some(id),
+            ColumnIdentity::Output(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
-pub enum ValueRef {
+pub enum BoundColumnRef {
     Column(ColumnRef),
     Coalesced { index: usize, ty: ColumnType },
 }
 
-impl ValueRef {
+impl BoundColumnRef {
     pub fn ty(self) -> ColumnType {
         match self {
             Self::Column(column) => column.ty,
@@ -121,14 +141,14 @@ pub struct JoinKey {
 
 pub struct CoalescedColumn {
     pub index: usize,
-    pub left: ValueRef,
-    pub right: ValueRef,
+    pub left: BoundColumnRef,
+    pub right: BoundColumnRef,
     pub ty: ColumnType,
 }
 
 impl CoalescedColumn {
-    pub fn value(&self) -> ValueRef {
-        ValueRef::Coalesced {
+    pub fn value(&self) -> BoundColumnRef {
+        BoundColumnRef::Coalesced {
             index: self.index,
             ty: self.ty,
         }

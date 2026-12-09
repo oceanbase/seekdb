@@ -2796,24 +2796,24 @@ impl<'a> Binder<'a> {
         let expression = match input {
             Input::EnumSetAsDouble(slot) => {
                 Self::check_input_type(target, SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))?;
-                Expr::ToDouble(PhysicalExpr::input(*slot))
+                Expr::ToDouble(PhysicalExpr::input(scalar::InputSlot(*slot)))
             }
             Input::Variable(name) => {
                 let binding = self
                     .lookup_input(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
                 Self::check_input_type(target, binding.ty)?;
-                Expr::Input(binding.slot)
+                Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::Positional(index) => {
                 let ty = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
                 Self::check_input_type(target, ty)?;
-                Expr::Input(*index)
+                Expr::Input(scalar::InputSlot(*index))
             }
             Input::TriggerField(row, name) => {
                 let binding = self.trigger.lookup(*row, name)?.local;
                 Self::check_input_type(target, binding.ty)?;
-                Expr::Input(binding.slot)
+                Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::DateLiteral => return Err(CompileError::Unsupported),
             Input::Literal(value) => {
@@ -3520,7 +3520,7 @@ impl<'a> Binder<'a> {
         let slot = self.slots;
         self.slots += 1;
         self.assign_query(command, values, slot);
-        Ok(PhysicalExpr::input(slot))
+        Ok(PhysicalExpr::input(scalar::InputSlot(slot)))
     }
 
     fn bind_bare_signal_function(&self, name: &[u8]) -> Result<Vec<u8>, CompileError> {
@@ -3613,7 +3613,7 @@ impl<'a> Binder<'a> {
         self.slots += 1;
         warnings.push(self.instructions.len());
         self.assign_query(command, bindings, slot);
-        PhysicalExpr::input(slot)
+        PhysicalExpr::input(scalar::InputSlot(slot))
     }
 
     fn finish_sql_warnings(&mut self, start: Address, requests: &[Address]) {
@@ -3974,7 +3974,7 @@ impl<'a> Binder<'a> {
                 let slot = self.slots;
                 self.slots += 1;
                 self.instructions.push(Instruction::Assign { slot, expression: selector.value });
-                selector.value = PhysicalExpr::input(slot);
+                selector.value = PhysicalExpr::input(scalar::InputSlot(slot));
             }
             checks.push(start..self.instructions.len());
             Some((selector, false))
@@ -4005,7 +4005,7 @@ impl<'a> Binder<'a> {
                 .push(Instruction::Assign { slot, expression });
             let is_null = matches!(input, Input::Literal(Value::Null));
             Some((CaseOperand {
-                value: PhysicalExpr::input(slot), ty, host_result: None,
+                value: PhysicalExpr::input(scalar::InputSlot(slot)), ty, host_result: None,
             }, is_null))
         } else {
             None
@@ -4174,7 +4174,7 @@ impl<'a> Binder<'a> {
         self.slots += 1;
         warnings.push(self.instructions.len());
         self.assign_query(command, Box::new([selector.value, candidate.value]), slot);
-        Ok(PhysicalExpr::input(slot))
+        Ok(PhysicalExpr::input(scalar::InputSlot(slot)))
     }
 
     fn begin_label(&mut self, label: &Label<'a>, kind: LabelKind) -> Result<(), CompileError> {
@@ -4524,7 +4524,7 @@ impl<'a> Binder<'a> {
             .iter()
             .map(|reference| {
                 let mut binding = self.sql_input_binding(reference.node)?;
-                let input = PhysicalExpr::input(binding.slot);
+                let input = PhysicalExpr::input(scalar::InputSlot(binding.slot));
                 let input = if let SqlType::EnumSet(id) = binding.ty {
                     let source = self.enum_set(id)?;
                     let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
@@ -4890,7 +4890,7 @@ impl<'a> Binder<'a> {
                 let slot = self.slots;
                 self.slots += 1;
                 self.assign_query(command, bindings, slot);
-                PhysicalExpr::input(slot)
+                PhysicalExpr::input(scalar::InputSlot(slot))
             }
         }
     }

@@ -35,7 +35,7 @@ use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
     table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
     BoundExpr, OperandInput, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
-    ValueRef,
+    BoundColumnRef,
 };
 
 #[derive(Clone, Copy)]
@@ -146,7 +146,7 @@ impl<'sql> BoundUnnest<'sql> {
     }
 }
 
-fn coalesced_column_type(left: ValueRef, right: ValueRef, collation: u16) -> Option<ColumnType> {
+fn coalesced_column_type(left: BoundColumnRef, right: BoundColumnRef, collation: u16) -> Option<ColumnType> {
     let mut ty = left.ty();
     let other = right.ty();
     if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
@@ -231,7 +231,7 @@ struct LateralScope {
 pub(crate) struct JoinRow {
     pub(crate) columns: Vec<RowColumn>,
     pub(crate) full_keys: Vec<FullJoinKeys>,
-    star_merges: HashMap<Vec<u8>, ValueRef>,
+    star_merges: HashMap<Vec<u8>, BoundColumnRef>,
     joined: bool,
 }
 
@@ -243,8 +243,8 @@ impl JoinRow {
                 .iter()
                 .map(|column| RowColumn {
                     name: column.name.clone(),
-                    value: ValueRef::Column(table.column_ref(column)),
-                    star_value: ValueRef::Column(table.column_ref(column)),
+                    value: BoundColumnRef::Column(table.column_ref(column)),
+                    star_value: BoundColumnRef::Column(table.column_ref(column)),
                     visible: column.visibility == ColumnVisibility::Visible,
                 })
                 .collect(),
@@ -254,7 +254,7 @@ impl JoinRow {
 
     fn using_value<E>(
         &self, name: &[u8], catalog: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<ValueRef, BindError<E>> {
+    ) -> Result<BoundColumnRef, BindError<E>> {
         unique(
             self.columns
                 .iter()
@@ -1326,9 +1326,9 @@ impl<'sql> JoinInput<'sql> {
 }
 
 fn set_star_merge(
-    merges: &mut HashMap<Vec<u8>, ValueRef>,
+    merges: &mut HashMap<Vec<u8>, BoundColumnRef>,
     name: Vec<u8>,
-    value: ValueRef,
+    value: BoundColumnRef,
     unicode_keys: bool,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
 ) {

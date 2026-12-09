@@ -39,7 +39,7 @@ use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
     BoundParameter, BoundTemporalLiteral, ColumnScope, BoundExpr, LiteralForm, ParameterLookup,
-    QueryContext, TemporalConversionError, TemporalKind, TemporalValue, ValueRef,
+    QueryContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
@@ -605,9 +605,9 @@ impl<'sql> OperandInput<'sql> {
                     bind_column(path, scope, context, location)
                 };
                 let (column, outer_levels) = match column {
-                    Ok(ValueRef::Column(column)) => (column, 0),
+                    Ok(BoundColumnRef::Column(column)) => (column, 0),
                     Err(error @ BindError::UnknownColumn(..)) => {
-                        let Ok(Some(BoundExpr::OuterColumn { levels, value: ValueRef::Column(column) })) =
+                        let Ok(Some(BoundExpr::OuterColumn { levels, value: BoundColumnRef::Column(column) })) =
                             bind_outer_column(path, scope, context, location, error, parameters)
                         else {
                             return Ok(None);
@@ -638,7 +638,7 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
-                let value = ValueRef::Column(column);
+                let value = BoundColumnRef::Column(column);
                 let argument = if outer_levels == 0 {
                     BoundExpr::Column(value)
                 } else {
@@ -1289,10 +1289,10 @@ fn bind_match_column<'sql, E>(
     context: QueryContext<'_>,
     location: ColumnScope,
     parameters: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<crate::ValueRef>, BindError<E>> {
+) -> Result<Option<crate::BoundColumnRef>, BindError<E>> {
     let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
     match OperandInput::Column(path).bind(scope, context, location, parameters)? {
-        Some(BoundExpr::Column(value @ crate::ValueRef::Column(_))) => Ok(Some(value)),
+        Some(BoundExpr::Column(value @ crate::BoundColumnRef::Column(_))) => Ok(Some(value)),
         _ => Ok(None),
     }
 }
@@ -2659,8 +2659,8 @@ fn ceil_floor_type(input: &BoundExpr) -> Option<ColumnType> {
     ty.scalar = match ty.scalar {
         UnsignedFloat64 => Float64,
         Decimal | UnsignedDecimal | CompactDecimal
-            if matches!(input, BoundExpr::Column(ValueRef::Column(_))
-                | BoundExpr::OuterColumn { value: ValueRef::Column(_), .. }) => {
+            if matches!(input, BoundExpr::Column(BoundColumnRef::Column(_))
+                | BoundExpr::OuterColumn { value: BoundColumnRef::Column(_), .. }) => {
             if ty.precision < 0 || ty.scale < 0 {
                 return None;
             }

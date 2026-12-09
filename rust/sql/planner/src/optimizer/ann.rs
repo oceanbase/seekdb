@@ -15,7 +15,7 @@
 //! Select a compatible vector index for a bound approximate ordering.
 
 use catalog_metadata::AnnIndex;
-use bound_statement::{BoundExpr, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{BoundExpr, BoundQuery, OutputColumn, RelationId, Source, BoundColumnRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
@@ -33,19 +33,20 @@ pub(crate) fn optimize_ann<'sql, I>(
     if !query.filter.is_empty() {
         return Err(Unsupported);
     }
-    let [OutputColumn { expression: BoundExpr::Column(ValueRef::Column(output)), .. }] =
+    let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
         query.projection.as_slice() else { return Err(Unsupported) };
     if output.generated || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
-    let output = output.id;
+    let output = output.catalog_id().ok_or(Unsupported)?.0;
     let order = query.ann.take().ok_or(Unsupported)?;
     if order.column.relation != relation {
         return Err(Unsupported);
     }
+    let indexed_column = order.column.catalog_id().ok_or(Unsupported)?;
     let index = indexes.into_iter()
-        .filter(|index| index.column == order.column.id && usize::from(index.dimension) == order.vector.len())
+        .filter(|index| index.column == indexed_column.0 && usize::from(index.dimension) == order.vector.len())
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
     Ok(OptimizedQuery {

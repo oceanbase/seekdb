@@ -26,7 +26,7 @@ use crate::tail::{output_column, OutputReference};
 use crate::{
     bind_query_block, matches_qualifiers, qualified_name, BindError, BindingCatalog,
     BoundQuery, ColumnScope, BoundExpr, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
-    ScopedTable, ValueRef,
+    ScopedTable, BoundColumnRef,
 };
 
 #[derive(Clone, Copy)]
@@ -87,8 +87,8 @@ impl ParentScope<'_, '_> {
 #[derive(Clone)]
 pub(crate) struct RowColumn {
     pub(crate) name: Vec<u8>,
-    pub(crate) value: ValueRef,
-    pub(crate) star_value: ValueRef,
+    pub(crate) value: BoundColumnRef,
+    pub(crate) star_value: BoundColumnRef,
     pub(crate) visible: bool,
 }
 
@@ -143,7 +143,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
 
     pub(crate) fn target<'a>(&'a self, expression: &'a BoundExpr) -> &'a BoundExpr {
         if let BoundExpr::OutputColumn { index, .. } = expression {
-            &self.output.expect("bound output namespace")[*index].expression
+            &self.output.expect("bound output namespace")[index.0].expression
         } else {
             expression
         }
@@ -279,7 +279,7 @@ pub(crate) fn bind_outer_column<E>(
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
                 OutputReference::Found(BoundExpr::OutputColumn { index, ty }) => {
-                    let expression = &current.namespace.output.unwrap()[index].expression;
+                    let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
                         || expression.has_window(current.namespace) {
                         return Ok(None);
@@ -302,7 +302,7 @@ pub(crate) fn bind_column<E>(
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
     location: ColumnScope,
-) -> Result<ValueRef, BindError<E>> {
+) -> Result<BoundColumnRef, BindError<E>> {
     bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
 }
 
@@ -312,7 +312,7 @@ pub(crate) fn bind_catalog_column<E>(
     context: QueryContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<ValueRef, BindError<E>> {
+) -> Result<BoundColumnRef, BindError<E>> {
     bind_column_matching(path, scope, context, location, &|left, right| {
         catalog.identifier_names_equal(left, right)
     })
@@ -324,7 +324,7 @@ fn bind_column_matching<E>(
     context: QueryContext<'_>,
     location: ColumnScope,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
-) -> Result<ValueRef, BindError<E>> {
+) -> Result<BoundColumnRef, BindError<E>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -382,8 +382,8 @@ fn bind_column_matching<E>(
                         if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                                    matches!(column.expression, BoundExpr::Column(ValueRef::Column(output))
-                                        if output.relation == reference.relation && output.id == reference.id)
+                                    matches!(column.expression, BoundExpr::Column(BoundColumnRef::Column(output))
+                                        if output.relation == reference.relation && output.identity == reference.identity)
                                 }));
                             if !projected {
                                 return None;
@@ -398,7 +398,7 @@ fn bind_column_matching<E>(
     if !qualifier.is_empty() {
         scope.check_qualifier(table, name)?;
     }
-    Ok(ValueRef::Column(value))
+    Ok(BoundColumnRef::Column(value))
 }
 
 pub(crate) fn unique<T, E>(

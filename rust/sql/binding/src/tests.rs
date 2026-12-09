@@ -366,7 +366,7 @@ fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
         if operands.len() == 3));
     assert!(matches!(metric, BoundExpr::SignedInteger { value: 3, .. }));
     assert!(matches!(call.scalar_type().unwrap().scalar, ScalarType::Float64));
-    assert!(matches!(bound.order[0].expression, BoundExpr::OutputColumn { index: 0, .. }));
+    assert!(matches!(bound.order[0].expression, BoundExpr::OutputColumn { index: OutputOrdinal(0), .. }));
 }
 
 #[test]
@@ -1063,7 +1063,7 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
         panic!("expected a bound expression over a JSON_TABLE column");
     };
     assert!(matches!(expression.left,
-        BoundExpr::Column(ValueRef::Column(column)) if column.id == 1));
+        BoundExpr::Column(BoundColumnRef::Column(column)) if column.identity == ColumnIdentity::Output(OutputOrdinal(1))));
 }
 
 #[test]
@@ -1129,7 +1129,7 @@ fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
     };
     assert_eq!(*name, b"u");
     assert_eq!(columns.len(), 2);
-    assert!(matches!(&columns[0].1, BoundExpr::Column(ValueRef::Column(value)) if value.relation.0 == 0));
+    assert!(matches!(&columns[0].1, BoundExpr::Column(BoundColumnRef::Column(value)) if value.relation.0 == 0));
     assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
         if ty.scalar == ScalarType::Float32 && ty.nullable));
     assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
@@ -1509,12 +1509,12 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     assert!(window.function == WindowFunction::Rank);
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [BoundExpr::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+        [BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
         [BoundOrder {
-            expression: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            expression: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
             descending: true,
             nulls_first: false,
         }]
@@ -1577,16 +1577,16 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     };
     assert!(matches!(
         query.named_window_columns.first(),
-        Some(ValueRef::Column(ColumnRef { id: 20, .. }))
+        Some(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))
     ));
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [BoundExpr::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+        [BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
         [BoundOrder {
-            expression: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            expression: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })),
             ..
         }]
     ));
@@ -1626,9 +1626,9 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
             relation: RelationId(0),
-            id: 19,
+            identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ty: ColumnType {
                 scalar: ScalarType::Integer(Signed(Bits32)),
                 nullable: true,
@@ -1687,17 +1687,17 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     };
     assert!(matches!(
         right.expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
             relation: RelationId(1),
-            id: 19,
+            identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ..
         }))
     ));
     assert!(matches!(
         left.expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
             relation: RelationId(0),
-            id: 19,
+            identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ..
         }))
     ));
@@ -1856,9 +1856,9 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     assert!(matches!(
         bound.filter.as_slice(),
         [BoundPredicate::NullTest {
-            operand: BoundExpr::Column(ValueRef::Column(ColumnRef {
+            operand: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                 relation: RelationId(1),
-                id: 20,
+                identity: ColumnIdentity::Catalog(CatalogColumnId(20)),
                 ..
             })),
             negated: true,
@@ -1903,8 +1903,8 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     assert!(matches!(
         conditions.as_slice(),
         [BoundPredicate::Compare {
-            left: BoundExpr::Column(ValueRef::Column(left)),
-            right: BoundExpr::Column(ValueRef::Column(right)),
+            left: BoundExpr::Column(BoundColumnRef::Column(left)),
+            right: BoundExpr::Column(BoundColumnRef::Column(right)),
             ..
         }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
     ));
@@ -2027,8 +2027,8 @@ fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
     let AssignmentValue::Scalar(BoundExpr::Arithmetic(arithmetic)) = &assignment.value else {
         panic!("expected arithmetic")
     };
-    assert!(matches!(arithmetic.left, BoundExpr::InsertedValue(column) if column.id == assignment.target.id));
-    assert!(matches!(arithmetic.right, BoundExpr::Column(ValueRef::Column(column)) if column.id == assignment.target.id));
+    assert!(matches!(arithmetic.left, BoundExpr::InsertedValue(column) if column.identity == assignment.target.identity));
+    assert!(matches!(arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column)) if column.identity == assignment.target.identity));
 }
 
 #[test]
@@ -2047,8 +2047,8 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
     assert!(update.error.is_none());
     assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
         target,
-        value: AssignmentValue::Scalar(BoundExpr::Column(ValueRef::Column(source))),
-    }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.id == 0));
+        value: AssignmentValue::Scalar(BoundExpr::Column(BoundColumnRef::Column(source))),
+    }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.identity == ColumnIdentity::Output(OutputOrdinal(0))));
 }
 
 #[test]
@@ -2068,7 +2068,7 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
     assert_eq!(query.projection.len(), 1);
     let update = insert.update.unwrap();
     assert!(update.assignments.error.is_none());
-    assert!(matches!(update.columns.as_slice(), [column] if column.id == 20));
+    assert!(matches!(update.columns.as_slice(), [column] if column.catalog_id() == Some(CatalogColumnId(20))));
     let [first, second] = update.assignments.assignments.as_slice() else {
         panic!("expected two assignments");
     };
@@ -2078,8 +2078,8 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
     assert!(matches!(arithmetic.left, BoundExpr::InsertSelectColumn {
         index: 0, ty: Some(_), inserted_value: false,
     }));
-    assert!(matches!(arithmetic.right, BoundExpr::Column(ValueRef::Column(column))
-        if column.id == first.target.id));
+    assert!(matches!(arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column))
+        if column.identity == first.target.identity));
     assert!(matches!(second.value, AssignmentValue::Scalar(BoundExpr::InsertSelectColumn {
         index: 0, ty: None, inserted_value: true,
     })));
@@ -2240,12 +2240,12 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
     assert_eq!(bound.projection.len(), 1);
     assert!(matches!(
         &bound.projection[0].expression,
-        BoundExpr::Column(ValueRef::Coalesced { index: 0, .. })
+        BoundExpr::Column(BoundColumnRef::Coalesced { index: 0, .. })
     ));
     assert!(matches!(
         bound.filter.as_slice(),
         [BoundPredicate::NullTest {
-            operand: BoundExpr::Column(ValueRef::Coalesced { index: 0, .. }),
+            operand: BoundExpr::Column(BoundColumnRef::Coalesced { index: 0, .. }),
             negated: true
         }]
     ));
@@ -2372,20 +2372,20 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
         update.assignments.as_slice(),
         [
             BoundAssignment {
-                target: ColumnRef { id: 19, .. },
+                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
                 value: AssignmentValue::Scalar(BoundExpr::Parameter(BoundParameter::Prepare {
                     index: 0, ..
                 })),
             },
             BoundAssignment {
-                target: ColumnRef { id: 20, .. },
-                value: AssignmentValue::Scalar(BoundExpr::Column(ValueRef::Column(ColumnRef {
-                    id: 19,
+                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(20)), .. },
+                value: AssignmentValue::Scalar(BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+                    identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
                     ..
                 }))),
             },
             BoundAssignment {
-                target: ColumnRef { id: 19, .. },
+                target: ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. },
                 value: AssignmentValue::Default,
             }
         ]
@@ -2550,7 +2550,7 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     assert!(matches!(
         query.order[0],
         BoundOrder {
-            expression: BoundExpr::OutputColumn { index: 0, .. },
+            expression: BoundExpr::OutputColumn { index: OutputOrdinal(0), .. },
             descending: true,
             nulls_first: false
         }
@@ -2558,7 +2558,7 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     let BoundExpr::Arithmetic(operation) = &query.order[1].expression else {
         panic!("expected arithmetic sort key");
     };
-    assert!(matches!(operation.left, BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
+    assert!(matches!(operation.left, BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))));
     let limit = query.limit.unwrap();
     assert!(matches!(limit.count.expression, BoundExpr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
@@ -2589,16 +2589,16 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     let grouping = query.grouping.unwrap();
     assert!(matches!(
         grouping.keys[0].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. }))
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }))
     ));
     assert!(matches!(
         &query.having[0],
-        BoundPredicate::Compare { left: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })), .. }
+        BoundPredicate::Compare { left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. })), .. }
     ));
     assert!(matches!(
         &query.having[1],
         BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: 1, .. },
+            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), .. },
             right: BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. }),
             ..
         }
@@ -2680,7 +2680,7 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
     assert!(matches!(
         &query.having[0],
         BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: 1, ty: Some(ty) },
+            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), ty: Some(ty) },
             operator: Comparison::Greater,
             ..
         } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
@@ -2703,20 +2703,20 @@ fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
     assert_eq!(table.id, 910);
     assert!(matches!(
         query.projection[1].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
-            relation: RelationId(0), id: 20, ..
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+            relation: RelationId(0), identity: ColumnIdentity::Catalog(CatalogColumnId(20)), ..
         }))
     ));
     assert!(matches!(
         bound.projection[0].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
-            relation: RelationId(0), id: 1, ..
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+            relation: RelationId(0), identity: ColumnIdentity::Output(OutputOrdinal(1)), ..
         }))
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef {
-            relation: RelationId(1), id: 19, ..
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+            relation: RelationId(1), identity: ColumnIdentity::Catalog(CatalogColumnId(19)), ..
         }))
     ));
 }
@@ -2729,7 +2729,7 @@ fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() 
     assert_eq!(query.projection.len(), 2);
     assert_eq!(query.projection[0].display_name.as_ref(), b"Id");
     assert!(matches!(query.projection[1].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef { id: 21, relation: RelationId(0), .. }))));
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(21)), relation: RelationId(0), .. }))));
     let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
     assert_eq!(keys.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(), [b"Id".as_slice(), b"secret"]);
 
@@ -2816,7 +2816,7 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
     assert!(matches!(&update.from.relations[..], [BoundRelation::Table(target),
         BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
         if target.id == 910));
-    assert_eq!(update.assignments[0].target.id, 19);
+    assert_eq!(update.assignments[0].target.catalog_id(), Some(CatalogColumnId(19)));
 
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) DELETE FROM db.tab WHERE Id IN (SELECT k FROM tab)";
     let syntax = parse_query(sql);
@@ -2877,7 +2877,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
     assert!(matches!(
         &bound.order[0].expression,
-        BoundExpr::OutputColumn { index: 0, ty: Some(ty) }
+        BoundExpr::OutputColumn { index: OutputOrdinal(0), ty: Some(ty) }
             if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
     assert!(bound.order[0].descending);
@@ -2914,7 +2914,7 @@ fn correlates_an_inner_set_order_to_the_outer_set_output() {
     };
     assert!(matches!(
         bound.subqueries[index].order[0].expression,
-        BoundExpr::OuterOutput { levels: 1, index: 0, .. }
+        BoundExpr::OuterOutput { levels: 1, index: OutputOrdinal(0), .. }
     ));
 }
 
@@ -2931,7 +2931,7 @@ fn binds_constant_union_rows_and_preserves_prepare_shape() {
         BoundExpr::SignedInteger { value: 1, .. }, BoundExpr::SignedInteger { value: 3, .. },
     ]));
     assert_eq!(query.projection[0].display_name.as_ref(), b"k");
-    assert!(matches!(query.order[0].expression, BoundExpr::OutputColumn { index: 0, .. }));
+    assert!(matches!(query.order[0].expression, BoundExpr::OutputColumn { index: OutputOrdinal(0), .. }));
 
     let query = bind_query(
         parsed.root(), sql, QueryContext { allow_union_values: false, ..QueryContext::default() },
@@ -2999,7 +2999,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     ));
     assert!(matches!(
         &bound.projection[0].expression,
-        BoundExpr::Column(ValueRef::Column(ColumnRef { ty, .. }))
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { ty, .. }))
             if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
 }
@@ -3040,11 +3040,11 @@ fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     };
     assert!(matches!(
         op.left,
-        BoundExpr::OuterColumn { levels: 2, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+        BoundExpr::OuterColumn { levels: 2, value: BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
     ));
     assert!(matches!(
         op.right,
-        BoundExpr::OuterColumn { levels: 1, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+        BoundExpr::OuterColumn { levels: 1, value: BoundColumnRef::Column(ColumnRef { identity: ColumnIdentity::Catalog(CatalogColumnId(19)), .. }) }
     ));
 }
 

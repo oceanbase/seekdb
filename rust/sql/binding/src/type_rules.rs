@@ -16,7 +16,7 @@
 
 use bound_statement::{
     Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundExprType,
-    ValueRef, same_comparison_type,
+    BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
     BinaryStringType, CollationCoercibility, SqlCollation, SqlType, TextType,
@@ -89,7 +89,7 @@ fn comparison_input_type(expression: &BoundExpr) -> Option<SqlType> {
 }
 
 pub(crate) fn bind_assignment(
-    column: u64,
+    column: crate::CatalogColumnId,
     declared_type: ColumnType,
     mut value: AssignmentValue,
 ) -> Option<Assignment> {
@@ -196,7 +196,7 @@ fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
     }
 }
 
-pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
+pub(crate) fn comparable_columns(left: BoundColumnRef, right: BoundColumnRef) -> bool {
     let (left, right) = (left.ty(), right.ty());
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }

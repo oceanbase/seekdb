@@ -27,7 +27,7 @@ use crate::window_frame::{
 };
 use crate::{
     BindError, BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, QueryContext,
-    ValueRef,
+    BoundColumnRef,
 };
 
 pub use bound_statement::WindowFunction;
@@ -604,8 +604,8 @@ pub(crate) struct NamedWindow<'sql> {
     frame: Option<BoundFrame>,
 }
 
-pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef> {
-    fn collect(expression: &BoundExpr, columns: &mut Vec<ValueRef>) {
+pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColumnRef> {
+    fn collect(expression: &BoundExpr, columns: &mut Vec<BoundColumnRef>) {
         match expression {
             BoundExpr::Column(value) => columns.push(*value),
             BoundExpr::Arithmetic(arithmetic) => {

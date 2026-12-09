@@ -154,7 +154,7 @@ impl<'sql> TailInput<'sql> {
                         ));
                     };
                     BoundExpr::OutputColumn {
-                        index,
+                        index: crate::OutputOrdinal(index),
                         ty: column.expression.scalar_type(),
                     }
                 }
@@ -283,14 +283,14 @@ fn find_output_column<E>(
             column.explicit_alias
                 && matches!(
                     column.expression,
-                    BoundExpr::Column(crate::ValueRef::Column(_))
+                    BoundExpr::Column(crate::BoundColumnRef::Column(_))
                 )
                 && names_equal(&column.source_name, name)
         })
     });
     Ok(match found {
         Some((index, column)) => OutputReference::Found(BoundExpr::OutputColumn {
-            index,
+            index: crate::OutputOrdinal(index),
             ty: column.expression.scalar_type(),
         }),
         None => OutputReference::Missing,

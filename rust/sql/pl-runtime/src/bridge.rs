@@ -1045,7 +1045,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<PhysicalExprKi
     let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     let division = if spec.strict { DivisionByZero::Error } else { DivisionByZero::Null };
     match spec.op {
-        Op::Input if spec.input < slots && operands.is_empty() => Some(PhysicalExprKind::Input(spec.input)),
+        Op::Input if spec.input < slots && operands.is_empty() => Some(PhysicalExprKind::Input(scalar::InputSlot(spec.input))),
         Op::Constant if operands.is_empty() => Some(PhysicalExprKind::Constant(spec.value.to_native()?)),
         Op::AddSigned => binary(BinaryOp::AddSigned),
         Op::SubSigned => binary(BinaryOp::SubSigned),

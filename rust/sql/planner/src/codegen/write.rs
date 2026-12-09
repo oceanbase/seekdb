@@ -57,9 +57,9 @@ pub fn generate_write(
                     .collect::<Result<Vec<_>, _>>()?;
                 for (slot, column) in columns.iter().enumerate() {
                     if !matches!(column.default, ColumnDefault::Absent)
-                        && !row.iter().any(|assignment| assignment.slot == slot)
+                        && !row.iter().any(|assignment| assignment.slot.0 == slot)
                     {
-                        row.push(Assignment { slot, value: lower_default(&mut lowering, column)? });
+                        row.push(Assignment { slot: scalar::InputSlot(slot), value: lower_default(&mut lowering, column)? });
                     }
                 }
                 compiled.push(row);
@@ -75,7 +75,7 @@ pub fn generate_write(
             let mut updates = Vec::with_capacity(assignments.len());
             for assignment in assignments {
                 let assignment = lower(&mut lowering, columns, assignment)?;
-                if !seen.insert(assignment.slot) {
+                if !seen.insert(assignment.slot.0) {
                     return Err(LoweringError::Unsupported);
                 }
                 updates.push(assignment);
@@ -117,14 +117,14 @@ fn lower(
 ) -> Result<Assignment, LoweringError> {
     let slot = columns
         .iter()
-        .position(|column| column.id == assignment.column)
+        .position(|column| bound_statement::CatalogColumnId(column.id) == assignment.column)
         .ok_or(LoweringError::Unsupported)?;
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
         AssignmentValue::Scalar(expr) => lowering.assignment(&expr, assignment.target_type)?,
     };
-    Ok(Assignment { slot, value })
+    Ok(Assignment { slot: scalar::InputSlot(slot), value })
 }
 
 fn lower_default(

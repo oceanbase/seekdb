@@ -115,7 +115,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 projection.push(OutputColumn {
-                    expression: BoundExpr::OutputColumn { index, ty },
+                    expression: BoundExpr::OutputColumn { index: crate::OutputOrdinal(index), ty },
                     source_name: column.source_name.clone(),
                     display_name: column.display_name.clone(),
                     from_star: false,
@@ -134,7 +134,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
-                column.expression = BoundExpr::OutputColumn { index, ty };
+                column.expression = BoundExpr::OutputColumn { index: crate::OutputOrdinal(index), ty };
             }
         }
 

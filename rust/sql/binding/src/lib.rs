@@ -107,7 +107,7 @@ pub(crate) use statement::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
     BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub(crate) use bound_statement::{ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub(crate) use bound_statement::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, BoundColumnRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -667,10 +667,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let name = match (&input, &value) {
-                    (OperandInput::Column(path), BoundExpr::Column(ValueRef::Column(_))) => {
+                    (OperandInput::Column(path), BoundExpr::Column(BoundColumnRef::Column(_))) => {
                         path.last().map(Node::as_text)
                     }
-                    (OperandInput::Column(path), BoundExpr::OuterColumn { value: ValueRef::Column(_), .. })
+                    (OperandInput::Column(path), BoundExpr::OuterColumn { value: BoundColumnRef::Column(_), .. })
                         if parent.is_some_and(namespace::ParentScope::within_lateral) =>
                     {
                         path.last().map(Node::as_text)
@@ -713,7 +713,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         }
                         projection.push(star_column(
                             &column.name,
-                            ValueRef::Column(table.column_ref(column)),
+                            BoundColumnRef::Column(table.column_ref(column)),
                         ));
                     }
                 }
@@ -835,7 +835,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }))
 }
 
-fn star_column(name: &[u8], value: ValueRef) -> OutputColumn<'static> {
+fn star_column(name: &[u8], value: BoundColumnRef) -> OutputColumn<'static> {
     OutputColumn {
         expression: BoundExpr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
@@ -862,7 +862,10 @@ impl ScopedTable<'_> {
         ty.nullable |= self.null_extended;
         ColumnRef {
             relation: self.id,
-            id: column.id,
+            identity: match self.relation {
+                BoundRelation::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),
+                _ => ColumnIdentity::Output(OutputOrdinal(column.id as usize)),
+            },
             ty,
             generated: column.generated,
         }

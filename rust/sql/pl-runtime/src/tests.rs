@@ -3652,7 +3652,7 @@ fn compiled_case_without_else_returns_case_not_found() {
 }
 
 fn local(slot: Slot) -> Arc<PhysicalExpr> {
-    PhysicalExpr::input(slot)
+    PhysicalExpr::input(scalar::InputSlot(slot))
 }
 
 fn literal(value: Value) -> Arc<PhysicalExpr> {

@@ -59,7 +59,7 @@ pub fn execute_write<W: StatementWriter>(
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
                     let value = assignment.value.evaluate_without_row(parameters)?;
-                    row.set(assignment.slot, value).map_err(Error::from)?;
+                    row.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
             }
@@ -78,14 +78,14 @@ pub fn execute_write<W: StatementWriter>(
             let matched = rows.len() as u64;
             let columns = assignments
                 .iter()
-                .map(|assignment| W::column_id(storage, assignment.slot))
+                .map(|assignment| W::column_id(storage, assignment.slot.0))
                 .collect::<Vec<_>>();
             let mut changed = 0;
             for before in rows {
                 let mut after = before.clone();
                 for assignment in assignments {
                     let value = assignment.value.evaluate_row_with_parameters(&after, parameters)?;
-                    after.set(assignment.slot, value).map_err(Error::from)?;
+                    after.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);

@@ -26,7 +26,7 @@ use sql_types::{
     CollationCoercibility, SqlType, TextCollation,
 };
 
-use crate::{BoundLiteral, ColumnRef, ValueRef};
+use crate::{BoundLiteral, ColumnRef, BoundColumnRef};
 
 #[derive(Clone, PartialEq)]
 pub enum BoundExpr {
@@ -37,7 +37,7 @@ pub enum BoundExpr {
     UserVariable(Vec<u8>),
     Boolean(bool),
     Parameter(BoundParameter),
-    Column(ValueRef),
+    Column(BoundColumnRef),
     DefaultColumn(Box<BoundExpr>),
     InsertedValue(ColumnRef),
     InsertSelectColumn {
@@ -47,11 +47,11 @@ pub enum BoundExpr {
     },
     OuterColumn {
         levels: usize,
-        value: ValueRef,
+        value: BoundColumnRef,
     },
     OuterOutput {
         levels: usize,
-        index: usize,
+        index: crate::OutputOrdinal,
         ty: Option<ColumnType>,
     },
     Subquery {
@@ -165,11 +165,11 @@ pub enum BoundExpr {
     },
     MatchAgainst {
         mode: FulltextMode,
-        columns: Box<[ValueRef]>,
+        columns: Box<[BoundColumnRef]>,
         search: Box<BoundExpr>,
     },
     ElasticMatch {
-        columns: Box<[(ValueRef, BoundExpr)]>,
+        columns: Box<[(BoundColumnRef, BoundExpr)]>,
         search: Box<BoundExpr>,
         options: Box<BoundExpr>,
     },
@@ -210,7 +210,7 @@ pub enum BoundExpr {
     Predicate(Box<BoundPredicate>),
     Row(Vec<BoundExpr>),
     OutputColumn {
-        index: usize,
+        index: crate::OutputOrdinal,
         ty: Option<ColumnType>,
     },
 }
@@ -244,7 +244,7 @@ pub struct OutputColumn<'sql> {
 impl OutputColumn<'_> {
     pub fn source_relation(&self) -> Option<crate::RelationId> {
         match self.expression {
-            BoundExpr::Column(ValueRef::Column(column)) => Some(column.relation),
+            BoundExpr::Column(BoundColumnRef::Column(column)) => Some(column.relation),
             _ => None,
         }
     }

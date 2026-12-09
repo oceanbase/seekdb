@@ -300,6 +300,35 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn composed_projections_evaluate_the_child_output() {
+    use physical_plan::{PhysicalNode, Projection};
+    use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
+
+    let layout = RowLayout::new(vec![ColumnDesc {
+        ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+        nullable: false,
+    }]);
+    let project = |input, expression| PhysicalNode::Projection {
+        input: Box::new(input),
+        expressions: Projection::Expressions(vec![expression]),
+        output: layout.clone(),
+    };
+    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(Value::Signed(19)));
+    let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
+        BinaryOp::AddSigned,
+        PhysicalExpr::input(InputSlot(0)),
+        PhysicalExpr::constant(Value::Signed(23)),
+    )).unwrap());
+
+    executor::execute(&second, &layout, &[], &PointReader::default(), ReadControl::default(), |mut batches| {
+        assert_eq!(batches.layout(), &layout);
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(42)]]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX })

@@ -18,7 +18,7 @@ use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, BoundPredicate, QueryContext, ValueRef, WriteScope,
+    Namespace, OperandInput, ParameterFacts, BoundPredicate, QueryContext, BoundColumnRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -77,7 +77,7 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             bind_column(self.target, scope, context, ColumnScope::FieldList)
         };
-        let ValueRef::Column(target) = target? else {
+        let BoundColumnRef::Column(target) = target? else {
             return Ok(None);
         };
         let value = if let Some(value) = &self.value {

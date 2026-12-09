@@ -812,9 +812,13 @@ pub enum CharacterAssignment {
     Fixed { pad: bool },
 }
 
+/// Position in the input row of a physical operator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InputSlot(pub usize);
+
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
-    Input(usize),
+    Input(InputSlot),
     Parameter { slot: usize, expected: Option<SqlType> },
     Constant(Value),
     Binary(BinaryOp, T, T),
@@ -1235,7 +1239,7 @@ impl PhysicalExpr {
         Ok(Arc::new(Self { kind, depth, size }))
     }
 
-    pub fn input(slot: usize) -> Arc<Self> {
+    pub fn input(slot: InputSlot) -> Arc<Self> {
         Arc::new(Self { kind: PhysicalExprKind::Input(slot), depth: 1, size: 1 })
     }
 
@@ -1252,7 +1256,7 @@ impl PhysicalExpr {
         inputs: &[Value],
         context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), &[], context)
+        self.eval(&|slot| inputs.get(slot.0).cloned().ok_or(Error::MissingInput), &[], context)
     }
 
     pub fn evaluate_row(&self, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
@@ -1264,12 +1268,12 @@ impl PhysicalExpr {
         row: &(impl Row + ?Sized),
         parameters: &[Value],
     ) -> Result<Value, Error> {
-        self.evaluate_with_input(|slot| Ok(row.value(slot)?.into_owned()), parameters)
+        self.evaluate_with_input(|slot| Ok(row.value(slot.0)?.into_owned()), parameters)
     }
 
     pub fn evaluate_with_input(
         &self,
-        input: impl Fn(usize) -> Result<Value, Error>,
+        input: impl Fn(InputSlot) -> Result<Value, Error>,
         parameters: &[Value],
     ) -> Result<Value, Error> {
         self.eval(&input, parameters, TemporalContext::default())
@@ -1279,7 +1283,7 @@ impl PhysicalExpr {
         self.eval(&|_| Err(Error::MissingInput), parameters, TemporalContext::default())
     }
 
-    fn eval(&self, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
+    fn eval(&self, input: &impl Fn(InputSlot) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
         let child = |expr: &Arc<Self>| expr.eval(input, parameters, context);
         let kind = &self.kind;
         match kind {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{PhysicalExpr, RowLayout};
+use scalar::{InputSlot, PhysicalExpr, RowLayout};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -64,13 +64,13 @@ pub enum PrimaryScan {
 
 #[derive(Clone, Copy)]
 pub struct SortKey {
-    pub slot: usize,
+    pub slot: InputSlot,
     pub descending: bool,
     pub nulls_first: bool,
 }
 
 pub struct Sum {
-    pub slot: usize,
+    pub slot: InputSlot,
     pub ty: scalar::DecimalType,
 }
 
@@ -84,7 +84,7 @@ pub struct IndexProbe<T, I> {
 pub struct IndexNestedLoopJoin<T, I> {
     pub outer: Box<PhysicalNode<T, I>>,
     pub inner: IndexProbe<T, I>,
-    pub outer_slot: usize,
+    pub outer_slot: InputSlot,
 }
 
 pub enum Projection {

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use catalog_metadata::FulltextIndex;
-use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, BoundQuery, OutputColumn, RelationId, Source, BoundColumnRef};
 use sql_types::{column::ScalarType, IntegerType};
 
 use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
@@ -26,7 +26,7 @@ pub(crate) fn optimize_fulltext<'sql, I>(
         return Err(Unsupported);
     };
     let relation = *relation;
-    let [OutputColumn { expression: BoundExpr::Column(ValueRef::Column(output)), .. }] =
+    let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
         query.projection.as_slice() else {
         return Err(Unsupported);
     };
@@ -35,14 +35,15 @@ pub(crate) fn optimize_fulltext<'sql, I>(
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
-    let output = output.id;
+    let output = output.catalog_id().ok_or(Unsupported)?.0;
     let (column, search) = match_predicate(&query.filter).ok_or(Unsupported)?;
     let matched = FulltextMatch { column, search: search.into() };
     if matched.column.relation != relation {
         return Err(Unsupported);
     }
+    let indexed_column = matched.column.catalog_id().ok_or(Unsupported)?;
     let index = indexes.into_iter()
-        .filter(|index| index.column == matched.column.id)
+        .filter(|index| index.column == indexed_column.0)
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
     query.filter.clear();
@@ -57,7 +58,7 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(bound_statem
         filter else {
         return None;
     };
-    let [ValueRef::Column(column)] = columns.as_ref() else {
+    let [BoundColumnRef::Column(column)] = columns.as_ref() else {
         return None;
     };
     let BoundExpr::Literal(literal) = search.as_ref() else {

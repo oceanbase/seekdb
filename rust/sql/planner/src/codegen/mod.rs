@@ -91,9 +91,10 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
         } => {
             let (outer, outer_slots) = take_input(outer_key.relation)?;
             let (inner, inner_slots) = take_input(inner)?;
+            let outer_column = outer_key.catalog_id().ok_or(LoweringError::Unsupported)?;
             let outer_slot = outer_slots
                 .iter()
-                .position(|id| *id == outer_key.id)
+                .position(|id| *id == outer_column.0)
                 .ok_or(LoweringError::Unsupported)?;
             let input = IndexNestedLoopJoin {
                 outer: Box::new(PhysicalNode::Scan {
@@ -101,7 +102,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                     access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                 }),
                 inner: IndexProbe { table: inner, index },
-                outer_slot,
+                outer_slot: scalar::InputSlot(outer_slot),
             };
             (
                 PhysicalNode::IndexNestedLoopJoin(input),
@@ -174,7 +175,7 @@ fn project_query<'sql, T, I>(
                 {
                     return Err(LoweringError::Unsupported);
                 }
-                sums.push(Sum { slot: slots.len(), ty });
+                sums.push(Sum { slot: scalar::InputSlot(slots.len()), ty });
                 argument
             }
             expression => expression,
@@ -197,7 +198,7 @@ fn project_query<'sql, T, I>(
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
-                BoundExpr::OutputColumn { index, .. } if *index < output.len() => Some(*index),
+                BoundExpr::OutputColumn { index, .. } if index.0 < output.len() => Some(index.0),
                 expression => query.projection.iter().position(|item| item.expression == *expression),
             };
             let slot = if let Some(slot) = projected {
@@ -211,12 +212,12 @@ fn project_query<'sql, T, I>(
                 columns.push(output_column(&order.expression)?);
                 slot
             };
-            keys.push(SortKey { slot, descending: order.descending, nulls_first: order.nulls_first });
+            keys.push(SortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
         if query.options.distinct {
             for slot in 0..output.len() {
-                if !keys.iter().any(|key| key.slot == slot) {
-                    keys.push(SortKey { slot, descending: false, nulls_first: true });
+                if !keys.iter().any(|key| key.slot.0 == slot) {
+                    keys.push(SortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
                 }
             }
         }
@@ -274,7 +275,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {
-    use bound_statement::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, ValueRef};
+    use bound_statement::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
     use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
     use row_data::Value;
     use super::Lowering;
@@ -283,8 +284,10 @@ mod tests {
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
         let text = |id| {
-            BoundExpr::Column(ValueRef::Column(ColumnRef {
-                relation: RelationId(0), id, generated: false,
+            BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
+                relation: RelationId(0),
+                identity: bound_statement::ColumnIdentity::Catalog(bound_statement::CatalogColumnId(id)),
+                generated: false,
                 ty: ColumnType {
                     scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
                     length: 20, length_in_characters: true, collation: UTF8MB4_GENERAL_CI,

@@ -426,7 +426,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .enumerate()
         .map(|(index, (column, output))| OutputColumn {
             expression: BoundExpr::OutputColumn {
-                index,
+                index: crate::OutputOrdinal(index),
                 ty: Some(column.ty),
             },
             source_name: output.source_name.clone(),

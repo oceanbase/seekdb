@@ -21,7 +21,7 @@ pub enum AssignmentValue {
 }
 
 pub struct Assignment {
-    pub column: u64,
+    pub column: crate::CatalogColumnId,
     pub target_type: SqlType,
     pub value: AssignmentValue,
 }

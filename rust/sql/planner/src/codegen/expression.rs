@@ -24,7 +24,7 @@ use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextC
 
 use bound_statement::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
-    BoundPredicate, RelationId, ValueRef,
+    BoundPredicate, RelationId, BoundColumnRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
@@ -101,17 +101,18 @@ impl<'a> Lowering<'a> {
             BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 decimal_literal(literal, false)?
             }
-            BoundExpr::Column(ValueRef::Column(column)) => {
+            BoundExpr::Column(BoundColumnRef::Column(column)) => {
                 let (ids, offset) = match column.relation {
                     RelationId(0) => (self.columns, 0),
                     RelationId(1) => (self.right_columns, self.columns.len()),
                     _ => return Err(LoweringError::Unsupported),
                 };
+                let column_id = column.catalog_id().ok_or(LoweringError::Unsupported)?;
                 let index = ids
                     .iter()
-                    .position(|&id| id == column.id)
+                    .position(|&id| id == column_id.0)
                     .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::Input(offset + index)
+                PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             BoundExpr::Arithmetic(operation)
                 if operation.ty.is_some_and(|ty| {

@@ -113,7 +113,7 @@ impl WriteTarget<'_> {
                         InsertRow::Error { error, .. } => return Err(error),
                     };
                     let Some(row) = insert.columns.iter().zip(assignments)
-                        .map(|(column, value)| bind_assignment(column.id, column.ty, value))
+                        .map(|(column, value)| bind_assignment(crate::CatalogColumnId(column.id), column.ty, value))
                         .collect::<Option<Vec<_>>>()
                     else {
                         return Ok(None);
@@ -128,7 +128,7 @@ impl WriteTarget<'_> {
                 };
                 let Some(assignments) = update.assignments.into_iter()
                     .map(|assignment| bind_assignment(
-                        assignment.target.id, assignment.target.ty, assignment.value,
+                        assignment.target.catalog_id()?, assignment.target.ty, assignment.value,
                     ))
                     .collect::<Option<Vec<_>>>()
                 else {

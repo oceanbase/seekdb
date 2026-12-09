@@ -83,14 +83,14 @@ impl RowPipeline<'_> {
             match step {
                 RowStep::Filter(predicates) => {
                     for predicate in *predicates {
-                        if predicate.evaluate_with_input(|slot| row.get(slot), self.parameters)?.truth()? != Truth::True {
+                        if predicate.evaluate_with_input(|slot| row.get(slot.0), self.parameters)?.truth()? != Truth::True {
                             return Ok(None);
                         }
                     }
                 }
                 RowStep::Projection(Projection::Expressions(expressions), _) => {
                     let values = expressions.iter()
-                        .map(|expr| expr.evaluate_with_input(|slot| row.get(slot), self.parameters))
+                        .map(|expr| expr.evaluate_with_input(|slot| row.get(slot.0), self.parameters))
                         .collect::<Result<_, _>>()?;
                     row = RowValues::Owned(values);
                 }
@@ -395,7 +395,7 @@ fn join_rows<R: StatementReader>(
         let inner = reader.prepare(&join.inner.table)?;
         let inner = &inner;
         let probe = |row: Vec<Value>| {
-            let key = row.get(join.outer_slot).ok_or(R::INVALID_ROW)?;
+            let key = row.get(join.outer_slot.0).ok_or(R::INVALID_ROW)?;
             if key.is_null() {
                 return Ok(None);
             }

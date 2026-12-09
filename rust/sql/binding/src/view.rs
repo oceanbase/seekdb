@@ -21,7 +21,7 @@ use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
     sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
     BoundQuery, BoundTable, BoundExpr, OrderParameter, QueryContext, QueryUse, RelationId,
-    ScopedTable, SourceName, ValueRef,
+    ScopedTable, SourceName, BoundColumnRef,
 };
 
 struct StoredDefinition {
@@ -48,10 +48,10 @@ pub(crate) fn has_write_sources(query: &BoundQuery<'_>, mode: WriteTargetMode) -
         && query.common_tables.is_empty()
         && query.named_window_columns.is_empty()
         && query.projection.iter().all(|column| match &column.expression {
-            BoundExpr::Column(ValueRef::Column(reference)) => {
+            BoundExpr::Column(BoundColumnRef::Column(reference)) => {
                 mode == WriteTargetMode::DeleteRows || !reference.generated
             }
-            BoundExpr::Column(ValueRef::Coalesced { .. }) => false,
+            BoundExpr::Column(BoundColumnRef::Coalesced { .. }) => false,
             expression => !expression.has_aggregate(&output) && !expression.has_window(&output),
         })
         && !query.relations.is_empty()

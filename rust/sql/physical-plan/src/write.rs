@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::PhysicalExpr;
+use scalar::{InputSlot, PhysicalExpr};
 use std::sync::Arc;
 
 use crate::PrimaryKeySelection;
 
 pub struct Assignment {
-    pub slot: usize,
+    pub slot: InputSlot,
     pub value: Arc<PhysicalExpr>,
 }
 

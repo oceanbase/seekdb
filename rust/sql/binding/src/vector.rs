@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, VectorMetric, query};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
-use crate::{ArrayFunction, BoundOrder, BoundExpr, OutputColumn, ValueRef};
+use crate::{ArrayFunction, BoundOrder, BoundExpr, OutputColumn, BoundColumnRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 pub use bound_statement::VectorFunction;
@@ -137,7 +137,7 @@ pub(crate) fn classify_bound_approximate_sort(
         return Some(classify_approximate_sort(order.len(), ApproximateFunction::Unsupported, []));
     };
     let expression = if let BoundExpr::OutputColumn { index, .. } = &order_item.expression {
-        &projection.get(*index)?.expression
+        &projection.get(index.0)?.expression
     } else {
         &order_item.expression
     };
@@ -155,7 +155,7 @@ pub(crate) fn classify_bound_approximate_sort(
 }
 
 fn bound_approximate_operand(expression: &BoundExpr) -> Option<ApproximateOperand> {
-    if matches!(expression, BoundExpr::Column(ValueRef::Column(_))) {
+    if matches!(expression, BoundExpr::Column(BoundColumnRef::Column(_))) {
         Some(ApproximateOperand::Column)
     } else if is_bound_vector_constant(expression) {
         Some(ApproximateOperand::Constant)
@@ -291,7 +291,7 @@ pub(crate) fn bind_native_ann(
         return Err(Unsupported);
     }
     let expression = match &order.expression {
-        BoundExpr::OutputColumn { index, .. } => &query.projection.get(*index).ok_or(Unsupported)?.expression,
+        BoundExpr::OutputColumn { index, .. } => &query.projection.get(index.0).ok_or(Unsupported)?.expression,
         expression => expression,
     };
     let BoundExpr::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
@@ -299,8 +299,8 @@ pub(crate) fn bind_native_ann(
     };
     let [left, right] = operands.as_ref() else { return Err(Unsupported) };
     let (column, literal) = match (left, right) {
-        (BoundExpr::Column(ValueRef::Column(column)), BoundExpr::Literal(literal))
-        | (BoundExpr::Literal(literal), BoundExpr::Column(ValueRef::Column(column))) => (*column, literal),
+        (BoundExpr::Column(BoundColumnRef::Column(column)), BoundExpr::Literal(literal))
+        | (BoundExpr::Literal(literal), BoundExpr::Column(BoundColumnRef::Column(column))) => (*column, literal),
         _ => return Err(Unsupported),
     };
     let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
