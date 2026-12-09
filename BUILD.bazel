@@ -1,4 +1,4 @@
-exports_files(["LICENSE", "Cargo.lock"], visibility = ["//src/observer:__pkg__"])
+exports_files(["Cargo.lock"])
 
 alias(
     name = "seekdb",

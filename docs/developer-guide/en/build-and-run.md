@@ -13,18 +13,20 @@ cd seekdb
 
 ## Build the production binary
 
-The repository's `build.py` downloads the Bazel version pinned in `.bazelversion` and runs the requested command. The default build uses `-O2` and includes debug information.
+Build the standalone Rust server on Linux or macOS with the pinned Rust toolchain.
 
 ```bash
-./build.py init
 ./build.py build seekdb
 ```
 
-`init` prepares Rust and platform dependencies; run it on the first build or after dependency metadata or `rust-toolchain.toml` changes. For incremental builds, repeat only the `build` command. The resulting binary is `build/bin/src/observer/seekdb`.
+The Cargo build writes `target/release/seekdb`. To build the same server through Bazel, prepare the Bazel dependencies and select the root target.
 
-Put all options after the command, including Bazel startup options such as `--batch` and `--bazelrc`. `build.py` reads the installed Bazel's option definitions on each invocation and moves startup options before the command internally. Keep Bazel's original option names, including underscores.
+```bash
+./build.py init
+./build.py build //:seekdb
+```
 
-On Windows, use `python build.py` with the same commands. For C++ test targets, see [Write and run unit tests](unittest.md). When you change Rust dependencies, commit the updated `Cargo.lock`.
+The Bazel build writes `build/bin/rust/service/server/seekdb`. Put Bazel options after the command. When you change Rust dependencies, commit the updated `Cargo.lock`.
 
 ## Rust build declarations
 
@@ -51,36 +53,18 @@ To pass a job option to another tool, use an equals sign, such as `--test_arg=-j
 Specify your REAPI service address and concurrency:
 
 ```bash
-./build.py build --remote_executor=grpc://HOST:PORT --jobs=100 seekdb
+./build.py build --remote_executor=grpc://HOST:PORT --jobs=100 //unittest/oblib:test_jemalloc_hook
 ```
 
 The default strategies in `.bazelrc` prefer remote execution for C++ compilation and use local execution when no remote executor is configured. Set `--remote_executor` without adding `--config=remote`. Rust compilation, generators, and linking run locally. The default local strategy order is `worker,sandboxed,local` on Linux and macOS, and `worker,local` on Windows, where Bazel does not support sandboxing. Explicit execution strategies on the command line override these defaults. If the service requires an SSH tunnel, establish the tunnel separately.
 
 With `--config=remote` or a nonempty `--remote_executor` on the command line, `--jobs` only controls total concurrency. Bazel still detects the local CPU budget automatically unless you set it separately with `--local_resources=cpu=N`.
 
-## Build a Sanity binary
-
-On Linux, enable Sanity instrumentation with:
-
-```bash
-./build.py build --sanity seekdb
-```
-
-Sanity is disabled by default. `--sanity` is equivalent to `--sanity=true`; use `--sanity=false` to disable it explicitly.
-
-To keep a separate Sanity build, specify a build directory:
-
-```bash
-./build.py build -o build_sanity --sanity seekdb
-```
-
-Its binary is accessible at `build_sanity/bin/src/observer/seekdb`.
-
 ## Build directories
 
-Bazel's working directory defaults to `build/` inside the project. It contains intermediate files and final outputs. The `build/bin`, `build/out`, and other output links point into this directory; `build/bin/src/observer/seekdb` is the native Linux/macOS binary path.
+Bazel uses `build/` as its working directory. Its `build/bin` link exposes `rust/service/server/seekdb`.
 
-Put `-o PATH` or `--output_base=PATH` after the command; `build.py` also sets the output link prefix to `PATH/`. For example, `./build.py build -o build3 seekdb` uses `build3/` as the working directory and `build3/bin/src/observer/seekdb` as the binary path. Relative paths are resolved from the project root; absolute paths can place builds on another disk. Different directories have independent build state and links and can build concurrently. Bazel serializes commands using the same directory.
+Use `./build.py build -o build3 seekdb` to write the Cargo binary to `build3/release/seekdb`. Use `./build.py build -o build3 //:seekdb` to write the Bazel binary to `build3/bin/rust/service/server/seekdb`. Relative paths start at the project root.
 
 Run `./build.py info output_base` to locate the working directory and `./build.py clean --expunge` to remove it. For a custom directory, use `./build.py info -o build3 output_base` or `./build.py clean -o build3 --expunge`. Exclude build directories when searching source files, for example: `find . -path './build' -prune -o -type f -name '*.cpp' -print`.
 
@@ -94,13 +78,9 @@ To share build action results between checkouts, enable the disk cache in your u
 build --disk_cache=/absolute/path/to/bazel-actions
 ```
 
-You can override that path for one invocation with `./build.py build --disk_cache=PATH seekdb`. Each checkout can build incrementally using its own output directory. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
+You can override that path for one invocation with `./build.py build --disk_cache=PATH //:seekdb`. Each checkout can build incrementally using its own output directory. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
 
 To change dependency download settings, use Bazel's `--registry=URL` or `--downloader_config=PATH` after the command.
-
-## Build for another platform
-
-Use the `seekdb` target on every platform. Select a platform with `--config=android`, `--config=ios`, `--config=ios-simulator`, or `--config=wasm`; without a platform configuration, the target builds the native program. Follow the [Android](android.md), [iOS](ios.md), or [WebAssembly](webassembly.md) guide to prepare dependencies. Android builds a server program, iOS builds a framework, and WebAssembly builds an engine and SQL shell. The alias preserves each platform's output paths.
 
 ## Maintain build declarations
 
@@ -137,38 +117,18 @@ Install the client package on your development machine. Check that `mysql --vers
 
 ### Start and connect
 
-On Linux and macOS, use the instance helper to start seekdb and wait for it to accept connections.
+Start the server in a terminal. Use a new data directory for a fresh instance.
 
 ```bash
-python3 tools/deploy/sdb.py start \
-  --binary build/bin/src/observer/seekdb \
-  --base-dir "$PWD/build/dev-instance" --port 2881
-python3 tools/deploy/sdb.py wait-ready \
-  --base-dir "$PWD/build/dev-instance" --port 2881
+SEEKDB_ROOT_PASSWORD='change-this-password' target/release/seekdb ./data 127.0.0.1:2881
 ```
 
-The helper starts seekdb directly. A new data directory initializes automatically. Pass repeated `--parameter key=value` options to `start` when you need server settings. `start` returns after spawning the process. `wait-ready` uses `mysql` to run `SELECT 1`. Use `wait-ready --client /path/to/mysql` if the client is outside your path.
-
-Connect to seekdb over TCP.
+Connect from another terminal with the password you supplied to the server.
 
 ```bash
-mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot
+mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -p
 ```
 
-To run in the foreground, including on Windows, invoke the binary directly with `--nodaemon --base-dir=<directory> --port=2881`. The Python instance helper currently supports Linux and macOS.
+## Stop the local instance
 
-## Stop or remove the local instance
-
-Stop the instance and keep its data:
-
-```bash
-python3 tools/deploy/sdb.py stop --base-dir "$PWD/build/dev-instance"
-```
-
-Run the same `start` and `wait-ready` commands to restart it. To stop it and delete this example's data instead:
-
-```bash
-python3 tools/deploy/sdb.py destroy --base-dir "$PWD/build/dev-instance"
-```
-
-`destroy` removes the entire managed instance directory. Only use it for disposable data. See [Running mysqltest](mysqltest.md) for SQL regression tests with a separate disposable instance.
+Press Control+C in the server terminal. Restart with the same data directory to use the existing data.

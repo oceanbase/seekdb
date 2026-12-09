@@ -1,7 +1,0 @@
-load("//bazel:native_rust.bzl", "rust_executable_link")
-
-rust_executable_link(
-    name = "seekdb",
-    binary = "//rust/service/server:seekdb",
-    visibility = ["//visibility:public"],
-)
