@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned Bazel and keep build outputs and caches in known locations."""
+"""Build the SeekDB server or run repository Bazel targets."""
 
 import argparse
 import hashlib
@@ -206,6 +206,25 @@ def _normalize_cxxbridge_lockfile_paths(root: Path, output_base: Path) -> None:
         lockfile.write_bytes(normalized)
 
 
+def _build_server(root: Path, arguments: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="build.py build")
+    parser.add_argument("-o", "--output_base", type=Path, default=Path("target"))
+    parser.add_argument("-j", "--jobs", type=int)
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("target", nargs="?", choices=["seekdb", "//:seekdb"])
+    options = parser.parse_args(arguments)
+    target_directory = (root / options.output_base.expanduser()).resolve()
+    command = [
+        "cargo", "build", "--locked", "--release", "--bin", "seekdb",
+        "--target-dir", str(target_directory),
+    ]
+    if options.jobs is not None:
+        command.extend(["--jobs", str(options.jobs)])
+    if options.offline:
+        command.append("--offline")
+    return subprocess.run(command, cwd=root).returncode
+
+
 def main(arguments: List[str]) -> int:
     root = Path(__file__).resolve().parent
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -215,6 +234,10 @@ def main(arguments: List[str]) -> int:
     path = os.environ.get("PATH", os.defpath)
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
+    if arguments[:1] == ["build"] and (
+        len(arguments) == 1 or any(target in ("seekdb", "//:seekdb") for target in arguments[1:])
+    ):
+        return _build_server(root, arguments[1:])
     if arguments and arguments[0] == "init":
         return subprocess.run([
             sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
@@ -228,7 +251,7 @@ def main(arguments: List[str]) -> int:
         parents=[bootstrap],
         description=__doc__,
         usage="%(prog)s <command> [-o PATH] [-j N] [Bazel options] [targets]",
-        epilog="Prepare project dependencies with: ./build.py init [--android | --ios [--simulator] | --wasm]",
+        epilog="Build the server with ./build.py build seekdb. Prepare Bazel dependencies with ./build.py init.",
         allow_abbrev=False,
     )
     parser.add_argument("-o", "--output_base", type=Path, default=Path("build"),

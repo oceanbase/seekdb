@@ -1,8 +1,8 @@
-# Cargo workspace for the Rust components that link into the seekdb
-# (OceanBase-lite) C++ server. In-tree path dependencies are members automatically.
+# Cargo workspace for the SeekDB server and its Rust crates.
 [workspace]
 resolver = "2"
 members = ["rust/service/server", "rust/storage/engine-runtime", "rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
+default-members = ["rust/service/server"]
 
 [workspace.dependencies]
 binding = { path = "rust/sql/binding" }
