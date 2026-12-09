@@ -14,14 +14,14 @@
 
 use std::iter::Peekable;
 
-use crate::{Error, PhysicalRow, PhysicalTablet, sstable};
+use crate::{Error, PhysicalRow, TabletView, sstable};
 
 pub(crate) struct Rows<'a> {
     streams: Vec<Peekable<sstable::Rows<'a>>>,
     reverse: bool,
 }
 
-impl PhysicalTablet {
+impl TabletView {
     pub(crate) fn table_references(&self) -> Vec<storage_io::BlockObjectRef> {
         self.tables.iter().map(|table| table.reference()).collect()
     }
@@ -97,7 +97,7 @@ pub(crate) struct RangeEstimate {
     pub(crate) split_keys: Vec<Vec<u8>>,
 }
 
-impl PhysicalTablet {
+impl TabletView {
     pub(crate) fn native_estimate(
         &self,
         range: &kv::Range,

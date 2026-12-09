@@ -42,8 +42,11 @@ impl TabletStore {
         }
 
         let committed = snapshot.committed_at(version).map_err(Error::Transaction)?;
-        let read = self.pin_read(source, &committed)?;
-        let sequence = sequence::next_sequence(&read.physical.snapshot, source)?;
+        let (read, metadata) = self.pin_read_with(&committed, || {
+            let pinned = self.pin(source)?;
+            Ok((pinned.view, pinned.snapshot))
+        })?;
+        let sequence = sequence::next_sequence(&metadata, source)?;
         let rows = read.scan(ScanRange {
             lower: Bound::Unbounded,
             upper: Bound::Unbounded,

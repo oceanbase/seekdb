@@ -468,17 +468,15 @@ fn check_sstable_rows(path: &Path) {
     }
     let table = Arc::new(writer.finish().unwrap().unwrap());
     assert!(table.macroblock_count() > 1);
-    store.publish(tablet, &[], &[table], |_| Ok(())).unwrap();
+    store.publish(tablet, &[], &[table], |txn| {
+        let root = TabletRoot { coverage: None, backfill: None };
+        txn.put(&Key::Root.for_tablet(tablet), &root.encode())
+    }).unwrap();
     drop(store);
 
     let store = open();
-    let table = store
-        .snapshot()
-        .unwrap()
-        .tables(tablet)
-        .unwrap()
-        .pop()
-        .unwrap();
+    let pinned = store.pin(tablet).unwrap();
+    let table = &pinned.tables[0];
     let rows = table
         .rows(kv::Range::all(), false)
         .collect::<Result<Vec<_>, _>>()
@@ -502,7 +500,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         FlatWriterConfig,
     };
     use storage_io::{
-        BlockConfig, FileSize, GrowthPolicy, SpaceBudget, HEADER_PAGE_SIZE,
+        BlockConfig, BlockError, FileSize, GrowthPolicy, SpaceBudget, HEADER_PAGE_SIZE,
     };
 
     let tablet = TabletId(812);
@@ -627,7 +625,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         store.publish_group(stale_group, |_| panic!("a stale group changed metadata")),
         Err(sstable_manifest::Error::Stale)
     ));
-    assert_eq!(store.snapshot().unwrap().tables(tablet).unwrap()[0].reference(), reference);
+    assert_eq!(store.pin(tablet).unwrap().tables[0].reference(), reference);
     assert!(matches!(
         store.publish(tablet, &[], &[], |_| panic!(
             "stale writer changed metadata"
@@ -638,12 +636,12 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     drop(kv);
 
     let (kv, store) = open();
-    let pinned = store.snapshot().unwrap();
+    let pinned = store.pin_with_metadata(tablet).unwrap();
     assert_eq!(
-        pinned.metadata().get(&manifest_key).unwrap().as_deref(),
+        pinned.snapshot.get(&manifest_key).unwrap().as_deref(),
         Some(root.as_slice())
     );
-    let table = pinned.tables(tablet).unwrap().pop().unwrap();
+    let table = Arc::clone(&pinned.tables[0]);
     assert_eq!(table.lower_bound(b"k"), Some(0));
     assert_eq!(table.lower_bound(b"k\0"), Some(2));
     assert_eq!(table.lower_bound(b"z"), None);
@@ -667,11 +665,10 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
             txn.delete(&manifest_key).map(drop)
         })
         .unwrap();
-    let removed = store.snapshot().unwrap();
-    assert!(removed.tables(tablet).unwrap().is_empty());
-    assert!(removed.metadata().get(&manifest_key).unwrap().is_none());
+    assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(_))));
+    assert!(kv.get(&manifest_key).unwrap().is_none());
     assert_eq!(
-        pinned.tables(tablet).unwrap()[0]
+        pinned.tables[0]
             .read_macroblock(0)
             .unwrap()
             .open()
@@ -679,22 +676,29 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
             .microblock_count(),
         1
     );
-    drop(removed);
+    let microblock = first_microblock.unwrap();
+    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    replacement.append_microblock(&microblock).unwrap();
+    assert!(matches!(
+        replacement.finish(),
+        Err(sstable::Error::Block(BlockError::Exhausted))
+    ));
     drop(table);
     drop(pinned);
+
+    // The last reader releases the blocks without another metadata commit.
+    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    replacement.append_microblock(&microblock).unwrap();
+    assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
     drop(store);
     drop(kv);
 
     // Restart reconstructs allocations from the committed manifest alone.
     let (_kv, store) = open();
-    assert!(store.snapshot().unwrap().tables(tablet).unwrap().is_empty());
-    let microblock = first_microblock.unwrap();
+    assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(_))));
     let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
-    assert_ne!(
-        replacement.finish().unwrap().unwrap().reference(),
-        reference
-    );
+    assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
 }
 
 fn check_fork_snapshot(engine: &Arc<transaction::Engine>, directory: &Path) {

@@ -305,8 +305,13 @@ impl Store {
         Ok(store)
     }
 
+    /// Report whether an I/O failure has fenced this open store.
+    pub fn check_health(&self) -> Result<()> {
+        self.shared.check()
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
-        self.shared.check()?;
+        self.check_health()?;
         let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
         let root = visible.root;
         Ok(self.pin_root(&mut visible, root))

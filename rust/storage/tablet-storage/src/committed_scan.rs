@@ -15,7 +15,7 @@ use std::{ops::Bound, time::Instant};
 
 use transaction::FrozenTabletData;
 
-use crate::{Error, PhysicalTablet, row_namespace, row_prefix};
+use crate::{Error, TabletView, row_namespace, row_prefix};
 
 #[derive(Default)]
 pub(crate) struct CommittedScan {
@@ -28,7 +28,7 @@ impl CommittedScan {
     /// versions and tombstones against the same budget as visible values.
     pub(crate) fn visit(
         &mut self,
-        physical: &PhysicalTablet,
+        physical: &TabletView,
         version: u64,
         remaining: &mut usize,
         deadline: Instant,

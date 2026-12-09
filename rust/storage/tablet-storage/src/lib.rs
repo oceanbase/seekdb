@@ -136,18 +136,32 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub struct PhysicalTablet {
-    snapshot: kv::Snapshot,
+    snapshot: Arc<kv::Snapshot>,
+    view: Arc<TabletView>,
+}
+
+impl std::ops::Deref for PhysicalTablet {
+    type Target = TabletView;
+
+    fn deref(&self) -> &TabletView {
+        &self.view
+    }
+}
+
+/// One published tablet generation, shared by its active readers.
+pub struct TabletView {
     tables: Vec<Arc<sstable::Sstable>>,
     tablet: TabletId,
     coverage: Option<TabletPublication>,
     history_floor: u64,
     backfill: Option<Backfill>,
     attempt: Option<BackfillAttempt>,
+    major_baseline: Option<u64>,
 }
 
 /// A read pins the physical generation and the matching transaction lease together.
 pub struct TabletRead {
-    physical: PhysicalTablet,
+    physical: Arc<TabletView>,
     overlay: transaction::PhysicalReadLease,
     version: u64,
 }
@@ -748,27 +762,27 @@ impl TabletStore {
         backfill: Option<Backfill>,
     ) -> Result<(), Error> {
         let _guards = self.lock_publishers(tablets.iter().copied())?;
-        let mut write = self.store.begin()?;
-        for &tablet in tablets {
-            let key = Key::Root.for_tablet(tablet);
-            if write.get(&Key::Retired.for_tablet(tablet))?.is_some() {
-                return Err(Error::StaleRoot);
-            }
-            match write.get(&key)? {
-                Some(root) => {
-                    let root = TabletRoot::decode(tablet, &root)?;
-                    if backfill.is_some() && root.backfill.is_none() {
-                        return Err(Error::StaleRoot);
+        self.tables.update_metadata(tablets, |write| {
+            for &tablet in tablets {
+                let key = Key::Root.for_tablet(tablet);
+                if write.get(&Key::Retired.for_tablet(tablet))?.is_some() {
+                    return Err(Error::StaleRoot);
+                }
+                match write.get(&key)? {
+                    Some(root) => {
+                        let root = TabletRoot::decode(tablet, &root)?;
+                        if backfill.is_some() && root.backfill.is_none() {
+                            return Err(Error::StaleRoot);
+                        }
+                    }
+                    None => {
+                        let root = TabletRoot { coverage: None, backfill };
+                        write.put(&key, &root.encode())?;
                     }
                 }
-                None => {
-                    let root = TabletRoot { coverage: None, backfill };
-                    write.put(&key, &root.encode())?;
-                }
             }
-        }
-        write.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Read the published coverage for the requested tablets from one durable view.
@@ -806,57 +820,11 @@ impl TabletStore {
     }
 
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {
-        let snapshot = self.tables.snapshot()?;
-        Self::pin_root(&snapshot, tablet)
+        self.tables.pin_with_metadata(tablet)
     }
 
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
-        let snapshot = self.tables.snapshot()?;
-        snapshot.metadata()
-            .scan(Key::Root.range())?
-            .map(|record| {
-                let (key, _) = record?;
-                let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
-                Self::pin_root(&snapshot, tablet)
-            })
-            .collect()
-    }
-
-    fn pin_root(
-        manifest: &sstable_manifest::Snapshot,
-        tablet: TabletId,
-    ) -> Result<PhysicalTablet, Error> {
-        let snapshot = manifest.metadata().pin_same_root()?;
-        let root = snapshot.get(&Key::Root.for_tablet(tablet))?.ok_or(Error::UnregisteredTablet(tablet))?;
-        let tables = manifest.tables(tablet)?;
-        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
-        let history_floor = history::read_floor(&snapshot, tablet)?;
-        if history_floor > coverage.map_or(0, |root| root.through) {
-            return Err(Error::Corrupt);
-        }
-        if backfill.is_some_and(|state| !state.matches_root(coverage, history_floor)) {
-            return Err(Error::Corrupt);
-        }
-        let attempt = if let Some(Backfill::Pending(source)) = backfill {
-            snapshot.get(&Key::BackfillAttempt.for_tablet(tablet))?.map(|bytes| {
-                let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
-                if !rest.is_empty() || attempt.tablet != tablet || attempt.source != source {
-                    return Err(Error::Corrupt);
-                }
-                Ok(attempt)
-            }).transpose()?
-        } else {
-            None
-        };
-        Ok(PhysicalTablet {
-            snapshot,
-            tables,
-            tablet,
-            coverage,
-            history_floor,
-            backfill,
-            attempt,
-        })
+        self.tables.pin_all()
     }
 
     /// Probe committed storage and pass the same physical coverage to the
@@ -916,24 +884,34 @@ impl TabletStore {
         tablet: TabletId,
         snapshot: &transaction::Snapshot,
     ) -> Result<TabletRead, Error> {
-        let mut physical = self.pin(tablet)?;
+        self.pin_read_with(snapshot, || Ok((self.tables.pin(tablet)?, ())))
+            .map(|(read, ())| read)
+    }
+
+    fn pin_read_with<T>(
+        &self,
+        snapshot: &transaction::Snapshot,
+        mut pin: impl FnMut() -> Result<(Arc<TabletView>, T), Error>,
+    ) -> Result<(TabletRead, T), Error> {
+        let (mut physical, mut metadata) = pin()?;
         loop {
             match physical.pin_overlay(snapshot) {
                 Ok(overlay) => {
-                    return Ok(TabletRead {
+                    return Ok((TabletRead {
                         physical,
                         overlay,
                         version: snapshot.version(),
-                    });
+                    }, metadata));
                 }
                 Err(Error::Transaction(transaction::Error::PhysicalMergeRequired)) => {
-                    let current = self.pin(tablet)?;
+                    let (current, current_metadata) = pin()?;
                     if current.coverage == physical.coverage {
                         return Err(Error::Transaction(
                             transaction::Error::PhysicalMergeRequired,
                         ));
                     }
                     physical = current;
+                    metadata = current_metadata;
                 }
                 Err(error) => return Err(error),
             }
@@ -941,7 +919,53 @@ impl TabletStore {
     }
 }
 
-impl PhysicalTablet {
+impl TabletView {
+    fn load(
+        tablet: TabletId,
+        tables: Vec<Arc<sstable::Sstable>>,
+        mut get: impl FnMut(&[u8]) -> kv::Result<Option<Vec<u8>>>,
+    ) -> Result<Option<Self>, Error> {
+        let Some(root) = get(&Key::Root.for_tablet(tablet))? else {
+            return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };
+        };
+        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
+        let history_floor = history::decode_floor(get(&Key::HistoryFloor.for_tablet(tablet))?)?;
+        if history_floor > coverage.map_or(0, |root| root.through) {
+            return Err(Error::Corrupt);
+        }
+        if backfill.is_some_and(|state| !state.matches_root(coverage, history_floor)) {
+            return Err(Error::Corrupt);
+        }
+        let attempt = if let Some(Backfill::Pending(source)) = backfill {
+            get(&Key::BackfillAttempt.for_tablet(tablet))?.map(|bytes| {
+                let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
+                if !rest.is_empty() || attempt.tablet != tablet || attempt.source != source {
+                    return Err(Error::Corrupt);
+                }
+                Ok(attempt)
+            }).transpose()?
+        } else {
+            None
+        };
+        let major_baseline = get(&Key::MajorBaseline.for_tablet(tablet))?.map(|value| {
+            let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
+            let version = u64::from_be_bytes(bytes);
+            if version == 0 || version > coverage.map_or(0, |root| root.through) {
+                return Err(Error::Corrupt);
+            }
+            Ok(version)
+        }).transpose()?;
+        Ok(Some(Self {
+            tables,
+            tablet,
+            coverage,
+            history_floor,
+            backfill,
+            attempt,
+            major_baseline,
+        }))
+    }
+
     pub fn id(&self) -> TabletId {
         self.tablet
     }

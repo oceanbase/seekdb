@@ -16,8 +16,8 @@ use transaction::{Reader, TabletId};
 
 use crate::{Error, TabletStore, metadata::Key};
 
-pub(crate) fn read_floor(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
-    snapshot.get(&Key::HistoryFloor.for_tablet(tablet))?.map_or(Ok(0), |value| {
+pub(crate) fn decode_floor(value: Option<Vec<u8>>) -> Result<u64, Error> {
+    value.map_or(Ok(0), |value| {
         let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
         Ok(u64::from_be_bytes(bytes))
     })
@@ -79,25 +79,32 @@ impl TabletStore {
         let _guard = self.lock_publisher(tablet)?;
         let tombstone = Key::Retired.for_tablet(tablet);
         let root_key = Key::Root.for_tablet(tablet);
-        let pinned = self.tables.snapshot()?;
-        let references = pinned.tables(tablet)?;
-        if !references.is_empty() {
-            let expected = references.iter().map(|table| table.reference()).collect::<Vec<_>>();
+        let expected = match self.tables.pin(tablet) {
+            Ok(view) => view.table_references(),
+            Err(Error::UnregisteredTablet(_)) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        if !expected.is_empty() {
             self.tables.publish(tablet, &expected, &[], |write| {
                 write.delete(&root_key)?;
                 write.put(&tombstone, &[])
             })?;
             return Ok(false);
         }
-        drop(pinned);
-        let mut write = self.store.begin()?;
-        if write.get(&tombstone)?.is_none() {
-            if !write.delete(&root_key)? {
-                return Ok(true);
+        let mut already_removed = false;
+        self.tables.update_metadata(&[tablet], |write| {
+            if write.get(&tombstone)?.is_none() {
+                if write.delete(&root_key)? {
+                    write.put(&tombstone, &[])?;
+                } else {
+                    already_removed = true;
+                }
             }
-            write.put(&tombstone, &[])?;
+            Ok(())
+        })?;
+        if already_removed {
+            return Ok(true);
         }
-        write.commit()?;
 
         let snapshot = self.store.snapshot()?;
         let range = kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));

@@ -39,8 +39,7 @@ pub struct IndexCheck {
 }
 
 pub struct IndexVerification {
-    snapshot: crate::sstable_manifest::Snapshot,
-    tablets: [Vec<TabletId>; 2],
+    tablets: [Vec<std::sync::Arc<crate::TabletView>>; 2],
     columns: Vec<IndexColumn>,
     version: u64,
     digests: [RowDigest; 2],
@@ -64,17 +63,15 @@ impl TabletStore {
         {
             return Err(Error::InvalidExport);
         }
-        let snapshot = self.tables.snapshot()?;
-        for &tablet in data_tablets.iter().chain(&index_tablets) {
-            let physical = Self::pin_root(&snapshot, tablet)?;
+        let tablets = self.tables.pin_groups([data_tablets, index_tablets])?;
+        for physical in tablets.iter().flatten() {
             if physical.coverage().is_none_or(|root| root.through < version) {
                 return Err(Error::CutoffPending);
             }
             physical.check_history(version)?;
         }
         Ok(IndexVerification {
-            snapshot,
-            tablets: [data_tablets, index_tablets],
+            tablets,
             columns,
             version,
             digests: [RowDigest::default(); 2],
@@ -98,10 +95,9 @@ impl IndexVerification {
             if remaining == 0 || Instant::now() >= deadline {
                 return Ok(None);
             }
-            let tablet = self.tablets[self.side][self.tablet];
+            let physical = &self.tablets[self.side][self.tablet];
             let digest = &mut self.digests[self.side];
-            let physical = TabletStore::pin_root(&self.snapshot, tablet)?;
-            if self.scan.visit(&physical, self.version, &mut remaining, deadline, |row| {
+            if self.scan.visit(physical, self.version, &mut remaining, deadline, |row| {
                 digest.hash = digest.hash.wrapping_add(hash_row(row, &self.columns)?);
                 digest.rows = digest.rows.checked_add(1).ok_or(Error::Corrupt)?;
                 Ok(())

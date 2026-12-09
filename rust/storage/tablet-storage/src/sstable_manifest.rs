@@ -14,9 +14,9 @@
 
 //! Durable selection and lifetime of the SSTables referenced by tablet metadata.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use storage_io::{
     BlockConfig, BlockError, BlockFile, BlockObjectRef, GrowthPolicy, SpaceBudget,
@@ -24,7 +24,7 @@ use storage_io::{
 };
 use transaction::TabletId;
 
-use crate::{metadata::Key, sstable};
+use crate::{metadata::Key, sstable, PhysicalTablet, TabletView};
 
 const REFERENCE_SIZE: usize = 24;
 
@@ -57,24 +57,19 @@ impl From<BlockError> for Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
-type Identity = (u64, u64);
-type Tables = HashMap<Identity, Arc<sstable::Sstable>>;
+type Views = BTreeMap<TabletId, Arc<TabletView>>;
+type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 
 pub struct Store {
     metadata: kv::Store,
     data: BlockFile,
-    state: Mutex<State>,
+    state: RwLock<State>,
 }
 
 struct State {
-    tables: Arc<Tables>,
-    fenced: bool,
-}
-
-/// Keeps the exact metadata generation and every table it can name alive.
-pub struct Snapshot {
-    metadata: kv::Snapshot,
-    tables: Arc<Tables>,
+    views: Views,
+    // Keep both generations alive when the result of a metadata commit is unknown.
+    uncertain: Option<ViewChanges>,
 }
 
 impl Store {
@@ -84,7 +79,16 @@ impl Store {
         config: BlockConfig,
         budget: SpaceBudget,
     ) -> Result<Self> {
-        let references = reachable(&metadata.snapshot()?)?;
+        let snapshot = metadata.snapshot()?;
+        let mut references = BTreeMap::new();
+        for entry in snapshot.scan(Key::Manifest.range())? {
+            let (key, value) = entry?;
+            let tablet = Key::Manifest.tablet(&key).ok_or(Error::Corrupt)?;
+            if tablet.0 == 0 {
+                return Err(Error::Corrupt);
+            }
+            references.insert(tablet, decode(Some(&value))?);
+        }
         let mut file = if references.is_empty() {
             UnmarkedBlockFile::open(
                 path,
@@ -96,20 +100,33 @@ impl Store {
         } else {
             UnmarkedBlockFile::open_existing(path, config)?
         };
-        let mut tables = Tables::new();
-        for (id, (tablet, reference)) in references {
-            tables.insert(
-                id,
-                Arc::new(sstable::Sstable::recover(&mut file, tablet, reference)?),
-            );
+        let mut views = Views::new();
+        for entry in snapshot.scan(Key::Root.range())? {
+            let (key, _) = entry?;
+            let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
+            let tables = references
+                .remove(&tablet)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|reference| {
+                    Ok(Arc::new(sstable::Sstable::recover(
+                        &mut file, tablet, reference,
+                    )?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let view = load_view(tablet, tables, |key| snapshot.get(key))?.ok_or(Error::Corrupt)?;
+            views.insert(tablet, view);
+        }
+        if !references.is_empty() {
+            return Err(Error::Corrupt);
         }
         let data = file.finish_marking()?;
         Ok(Self {
             metadata,
             data,
-            state: Mutex::new(State {
-                tables: Arc::new(tables),
-                fenced: false,
+            state: RwLock::new(State {
+                views,
+                uncertain: None,
             }),
         })
     }
@@ -121,10 +138,7 @@ impl Store {
         growth: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<sstable::Writer<'_>> {
-        let state = self.state.lock().map_err(|_| Error::Fenced)?;
-        if state.fenced {
-            return Err(Error::Fenced);
-        }
+        let _state = self.read_state()?;
         Ok(sstable::Writer::new(
             &self.data,
             tablet,
@@ -134,15 +148,89 @@ impl Store {
         )?)
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot> {
-        let state = self.state.lock().map_err(|_| Error::Fenced)?;
-        if state.fenced {
+    fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
+        let state = self.state.read().map_err(|_| Error::Fenced)?;
+        if state.uncertain.is_some() {
             return Err(Error::Fenced);
         }
-        Ok(Snapshot {
-            metadata: self.metadata.snapshot()?,
-            tables: Arc::clone(&state.tables),
+        // KV writes for sequence and statistics can fail outside a tablet publication.
+        self.metadata.check_health()?;
+        Ok(state)
+    }
+
+    pub(crate) fn pin(
+        &self,
+        tablet: TabletId,
+    ) -> std::result::Result<Arc<TabletView>, crate::Error> {
+        self.read_state()?.pin(tablet)
+    }
+
+    pub(crate) fn pin_with_metadata(
+        &self,
+        tablet: TabletId,
+    ) -> std::result::Result<PhysicalTablet, crate::Error> {
+        let state = self.read_state()?;
+        Ok(PhysicalTablet {
+            view: state.pin(tablet)?,
+            snapshot: Arc::new(self.metadata.snapshot()?),
         })
+    }
+
+    pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, crate::Error> {
+        let state = self.read_state()?;
+        let snapshot = Arc::new(self.metadata.snapshot()?);
+        Ok(state
+            .views
+            .values()
+            .map(|view| PhysicalTablet {
+                view: Arc::clone(view),
+                snapshot: Arc::clone(&snapshot),
+            })
+            .collect())
+    }
+
+    pub(crate) fn pin_groups(
+        &self,
+        [data, index]: [Vec<TabletId>; 2],
+    ) -> std::result::Result<[Vec<Arc<TabletView>>; 2], crate::Error> {
+        let state = self.read_state()?;
+        let pin = |tablets: Vec<TabletId>| {
+            tablets
+                .into_iter()
+                .map(|tablet| state.pin(tablet))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        };
+        Ok([pin(data)?, pin(index)?])
+    }
+
+    pub(crate) fn update_metadata(
+        &self,
+        tablets: &[TabletId],
+        update: impl FnOnce(&mut kv::Transaction<'_>) -> std::result::Result<(), crate::Error>,
+    ) -> std::result::Result<(), crate::Error> {
+        let mut state = self.write_state()?;
+        let mut txn = self.metadata.begin()?;
+        update(&mut txn)?;
+        let changes = tablets
+            .iter()
+            .map(|&tablet| {
+                let tables = state
+                    .views
+                    .get(&tablet)
+                    .map_or_else(Vec::new, |view| view.tables.clone());
+                Ok((tablet, load_view(tablet, tables, |key| txn.get(key))?))
+            })
+            .collect::<Result<_>>()?;
+        state.commit(txn, changes)?;
+        Ok(())
+    }
+
+    fn write_state(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
+        let state = self.state.write().map_err(|_| Error::Fenced)?;
+        if state.uncertain.is_some() {
+            return Err(Error::Fenced);
+        }
+        Ok(state)
     }
 
     /// Select already durable tables together with associated tablet metadata.
@@ -164,15 +252,11 @@ impl Store {
         >,
         update_metadata: impl FnOnce(&mut kv::Transaction<'_>) -> kv::Result<()>,
     ) -> Result<()> {
-        let mut state = self.state.lock().map_err(|_| Error::Fenced)?;
-        if state.fenced {
-            return Err(Error::Fenced);
-        }
-        let mut tablets = HashSet::new();
-        let mut candidates = (*state.tables).clone();
+        let mut state = self.write_state()?;
+        let mut changed = BTreeMap::new();
         let mut txn = self.metadata.begin()?;
         for (tablet, expected, tables) in replacements {
-            if tablet.0 == 0 || !tablets.insert(tablet.0) {
+            if tablet.0 == 0 || changed.insert(tablet, tables).is_some() {
                 return Err(Error::Corrupt);
             }
             let mut replacement = Vec::new();
@@ -186,7 +270,6 @@ impl Store {
                     return Err(Error::Corrupt);
                 }
                 replacement.extend_from_slice(&reference.encode());
-                candidates.insert(identity(reference), Arc::clone(table));
             }
             let key = Key::Manifest.for_tablet(tablet);
             let old = txn.get(&key)?;
@@ -200,62 +283,57 @@ impl Store {
             }
         }
         update_metadata(&mut txn)?;
-        state.tables = Arc::new(candidates);
+        let changes = changed
+            .into_iter()
+            .map(|(tablet, tables)| {
+                Ok((
+                    tablet,
+                    load_view(tablet, tables.to_vec(), |key| txn.get(key))?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        state.commit(txn, changes)
+    }
+}
+
+impl State {
+    fn pin(&self, tablet: TabletId) -> std::result::Result<Arc<TabletView>, crate::Error> {
+        self.views
+            .get(&tablet)
+            .cloned()
+            .ok_or(crate::Error::UnregisteredTablet(tablet))
+    }
+
+    fn commit(&mut self, txn: kv::Transaction<'_>, changes: ViewChanges) -> Result<()> {
         if let Err(error) = txn.commit() {
-            state.fenced = true;
+            self.uncertain = Some(changes);
             return Err(Error::CommitUnknown(Box::new(error.into())));
         }
-        if let Err(error) = self.refresh(&mut state) {
-            state.fenced = true;
-            return Err(Error::CommitUnknown(Box::new(error)));
-        }
-        Ok(())
-    }
-
-    fn refresh(&self, state: &mut State) -> Result<()> {
-        let references = reachable(&self.metadata.snapshot()?)?;
-        let mut selected = Tables::new();
-        for (id, (tablet, reference)) in references {
-            selected.insert(id, Arc::clone(find(&state.tables, tablet, reference)?));
-        }
-        state.tables = Arc::new(selected);
-        Ok(())
-    }
-}
-
-impl Snapshot {
-    pub fn metadata(&self) -> &kv::Snapshot {
-        &self.metadata
-    }
-
-    pub fn tables(&self, tablet: TabletId) -> Result<Vec<Arc<sstable::Sstable>>> {
-        let bytes = self.metadata.get(&Key::Manifest.for_tablet(tablet))?;
-        decode(bytes.as_deref())?
-            .into_iter()
-            .map(|reference| find(&self.tables, tablet, reference).map(Arc::clone))
-            .collect()
-    }
-}
-
-fn reachable(snapshot: &kv::Snapshot) -> Result<HashMap<Identity, (TabletId, BlockObjectRef)>> {
-    let mut tables = HashMap::new();
-    for record in snapshot.scan(Key::Manifest.range())? {
-        let (key, bytes) = record?;
-        let tablet = Key::Manifest.tablet(&key).ok_or(Error::Corrupt)?;
-        if tablet.0 == 0 {
-            return Err(Error::Corrupt);
-        }
-        for reference in decode(Some(&bytes))? {
-            let owner = (tablet, reference);
-            if tables
-                .insert(identity(reference), owner)
-                .is_some_and(|previous| previous != owner)
-            {
-                return Err(Error::Corrupt);
+        for (tablet, view) in changes {
+            match view {
+                Some(view) => {
+                    self.views.insert(tablet, view);
+                }
+                None => {
+                    self.views.remove(&tablet);
+                }
             }
         }
+        Ok(())
     }
-    Ok(tables)
+}
+
+fn load_view(
+    tablet: TabletId,
+    tables: Vec<Arc<sstable::Sstable>>,
+    get: impl FnMut(&[u8]) -> kv::Result<Option<Vec<u8>>>,
+) -> Result<Option<Arc<TabletView>>> {
+    TabletView::load(tablet, tables, get)
+        .map(|view| view.map(Arc::new))
+        .map_err(|error| match error {
+            crate::Error::Store(error) => Error::Metadata(error),
+            _ => Error::Corrupt,
+        })
 }
 
 fn decode(bytes: Option<&[u8]>) -> Result<Vec<BlockObjectRef>> {
@@ -278,17 +356,6 @@ fn decode(bytes: Option<&[u8]>) -> Result<Vec<BlockObjectRef>> {
         .collect()
 }
 
-fn identity(reference: BlockObjectRef) -> Identity {
+fn identity(reference: BlockObjectRef) -> (u64, u64) {
     (reference.first.index(), reference.first.generation())
-}
-
-fn find(
-    tables: &Tables,
-    tablet: TabletId,
-    reference: BlockObjectRef,
-) -> Result<&Arc<sstable::Sstable>> {
-    tables
-        .get(&identity(reference))
-        .filter(|table| table.tablet() == tablet && table.reference() == reference)
-        .ok_or(Error::Corrupt)
 }

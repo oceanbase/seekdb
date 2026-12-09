@@ -100,16 +100,9 @@ pub struct TabletRestorePoint {
 }
 
 
-impl PhysicalTablet {
+impl crate::TabletView {
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
-        self.snapshot.get(&Key::MajorBaseline.for_tablet(self.tablet))?.map(|value| {
-            let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
-            let version = u64::from_be_bytes(bytes);
-            if version == 0 || version > self.published_through() {
-                return Err(Error::Corrupt);
-            }
-            Ok(version)
-        }).transpose()
+        Ok(self.major_baseline)
     }
 
     /// Read the row at the installed major baseline, even after the normal
@@ -147,10 +140,10 @@ impl TabletStore {
             return Err(Error::CutoffPending);
         }
         physical.check_history(version)?;
-        let mut write = self.store.begin()?;
-        write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
-        write.commit()?;
-        Ok(())
+        self.tables.update_metadata(&[tablet], |write| {
+            write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
+            Ok(())
+        })
     }
 
     /// Freeze and atomically publish applied versions for one tablet.
@@ -251,7 +244,7 @@ impl TabletStore {
                 })?;
             }
             if let Some(table) = writer.finish()? {
-                let mut tables = old.tables;
+                let mut tables = old.tables.clone();
                 tables.push(Arc::new(table));
                 self.tables.publish(tablet, &expected, &tables, |_| Ok(()))?;
             }
@@ -332,7 +325,7 @@ impl TabletStore {
             writer.append(&prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?)?;
         }
         let expected = old.table_references();
-        let mut tables = old.tables;
+        let mut tables = old.tables.clone();
         if let Some(table) = writer.finish()? {
             tables.push(Arc::new(table));
         }
@@ -491,7 +484,7 @@ impl TabletStore {
         }
         let expected = old.table_references();
         let root = TabletRoot { coverage: Some(coverage), backfill: old.backfill }.encode();
-        let mut tables = old.tables;
+        let mut tables = old.tables.clone();
         if let Some(table) = writer.finish()? {
             tables.push(Arc::new(table));
         }
