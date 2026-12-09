@@ -81,7 +81,7 @@ impl Cursor for ReadCursor<'_> {
 impl From<ReadInterruption> for ExecutionError {
     fn from(interruption: ReadInterruption) -> Self {
         match interruption {
-            ReadInterruption::Cancelled => Self::Engine(crate::native_connection::QUERY_INTERRUPTED),
+            ReadInterruption::Cancelled | ReadInterruption::Disconnected => Self::Engine(crate::native_connection::QUERY_INTERRUPTED),
             ReadInterruption::TimedOut => Self::Engine(-4012),
             ReadInterruption::TransactionTimedOut => Self::Engine(-6210),
         }
@@ -195,12 +195,12 @@ impl Statement<'_, '_> {
         let started = std::time::Instant::now();
         let expires = point_adapter::statement(&mut self.inner).deadline_micros();
         if expires >= deadline.timestamp {
-            return ReadControl::new(deadline.instant, closed);
+            return ReadControl::new(deadline.instant, None).with_disconnect(closed);
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |now| now.as_micros() as i64);
         let remaining = std::time::Duration::from_micros(expires.saturating_sub(now).max(0) as u64);
-        ReadControl::transaction_deadline(deadline.instant.min(started + remaining), closed)
+        ReadControl::transaction_deadline(deadline.instant.min(started + remaining), None).with_disconnect(closed)
     }
 }
 

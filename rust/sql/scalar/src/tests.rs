@@ -16,6 +16,40 @@ use super::*;
 
 type Node = PhysicalExprKind<usize>;
 
+#[test]
+fn membership_stops_on_cancellation_and_disconnect() {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let member = PhysicalExpr::input(InputSlot(1));
+    let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
+        input: PhysicalExpr::input(InputSlot(0)), members: vec![member; 200],
+        collation: None, fixed_scales: Vec::new(), negated: false,
+    }).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let disconnected = AtomicBool::new(false);
+    let control = ExecutionControl::new(Instant::now() + Duration::from_secs(1), false, Some(&cancelled))
+        .with_disconnect(Some(&disconnected));
+    for (signal, reason) in [(&cancelled, ExecutionInterruption::Cancelled), (&disconnected, ExecutionInterruption::Disconnected)] {
+        let reads = Cell::new(0);
+        let eval = EvalContext { control, ..EvalContext::default() };
+        let result = expression.evaluate_with_input(|slot| {
+            if slot.0 == 0 {
+                return Ok(Value::Signed(1));
+            }
+            reads.set(reads.get() + 1);
+            if reads.get() == 12 {
+                signal.store(true, Ordering::Release);
+            }
+            Ok(Value::Signed(2))
+        }, &[], eval);
+        assert_eq!(result, Err(Error::Interrupted(reason)));
+        assert!((12..200).contains(&reads.get()));
+        signal.store(false, Ordering::Release);
+    }
+}
+
 fn prepare_expressions(nodes: Vec<Node>) -> Result<Vec<Arc<PhysicalExpr>>, Error> {
     let mut expressions = Vec::<Arc<PhysicalExpr>>::with_capacity(nodes.len());
     for node in nodes {

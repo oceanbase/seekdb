@@ -23,6 +23,8 @@ use row_data::TemporalInputs;
 use sql_types::collation;
 
 mod enumset;
+mod control;
+pub use control::{ExecutionControl, ExecutionInterruption};
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
@@ -43,6 +45,7 @@ pub struct EvalContext<'a> {
     pub statement_timestamp: Option<i64>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
+    pub control: ExecutionControl<'a>,
 }
 
 pub enum Warning<'a> {
@@ -50,6 +53,13 @@ pub enum Warning<'a> {
 }
 
 impl<'a> EvalContext<'a> {
+    pub fn check_iteration(self, index: usize) -> Result<(), Error> {
+        if index.is_multiple_of(64) {
+            self.control.check().map_err(Error::Interrupted)?;
+        }
+        Ok(())
+    }
+
     fn temporal(self) -> TemporalInputs<'a> {
         TemporalInputs {
             time_zone: self.time_zone,
@@ -188,6 +198,7 @@ pub enum Error {
     ValueTooLong,
     DataTruncated,
     SubqueryCardinality,
+    Interrupted(ExecutionInterruption),
     NegationOverflow,
     NumericFunctionOverflow,
     BitDivisionOutOfRange,
@@ -1435,7 +1446,8 @@ impl PhysicalExpr {
                 let conjunction = matches!(kind, PhysicalExprKind::And(_));
                 let decisive = Truth::from(!conjunction);
                 let mut unknown = false;
-                for id in children {
+                for (index, id) in children.iter().enumerate() {
+                    context.check_iteration(index)?;
                     match operand(id)?.as_ref().truth()? {
                         value if value == decisive => return Ok(value.into()),
                         Truth::Unknown => unknown = true,
@@ -1451,7 +1463,8 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Xor(children) => {
                 let mut parity = false;
-                for id in children {
+                for (index, id) in children.iter().enumerate() {
+                    context.check_iteration(index)?;
                     match operand(id)?.as_ref().truth()? {
                         Truth::Unknown => return Ok(Value::Null),
                         Truth::True => parity = !parity,
@@ -1500,6 +1513,7 @@ impl PhysicalExpr {
                 }
                 let mut contains_null = false;
                 for (index, id) in members.iter().enumerate() {
+                    context.check_iteration(index)?;
                     let member = operand(id)?;
                     let member = member.as_ref();
                     if member.is_null() {
@@ -1513,7 +1527,8 @@ impl PhysicalExpr {
                 Ok(if contains_null { Truth::Unknown } else { Truth::from(*negated) }.into())
             }
             PhysicalExprKind::FirstNonNull { inputs, text_type } => {
-                for id in inputs {
+                for (index, id) in inputs.iter().enumerate() {
+                    context.check_iteration(index)?;
                     let mut value = child(id)?;
                     if !value.is_null() {
                         if let (Value::Text(_, actual), Some(text_type)) = (&mut value, text_type) {
@@ -1545,7 +1560,16 @@ impl PhysicalExpr {
                     ValueRef::Null => return Ok(Value::Null),
                     ValueRef::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
                         match text.collation {
-                            SqlCollation::Native(_) => utf8_character_widths(bytes).count(),
+                            SqlCollation::Native(_) => {
+                                let mut count = 0;
+                                for _ in utf8_character_widths(bytes) {
+                                    if count % 1024 == 0 {
+                                        context.control.check().map_err(Error::Interrupted)?;
+                                    }
+                                    count += 1;
+                                }
+                                count
+                            }
                             SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                         },
                     ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => bytes.len(),
@@ -1602,7 +1626,8 @@ impl PhysicalExpr {
                 let mut bytes = Vec::new();
                 let mut length = 0_usize;
                 let mut null = false;
-                for id in inputs {
+                for (index, id) in inputs.iter().enumerate() {
+                    context.check_iteration(index)?;
                     let value = child(id)?;
                     let input = match &value {
                         Value::Null => {
@@ -1787,6 +1812,7 @@ impl PhysicalExpr {
                     arms.as_slice()
                 };
                 for (index, (condition, value)) in candidates.iter().enumerate() {
+                    context.check_iteration(index)?;
                     let condition = operand(condition)?;
                     let condition = condition.as_ref();
                     let matches = match &selector {

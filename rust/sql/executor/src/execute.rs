@@ -93,7 +93,8 @@ impl RowPipeline<'_> {
                 }
                 RowStep::Projection(Projection::Expressions(expressions), _) => {
                     let mut values: Vec<Value> = Vec::with_capacity(expressions.len());
-                    for expression in expressions {
+                    for (index, expression) in expressions.iter().enumerate() {
+                        self.eval.check_iteration(index)?;
                         let value = match expression {
                             ProjectedExpr::Evaluate(program) => row.evaluate(program, self.parameters, self.eval)?,
                             ProjectedExpr::Reuse(slot) => values.get(*slot).cloned().ok_or(scalar::Error::InvalidRow)?,
@@ -205,7 +206,11 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
 
     pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<Value>>>, E> {
         let Some(root) = &mut self.root else { return Ok(None) };
-        let result = self.control.check().map_err(E::from).and_then(|()| root.next_batch(max_rows));
+        let result = self.control.check().map_err(E::from).and_then(|()| {
+            let batch = root.next_batch(max_rows)?;
+            self.control.check()?;
+            Ok(batch)
+        });
         if !matches!(result, Ok(Some(_))) {
             self.root = None;
         }
@@ -225,6 +230,7 @@ pub fn execute<R: StatementReader>(
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
     let memory = MemoryBudget::new(control.memory_limit());
+    let eval = EvalContext { control: control.execution(), ..eval };
     instantiate(plan, parameters, reader, control, eval, &memory, &mut |root| {
         consume(QueryBatches { layout, root: Some(&mut &mut *root), control })
     })

@@ -685,6 +685,7 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
         Error::StringTooLong | Error::ValueTooLong => -5167,
         Error::SubqueryCardinality => -5153,
         Error::DivisionByZero => -4078,
+        Error::Interrupted(reason) => return reason.into(),
         Error::TypeMismatch | Error::ProgramLimit => -4007,
         _ => -4016,
     })

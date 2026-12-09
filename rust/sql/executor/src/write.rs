@@ -55,6 +55,7 @@ pub fn execute_write<W: StatementWriter>(
     control: ReadControl<'_>,
 ) -> Result<(u64, u64), W::Error> {
     control.check()?;
+    let eval = EvalContext { control: control.execution(), ..eval };
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;

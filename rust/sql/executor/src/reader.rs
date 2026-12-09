@@ -17,34 +17,36 @@
 use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{Row, RowLayout, Value};
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_LIMIT};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadInterruption {
-    Cancelled,
-    TimedOut,
-    TransactionTimedOut,
-}
+pub use scalar::ExecutionInterruption as ReadInterruption;
 
 /// Execution-local limits shared by the SQL worker and any partition workers.
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
 pub struct ReadControl<'a> {
-    deadline: Option<(Instant, ReadInterruption)>,
-    cancelled: Option<&'a AtomicBool>,
+    execution: scalar::ExecutionControl<'a>,
     memory_limit: Option<usize>,
 }
 
 impl<'a> ReadControl<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { deadline: Some((deadline, ReadInterruption::TimedOut)), cancelled, memory_limit: None }
+        Self { execution: scalar::ExecutionControl::new(deadline, false, cancelled), memory_limit: None }
     }
 
     pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { deadline: Some((deadline, ReadInterruption::TransactionTimedOut)), cancelled, memory_limit: None }
+        Self { execution: scalar::ExecutionControl::new(deadline, true, cancelled), memory_limit: None }
+    }
+
+    pub fn with_disconnect(self, disconnected: Option<&'a AtomicBool>) -> Self {
+        Self { execution: self.execution.with_disconnect(disconnected), ..self }
+    }
+
+    pub(crate) fn execution(self) -> scalar::ExecutionControl<'a> {
+        self.execution
     }
 
     pub fn with_memory_limit(self, bytes: usize) -> Self {
@@ -56,17 +58,11 @@ impl<'a> ReadControl<'a> {
     }
 
     pub fn deadline(self) -> Option<Instant> {
-        self.deadline.map(|(deadline, _)| deadline)
+        self.execution.deadline()
     }
 
     pub(crate) fn check(self) -> Result<(), ReadInterruption> {
-        if self.cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            Err(ReadInterruption::Cancelled)
-        } else if let Some((_, error)) = self.deadline.filter(|(deadline, _)| Instant::now() >= *deadline) {
-            Err(error)
-        } else {
-            Ok(())
-        }
+        self.execution.check()
     }
 }
 
