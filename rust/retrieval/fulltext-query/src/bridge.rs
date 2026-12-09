@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{compile_query, ScoreProgram};
+use crate::ScoreProgram;
 
 #[cxx::bridge(namespace = "oceanbase::sql::fulltext")]
 pub(crate) mod ffi {
@@ -28,5 +28,15 @@ pub(crate) mod ffi {
         fn compile_query(input: &[u8]) -> CompiledQuery;
         fn bind_slots(self: &mut ScoreProgram, slot_by_term: &[usize]) -> bool;
         fn evaluate(self: &ScoreProgram, relevance: &[f64], result: &mut f64) -> bool;
+    }
+}
+
+fn compile_query(input: &[u8]) -> ffi::CompiledQuery {
+    let query = crate::compile_query(input);
+    ffi::CompiledQuery {
+        terms: query.terms,
+        program: Box::new(query.program),
+        duplicates: query.duplicates,
+        valid: query.valid,
     }
 }

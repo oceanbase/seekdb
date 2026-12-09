@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-sql-engine = { workspace = true }
+sql-engine = { workspace = true, features = ["cxx"] }
 fulltext = { workspace = true }
 transactions = { workspace = true }
 catalog = { workspace = true }

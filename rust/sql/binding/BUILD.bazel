@@ -10,6 +10,7 @@ exports_files(
 
 rust_library(
     name = "binding",
+    crate_features = ["cxx"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
@@ -18,7 +19,6 @@ rust_library(
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/sql/bound-statement:bound_statement",
         "//rust/libraries/json",
-        "//rust/runtime/logger",
         "//rust/sql/parser:parser",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",

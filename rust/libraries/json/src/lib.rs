@@ -17,6 +17,7 @@
 //! and database capabilities are used synchronously; text errors use byte offsets.
 
 pub mod binary;
+#[cfg(feature = "cxx")]
 mod bridge;
 pub mod compare;
 pub mod construction;

@@ -387,7 +387,11 @@ pub enum LoadHintWarning {
     Unused(NodeKind),
 }
 
-pub fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> BoundLoadHints<'_> {
+pub fn bind_load_hints(
+    nodes: &[Node],
+    maximum_timeout: i64,
+    validate_log_level: impl Fn(&[u8]) -> Result<(), i32>,
+) -> BoundLoadHints<'_> {
     use parser::LoadHint;
     let mut hints = BoundLoadHints::default();
     for node in nodes {
@@ -399,7 +403,7 @@ pub fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> BoundLoadHints<'
                 hints.timeout = value.min(maximum_timeout);
             }
             LoadHint::LogLevel(level) if !level.eq_ignore_ascii_case(b"disabled") => {
-                match logger::validate_settings(level) {
+                match validate_log_level(level) {
                     Ok(()) => hints.log_level = Some(level),
                     Err(code) => hints.warnings.push(LoadHintWarning::InvalidLogLevel(code)),
                 }

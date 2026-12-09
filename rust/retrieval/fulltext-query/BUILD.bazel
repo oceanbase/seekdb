@@ -7,6 +7,7 @@ exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
     name = "fulltext_query",
+    crate_features = ["cxx"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),

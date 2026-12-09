@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::mutation::sql::{OwnedEditor, SqlOperation};
+#[cfg(feature = "cxx")]
 use crate::bridge::{ffi, parse_binary as parse_bridge_binary};
 use crate::{binary, Query, SearchOptions};
 use crate::{
@@ -338,6 +339,7 @@ fn error_offsets_are_bytes() {
     assert_eq!(error.byte_offset, input.len() - 1);
 }
 
+#[cfg(feature = "cxx")]
 fn bridge_options(policy: DuplicatePolicy) -> ffi::Duplicate {
     match policy {
         DuplicatePolicy::Overwrite => ffi::Duplicate::Overwrite,
@@ -347,12 +349,14 @@ fn bridge_options(policy: DuplicatePolicy) -> ffi::Duplicate {
     }
 }
 
+#[cfg(feature = "cxx")]
 fn assert_bridge_matches_native(input: &[u8], policy: DuplicatePolicy) {
     let result = parse_bridge_binary(input, bridge_options(policy), 100, false);
     assert_eq!(result.status, ffi::Status::Ok, "{}", result.message);
     assert_eq!(result.binary, parse_binary(input, options(policy)).unwrap());
 }
 
+#[cfg(feature = "cxx")]
 #[test]
 fn direct_bridge_binary_policies() {
     let complex = br#"{"a":[1,2],"b":0,"a":{"x":3},"c":4}"#;
@@ -371,6 +375,7 @@ fn direct_bridge_binary_policies() {
     assert_bridge_matches_native(nested, DuplicatePolicy::Overwrite);
 }
 
+#[cfg(feature = "cxx")]
 #[test]
 fn direct_bridge_numbers_schema_and_offsets() {
     for input in [

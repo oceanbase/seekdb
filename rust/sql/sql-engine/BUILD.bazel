@@ -7,6 +7,7 @@ exports_files(["src/text/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 rust_library(
     name = "sql_engine",
+    crate_features = ["cxx"],
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = all_crate_deps(normal = True) + [

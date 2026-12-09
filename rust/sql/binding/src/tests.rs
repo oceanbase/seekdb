@@ -597,7 +597,9 @@ fn load_hints_keep_the_last_valid_value_and_each_warning() {
         "log_level('INFO') log_level('invalid') log_level(disabled) ",
         "gather_optimizer_statistics no_gather_optimizer_statistics */ INFILE 'in.csv' INTO TABLE tab"
     ).as_bytes());
-    let hints = bind_load_hints(statement.root().load_hints().unwrap(), 100);
+    let hints = bind_load_hints(statement.root().load_hints().unwrap(), 100, |level| {
+        (level == b"INFO").then_some(()).ok_or(-1)
+    });
     assert_eq!((hints.timeout, hints.parallel_threads, hints.batch_size), (90, 3, 7));
     assert_eq!(hints.log_level, Some(b"INFO".as_slice()));
     assert_eq!(hints.batch_buffer, Some(b"1M".as_slice()));

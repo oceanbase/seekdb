@@ -8,6 +8,7 @@ exports_files(["src/bridge.rs", "include/binary_source.h", "include/schema_patte
 
 rust_library(
     name = "json",
+    crate_features = ["cxx"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),

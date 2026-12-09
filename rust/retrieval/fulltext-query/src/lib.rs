@@ -15,8 +15,8 @@
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
+#[cfg(feature = "cxx")]
 mod bridge;
-use bridge::ffi::CompiledQuery;
 
 #[derive(Clone, Copy, Debug)]
 pub enum SearchOccurrence {
@@ -238,10 +238,17 @@ impl ScoreProgram {
     }
 }
 
-fn compile_query(input: &[u8]) -> CompiledQuery {
+pub struct CompiledQuery {
+    pub terms: Vec<String>,
+    pub program: ScoreProgram,
+    pub duplicates: bool,
+    pub valid: bool,
+}
+
+pub fn compile_query(input: &[u8]) -> CompiledQuery {
     let mut result = CompiledQuery {
         terms: Vec::new(),
-        program: Box::default(),
+        program: ScoreProgram::default(),
         duplicates: false,
         valid: false,
     };

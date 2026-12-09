@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+cxx = ["dep:cxx"]
+
 [dependencies]
-cxx = "=1.0.202"
+cxx = { version = "=1.0.202", optional = true }
 memchr = "=2.8.3"
 ryu = "=1.0.23"
 serde = "=1.0.229"

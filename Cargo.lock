@@ -175,7 +175,6 @@ dependencies = [
  "catalog-metadata",
  "cxx",
  "json",
- "logger",
  "parser",
  "sql-decimal",
  "sql-types",

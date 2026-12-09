@@ -18,6 +18,7 @@ mod catalog;
 mod ddl;
 mod select;
 mod statement;
+#[cfg(feature = "cxx")]
 mod text;
 mod write;
 mod transaction;

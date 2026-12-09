@@ -21,7 +21,6 @@ binding:
     bound-statement
     catalog-metadata
     json
-    logger
     parser
     sql-decimal
     sql-types
