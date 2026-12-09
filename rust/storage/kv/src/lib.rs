@@ -312,22 +312,6 @@ impl Store {
         Ok(self.pin_root(&mut visible, root))
     }
 
-    /// Pin the selected root and its durable fallback under one publication barrier.
-    /// Owners of externally stored data must account for both recovery roots.
-    pub fn recovery_snapshots(&self) -> Result<(Snapshot, Option<Snapshot>)> {
-        let mut writer = self.shared.writer.lock().map_err(|_| Error::Poisoned)?;
-        while writer.flushing {
-            self.shared.check()?;
-            writer = self.shared.committed.wait(writer).map_err(|_| Error::Poisoned)?;
-        }
-        self.shared.check()?;
-        let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
-        let root = visible.root;
-        let current = self.pin_root(&mut visible, root);
-        let fallback = writer.roots[1 - writer.slot].map(|root| self.pin_root(&mut visible, root));
-        Ok((current, fallback))
-    }
-
     fn pin_root(&self, visible: &mut Visible, root: Root) -> Snapshot {
         *visible.pins.entry(root.generation).or_default() += 1;
         Snapshot {
@@ -574,10 +558,6 @@ impl Snapshot {
             shared: Arc::clone(&self.shared),
             root: self.root,
         })
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.root.generation
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {

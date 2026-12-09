@@ -93,14 +93,9 @@ pub(crate) fn open(
         let mut buffer = [0; PAGE_SIZE];
         // An unreadable slot is an I/O failure, not evidence of a torn write.
         read_exact_at(&data, &mut buffer, slot as u64 * PAGE_SIZE as u64)?;
-        *root = decode_root(&buffer, pages);
+        *root = Some(decode_root(&buffer, pages).ok_or(Error::Corrupt("invalid root metadata"))?);
     }
-    let slot = match (roots[0], roots[1]) {
-        (None, None) => return Err(Error::Corrupt("no valid committed root")),
-        (Some(_), None) => 0,
-        (None, Some(_)) => 1,
-        (Some(left), Some(right)) => usize::from(right.generation > left.generation),
-    };
+    let slot = usize::from(roots[1].unwrap().generation > roots[0].unwrap().generation);
     let allocation = Allocation::new(directory.join("allocation.tmp"), pages)?;
     Ok(Files {
         data,

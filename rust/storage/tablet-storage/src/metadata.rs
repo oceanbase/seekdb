@@ -26,7 +26,6 @@ pub(super) enum Key {
     Manifest = 10,
 }
 
-pub(super) const CHECKPOINT_FENCE: &[u8] = &[11];
 
 impl Key {
     pub(super) fn for_tablet(self, tablet: TabletId) -> [u8; 9] {

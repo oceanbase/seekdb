@@ -781,41 +781,12 @@ impl TabletStore {
         Ok(installed)
     }
 
-    /// Make the checkpoint recoverable through every selectable tablet root.
+    /// Validate the checkpoint's dependencies against one committed view.
     /// The caller serializes this with checkpoint selection and tablet deletion.
-    pub fn prepare_checkpoint(
-        &self,
-        replay_lsn: u64,
-        required: &[TabletPublication],
-    ) -> Result<(), Error> {
-        let selected = self.store.snapshot()?;
-        Self::check_checkpoint_coverage(&selected, required)?;
-        let generation = selected.generation();
-        drop(selected);
-
-        // The checkpoint can replace WAL records for catalog registrations
-        // and pending backfills even when it has no evicted row dependencies.
-        // Rotate the fallback past every tablet effect visible at capture.
-        let mut write = self.store.begin()?;
-        write.put(metadata::CHECKPOINT_FENCE, &replay_lsn.to_be_bytes())?;
-        write.commit()?;
-
-        let (current, fallback) = self.store.recovery_snapshots()?;
-        let fallback = fallback
-            .filter(|snapshot| snapshot.generation() >= generation)
-            .ok_or(Error::Corrupt)?;
-        Self::check_checkpoint_coverage(&current, required)?;
-        Self::check_checkpoint_coverage(&fallback, required)?;
-        self.tables.reclaim_superseded()?;
-        Ok(())
-    }
-
-    fn check_checkpoint_coverage(
-        snapshot: &kv::Snapshot,
-        required: &[TabletPublication],
-    ) -> Result<(), Error> {
+    pub fn check_checkpoint_coverage(&self, required: &[TabletPublication]) -> Result<(), Error> {
+        let snapshot = self.store.snapshot()?;
         for &coverage in required {
-            let installed = Self::root_coverage(snapshot, coverage.tablet)?;
+            let installed = Self::root_coverage(&snapshot, coverage.tablet)?;
             if !installed.is_some_and(|proof| proof.covers(coverage)) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }

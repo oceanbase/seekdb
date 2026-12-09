@@ -84,8 +84,7 @@ impl Store {
         config: BlockConfig,
         budget: SpaceBudget,
     ) -> Result<Self> {
-        let (current, fallback) = metadata.recovery_snapshots()?;
-        let references = reachable(&current, fallback.as_ref())?;
+        let references = reachable(&metadata.snapshot()?)?;
         let mut file = if references.is_empty() {
             UnmarkedBlockFile::open(
                 path,
@@ -213,22 +212,8 @@ impl Store {
         Ok(())
     }
 
-    /// Release superseded tables after metadata publication replaces a recovery root.
-    pub fn reclaim_superseded(&self) -> Result<()> {
-        let mut state = self.state.lock().map_err(|_| Error::Fenced)?;
-        if state.fenced {
-            return Err(Error::Fenced);
-        }
-        if let Err(error) = self.refresh(&mut state) {
-            state.fenced = true;
-            return Err(error);
-        }
-        Ok(())
-    }
-
     fn refresh(&self, state: &mut State) -> Result<()> {
-        let (current, fallback) = self.metadata.recovery_snapshots()?;
-        let references = reachable(&current, fallback.as_ref())?;
+        let references = reachable(&self.metadata.snapshot()?)?;
         let mut selected = Tables::new();
         for (id, (tablet, reference)) in references {
             selected.insert(id, Arc::clone(find(&state.tables, tablet, reference)?));
@@ -252,26 +237,21 @@ impl Snapshot {
     }
 }
 
-fn reachable(
-    selected: &kv::Snapshot,
-    fallback: Option<&kv::Snapshot>,
-) -> Result<HashMap<Identity, (TabletId, BlockObjectRef)>> {
+fn reachable(snapshot: &kv::Snapshot) -> Result<HashMap<Identity, (TabletId, BlockObjectRef)>> {
     let mut tables = HashMap::new();
-    for snapshot in std::iter::once(selected).chain(fallback) {
-        for record in snapshot.scan(Key::Manifest.range())? {
-            let (key, bytes) = record?;
-            let tablet = Key::Manifest.tablet(&key).ok_or(Error::Corrupt)?;
-            if tablet.0 == 0 {
+    for record in snapshot.scan(Key::Manifest.range())? {
+        let (key, bytes) = record?;
+        let tablet = Key::Manifest.tablet(&key).ok_or(Error::Corrupt)?;
+        if tablet.0 == 0 {
+            return Err(Error::Corrupt);
+        }
+        for reference in decode(Some(&bytes))? {
+            let owner = (tablet, reference);
+            if tables
+                .insert(identity(reference), owner)
+                .is_some_and(|previous| previous != owner)
+            {
                 return Err(Error::Corrupt);
-            }
-            for reference in decode(Some(&bytes))? {
-                let owner = (tablet, reference);
-                if tables
-                    .insert(identity(reference), owner)
-                    .is_some_and(|previous| previous != owner)
-                {
-                    return Err(Error::Corrupt);
-                }
             }
         }
     }

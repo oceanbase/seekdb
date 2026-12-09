@@ -167,7 +167,7 @@ mod tests {
     use transaction::{Isolation, Mutation};
 
     #[test]
-    fn checkpoint_reopens_after_the_latest_tablet_root_is_torn() {
+    fn checkpoint_reopens_with_published_tablet_rows() {
         let directory = tempfile::tempdir().unwrap();
         let tablet = {
             let instance = Instance::open(directory.path()).unwrap();
@@ -203,7 +203,6 @@ mod tests {
             tablet
         };
 
-        tear_latest_tablet_root(directory.path());
         let reopened = Instance::open_existing(directory.path()).unwrap();
         let snapshot = reopened.engine().snapshot(None).unwrap();
         let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
@@ -212,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_reopens_an_empty_table_after_the_latest_tablet_root_is_torn() {
+    fn checkpoint_reopens_with_empty_registered_tablet() {
         let directory = tempfile::tempdir().unwrap();
         let tablet = {
             let instance = Instance::open(directory.path()).unwrap();
@@ -222,7 +221,6 @@ mod tests {
             tablet
         };
 
-        tear_latest_tablet_root(directory.path());
         let reopened = Instance::open_existing(directory.path()).unwrap();
         let snapshot = reopened.engine().snapshot(None).unwrap();
         assert!(reopened.find_table(&snapshot, "events").unwrap().is_some());
@@ -239,6 +237,21 @@ mod tests {
         let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
         let rows = reader.get_many(&[b"key"]).unwrap();
         assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"new");
+    }
+
+    #[test]
+    fn checkpoint_does_not_hide_damaged_tablet_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let instance = Instance::open(directory.path()).unwrap();
+            instance.create_table("events", b"schema").unwrap();
+            instance.checkpoint().unwrap();
+        }
+        tear_latest_tablet_root(directory.path());
+        assert!(matches!(
+            Instance::open_existing(directory.path()),
+            Err(Error::Tablet(tablet_storage::Error::Store(_)))
+        ));
     }
 
     fn tear_latest_tablet_root(directory: &std::path::Path) {

@@ -502,7 +502,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         FlatWriterConfig,
     };
     use storage_io::{
-        BlockConfig, BlockError, FileSize, GrowthPolicy, SpaceBudget, HEADER_PAGE_SIZE,
+        BlockConfig, FileSize, GrowthPolicy, SpaceBudget, HEADER_PAGE_SIZE,
     };
 
     let tablet = TabletId(812);
@@ -685,21 +685,10 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     drop(store);
     drop(kv);
 
-    // Only the fallback KV root still names the old table. Block allocation
-    // cannot overwrite it even though the selected root has no visible table.
-    let (kv, store) = open();
+    // Restart reconstructs allocations from the committed manifest alone.
+    let (_kv, store) = open();
     assert!(store.snapshot().unwrap().tables(tablet).unwrap().is_empty());
     let microblock = first_microblock.unwrap();
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
-    replacement.append_microblock(&microblock).unwrap();
-    assert!(matches!(
-        replacement.finish(),
-        Err(sstable::Error::Block(BlockError::Exhausted))
-    ));
-    let mut txn = kv.begin().unwrap();
-    txn.put(b"unrelated-metadata", b"next generation").unwrap();
-    txn.commit().unwrap();
-    store.reclaim_superseded().unwrap();
     let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(

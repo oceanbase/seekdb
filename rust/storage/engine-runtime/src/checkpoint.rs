@@ -69,7 +69,7 @@ impl CheckpointStore {
         let recycle = stream.checkpoint_recycle_boundary().map_err(Error::Wal)?;
         let image = engine.checkpoint().map_err(Error::Transaction)?;
         tablets
-            .prepare_checkpoint(image.replay_lsn(), image.required_publications())
+            .check_checkpoint_coverage(image.required_publications())
             .map_err(Error::Tablet)?;
 
         let pending = directory.join("transaction.checkpoint.pending");
