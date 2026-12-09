@@ -384,7 +384,6 @@ impl Store {
             oldest,
             allocated: BTreeSet::new(),
             retired: BTreeSet::new(),
-            draft_nodes: None,
             initial_writes,
             dirty: false,
             failed: false,
@@ -567,11 +566,6 @@ pub struct Snapshot {
     root: Root,
 }
 
-pub struct RangeEstimate {
-    pub bytes: u64,
-    pub split_keys: Vec<Vec<u8>>,
-}
-
 impl Snapshot {
     pub fn pin_same_root(&self) -> Result<Self> {
         let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
@@ -595,161 +589,6 @@ impl Snapshot {
         self.shared.check()?;
         Cursor::new(&self.shared, self.root.page, self.root.pages, range)
     }
-
-    pub fn scan_reverse(&self, range: Range) -> Result<Cursor<'_>> {
-        self.shared.check()?;
-        Cursor::new_ordered(&self.shared, self.root.page, self.root.pages, range, true)
-    }
-
-    /// Visit the first matching key of each leaf that intersects the range.
-    /// Values, including overflow values, are never read.
-    pub fn leaf_starts_where<'a>(
-        &'a self,
-        range: Range,
-        mut matches: impl FnMut(&[u8]) -> bool + 'a,
-    ) -> Result<impl Iterator<Item = Result<Vec<u8>>> + 'a> {
-        self.shared.check()?;
-        let mut cursor = CursorState::new_ordered(
-            &self.shared, self.root.page, self.root.pages, range, false,
-        )?;
-        let mut first = true;
-        Ok(std::iter::from_fn(move || {
-            if cursor.done {
-                return None;
-            }
-            let result = (|| {
-                self.shared.check()?;
-                loop {
-                    if !first && !cursor.advance(&self.shared)? {
-                        return Ok(None);
-                    }
-                    let entries = cursor.leaf.as_slice();
-                    let start = if first {
-                        self.range_index(
-                            entries,
-                            &cursor.range.start,
-                            matches!(cursor.range.start, Bound::Excluded(_)),
-                            0,
-                            |entry| &entry.key,
-                        )?
-                    } else {
-                        0
-                    };
-                    first = false;
-                    for entry in &entries[start..] {
-                        let key = self.expanded_key(&entry.key)?;
-                        let beyond = match &cursor.range.end {
-                            Bound::Included(end) => key > *end,
-                            Bound::Excluded(end) => key >= *end,
-                            Bound::Unbounded => false,
-                        };
-                        if beyond {
-                            return Ok(None);
-                        }
-                        if matches(&key) {
-                            return Ok(Some(key));
-                        }
-                    }
-                }
-            })().transpose();
-            cursor.done = !matches!(result, Some(Ok(_)));
-            result
-        }))
-    }
-
-    /// Sample the tree at the first level where the requested range spans
-    /// multiple children. Estimate each child from one representative path.
-    pub fn estimate_range(&self, range: &Range, parts: usize) -> Result<RangeEstimate> {
-        self.shared.check()?;
-        let mut page = self.root.page;
-        let mut estimate = RangeEstimate { bytes: 0, split_keys: Vec::new() };
-        for depth in 0..MAX_DEPTH {
-            match self.shared.node(page, self.root.pages)? {
-                Node::Leaf(entries) => {
-                    let start = self.range_index(&entries, &range.start,
-                        matches!(range.start, Bound::Excluded(_)), 0, |entry| &entry.key)?;
-                    let end = self.range_index(&entries, &range.end,
-                        matches!(range.end, Bound::Included(_)), entries.len(), |entry| &entry.key)?;
-                    let entries = &entries[start.min(end)..end];
-                    estimate.bytes = leaf_bytes(entries);
-                    for index in split_indices(entries.len(), parts) {
-                        estimate.split_keys.push(self.expanded_key(&entries[index].key)?);
-                    }
-                    return Ok(estimate);
-                }
-                Node::Branch(children) => {
-                    let start = match &range.start {
-                        Bound::Unbounded => 0,
-                        Bound::Included(key) | Bound::Excluded(key) => {
-                            check_key(key)?;
-                            child_index(&self.shared, &children, key, self.root.pages)?
-                        }
-                    };
-                    let end = self.range_index(&children, &range.end,
-                        matches!(range.end, Bound::Included(_)), children.len(), |child| &child.key)?;
-                    let children = &children[start.min(end)..end];
-                    if children.len() <= 1 {
-                        let Some(child) = children.first() else { return Ok(estimate); };
-                        page = child.page;
-                        continue;
-                    }
-                    let child_bytes = self.estimate_subtree(children[children.len() / 2].page, depth + 1)?;
-                    estimate.bytes = child_bytes.saturating_mul(children.len() as u64);
-                    for index in split_indices(children.len(), parts) {
-                        estimate.split_keys.push(self.expanded_key(&children[index].key)?);
-                    }
-                    return Ok(estimate);
-                }
-            }
-        }
-        Err(Error::Corrupt("tree depth limit exceeded"))
-    }
-
-    fn range_index<T>(
-        &self,
-        items: &[T],
-        bound: &Bound<Vec<u8>>,
-        include_equal: bool,
-        unbounded: usize,
-        key: impl Fn(&T) -> &Key,
-    ) -> Result<usize> {
-        let bytes = match bound {
-            Bound::Included(bytes) | Bound::Excluded(bytes) => bytes,
-            Bound::Unbounded => return Ok(unbounded),
-        };
-        check_key(bytes)?;
-        Ok(match key_position(&self.shared, items, bytes, self.root.pages, key)? {
-            Ok(index) => index + usize::from(include_equal),
-            Err(index) => index,
-        })
-    }
-
-    fn expanded_key(&self, key: &Key) -> Result<Vec<u8>> {
-        self.shared.expand_key(key.prefix.clone(), key.head, key.length, self.root.pages)
-    }
-
-    fn estimate_subtree(&self, mut page: u64, depth: usize) -> Result<u64> {
-        let mut branches = 1_u64;
-        for _ in depth..MAX_DEPTH {
-            match self.shared.node(page, self.root.pages)? {
-                Node::Leaf(entries) => return Ok(branches.saturating_mul(leaf_bytes(&entries))),
-                Node::Branch(children) => {
-                    branches = branches.saturating_mul(children.len() as u64);
-                    page = children[children.len() / 2].page;
-                }
-            }
-        }
-        Err(Error::Corrupt("tree depth limit exceeded"))
-    }
-}
-
-fn leaf_bytes(entries: &[Entry]) -> u64 {
-    entries.iter().map(|entry| (entry.key.length + entry.value.length) as u64).sum()
-}
-
-fn split_indices(count: usize, parts: usize) -> impl Iterator<Item = usize> {
-    let parts = parts.min(count);
-    (1..parts).map(move |part| part * count / parts)
 }
 
 impl Drop for Snapshot {
@@ -780,7 +619,6 @@ pub struct Transaction<'a> {
     oldest: u64,
     allocated: BTreeSet<u64>,
     retired: BTreeSet<u64>,
-    draft_nodes: Option<BTreeMap<u64, Node>>,
     initial_writes: u64,
     dirty: bool,
     failed: bool,
@@ -806,29 +644,6 @@ impl Transaction<'_> {
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         self.check()?;
         let result = self.put_inner(key, value);
-        self.finish_mutation(result)
-    }
-
-    /// Apply puts in iterator order and write each changed tree page once.
-    /// The ordinary transaction page limit also bounds the private draft nodes.
-    pub fn put_batch<'row>(
-        &mut self,
-        rows: impl IntoIterator<Item = (&'row [u8], &'row [u8])>,
-    ) -> Result<()> {
-        self.check()?;
-        // An iterator can unwind after changing the private root. Keep the
-        // transaction uncommittable until all of its draft pages are on disk.
-        self.failed = true;
-        self.draft_nodes = Some(BTreeMap::new());
-        let result = rows.into_iter().try_for_each(|(key, value)| self.put_inner(key, value));
-        let draft = self.draft_nodes.take().unwrap();
-        let result = result.and_then(|()| {
-            for (id, node) in draft {
-                self.write_page(id, &node.encode(id)?)?;
-            }
-            Ok(())
-        });
-        self.failed = false;
         self.finish_mutation(result)
     }
 
@@ -924,10 +739,7 @@ impl Transaction<'_> {
             return Err(Error::Corrupt("tree depth limit exceeded"));
         }
         let pages = self.writer.allocation.pages;
-        let mut node = match self.draft_nodes.as_mut().and_then(|nodes| nodes.remove(&id)) {
-            Some(node) => node,
-            None => self.shared.node(id, pages)?,
-        };
+        let mut node = self.shared.node(id, pages)?;
         match &mut node {
             Node::Leaf(entries) => {
                 let position = key_position(self.shared, entries, key, pages, |entry| &entry.key)?;
@@ -1030,11 +842,7 @@ impl Transaction<'_> {
                 self.allocate()?
             }
         };
-        if let Some(nodes) = &mut self.draft_nodes {
-            nodes.insert(id, node);
-        } else {
-            self.write_page(id, &node.encode(id)?)?;
-        }
+        self.write_page(id, &node.encode(id)?)?;
         Ok(id)
     }
 
@@ -1225,100 +1033,49 @@ pub type Record = (Vec<u8>, Vec<u8>);
 /// source snapshot alive, or prevents mutation of its source transaction.
 pub struct Cursor<'a> {
     shared: &'a Shared,
-    state: CursorState,
-}
-
-struct CursorState {
     pages: u64,
     range: Range,
     stack: Vec<(Vec<Child>, usize)>,
     leaf: std::vec::IntoIter<Entry>,
-    reverse: bool,
     done: bool,
 }
 
 impl<'a> Cursor<'a> {
     fn new(shared: &'a Shared, root: u64, pages: u64, range: Range) -> Result<Self> {
-        Self::new_ordered(shared, root, pages, range, false)
-    }
-
-    fn new_ordered(shared: &'a Shared, root: u64, pages: u64, range: Range, reverse: bool) -> Result<Self> {
-        Ok(Self {
-            shared,
-            state: CursorState::new_ordered(shared, root, pages, range, reverse)?,
-        })
-    }
-
-    /// Advance to a matching key without loading skipped values.
-    pub fn next_where(&mut self, matches: impl FnMut(&[u8]) -> bool) -> Option<Result<Record>> {
-        self.state.next_matching(self.shared, matches)
-    }
-
-    /// Advance without reading the value's overflow pages.
-    pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
-        self.state.next_entry(self.shared).map(|entry| entry.map(|entry| entry.0))
-    }
-
-    /// Read the first value byte. An empty value is distinct from cursor end.
-    pub fn next_value_byte(&mut self) -> Option<Result<Option<u8>>> {
-        let (_, value) = match self.state.next_entry(self.shared)? {
-            Ok(entry) => entry,
-            Err(error) => return Some(Err(error)),
-        };
-        if value.head == 0 {
-            return Some(Ok(value.inline.first().copied()));
-        }
-        let mut byte = None;
-        let result = self.shared.walk_chain(value.head, value.length, self.state.pages, |_, bytes| {
-            byte = bytes.first().copied();
-            Ok(false)
-        });
-        if result.is_err() {
-            self.state.done = true;
-        }
-        Some(result.map(|()| byte))
-    }
-}
-
-impl CursorState {
-    fn new_ordered(shared: &Shared, root: u64, pages: u64, range: Range, reverse: bool) -> Result<Self> {
         for bound in [&range.start, &range.end] {
             if let Bound::Included(key) | Bound::Excluded(key) = bound {
                 check_key(key)?;
             }
         }
-        let bound = if reverse { &range.end } else { &range.start };
-        let start = match bound {
+        let start = match &range.start {
             Bound::Included(key) | Bound::Excluded(key) => Some(key.clone()),
             Bound::Unbounded => None,
         };
         let mut cursor = Self {
+            shared,
             pages,
             range,
             stack: Vec::new(),
             leaf: Vec::new().into_iter(),
-            reverse,
             done: false,
         };
-        cursor.descend(shared, root, start.as_deref())?;
+        cursor.descend(root, start.as_deref())?;
         Ok(cursor)
     }
 
-    fn descend(&mut self, shared: &Shared, mut id: u64, key: Option<&[u8]>) -> Result<()> {
+    fn descend(&mut self, mut id: u64, key: Option<&[u8]>) -> Result<()> {
         loop {
             if self.stack.len() >= MAX_DEPTH {
                 return Err(Error::Corrupt("tree depth limit exceeded"));
             }
-            match shared.node(id, self.pages)? {
+            match self.shared.node(id, self.pages)? {
                 Node::Leaf(entries) => {
                     self.leaf = entries.into_iter();
                     return Ok(());
                 }
                 Node::Branch(children) => {
                     let index = if let Some(key) = key {
-                        child_index(shared, &children, key, self.pages)?
-                    } else if self.reverse {
-                        children.len() - 1
+                        child_index(self.shared, &children, key, self.pages)?
                     } else {
                         0
                     };
@@ -1329,17 +1086,13 @@ impl CursorState {
         }
     }
 
-    fn advance(&mut self, shared: &Shared) -> Result<bool> {
+    fn advance(&mut self) -> Result<bool> {
         while let Some((children, index)) = self.stack.last_mut() {
-            let next = if self.reverse {
-                index.checked_sub(1)
-            } else {
-                Some(*index + 1).filter(|&i| i < children.len())
-            };
-            if let Some(next) = next {
+            let next = *index + 1;
+            if next < children.len() {
                 *index = next;
                 let page = children[next].page;
-                self.descend(shared, page, None)?;
+                self.descend(page, None)?;
                 return Ok(true);
             }
             self.stack.pop();
@@ -1347,12 +1100,16 @@ impl CursorState {
         Ok(false)
     }
 
-    fn read_entry(&mut self, shared: &Shared) -> Result<Option<(Vec<u8>, Value)>> {
-        shared.check()?;
+    fn read_entry(&mut self) -> Result<Option<(Vec<u8>, Value)>> {
+        self.shared.check()?;
         loop {
-            let next = if self.reverse { self.leaf.next_back() } else { self.leaf.next() };
-            if let Some(entry) = next {
-                let current = shared.expand_key(entry.key.prefix, entry.key.head, entry.key.length, self.pages)?;
+            if let Some(entry) = self.leaf.next() {
+                let current = self.shared.expand_key(
+                    entry.key.prefix,
+                    entry.key.head,
+                    entry.key.length,
+                    self.pages,
+                )?;
                 let before = match &self.range.start {
                     Bound::Included(key) => current < *key,
                     Bound::Excluded(key) => current <= *key,
@@ -1363,24 +1120,23 @@ impl CursorState {
                     Bound::Excluded(key) => current >= *key,
                     Bound::Unbounded => false,
                 };
-                let (skip, done) = if self.reverse { (after, before) } else { (before, after) };
-                if done {
+                if after {
                     return Ok(None);
                 }
-                if !skip {
+                if !before {
                     return Ok(Some((current, entry.value)));
                 }
-            } else if !self.advance(shared)? {
+            } else if !self.advance()? {
                 return Ok(None);
             }
         }
     }
 
-    fn next_entry(&mut self, shared: &Shared) -> Option<Result<(Vec<u8>, Value)>> {
+    fn next_entry(&mut self) -> Option<Result<(Vec<u8>, Value)>> {
         if self.done {
             return None;
         }
-        match self.read_entry(shared) {
+        match self.read_entry() {
             Ok(Some(entry)) => Some(Ok(entry)),
             Ok(None) => {
                 self.done = true;
@@ -1393,25 +1149,9 @@ impl CursorState {
         }
     }
 
-    fn next_matching(
-        &mut self,
-        shared: &Shared,
-        mut matches: impl FnMut(&[u8]) -> bool,
-    ) -> Option<Result<Record>> {
-        loop {
-            let entry = match self.next_entry(shared)? {
-                Ok(entry) if matches(&entry.0) => entry,
-                Ok(_) => continue,
-                Err(error) => return Some(Err(error)),
-            };
-            return Some(match shared.value(&entry.1, self.pages) {
-                Ok(value) => Ok((entry.0, value)),
-                Err(error) => {
-                    self.done = true;
-                    Err(error)
-                }
-            });
-        }
+    /// Advance without reading the value's overflow pages.
+    pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
+        self.next_entry().map(|entry| entry.map(|(key, _)| key))
     }
 }
 
@@ -1419,7 +1159,17 @@ impl Iterator for Cursor<'_> {
     type Item = Result<Record>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_where(|_| true)
+        let (key, value) = match self.next_entry()? {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(match self.shared.value(&value, self.pages) {
+            Ok(value) => Ok((key, value)),
+            Err(error) => {
+                self.done = true;
+                Err(error)
+            }
+        })
     }
 }
 

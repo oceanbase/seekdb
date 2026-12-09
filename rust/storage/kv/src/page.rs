@@ -17,8 +17,6 @@ use std::cmp::Ordering;
 use crate::{Error, Result};
 
 pub const PAGE_SIZE: usize = 4096;
-// SQL order keys may expand into collation weights and escape zero bytes
-// again when embedded in a tablet version key.
 pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
 pub(crate) const INLINE_KEY_SIZE: usize = 512;
 pub(crate) const KEY_PREFIX_SIZE: usize = 64;

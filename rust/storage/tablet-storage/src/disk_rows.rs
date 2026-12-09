@@ -92,12 +92,17 @@ impl crate::TabletStore {
     }
 }
 
+pub(crate) struct RangeEstimate {
+    pub(crate) bytes: u64,
+    pub(crate) split_keys: Vec<Vec<u8>>,
+}
+
 impl PhysicalTablet {
     pub(crate) fn native_estimate(
         &self,
         range: &kv::Range,
         keep: impl Fn(&[u8]) -> bool,
-    ) -> Result<kv::RangeEstimate, Error> {
+    ) -> Result<RangeEstimate, Error> {
         let mut bytes: u64 = 0;
         let mut split_keys = Vec::new();
         for table in &self.tables {
@@ -114,14 +119,14 @@ impl PhysicalTablet {
         }
         split_keys.sort_unstable();
         split_keys.dedup();
-        Ok(kv::RangeEstimate { bytes, split_keys })
+        Ok(RangeEstimate { bytes, split_keys })
     }
 
     pub(crate) fn estimate_disk(
         &self,
         range: &kv::Range,
         parts: usize,
-    ) -> Result<kv::RangeEstimate, Error> {
+    ) -> Result<RangeEstimate, Error> {
         let mut estimate = self.native_estimate(range, |_| true)?;
         let count = estimate.split_keys.len();
         if parts <= 1 {
