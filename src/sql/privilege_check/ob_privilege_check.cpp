@@ -442,6 +442,13 @@ int get_alter_table_stmt_need_privs(
       model_priv.priv_set_ = OB_PRIV_ACCESS_AI_MODEL;
       model_priv.priv_level_ = OB_PRIV_USER_LEVEL;
       ADD_NEED_PRIV(model_priv);
+      const auto &dependencies = stmt->get_ai_dependency_names();
+      for (int64_t i = 0; OB_SUCC(ret) && i < dependencies.count(); ++i) {
+        ObNeedPriv read_priv(stmt->get_org_database_name(), stmt->get_org_table_name(),
+                             OB_PRIV_TABLE_LEVEL, OB_PRIV_SELECT, false);
+        OZ(read_priv.columns_.push_back(dependencies.at(i)));
+        ADD_NEED_PRIV(read_priv);
+      }
     }
     // check references privilege
     if (OB_SUCC(ret)) {

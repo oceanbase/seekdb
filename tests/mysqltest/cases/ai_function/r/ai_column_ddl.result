@@ -110,6 +110,15 @@ grant access ai model on *.* to ai_column_ddl_user@'%';
 create table secured_docs(id bigint primary key, content varchar(200),
 summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', content)));
 alter table plain_docs add column summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', content));
+create user ai_column_reader@'%';
+grant alter on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+grant select(id) on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+grant access ai model on *.* to ai_column_reader@'%';
+alter table plain_docs add column restricted_summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', concat(id, content)));
+ERROR 42000: SELECT command denied to user 'ai_column_reader'@'%' for column 'content' in table 'plain_docs'
+grant select(content) on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+alter table plain_docs add column restricted_summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', concat(id, content)));
+drop user ai_column_reader@'%';
 drop user ai_column_ddl_user@'%';
 alter table ai_column_p0_ddl.docs rename column content to body;
 ERROR HY000: Column 'content' has a generated column dependency

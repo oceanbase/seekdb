@@ -2646,6 +2646,16 @@ int ObAlterTableResolver::resolve_ai_column_definition(
         SQL_RESV_LOG(WARN, "failed to replace pending AI column metadata", K(ret));
       } else if (OB_FAIL(alter_table_schema.add_ai_column_schema(ai_column_schema))) {
         SQL_RESV_LOG(WARN, "failed to attach ALTER AI column metadata", K(ret));
+      } else {
+        const auto &ids = ai_column_schema.get_dependency_column_ids();
+        for (int64_t i = 0; OB_SUCC(ret) && i < ids.count(); ++i) {
+          const auto *source = table_schema_->get_column_schema(ids.at(i));
+          if (OB_ISNULL(source)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            OZ(alter_table_stmt->add_ai_dependency_name(source->get_column_name_str()));
+          }
+        }
       }
     }
   }

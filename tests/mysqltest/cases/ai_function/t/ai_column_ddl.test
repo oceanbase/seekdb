@@ -122,6 +122,21 @@ create table secured_docs(id bigint primary key, content varchar(200),
 alter table plain_docs add column summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', content));
 connection default;
 disconnect ddl_user;
+create user ai_column_reader@'%';
+grant alter on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+grant select(id) on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+grant access ai model on *.* to ai_column_reader@'%';
+connect (reader,$OBMYSQL_MS0,ai_column_reader,,ai_column_p0_ddl,$OBMYSQL_PORT);
+--error 1143
+alter table plain_docs add column restricted_summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', concat(id, content)));
+connection default;
+disconnect reader;
+grant select(content) on ai_column_p0_ddl.plain_docs to ai_column_reader@'%';
+connect (reader,$OBMYSQL_MS0,ai_column_reader,,ai_column_p0_ddl,$OBMYSQL_PORT);
+alter table plain_docs add column restricted_summary varchar(200) AI COLUMN (AI_COMPLETE('p0_ddl_complete', concat(id, content)));
+connection default;
+disconnect reader;
+drop user ai_column_reader@'%';
 drop user ai_column_ddl_user@'%';
 
 --error 3108

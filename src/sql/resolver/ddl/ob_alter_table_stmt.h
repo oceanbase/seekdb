@@ -18,6 +18,7 @@
 #define OCEANBASE_SQL_OB_ALTER_TABLE_STMT_
 
 
+#include "lib/utility/utility.h"
 #include "sql/resolver/ddl/ob_table_stmt.h"
 #include "sql/resolver/ddl/ob_ddl_stmt.h"
 #include "sql/resolver/ob_stmt_resolver.h"
@@ -46,6 +47,11 @@ public:
 
   uint64_t get_alter_table_action_count() { return alter_table_action_count_; }
   void inc_alter_table_action_count() { ++alter_table_action_count_; }
+
+  const common::ObIArray<common::ObString> &get_ai_dependency_names() const
+  { return ai_dependency_names_; }
+  int add_ai_dependency_name(const common::ObString &name)
+  { return common::add_var_to_array_no_dup(ai_dependency_names_, name); }
 
   bool is_retry_ai_column() const { return is_retry_ai_column_; }
   void set_retry_ai_column(const common::ObString &column_name,
@@ -129,6 +135,7 @@ private:
   obcall::ObAlterTriggerArg tg_arg_;
   uint64_t alter_table_action_count_;
   obcall::ObExchangePartitionArg exchange_partition_arg_;
+  common::ObSEArray<common::ObString, 4> ai_dependency_names_;
   bool is_retry_ai_column_;
   common::ObString retry_ai_column_name_;
   common::ObString retry_ai_column_predicate_;
