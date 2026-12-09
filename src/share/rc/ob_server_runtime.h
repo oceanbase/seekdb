@@ -214,11 +214,6 @@ inline void *server_malloc(const int64_t nbyte)
   return ob_malloc(nbyte);
 }
 
-inline void *server_malloc(const int64_t nbyte)
-{
-  return ob_malloc(nbyte);
-}
-
 inline void server_free(void *ptr)
 {
   ob_free(ptr);

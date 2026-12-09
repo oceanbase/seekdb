@@ -398,7 +398,14 @@ public:
     ret = init_malloc_alloc();
     if (OB_SUCC(ret)) {
       // init arena allocator
-      p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(param_.page_size_);
+      // A configured backing must see arena pages, not only malloc blocks.
+      // Callers such as nested-loop join charge work-area memory through it.
+      if (nullptr == param_.malloc_backing_) {
+        p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(param_.page_size_);
+      } else {
+        p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(
+            *param_.malloc_backing_, param_.page_size_);
+      }
       p_safe_arena_alloc_ = new (&safe_arena_alloc_) common::ObSafeArenaAllocator(arena_alloc_);
       default_allocator_ = (param_.properties_ & RETURN_MALLOC_DEFAULT) ?
       static_cast<ObIAllocator*>(freeable_alloc_) : static_cast<ObIAllocator*>(&arena_alloc_);
