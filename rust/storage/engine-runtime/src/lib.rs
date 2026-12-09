@@ -180,6 +180,7 @@ impl Instance {
             .map_err(|_| io::Error::other("checkpoint lock poisoned"))?;
         let base = self.stream.applied_segment_boundary().map_err(Error::Wal)?;
         let image = self.engine.checkpoint().map_err(Error::Transaction)?;
+        self.tablets.prepare_checkpoint(&image).map_err(Error::Tablet)?;
         let pending = self.directory.join("transaction.checkpoint.pending");
         let mut file = OpenOptions::new()
             .create(true)

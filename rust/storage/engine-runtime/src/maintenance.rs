@@ -160,7 +160,71 @@ impl Maintenance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Seek, SeekFrom, Write};
     use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn checkpoint_reopens_after_the_latest_tablet_root_is_torn() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let engine = instance.engine();
+            let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&writer).unwrap();
+            engine
+                .write_statement_batch(
+                    &writer,
+                    &statement,
+                    tablet,
+                    &[Mutation::put(b"key", b"value")],
+                )
+                .unwrap();
+            engine.end_statement(&writer, &statement, false).unwrap();
+            engine.commit(&writer).unwrap();
+            drop(statement);
+            instance
+                .tablets()
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(10))
+                .result
+                .unwrap();
+            assert!(
+                engine
+                    .checkpoint()
+                    .unwrap()
+                    .required_publications()
+                    .iter()
+                    .any(|publication| publication.tablet == tablet)
+            );
+            instance.checkpoint().unwrap();
+            tablet
+        };
+
+        // Tear the newer of the two on-disk KV superblocks.
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(directory.path().join("tablet/data"))
+            .unwrap();
+        let mut generation = |offset| {
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            let mut header = [0; 24];
+            file.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..8], b"KVROOT01");
+            u64::from_le_bytes(header[16..].try_into().unwrap())
+        };
+        let latest = if generation(0) > generation(4096) { 0 } else { 4096 };
+        file.seek(SeekFrom::Start(latest)).unwrap();
+        file.write_all(&[0; 8]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"value");
+    }
 
     #[test]
     fn ongoing_commits_do_not_starve_physical_history_compaction() {

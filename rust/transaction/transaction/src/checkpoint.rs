@@ -42,7 +42,7 @@ const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 pub struct Checkpoint {
     pub(crate) owner: Arc<()>,
     pub(crate) generation: u64,
-    pub(crate) required_tablets: Vec<TabletId>,
+    required_publications: Vec<TabletPublication>,
     position: BaseInfo,
     image: Vec<u8>,
 }
@@ -243,7 +243,8 @@ impl TabletPublication {
             if self.from_exclusive < version && version <= self.through)
     }
 
-    pub(crate) fn covers(self, required: Self) -> bool {
+    /// Whether this root contains all the durable rows required by another root.
+    pub fn covers(self, required: Self) -> bool {
         self.tablet == required.tablet
             && self.from_exclusive <= required.from_exclusive
             && if self.through == required.through {
@@ -335,6 +336,10 @@ impl FrozenCheckpoint {
 }
 
 impl Checkpoint {
+    pub fn required_publications(&self) -> &[TabletPublication] {
+        &self.required_publications
+    }
+
     pub fn replay_lsn(&self) -> u64 {
         self.position.curr_lsn
     }
@@ -348,7 +353,7 @@ impl Checkpoint {
     }
 
     fn encode(owner: Arc<()>, generation: u64, position: BaseInfo, state: FrozenState) -> Self {
-        let required_tablets = state.physical_dependencies.keys().copied().collect();
+        let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
         let (format, magic) = if state.rows.iter().any(|row| matches!(row.data, RowData::Delta(_))) {
             (12, MAGIC_WITH_ROW_DELTAS)
@@ -484,7 +489,7 @@ impl Checkpoint {
         }
         let checksum = crc64(&image);
         put_number(&mut image, checksum);
-        Self { owner, generation, required_tablets, position, image }
+        Self { owner, generation, required_publications, position, image }
     }
 
     pub(crate) fn decode(image: &[u8]) -> Result<(BaseInfo, State)> {

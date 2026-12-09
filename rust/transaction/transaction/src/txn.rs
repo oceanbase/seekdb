@@ -2633,7 +2633,10 @@ impl Engine {
             return Err(Error::InvalidCheckpoint);
         }
         state.live.selected_checkpoint_generation = checkpoint.generation;
-        state.live.selected_checkpoint_tablets.clone_from(&checkpoint.required_tablets);
+        state.live.selected_checkpoint_tablets.clear();
+        state.live.selected_checkpoint_tablets.extend(
+            checkpoint.required_publications().iter().map(|publication| publication.tablet),
+        );
         Ok(())
     }
 

@@ -726,6 +726,48 @@ impl TabletStore {
             .map_err(Error::Transaction)
     }
 
+    /// Make the checkpoint recoverable through every selectable tablet root.
+    /// The caller serializes this with checkpoint selection and tablet deletion.
+    pub fn prepare_checkpoint(&self, checkpoint: &transaction::Checkpoint) -> Result<(), Error> {
+        if checkpoint.required_publications().is_empty() {
+            return Ok(());
+        }
+        if self.recovery_roots_cover(checkpoint)? {
+            return Ok(());
+        }
+
+        // A metadata commit advances the fallback to a root that already has
+        // the required data. An empty KV transaction does not rotate the roots.
+        const CHECKPOINT_FENCE_KEY: &[u8] = &[11];
+        let mut write = self.store.begin()?;
+        write.put(CHECKPOINT_FENCE_KEY, &checkpoint.replay_lsn().to_be_bytes())?;
+        write.commit()?;
+        if !self.recovery_roots_cover(checkpoint)? {
+            return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
+        }
+        Ok(())
+    }
+
+    fn recovery_roots_cover(&self, checkpoint: &transaction::Checkpoint) -> Result<bool, Error> {
+        let (current, fallback) = self.store.recovery_snapshots()?;
+        let covers = |snapshot: &kv::Snapshot| -> Result<bool, Error> {
+            for &required in checkpoint.required_publications() {
+                let Some(root) = snapshot.get(&prefix(0, required.tablet))? else {
+                    return Ok(false);
+                };
+                let installed = TabletRoot::decode(required.tablet, &root)?.coverage;
+                if !installed.is_some_and(|installed| installed.covers(required)) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        if !covers(&current)? {
+            return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
+        }
+        fallback.as_ref().map_or(Ok(true), covers)
+    }
+
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {
         let snapshot = self.store.snapshot()?;
         let root = snapshot
