@@ -13,31 +13,26 @@
 // limitations under the License.
 
 use catalog_metadata::FulltextIndex;
-use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, BoundQuery, OutputColumn, RelationId, Source, BoundColumnRef};
+use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, OutputColumn, RelationId, BoundColumnRef};
 use sql_types::{column::ScalarType, IntegerType};
 
-use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
+use logical_plan::Unsupported;
+use super::AccessStrategy;
 
-pub(crate) fn optimize_fulltext<'sql, I>(
-    mut query: BoundQuery<'sql>,
+pub(crate) fn fulltext_search<I>(
+    matched: FulltextMatch, projection: &[OutputColumn<'_>], relation: RelationId,
     indexes: impl IntoIterator<Item = FulltextIndex>,
-) -> Result<OptimizedQuery<'sql, I>, Unsupported> {
-    let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
-        return Err(Unsupported);
-    };
-    let relation = *relation;
+) -> Result<AccessStrategy<I>, Unsupported> {
     let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
-        query.projection.as_slice() else {
+        projection else {
         return Err(Unsupported);
     };
-    if query.ann.is_some() || output.generated
+    if output.generated
         || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;
-    let (column, search) = match_predicate(&query.filter).ok_or(Unsupported)?;
-    let matched = FulltextMatch { column, search: search.into() };
     if matched.column.relation != relation {
         return Err(Unsupported);
     }
@@ -46,11 +41,7 @@ pub(crate) fn optimize_fulltext<'sql, I>(
         .filter(|index| index.column == indexed_column.0)
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
-    query.filter.clear();
-    Ok(OptimizedQuery {
-        query,
-        strategy: ReadStrategy::Table { relation, access: AccessStrategy::Fulltext { index, matched, output } },
-    })
+    Ok(AccessStrategy::Fulltext { index, matched, output })
 }
 
 pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(bound_statement::ColumnRef, &[u8])> {

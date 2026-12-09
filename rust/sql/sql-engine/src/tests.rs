@@ -34,6 +34,7 @@ use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTa
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 enum StorageError {
+    AccessDenied,
     Storage,
     Interrupted(ReadInterruption),
     MemoryLimit,
@@ -53,17 +54,17 @@ impl From<executor::MemoryLimit> for StorageError {
 
 struct LocalCatalog;
 impl ReadCatalog for LocalCatalog {
-    type Metadata = ();
+    type Metadata = bool;
     type Table = ();
     type Index = ();
     type Error = StorageError;
 
-    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, StatementError<StorageError>> {
-        assert_eq!(source.name, b"sample");
+    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<bool>, StatementError<StorageError>> {
+        assert!(matches!(source.name, b"sample" | b"protected"));
         Ok(ReadTable {
-            handle: (),
+            handle: source.name == b"sample",
             database: b"test".to_vec(),
-            name: b"sample".to_vec(),
+            name: source.name.to_vec(),
             columns: Table {
                 id: 1,
                 version: 1,
@@ -90,7 +91,9 @@ impl ReadCatalog for LocalCatalog {
         })
     }
 
-    fn authorize_select(&mut self, _: ()) -> Result<(), StorageError> { Ok(()) }
+    fn authorize_select(&mut self, allowed: bool) -> Result<(), StorageError> {
+        allowed.then_some(()).ok_or(StorageError::AccessDenied)
+    }
 
     fn require_base_storage(&mut self, _: &()) -> Result<(), StorageError> { Ok(()) }
 
@@ -234,6 +237,24 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     }).unwrap();
     assert_eq!(plan.columns()[0].name, b"n");
     assert_eq!(values, [vec![Value::Signed(8)]]);
+}
+
+#[test]
+fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
+    for sql in [b"SELECT id FROM protected".as_slice(), b"SELECT missing FROM protected"] {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, Default::default()).unwrap_or_else(|_| panic!("invalid test SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
+        assert!(matches!(prepare_select(b"test", query, false, || Ok(LocalCatalog)),
+            Err(StatementError::Catalog(StorageError::AccessDenied))));
+    }
+    let sql = b"WITH protected AS (SELECT 7 AS id) SELECT id FROM protected";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, Default::default()).unwrap_or_else(|_| panic!("invalid test SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("CTE binding failed"));
+    plan.execute(&[], &PointReader::default(), Default::default(), Default::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(7)]]));
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -393,7 +414,7 @@ fn parallel_select_retains_its_statement_timeout() {
 
 #[test]
 fn extended_explain_describes_the_physical_operators() {
-    let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id = 1 AND id + 2 > 0";
+    let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id IN (1) AND id + 2 > 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, explain: Some(crate::ExplainFormat::Extended) } = parsed.classify::<StorageError>()

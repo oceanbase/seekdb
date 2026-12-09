@@ -15,32 +15,24 @@
 //! Select a compatible vector index for a bound approximate ordering.
 
 use catalog_metadata::AnnIndex;
-use bound_statement::{BoundExpr, BoundQuery, OutputColumn, RelationId, Source, BoundColumnRef};
+use bound_statement::{AnnOrder, BoundExpr, OutputColumn, RelationId, BoundColumnRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
-use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
+use logical_plan::Unsupported;
+use super::AccessStrategy;
 
-/// Select from the ready HNSW L2 indexes exposed by the catalog adapter.
-pub(crate) fn optimize_ann<'sql, I>(
-    mut query: BoundQuery<'sql>,
+pub(crate) fn ann_search<I>(
+    order: AnnOrder, projection: &[OutputColumn<'_>], relation: RelationId,
     indexes: impl IntoIterator<Item = AnnIndex>,
-) -> Result<OptimizedQuery<'sql, I>, Unsupported> {
-    let Some(Source::Table(relation @ RelationId(0))) = query.sources.single_root() else {
-        return Err(Unsupported);
-    };
-    let relation = *relation;
-    if !query.filter.is_empty() {
-        return Err(Unsupported);
-    }
+) -> Result<AccessStrategy<I>, Unsupported> {
     let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
-        query.projection.as_slice() else { return Err(Unsupported) };
+        projection else { return Err(Unsupported) };
     if output.generated || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;
-    let order = query.ann.take().ok_or(Unsupported)?;
     if order.column.relation != relation {
         return Err(Unsupported);
     }
@@ -49,8 +41,5 @@ pub(crate) fn optimize_ann<'sql, I>(
         .filter(|index| index.column == indexed_column.0 && usize::from(index.dimension) == order.vector.len())
         .min_by_key(|index| index.id)
         .ok_or(Unsupported)?;
-    Ok(OptimizedQuery {
-        query,
-        strategy: ReadStrategy::Table { relation, access: AccessStrategy::Ann { index, order, output } },
-    })
+    Ok(AccessStrategy::Ann { index, order, output })
 }

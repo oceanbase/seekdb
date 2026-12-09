@@ -20,12 +20,12 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use physical_plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PhysicalPlan, Projection, SortKey,
-    PrimaryKeySelection, PrimaryScan, ScanAccess,
+    AggregateExpr, AnnSearch, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
+    PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate, WindowFunction};
-use super::access::{AccessStrategy, OptimizedQuery, ReadStrategy};
+use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
+use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
@@ -37,112 +37,42 @@ pub struct LoweredQuery<'sql, T, I> {
     pub output_columns: Vec<bound_statement::OutputColumn<'sql>>,
 }
 
-pub(super) fn generate<'sql, T, I, const N: usize>(
-    plan: OptimizedQuery<'sql, I>,
-    inputs: [(T, &[u64]); N],
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
-    let mut inputs = inputs.map(Some);
-    let mut take_input = |bound_statement::RelationId(relation)| {
-        inputs
-            .get_mut(relation)
-            .and_then(Option::take)
-            .ok_or(LoweringError::Unsupported)
-    };
-    let count = limit_count(&plan.query)?;
-    let lookup_columns;
-    let (input, lowering, conditions) = match plan.strategy {
-        ReadStrategy::Table { relation, access } => {
-            let (table, ids) = take_input(relation)?;
-            let ids = if let AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } = &access {
-                lookup_columns = [*output];
-                &lookup_columns[..]
-            } else {
-                ids
-            };
-            let access = match access {
-                AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
-                AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
-                AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
-                AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
-                    index_id: index.id,
-                    index_version: index.version,
-                    output_column: output,
-                    index_name: index.name,
-                    search: matched.search,
-                }),
-                AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
-                    index_id: index.id,
-                    index_version: index.version,
-                    output_column: output,
-                    index_name: index.name,
-                    vector: order.vector,
-                    ef_search: order.ef_search,
-                    count,
-                }),
-            };
-            (
-                PhysicalNode::Scan { table, access },
-                Lowering::new(ids),
-                None,
-            )
-        }
-        ReadStrategy::IndexNestedLoop {
-            outer_key,
-            inner,
-            index,
-            conditions,
-        } => {
-            let (outer, outer_slots) = take_input(outer_key.relation)?;
-            let (inner, inner_slots) = take_input(inner)?;
-            let outer_column = outer_key.catalog_id().ok_or(LoweringError::Unsupported)?;
-            let outer_slot = outer_slots
-                .iter()
-                .position(|id| *id == outer_column.0)
-                .ok_or(LoweringError::Unsupported)?;
-            let input = IndexNestedLoopJoin {
-                outer: Box::new(PhysicalNode::Scan {
-                    table: outer,
-                    access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
-                }),
-                inner: IndexProbe { table: inner, index },
-                outer_slot: scalar::InputSlot(outer_slot),
-            };
-            (
-                PhysicalNode::IndexNestedLoopJoin(input),
-                Lowering::join(outer_slots, inner_slots),
-                Some(conditions),
-            )
-        }
-    };
-    project_query(plan.query, lowering, conditions, input, count)
+#[derive(Default)]
+pub(super) struct ProjectionSpec<'sql> {
+    pub projection: Vec<OutputColumn<'sql>>,
+    pub filter: Vec<BoundPredicate>,
+    pub group_keys: Vec<BoundOrder>,
+    pub order: Vec<BoundOrder>,
+    pub distinct: bool,
 }
 
-pub(super) fn generate_singleton<T, I>(
-    query: BoundQuery<'_>,
-) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
-    let count = limit_count(&query)?;
-    project_query(query, Lowering::new(&[]), None, PhysicalNode::OneRow, count)
-}
-
-pub(super) fn generate_inline<'sql, T, I>(
-    query: BoundQuery<'sql>, child: LoweredQuery<'sql, T, I>,
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
-    let count = limit_count(&query)?;
-    let mut plan = project_query(query, Lowering::inline(child.plan.output.len()), None, child.plan.root, count)?;
-    plan.parameter_types.extend(child.parameter_types);
-    Ok(plan)
+pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAccess<I> {
+    match access {
+        AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
+        AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
+        AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
+        AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
+            index_id: index.id,
+            index_version: index.version,
+            output_column: output,
+            index_name: index.name,
+            search: matched.search,
+        }),
+        AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
+            index_id: index.id,
+            index_version: index.version,
+            output_column: output,
+            index_name: index.name,
+            vector: order.vector,
+            ef_search: order.ef_search,
+            count,
+        }),
+    }
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I>(
-    query: BoundQuery<'sql>, child: LoweredQuery<'sql, T, I>,
+    projection: Vec<OutputColumn<'sql>>, count: u64, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
-    let [column] = query.projection.as_slice() else { return Err(LoweringError::Unsupported) };
-    if !matches!(column.expression, BoundExpr::Subquery { index: 0, width: 1, set: false, .. })
-        || query.sources.single_root().is_some() || !query.filter.is_empty() || !query.order.is_empty()
-        || query.grouping.is_some() || query.options.distinct || query.approximate.is_some()
-    {
-        return Err(LoweringError::Unsupported);
-    }
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
     };
@@ -152,45 +82,20 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
     let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root) };
-    let count = limit_count(&query)?;
     if count == 0 {
         plan = PhysicalNode::Limit { input: Box::new(plan), count };
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
-    Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: query.projection })
+    Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
-fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
-    Ok(match &query.limit {
-        None => u64::MAX,
-        Some(limit) if limit.offset.is_none() => match &limit.count.expression {
-            BoundExpr::SignedInteger { value, .. } => {
-                u64::try_from(*value).map_err(|_| LoweringError::Unsupported)?
-            }
-            BoundExpr::UnsignedInteger { value, .. } => *value,
-            _ => return Err(LoweringError::Unsupported),
-        },
-        _ => return Err(LoweringError::Unsupported),
-    })
-}
-
-fn project_query<'sql, T, I>(
-    query: BoundQuery<'sql>,
+pub(super) fn project_query<'sql, T, I>(
+    query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
-    join: Option<bound_statement::SourceId>,
     input: PhysicalNode<T, I>,
     count: u64,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
-    let join_conditions: &[BoundPredicate] = match join {
-        Some(source) => match query.sources.get(source) {
-            Some(bound_statement::Source::Join { conditions, .. }) => conditions,
-            _ => return Err(LoweringError::Unsupported),
-        },
-        None => &[],
-    };
-    let filter: Vec<_> = join_conditions
-        .iter()
-        .chain(&query.filter)
+    let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
     let mut slots = Vec::with_capacity(query.projection.len());
@@ -201,8 +106,7 @@ fn project_query<'sql, T, I>(
     let mut aggregates = Vec::new();
     let mut window = None;
     let mut group_keys = Vec::new();
-    if let Some(grouping) = &query.grouping {
-        for key in &grouping.keys {
+    for key in &query.group_keys {
             let expression = match &key.expression {
                 BoundExpr::OutputColumn { index, .. } => &query.projection.get(index.0).ok_or(LoweringError::Unsupported)?.expression,
                 expression => expression,
@@ -212,7 +116,6 @@ fn project_query<'sql, T, I>(
             slots.push(lowering.expression(expression)?);
             slot_expressions.push(expression);
             columns.push(output_column(expression)?);
-        }
     }
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
@@ -277,7 +180,7 @@ fn project_query<'sql, T, I>(
     }
     let mut has_hidden_columns = false;
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
-    if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
+    if !ordered_ann && (!query.order.is_empty() || query.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
@@ -287,7 +190,7 @@ fn project_query<'sql, T, I>(
             let slot = if let Some(slot) = projected {
                 slot
             } else {
-                if query.options.distinct || !aggregates.is_empty() {
+                if query.distinct || !aggregates.is_empty() {
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = slots.len();
@@ -301,7 +204,7 @@ fn project_query<'sql, T, I>(
             };
             keys.push(SortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
-        if query.options.distinct {
+        if query.distinct {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
                     keys.push(SortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
@@ -311,7 +214,7 @@ fn project_query<'sql, T, I>(
         ordering = Some(keys);
     }
     let window_plan = if let Some((output, spec)) = window {
-        if query.approximate.is_some() || !group_keys.is_empty() {
+        if ordered_ann || !group_keys.is_empty() {
             return Err(LoweringError::Unsupported);
         }
         let columns_before = slots.len();
@@ -360,7 +263,7 @@ fn project_query<'sql, T, I>(
         root = PhysicalNode::RowNumber { input: Box::new(root), partition, output };
     }
     if let Some(keys) = ordering {
-        let distinct_keys = query.options.distinct.then(|| keys.clone());
+        let distinct_keys = query.distinct.then(|| keys.clone());
         root = PhysicalNode::Sort { input: Box::new(root), keys };
         if let Some(keys) = distinct_keys {
             root = PhysicalNode::Distinct { input: Box::new(root), keys };

@@ -7,10 +7,10 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = [
+        "//rust/sql/logical-plan:logical_plan",
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
-        "//rust/sql/rewrite:rewrite",
         "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
         "//rust/sql/physical-plan:physical_plan",

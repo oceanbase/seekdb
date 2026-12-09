@@ -5,10 +5,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+logical-plan = { workspace = true }
 catalog-metadata = { workspace = true }
 bound-statement = { workspace = true }
 physical-plan = { workspace = true }
-rewrite = { workspace = true }
 row-data = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }

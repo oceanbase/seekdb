@@ -62,7 +62,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    pub(super) fn inline(width: usize) -> Self {
+    pub(crate) fn inline(width: usize) -> Self {
         Self { inline_width: Some(width), ..Self::new(&[]) }
     }
 

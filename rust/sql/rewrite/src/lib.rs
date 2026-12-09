@@ -14,14 +14,19 @@
 
 use bound_statement::{BoundExpr, LogicalOperator, BoundQuery, BoundPredicate, Source};
 
-pub fn query(query: &mut BoundQuery<'_>) {
-    conditions(&mut query.filter);
-    for (_, source) in &mut query.sources.nodes {
+pub fn query(block: &mut BoundQuery<'_>) {
+    for child in &mut block.subqueries { query(child); }
+    for definition in &mut block.common_tables { query(&mut definition.query); }
+    for relation in &mut block.relations {
+        if let bound_statement::BoundRelation::Derived { query: child, .. } = relation { query(child); }
+    }
+    conditions(&mut block.filter);
+    for (_, source) in &mut block.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {
             conditions(on);
         }
     }
-    for column in &mut query.projection {
+    for column in &mut block.projection {
         expression(&mut column.expression);
     }
 }

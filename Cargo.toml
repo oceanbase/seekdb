@@ -5,6 +5,8 @@ resolver = "2"
 members = ["rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
 
 [workspace.dependencies]
+logical-plan = { path = "rust/sql/logical-plan" }
+optimizer = { path = "rust/sql/optimizer" }
 binding = { path = "rust/sql/binding" }
 bound-statement = { path = "rust/sql/bound-statement" }
 catalog = { path = "rust/catalog/catalog" }

@@ -12,25 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bound_statement::{BoundExpr, BoundQuery, SetInput};
+use bound_statement::{BoundExpr};
 use physical_plan::{PhysicalNode, PhysicalPlan, SortKey};
 use row_data::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
-use sql_types::{SqlType, query::SetOperator};
+use sql_types::SqlType;
 
-use super::{LoweredQuery, Lowering, LoweringError, limit_count, output_column};
+use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
 
 pub(crate) fn generate_set_values<T, I>(
-    mut query: BoundQuery<'_>,
+    query: ProjectionSpec<'_>, rows: Vec<BoundExpr>, count: u64,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
-    let set = query.set.take().ok_or(LoweringError::Unsupported)?;
-    crate::access::check_native_query(&query).map_err(|_| LoweringError::Unsupported)?;
-    let SetInput::Values { rows, .. } = set.input else { return Err(LoweringError::Unsupported) };
-    let distinct = match set.operator {
-        SetOperator::Union => true,
-        SetOperator::UnionAll => false,
-        _ => return Err(LoweringError::Unsupported),
-    };
+    let distinct = query.distinct;
     let output = query.projection.iter().map(|column| match &column.expression {
         BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { ty: SqlType::Null, nullable: true }),
         expression => output_column(expression),
@@ -68,7 +61,6 @@ pub(crate) fn generate_set_values<T, I>(
             root = PhysicalNode::Distinct { input: Box::new(root), keys };
         }
     }
-    let count = limit_count(&query)?;
     if count != u64::MAX {
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }

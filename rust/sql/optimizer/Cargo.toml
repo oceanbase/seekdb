@@ -1,0 +1,10 @@
+[package]
+name = "optimizer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+bound-statement = { workspace = true }
+logical-plan = { workspace = true }
+sql-types = { workspace = true }

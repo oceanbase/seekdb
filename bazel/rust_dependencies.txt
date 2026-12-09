@@ -4,6 +4,8 @@
 
 # SQL (rust/sql)
 sql-engine:
+    optimizer
+    rewrite
     binding
     bound-statement
     catalog-metadata
@@ -25,9 +27,11 @@ binding:
     parser
     sql-decimal
     sql-types
+logical-plan: bound-statement
+optimizer: bound-statement logical-plan sql-types
 rewrite: bound-statement
 codegen:
-    rewrite
+    logical-plan
     bound-statement
     catalog-metadata
     physical-plan

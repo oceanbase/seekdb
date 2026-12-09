@@ -350,7 +350,32 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
-/// Bind a read for native planning and leave predicate rewrites to the optimizer.
+pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Option<u64>)> {
+    let mut parallel = false;
+    let mut timeout = None;
+    for hint in query.hints() {
+        if !parallel && hint.explicit_parallel_hint_degree() == Some(2) {
+            parallel = true;
+        } else if hint.kind() == parser::NodeKind::QueryTimeout && timeout.is_none() {
+            timeout = Some(hint.positive_timeout_us()?);
+        } else {
+            return None;
+        }
+    }
+    let limit = match query.limit() {
+        None => None,
+        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
+            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
+            .integer),
+        _ => return None,
+    };
+    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+        return None;
+    }
+    Some((parallel, timeout))
+}
+
+/// Bind a read for native planning and defer predicate normalization to rewrite.
 pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
