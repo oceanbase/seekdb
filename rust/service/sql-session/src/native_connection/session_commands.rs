@@ -37,7 +37,7 @@ impl NativeConnection {
         match show {
             ShowWarnings::Count => NativeTextResult {
                 columns: vec![column(b"@@session.warning_count", NativeColumnType::Signed64, 20)],
-                rows: vec![NativeTextRow { cells: vec![cell(self.warnings.len().to_string().into_bytes())] }],
+                rows: vec![NativeTextRow { cells: vec![cell(self.warnings.count.to_string().into_bytes())] }],
             },
             ShowWarnings::Rows { offset, count } => NativeTextResult {
                 columns: vec![
@@ -45,7 +45,7 @@ impl NativeConnection {
                     column(b"Code", NativeColumnType::Signed32, 11),
                     column(b"Message", NativeColumnType::Utf8mb4GeneralCi, 2048),
                 ],
-                rows: self.warnings.iter()
+                rows: self.warnings.entries.iter()
                     .skip(usize::try_from(offset).unwrap_or(usize::MAX))
                     .take(usize::try_from(count).unwrap_or(usize::MAX))
                     .map(|warning| NativeTextRow { cells: vec![

@@ -832,7 +832,10 @@ impl<'sql> OperandInput<'sql> {
                 let Some(collation) = parameters.charset_collation(charset) else { return Ok(None) };
                 let mut operands = Vec::with_capacity(values.len() + 1);
                 for value in values {
-                    let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                    let Some(mut value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                    if matches!(function, StringEditFunction::ConvertCharset) {
+                        crate::type_rules::bind_string_parameter(&mut value, context.connection_collation);
+                    }
                     operands.push(value);
                 }
                 return Ok(bind_charset_function(*function, operands, charset, collation, Some(context)));

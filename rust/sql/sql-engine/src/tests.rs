@@ -405,7 +405,7 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let timestamp = 1_700_000_000_987_654;
     let value = |timestamp| Value::Temporal(Temporal::DateTime(Some(timestamp)));
-    let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp) };
+    let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
         let local = timestamp + 19_800_000_000;
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
@@ -479,7 +479,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     let plan = compile(b"SELECT CONCAT('ab', 'c'), CONCAT('ab', 'c'), NOW(6), NOW(6)")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let zone = Zone::default();
-    let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000) };
+    let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [Value::Text(left, _), Value::Text(right, _), first_time, second_time] = batch[0].as_slice() else {
@@ -492,6 +492,31 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     }).unwrap();
     assert_eq!(zone.0.get(), 2);
     assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(StatementError::Unsupported)));
+}
+
+#[test]
+fn explicit_charset_conversion_reports_each_invalid_value() {
+    let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), CONVERT(X'FF' USING utf8mb4)";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let warnings = std::cell::RefCell::new(Vec::new());
+    let warn = |warning: scalar::Warning<'_>| match warning {
+        scalar::Warning::InvalidUtf8(bytes) => warnings.borrow_mut().push(bytes.to_vec()),
+    };
+    let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
+        let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
+        let [Value::Text(valid, _), Value::Null, Value::Null] = rows[0].as_slice() else {
+            panic!("expected one converted string and two NULLs");
+        };
+        assert_eq!(valid.as_ref(), "é".as_bytes());
+        Ok(())
+    }).unwrap();
+    assert_eq!(warnings.into_inner(), [vec![0xf0, 0x90], vec![0xff]]);
 }
 
 #[test]
@@ -721,7 +746,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         (0, 172_800_000_000, 176_400_000_000),
     ] {
         let zone = FixedOffset(offset);
-        let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp) };
+        let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
         executor::execute(&plan, &layout, &[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![Value::Temporal(Temporal::Timestamp(Some(expected)))]]));

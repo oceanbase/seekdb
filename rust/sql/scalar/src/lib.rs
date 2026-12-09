@@ -41,6 +41,12 @@ pub struct EvalContext<'a> {
     pub time_zone: Option<&'a dyn TimestampTimeZone>,
     /// Statement start in UTC microseconds since the Unix epoch.
     pub statement_timestamp: Option<i64>,
+    pub warning: Option<&'a dyn Fn(Warning<'_>)>,
+    pub division_by_zero_is_error: bool,
+}
+
+pub enum Warning<'a> {
+    InvalidUtf8(&'a [u8]),
 }
 
 impl<'a> EvalContext<'a> {
@@ -373,12 +379,13 @@ impl IntegerOperation {
 pub enum DivisionByZero {
     Null,
     Error,
+    Statement,
 }
 
 impl DivisionByZero {
     fn result(self) -> Result<Value, Error> {
         match self {
-            Self::Null => Ok(Value::Null),
+            Self::Null | Self::Statement => Ok(Value::Null),
             Self::Error => Err(Error::DivisionByZero),
         }
     }
@@ -473,7 +480,7 @@ impl FloatingOperation {
                     Self::Mul => left * right,
                     Self::Div if right == 0.0 => {
                         return match zero {
-                            DivisionByZero::Null => Ok(Value::Null),
+                            DivisionByZero::Null | DivisionByZero::Statement => Ok(Value::Null),
                             DivisionByZero::Error => Err(Error::DivisionByZero),
                         };
                     }
@@ -926,6 +933,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         target: TextType,
     },
+    ConvertUtf8 { input: T, target: TextType },
     CastInteger {
         input: T,
         target: IntegerType,
@@ -1076,6 +1084,7 @@ impl<T> PhysicalExprKind<T> {
             Self::AssignGeometry(value) => PhysicalExprKind::AssignGeometry(map(value)?),
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
             Self::ToUtf8Text { input, target } => PhysicalExprKind::ToUtf8Text { input: map(input)?, target },
+            Self::ConvertUtf8 { input, target } => PhysicalExprKind::ConvertUtf8 { input: map(input)?, target },
             Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
                 input: map(input)?,
                 target,
@@ -1168,6 +1177,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::AssignText { input, .. }
             | Self::AssignBinary { input, .. }
             | Self::ToUtf8Text { input, .. }
+            | Self::ConvertUtf8 { input, .. }
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
             | Self::AssignTemporal { input, .. }
@@ -1411,7 +1421,12 @@ impl PhysicalExpr {
                 if left.is_null() && op.skips_null_right() {
                     return Ok(Value::Null);
                 }
-                op.apply(&left, &child(right)?)
+                let operator = match (op, context.division_by_zero_is_error) {
+                    (BinaryOp::DivSigned(DivisionByZero::Statement), true) => BinaryOp::DivSigned(DivisionByZero::Error),
+                    (BinaryOp::ModSigned(DivisionByZero::Statement), true) => BinaryOp::ModSigned(DivisionByZero::Error),
+                    _ => *op,
+                };
+                operator.apply(&left, &child(right)?)
             }
             PhysicalExprKind::CaseWhenEqual { selector, candidate, operator } => {
                 operator.apply(&child(selector)?, &child(candidate)?)
@@ -1669,16 +1684,25 @@ impl PhysicalExpr {
                 Value::Decimal(value) => Ok(Value::Binary(Arc::from(value.to_sql_text().into_bytes()))),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::ToUtf8Text { input, target } => {
+            PhysicalExprKind::ToUtf8Text { input, target } | PhysicalExprKind::ConvertUtf8 { input, target } => {
+                let convert = matches!(kind, PhysicalExprKind::ConvertUtf8 { .. });
                 let bytes = match child(input)? {
                     Value::Null => return Ok(Value::Null),
                     Value::Signed(value) => Arc::from(value.to_string().into_bytes()),
                     Value::Unsigned(value) => Arc::from(value.to_string().into_bytes()),
                     Value::Decimal(value) => Arc::from(value.to_sql_text().into_bytes()),
                     Value::Text(bytes, _) => bytes,
-                    Value::Binary(bytes) if std::str::from_utf8(&bytes).is_ok() => bytes,
+                    Value::Binary(bytes) if convert || std::str::from_utf8(&bytes).is_ok() => bytes,
                     _ => return Err(Error::TypeMismatch),
                 };
+                if convert {
+                    if let Err(error) = std::str::from_utf8(&bytes) {
+                        if let Some(warning) = context.warning {
+                            warning(Warning::InvalidUtf8(&bytes[error.valid_up_to()..]));
+                        }
+                        return Ok(Value::Null);
+                    }
+                }
                 Ok(Value::Text(bytes, *target))
             }
             PhysicalExprKind::CastInteger {

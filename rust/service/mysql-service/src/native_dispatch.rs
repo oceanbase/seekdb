@@ -275,7 +275,7 @@ fn dispatch(
             let reply = check_statement_reply(reply)?;
             writer.status = status_flags(connection);
             if streamed {
-                writer.eof()?;
+                writer.result_end(connection.warning_count())?;
             } else if rows.columns.is_empty() {
                 write_statement_ok(writer, connection, &reply)?;
             } else {
@@ -370,7 +370,7 @@ fn execute_prepared(
     let reply = check_statement_reply(reply)?;
     if streamed {
         writer.status = status_flags(connection);
-        writer.eof()
+        writer.result_end(connection.warning_count())
     } else {
         write_statement_ok(writer, connection, &reply)
     }
@@ -751,9 +751,13 @@ impl PacketWriter<'_> {
     }
 
     fn eof(&mut self) -> Result<(), CommandError> {
+        self.result_end(0)
+    }
+
+    fn result_end(&mut self, warnings: u16) -> Result<(), CommandError> {
         let status = self.status;
         self.write(|handle, generation, len| unsafe {
-            nio_response_append_eof(handle, generation, EOF_PACKET_MARKER, 0, status, len)
+            nio_response_append_eof(handle, generation, EOF_PACKET_MARKER, warnings, status, len)
         })
     }
 

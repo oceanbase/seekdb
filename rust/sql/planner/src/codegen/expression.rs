@@ -131,8 +131,8 @@ impl<'a> Lowering<'a> {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
                     ArithmeticOperator::Multiply => BinaryOp::MulSigned,
-                    ArithmeticOperator::IntegerDivide => BinaryOp::DivSigned(DivisionByZero::Null),
-                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Null),
+                    ArithmeticOperator::IntegerDivide => BinaryOp::DivSigned(DivisionByZero::Statement),
+                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Statement),
                     _ => return Err(LoweringError::Unsupported),
                 };
                 let left = self.expression(&operation.left)?;
@@ -162,8 +162,19 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Round { input: self.expression(input)?, places, result: resolved_type(expression)? }
             }
             BoundExpr::Collate { value, .. } => {
-                let (Some(target), _) = string_type(expression)? else { return Err(LoweringError::Unsupported) };
-                PhysicalExprKind::ToUtf8Text { input: self.expression(value)?, target }
+                let input = self.expression(value)?;
+                match string_type(expression)?.0 {
+                    Some(target) => PhysicalExprKind::ToUtf8Text { input, target },
+                    None => PhysicalExprKind::ToBinary(input),
+                }
+            }
+            BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
+                let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let input = self.expression(input)?;
+                match string_type(expression)?.0 {
+                    Some(target) => PhysicalExprKind::ConvertUtf8 { input, target },
+                    None => PhysicalExprKind::ToBinary(input),
+                }
             }
             BoundExpr::StringEdit { function: StringEditFunction::Substring, operands, .. } => {
                 let (input, position, length) = match operands.as_ref() {

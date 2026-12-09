@@ -91,6 +91,10 @@ impl SqlMode {
         self.0 & (1 << bit) != 0
     }
 
+    pub fn division_by_zero_is_error(self) -> bool {
+        self.has(26) && (self.has(21) || self.has(22))
+    }
+
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
             ansi_quotes: self.has(2),

@@ -684,6 +684,7 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
         Error::SignedOutOfRange { .. } | Error::UnsignedOutOfRange { .. } | Error::IntegerDomainOutOfRange => -4224,
         Error::StringTooLong | Error::ValueTooLong => -5167,
         Error::SubqueryCardinality => -5153,
+        Error::DivisionByZero => -4078,
         Error::TypeMismatch | Error::ProgramLimit => -4007,
         _ => -4016,
     })

@@ -2865,6 +2865,7 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
         let context = EvalContext {
             time_zone: Some(zone),
             statement_timestamp: Some(1_704_670_200_000_000),
+            ..EvalContext::default()
         };
         let Event::Complete(result) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("TIME conversion should complete without host SQL");

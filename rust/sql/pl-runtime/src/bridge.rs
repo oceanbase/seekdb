@@ -1629,7 +1629,7 @@ impl From<Event> for ffi::StepResult {
 fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> ffi::StepResult {
     runtime.step_with_context(
         FrameId(frame), budget,
-        scalar::EvalContext { time_zone: None, statement_timestamp: Some(statement_timestamp) },
+        scalar::EvalContext { time_zone: None, statement_timestamp: Some(statement_timestamp), ..scalar::EvalContext::default() },
     )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
@@ -1660,7 +1660,7 @@ fn step_with_time_zone(
 ) -> ffi::StepResult {
     runtime.step_with_context(
         FrameId(frame), budget,
-        scalar::EvalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
+        scalar::EvalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp), ..scalar::EvalContext::default() },
     )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
@@ -1683,7 +1683,7 @@ fn evaluate_ordered_argument(
     time_zone: Option<&dyn scalar::TimestampTimeZone>,
 ) -> ffi::StepResult {
     let request = RequestId { frame: FrameId(frame), ordinal };
-    let context = scalar::EvalContext { time_zone, statement_timestamp: Some(statement_timestamp) };
+    let context = scalar::EvalContext { time_zone, statement_timestamp: Some(statement_timestamp), ..scalar::EvalContext::default() };
     match runtime.evaluate_call_argument(request, index, context) {
         Ok(Ok(value)) => ffi::StepResult {
             returned: value.into(),

@@ -14,6 +14,7 @@
 
 //! Logical state for an authenticated native SQL connection.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -63,6 +64,7 @@ struct PendingWrite {
     time_zone: FixedTimeZone,
     lock_timeout: Option<Duration>,
     lock_wait_deadline: Option<Instant>,
+    division_by_zero_is_error: bool,
 }
 
 pub struct NativeConnection {
@@ -74,7 +76,7 @@ pub struct NativeConnection {
     pending_write: Option<PendingWrite>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
-    warnings: Vec<Diagnostic>,
+    warnings: Diagnostics,
     statement_insert_id: u64,
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
@@ -84,6 +86,41 @@ pub(crate) struct Diagnostic {
     pub(crate) level: &'static [u8],
     pub(crate) code: u16,
     pub(crate) message: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    entries: Vec<Diagnostic>,
+    count: u16,
+}
+
+impl Diagnostics {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.count = 0;
+    }
+
+    fn push(&mut self, diagnostic: Diagnostic) {
+        self.count = self.count.saturating_add(1);
+        if self.entries.len() < 64 {
+            self.entries.push(diagnostic);
+        }
+    }
+
+    fn warning(&mut self, warning: scalar::Warning<'_>) {
+        use std::fmt::Write;
+
+        match warning {
+            scalar::Warning::InvalidUtf8(bytes) => {
+                let mut message = String::from("Invalid utf8mb4 character string: '");
+                for byte in bytes.iter().take(3) {
+                    write!(message, "{byte:02X}").unwrap();
+                }
+                message.push('\'');
+                self.push(Diagnostic { level: b"Warning", code: 1300, message: message.into_bytes() });
+            }
+        }
+    }
 }
 
 pub const QUERY_INTERRUPTED: i32 = -5065;
@@ -120,7 +157,7 @@ impl NativeConnection {
             pending_write: None,
             next_statement: 1,
             closed: None,
-            warnings: Vec::new(),
+            warnings: Diagnostics::default(),
             statement_insert_id: 0,
             _connection_id: connection,
         }
@@ -148,7 +185,7 @@ impl NativeConnection {
     }
 
     pub fn warning_count(&self) -> u16 {
-        u16::try_from(self.warnings.len()).unwrap_or(u16::MAX)
+        self.warnings.count
     }
 
     pub fn result_charset(&self) -> Option<sql_types::CharacterSet> {
@@ -237,17 +274,21 @@ impl NativeConnection {
                     }
                 }
                 if let Some(request) = request {
-                    let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut self.warnings);
+                    let mut warnings = Vec::new();
+                    let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut warnings);
+                    for warning in warnings {
+                        self.warnings.push(warning);
+                    }
                     if code != 0 {
                         return execution_error(ExecutionError::Engine(code)).into();
                     }
                 }
-                self.warnings.extend(engines.into_iter().map(|name| {
+                for name in engines {
                     let mut message = b"Unknown storage engine '".to_vec();
                     message.extend_from_slice(name);
                     message.push(b'\'');
-                    Diagnostic { level: b"Warning", code: 1286, message }
-                }));
+                    self.warnings.push(Diagnostic { level: b"Warning", code: 1286, message });
+                }
                 reply(Code::Ok).into()
             }
             executable => match self.compile_statement(executable, false) {
@@ -297,7 +338,10 @@ impl NativeConnection {
                     session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
                     deadline, closed: self.closed.as_deref(),
                 };
-                let evaluation = statement_time.evaluation(Some(&self.variables.time_zone));
+                let warnings = RefCell::new(&mut self.warnings);
+                let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
+                let mut evaluation = statement_time.evaluation(Some(&self.variables.time_zone));
+                evaluation.warning = Some(&warn);
                 run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, evaluation, sink).into()
             }
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
@@ -308,6 +352,7 @@ impl NativeConnection {
                 time_zone: self.variables.time_zone,
                 lock_timeout: self.variables.lock_timeout(),
                 lock_wait_deadline: None,
+                division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
             }),
         }
     }
@@ -332,15 +377,20 @@ impl NativeConnection {
             session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
             deadline: pending.deadline, closed: self.closed.as_deref(),
         };
+        let warnings = RefCell::new(Diagnostics::default());
+        let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
+        let mut evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
+        evaluation.warning = Some(&warn);
+        evaluation.division_by_zero_is_error = pending.division_by_zero_is_error;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
                 let control = statement.read_control(host.deadline, host.closed);
-                let evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
                 write::execute(&pending.plan, statement, &pending.parameters, evaluation, control)
             },
         );
         match result {
             Ok(sql_engine::StatementAttempt::Complete((matched, changed, first_insert_id))) => {
+                self.warnings = warnings.into_inner();
                 self.statement_insert_id = first_insert_id;
                 Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }.into()
             }
@@ -361,7 +411,13 @@ impl NativeConnection {
             {
                 execution_error(ExecutionError::Engine(LOCK_WAIT_TIMEOUT)).into()
             }
-            Err(error) => execution_error(error).into(),
+            Err(error) => {
+                self.warnings = warnings.into_inner();
+                if matches!(error, ExecutionError::Engine(-4078)) {
+                    self.warnings.push(Diagnostic { level: b"Error", code: 1365, message: b"Divided by zero".to_vec() });
+                }
+                execution_error(error).into()
+            }
         }
     }
 

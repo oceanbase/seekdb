@@ -54,6 +54,7 @@ impl StatementTime {
         scalar::EvalContext {
             time_zone,
             statement_timestamp: Some(self.timestamp),
+            ..scalar::EvalContext::default()
         }
     }
 }
