@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(default_visibility = ["//rust:__subpackages__"])
@@ -11,5 +12,15 @@ rust_library(
         "//rust/shared/row-data:row_data",
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/scalar:scalar",
+    ],
+)
+
+native_rust_library(
+    crate_name = "executor",
+    deps = [
+        "//rust/retrieval/fulltext:fulltext_native",
+        "//rust/shared/row-data:row_data",
+        "//rust/sql/physical-plan:physical_plan_native",
+        "//rust/sql/scalar:scalar_native",
     ],
 )

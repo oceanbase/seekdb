@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@rust_crates//:crates.bzl", "all_crate_deps", "crate_edition")
 
@@ -26,4 +27,12 @@ rust_test(
     name = "tablet_storage_test",
     crate = ":tablet_storage",
     deps = ["//rust/replication/wal"],
+)
+
+native_rust_library(
+    crate_name = "tablet_storage",
+    deps = [
+        "//rust/storage/kv:kv_native",
+        "//rust/transaction/transaction:transaction_native",
+    ],
 )

@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
 
@@ -22,4 +23,12 @@ rust_test(
     name = "fulltext_test",
     crate = ":fulltext",
     tags = ["no-remote"],
+)
+
+native_rust_library(
+    crate_name = "fulltext",
+    deps = [
+        "//rust/retrieval/fulltext-query:fulltext_query_native",
+        "@rust_crates//:libm",
+    ],
 )

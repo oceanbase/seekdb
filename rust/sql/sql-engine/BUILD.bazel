@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
 
@@ -24,4 +25,20 @@ rust_library(
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
+)
+
+native_rust_library(
+    crate_name = "sql_engine",
+    deps = [
+        "//rust/catalog/catalog-metadata:catalog_metadata",
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/binding:binding_native",
+        "//rust/sql/bound-statement:bound_statement",
+        "//rust/sql/executor:executor_native",
+        "//rust/sql/parser:parser",
+        "//rust/sql/physical-plan:physical_plan_native",
+        "//rust/sql/planner:planner_native",
+        "//rust/sql/scalar:scalar_native",
+    ],
 )

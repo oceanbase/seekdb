@@ -1,9 +1,7 @@
-load("//bazel:compile_config.bzl", "sanity_linkopts")
-load(":observer_link_deps.bzl", "observer_third_party_link_files")
+load("//bazel:native_rust.bzl", "rust_executable_link")
 load("//bazel:ios_framework.bzl", "ios_framework")
 load(
     "//bazel:defs.bzl",
-    "final_link",
     "grouped_unity_cc_library",
     "version_source",
     "cc_library",
@@ -317,100 +315,9 @@ cc_library(
 
 ios_framework()
 
-_TAIL_LINK_DEPS = select({
-    "@platforms//os:linux": ["//src/oblib:malloc_hook_objects"],
-    "//conditions:default": [],
-}) + [
-    "//src/query:item_type_names",
-    "//src/oblib:oblib_objects",
-    "//src/oblib:ob_malloc_objects",
-]
-
-_ORDERED_LINK_FILES = ["//rust:standalone_archive"] + select({
-    "@platforms//os:linux": ["//deps/external:jemalloc_archive"],
-    "@platforms//os:macos": ["//deps/external:jemalloc_archive"],
-    "@platforms//os:windows": ["//deps/external:jemalloc_archive"],
-    "@platforms//os:android": ["//deps/external:jemalloc_archive"],
-    "//conditions:default": [],
-}) + select({
-    "@platforms//os:windows": [],
-    "@platforms//os:android": observer_third_party_link_files("android"),
-    "@platforms//os:macos": observer_third_party_link_files("macos"),
-    "//bazel:linux_arm64": observer_third_party_link_files("linux_arm64"),
-    "//conditions:default": observer_third_party_link_files("linux_x86_64"),
-})
-
-_EXTRA_LINK_INPUTS = select({
-    "@platforms//os:linux": [
-        "//bazel/third_party:lib/libaio.so.1",
-        "//bazel/third_party:lib/libaio.so.1.0.1",
-    ],
-    "//conditions:default": [],
-})
-
-_SYSTEM_LINKOPTS = select({
-    "@platforms//os:windows": ["ws2_32.lib", "crypt32.lib", "bcrypt.lib", "userenv.lib", "wldap32.lib", "advapi32.lib", "synchronization.lib", "ntdll.lib"],
-    "@platforms//os:android": ["-ldl", "-lm", "-llog", "-landroid", "-latomic"],
-    "@platforms//os:macos": [
-        "-lpthread",
-        "-ldl",
-        "-lm",
-        "-lresolv",
-    ],
-    "//conditions:default": [
-        "-lpthread",
-        "-ldl",
-        "-lm",
-        "-lrt",
-    ],
-})
-
-_EXECUTABLE_LINKOPTS = select({
-    "@platforms//os:windows": ["/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF"],
-    "@platforms//os:android": ["-pie", "-fopenmp", "-static-openmp", "-Wl,--gc-sections", "-Wl,--build-id=sha1"],
-    "@platforms//os:macos": [
-        # Retain jemalloc's standalone malloc-zone registration constructor.
-        "-Wl,-u,_je_zone_register",
-        "-Wl,-dead_strip",
-        "-Wl,-framework,Security",
-        "-Wl,-framework,CoreFoundation",
-        "-Wl,-framework,SystemConfiguration",
-        "-liconv",
-    ],
-    "//conditions:default": [
-        "-no-pie",
-        "-Wl,-z,noexecstack",
-        "-Wl,--no-rosegment",
-        "-Wl,--build-id=sha1",
-        "-Wl,--gc-sections",
-        "-Wl,--icf=all",
-        "-Wl,--export-dynamic-symbol=obp_*",
-        "-Wl,-z,relro",
-        "-Wl,-z,now",
-    ],
-})
-
-
-final_link(
-    name = "_executable_link",
-    # Repeat oblib in tail_deps to resolve references introduced by later archives.
-    group_deps = _CORE_LINK_DEPS,
-    tail_deps = _TAIL_LINK_DEPS,
-    ordered_link_files = _ORDERED_LINK_FILES,
-    replaced_link_files = ["//rust:archive"],
-    extra_inputs = _EXTRA_LINK_INPUTS,
-    linkopts = _SYSTEM_LINKOPTS + _EXECUTABLE_LINKOPTS + sanity_linkopts() + select({
-        "//bazel:linux_package_runtime": ["-Wl,-rpath,$ORIGIN/../libexec/seekdb/lib"],
-        "//conditions:default": [],
-    }),
-    out = select({"@platforms//os:windows": "seekdb/seekdb.exe", "//conditions:default": "seekdb"}),
-    tags = ["manual"],
-    visibility = ["//visibility:public"],
-)
-
-alias(
+rust_executable_link(
     name = "seekdb",
-    actual = ":_executable_link",
+    binary = "//rust/service/server:seekdb",
     visibility = ["//visibility:public"],
 )
 

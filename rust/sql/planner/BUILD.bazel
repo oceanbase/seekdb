@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(default_visibility = ["//rust:__subpackages__"])
@@ -13,5 +14,17 @@ rust_library(
         "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
         "//rust/sql/physical-plan:physical_plan",
+    ],
+)
+
+native_rust_library(
+    crate_name = "planner",
+    deps = [
+        "//rust/catalog/catalog-metadata:catalog_metadata",
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/bound-statement:bound_statement",
+        "//rust/sql/physical-plan:physical_plan_native",
+        "//rust/sql/scalar:scalar_native",
     ],
 )

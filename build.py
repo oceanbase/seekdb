@@ -211,7 +211,7 @@ def _build_server(root: Path, arguments: List[str]) -> int:
     parser.add_argument("-o", "--output_base", type=Path, default=Path("target"))
     parser.add_argument("-j", "--jobs", type=int)
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("target", nargs="?", choices=["seekdb", "//:seekdb"])
+    parser.add_argument("target", nargs="?", choices=["seekdb"])
     options = parser.parse_args(arguments)
     target_directory = (root / options.output_base.expanduser()).resolve()
     command = [
@@ -235,7 +235,7 @@ def main(arguments: List[str]) -> int:
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
     if arguments[:1] == ["build"] and (
-        len(arguments) == 1 or any(target in ("seekdb", "//:seekdb") for target in arguments[1:])
+        len(arguments) == 1 or arguments[1] == "seekdb" or arguments[-1] == "seekdb"
     ):
         return _build_server(root, arguments[1:])
     if arguments and arguments[0] == "init":
@@ -251,7 +251,7 @@ def main(arguments: List[str]) -> int:
         parents=[bootstrap],
         description=__doc__,
         usage="%(prog)s <command> [-o PATH] [-j N] [Bazel options] [targets]",
-        epilog="Build the server with ./build.py build seekdb. Prepare Bazel dependencies with ./build.py init.",
+        epilog="Build the server with Cargo using ./build.py build seekdb, or with Bazel using ./build.py build //:seekdb.",
         allow_abbrev=False,
     )
     parser.add_argument("-o", "--output_base", type=Path, default=Path("build"),

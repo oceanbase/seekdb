@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
 
@@ -13,4 +14,9 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],
+)
+
+native_rust_library(
+    crate_name = "kv",
+    deps = ["//rust/storage/file-io:file_io_native"],
 )

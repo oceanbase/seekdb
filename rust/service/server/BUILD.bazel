@@ -1,0 +1,28 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+rust_binary(
+    name = "seekdb",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/main.rs",
+    edition = "2021",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:macos": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rust/catalog/catalog-metadata:catalog_metadata",
+        "//rust/retrieval/fulltext:fulltext_native",
+        "//rust/service/mysql-wire:mysql_wire",
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/executor:executor_native",
+        "//rust/sql/physical-plan:physical_plan_native",
+        "//rust/sql/scalar:scalar_native",
+        "//rust/sql/sql-engine:sql_engine_native",
+        "//rust/storage/engine-runtime:engine_runtime_native",
+        "//rust/storage/tablet-storage:tablet_storage_native",
+        "//rust/transaction/transaction:transaction_native",
+    ],
+)

@@ -1,1 +1,7 @@
 exports_files(["LICENSE", "Cargo.lock"], visibility = ["//src/observer:__pkg__"])
+
+alias(
+    name = "seekdb",
+    actual = "//rust/service/server:seekdb",
+    visibility = ["//visibility:public"],
+)

@@ -1,3 +1,4 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(default_visibility = ["//rust:__subpackages__"])
@@ -9,4 +10,9 @@ rust_library(
     deps = [
         "//rust/sql/scalar:scalar",
     ],
+)
+
+native_rust_library(
+    crate_name = "physical_plan",
+    deps = ["//rust/sql/scalar:scalar_native"],
 )
