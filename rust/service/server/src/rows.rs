@@ -83,6 +83,7 @@ impl Table {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
                 ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
+                ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
                 ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
@@ -213,6 +214,11 @@ impl Table {
                 {
                     append_bytes(&mut encoded, value)?
                 }
+                (SqlType::Varbinary(ty), Value::Binary(value))
+                    if value.len() <= ty.max_bytes as usize =>
+                {
+                    append_bytes(&mut encoded, value)?
+                }
                 _ => return Err(QueryError::InvalidRow),
             }
             if encoded.len() > tablet_storage::MAX_ROW_BYTES {
@@ -233,7 +239,9 @@ impl Table {
                 (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
                 (1, SqlType::Varchar(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
                 (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
-                (1, SqlType::Blob(_)) => Value::Binary(read_bytes(&mut bytes)?.into()),
+                (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => {
+                    Value::Binary(read_bytes(&mut bytes)?.into())
+                }
                 _ => return Err(QueryError::InvalidRow),
             };
             values.push(value);

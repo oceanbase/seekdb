@@ -233,6 +233,7 @@ fn send_rows(
             }
             sql_types::SqlType::Text(ty) => (45, ty.kind.max_bytes(), 252, 0),
             sql_types::SqlType::Blob(kind) => (63, kind.max_bytes(), 252, 128),
+            sql_types::SqlType::Varbinary(ty) => (63, ty.max_bytes, 253, 128),
             _ => (45, 1024, 253, 0),
         };
         let flags = flags | u16::from(!column.descriptor.nullable);
