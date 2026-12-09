@@ -68,7 +68,7 @@ int calc_timestamp_to_scn_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_
   } else if (OB_FAIL(session->get_sys_variable(share::SYS_VAR_SYSTEM_TIME_ZONE, sys_time_zone))) {
   } else if (OB_FAIL(tz_info_wrap.init_time_zone(sys_time_zone,
                                                  OB_INVALID_VERSION,
-                                                 *(const_cast<ObTZInfoMap *>(cur_tz_info->get_tz_info_map()))))) {
+                                                 cur_tz_info->get_tz_info_map()))) {
   } else {
     uint64_t scn_value = wal::LOG_INVALID_LSN_VAL;
     const ObTimeZoneInfo *sys_tz_info = tz_info_wrap.get_time_zone_info();

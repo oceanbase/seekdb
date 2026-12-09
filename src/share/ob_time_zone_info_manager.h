@@ -33,7 +33,7 @@ public:
   explicit ObTimeZoneInfoManager(ObMySQLProxy &sql_proxy) : sql_proxy_(sql_proxy) {}
   int init();
   int fetch_time_zone_info();
-  void acquire_snapshot(ObTZMapWrap &snapshot);
+  void acquire_snapshot(TimeZoneSnapshot &snapshot);
 private:
   static const char *FETCH_TZ_INFO_SQL;
   static int calc_tz_info_offsets(ObTZInfoMap &map);
@@ -48,7 +48,7 @@ private:
 private:
   common::ObMySQLProxy &sql_proxy_;
   SpinRWLock snapshot_lock_;
-  ObTZMapWrap active_;
+  TimeZoneSnapshot active_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObTimeZoneInfoManager);
 };

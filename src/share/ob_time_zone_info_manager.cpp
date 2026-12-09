@@ -41,17 +41,14 @@ const char *ObTimeZoneInfoManager::FETCH_TZ_INFO_SQL =
     ") tz_info WHERE tz_info.tran_row_number = 1 "
     "ORDER BY tz_info.time_zone_id, tz_info.name, tz_info.transition_time ";
 
-static int allocate_timezone_map(ObTZMapWrap &snapshot)
+static int allocate_timezone_map(TimeZoneSnapshot &snapshot)
 {
-  int ret = OB_SUCCESS;
-  ObTZInfoMap *map = OB_NEW(ObTZInfoMap, "TZInfoMgrMap");
-  if (OB_ISNULL(map)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    snapshot.set_tz_map(map);
-    ret = map->init(ObMemAttr("TZInfoMgrMap"));
+  try {
+    snapshot = std::make_shared<ObTZInfoMap>();
+  } catch (const std::bad_alloc &) {
+    return OB_ALLOCATE_MEMORY_FAILED;
   }
-  return ret;
+  return snapshot->init(ObMemAttr("TZInfoMgrMap"));
 }
 
 int ObTimeZoneInfoManager::init()
@@ -59,7 +56,7 @@ int ObTimeZoneInfoManager::init()
   return allocate_timezone_map(active_);
 }
 
-void ObTimeZoneInfoManager::acquire_snapshot(ObTZMapWrap &snapshot)
+void ObTimeZoneInfoManager::acquire_snapshot(TimeZoneSnapshot &snapshot)
 {
   SpinRLockGuard guard(snapshot_lock_);
   snapshot = active_;
@@ -86,8 +83,8 @@ int ObTimeZoneInfoManager::copy_missing_rules(ObTZInfoMap &previous, ObTZInfoMap
 int ObTimeZoneInfoManager::fetch_time_zone_info()
 {
   int ret = OB_SUCCESS;
-  ObTZMapWrap previous;
-  ObTZMapWrap candidate;
+  TimeZoneSnapshot previous;
+  TimeZoneSnapshot candidate;
   acquire_snapshot(previous);
   if (OB_FAIL(allocate_timezone_map(candidate))) {
   } else {
@@ -97,9 +94,9 @@ int ObTimeZoneInfoManager::fetch_time_zone_info()
       if (OB_FAIL(sql_proxy_.read(res, FETCH_TZ_INFO_SQL))) {
       } else if (OB_ISNULL(result = res.get_result())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(fill_tz_info_map(*result, *previous.get_tz_map(), *candidate.get_tz_map()))) {
-      } else if (OB_FAIL(copy_missing_rules(*previous.get_tz_map(), *candidate.get_tz_map()))) {
-      } else if (OB_FAIL(calc_tz_info_offsets(*candidate.get_tz_map()))) {
+      } else if (OB_FAIL(fill_tz_info_map(*result, *previous, *candidate))) {
+      } else if (OB_FAIL(copy_missing_rules(*previous, *candidate))) {
+      } else if (OB_FAIL(calc_tz_info_offsets(*candidate))) {
       } else {
         SpinWLockGuard guard(snapshot_lock_);
         active_ = candidate;

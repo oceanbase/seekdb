@@ -396,7 +396,7 @@ public:
 
   int init(uint32_t sessid,
            common::ObIAllocator *bucket_allocator,
-           const ObTZInfoMap *tz_info = NULL);
+           const TimeZoneSnapshot &tz_info = {});
   //for test
   int test_init(uint32_t version, uint32_t sessid,
            common::ObIAllocator *bucket_allocator);

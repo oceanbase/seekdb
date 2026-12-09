@@ -54,9 +54,9 @@ int ObScheduledJobUtils::get_time_zone_offset(const ObSysVariableSchema &sys_var
       }
       if (OB_ERR_UNKNOWN_TIME_ZONE == ret) {
         ObTimeZoneInfoPos tz_info;
-        ObTZMapWrap tz_map_wrap;
-        if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-        } else if (OB_FAIL(tz_map_wrap.get_tz_map()->get_tz_info_by_name(trimed_tz_str, tz_info))) {
+        TimeZoneSnapshot snapshot;
+        if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+        } else if (OB_FAIL(snapshot->get_tz_info_by_name(trimed_tz_str, tz_info))) {
         } else if (OB_FAIL(tz_info.get_timezone_offset(ObTimeUtility::current_time(), offset_sec))) {
         } else {/*do nothing*/}
       }

@@ -2098,14 +2098,14 @@ int ObSQLUtils::merge_solidified_vars_into_type_ctx(ObExprTypeCtx &type_ctx,
     bool dummy = false;
     const ObTimeZoneInfo *local_timezone = NULL;
     ObSessionSysVar *local_var = NULL;
-    const ObTZInfoMap * tz_info_map = type_ctx.get_tz_info_map();
+    const TimeZoneSnapshot &tz_info_map = type_ctx.get_tz_info_map();
     if (OB_ISNULL(tz_info_map)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session_vars_snapshot.get_local_var(SYS_VAR_TIME_ZONE, local_var))) {
     } else if (NULL != local_var) {
       if (OB_FAIL(type_ctx.get_local_tz_wrap().init_time_zone(local_var->val_.get_string(),
                                                               OB_INVALID_VERSION,
-                                                              *(const_cast<ObTZInfoMap *>(tz_info_map))))) {
+                                                              tz_info_map))) {
       }
     }
     if (OB_SUCC(ret)) {

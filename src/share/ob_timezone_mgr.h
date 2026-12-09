@@ -40,7 +40,7 @@ public:
   int init(common::ObMySQLProxy &sql_proxy);
   int start();
 
-  int get_timezone_map(common::ObTZMapWrap &snapshot);
+  int get_timezone_map(common::TimeZoneSnapshot &snapshot);
   int schedule_reload();
 
   void stop();

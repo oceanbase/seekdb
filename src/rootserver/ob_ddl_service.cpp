@@ -12278,10 +12278,10 @@ int ObDDLService::alter_table(obcall::ObAlterTableArg &alter_table_arg,
     schema_guard.set_session_id(alter_table_arg.session_id_);
     const ObTableSchema *orig_table_schema =  NULL;
     is_alter_comment = alter_table_schema.alter_option_bitset_.has_member(obcall::ObAlterTableArg::COMMENT);
-    ObTZMapWrap tz_map_wrap;
+    TimeZoneSnapshot snapshot;
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-    } else if (FALSE_IT(alter_table_arg.set_tz_info_map(tz_map_wrap.get_tz_map()))) {
+    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+    } else if (FALSE_IT(alter_table_arg.set_tz_info_map(snapshot))) {
     } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
     } else if (OB_FAIL(check_based_schema_objects(schema_guard, alter_table_arg))) {
     } else {

@@ -99,7 +99,7 @@ void ObTimezoneMgr::destroy()
   busy_.store(false);
 }
 
-int ObTimezoneMgr::get_timezone_map(ObTZMapWrap &snapshot)
+int ObTimezoneMgr::get_timezone_map(TimeZoneSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(tz_info_mgr_)) {

@@ -1297,7 +1297,7 @@ int ObTimeZoneSysVar::find_pos_time_zone(ObExecContext &ctx, const ObString &str
                                                                           str_val.ptr(),
                                                                           str_val.length()));
     ObString val_no_sp(no_sp_len, str_val.ptr());
-    ObTZInfoMap *map = const_cast<ObTZInfoMap *>(session->get_tz_info_wrap().get_tz_info_offset().get_tz_info_map());
+    ObTZInfoMap *map = session->get_tz_info_wrap().get_tz_info_offset().get_tz_info_map().get();
     if (OB_ISNULL(map)) {
       ret = OB_NOT_INIT;
     } else if (OB_FAIL(map->get_tz_info_by_name(val_no_sp, tz_info))) {

@@ -788,7 +788,7 @@ public:
     foreign_key_checks_ = true;
   }
 
-  inline void set_tz_info_map(const common::ObTZInfoMap *tz_info_map)
+  inline void set_tz_info_map(const common::TimeZoneSnapshot &tz_info_map)
   {
     tz_info_wrap_.set_tz_info_map(tz_info_map);
   }
@@ -1155,7 +1155,7 @@ public:
   ObAlterTableArg &operator=(const ObAlterTableArg &other) = delete;
   ObAlterTableArg(const ObAlterTableArg &other) = delete;
   virtual bool is_allow_when_disable_ddl() const;
-  inline void set_tz_info_map(const common::ObTZInfoMap *tz_info_map)
+  inline void set_tz_info_map(const common::TimeZoneSnapshot &tz_info_map)
   {
     tz_info_wrap_.set_tz_info_map(tz_info_map);
   }

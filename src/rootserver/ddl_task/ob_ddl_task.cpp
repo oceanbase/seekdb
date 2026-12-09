@@ -434,13 +434,12 @@ int ObDDLTask::deep_copy_table_arg(ObIAllocator &allocator,
                                    ObAlterTableArg &dest_arg)
 {
   int ret = OB_SUCCESS;
-  ObTZMapWrap snapshot;
-  snapshot.set_tz_map(source_arg.tz_info_wrap_.get_tz_info_offset().get_tz_info_map());
+  TimeZoneSnapshot snapshot = source_arg.tz_info_wrap_.get_tz_info_offset().get_tz_info_map();
   // A recovered task has serialized time zone settings but no process-local map.
-  if (snapshot.get_tz_map() == nullptr && OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+  if (snapshot == nullptr && OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
   } else if (OB_FAIL(deep_copy_ddl_arg(allocator, source_arg, dest_arg))) {
   } else {
-    dest_arg.set_tz_info_map(snapshot.get_tz_map());
+    dest_arg.set_tz_info_map(snapshot);
   }
   return ret;
 }

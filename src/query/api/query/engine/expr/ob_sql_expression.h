@@ -187,11 +187,11 @@ public:
   inline ObTimeZoneInfoWrap& get_local_tz_wrap() {
     return local_tz_wrap_;
   }
-  inline const ObTZInfoMap *get_tz_info_map() {
-    return tz_info_map_.get_tz_map();
+  inline const TimeZoneSnapshot &get_tz_info_map() const {
+    return tz_info_map_;
   }
-  inline void set_tz_info_map(const ObTZInfoMap * map) {
-    tz_info_map_.set_tz_map(map);
+  inline void set_tz_info_map(const TimeZoneSnapshot &map) {
+    tz_info_map_ = map;
   }
   inline bool enable_mysql_compatible_dates() const { return enable_mysql_compatible_dates_; }
   inline void set_enable_mysql_compatible_dates(const bool enable_mysql_compatible_dates) {
@@ -209,7 +209,7 @@ private:
    ObCollationType coll_type_;
    //for local session var
    ObTimeZoneInfoWrap local_tz_wrap_;
-   ObTZMapWrap tz_info_map_;
+   TimeZoneSnapshot tz_info_map_;
    ObDataTypeCastParams dtc_params_;
    ObSQLMode sql_mode_;
    int64_t div_precision_increment_;

@@ -3106,7 +3106,7 @@ int ObTableSqlService::gen_column_dml_without_check(
       int64_t orig_default_value_len = 0;
       int64_t cur_default_value_len = 0;
       ObTimeZoneInfo tz_info;
-      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
       } else if (OB_FAIL(column.get_orig_default_value().print_plain_str_literal(
                       orig_default_value_buf, value_buf_len, orig_default_value_len, &tz_info))) {
       } else if (OB_FAIL(column.get_cur_default_value().print_plain_str_literal(

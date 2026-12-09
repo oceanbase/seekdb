@@ -924,10 +924,10 @@ int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
   }
 
   if (OB_SUCC(ret) && task.timezone_.get_tz_info_offset().get_tz_info_map() == nullptr) {
-    ObTZMapWrap tz_map_wrap;
-    if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
+    TimeZoneSnapshot snapshot;
+    if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
     } else {
-      task.timezone_.set_tz_info_map(tz_map_wrap.get_tz_map());
+      task.timezone_.set_tz_info_map(snapshot);
     }
   }
 

@@ -368,7 +368,7 @@ public:
   virtual ~ObBasicSessionInfo();
 
   virtual int init(uint32_t sessid,
-                   common::ObIAllocator *bucket_allocator, const ObTZInfoMap *tz_info);
+                   common::ObIAllocator *bucket_allocator, const TimeZoneSnapshot &tz_info);
   //for test
   virtual int test_init(uint32_t sessid,
                    common::ObIAllocator *bucket_allocator);
