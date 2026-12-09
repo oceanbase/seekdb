@@ -1,0 +1,92 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use engine_runtime::Instance;
+use std::time::{Duration, Instant};
+use transaction::{Isolation, Mutation, TabletId};
+
+fn insert(instance: &Instance, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
+    let engine = instance.engine();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&tx).unwrap();
+    instance
+        .tablets()
+        .insert_batch(
+            engine,
+            &tx,
+            &statement,
+            tablet.into(),
+            &[Mutation::insert(key, value)],
+        )
+        .unwrap();
+    engine.end_statement(&tx, &statement, false).unwrap();
+    if commit {
+        engine.commit(&tx).unwrap();
+    } else {
+        engine.abort(&tx).unwrap();
+    }
+}
+
+#[test]
+fn restart_combines_checkpoint_tablet_and_wal_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let tablet = TabletId(1);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "write_before_exit"])
+        .env("SEEKDB_TEST_RUNTIME_DIRECTORY", dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(42));
+    let instance = Instance::open(dir.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let read = instance.tablets().pin_read(tablet, &snapshot).unwrap();
+    let rows = read
+        .get_many(&[b"on disk", b"in wal", b"aborted", &[17]])
+        .unwrap();
+    assert_eq!(&*rows[0].as_ref().unwrap().value, b"first");
+    assert_eq!(&*rows[1].as_ref().unwrap().value, b"second");
+    assert!(rows[2].is_none());
+    assert_eq!(&*rows[3].as_ref().unwrap().value, vec![0x42; 1024 * 1024]);
+}
+
+#[test]
+fn write_before_exit() {
+    let Some(dir) = std::env::var_os("SEEKDB_TEST_RUNTIME_DIRECTORY") else {
+        return;
+    };
+    let tablet = TabletId(1);
+    let instance = Instance::open(std::path::Path::new(&dir)).unwrap();
+    assert!(Instance::open(std::path::Path::new(&dir)).is_err());
+    instance.tablets().register(tablet).unwrap();
+    insert(&instance, tablet, b"on disk", b"first", true);
+    instance
+        .tablets()
+        .flush_and_reclaim(
+            instance.engine(),
+            tablet,
+            0,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .result
+        .unwrap();
+    let payload = vec![0x42; 1024 * 1024];
+    for index in 0..18_u8 {
+        insert(&instance, tablet, &[index], &payload, true);
+    }
+    assert!(instance.checkpoint().unwrap() >= wal::BLOCK_SIZE);
+    insert(&instance, tablet, b"in wal", b"second", true);
+    insert(&instance, tablet, b"aborted", b"third", false);
+    // Simulate loss of the process without running Instance::drop.
+    std::process::exit(42);
+}

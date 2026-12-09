@@ -54,6 +54,7 @@ table-access:
     transactions
 
 # Storage (rust/storage)
+engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
 micro-block:
