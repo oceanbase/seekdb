@@ -65,7 +65,8 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
         return None;
     }
     let raw_caps = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    if raw_caps & CLIENT_PROTOCOL_41 == 0 {
+    let transport_caps = negotiate_client_capabilities(raw_caps, server_caps);
+    if transport_caps & CLIENT_PROTOCOL_41 == 0 {
         return None;
     }
     let charset = b[8];
@@ -73,11 +74,11 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
 
     let user = read_login_cstr(b, &mut p)?;
 
-    let auth = if raw_caps & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA != 0 {
+    let auth = if transport_caps & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA != 0 {
         let (len, inc) = read_lenenc(b, p)?;
         p = p.checked_add(inc)?;
         take_field(b, &mut p, usize::try_from(len).ok()?)?
-    } else if raw_caps & CLIENT_SECURE_CONNECTION != 0 {
+    } else if transport_caps & CLIENT_SECURE_CONNECTION != 0 {
         let len = *b.get(p)? as usize;
         p += 1;
         take_field(b, &mut p, len)?
@@ -85,19 +86,19 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
         read_login_cstr(b, &mut p)?
     };
 
-    let db = if raw_caps & CLIENT_CONNECT_WITH_DB != 0 {
+    let db = if transport_caps & CLIENT_CONNECT_WITH_DB != 0 {
         read_login_cstr(b, &mut p)?
     } else {
         (0, -1)
     };
 
-    let plugin = if raw_caps & CLIENT_PLUGIN_AUTH != 0 {
+    let plugin = if transport_caps & CLIENT_PLUGIN_AUTH != 0 {
         read_login_cstr(b, &mut p)?
     } else {
         (0, -1)
     };
 
-    if raw_caps & CLIENT_CONNECT_ATTRS != 0 {
+    if transport_caps & CLIENT_CONNECT_ATTRS != 0 {
         let (total, inc) = read_lenenc(b, p)?;
         p = p.checked_add(inc)?;
         let total = usize::try_from(total).ok()?;
@@ -123,8 +124,6 @@ pub fn parse_login(b: &[u8], server_caps: u32) -> Option<ParsedLogin> {
             attr_count += 1;
         }
     }
-
-    let transport_caps = negotiate_client_capabilities(raw_caps, server_caps);
 
     Some(ParsedLogin {
         raw_caps,
