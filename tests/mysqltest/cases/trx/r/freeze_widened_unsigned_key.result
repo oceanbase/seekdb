@@ -1,0 +1,12 @@
+CREATE TABLE tx_wide_unsigned_key (id TINYINT UNSIGNED PRIMARY KEY, v INT NOT NULL);
+INSERT INTO tx_wide_unsigned_key VALUES (255,1);
+ALTER TABLE tx_wide_unsigned_key MODIFY id BIGINT UNSIGNED NOT NULL;
+INSERT INTO tx_wide_unsigned_key VALUES (255,2);
+ERROR 23000: Duplicate entry '255' for key 'PRIMARY'
+INSERT INTO tx_wide_unsigned_key VALUES (256,2),(18446744073709551615,3);
+SELECT id, v FROM tx_wide_unsigned_key ORDER BY id;
+id	v
+255	1
+256	2
+18446744073709551615	3
+DROP TABLE tx_wide_unsigned_key;

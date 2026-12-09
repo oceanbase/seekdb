@@ -247,6 +247,10 @@ impl InitialFile {
 }
 
 impl UnmarkedBlockFile {
+    pub(crate) fn block_size(&self) -> u64 {
+        self.inner.block_size
+    }
+
     /// The caller must control the pathname and its ancestors during creation,
     /// including the working directory for relative paths. The file lock does
     /// not prevent another actor from replacing the directory entry.
@@ -259,6 +263,7 @@ impl UnmarkedBlockFile {
     ) -> Result<Self, BlockError> {
         Self::open_with(
             path,
+            true,
             config,
             budget,
             durability,
@@ -268,8 +273,23 @@ impl UnmarkedBlockFile {
         )
     }
 
+    /// Open a published data file without creating it if the path is missing.
+    pub fn open_existing(path: &Path, config: BlockConfig) -> Result<Self, BlockError> {
+        Self::open_with(
+            path,
+            false,
+            config,
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+            file_io::extend_file,
+            |parent, name, identity| parent.remove_created_file(name, identity),
+        )
+    }
+
     pub(crate) fn open_with(
         path: &Path,
+        allow_create: bool,
         config: BlockConfig,
         budget: SpaceBudget,
         durability: file_io::DirectoryDurability,
@@ -289,7 +309,7 @@ impl UnmarkedBlockFile {
             .unwrap_or(Path::new("."));
         let (file, mut created, initial_size) = match file_io::open_read_write(path, config.direct_io) {
             Ok(file) => (file, None, 0),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if allow_create && error.kind() == io::ErrorKind::NotFound => {
                 let initial_size = config.initial_size.resolve(
                     config.block_size,
                     0,
@@ -584,6 +604,14 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
+    pub(crate) fn owns_group(&self, group: &BlockGroup) -> bool {
+        Arc::ptr_eq(&self.inner, &group.0.inner)
+    }
+
+    pub(crate) fn block_size(&self) -> u64 {
+        self.inner.block_size
+    }
+
     #[cfg(test)]
     pub(crate) fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
@@ -626,8 +654,17 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<(BlockId, BlockGroup), BlockError> {
+        self.allocate_owned_as(policy, budget, BlockKind::Metadata)
+    }
+
+    pub(crate) fn allocate_owned_as(
+        &self,
+        policy: GrowthPolicy,
+        budget: SpaceBudget,
+        kind: BlockKind,
+    ) -> Result<(BlockId, BlockGroup), BlockError> {
         let id = self.allocate_with_policy(policy, budget, false)?;
-        let member = BlockMember { id, kind: BlockKind::Metadata };
+        let member = BlockMember { id, kind };
         Ok((id, self.inner.group(HeldBlocks::Single([member]))))
     }
 
@@ -636,10 +673,6 @@ impl BlockFile {
         self.inner.hold(HeldBlocks::new(members)?)
     }
 
-    #[cfg(feature = "cxx")]
-    pub(crate) fn is_live(&self, id: BlockId) -> bool {
-        self.inner.lock().allocated_mut(id).is_ok()
-    }
 
     #[cfg(test)]
     pub(crate) fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
@@ -831,6 +864,7 @@ impl State {
         Ok(())
     }
 
+    #[cfg(test)]
     fn allocated_mut(&mut self, id: BlockId) -> Result<&mut Slot, BlockError> {
         let slot = self.slots.get_mut(id.position()?)
             .ok_or(BlockError::InvalidBlock(id.index))?;
@@ -1122,6 +1156,10 @@ impl Drop for RegionLease {
 }
 
 impl BlockGroup {
+    pub(crate) fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
+        self.0.inner.region(id, range)
+    }
+
     /// Marks a group's current durable publication. Old readers can keep the
     /// same blocks alive after the publication is replaced.
     pub fn set_published(&self, published: bool) {

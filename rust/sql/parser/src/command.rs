@@ -47,6 +47,10 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
+    pub fn transaction_settings(&self) -> Option<TransactionSetting> {
+        (self.kind == Kind::SetTransaction).then(|| transaction_setting(self))
+    }
+
     pub fn table_lock_command(&self) -> Option<TableLockSyntax<'_>> {
         match self.kind {
             Kind::LockTables => Some(TableLockSyntax::Lock(TableLocks(self.children.iter()))),
@@ -430,5 +434,24 @@ impl Node {
             offset: limit.children[0].value,
             count: limit.children[1].value,
         })
+    }
+}
+
+impl Node {
+    pub fn variables_filter(&self) -> Option<(VariableScope, Option<(&[u8], &[u8])>)> {
+        if self.kind != Kind::ShowVariables {
+            return None;
+        }
+        let scope = if self.children[0].value == 1 {
+            VariableScope::Global
+        } else {
+            VariableScope::Session
+        };
+        let filter = &self.children[1];
+        match filter.kind {
+            Kind::Missing => Some((scope, None)),
+            Kind::LikeClause => Some((scope, Some((filter.children[0].as_text(), filter.children[1].as_text())))),
+            _ => None,
+        }
     }
 }

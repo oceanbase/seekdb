@@ -55,12 +55,6 @@ public:
       int64_t &pos) override;
   virtual int64_t get_serialize_param_size() const override;
   virtual int on_child_task_finish(const uint64_t child_task_key, const int ret_code) override { return OB_SUCCESS; }
-  int update_drop_lob_meta_row_job_status(const common::ObTabletID &tablet_id,
-                                        const int64_t snapshot_version,
-                                        const int64_t execution_id,
-                                        const int ret_code,
-                                        const ObDDLTaskInfo &addition_info);
-
   INHERIT_TO_STRING_KV("ObDDLTask", ObDDLTask, K_(rowkey_vid), K_(vid_rowkey), K_(domain_index), K_(vec_index_id), 
                       K_(vec_index_snapshot_data), K_(hybrid_embedded_vec), K(wait_trans_ctx_));
 private:
@@ -68,14 +62,8 @@ private:
   int check_switch_succ();
   int prepare(const share::ObDDLTaskStatus &status);
   int check_and_wait_finish(const share::ObDDLTaskStatus &status);
-  int release_snapshot(const int64_t snapshot_version);
   int wait_trans_end(const share::ObDDLTaskStatus next_task_status);
-  int obtain_snapshot(const share::ObDDLTaskStatus next_task_status);
   int drop_aux_index_table(const share::ObDDLTaskStatus &status);
-  int drop_lob_meta_row(const share::ObDDLTaskStatus next_task_status);
-  int check_and_cancel_del_dag(bool &all_dag_exit);
-  int exit_all_dags_and_clean();
-  int finish();
   int wait_none_share_index_child_task_finish(bool &has_finished);
   int wait_share_index_child_task_finish(bool &has_finished);
   int create_drop_index_task(
@@ -86,9 +74,6 @@ private:
       const bool is_domain_index = false);
   int create_drop_share_index_task();
   int update_task_message();
-  int send_local_build_request();
-  int check_local_build(bool &is_end);
-  int check_snapshot_table_exist(bool &is_exist);
   virtual int cleanup_impl() override;
   virtual bool is_error_need_retry(const int ret_code) override
   {
@@ -105,13 +90,7 @@ private:
   ObVecIndexDDLChildTaskInfo vec_index_snapshot_data_;
   ObVecIndexDDLChildTaskInfo hybrid_embedded_vec_;
   obcall::ObDropIndexArg drop_index_arg_;
-  ObDDLLocalBuildExecutor local_builder_;
-  common::hash::ObHashMap<common::ObTabletID, common::ObTabletID> check_dag_exit_tablets_map_; // for delete lob meta row data ddl only.
   ObDDLWaitTransEndCtx wait_trans_ctx_;
-  int64_t delte_lob_meta_request_time_;
-  int64_t delte_lob_meta_job_ret_code_;
-  int64_t check_dag_exit_retry_cnt_;
-  bool del_lob_meta_row_task_submitted_;
 };
 
 } // end namespace rootserver

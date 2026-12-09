@@ -88,6 +88,7 @@ private:
   StandbyStateStore state_store_;
   RpcServer *rpc_server_;
   ObStandbyLogSyncService log_sync_service_;
+  std::unique_ptr<rpc::Reader> bootstrap_wal_lease_;
   ObStandbyRoleTransitionService role_transition_service_;
 };
 
@@ -260,6 +261,7 @@ void StandbyModule::Impl::destroy()
   }
   (void)stop();
   (void)wait();
+  bootstrap_wal_lease_.reset();
   log_sync_service_.destroy();
   if (share::server_service<share::ObITenantRoleTransitionService>() == &role_transition_service_) {
     share::unbind_server_service<share::ObITenantRoleTransitionService>();
@@ -390,7 +392,8 @@ int StandbyModule::Impl::bootstrap_standby_()
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
     LOG_WARN("failed to prepare standby timestamp provider for bootstrap", KR(ret));
-  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(param, *host_, source_end_scn))) {
+  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(
+                     param, *host_, source_end_scn, bootstrap_wal_lease_))) {
     LOG_WARN("failed to bootstrap standby", KR(ret));
   } else if (OB_FAIL(log_sync_service_.set_startup_target_scn(source_end_scn))) {
     LOG_WARN("failed to record standby startup replay target", KR(ret), K(source_end_scn));
@@ -425,7 +428,7 @@ int StandbyModule::Impl::copy_standby_catalog(
   // A local timestamp ahead of the source WAL would make the restored LS skip history.
   if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
   } else if (OB_FAIL(ObStandbyBootstrapService::copy_baseline(
-      source, config_.bandwidth_throttle_, config_, *host_, source_end_scn))) {
+      source, config_.bandwidth_throttle_, config_, *host_, source_end_scn, bootstrap_wal_lease_))) {
   } else if (!source_end_scn.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -475,11 +478,22 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else if (!config_.embedded_mode_ && standby_profile_) {
-    if (!resume_pending_promotion_
-        && OB_FAIL(log_sync_service_.wait_external_startup_replay(is_stopping))) {
-      LOG_WARN("failed to wait standby startup replay", KR(ret));
-    } else if (resume_pending_promotion_) {
+    auto lease = std::move(bootstrap_wal_lease_);
+    const auto lease_lost = [&lease]() { return lease != nullptr && !lease->is_open(); };
+    if (resume_pending_promotion_) {
       ret = resume_startup_promotion_();
+    } else if (!is_stopping) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ret = log_sync_service_.wait_external_startup_replay(
+          [&]() { return is_stopping() || lease_lost(); });
+      if (lease_lost()) {
+        const int status = lease->closed_status();
+        ret = status == OB_SUCCESS ? OB_CANCELED : status;
+        LOG_WARN("source WAL lease closed before startup replay completed", KR(ret));
+      } else if (OB_FAIL(ret)) {
+        LOG_WARN("failed to wait standby startup replay", KR(ret));
+      }
     }
   }
   return ret;

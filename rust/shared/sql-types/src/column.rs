@@ -15,7 +15,7 @@
 //! SQL type declarations and their qualifiers, shared by schemas and expressions.
 
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
+    LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
     SqlCollation, SqlType, TemporalType, TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
@@ -64,13 +64,28 @@ impl ColumnType {
                         return None;
                     }
                     let collation = TextCollation::from_catalog_id(self.collation)
-                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Native);
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
                     let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
                     if self.scalar == ScalarType::Character {
                         SqlType::Char(ty)
                     } else {
                         SqlType::Varchar(ty)
                     }
+                }
+            }
+            ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText => {
+                let kind = match self.scalar {
+                    ScalarType::TinyText => LobKind::Tiny,
+                    ScalarType::Text => LobKind::Regular,
+                    ScalarType::MediumText => LobKind::Medium,
+                    _ => LobKind::Long,
+                };
+                if self.collation == BINARY_COLLATION {
+                    SqlType::Blob(kind)
+                } else {
+                    let collation = TextCollation::from_catalog_id(self.collation)
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
+                    SqlType::Text(TextLobType { kind, text: TextType { collation, coercibility } })
                 }
             }
             _ => return None,

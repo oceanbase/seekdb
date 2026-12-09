@@ -1395,6 +1395,16 @@ inline bool ob_is_unsigned_type(ObObjType type)
           || ObUNumberType == type
           || ObBitType == type;
 }
+enum class StorageKeyTypeChange
+{
+  SAME,
+  INTEGER_WIDENING,
+  INCOMPATIBLE,
+};
+
+// Compares datum types for storage. SQL collation coercibility is not part of the key.
+StorageKeyTypeChange classify_storage_key_type_change(const ObObjMeta &stored, const ObObjMeta &current);
+
 bool is_match_alter_integer_column_online_ddl_rules(const common::ObObjMeta& src_meta,
                                                     const common::ObObjMeta& dst_meta);
 bool is_match_alter_string_column_online_ddl_rules(const common::ObObjMeta& src_meta,

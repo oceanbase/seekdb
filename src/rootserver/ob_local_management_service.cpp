@@ -712,6 +712,12 @@ int ObLocalManagementService::start_redef_table(const obcall::ObStartRedefTableA
 
 int ObLocalManagementService::alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res)
 {
+  return alter_table(arg, res, 0);
+}
+
+int ObLocalManagementService::alter_table(
+    const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res, const int64_t check_task_id)
+{
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
   ObAlterTableArg &nonconst_arg = const_cast<ObAlterTableArg &>(arg);
@@ -770,7 +776,7 @@ int ObLocalManagementService::alter_table(const obcall::ObAlterTableArg &arg, ob
           res.task_id_ = task_record.task_id_;
         }
       }
-    } else if (OB_FAIL(ddl_service_.alter_table(nonconst_arg, res))) {
+    } else if (OB_FAIL(ddl_service_.alter_table(nonconst_arg, res, check_task_id))) {
     } else {
       const ObSimpleTableSchemaV2 *simple_table_schema = NULL;
       // there are multiple DDL except alter table, ctas, comment on, eg.

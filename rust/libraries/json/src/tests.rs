@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::mutation::sql::{OwnedEditor, SqlOperation};
-use crate::bridge::{ffi, parse_binary as parse_bridge_binary};
 use crate::{binary, Query, SearchOptions};
 use crate::{
     parse, parse_binary, validate, BinaryDocument, BinaryErrorKind, Document, DuplicatePolicy,
@@ -336,66 +335,6 @@ fn error_offsets_are_bytes() {
     let input = "{\"雪\":1,}".as_bytes();
     let error = parse(input, ParseOptions::default()).unwrap_err();
     assert_eq!(error.byte_offset, input.len() - 1);
-}
-
-fn bridge_options(policy: DuplicatePolicy) -> ffi::Duplicate {
-    match policy {
-        DuplicatePolicy::Overwrite => ffi::Duplicate::Overwrite,
-        DuplicatePolicy::Preserve => ffi::Duplicate::Preserve,
-        DuplicatePolicy::Reject => ffi::Duplicate::Reject,
-        DuplicatePolicy::KeepFirst => ffi::Duplicate::KeepFirst,
-    }
-}
-
-fn assert_bridge_matches_native(input: &[u8], policy: DuplicatePolicy) {
-    let result = parse_bridge_binary(input, bridge_options(policy), 100, false);
-    assert_eq!(result.status, ffi::Status::Ok, "{}", result.message);
-    assert_eq!(result.binary, parse_binary(input, options(policy)).unwrap());
-}
-
-#[test]
-fn direct_bridge_binary_policies() {
-    let complex = br#"{"a":[1,2],"b":0,"a":{"x":3},"c":4}"#;
-    for policy in [
-        DuplicatePolicy::Overwrite,
-        DuplicatePolicy::Preserve,
-        DuplicatePolicy::KeepFirst,
-    ] {
-        assert_bridge_matches_native(complex, policy);
-    }
-    let rejected = parse_bridge_binary(complex, ffi::Duplicate::Reject, 100, false);
-    assert_eq!(rejected.status, ffi::Status::DuplicateKey);
-    assert!(rejected.binary.is_empty());
-
-    let nested = br#"{"a":{"x":1},"b":[true],"a":{"y":[2]},"b":null}"#;
-    assert_bridge_matches_native(nested, DuplicatePolicy::Overwrite);
-}
-
-#[test]
-fn direct_bridge_numbers_schema_and_offsets() {
-    for input in [
-        &b"9223372036854775807"[..],
-        &b"9223372036854775808"[..],
-        &b"18446744073709551615"[..],
-        &b"18446744073709551616"[..],
-        &b"-0"[..],
-        &b"-0.0"[..],
-    ] {
-        assert_bridge_matches_native(input, DuplicatePolicy::Overwrite);
-    }
-
-    let schema = parse_bridge_binary(
-        br#"{"$ref":"https://example.com/a"}"#,
-        ffi::Duplicate::KeepFirst,
-        100,
-        true,
-    );
-    assert_eq!(schema.status, ffi::Status::UnsupportedSchemaRef);
-
-    let input = "{\"雪\":1,}".as_bytes();
-    let malformed = parse_bridge_binary(input, ffi::Duplicate::Overwrite, 100, false);
-    assert_eq!(malformed.status, ffi::Status::Syntax);
-    assert_eq!(malformed.byte_offset as usize, input.len() - 1);
 }
 
 #[test]

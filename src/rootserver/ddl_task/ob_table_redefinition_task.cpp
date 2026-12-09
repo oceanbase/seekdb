@@ -334,6 +334,9 @@ int ObTableRedefinitionTask::table_redefinition(const ObDDLTaskStatus next_task_
     bool need_verify_checksum = true;
     if (OB_SUCC(ret) && need_verify_checksum) {
       if (OB_FAIL(replica_end_check(ret))) {
+        if (OB_EAGAIN == ret) {
+          return OB_SUCCESS;
+        }
       }
     }
     if (OB_FAIL(switch_status(next_task_status, true, ret))) {

@@ -1,0 +1,23 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load("@rust_crates//:crates.bzl", "crate_edition")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_test(
+    name = "transaction_test",
+    crate = ":transaction",
+)
+
+rust_test(
+    name = "wal_integration_test",
+    srcs = ["src/test_support.rs", "tests/wal_integration.rs"],
+    crate_root = "tests/wal_integration.rs",
+    edition = crate_edition(),
+    deps = [":transaction", "//rust/replication/wal:wal"],
+)
+
+native_rust_library(
+    crate_name = "transaction",
+    deps = ["//rust/replication/wal:wal"],
+)

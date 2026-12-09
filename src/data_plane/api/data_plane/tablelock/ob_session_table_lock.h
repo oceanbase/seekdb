@@ -29,13 +29,10 @@ namespace common
 {
 class ObISQLClient;
 }
-namespace transaction
-{
-class ObTxDesc;
-struct ObTxParam;
-}
 namespace data_plane
 {
+
+class ILocalTransaction;
 
 struct ObSessionLockOwner
 {
@@ -70,15 +67,13 @@ enum class ObSessionLockScope : uint8_t
 // persistence, and table-lock service details stay in the data plane; query
 // supplies only a transaction, an opaque inner-SQL adapter, and user intent.
 int acquire_named_lock(share::ObILockMetadataSession &session_io,
-                       transaction::ObTxDesc &tx,
-                       const transaction::ObTxParam &tx_param,
+                       ILocalTransaction &tx,
                        const ObSessionLockOwner &owner,
                        uint64_t lock_id,
                        int64_t timeout_us);
 
 int acquire_mysql_table_lock(share::ObILockMetadataSession &session_io,
-                             transaction::ObTxDesc &tx,
-                             const transaction::ObTxParam &tx_param,
+                             ILocalTransaction &tx,
                              const ObSessionLockOwner &owner,
                              const ObTableLockTarget &target,
                              int64_t timeout_us);
@@ -87,22 +82,19 @@ int acquire_mysql_table_lock(share::ObILockMetadataSession &session_io,
 // not exist, 0 means it exists but belongs to another owner, and a positive
 // value is the number of released records.
 int release_named_lock(share::ObILockMetadataSession &session_io,
-                       transaction::ObTxDesc &tx,
-                       const transaction::ObTxParam &tx_param,
+                       ILocalTransaction &tx,
                        const ObSessionLockOwner &owner,
                        uint64_t lock_id,
                        int64_t &release_count);
 
 int release_session_locks(share::ObILockMetadataSession &session_io,
-                          transaction::ObTxDesc &tx,
-                          const transaction::ObTxParam &tx_param,
+                          ILocalTransaction &tx,
                           const ObSessionLockOwner &owner,
                           ObSessionLockScope scope,
                           int64_t &release_count);
 
 int release_persisted_locks(share::ObILockMetadataSession &session_io,
-                            transaction::ObTxDesc &tx,
-                            const transaction::ObTxParam &tx_param,
+                            ILocalTransaction &tx,
                             const ObPersistedLockOwner &owner,
                             ObSessionLockScope scope,
                             int64_t &release_count);

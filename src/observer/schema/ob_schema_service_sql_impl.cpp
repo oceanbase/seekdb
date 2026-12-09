@@ -20,7 +20,7 @@
 #include "rust/native_sql.h"
 #include "rust/sql_binding.h"
 #include "rust/table_access.h"
-#include "storage/tx/ob_id_service.h"
+#include "storage/ls/ob_id_service.h"
 #include "ob_schema_service_sql_impl.h"
 #include <algorithm>
 #include <inttypes.h>
@@ -239,7 +239,7 @@ int ObSchemaServiceSQLImpl::get_core_table_schemas(int64_t version, ObArray<ObTa
 
 namespace
 {
-int ddl_catalog_context(ObISQLClient &sql_client, ObTimeoutCtx &timeout, transaction::ObTxDesc *&tx)
+int ddl_catalog_context(ObISQLClient &sql_client, ObTimeoutCtx &timeout, data_plane::ILocalTransaction *&tx)
 {
   int ret = OB_SUCCESS;
   auto *single = dynamic_cast<ObSingleConnectionProxy *>(&sql_client);
@@ -260,7 +260,7 @@ int ObSchemaServiceSQLImpl::get_core_table_schemas_at_version(
 {
   int ret = OB_SUCCESS;
   ObTimeoutCtx timeout;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   if (OB_FAIL(ddl_catalog_context(client, timeout, tx))) {
   } else if (tx == nullptr) {
     ret = get_core_table_schemas(version, tables);
@@ -1029,7 +1029,7 @@ int ObSchemaServiceSQLImpl::append_ddl_operations(ObISQLClient &client,
 {
   int ret = OB_SUCCESS;
   ObTimeoutCtx timeout;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   ObSEArray<table_access::JournalEntry, 16> entries;
   if (operations.empty()) {
     ret = OB_INVALID_ARGUMENT;
@@ -1066,7 +1066,7 @@ int ObSchemaServiceSQLImpl::write_mock_fk_parent_catalog(ObISQLClient &client,
 {
   int ret = OB_SUCCESS;
   ObTimeoutCtx timeout;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   if (OB_FAIL(ddl_catalog_context(client, timeout, tx))) {
   } else {
     const table_access::MockParentWrite entry{
@@ -2464,7 +2464,7 @@ static int read_mock_parent_catalogs(ObISQLClient &sql_client, int64_t cutoff,
     rust::Slice<const uint64_t> ids, rust::Vec<table_access::MockParentCatalogRecord> &catalogs)
 {
   int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   ObTimeoutCtx timeout;
   if (OB_FAIL(ddl_catalog_context(sql_client, timeout, tx))) {
   } else if (tx == nullptr) {
@@ -2588,7 +2588,7 @@ int ObSchemaServiceSQLImpl::materialize_catalog_object(uint64_t table_id, bool d
 int ObSchemaServiceSQLImpl::read_ddl_object(ObISQLClient &sql_client, uint64_t table_id, ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   ObTimeoutCtx timeout;
   table_access::CatalogObjectRecord catalog;
   const bool dependency = is_schema_fetch_dependency_table(table_id);

@@ -1,0 +1,64 @@
+CREATE TABLE tx_first_error (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_first_error VALUES (1, 10), (2, 20);
+
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connect (reader,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+
+connection reader;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET autocommit=0;
+
+connection writer;
+START TRANSACTION;
+UPDATE tx_first_error SET v=11 WHERE id=1;
+
+connection reader;
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO tx_first_error VALUES (2, 20);
+--enable_result_log
+--enable_query_log
+
+connection writer;
+COMMIT;
+
+connection reader;
+SELECT v FROM tx_first_error WHERE id=1;
+ROLLBACK;
+
+START TRANSACTION;
+SELECT v FROM tx_first_error WHERE id=1;
+
+connection writer;
+UPDATE tx_first_error SET v=12 WHERE id=1;
+
+connection reader;
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO tx_first_error VALUES (2, 20);
+--enable_result_log
+--enable_query_log
+SELECT v FROM tx_first_error WHERE id=1;
+ROLLBACK;
+
+SELECT v FROM tx_first_error WHERE id=1;
+
+connection writer;
+UPDATE tx_first_error SET v=13 WHERE id=1;
+
+connection reader;
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO tx_first_error VALUES (2, 20);
+--enable_result_log
+--enable_query_log
+SELECT v FROM tx_first_error WHERE id=1;
+ROLLBACK;
+
+disconnect reader;
+disconnect writer;
+connection default;
+DROP TABLE tx_first_error;

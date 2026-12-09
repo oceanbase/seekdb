@@ -17,7 +17,6 @@
 //! and database capabilities are used synchronously; text errors use byte offsets.
 
 pub mod binary;
-mod bridge;
 pub mod compare;
 pub mod construction;
 pub mod format;

@@ -23,7 +23,6 @@ binding:
     bound-statement
     catalog-metadata
     json
-    logger
     parser
     sql-decimal
     sql-types
@@ -49,113 +48,47 @@ sql-decimal:
 sql-types: sql-decimal
 
 # Catalog (rust/catalog)
-catalog: catalog-metadata sql-types table-access transactions
 catalog-metadata: sql-types
-table-access:
-    catalog-metadata
-    json
-    sql-decimal
-    sql-types
-    table-scan
-    transactions
 
 # Storage (rust/storage)
+engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
 micro-block:
-storage-io: file-io local
-table-scan: row-data sql-types
+storage-io: file-io
 tmp-file: file-io
+tablet-storage: dev/wal file-io kv micro-block storage-io transaction
 
 # Transactions (rust/transaction)
-transactions:
+transaction: wal
 
 # Replication (rust/replication)
-standby-rpc: rpc
 wal: file-io
 
 # Retrieval (rust/retrieval)
 fulltext: fulltext-query
-fulltext-analysis:
 fulltext-query:
-vector-engine: vector-kernels
+fulltext-analysis:
 
 # Runtime (rust/runtime)
-config: kv local
-http-client:
+variables: build/sql-decimal sql-decimal
 id-allocator:
-local: file-io kv
-logger: file-io
-nio:
+local: dev/file-io kv
 path-utils:
-rpc:
 
 # Services (rust/service)
-in-process: file-io
-mysql-service: compression config nio row-data sql-session sql-types
-seekdb-rust:
-    binding
-    compression
-    config
-    crypto
-    file-io
-    fulltext
-    fulltext-analysis
-    fulltext-query
-    http-client
-    id-allocator
-    in-process
-    json
-    local
-    logger
-    math
-    micro-block
-    mvt
-    mysql-service
-    number-parser
-    parser
-    path-utils
-    pl-runtime
-    regex-engine
-    scalar
-    spatial-covering
-    sql-session
-    standby-rpc
-    storage-io
-    table-access
-    tmp-file
-    uuid-generator
-    vector-engine
-    vector-kernels
-    wal
-    xml-parser
-sql-session:
-    catalog
-    catalog-metadata
-    executor
-    fulltext
-    logger
-    physical-plan
-    row-data
-    scalar
-    sql-engine
-    sql-types
-    table-access
-    table-scan
-    transactions
+mysql-wire:
+server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
 
 # Libraries (rust/libraries)
-compression:
-crypto:
-json:
-math:
-mvt:
-number-parser:
-regex-engine:
-spatial-covering:
 uuid-generator:
-vector-kernels:
+spatial-covering:
+math:
 xml-parser:
+number-parser:
+vector-kernels:
+compression:
+json:
 
 # Build tooling (bazel/prost-codegen)
 prost-codegen:

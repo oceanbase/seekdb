@@ -13,13 +13,45 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
-
-use crate::bridge::ffi;
-use ffi::{
-    Action as LocalAction, Aggregate as LocalAggregate, Compare as LocalCompare, Kind as LocalKind,
-};
 use std::sync::Arc;
-const I: LocalKind = LocalKind::Integer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Kind {
+    Null,
+    Integer,
+    Text,
+    Blob,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    In,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aggregate {
+    None,
+    Count,
+    Min,
+    Max,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Insert,
+    Upsert,
+    Update,
+    Delete,
+}
+
+const I: Kind = Kind::Integer;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cell {
@@ -29,12 +61,12 @@ pub enum Cell {
     Blob(Vec<u8>),
 }
 impl Cell {
-    pub(crate) fn kind(&self) -> LocalKind {
+    pub(crate) fn kind(&self) -> Kind {
         match self {
-            Self::Null => LocalKind::Null,
-            Self::Integer(_) => LocalKind::Integer,
-            Self::Text(_) => LocalKind::Text,
-            Self::Blob(_) => LocalKind::Blob,
+            Self::Null => Kind::Null,
+            Self::Integer(_) => Kind::Integer,
+            Self::Text(_) => Kind::Text,
+            Self::Blob(_) => Kind::Blob,
         }
     }
 }
@@ -55,28 +87,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct Schema {
     namespace_id: u8,
-    kinds: Vec<LocalKind>,
+    kinds: Vec<Kind>,
     nullable: Vec<usize>,
     primary: Vec<usize>,
     indexes: Vec<usize>,
 }
 impl Schema {
-    pub fn from_descriptor(descriptor: &ffi::Schema) -> Result<Self> {
-        let schema = Self {
-            namespace_id: descriptor.namespace_id,
-            kinds: descriptor.columns.iter().map(|c| c.kind).collect(),
-            nullable: descriptor
-                .columns
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.nullable.then_some(i))
-                .collect(),
-            primary: descriptor.primary.iter().map(|&c| c as usize).collect(),
-            indexes: descriptor.indexes.iter().map(|&c| c as usize).collect(),
-        };
+    pub fn new(
+        namespace_id: u8,
+        kinds: Vec<Kind>,
+        nullable: Vec<usize>,
+        primary: Vec<usize>,
+        indexes: Vec<usize>,
+    ) -> Result<Self> {
+        let schema = Self { namespace_id, kinds, nullable, primary, indexes };
         schema.validate()?;
         Ok(schema)
     }
+
     fn validate(&self) -> Result<()> {
         if self.kinds.is_empty()
             || self.kinds.len() > u8::MAX as usize
@@ -84,7 +112,7 @@ impl Schema {
             || self
                 .kinds
                 .iter()
-                .any(|&k| !matches!(k, LocalKind::Integer | LocalKind::Text | LocalKind::Blob))
+                .any(|&k| !matches!(k, Kind::Integer | Kind::Text | Kind::Blob))
             || self.nullable.iter().any(|&c| c >= self.kinds.len())
             || 2 + self.primary.len() * 8 > kv::MAX_KEY_SIZE
             || (!self.indexes.is_empty() && 11 + self.primary.len() * 8 > kv::MAX_KEY_SIZE)
@@ -105,7 +133,7 @@ impl Schema {
         Ok(())
     }
 
-    fn prefix(&self, order: Option<usize>) -> Result<Vec<u8>> {
+    pub(crate) fn prefix(&self, order: Option<usize>) -> Result<Vec<u8>> {
         match order {
             None => Ok(vec![b'r', self.namespace_id]),
             Some(column) if column == self.primary[0] => Ok(vec![b'r', self.namespace_id]),
@@ -116,11 +144,11 @@ impl Schema {
         }
     }
 
-    fn row_key(&self, row: &[Cell]) -> Result<Vec<u8>> {
+    pub(crate) fn row_key(&self, row: &[Cell]) -> Result<Vec<u8>> {
         let mut key = self.prefix(None)?;
         for &column in &self.primary {
-            if let Cell::Integer(n) = row[column] {
-                key.extend(ordered(n));
+            if let Some(Cell::Integer(n)) = row.get(column) {
+                key.extend(ordered(*n));
             } else {
                 return Err(Error::Invalid);
             }
@@ -155,10 +183,10 @@ fn ordered(n: i64) -> [u8; 8] {
     ((n as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-fn encode(row: &[Cell]) -> Result<Vec<u8>> {
+pub(crate) fn encode(row: &[Cell]) -> Result<Vec<u8>> {
     let mut result = vec![1, row.len() as u8];
     for value in row {
-        result.push(value.kind().repr);
+        result.push(value.kind() as u8);
         match value {
             Cell::Null => {}
             Cell::Integer(n) => result.extend(n.to_le_bytes()),
@@ -177,7 +205,7 @@ fn encode(row: &[Cell]) -> Result<Vec<u8>> {
 fn corrupt() -> Error {
     Error::Storage(kv::Error::Corrupt("invalid metadata record"))
 }
-fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
+pub(crate) fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
     if bytes.len() < 2 || bytes[0] != 1 || bytes[1] as usize != table.kinds.len() {
         return Err(corrupt());
     }
@@ -218,7 +246,7 @@ fn decode(table: &Schema, bytes: &[u8]) -> Result<Vec<Cell>> {
 #[derive(Clone)]
 pub struct Predicate {
     pub column: usize,
-    pub compare: LocalCompare,
+    pub compare: Compare,
     pub values: Vec<Cell>,
 }
 impl Predicate {
@@ -227,7 +255,7 @@ impl Predicate {
         if *cell == Cell::Null {
             return false;
         }
-        if self.compare == LocalCompare::In {
+        if self.compare == Compare::In {
             return self.values.contains(cell);
         }
         if self.values[0] == Cell::Null {
@@ -235,14 +263,13 @@ impl Predicate {
         }
         let order = cell.cmp(&self.values[0]);
         match self.compare {
-            LocalCompare::Equal => order == Ordering::Equal,
-            LocalCompare::NotEqual => order != Ordering::Equal,
-            LocalCompare::Less => order == Ordering::Less,
-            LocalCompare::LessEqual => order != Ordering::Greater,
-            LocalCompare::Greater => order == Ordering::Greater,
-            LocalCompare::GreaterEqual => order != Ordering::Less,
-            LocalCompare::In => unreachable!(),
-            _ => false,
+            Compare::Equal => order == Ordering::Equal,
+            Compare::NotEqual => order != Ordering::Equal,
+            Compare::Less => order == Ordering::Less,
+            Compare::LessEqual => order != Ordering::Greater,
+            Compare::Greater => order == Ordering::Greater,
+            Compare::GreaterEqual => order != Ordering::Less,
+            Compare::In => unreachable!(),
         }
     }
 }
@@ -254,7 +281,7 @@ pub struct Query {
     pub order: Option<usize>,
     pub limit: Option<usize>,
     pub offset: usize,
-    pub aggregate: LocalAggregate,
+    pub aggregate: Aggregate,
 }
 impl Query {
     /// Stream the transaction's own view. The visitor must not mutate it.
@@ -270,7 +297,7 @@ impl Query {
         let mut skipped = 0;
         let mut extreme: Option<i64> = None;
         loop {
-            if self.aggregate == LocalAggregate::None && self.limit.is_some_and(|n| count >= n) {
+            if self.aggregate == Aggregate::None && self.limit.is_some_and(|n| count >= n) {
                 break;
             }
             let next = if let Some(points) = &points {
@@ -303,12 +330,12 @@ impl Query {
             if !self.matches(&row) {
                 continue;
             }
-            if self.aggregate == LocalAggregate::None && skipped < self.offset {
+            if self.aggregate == Aggregate::None && skipped < self.offset {
                 skipped += 1;
                 continue;
             }
             count += 1;
-            if self.aggregate == LocalAggregate::None {
+            if self.aggregate == Aggregate::None {
                 if !visitor(&self.project(&row)) {
                     break;
                 }
@@ -317,7 +344,7 @@ impl Query {
                     extreme = Some(match extreme {
                         None => n,
                         Some(old) => {
-                            if self.aggregate == LocalAggregate::Min {
+                            if self.aggregate == Aggregate::Min {
                                 old.min(n)
                             } else {
                                 old.max(n)
@@ -327,8 +354,8 @@ impl Query {
                 }
             }
         }
-        if self.aggregate != LocalAggregate::None {
-            visitor(&[if self.aggregate == LocalAggregate::Count {
+        if self.aggregate != Aggregate::None {
+            visitor(&[if self.aggregate == Aggregate::Count {
                 Cell::Integer(count as i64)
             } else {
                 extreme.map(Cell::Integer).unwrap_or(Cell::Null)
@@ -336,7 +363,6 @@ impl Query {
         }
         Ok(())
     }
-    #[cfg(test)]
     pub fn all(table: Arc<Schema>) -> Self {
         Self {
             table: table.clone(),
@@ -345,36 +371,18 @@ impl Query {
             order: None,
             limit: None,
             offset: 0,
-            aggregate: LocalAggregate::None,
+            aggregate: Aggregate::None,
         }
     }
     fn range(&self) -> Result<kv::Range> {
         let schema = &self.table;
         schema.validate()?;
-        if !matches!(
-            self.aggregate,
-            LocalAggregate::None
-                | LocalAggregate::Count
-                | LocalAggregate::Min
-                | LocalAggregate::Max
-        ) {
-            return Err(Error::Invalid);
-        }
         if self.columns.iter().any(|&c| c >= schema.kinds.len()) {
             return Err(Error::Invalid);
         }
         for condition in &self.predicates {
-            if !matches!(
-                condition.compare,
-                LocalCompare::Equal
-                    | LocalCompare::NotEqual
-                    | LocalCompare::Less
-                    | LocalCompare::LessEqual
-                    | LocalCompare::Greater
-                    | LocalCompare::GreaterEqual
-                    | LocalCompare::In
-            ) || condition.column >= schema.kinds.len()
-                || (condition.compare != LocalCompare::In && condition.values.len() != 1)
+            if condition.column >= schema.kinds.len()
+                || (condition.compare != Compare::In && condition.values.len() != 1)
                 || condition
                     .values
                     .iter()
@@ -383,7 +391,7 @@ impl Query {
                 return Err(Error::Invalid);
             }
         }
-        if matches!(self.aggregate, LocalAggregate::Min | LocalAggregate::Max)
+        if matches!(self.aggregate, Aggregate::Min | Aggregate::Max)
             && (self.columns.len() != 1 || schema.kinds[self.columns[0]] != I)
         {
             return Err(Error::Invalid);
@@ -391,7 +399,7 @@ impl Query {
         let full_key = schema.primary.iter().all(|&column| {
             self.predicates
                 .iter()
-                .any(|p| p.column == column && p.compare == LocalCompare::Equal)
+                .any(|p| p.column == column && p.compare == Compare::Equal)
         });
         let effective_order =
             if full_key && !schema.indexes.contains(&self.order.unwrap_or(usize::MAX)) {
@@ -406,7 +414,7 @@ impl Query {
                 let value = self
                     .predicates
                     .iter()
-                    .find(|p| p.column == column && p.compare == LocalCompare::Equal);
+                    .find(|p| p.column == column && p.compare == Compare::Equal);
                 if let Some(Predicate { values, .. }) = value {
                     if let Cell::Integer(n) = values[0] {
                         prefix.extend(ordered(n));
@@ -438,8 +446,8 @@ impl Query {
                 boundary.extend(ordered(n));
                 let upper = kv::Range::prefix(&boundary).end;
                 match predicate.compare {
-                    LocalCompare::Greater | LocalCompare::GreaterEqual | LocalCompare::Equal => {
-                        let start = if predicate.compare == LocalCompare::Greater {
+                    Compare::Greater | Compare::GreaterEqual | Compare::Equal => {
+                        let start = if predicate.compare == Compare::Greater {
                             upper.clone()
                         } else {
                             std::ops::Bound::Included(boundary.clone())
@@ -455,8 +463,8 @@ impl Query {
                     _ => {}
                 }
                 match predicate.compare {
-                    LocalCompare::Less | LocalCompare::LessEqual | LocalCompare::Equal => {
-                        let end = if predicate.compare == LocalCompare::Less {
+                    Compare::Less | Compare::LessEqual | Compare::Equal => {
+                        let end = if predicate.compare == Compare::Less {
                             std::ops::Bound::Excluded(boundary)
                         } else {
                             upper
@@ -481,7 +489,7 @@ impl Query {
         let predicate = self
             .predicates
             .iter()
-            .find(|p| p.column == schema.primary[0] && p.compare == LocalCompare::In)?;
+            .find(|p| p.column == schema.primary[0] && p.compare == Compare::In)?;
         let mut keys: Vec<_> = predicate
             .values
             .iter()
@@ -508,50 +516,49 @@ impl Query {
 }
 
 pub struct RowCursor {
-    snapshot: kv::Snapshot,
+    snapshot: Option<kv::Snapshot>,
     points: Option<Vec<Vec<u8>>>,
     point_index: usize,
     query: Query,
     range: kv::Range,
     count: usize,
     skipped: usize,
-    done: bool,
 }
 impl RowCursor {
     pub fn new(store: &kv::Store, query: Query) -> Result<Self> {
         let range = query.range()?;
         Ok(Self {
-            snapshot: store.snapshot()?,
+            snapshot: Some(store.snapshot()?),
             points: query.point_keys(),
             point_index: 0,
             query,
             range,
             count: 0,
             skipped: 0,
-            done: false,
         })
     }
     fn row(&mut self) -> Result<Option<Vec<Cell>>> {
+        let snapshot = self.snapshot.as_ref().expect("active cursor owns a snapshot");
         loop {
             let next = if let Some(points) = &self.points {
                 let mut result = None;
                 while let Some(key) = points.get(self.point_index) {
                     self.point_index += 1;
-                    if let Some(value) = self.snapshot.get(key)? {
+                    if let Some(value) = snapshot.get(key)? {
                         result = Some((key.clone(), value));
                         break;
                     }
                 }
                 result
             } else {
-                self.snapshot.scan(self.range.clone())?.next().transpose()?
+                snapshot.scan(self.range.clone())?.next().transpose()?
             };
             let Some((key, value)) = next else {
                 return Ok(None);
             };
             self.range.start = std::ops::Bound::Excluded(key);
             let bytes = if self.range_is_index() {
-                self.snapshot.get(&value)?.ok_or_else(corrupt)?
+                snapshot.get(&value)?.ok_or_else(corrupt)?
             } else {
                 value
             };
@@ -568,10 +575,10 @@ impl RowCursor {
             .contains(&self.query.order.unwrap_or(usize::MAX))
     }
     pub fn next_row(&mut self) -> Result<Option<Vec<Cell>>> {
-        if self.done {
+        if self.snapshot.is_none() {
             return Ok(None);
         }
-        if self.query.aggregate != LocalAggregate::None {
+        if self.query.aggregate != Aggregate::None {
             let mut n = 0;
             let mut extreme: Option<i64> = None;
             while let Some(row) = self.row()? {
@@ -581,7 +588,7 @@ impl RowCursor {
                         extreme = Some(match extreme {
                             None => value,
                             Some(previous) => {
-                                if self.query.aggregate == LocalAggregate::Min {
+                                if self.query.aggregate == Aggregate::Min {
                                     previous.min(value)
                                 } else {
                                     previous.max(value)
@@ -591,9 +598,9 @@ impl RowCursor {
                     }
                 }
             }
-            self.done = true;
+            self.snapshot = None;
             return Ok(Some(vec![
-                if self.query.aggregate == LocalAggregate::Count {
+                if self.query.aggregate == Aggregate::Count {
                     Cell::Integer(n)
                 } else {
                     extreme.map(Cell::Integer).unwrap_or(Cell::Null)
@@ -602,19 +609,20 @@ impl RowCursor {
         }
         while self.skipped < self.query.offset {
             if self.row()?.is_none() {
-                self.done = true;
+                self.snapshot = None;
                 return Ok(None);
             }
             self.skipped += 1;
         }
         if self.query.limit.is_some_and(|limit| self.count >= limit) {
-            self.done = true;
+            self.snapshot = None;
             return Ok(None);
         }
         let row = self.row()?;
-        self.done = row.is_none();
         if row.is_some() {
             self.count += 1;
+        } else {
+            self.snapshot = None;
         }
         Ok(row.map(|row| self.query.project(&row)))
     }
@@ -626,7 +634,7 @@ pub struct Assignment {
     pub clamp_column: Option<usize>,
 }
 pub struct Mutation {
-    pub action: LocalAction,
+    pub action: Action,
     pub query: Query,
     pub assignments: Vec<Assignment>,
 }
@@ -655,12 +663,6 @@ fn erase(tx: &mut kv::Transaction<'_>, table: &Schema, row: &[Cell]) -> Result<(
 }
 impl Mutation {
     pub fn execute(&self, tx: &mut kv::Transaction<'_>) -> Result<u64> {
-        if !matches!(
-            self.action,
-            LocalAction::Insert | LocalAction::Upsert | LocalAction::Update | LocalAction::Delete
-        ) {
-            return Err(Error::Invalid);
-        }
         let mut range = self.query.range()?;
         let table = &self.query.table;
         for assignment in &self.assignments {
@@ -668,7 +670,7 @@ impl Mutation {
                 || assignment
                     .clamp_column
                     .is_some_and(|c| c >= table.kinds.len())
-                || table.primary.contains(&assignment.column) && self.action == LocalAction::Update
+                || table.primary.contains(&assignment.column) && self.action == Action::Update
             {
                 return Err(Error::Invalid);
             }
@@ -686,11 +688,11 @@ impl Mutation {
             }
             Ok(())
         };
-        if matches!(self.action, LocalAction::Insert | LocalAction::Upsert) {
+        if matches!(self.action, Action::Insert | Action::Upsert) {
             let mut row = vec![Cell::Null; table.kinds.len()];
             apply(&mut row)?;
             table.validate_row(&row)?;
-            if self.action == LocalAction::Insert && tx.get(&table.row_key(&row)?)?.is_some() {
+            if self.action == Action::Insert && tx.get(&table.row_key(&row)?)?.is_some() {
                 return Err(Error::Duplicate);
             }
             put(tx, table, &row)?;
@@ -737,7 +739,7 @@ impl Mutation {
                 skipped += 1;
                 continue;
             }
-            if self.action == LocalAction::Delete {
+            if self.action == Action::Delete {
                 erase(tx, table, &row)?;
             } else {
                 if self

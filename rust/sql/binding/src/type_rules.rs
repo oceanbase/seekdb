@@ -192,7 +192,7 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
     };
     match ty {
         SqlType::Varchar(ty) | SqlType::Char(ty) => match ty.text.collation {
-            SqlCollation::Native(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
+            SqlCollation::Supported(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
             SqlCollation::Other(_) => None,
         },
         _ => None,

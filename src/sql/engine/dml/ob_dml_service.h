@@ -18,8 +18,6 @@
 #define DEV_SRC_SQL_ENGINE_DML_OB_DML_SERVICE_H_
 #include "sql/engine/dml/ob_dml_ctx_define.h"
 #include "share/rc/ob_server_runtime.h"
-#include "data_plane/ob_i_dml_service.h"
-#include "data_plane/ob_i_write_context_service.h"
 #include "sql/das/ob_das_context.h"
 #include "ob_table_modify_op.h"
 
@@ -31,6 +29,7 @@ class ObTableModifyOp;
 class ObDMLService
 {
 public:
+  static int eval_old_row_tablet(const DmlOldRowRoute &route, ObEvalCtx &eval_ctx, common::ObTabletID &tablet_id);
   static bool check_cascaded_reference(const ObExpr *expr, const ObExprPtrIArray &row);
 
   static int check_row_null(const ObExprPtrIArray &row,
@@ -165,20 +164,14 @@ public:
                       const DASRuntimeTabletAccess *tablet_access,
                       ObDMLRtCtx &dml_rtctx);
 
-  static void init_dml_write_flag(const ObDASDMLBaseCtDef &base_ctdef,
-                                  ObDASDMLBaseRtDef &base_rtdef,
-                                  concurrent_control::ObWriteFlag &write_flag,
-                                  bool use_snapshot_opt);
+  static int insert_local_rows(data_plane::ILocalStatementWriter &tx,
+                               const common::ObTabletID &tablet,
+                               const ObDASDMLBaseCtDef &def,
+                               const transaction::ObTxReadSnapshot &snapshot,
+                               int64_t deadline,
+                               blocksstable::ObDatumRow *rows, int64_t count,
+                               bool base_row_inserted = false);
 
-  static int prepare_dml_execution(
-      const ObDASDMLBaseCtDef &base_ctdef,
-      ObDASDMLBaseRtDef &base_rtdef,
-      transaction::ObTxReadSnapshot &snapshot,
-      int16_t write_branch_id,
-      common::ObIAllocator &das_alloc,
-      data_plane::ObWriteContext &write_context,
-      data_plane::ObDmlExecution &execution,
-      bool use_snapshot_opt);
   static int init_das_dml_rtdef(ObDMLRtCtx &dml_rtctx,
                                 const ObDASDMLBaseCtDef &das_ctdef,
                                 ObDASDMLBaseRtDef &das_rtdef,
@@ -233,16 +226,6 @@ public:
   static int set_heap_table_hidden_pk(const ObInsCtDef &ins_ctdef,
                                       const common::ObTabletID &tablet_id,
                                       ObEvalCtx &eval_ctx);
-  static int create_anonymous_savepoint(transaction::ObTxDesc &tx_desc, transaction::ObTxSEQ &savepoint);
-  static int rollback_local_savepoint(transaction::ObTxDesc &tx_desc,
-                                      const transaction::ObTxSEQ savepoint,
-                                      int64_t expire_ts);
-  static int check_local_index_affected_rows(int64_t table_affected_rows,
-                                             int64_t index_affected_rows,
-                                             const ObDASDMLBaseCtDef &ctdef,
-                                             ObDASDMLBaseRtDef &rtdef,
-                                             const ObDASDMLBaseCtDef &related_ctdef,
-                                             ObDASDMLBaseRtDef &related_rtdef);
   static int check_dml_tablet_validity(ObDMLRtCtx &dml_rtctx,
                                        const DASRuntimeTabletAccess &tablet_access,
                                        const ExprFixedArray &row,
@@ -297,229 +280,6 @@ private:
                                         ObDMLBaseRtDef &dml_rtdef);
 };
 
-template <int N, typename DMLIterator>
-class ObDASIndexDMLAdaptor
-{
-  typedef typename das_reg::ObDASOpTypeTraits<N>::DASCtDef CtDefType;
-  typedef typename das_reg::ObDASOpTypeTraits<N>::DASRtDef RtDefType;
-  typedef typename das_reg::ObDASOpTypeTraits<N>::DASOp OpType;
-public:
-  ObDASIndexDMLAdaptor()
-    : tx_desc_(nullptr),
-      snapshot_(nullptr),
-      write_branch_id_(0),
-      ctdef_(nullptr),
-      rtdef_(nullptr),
-      related_ctdefs_(nullptr),
-      related_rtdefs_(nullptr),
-      tablet_id_(),
-      related_tablet_ids_(nullptr),
-      das_allocator_(nullptr),
-      ft_doc_word_infos_(nullptr),
-      use_snapshot_opt_(false),
-      dml_execution_()
-  { }
-  int write_tablet(DMLIterator &iter, int64_t &affected_rows);
-  int write_rows(const common::ObTabletID &tablet_id,
-                 const CtDefType &ctdef,
-                 RtDefType &rtdef,
-                 DMLIterator &iter,
-                 int64_t &affected_rows);
-  int write_tablet_with_ignore(DMLIterator &iter, int64_t &affected_rows);
-public:
-  transaction::ObTxDesc *tx_desc_;
-  transaction::ObTxReadSnapshot *snapshot_;
-  int16_t write_branch_id_;
-  const CtDefType *ctdef_;
-  RtDefType *rtdef_;
-  const DASCtDefFixedArray *related_ctdefs_;
-  DASRtDefFixedArray *related_rtdefs_;
-  common::ObTabletID tablet_id_;
-  ObTabletIDFixedArray *related_tablet_ids_;
-  common::ObIAllocator *das_allocator_;
-  common::ObIArray<ObFTDocWordInfo> *ft_doc_word_infos_;
-  bool use_snapshot_opt_;
-private:
-  data_plane::ObDmlExecution dml_execution_;
-};
-
-template <int N, typename DMLIterator>
-int ObDASIndexDMLAdaptor<N, DMLIterator>::write_tablet(DMLIterator &iter, int64_t &affected_rows)
-{
-  int ret = common::OB_SUCCESS;
-  affected_rows = 0;
-  if (ctdef_->is_ignore_) {
-    if (OB_FAIL(write_tablet_with_ignore(iter, affected_rows))) {
-    }
-  } else {
-    data_plane::ObIWriteContextService *as =
-        ::oceanbase::share::server_service<::oceanbase::data_plane::ObIWriteContextService>();
-    data_plane::ObWriteContext write_context;
-    concurrent_control::ObWriteFlag write_flag;
-
-    // write_flag should be inited before get store ctx, as it will be used in the call function
-    (void)ObDMLService::init_dml_write_flag(*ctdef_, *rtdef_, write_flag, use_snapshot_opt_);
-    if (OB_ISNULL(as)) {
-      ret = common::OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(as->acquire_write_context(rtdef_->timeout_ts_,
-                                                 *tx_desc_,
-                                                 *snapshot_,
-                                                 write_branch_id_,
-                                                 write_flag,
-                                                 write_context))) {
-    } else if (OB_FAIL(ObDMLService::prepare_dml_execution(
-        *ctdef_, *rtdef_, *snapshot_, write_branch_id_, *das_allocator_,
-        write_context, dml_execution_, use_snapshot_opt_))) {
-    } else if (OB_FAIL(write_rows(tablet_id_, *ctdef_, *rtdef_, iter, affected_rows))) {
-    } else if (related_ctdefs_ != nullptr && !related_ctdefs_->empty()) {
-      //write local index
-      for (int64_t i = 0; OB_SUCC(ret) && i < related_ctdefs_->count(); ++i) {
-        const CtDefType *related_ctdef = static_cast<const CtDefType*>(related_ctdefs_->at(i));
-        RtDefType *related_rtdef = static_cast<RtDefType*>(related_rtdefs_->at(i));
-        ObTabletID related_tablet_id = related_tablet_ids_->at(i);
-        ObFTDocWordInfo *doc_word_info = nullptr == ft_doc_word_infos_ ? nullptr : &(ft_doc_word_infos_->at(i));
-        int64_t index_affected_rows = 0;
-        if (OB_FAIL(iter.rewind(related_ctdef, doc_word_info))) {
-        } else if (OB_FAIL(ObDMLService::prepare_dml_execution(
-                       *related_ctdef, *related_rtdef, *snapshot_,
-                       write_branch_id_, *das_allocator_, write_context,
-                       dml_execution_, use_snapshot_opt_))) {
-        } else if (OB_FAIL(write_rows(related_tablet_id,
-                                      *related_ctdef,
-                                      *related_rtdef,
-                                      iter,
-                                      index_affected_rows))) {
-        } else if (OB_FAIL(ObDMLService::check_local_index_affected_rows(affected_rows,
-                                                                         index_affected_rows,
-                                                                         *ctdef_,
-                                                                         *rtdef_,
-                                                                         *related_ctdef,
-                                                                         *related_rtdef))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-template <int N, typename DMLIterator>
-int ObDASIndexDMLAdaptor<N, DMLIterator>::write_tablet_with_ignore(DMLIterator &iter,
-                                                                   int64_t &affected_rows)
-{
-  int ret = common::OB_SUCCESS;
-  affected_rows = 0;
-  const ObDASWriteBuffer::DmlRow *dml_row = nullptr;
-  ObDASWriteBuffer::Iterator write_iter;
-  data_plane::ObIWriteContextService *as =
-      ::oceanbase::share::server_service<::oceanbase::data_plane::ObIWriteContextService>();
-  const bool with_local_index = related_ctdefs_ != nullptr && !related_ctdefs_->empty();
-  if (OB_FAIL(iter.get_write_buffer().begin(write_iter))) {
-  }
-  while (OB_SUCC(ret) && OB_SUCC(write_iter.get_next_row(dml_row))) {
-    transaction::ObTxSEQ savepoint_no;
-    int64_t table_affected_rows = 0;
-    ObDASWriteBuffer single_row_buffer;
-    ObDASWriteBuffer::DmlShadowRow dsr;
-    bool added = false;
-    // Here subsequent code will be removed, temporary processing
-    ObChunkDatumStore::StoredRow *store_row = nullptr;
-    dsr.store_row_ = const_cast<ObDASWriteBuffer::DmlRow*>(dml_row);
-    if (OB_FAIL(ObDMLService::create_anonymous_savepoint(*tx_desc_, savepoint_no))) {
-    } else if (OB_FAIL(single_row_buffer.init(*das_allocator_, ObDASWriteBuffer::DAS_ROW_DEFAULT_EXTEND_SIZE))) {
-    } else if (OB_FAIL(single_row_buffer.try_add_row(dsr, das::OB_DAS_TASK_BUFFER_SIZE, added, &store_row))) {
-    } else if (!added) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_DAS_LOG(WARN, "add row to single row buffer failed", K(ret));
-    } else {
-      DMLIterator single_row_iter(
-          ctdef_,
-          single_row_buffer,
-          *das_allocator_,
-          iter.get_srs_provider(),
-          iter.get_lob_read_options());
-      data_plane::ObWriteContext write_context;
-      concurrent_control::ObWriteFlag write_flag;
-
-      (void)ObDMLService::init_dml_write_flag(*ctdef_, *rtdef_, write_flag, use_snapshot_opt_);
-      if (OB_ISNULL(as)) {
-        ret = common::OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(as->acquire_write_context(rtdef_->timeout_ts_,
-                                                   *tx_desc_,
-                                                   *snapshot_,
-                                                   write_branch_id_,
-                                                   write_flag,
-                                                   write_context))) {
-      } else if (OB_FAIL(ObDMLService::prepare_dml_execution(
-                     *ctdef_, *rtdef_, *snapshot_, write_branch_id_,
-                     *das_allocator_, write_context, dml_execution_,
-                     use_snapshot_opt_))) {
-      } else if (with_local_index && FALSE_IT(dml_execution_.set_skip_flush_redo(true))) {
-      } else if (OB_FAIL(write_rows(tablet_id_,
-                                    *ctdef_,
-                                    *rtdef_,
-                                    single_row_iter,
-                                    table_affected_rows))) {
-      } else if (with_local_index) {
-        //write local index
-        for (int64_t i = 0; OB_SUCC(ret) && i < related_ctdefs_->count(); ++i) {
-          const CtDefType *related_ctdef = static_cast<const CtDefType*>(related_ctdefs_->at(i));
-          RtDefType *related_rtdef = static_cast<RtDefType*>(related_rtdefs_->at(i));
-          ObFTDocWordInfo *doc_word_info = nullptr == ft_doc_word_infos_ ? nullptr : &(ft_doc_word_infos_->at(i));
-          ObTabletID related_tablet_id = related_tablet_ids_->at(i);
-          int64_t index_affected_rows = 0;
-          if (OB_FAIL(single_row_iter.rewind(related_ctdef, doc_word_info))) {
-          } else if (OB_FAIL(ObDMLService::prepare_dml_execution(
-                         *related_ctdef,
-                         *related_rtdef,
-                         *snapshot_,
-                         write_branch_id_,
-                         *das_allocator_,
-                         write_context,
-                         dml_execution_,
-                         use_snapshot_opt_))) {
-          } else if (i == related_ctdefs_->count() - 1
-                     && FALSE_IT(dml_execution_.set_skip_flush_redo(false))) {
-          } else if (OB_FAIL(write_rows(related_tablet_id,
-                                        *related_ctdef,
-                                        *related_rtdef,
-                                        single_row_iter,
-                                        index_affected_rows))) {
-          } else if (OB_FAIL(ObDMLService::check_local_index_affected_rows(table_affected_rows,
-                                                                           index_affected_rows,
-                                                                           *ctdef_,
-                                                                           *rtdef_,
-                                                                           *related_ctdef,
-                                                                           *related_rtdef))) {
-          }
-        }
-      }
-    }
-    if (common::OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-      //rollback to savepoint
-      if (OB_FAIL(ObDMLService::rollback_local_savepoint(*tx_desc_,
-                                                         savepoint_no,
-                                                         dml_execution_.timeout()))) {
-      }
-    } else if (OB_SUCC(ret)) {
-      ++affected_rows;
-    }
-  }
-  if (OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-template <int N, typename DMLIterator>
-int ObDASIndexDMLAdaptor<N, DMLIterator>::write_rows(const common::ObTabletID &tablet_id,
-                                                     const CtDefType &ctdef,
-                                                     RtDefType &rtdef,
-                                                     DMLIterator &iter,
-                                                     int64_t &affected_rows)
-{
-  UNUSEDx(tablet_id, ctdef, rtdef, iter, affected_rows);
-  return common::OB_NOT_IMPLEMENT;
-}
 }  // namespace sql
 }  // namespace oceanbase
 #endif /* DEV_SRC_SQL_ENGINE_DML_OB_DML_SERVICE_H_ */

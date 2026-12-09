@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
 
 use crate::{ddl, CompileSettings, DdlStatement, StatementError};
 
@@ -100,10 +100,19 @@ pub struct QuerySource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
+#[derive(Clone, Copy)]
 pub struct WriteSource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
     pub(crate) settings: CompileSettings,
+}
+
+impl QuerySource<'_> {
+    pub fn single_table(&self) -> Option<TableReference<'_>> {
+        let query = self.node.as_query()?;
+        let [source] = query.sources() else { return None };
+        Some(TableReference::from(&source.as_named_table()?))
+    }
 }
 
 pub enum Statement<'sql> {
@@ -118,14 +127,24 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
-        None => ParsedSyntax::Sql(parse(source, bounds, settings.sql_mode.parser_mode())?),
+        None => {
+            let parsed = parse(source, bounds, settings.sql_mode.parser_mode())?;
+            match map_transaction(parsed.root().simple_transaction_command()) {
+                Some(transaction) => ParsedSyntax::Transaction(transaction),
+                None => ParsedSyntax::Sql(parsed),
+            }
+        }
     };
     Ok(ParsedStatement { syntax, source, settings })
 }
 
 fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
     let command = source.strip_suffix(b";").unwrap_or(source).trim_ascii_end();
-    match parser::transaction_command(command) {
+    map_transaction(parser::transaction_command(command))
+}
+
+fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
+    match command {
         parser::TransactionCommand::Begin => Some(TransactionCommand::Begin),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
@@ -198,7 +217,18 @@ pub enum RoleActivation {
     All,
 }
 
+pub enum SavepointCommand<'sql> {
+    Create(&'sql [u8]),
+    Rollback(&'sql [u8]),
+    Release(&'sql [u8]),
+}
+
 pub enum SessionCommand<'sql> {
+    UseDatabase(&'sql [u8]),
+    SetTransaction(parser::TransactionSetting),
+    Savepoint(SavepointCommand<'sql>),
+    SetGlobalVariables(Vec<VariableAssignment<'sql>>),
+    ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
@@ -215,6 +245,7 @@ pub enum VariableValue<'sql> {
     Default,
     Null,
     Integer(i128),
+    Decimal { text: &'sql [u8], negative: bool },
     Text(&'sql [u8]),
     Invalid,
 }
@@ -225,21 +256,54 @@ pub struct VariableProjection<'sql> {
 }
 
 pub enum SessionValue<'sql> {
-    Variable(&'sql [u8]),
+    Variable(&'sql [u8], VariableScope),
+    GlobalVariable(&'sql [u8]),
     MysqlPort,
     Version,
     VersionComment,
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    if let Some(database) = root.use_database() {
+        return Some(SessionCommand::UseDatabase(database));
+    }
+    if let Some(settings) = root.transaction_settings() {
+        return Some(SessionCommand::SetTransaction(settings));
+    }
+    let point = match root.kind() {
+        NodeKind::Savepoint => Some(SavepointCommand::Create(root.as_text())),
+        NodeKind::RollbackSavepoint => Some(SavepointCommand::Rollback(root.as_text())),
+        NodeKind::ReleaseSavepoint => Some(SavepointCommand::Release(root.as_text())),
+        _ => None,
+    };
+    if let Some(point) = point {
+        return Some(SessionCommand::Savepoint(point));
+    }
     if let Some(show) = root.show_warnings() {
         return Some(SessionCommand::ShowWarnings(show));
     }
     if let Some((charset, collation)) = parser::set_names(root) {
         return Some(SessionCommand::SetNames { charset, collation });
     }
+    if let Some((scope, like)) = root.variables_filter() {
+        return Some(SessionCommand::ShowVariables { scope, like });
+    }
     if root.kind() == NodeKind::VariableSet {
-        return Some(SessionCommand::SetVariable(variable_assignment(root)));
+        let assignments = parser::setting_assignments(root);
+        if assignments.first().is_some_and(|first| parser::setting_scope(first) == VariableScope::Global) {
+            let global = assignments.iter().map(|assignment| {
+                if parser::setting_scope(assignment) == VariableScope::Session {
+                    return None;
+                }
+                variable_assignment(assignment)
+            }).collect::<Option<Vec<_>>>();
+            return Some(global.map_or(SessionCommand::SetVariable(None), SessionCommand::SetGlobalVariables));
+        }
+        let single = match assignments {
+            [assignment] => variable_assignment(assignment),
+            _ => None,
+        };
+        return Some(SessionCommand::SetVariable(single));
     }
     if let Some(role) = root.role_activation().filter(|role| role.session_only) {
         let activation = match role.selection {
@@ -271,10 +335,10 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
                 Some(SessionValue::VersionComment)
             } else if name.eq_ignore_ascii_case(b"version") {
                 Some(SessionValue::Version)
-            } else if parser::expression::variable_scope(expression) != VariableScope::Global {
-                Some(SessionValue::Variable(name))
+            } else if parser::expression::variable_scope(expression) == VariableScope::Global {
+                Some(SessionValue::GlobalVariable(name))
             } else {
-                None
+                Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
             }
         } else {
             None
@@ -296,38 +360,52 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     Some(SessionCommand::ReadVariables { projections, has_row })
 }
 
-fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {
-    let [assignment] = parser::setting_assignments(root) else { return None };
+fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
     let (target, value) = parser::setting_target_value(assignment)?;
-    if parser::setting_scope(assignment) == VariableScope::Global
-        || target.kind() == NodeKind::UserVariable
-    {
+    if target.kind() == NodeKind::UserVariable {
         return None;
     }
-    let value = if value.kind() == NodeKind::Default {
-        VariableValue::Default
-    } else {
-        let original = value;
-        let (value, sign) = match original.as_unary() {
-            Some(unary) if unary.operator() == parser::UnaryOperator::Minus => (unary.operand(), -1),
-            Some(unary) if unary.operator() == parser::UnaryOperator::Plus => (unary.operand(), 1),
-            _ => (value, 1),
-        };
-        match value.literal() {
-            Some(literal) => match literal.kind {
-                LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
-                    VariableValue::Integer(i128::from(literal.integer) * sign),
-                LiteralKind::String if sign == 1 => VariableValue::Text(literal.text),
-                LiteralKind::Null => VariableValue::Null,
-                _ => VariableValue::Invalid,
-            },
-            None => match original.column_path() {
-                Some([name]) => VariableValue::Text(name.as_text()),
-                _ => VariableValue::Invalid,
-            },
+    Some(VariableAssignment { name: target.as_text(), value: variable_value(value) })
+}
+
+fn variable_value(node: &Node) -> VariableValue<'_> {
+    if node.kind() == NodeKind::Default {
+        return VariableValue::Default;
+    }
+    let (node, negative) = match node.numeric_signs() {
+        Some(signs) => {
+            let negative = signs.negations % 2 != 0;
+            match signs.operand {
+                UnaryOperand::Resolve(node) => (node, negative),
+                UnaryOperand::MinimumInteger(_) => {
+                    return numeric_value(LiteralKind::Integer, 1 << 63, b"", !negative);
+                }
+                UnaryOperand::Literal { kind, integer, text } => {
+                    return numeric_value(kind, integer, text, negative);
+                }
+            }
         }
+        None => (node, false),
     };
-    Some(VariableAssignment { name: target.as_text(), value })
+    match node.literal() {
+        Some(literal) => match literal.kind {
+            LiteralKind::String if !negative => VariableValue::Text(literal.text),
+            LiteralKind::Null if !negative => VariableValue::Null,
+            kind => numeric_value(kind, literal.integer, literal.text, negative),
+        },
+        None => VariableValue::Invalid,
+    }
+}
+
+fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -> VariableValue<'_> {
+    match kind {
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean if negative =>
+            VariableValue::Integer(-i128::from(integer)),
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
+            VariableValue::Integer(i128::from(integer)),
+        LiteralKind::Decimal => VariableValue::Decimal { text, negative },
+        _ => VariableValue::Invalid,
+    }
 }
 
 fn is_mysql_port(expression: &Node) -> bool {

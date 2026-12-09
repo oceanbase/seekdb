@@ -189,7 +189,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
             ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
-            ColumnKind::Other => return Err(Error::InvalidArgument),
+            ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);
         let rowkey_position = column.key_position;

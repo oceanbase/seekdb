@@ -249,9 +249,6 @@ ObMemstoreFreezeGuard::~ObMemstoreFreezeGuard()
                   K(retired_mem_frozen),
                   K(has_no_active_memtable));
       }
-      char active_mt_info[DEFAULT_BUF_LENGTH];
-      memstore_allocator.log_active_memstore_info(active_mt_info, sizeof(active_mt_info));
-      FLOG_INFO("[FREEZE_CHECKER] oldest active memtable", "list", active_mt_info);
     }
   }
 }

@@ -1,0 +1,14 @@
+load("@rust_crates//:crates.bzl", "all_crate_deps")
+load("//bazel:native_rust.bzl", "native_rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+native_rust_library(
+    crate_name = "engine_runtime",
+    deps = all_crate_deps(normal = True) + [
+        "//rust/replication/wal:wal",
+        "//rust/storage/file-io:file_io",
+        "//rust/storage/tablet-storage:tablet_storage",
+        "//rust/transaction/transaction:transaction",
+    ],
+)

@@ -1,0 +1,15 @@
+[package]
+name = "tablet-storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+file-io = { workspace = true }
+kv = { workspace = true }
+micro-block = { workspace = true }
+storage-io = { workspace = true }
+transaction = { workspace = true }
+
+[dev-dependencies]
+wal = { workspace = true }

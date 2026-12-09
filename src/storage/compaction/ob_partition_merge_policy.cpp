@@ -56,6 +56,13 @@ ObPartitionMergePolicy::GetMergeTables ObPartitionMergePolicy::get_merge_tables[
       ObPartitionMergePolicy::not_support_merge_type,
     };
 
+static bool major_needs_minor(const ObTablet &tablet, const ObSSTable &base, const ObSSTable &minor)
+{
+  return minor.get_upper_trans_version() >= tablet.get_major_data_version(base)
+      || (minor.get_key().get_tablet_id() == base.get_key().get_tablet_id()
+          && minor.get_transaction_coverage_through() > base.get_transaction_coverage_through());
+}
+
 int ObPartitionMergePolicy::get_medium_merge_tables(
   const ObGetMergeTablesParam &param,
   ObLS &ls,
@@ -95,7 +102,7 @@ int ObPartitionMergePolicy::get_medium_merge_tables(
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("table must not null", K(ret), K(i), K(minor_tables));
       // TODO: add right boundary for major
-      } else if (!start_add_table_flag && minor_tables[i]->get_upper_trans_version() >= base_table->get_snapshot_version()) {
+      } else if (!start_add_table_flag && major_needs_minor(tablet, *base_table, *minor_tables[i])) {
         start_add_table_flag = true;
       }
       if (OB_SUCC(ret) && start_add_table_flag) {
@@ -200,8 +207,7 @@ int ObPartitionMergePolicy::get_result_by_snapshot(
       if (OB_ISNULL(minor_tables[i])) {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("table must not null", K(ret), K(i), K(minor_tables));
-      } else if (!start_add_table_flag
-        && minor_tables[i]->get_upper_trans_version() >= base_table->get_snapshot_version()) {
+      } else if (!start_add_table_flag && major_needs_minor(tablet, *base_table, *minor_tables[i])) {
         start_add_table_flag = true;
       }
       if (OB_SUCC(ret) && start_add_table_flag) {
@@ -393,6 +399,44 @@ int ObPartitionMergePolicy::deal_with_minor_result(
   return ret;
 }
 
+static int select_pending_minor_rewrite(ObLS &ls,
+                                        const ObTablesHandleArray &candidates,
+                                        ObGetMergeTablesResult &result)
+{
+  constexpr int64_t RETRY_INTERVAL_US = 30 * 1000 * 1000;
+  int ret = OB_SUCCESS;
+  uint64_t applied = 0;
+  const int64_t now = ObTimeUtility::current_time();
+  for (int64_t i = 0; OB_SUCC(ret) && i < candidates.get_count() && result.handle_.empty(); ++i) {
+    ObTableHandleV2 handle;
+    const ObSSTable *table = nullptr;
+    if (OB_FAIL(candidates.get_table(i, handle))) {
+    } else if (OB_FAIL(handle.get_sstable(table))) {
+    } else if (!table->contain_uncommitted_row() || table->get_transaction_coverage_through() == 0) {
+    } else if (applied == 0 && OB_FAIL(ls.pending_row_resolution_scn(applied))) {
+    } else {
+      const SCN end = table->get_end_scn();
+      const SCN filled = table->get_filled_tx_scn();
+      const uint64_t tried = SCN::max(end, filled).get_val_for_logservice();
+      if (applied <= tried) {
+      } else if (filled > end && now - static_cast<int64_t>(tried / 1000) < RETRY_INTERVAL_US) {
+        // Retrying an unchanged active transaction would rewrite the same rows.
+      } else if (OB_FAIL(result.backfill_scn_.convert_for_logservice(applied))) {
+      } else if (OB_FAIL(result.handle_.add_table(handle))) {
+      } else {
+        result.scn_range_.start_scn_ = table->get_start_scn();
+        result.scn_range_.end_scn_ = end;
+        result.is_backfill_ = true;
+      }
+    }
+  }
+
+  if (OB_EAGAIN == ret || (OB_SUCC(ret) && result.handle_.empty())) {
+    ret = OB_NO_NEED_MERGE;
+  }
+  return ret;
+}
+
 ERRSIM_POINT_DEF(ERRSIM_DISABLE_MINOR_MERGE);
 int ObPartitionMergePolicy::get_minor_merge_tables(
     const ObGetMergeTablesParam &param,
@@ -427,9 +471,6 @@ int ObPartitionMergePolicy::get_minor_merge_tables(
                                              ls,
                                              tablet,
                                              result))) {
-    if (OB_NO_NEED_MERGE != ret) {
-    }
-  } else {
   }
 
   return ret;
@@ -501,6 +542,7 @@ int ObPartitionMergePolicy::find_minor_merge_tables(
   int tmp_ret = OB_SUCCESS;
   result.reset_handle_and_range();
   ObTableStoreIterator minor_table_iter;
+  ObTablesHandleArray minor_merge_candidates;
   int64_t minor_compact_trigger = DEFAULT_MINOR_COMPACT_TRIGGER;
 
   if (OB_FAIL(tablet.get_mini_minor_sstables(minor_table_iter))) {
@@ -513,7 +555,6 @@ int ObPartitionMergePolicy::find_minor_merge_tables(
 
     }
 
-    ObTablesHandleArray minor_merge_candidates;
     while (OB_SUCC(ret)) {
       ObTableHandleV2 cur_table_handle;
       if (OB_FAIL(minor_table_iter.get_next(cur_table_handle))) {
@@ -571,14 +612,33 @@ int ObPartitionMergePolicy::find_minor_merge_tables(
     DEL_SUSPECT_INFO(MINOR_MERGE,
                     tablet.get_tablet_meta().tablet_id_,
                     ObDiagnoseTabletType::TYPE_MINOR_MERGE);
-    if (OB_FAIL(refine_minor_merge_result(param.merge_type_, minor_compact_trigger, result))) {
-      if (OB_NO_NEED_MERGE != ret) {
+    ret = refine_minor_merge_result(param.merge_type_, minor_compact_trigger, result);
+    if (ret == OB_NO_NEED_MERGE && param.merge_type_ == MINOR_MERGE && !tablet.is_ls_inner_tablet()) {
+      result.reset();
+      ret = OB_SUCCESS;
+      if (minor_merge_candidates.empty() && tablet.get_minor_table_count() > 0) {
+        // A backfill advances the filled boundary beyond its physical range. The
+        // ordinary merge gate still applies, but must not exclude later rewrites.
+        ObTableStoreIterator all_minors;
+        if (OB_FAIL(tablet.get_all_minor_sstables(all_minors))) {
+        }
+        while (OB_SUCC(ret)) {
+          ObTableHandleV2 handle;
+          if (OB_FAIL(all_minors.get_next(handle))) {
+          } else if (OB_FAIL(minor_merge_candidates.add_table(handle))) {
+          }
+        }
+        if (ret == OB_ITER_END) {
+          ret = OB_SUCCESS;
+        }
       }
-    } else if (FALSE_IT(result.version_range_.snapshot_version_ = tablet.get_snapshot_version())) {
-    } else {
-      if (OB_FAIL(deal_with_minor_result(param.merge_type_, ls, tablet, result))) {
-      } else {
+      if (OB_SUCC(ret)) {
+        ret = select_pending_minor_rewrite(ls, minor_merge_candidates, result);
       }
+    }
+    if (OB_SUCC(ret)) {
+      result.version_range_.snapshot_version_ = tablet.get_snapshot_version();
+      ret = deal_with_minor_result(param.merge_type_, ls, tablet, result);
     }
   } else if (OB_NO_NEED_MERGE == ret && tablet.get_minor_table_count() >= diagnose_table_cnt) {
     if (OB_TMP_FAIL(ADD_SUSPECT_INFO(MINOR_MERGE, ObDiagnoseTabletType::TYPE_MINOR_MERGE,
@@ -1311,7 +1371,7 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
     const ObSSTableArray &minor_tables = table_store->get_minor_sstables();
     for (int64_t i = 0; OB_SUCC(ret) && i < minor_tables.count(); ++i) {
       const int64_t cur_upper_trans_version = minor_tables[i]->get_upper_trans_version();
-      if (cur_upper_trans_version <= base_table->get_snapshot_version()) {
+      if (cur_upper_trans_version <= tablet.get_major_data_version(*base_table)) {
         continue;
       } else if (cur_upper_trans_version > tablet.get_snapshot_version()) {
         ret = OB_NO_NEED_MERGE;
@@ -1339,7 +1399,7 @@ int ObAdaptiveMergePolicy::find_adaptive_merge_tables(
       if (OB_UNLIKELY(NULL == table || !table->is_multi_version_minor_sstable())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("get unexpected table", K(ret), K(i), K(PRINT_TS_WRAPPER(table_store_wrapper)));
-      } else if (result.handle_.get_count() <= 1 && table->get_upper_trans_version() <= base_table->get_snapshot_version()) {
+      } else if (result.handle_.get_count() <= 1 && table->get_upper_trans_version() <= tablet.get_major_data_version(*base_table)) {
         continue; // skip minor sstable which has been merged
       } else if (!table->is_trans_state_deterministic()) {
         found_undeterm_table = true;

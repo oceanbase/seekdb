@@ -72,6 +72,21 @@ int ObInnerConnectionLockUtil::unlock_tablet(
       ? unavailable(conn) : common::OB_INVALID_ARGUMENT;
 }
 
+int ObInnerConnectionLockUtil::lock_schema(
+    common::sqlclient::ObISQLConnection *conn, ObTableLockMode mode, int64_t timeout_us)
+{
+  if (conn == nullptr) {
+    return common::OB_INVALID_ARGUMENT;
+  }
+  ObLockObjRequest arg;
+  arg.obj_type_ = ObLockOBJType::OBJ_TYPE_RUNTIME;
+  arg.obj_id_ = SCHEMA_LOCK_OBJECT_ID;
+  arg.lock_mode_ = mode;
+  arg.op_type_ = ObTableLockOpType::IN_TRANS_COMMON_LOCK;
+  arg.timeout_us_ = timeout_us;
+  return lock_obj(arg, conn);
+}
+
 int ObInnerConnectionLockUtil::lock_obj(
     const ObLockObjRequest &, common::sqlclient::ObISQLConnection *conn)
 {

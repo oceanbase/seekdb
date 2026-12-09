@@ -79,7 +79,7 @@ pub(super) fn apply(
         (Value::Text(bytes, source), SqlType::Varchar(target) | SqlType::Char(target))
             if matches!(
                 (target.text.collation, source.collation),
-                (SqlCollation::Native(_), SqlCollation::Native(_))
+                (SqlCollation::Supported(_), SqlCollation::Supported(_))
             ) =>
         {
             let assignment = if matches!(target_type, SqlType::Char(_)) {

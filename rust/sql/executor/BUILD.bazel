@@ -1,13 +1,26 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
 rust_library(
-    name = "executor",
+    name = "executor_with_cxx",
+    target_compatible_with = ["@platforms//:incompatible"],
+    crate_name = "executor",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
     deps = [
-        "//rust/retrieval/fulltext",
+        "//rust/retrieval/fulltext:fulltext",
+        "//rust/shared/row-data:row_data",
+        "//rust/sql/physical-plan:physical_plan_with_cxx",
+        "//rust/sql/scalar:scalar",
+    ],
+)
+
+native_rust_library(
+    crate_name = "executor",
+    deps = [
+        "//rust/retrieval/fulltext:fulltext",
         "//rust/shared/row-data:row_data",
         "//rust/sql/physical-plan:physical_plan",
         "//rust/sql/scalar:scalar",

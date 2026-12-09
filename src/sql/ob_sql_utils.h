@@ -298,6 +298,7 @@ public:
                                               common::ObIAllocator *allocator, common::ObString &name);
 
 
+  static bool is_allowed_on_standby(const ObSqlTraits &traits, ObSQLSessionInfo *session);
   static int make_field_name(const char *src, int64_t len, const common::ObCollationType cs_type,
                              common::ObIAllocator *allocator, common::ObString &name);
   static int get_default_cast_mode(const stmt::StmtType &stmt_type,

@@ -18,6 +18,7 @@
 #include "ob_ddl_epoch.h"
 
 #include "share/ob_global_stat_proxy.h"
+#include "rust/table_access.h"
 #include "lib/atomic/ob_atomic.h"
 #include "lib/ob_errno.h"
 #include "lib/oblog/ob_log_level.h"
@@ -182,37 +183,8 @@ int ObDDLEpochMgr::promote_ddl_epoch(int64_t wait_us, int64_t &ddl_epoch_ret)
 
 int ObDDLEpochMgr::promote_ddl_epoch_inner_(int64_t &new_ddl_epoch)
 {
-  int ret = OB_SUCCESS;
-  // This function is called once after the management service restarts.
-  // To simplify related logic and mangement of memory, single mutex lock will be used.
   lib::ObMutexGuard mutex_guard(mutex_for_promote_);
-  ObMySQLTransaction trans;
-  int64_t ddl_epoch_tmp = 0;
-  ObGlobalStatProxy proxy(trans);
-  if (OB_FAIL(trans.start(sql_proxy_))) {
-  } else if (OB_FAIL(ObGlobalStatProxy::select_ddl_epoch_for_update(trans, ddl_epoch_tmp))) {
-    // Compatibility
-    if (ret == OB_ITER_END) {
-      ret = OB_SUCCESS;
-      if (OB_FAIL(proxy.set_ddl_epoch(1, false))) {
-      } else {
-        ddl_epoch_tmp = 1;
-      }
-    }
-  } else if (FALSE_IT(ddl_epoch_tmp = ddl_epoch_tmp + 1)) {
-  } else if (OB_FAIL(proxy.set_ddl_epoch(ddl_epoch_tmp))) {
-  }
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-      ret = ((OB_SUCC(ret)) ? tmp_ret : ret);
-      LOG_WARN("fail to end trans", "is_commit", OB_SUCCESS == ret, KR(tmp_ret));
-    }
-  }
-  if (OB_SUCC(ret)) {
-    new_ddl_epoch = ddl_epoch_tmp;
-  }
-  return ret;
+  return table_access::promote_ddl_epoch(new_ddl_epoch);
 }
 
 int ObDDLEpochMgr::check_and_lock_ddl_epoch(

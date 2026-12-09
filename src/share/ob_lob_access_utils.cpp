@@ -84,6 +84,7 @@ int ObTextStringIter::init(uint32_t buffer_len,
             locator, *options->read_service_, options->timeout_ts_, res_allocator, buffer_len);
         ctx_ ->init();
         ctx_->access_context_ = options->access_context_;
+        ctx_->reuse_reader_ = options->reuse_reader_;
       }
     }
   }

@@ -10,7 +10,6 @@ ownership-test-support = []
 
 [dependencies]
 tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
-cxx = { version = "=1.0.202", optional = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

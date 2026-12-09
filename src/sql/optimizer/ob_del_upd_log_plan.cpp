@@ -911,7 +911,12 @@ int ObDelUpdLogPlan::create_pdml_insert_plan(ObLogicalOperator *&top,
                                                  is_pdml_update_split,
                                                  table_partition_info,
                                                  index_dml_info))) {
-  } else { /*do nothing*/ }
+  } else {
+    static_cast<ObLogInsert *>(top)->set_tablet_hash_input(
+        exch_info.dist_method_ == ObPQDistributeMethod::PARTITION_HASH
+        && exch_info.slave_mapping_type_ == SlaveMappingType::SM_NONE
+        && static_cast<uint64_t>(exch_info.repartition_ref_table_id_) == index_dml_info->ref_table_id_);
+  }
   return ret;
 }
 

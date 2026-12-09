@@ -41,7 +41,7 @@ int write_mapping_statement(common::ObMySQLTransaction &trans, Write write)
 {
   int ret = OB_SUCCESS;
   common::ObTimeoutCtx timeout;
-  transaction::ObTxDesc *tx = nullptr;
+  data_plane::ILocalTransaction *tx = nullptr;
   auto *connection = trans.get_connection();
   if (!trans.check_inner_stat() || connection == nullptr) {
     ret = OB_INNER_STAT_ERROR;

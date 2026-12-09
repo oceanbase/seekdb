@@ -29,6 +29,68 @@ thread_local! {
     static PAUSE: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = const { RefCell::new(None) };
 }
 
+#[test]
+fn recovery_snapshots_pin_both_manifests_after_more_publications() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"tablet", b"previous-blocks");
+    write(&store, b"tablet", b"current-blocks");
+    drop(store);
+
+    let store = directory.open();
+    let (current, fallback) = store.recovery_snapshots().unwrap();
+    let fallback = fallback.unwrap();
+    assert!(fallback.generation() < current.generation());
+    for generation in 0..20u8 {
+        write(&store, b"tablet", &[generation]);
+    }
+    assert_eq!(store.get(b"tablet").unwrap(), Some(vec![19]));
+    assert_eq!(
+        current.get(b"tablet").unwrap().as_deref(),
+        Some(&b"current-blocks"[..])
+    );
+    assert_eq!(
+        fallback.get(b"tablet").unwrap().as_deref(),
+        Some(&b"previous-blocks"[..])
+    );
+}
+
+#[test]
+fn recovery_snapshots_wait_for_root_publication() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"tablet", b"old");
+    let (entered, syncing) = mpsc::channel();
+    let (resume, proceed) = mpsc::channel();
+    let writer = store.clone();
+    let publication = thread::spawn(move || {
+        PAUSE.set(Some((entered, proceed)));
+        write(&writer, b"tablet", b"new");
+    });
+    syncing.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let (started, reading) = mpsc::channel();
+    let (completed, snapshots) = mpsc::channel();
+    let reader = store.clone();
+    let recovery = thread::spawn(move || {
+        started.send(()).unwrap();
+        completed.send(reader.recovery_snapshots()).unwrap();
+    });
+    reading.recv_timeout(Duration::from_secs(10)).unwrap();
+    let early = snapshots.recv_timeout(Duration::from_millis(100));
+    resume.send(()).unwrap();
+    publication.join().unwrap();
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+
+    let (current, fallback) = snapshots.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    recovery.join().unwrap();
+    assert_eq!(current.get(b"tablet").unwrap().as_deref(), Some(&b"new"[..]));
+    assert_eq!(
+        fallback.unwrap().get(b"tablet").unwrap().as_deref(),
+        Some(&b"old"[..])
+    );
+}
+
 pub(super) fn is_crash_stage(stage: &str) -> bool {
     !SKIP_CRASH.get()
         && std::env::var("KV_TEST_CRASH_STAGE").is_ok_and(|selected| selected == stage)
@@ -441,6 +503,10 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
         assert_eq!(store.get(b"large").unwrap().unwrap(), value);
         let previous = store.snapshot().unwrap();
         write(&store, b"large", b"small");
+        let mut cursor = previous.scan(Range::prefix(b"large")).unwrap();
+        assert_eq!(cursor.next_key().unwrap().unwrap(), b"large");
+        assert!(cursor.next_key().is_none());
+        drop(cursor);
         assert_eq!(previous.get(b"large").unwrap().unwrap(), value);
         drop(previous);
     }
@@ -449,6 +515,61 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
     transaction.commit().unwrap();
     drop(store);
     assert_eq!(directory.open().get(b"large").unwrap(), None);
+}
+
+#[test]
+fn overflow_keys_preserve_ranges_and_separator_lifetimes() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let prefix = vec![0x90; 100];
+    let keys: Vec<_> = (0..96_u8)
+        .map(|index| {
+            let mut key = prefix.clone();
+            key.push(index);
+            key.resize(9000, 0xff);
+            key
+        })
+        .collect();
+    let mut records = vec![(prefix.clone(), b"prefix".to_vec())];
+    records.extend(keys.iter().map(|key| (key.clone(), vec![2; 600])));
+    let mut transaction = store.begin().unwrap();
+    for (key, value) in records.iter().rev() {
+        transaction.put(key, value).unwrap();
+    }
+    transaction.commit().unwrap();
+    let before = store.snapshot().unwrap();
+    assert_eq!(rows(&before, Range::all()), records);
+    let range = Range {
+        start: Bound::Excluded(keys[33].clone()),
+        end: Bound::Included(keys[68].clone()),
+    };
+    let expected = records[35..70].to_vec();
+    assert_eq!(rows(&before, range), expected);
+
+    // Delete the first keys of multiple leaves and replace a long value while
+    // the original tree remains pinned. A second reopen also walks the fallback root.
+    let mut transaction = store.begin().unwrap();
+    transaction.delete(&prefix).unwrap();
+    for key in &keys[..51] {
+        assert!(transaction.delete(key).unwrap());
+    }
+    transaction.put(&keys[51], b"changed").unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(before.get(&keys[51]).unwrap(), Some(vec![2; 600]));
+    assert_eq!(before.get(&keys[0]).unwrap(), Some(vec![2; 600]));
+    drop(before);
+    drop(store);
+    let store = directory.open();
+    assert_eq!(store.get(&keys[51]).unwrap(), Some(b"changed".to_vec()));
+    assert_eq!(store.get(&keys[0]).unwrap(), None);
+    let expected_keys = keys[51..].to_vec();
+    let snapshot = store.snapshot().unwrap();
+    let mut scan = snapshot.scan(Range::all()).unwrap();
+    let mut found = Vec::new();
+    while let Some(key) = scan.next_key() {
+        found.push(key.unwrap());
+    }
+    assert_eq!(found, expected_keys);
 }
 
 #[test]
@@ -464,7 +585,7 @@ fn splits_deletions_and_snapshots_match_ordered_reference() {
         for index in 0..80 {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let number = (random >> 32) % 600;
-            let mut key = vec![b'k'; MAX_KEY_SIZE];
+            let mut key = vec![b'k'; INLINE_KEY_SIZE];
             key[..8].copy_from_slice(&number.to_be_bytes());
             if random & 3 == 0 {
                 assert_eq!(

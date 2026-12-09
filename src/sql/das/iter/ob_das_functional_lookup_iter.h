@@ -40,7 +40,6 @@ public:
       data_table_iter_(nullptr),
       rowkey_exprs_(nullptr),
       doc_id_expr_(nullptr),
-      trans_desc_(nullptr),
       snapshot_(nullptr)
   {}
   int64_t default_batch_row_count_;
@@ -52,7 +51,6 @@ public:
   ObDASIter *data_table_iter_;
   const ExprFixedArray *rowkey_exprs_;
   ObExpr *doc_id_expr_;
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   virtual bool is_valid() const override

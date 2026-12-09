@@ -24,8 +24,6 @@
 //! The crate must not use nightly-only `std::simd`; the workspace toolchain is
 //! pinned to an exact stable version.
 
-mod bridge;
-
 pub fn l2_norm_square(a: &[f32]) -> f32 {
     simsimd::SpatialSimilarity::dot(a, a).map_or(f32::NAN, |square| square as f32)
 }

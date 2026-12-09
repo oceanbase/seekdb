@@ -15,7 +15,6 @@
 #include "observer/composition/retrieval/native_retrieval_scan.h"
 #include "rust/catalog/table-access/include/engine.h"
 #include "data_plane/fts/ob_fts_parser_helper.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include <new>
 
 namespace oceanbase::sql::binding
@@ -267,8 +266,8 @@ std::unique_ptr<NativeFulltextScan> open_native_fulltext(table_access::EngineSta
     ret = OB_SCHEMA_EAGAIN;
   } else if (OB_FAIL(state->statement_scan.snapshot_.assign(statement.snapshot()))) {
   } else {
-    state->statement_scan.tx_id_ = tx_desc_id(&statement.descriptor());
-    state->statement_scan.tx_seq_base_ = tx_desc_seq_base(&statement.descriptor());
+    state->statement_scan.tx_id_ = statement.snapshot().tx_id();
+    state->statement_scan.tx_seq_base_ = statement.snapshot().tx_seq().cast_to_int();
     state->statement_scan.timeout_ = statement.deadline_micros();
     state->statement_scan.runtime_schema_version_ = request.catalog_version;
     if (OB_FAIL(state->lookup.init(*base, request.projection, state->statement_scan))) {

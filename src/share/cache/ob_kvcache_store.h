@@ -93,6 +93,12 @@ public:
 
   virtual int64_t get_block_size() const { return block_size_; }
   int64_t get_store_size() const { return ATOMIC_LOAD(&global_status_.store_size_); }
+  // Copy hot entries into LFU blocks when allocating another block would
+  // require eviction. Before then their original blocks already serve hits.
+  bool needs_replacement() const
+  {
+    return !can_reserve_cache_size(get_store_size(), block_size_, ATOMIC_LOAD(&cache_memory_limit_));
+  }
   // implement functions of ObIObKVMemBlockHandleMgr
   virtual int alloc(const enum ObKVCachePolicy policy,
       const int64_t block_size, ObKVMemBlockHandle *&mb_handle);

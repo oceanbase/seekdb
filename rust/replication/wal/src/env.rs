@@ -31,9 +31,9 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn new(directory: &str, disk_soft_target: u64) -> Self {
+    pub fn new(directory: impl Into<PathBuf>, disk_soft_target: u64) -> Self {
         Self {
-            directory: PathBuf::from(directory),
+            directory: directory.into(),
             disk_soft_target: AtomicU64::new(disk_soft_target),
             state: Mutex::new(State {
                 stream: None,
@@ -65,9 +65,7 @@ impl Env {
         let stream = if directory_is_empty(&directory)? {
             None
         } else {
-            let stream = Stream::open(directory.to_str().ok_or(Error::Invalid)?);
-            stream.status()?;
-            Some(stream)
+            Some(Stream::open(directory)?)
         };
         state.stream = stream;
         state.running = true;
@@ -98,13 +96,7 @@ impl Env {
         if !directory_is_empty(&directory)? {
             return Err(Error::Duplicate);
         }
-        let result = (|| {
-            let stream =
-                Stream::create(directory.to_str().ok_or(Error::Invalid)?, base, ref_scn);
-            stream.status()?;
-            Ok(stream)
-        })();
-        let stream = match result {
+        let stream = match Stream::create(&directory, base, ref_scn) {
             Ok(stream) => stream,
             Err(error) => {
                 let _ = clear_directory(&directory);
@@ -212,7 +204,7 @@ mod tests {
     #[test]
     fn lifecycle_reloads_one_stream_and_removes_it() {
         let directory = Directory::new();
-        let env = Env::new(directory.0.to_str().unwrap(), 1024);
+        let env = Env::new(directory.0.clone(), 1024);
         env.start().unwrap();
         assert_eq!(env.open().err().unwrap(), Error::NotFound);
         let stream = env.create(base(), 0).unwrap();
@@ -238,7 +230,7 @@ mod tests {
     #[test]
     fn failed_creation_rolls_back() {
         let directory = Directory::new();
-        let env = Env::new(directory.0.to_str().unwrap(), 1024);
+        let env = Env::new(directory.0.clone(), 1024);
         env.start().unwrap();
 
         let mut invalid = base();
@@ -253,7 +245,7 @@ mod tests {
     fn creation_requires_an_existing_directory() {
         let directory = Directory::new();
         fs::remove_dir(&directory.0).unwrap();
-        let env = Env::new(directory.0.to_str().unwrap(), 1024);
+        let env = Env::new(directory.0.clone(), 1024);
 
         assert_eq!(env.start().err(), Some(Error::NotFound));
     }
@@ -261,7 +253,7 @@ mod tests {
     #[test]
     fn remove_cleans_an_unopened_partial_stream() {
         let directory = Directory::new();
-        let env = Env::new(directory.0.to_str().unwrap(), 1024);
+        let env = Env::new(directory.0.clone(), 1024);
         env.start().unwrap();
         fs::write(env.stream_directory().join("manifest"), b"partial").unwrap();
 
@@ -274,7 +266,7 @@ mod tests {
     #[test]
     fn corrupt_stream_is_preserved_and_refuses_open() {
         let directory = Directory::new();
-        let env = Env::new(directory.0.to_str().unwrap(), 1024);
+        let env = Env::new(directory.0.clone(), 1024);
         env.start().unwrap();
         env.create(base(), 0).unwrap().append(b"one", 10).unwrap();
         env.stop();

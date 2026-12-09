@@ -332,7 +332,7 @@ int ObModifyAutoincTask::modify_autoinc()
     }
   }
   if (OB_FAIL(ret) || is_update_autoinc_end) {
-    if (OB_FAIL(switch_status(ObDDLTaskStatus::WAIT_TRANS_END, true, ret))) {
+    if (OB_FAIL(switch_status(ObDDLTaskStatus::WAIT_TRANS_END, true, ret, true /* persist parameters */))) {
     }
   }
   return ret;

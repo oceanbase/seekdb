@@ -37,7 +37,8 @@ public:
   int init(
       mds::BufferCtx &user_ctx,
       const share::SCN &scn,
-      const ObTabletDDLCompleteMdsUserData &user_data);
+      const ObTabletDDLCompleteMdsUserData &user_data,
+      bool committed = false);
   static int freeze_ddl_kv(ObTablet &tablet, const ObTabletDDLCompleteMdsUserData &user_data);
   static int update_tablet_table_store(ObTablet &tablet, const ObTabletDDLCompleteMdsUserData &user_data);
   static int schedule_merge(ObTablet &table, const ObTabletDDLCompleteMdsUserData &user_data);
@@ -45,7 +46,7 @@ public:
 protected:
   bool is_replay_update_tablet_status_() const override
   {
-    return true;
+    return !committed_;
   }
 
   int do_replay_(ObTabletHandle &tablet_handle) override;
@@ -59,6 +60,7 @@ private:
   mds::BufferCtx *user_ctx_;
   share::SCN scn_;
   const ObTabletDDLCompleteMdsUserData *user_data_;
+  bool committed_;
 };
 } // namespace storage
 } // namespace oceanbase

@@ -99,6 +99,7 @@ public:
   bool need_inv_idx_agg() const { return has_inv_agg_; }
   bool need_block_max_scan() const { return has_block_max_scan_; }
   bool need_avg_doc_len_est() const { return has_avg_doc_len_est_; }
+  bool need_estimate_total_doc_cnt() const { return estimated_total_doc_cnt_ != 0; }
   bool has_pushdown_topk() const { return nullptr != topk_limit_expr_; }
   bool is_block_scan_valid() const
   {
@@ -158,8 +159,6 @@ public:
   {
     return has_block_max_scan_ ? (1 + has_inv_agg_ + has_doc_id_agg_) : -1;
   }
-  bool need_estimate_total_doc_cnt() const { return 0 != estimated_total_doc_cnt_; }
-
   INHERIT_TO_STRING_KV("ObDASBaseCtDef", ObDASBaseCtDef,
                        K_(flags),
                        KPC_(search_text),

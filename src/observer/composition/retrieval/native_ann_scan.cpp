@@ -20,7 +20,6 @@
 #include "data_plane/access/ob_table_scan_param.h"
 #include "data_plane/access/ob_tablet_scan.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "share/ob_i_lob_read_service.h"
@@ -118,10 +117,10 @@ int read_ann_vectors(ObPluginVectorIndexAdaptor &adapter, const ObTableScanParam
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adapter, scn,
       INDEX_TYPE_VEC_INDEX_ID_LOCAL, arena, arena, bitmap.scan, bitmap.table, bitmap.rows,
-      nullptr, false, false, nullptr, &statement_scan))) {
-  } else if (OB_FAIL(adapter.check_index_id_table_readnext_status(&context, bitmap.rows, scn, true))) {
+      nullptr, false, false, nullptr, &statement_scan.snapshot_, &statement_scan))) {
+  } else if (OB_FAIL(adapter.check_index_id_table_readnext_status(&context, bitmap.rows, scn))) {
   } else if (context.get_status() == PVQ_COM_DATA) {
-    ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, context);
+    ret = ObPluginVectorIndexUtils::read_vector_info(&adapter, arena, scn, context, statement_scan.snapshot_);
   }
   return ret;
 }
@@ -143,7 +142,7 @@ int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
   adapter.set_create_type(CreateTypeFullPartial);
   adapter.set_is_need_vid(false);
   retrieval::PhysicalScan snapshot(arena);
-  ObVectorQueryAdaptorResultContext context(0, &arena, &arena);
+  ObVectorQueryAdaptorResultContext context(0, &arena, &arena, &statement_scan.snapshot_);
   context.statement_scan_ = &statement_scan;
   const SCN scn = statement_scan.snapshot_.core_.version_;
   ObLobReadOptions lob(*lob_service, statement_scan.timeout_);
@@ -167,7 +166,7 @@ int read_ann_index(const AnnIndexSchema &index, const NativeAnnRequest &request,
   } else if (OB_FAIL(read_ann_vectors(adapter, statement_scan, arena, context))) {
   } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adapter, scn,
       INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL, arena, arena, snapshot.scan,
-      snapshot.table, snapshot.rows, nullptr, false, false, nullptr, &statement_scan))) {
+      snapshot.table, snapshot.rows, nullptr, false, false, nullptr, &statement_scan.snapshot_, &statement_scan))) {
   } else {
     // A new adapter has to load the persisted snapshot even when the bitmap
     // scan found enough information to search the in-memory delta.
@@ -271,8 +270,8 @@ std::unique_ptr<NativeAnnScan> open_native_ann(table_access::EngineStatement &st
   } else if (OB_FAIL(state->statement_scan.snapshot_.assign(statement.snapshot()))) {
   } else {
     auto &statement_scan = state->statement_scan;
-    statement_scan.tx_id_ = tx_desc_id(&statement.descriptor());
-    statement_scan.tx_seq_base_ = tx_desc_seq_base(&statement.descriptor());
+    statement_scan.tx_id_ = statement.snapshot().tx_id();
+    statement_scan.tx_seq_base_ = statement.snapshot().tx_seq().cast_to_int();
     statement_scan.timeout_ = statement.deadline_micros();
     statement_scan.runtime_schema_version_ = request.catalog_version;
     int64_t current = 0;

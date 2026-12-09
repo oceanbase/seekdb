@@ -379,6 +379,19 @@ int ObJsonExprHelper::eval_json_merge(const ObExpr &expr, ObEvalCtx &ctx,
   return ret;
 }
 
+static int write_json_edit(const BinaryEdit &edit, ObILobCursor &cursor)
+{
+  int ret = OB_SUCCESS;
+  for (size_t index = 0; OB_SUCC(ret) && index < edit.edit_write_count(); ++index) {
+    const auto bytes = edit.edit_write_bytes(index);
+    const int64_t offset = edit.edit_write_offset(index);
+    const char *data = reinterpret_cast<const char *>(bytes.data());
+    ret = offset == cursor.get_length() ? cursor.append(data, bytes.size())
+                                        : cursor.set(offset, data, bytes.size());
+  }
+  return ret;
+}
+
 int ObJsonExprHelper::eval_json_mutation(const ObExpr &expr, ObEvalCtx &ctx,
     ObDatum &res, JsonMutation operation)
 {
@@ -390,6 +403,7 @@ int ObJsonExprHelper::eval_json_mutation(const ObExpr &expr, ObEvalCtx &ctx,
   DEFER(if (partial_document != nullptr) { partial_document->reset(); });
   std::optional<rust::Box<common::json::SqlEditor>> editor;
   std::optional<common::json::BinarySource> source;
+  ObLobInRowCursor materialized_source;
   ObJsonBinUpdateCtx *update = nullptr;
   ObDatum *document = nullptr;
   ObExpr *document_expr = expr.args_[0];
@@ -425,8 +439,23 @@ int ObJsonExprHelper::eval_json_mutation(const ObExpr &expr, ObEvalCtx &ctx,
     } else if (OB_FAIL(get_json_or_str_data(document_expr, ctx, allocator, input, is_null))) {
     }
     if (OB_SUCC(ret) && !is_null && !editor.has_value()) {
-      editor.emplace(common::json::new_sql_editor_owned(mutation_bytes(input), text,
-          get_json_text_depth_limit(get_json_max_depth_config())));
+      const auto *policy = static_cast<const JsonUpdateStoragePolicy *>(expr.extra_info_);
+      const int64_t lob_threshold = policy == nullptr ? 0 : policy->lob_threshold_;
+      const auto *session = ctx.exec_ctx_.get_my_session();
+      const bool check_materialized = !text && lob_threshold > 0 && input.length() > lob_threshold
+            && common::json::is_document_header(static_cast<uint8_t>(*input.ptr())) && session != nullptr;
+      const ObString option = check_materialized ? session->get_log_row_value_option() : ObString();
+      if (check_materialized && (option.case_compare(OB_LOG_ROW_VALUE_PARTIAL_JSON) == 0
+              || option.case_compare(OB_LOG_ROW_VALUE_PARTIAL_ALL) == 0)) {
+        // The transaction row owns the entire value. Preserve the binary
+        // layout and write the result back as one value.
+        materialized_source.init(input);
+        source.emplace(materialized_source);
+        editor.emplace(common::json::new_sql_editor_external(source.value()));
+      } else {
+        editor.emplace(common::json::new_sql_editor_owned(mutation_bytes(input), text,
+            get_json_text_depth_limit(get_json_max_depth_config())));
+      }
     }
     if (OB_SUCC(ret) && !is_null && (*editor)->editor_status() != 0) {
       const int32_t status = (*editor)->editor_status();
@@ -484,27 +513,29 @@ int ObJsonExprHelper::eval_json_mutation(const ObExpr &expr, ObEvalCtx &ctx,
     res.set_null();
   } else {
     rust::Box<BinaryEdit> edit = source.has_value()
-        ? common::json::finish_external(std::move(editor.value()), source.value(), update->is_rebuild_all(), update->is_no_update())
+        ? common::json::finish_external(std::move(editor.value()), source.value(),
+            update != nullptr && update->is_rebuild_all(), update == nullptr || update->is_no_update())
         : common::json::finish_owned(std::move(editor.value()));
     if (OB_FAIL(mutation_status(edit->edit_status(), edit->edit_source_status(), operation))) {
     } else if (!edit->edit_is_partial()) {
       const rust::Slice<const uint8_t> binary = edit->edit_binary();
       const ObString data(binary.size(), reinterpret_cast<const char *>(binary.data()));
       ret = pack_json_str_res(expr, ctx, res, data);
-    } else if (OB_ISNULL(update)) {
-      ret = OB_ERR_UNEXPECTED;
+    } else if (update == nullptr) {
+      ObLobInRowUpdateCursor edited(&allocator);
+      ObString binary;
+      if (OB_FAIL(edited.init(&materialized_source))) {
+      } else if (OB_FAIL(write_json_edit(*edit, edited))) {
+      } else if (OB_FAIL(edited.get_data(binary))) {
+      } else {
+        ret = pack_json_str_res(expr, ctx, res, binary);
+      }
     } else if (OB_FAIL(update->merge_edit(*edit))) {
     } else {
-      for (size_t index = 0; OB_SUCC(ret) && index < edit->edit_write_count(); ++index) {
-        const rust::Slice<const uint8_t> bytes = edit->edit_write_bytes(index);
-        const uint64_t offset = edit->edit_write_offset(index);
-        if (offset == update->cursor_->get_length()) {
-          ret = update->cursor_->append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        } else {
-          ret = update->cursor_->set(offset, reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        }
+      if (OB_FAIL(write_json_edit(*edit, *update->cursor_))) {
+      } else {
+        ret = pack_json_diff_res(expr, ctx, allocator, partial_document, res);
       }
-      if (OB_SUCC(ret)) { ret = pack_json_diff_res(expr, ctx, allocator, partial_document, res); }
     }
   }
   return ret;
@@ -749,10 +780,7 @@ int ObJsonExprHelper::cast_to_res(ObIAllocator &allocator,
       const ObDataTypeCastParams dtc_params = ObBasicSessionInfo::create_dtc_params(session);
       ObCastCtx cast_ctx(&allocator, &dtc_params, get_cur_time(phy_plan_ctx), def_cm,
                          cs_type, NULL, NULL);
-      session->configure_obj_cast(
-          cast_ctx,
-          ctx.exec_ctx_.get_srs_provider(),
-          ctx.exec_ctx_.get_lob_read_service());
+      query::ObExecContextAccess::configure_obj_cast(ctx.exec_ctx_, cast_ctx);
       if (OB_FAIL(ObObjCaster::to_type(obj_type, cs_type, cast_ctx, src_obj, dst_obj))) {
       } else if (FALSE_IT(get_accuracy_from_expr(expr, out_acc))) {
       } else if (FALSE_IT(res_obj = &dst_obj)) {
@@ -2088,6 +2116,20 @@ bool ObJsonExprHelper::is_json_partial_update_mode(const ObExpr &expr)
 }
 
 
+OB_SERIALIZE_MEMBER(JsonUpdateStoragePolicy, lob_threshold_);
+
+int JsonUpdateStoragePolicy::deep_copy(
+    ObIAllocator &allocator, ObExprOperatorType type, ObIExprExtraInfo *&copied_info) const
+{
+  auto *policy = OB_NEWx(JsonUpdateStoragePolicy, (&allocator), allocator, type);
+  if (policy == nullptr) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  policy->lob_threshold_ = lob_threshold_;
+  copied_info = policy;
+  return OB_SUCCESS;
+}
+
 int ObJsonExprHelper::init_json_expr_extra_info(
     ObIAllocator *allocator,
     const ObRawExpr &raw_expr,
@@ -2095,12 +2137,21 @@ int ObJsonExprHelper::init_json_expr_extra_info(
     ObExpr &rt_expr)
 {
   int ret = OB_SUCCESS;
-  const uint64_t extra = raw_expr.get_json_partial_update_flag();
-  if (! is_json_partial_update_mode(extra)) { // only used for json partial update now
-  } else {
-    rt_expr.extra_ = extra;
+  const uint32_t flags = raw_expr.get_json_partial_update_flag();
+  if (is_json_partial_update_mode(flags)) {
+    rt_expr.extra_ = flags;
+    const uint32_t threshold = raw_expr.get_json_materialized_lob_threshold();
+    if (threshold != 0) {
+      auto *policy = OB_NEWx(JsonUpdateStoragePolicy, allocator, *allocator, type);
+      if (policy == nullptr) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        policy->lob_threshold_ = threshold;
+        rt_expr.extra_info_ = policy;
+      }
+    }
   }
-  return ret;  
+  return ret;
 }
 
 int ObJsonExprHelper::get_session_query_timeout_ts(ObEvalCtx &ctx, int64_t &timeout_ts)

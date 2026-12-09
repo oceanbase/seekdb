@@ -25,7 +25,7 @@
 #include "storage/ls/ob_ls_state.h"
 #include "share/ls/ob_ls_restore_status.h"
 #include "share/ls/ob_restore_status.h"
-#include "storage/tx/ob_id_service.h"
+#include "storage/ls/ob_id_service.h"
 #include "share/scn.h"
 
 namespace oceanbase
@@ -35,7 +35,7 @@ namespace storage
 class ObLSMeta
 {
 
-  OB_UNIS_VERSION_V(3);
+  OB_UNIS_VERSION_V(5);
 public:
   ObLSMeta();
   ObLSMeta(const ObLSMeta &ls_meta);

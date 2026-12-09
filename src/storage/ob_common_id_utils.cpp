@@ -21,7 +21,7 @@
 #include "common/ob_timeout_ctx.h"
 #include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_unique_id_service.h" // ObUniqueIDService
+#include "storage/ls/ob_trans_id_service.h"
 
 namespace oceanbase
 {
@@ -34,15 +34,30 @@ int ObCommonIDUtils::gen_unique_id(ObCommonID &id)
   int ret = OB_SUCCESS;
   ObTimeoutCtx ctx;
   const int64_t DEFAULT_TIMEOUT = config::rpc_timeout();
-  int64_t unique_id = ObCommonID::INVALID_ID;
-
   id.reset();
 
-  if (OB_FAIL(share::ObShareUtil::set_default_timeout_ctx(ctx, DEFAULT_TIMEOUT))) {
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::transaction::ObUniqueIDService>()->gen_unique_id(unique_id,
-      ctx.get_timeout()))) {
+  auto *allocator = share::server_service<transaction::ObTransIDService>();
+  if (OB_ISNULL(allocator)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(share::ObShareUtil::set_default_timeout_ctx(ctx, DEFAULT_TIMEOUT))) {
   } else {
-    id = ObCommonID(unique_id);
+    int64_t start_id = 0;
+    int64_t end_id = 0;
+    do {
+      if (OB_SUCC(allocator->get_number(1, 0, start_id, end_id))) {
+        if (end_id != start_id + 1) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          id = ObCommonID(start_id);
+        }
+      } else if (OB_EAGAIN == ret) {
+        if (ctx.is_timeouted()) {
+          ret = OB_NEED_RETRY;
+        } else {
+          ob_usleep(1000);
+        }
+      }
+    } while (OB_EAGAIN == ret);
   }
 
   return ret;

@@ -17,13 +17,13 @@
 #ifndef OCEANBASE_STORAGE_TABLELOCK_OB_TABLE_LOCK_RPC_STRUCT_H_
 #define OCEANBASE_STORAGE_TABLELOCK_OB_TABLE_LOCK_RPC_STRUCT_H_
 
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "lib/utility/ob_unify_serialize.h"
 
 #include "common/ob_tablet_id.h"
 #include "storage/tablelock/ob_table_lock_common.h"
 #include "storage/tablelock/ob_table_lock_live_detect_func.h"
-#include "storage/tx/ob_trans_define.h"
-#include "storage/tx/ob_trans_define_v4.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 namespace oceanbase
 {
@@ -37,7 +37,6 @@ namespace transaction
 
 namespace tablelock
 {
-class ObReplaceTableLockCtx;
 
 enum ObTableLockTaskType
 {
@@ -431,254 +430,6 @@ public:
   virtual ~ObUnLockAloneTabletRequest() { reset(); }
   virtual bool is_valid() const;
   virtual ObTableLockTaskType get_task_type() const { return UNLOCK_ALONE_TABLET; }
-};
-
-struct ObReplaceLockRequest
-{
-  OB_UNIS_VERSION_V(1);
-public:
-  ObReplaceLockRequest() :
-    new_lock_mode_(MAX_LOCK_MODE), new_lock_owner_(), unlock_req_(nullptr)
-  {}
-  ~ObReplaceLockRequest() { reset(); }
-  void reset();
-  bool is_valid() const;
-  int64_t get_timeout_us() const { return unlock_req_->timeout_us_; }
-  int deserialize_and_check_header(DESERIAL_PARAMS);
-  int deserialize_new_lock_mode_and_owner(DESERIAL_PARAMS);
-  VIRTUAL_TO_STRING_KV(K_(new_lock_mode), K_(new_lock_owner), KPC_(unlock_req));
-public:
-  ObTableLockMode new_lock_mode_;
-  ObTableLockOwnerID new_lock_owner_;
-  ObLockRequest *unlock_req_;
-};
-
-struct ObReplaceAllLocksRequest
-{
-  OB_UNIS_VERSION_V(1);
-public:
-  ObReplaceAllLocksRequest(common::ObIAllocator &allocator) :
-    lock_req_(nullptr), unlock_req_list_(), allocator_(allocator)
-  {}
-  ~ObReplaceAllLocksRequest() { reset(); }
-  void reset();
-  bool is_valid() const;
-  int deserialize_and_check_header(DESERIAL_PARAMS);
-  int deserialize_new_lock_mode_and_owner(DESERIAL_PARAMS);
-  VIRTUAL_TO_STRING_KV(K_(lock_req), K_(unlock_req_list));
-
-public:
-  ObLockRequest *lock_req_;
-  ObSArray<ObLockRequest *> unlock_req_list_;
-  common::ObIAllocator &allocator_;
-};
-
-class ObTableLockTaskRequest final
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObTableLockTaskRequest()
-    : task_type_(INVALID_LOCK_TASK_TYPE),
-      param_(),
-      tx_desc_(nullptr),
-      need_release_tx_(false)
-  {}
-  ~ObTableLockTaskRequest();
-  void reset();
-  int set(
-      const ObTableLockTaskType task_type,
-      const ObLockParam &param,
-      transaction::ObTxDesc *tx_desc);
-
-  bool is_valid() const
-  {
-    return (task_type_ < MAX_TASK_TYPE
-            && param_.is_valid()
-            && OB_NOT_NULL(tx_desc_)
-            && tx_desc_->is_valid());
-  }
-  bool is_unlock_request() const
-  {
-    return ::oceanbase::transaction::tablelock::is_unlock_task(task_type_);
-  }
-  bool is_lock_request() const
-  {
-    return !is_unlock_request();
-  }
-  bool is_timeout() const;
-
-  TO_STRING_KV(K(task_type_), K(param_), KP(tx_desc_));
-public:
-  ObTableLockTaskType task_type_;
-  ObLockParam param_;
-  transaction::ObTxDesc *tx_desc_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObTableLockTaskRequest);
-  bool need_release_tx_;
-};
-
-struct TxDescHelper
-{
-  static int deserialize_tx_desc(DESERIAL_PARAMS, ObTxDesc *&tx_desc);
-  static int release_tx_desc(ObTxDesc &tx_desc);
-};
-template <typename LockParam>
-class ObLockTaskBatchRequest final
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObLockTaskBatchRequest() :
-      task_type_(INVALID_LOCK_TASK_TYPE),
-      params_(),
-      tx_desc_(nullptr),
-      need_release_tx_(false)
-  {}
-  ~ObLockTaskBatchRequest() { reset(); }
-  void reset()
-  {
-    if (OB_NOT_NULL(tx_desc_)) {
-      if (need_release_tx_) {
-        TxDescHelper::release_tx_desc(*tx_desc_);
-      }
-    }
-    task_type_ = INVALID_LOCK_TASK_TYPE;
-    tx_desc_ = nullptr;
-    need_release_tx_ = false;
-    params_.reset();
-  }
-  int init(const ObTableLockTaskType task_type, transaction::ObTxDesc *tx_desc)
-  {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(!(task_type < MAX_TASK_TYPE)) || OB_ISNULL(tx_desc)) {
-      ret = OB_INVALID_ARGUMENT;
-      TABLELOCK_LOG(WARN, "invalid argument", K(ret), K(task_type), KP(tx_desc));
-    } else {
-      task_type_ = task_type;
-      tx_desc_ = tx_desc;
-    }
-    return ret;
-  }
-  bool is_inited() const { return (task_type_ < MAX_TASK_TYPE && OB_NOT_NULL(tx_desc_)); }
-  bool is_valid() const
-  {
-    bool valid = true;
-    if (is_inited()) {
-      for (int64_t i = 0; valid && i < params_.count(); ++i) {
-        if (!params_[i].is_valid()) {
-          valid = false;
-        }
-      }
-      valid = valid && tx_desc_->is_valid();
-    } else {
-      valid = false;
-    }
-    return valid;
-  }
-  int assign(const ObLockTaskBatchRequest &arg)
-  {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(!arg.is_valid())) {
-      ret = OB_INVALID_ARGUMENT;
-      TABLELOCK_LOG(WARN, "arg is invalid", KR(ret), K(arg));
-    } else if (OB_FAIL(params_.assign(arg.params_))) {
-      TABLELOCK_LOG(WARN, "failed to assign params", KR(ret), K(arg));
-    } else {
-      task_type_ = arg.task_type_;
-      tx_desc_ = arg.tx_desc_;
-    }
-    return ret;
-  }
-  bool is_unlock_request() const
-  {
-    return ::oceanbase::transaction::tablelock::is_unlock_task(task_type_);
-  }
-  bool is_lock_request() const
-  {
-    return !is_unlock_request();
-  }
-
-  TO_STRING_KV(K(task_type_), K(params_), KPC(tx_desc_));
-public:
-  ObTableLockTaskType task_type_;
-  common::ObSArray<LockParam> params_;
-  transaction::ObTxDesc *tx_desc_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObLockTaskBatchRequest);
-  bool need_release_tx_;
-};
-
-OB_DEF_SERIALIZE_SIZE(ObLockTaskBatchRequest<T>, template <typename T>)
-{
-  int64_t len = 0;
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(tx_desc_)) {
-    ret = OB_ERR_UNEXPECTED;
-    TABLELOCK_LOG(WARN, "tx_desc should not be null", K(ret), KP(tx_desc_));
-  } else {
-    LST_DO_CODE(OB_UNIS_ADD_LEN,
-                task_type_,
-                params_,
-                *tx_desc_);
-  }
-  return len;
-}
-
-OB_DEF_SERIALIZE(ObLockTaskBatchRequest<T>, template <typename T>)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(tx_desc_)) {
-    ret = OB_ERR_UNEXPECTED;
-    TABLELOCK_LOG(WARN, "tx_desc should not be null", K(ret), KP(tx_desc_));
-  } else {
-    LST_DO_CODE(OB_UNIS_ENCODE,
-                task_type_,
-                params_,
-                *tx_desc_);
-  }
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObLockTaskBatchRequest<T>, template <typename T>)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_DECODE, task_type_, params_);
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (OB_FAIL(TxDescHelper::deserialize_tx_desc(buf, data_len, pos, tx_desc_))) {
-  } else {
-    need_release_tx_ = true;
-  }
-  return ret;
-}
-
-class ObTableLockTaskResult final
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObTableLockTaskResult()
-    : ret_code_(common::OB_SUCCESS),
-    tx_result_ret_code_(common::OB_SUCCESS),
-    tx_result_(),
-    can_retry_(false),
-    success_pos_(-1) {}
-  ~ObTableLockTaskResult() {}
-
-  int get_ret_code() const { return ret_code_; }
-  int get_tx_result_code() const { return tx_result_ret_code_; }
-  transaction::ObTxExecResult &get_tx_result() { return tx_result_; }
-  bool can_retry() const { return can_retry_; }
-  int64_t get_success_pos() const { return success_pos_; }
-
-  TO_STRING_KV(K(ret_code_), K(tx_result_ret_code_), K(tx_result_), K(can_retry_), K(success_pos_));
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObTableLockTaskResult);
-public:
-  int ret_code_;
-  int tx_result_ret_code_;
-  transaction::ObTxExecResult tx_result_;
-  // retry param
-  bool can_retry_;          // whether we can retry this task or not
-  int64_t success_pos_;     // the pos we need begin to retry
 };
 
 // --------------------- used for client request ------------------------------

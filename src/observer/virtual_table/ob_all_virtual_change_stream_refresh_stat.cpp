@@ -63,9 +63,7 @@ int ObAllVirtualChangeStreamRefreshStat::inner_get_next_row(ObNewRow *&row)
     int64_t refresh_scn_val = 0;
     int64_t min_dep_lsn_val = 0;
     int64_t pending_tx_count = 0;
-    int64_t fetch_tx = 0;
-    int64_t fetch_lsn = 0;
-    int64_t fetch_scn = 0;
+    ObCSFetchPosition fetch_position;
 
     // Get Change Stream watermarks and Fetcher stats from in-memory state.
     ObChangeStreamMgr *cs_mgr = share::server_service<ObChangeStreamMgr>();
@@ -81,9 +79,7 @@ int ObAllVirtualChangeStreamRefreshStat::inner_get_next_row(ObNewRow *&row)
       }
       ObCSFetcher &fetcher = cs_mgr->get_fetcher();
       pending_tx_count = fetcher.get_current_processing_tx_count();
-      fetch_tx = fetcher.get_current_processing_tx_id().get_id();
-      fetch_lsn = fetcher.get_current_lsn().val_;
-      fetch_scn = fetcher.get_current_scn().get_val_for_inner_table_field();
+      fetch_position = fetcher.get_fetch_position();
     }
 
     // Fill row data
@@ -104,15 +100,15 @@ int ObAllVirtualChangeStreamRefreshStat::inner_get_next_row(ObNewRow *&row)
             break;
           }
           case CHANGE_STREAM_FETCH_TX: {
-            cells[i].set_int(fetch_tx);
+            cells[i].set_int(fetch_position.tx_id_);
             break;
           }
           case CHANGE_STREAM_FETCH_LSN: {
-            cells[i].set_int(fetch_lsn);
+            cells[i].set_int(fetch_position.lsn_.is_valid() ? fetch_position.lsn_.val_ : 0);
             break;
           }
           case CHANGE_STREAM_FETCH_SCN: {
-            cells[i].set_int(fetch_scn);
+            cells[i].set_int(fetch_position.scn_.get_val_for_inner_table_field());
             break;
           }
           default: {

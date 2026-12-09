@@ -133,6 +133,8 @@ pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> 
         ("ddl_epoch", 0),
         ("change_stream_applied_scn", 0),
         ("change_stream_min_dep_lsn", 0),
+        ("change_stream_resume_end_lsn", 0),
+        ("change_stream_resume_schema_version", 0),
     ];
     write_transaction(|statement| {
         let mut row_id = None;
@@ -719,6 +721,21 @@ pub fn append_ddl_operations<'entry>(
 }
 
 /// Publish the catalog version in the transaction that wrote its rows.
+pub(crate) fn promote_ddl_epoch() -> Result<i64> {
+    crate::write_transaction(|statement| {
+        let cell = statement.lock_cell("__all_global_stat", 1, "ddl_epoch")?;
+        let bytes = cell.value().ok_or(Error::NullValue)?;
+        let current = std::str::from_utf8(bytes).map_err(|_| Error::InvalidData)?
+            .parse::<i64>().map_err(|_| Error::InvalidData)?;
+        if current < 0 {
+            return Err(Error::InvalidData);
+        }
+        let promoted = current.checked_add(1).ok_or(Error::InvalidData)?;
+        cell.replace(promoted.to_string().as_bytes())?;
+        Ok(promoted)
+    })
+}
+
 pub fn finish_catalog_change(statement: &mut Statement<'_>, revision: i64) -> Result<()> {
     const DDL_END: i64 = 1503;
     if revision <= 0 {
@@ -730,7 +747,7 @@ pub fn finish_catalog_change(statement: &mut Statement<'_>, revision: i64) -> Re
         kind: DDL_END,
         ..Default::default()
     })?;
-    crate::checked(statement.engine.as_mut().register_catalog_change())?;
+    crate::checked(statement.engine.as_mut().register_catalog_change(revision))?;
     statement.advance_integer(GLOBAL_STAT, 1, NORMAL_SCHEMA_VERSION, revision)
 }
 

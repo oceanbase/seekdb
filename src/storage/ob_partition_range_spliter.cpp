@@ -896,15 +896,6 @@ int ObPartitionMultiRangeSpliter::get_tables(ObTableStoreIterator &table_iter,
         // very small table, skip
       } else if (OB_FAIL(tables.push_back(table))) {
       }
-    } else if (table->is_data_memtable()) {
-      int64_t mem_rows = 0;
-      int64_t mem_size = 0;
-      memtable::ObMemtable *memtable = static_cast<memtable::ObMemtable *>(table);
-      if (OB_FAIL(memtable->estimate_phy_size(nullptr, nullptr, mem_size, mem_rows))) {
-      } else if (mem_size <= MIN_SPLIT_TABLE_SIZE) {
-        // very small table, skip
-      } else if (OB_FAIL(tables.push_back(table))) {
-      }
     }
   }
 
@@ -1168,16 +1159,6 @@ int ObPartitionMultiRangeSpliter::estimate_ranges_row_and_split(
                                            estimate_rows_sum,
                                            range_precision))) {
       }
-    } else if (table->is_data_memtable()) {
-      memtable::ObMemtable *memtable = static_cast<memtable::ObMemtable *>(table);
-      if (OB_FAIL(split_ranges_for_memtable(sorted_ranges,
-                                            expected_task_count,
-                                            *memtable,
-                                            allocator,
-                                            heap_element_iters,
-                                            estimate_rows_sum,
-                                            range_precision))) {
-      }
     }
   }
 
@@ -1222,98 +1203,6 @@ int ObPartitionMultiRangeSpliter::split_ranges_for_sstable(
                                     range_precision))) {
   } else if (FALSE_IT(traverser.reuse())) {
   } else if (OB_FAIL(traverser.traverse(split_context, open_index_block_limit))) {
-  }
-
-  return ret;
-}
-
-int ObPartitionMultiRangeSpliter::split_ranges_for_memtable(
-    const ObIArray<ObPairStoreAndDatumRange> &ranges,
-    const int64_t expected_task_count,
-    memtable::ObMemtable &memtable,
-    ObIAllocator &allocator,
-    ObIArray<ObSplitRangeHeapElementIter> &heap_element_iters,
-    int64_t &estimate_rows_sum,
-    const int64_t range_precision)
-{
-  int ret = OB_SUCCESS;
-
-  ObSplitRangeHeapElementIter *iter = nullptr;
-  ObArray<int64_t> range_estimate_rows;
-  int64_t rows_sum = 0;
-
-  if (OB_ISNULL(iter = heap_element_iters.alloc_place_holder())) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } 
-
-  // step 1. estimate rows
-  int64_t sample_step = max(1, 100 / range_precision);
-  int64_t next_sample_point = 0;
-  int64_t last_estimate_rows = 0;
-  for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
-    int64_t estimate_bytes = 0;
-    int64_t estimate_rows = 0;
-    if (i >= next_sample_point) {
-      if (OB_FAIL(memtable.estimate_phy_size(&ranges.at(i).origin_store_range_->get_start_key(),
-                                             &ranges.at(i).origin_store_range_->get_end_key(),
-                                             estimate_bytes,
-                                             estimate_rows))) {
-      } else {
-        last_estimate_rows = estimate_rows;
-        next_sample_point += sample_step;
-      }
-    } else {
-      estimate_rows = last_estimate_rows;
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(range_estimate_rows.push_back(estimate_rows))) {
-    } else {
-      rows_sum += estimate_rows;
-    }
-  }
-
-  // step 2. split range
-  int64_t row_split_limit = calc_row_split_limit(rows_sum, expected_task_count, ranges.count());
-  next_sample_point = 0;
-  for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
-    ObSEArray<ObStoreRange, 8> store_ranges;
-    int64_t avg_split_range_rows = range_estimate_rows.at(i);
-
-    if (i >= next_sample_point) {
-      int64_t split_count = range_estimate_rows.at(i) / row_split_limit + 1;
-      if (OB_FAIL(memtable.get_split_ranges(
-              *ranges.at(i).origin_store_range_, split_count, store_ranges))) {
-      } else {
-        avg_split_range_rows = range_estimate_rows.at(i) / split_count;
-        next_sample_point += sample_step;
-      }
-    } else {
-      if (OB_FAIL(store_ranges.push_back(*ranges.at(i).origin_store_range_))) {
-      }
-    }
-    
-    if (OB_FAIL(ret)) {
-    } else {
-      for (int j = 0; OB_SUCC(ret) && j < store_ranges.count(); j++) {
-        ObSplitRangeInfo *info = nullptr;
-
-        if (OB_ISNULL(info = iter->get_split_ranges().alloc_place_holder())) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_FAIL(info->split_rowkey_.from_rowkey(
-                       store_ranges.at(j).get_end_key().get_rowkey(), allocator))) {
-        } else {
-          info->row_count_ = avg_split_range_rows;
-          info->origin_range_ = &ranges.at(i).datum_range_;
-          info->is_range_end_split_ = (j == store_ranges.count() - 1);
-        }
-      }
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else {
-    estimate_rows_sum += rows_sum;
   }
 
   return ret;
@@ -1605,7 +1494,6 @@ int ObPartitionMultiRangeSpliter::estimate_ranges_info(const ObIArray<ObStoreRan
   total_size = 0;
   total_row_count = 0;
   total_macro_block_count = 0;
-  int64_t memtable_total_size = 0;
 
   if (OB_FAIL(sampled_ranges.reserve(ranges.count()))) {
   } else {
@@ -1650,24 +1538,6 @@ int ObPartitionMultiRangeSpliter::estimate_ranges_info(const ObIArray<ObStoreRan
           total_row_count += info_estimate_context.get_total_row_count();
           total_macro_block_count += info_estimate_context.get_total_macro_block_count();
         }
-      } else if (table->is_data_memtable()) {
-        memtable::ObMemtable *memtable = static_cast<memtable::ObMemtable *>(table);
-
-        for (int64_t j = 0; OB_SUCC(ret) && j < sampled_ranges.count(); j++) {
-          int64_t estimate_bytes = 0;
-          int64_t estimate_rows = 0;
-
-          if (OB_FAIL(memtable->estimate_phy_size(&sampled_ranges.at(j).get_start_key(),
-                                                  &sampled_ranges.at(j).get_end_key(),
-                                                  estimate_bytes,
-                                                  estimate_rows))) {
-          } else {
-            memtable_total_size += estimate_bytes;
-            total_size += estimate_bytes;
-            total_row_count += estimate_rows;
-            // total_macro_block_count += 0; // memtable don't have macro block
-          }
-        }
       }
     }
   }
@@ -1685,7 +1555,7 @@ int ObPartitionMultiRangeSpliter::estimate_ranges_info(const ObIArray<ObStoreRan
     constexpr int64_t ONE_TASK_ROW_COUNT = 65536;
     total_size
         = max(total_size,
-              max(total_macro_block_count * OB_DEFAULT_MACRO_BLOCK_SIZE + memtable_total_size,
+              max(total_macro_block_count * OB_DEFAULT_MACRO_BLOCK_SIZE,
                   (total_row_count / ONE_TASK_ROW_COUNT + 1) * OB_DEFAULT_MACRO_BLOCK_SIZE));
   }
 

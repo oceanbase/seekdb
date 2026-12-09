@@ -31,6 +31,10 @@ namespace share
 class ObSnapshotInfo;
   class SCN;
 }
+namespace transaction
+{
+class ObTxReadSnapshot;
+}
 namespace rootserver
 {
 class ObSnapshotInfoManager
@@ -47,6 +51,13 @@ public:
       const share::SCN &snapshot_scn,
       const char *comment,
       const common::ObIArray<ObTabletID> &tablet_ids);
+  // Returns the pinned view whose version is registered in the catalog transaction.
+  int acquire_local_ddl_snapshot(
+      common::ObMySQLTransaction &trans,
+      int64_t schema_version,
+      const common::ObIArray<ObTabletID> &tablet_ids,
+      int64_t deadline_us,
+      transaction::ObTxReadSnapshot &snapshot);
   int batch_release_snapshot_in_trans(
       common::ObMySQLTransaction &trans,
       share::ObSnapShotType snapshot_type,

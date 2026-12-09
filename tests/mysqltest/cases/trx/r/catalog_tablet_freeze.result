@@ -1,0 +1,18 @@
+CREATE TABLE catalog_tablet_freeze (id INT PRIMARY KEY, v INT, KEY idx_v(v));
+INSERT INTO catalog_tablet_freeze VALUES (1, 42);
+ALTER TABLE catalog_tablet_freeze ADD COLUMN extra INT DEFAULT 8;
+ALTER SYSTEM MINOR FREEZE TABLET_ID=3;
+ALTER SYSTEM MINOR FREEZE TABLET_ID=4;
+ALTER SYSTEM MINOR FREEZE TABLET_ID=100001;
+SELECT DISTINCT tablet_id
+FROM oceanbase.__all_virtual_tablet_sstable_macro_info
+WHERE tablet_id IN (3, 4, 100001)
+ORDER BY tablet_id;
+tablet_id
+3
+4
+100001
+SELECT id, v, extra FROM catalog_tablet_freeze FORCE INDEX(idx_v) WHERE v = 42;
+id	v	extra
+1	42	8
+DROP TABLE catalog_tablet_freeze;

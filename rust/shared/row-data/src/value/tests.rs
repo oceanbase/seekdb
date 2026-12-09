@@ -46,7 +46,7 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 #[test]
 fn sql_ordering_can_equate_distinct_text_bytes() {
     let text_type = TextType {
-        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        collation: SqlCollation::Supported(TextCollation::Utf8mb4GeneralCi),
         coercibility: CollationCoercibility::Implicit,
     };
     let left = ValueRef::Text(b"A ", text_type);

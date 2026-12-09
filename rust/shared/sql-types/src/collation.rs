@@ -16,6 +16,9 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
 mod unicode;
+mod weights;
+
+use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
 
 use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
@@ -158,115 +161,12 @@ fn general_weight(code: u32) -> u16 {
         0xfffd
     } else {
         let code = code as usize;
-        let page = GENERAL_WEIGHTS.page_index[code >> 8];
+        let page = GENERAL_PAGE_INDEX[code >> 8];
         if page == u8::MAX {
             code as u16
         } else {
-            GENERAL_WEIGHTS.pages[usize::from(page)][code & 0xff]
+            GENERAL_PAGES[usize::from(page)][code & 0xff]
         }
-    }
-}
-
-struct WeightTable {
-    page_index: [u8; 256],
-    pages: [[u16; 256]; 11],
-}
-
-// Compile the existing charset weights into a Rust table so C++ and Rust share one source.
-static GENERAL_WEIGHTS: WeightTable = read_general_weights(include_bytes!(
-    "../../../../src/oblib/lib/charset/ob_ctype_utf8_tab.h"
-));
-
-const fn read_general_weights(source: &[u8]) -> WeightTable {
-    let prefix = b"ObUnicaseInfoChar utf8_plane";
-    let table = find(source, b"ob_unicase_pages_default[256]", 0);
-    let mut out = WeightTable {
-        page_index: [u8::MAX; 256],
-        pages: [[0; 256]; 11],
-    };
-    let mut cursor = 0;
-    let mut page = 0;
-    while page < out.pages.len() {
-        cursor = find(source, prefix, cursor) + prefix.len();
-        assert!(cursor < table);
-        let high = hex(source[cursor]) * 16 + hex(source[cursor + 1]);
-        assert!(out.page_index[high as usize] == u8::MAX);
-        out.page_index[high as usize] = page as u8;
-        cursor = find(source, b"[]={", cursor) + 4;
-        let mut low = 0;
-        while low < 256 {
-            cursor = find(source, b"{0x", cursor);
-            assert!(source[cursor + 7] == b',' && source[cursor + 14] == b',');
-            assert!(source[cursor + 15] == b'0' && source[cursor + 16] == b'x');
-            assert!(source[cursor + 21] == b'}');
-            let mut weight = 0;
-            let mut digit = 17;
-            while digit <= 20 {
-                weight = weight * 16 + hex(source[cursor + digit]);
-                digit += 1;
-            }
-            out.pages[page][low] = weight;
-            low += 1;
-            cursor += 22;
-        }
-        assert!(matches_at(source, b"};", skip_whitespace(source, cursor)));
-        page += 1;
-    }
-    cursor = find(source, b"{", table) + 1;
-    let mut high = 0;
-    while high < out.page_index.len() {
-        cursor = skip_whitespace(source, cursor);
-        if out.page_index[high] == u8::MAX {
-            assert!(matches_at(source, b"NULL", cursor));
-            cursor += 4;
-        } else {
-            let name = b"utf8_plane";
-            assert!(matches_at(source, name, cursor));
-            cursor += name.len();
-            assert!(hex(source[cursor]) * 16 + hex(source[cursor + 1]) == high as u16);
-            cursor += 2;
-        }
-        cursor = skip_whitespace(source, cursor);
-        high += 1;
-        if high < out.page_index.len() {
-            assert!(source[cursor] == b',');
-            cursor += 1;
-        }
-    }
-    assert!(matches_at(source, b"};", cursor));
-    out
-}
-
-const fn skip_whitespace(source: &[u8], mut start: usize) -> usize {
-    while source[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    start
-}
-
-const fn find(source: &[u8], needle: &[u8], mut start: usize) -> usize {
-    while start + needle.len() <= source.len() {
-        if matches_at(source, needle, start) {
-            return start;
-        }
-        start += 1;
-    }
-    panic!("missing UTF8MB4 collation data")
-}
-
-const fn matches_at(source: &[u8], needle: &[u8], start: usize) -> bool {
-    let mut index = 0;
-    while index < needle.len() && source[start + index] == needle[index] {
-        index += 1;
-    }
-    index == needle.len()
-}
-
-const fn hex(byte: u8) -> u16 {
-    match byte {
-        b'0'..=b'9' => (byte - b'0') as u16,
-        b'A'..=b'F' => (byte - b'A' + 10) as u16,
-        _ => panic!("invalid UTF8MB4 weight"),
     }
 }
 

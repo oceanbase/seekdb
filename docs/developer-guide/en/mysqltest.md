@@ -23,7 +23,7 @@ sqltest --test-root tests/mysqltest --list-cases
 Run one case by its qualified name.
 
 ```bash
-sqltest --seekdb build/bin/src/observer/seekdb \
+sqltest --seekdb target/release/seekdb \
   --test-root tests/mysqltest --run-dir "$(mktemp -d "$PWD/build/sqltest.XXXXXX")" \
   expr.expr_ceil
 ```

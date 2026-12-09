@@ -74,6 +74,7 @@ void ObDDLIndependentDag::reuse()
   }
   IGNORE_RETURN tablet_context_map_.destroy();
   pipeline_count_ = 0;
+  native_backfill_ = nullptr;
   arena_.reset();
 }
 
@@ -88,6 +89,7 @@ int ObDDLIndependentDag::init_by_param(const share::ObIDagInitParam *param)
     direct_load_type_ = init_param->direct_load_type_;
     ddl_thread_count_ = init_param->ddl_thread_count_;
     ddl_task_param_ = init_param->ddl_task_param_;
+    native_backfill_ = init_param->native_backfill_;
     if (OB_FAIL(init_ddl_table_schema())) {
     } else if (OB_FAIL(init_tablet_context_map())) {
     } else {
@@ -355,6 +357,21 @@ int ObDDLIndependentDag::full_generate_write_macro_block_tasks(ObIArray<ObITask 
       if (OB_FAIL(write_macro_block_tasks.push_back(vector_index_task))) {
       }
     }
+  }
+  if (OB_SUCC(ret) && native_backfill_ != nullptr) {
+    if (schema::is_hybrid_vec_index_embedded_type(ddl_table_schema_.table_item_.index_type_)) {
+      // Embedding produces rows in the slice tasks, before the scan barrier.
+      ret = next_task == nullptr ? OB_SUCCESS : scan_task->add_child(*next_task);
+    } else if (vector_index_tasks.count() != tablet_ids_.count()) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < vector_index_tasks.count(); ++i) {
+      auto &task = *vector_index_tasks.at(i);
+      if (OB_FAIL(scan_task->add_child(task))) {
+      } else if (next_task != nullptr && OB_FAIL(task.add_child(*next_task))) {
+      }
+    }
+    return ret;
   }
   // merge_tasks
   if (OB_FAIL(ret)) {

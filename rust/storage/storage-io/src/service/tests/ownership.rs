@@ -50,7 +50,6 @@ fn write(owner: &BlockFile, block: BlockId) -> RequestSpec {
     )
 }
 
-#[cfg(feature = "cxx")]
 #[test]
 fn lifetime_belongs_only_to_its_own_admission() {
     let directory = Directory::new();

@@ -1,0 +1,356 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Native SSTable storage. A durable Flat root index addresses immutable macroblocks.
+
+use std::collections::BTreeSet;
+use std::num::NonZeroU64;
+
+use micro_block::{FlatBlock, FlatDatum, FlatWriter};
+use storage_io::{
+    BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter,
+    GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
+};
+use transaction::TabletId;
+
+use crate::macro_block::{self, append_index, finish_index, index_writer};
+
+mod rows;
+pub use rows::{RowWriter, Rows};
+
+const MAGIC: [u8; 8] = *b"STROOT02";
+const HEADER: usize = 24;
+const INDEX_COLUMNS: usize = 4;
+const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
+const REFERENCE_BYTES: usize = 24;
+
+#[derive(Debug)]
+pub enum Error {
+    Block(BlockError),
+    Format(micro_block::Error),
+}
+
+impl From<BlockError> for Error {
+    fn from(error: BlockError) -> Self {
+        Self::Block(error)
+    }
+}
+
+impl From<micro_block::Error> for Error {
+    fn from(error: micro_block::Error) -> Self {
+        Self::Format(error)
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Writer<'a> {
+    file: &'a BlockFile,
+    tablet: TabletId,
+    limit: usize,
+    growth: GrowthPolicy,
+    budget: SpaceBudget,
+    pending: macro_block::Writer,
+    index: FlatWriter,
+    macros: Vec<Macro>,
+    overflow: Vec<BlockObject>,
+    failed: bool,
+}
+
+struct Macro {
+    end_key: Vec<u8>,
+    object: BlockObject,
+}
+
+/// Holds the root and all macroblocks for the lifetime of a pinned table.
+pub struct Sstable {
+    tablet: TabletId,
+    root: BlockObject,
+    macros: Vec<Macro>,
+    overflow: Vec<BlockObject>,
+}
+
+impl<'a> Writer<'a> {
+    pub fn new(
+        file: &'a BlockFile,
+        tablet: TabletId,
+        macroblock_limit: usize,
+        growth: GrowthPolicy,
+        budget: SpaceBudget,
+    ) -> Result<Self> {
+        if tablet.0 == 0 || macroblock_limit as u64 > file.object_payload_capacity() {
+            return Err(micro_block::Error::InvalidArgument.into());
+        }
+        Ok(Self {
+            file,
+            tablet,
+            limit: macroblock_limit,
+            growth,
+            budget,
+            pending: macro_block::Writer::new(macroblock_limit)?,
+            index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
+            macros: Vec::new(),
+            overflow: Vec::new(),
+            failed: false,
+        })
+    }
+
+    /// Store an out-of-row payload in data blocks owned by this SSTable.
+    pub(crate) fn write_overflow(&mut self, value: &[u8]) -> Result<u64> {
+        self.overflow.try_reserve(1).map_err(BlockError::Memory)?;
+        let ordinal = self.overflow.len() as u64;
+        let mut writer =
+            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
+        writer.append(value)?;
+        self.overflow.push(writer.finish()?);
+        Ok(ordinal)
+    }
+
+    /// Accept one sealed Flat microblock, rotating the macroblock if necessary.
+    pub fn append_microblock(&mut self, data: &[u8]) -> Result<()> {
+        if self.failed {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let result = self.append(data);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn append(&mut self, data: &[u8]) -> Result<()> {
+        if self.pending.append(data)? {
+            return Ok(());
+        }
+        let next = macro_block::Writer::new(self.limit)?;
+        self.seal_macroblock(next)?;
+        if !self.pending.append(data)? {
+            return Err(micro_block::Error::OutputTooSmall.into());
+        }
+        Ok(())
+    }
+
+    fn seal_macroblock(&mut self, next: macro_block::Writer) -> Result<()> {
+        let previous = std::mem::replace(&mut self.pending, next);
+        let end_key = previous.end_key().to_vec();
+        let Some(data) = previous.finish()? else {
+            return Ok(());
+        };
+        self.macros.try_reserve(1).map_err(BlockError::Memory)?;
+        let mut writer =
+            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
+        writer.append(&data)?;
+        let object = writer.finish()?;
+        let reference = object.reference();
+        let accepted = append_index(
+            &mut self.index,
+            &[
+                FlatDatum::RawBytes(&end_key),
+                FlatDatum::Bytes(&reference.first.index().to_le_bytes()),
+                FlatDatum::Bytes(&reference.first.generation().to_le_bytes()),
+                FlatDatum::Bytes(&reference.length.get().to_le_bytes()),
+            ],
+            MAX_INDEX_BYTES,
+        )?;
+        if !accepted {
+            return Err(micro_block::Error::SizeOverflow.into());
+        }
+        self.macros.push(Macro { end_key, object });
+        Ok(())
+    }
+
+    /// Return a root reference only after its macroblocks and index are durable.
+    pub fn finish(mut self) -> Result<Option<Sstable>> {
+        if self.failed {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let parked = macro_block::Writer::new(self.limit)?;
+        self.seal_macroblock(parked)?;
+        if self.macros.is_empty() {
+            return Ok(None);
+        }
+        let index = finish_index(&mut self.index)?;
+        let root_size = (HEADER + index.len())
+            .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
+            .filter(|&size| size <= u32::MAX as usize)
+            .ok_or(micro_block::Error::SizeOverflow)?;
+        let mut root =
+            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Metadata)?;
+        root.append(&MAGIC)?;
+        root.append(&self.tablet.0.to_le_bytes())?;
+        root.append(&(index.len() as u64).to_le_bytes())?;
+        root.append(&index)?;
+        for value in &self.overflow {
+            root.append(&value.reference().encode())?;
+        }
+        let root = root.finish()?;
+        debug_assert_eq!(root.reference().length.get(), root_size as u64);
+        Ok(Some(Sstable {
+            tablet: self.tablet,
+            root,
+            macros: self.macros,
+            overflow: self.overflow,
+        }))
+    }
+}
+
+impl Sstable {
+    pub(crate) fn tablet(&self) -> TabletId {
+        self.tablet
+    }
+
+    pub(crate) fn belongs_to(&self, file: &BlockFile) -> bool {
+        self.root.belongs_to(file)
+    }
+
+    pub fn reference(&self) -> BlockObjectRef {
+        self.root.reference()
+    }
+
+    pub fn recover(
+        file: &mut UnmarkedBlockFile,
+        tablet: TabletId,
+        reference: BlockObjectRef,
+    ) -> Result<Self> {
+        let result = Self::recover_index(file, tablet, reference);
+        if result.is_err() {
+            file.abort_marking();
+        }
+        result
+    }
+
+    fn recover_index(
+        file: &mut UnmarkedBlockFile,
+        tablet: TabletId,
+        reference: BlockObjectRef,
+    ) -> Result<Self> {
+        if tablet.0 == 0 || reference.length.get() > (HEADER + MAX_INDEX_BYTES) as u64 {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let root = file.recover_object(reference, BlockKind::Metadata)?;
+        let bytes = read_object(&root)?;
+        let header = bytes.get(..HEADER).ok_or(micro_block::Error::InvalidData)?;
+        if header[..8] != MAGIC || header[8..16] != tablet.0.to_le_bytes() {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
+            .map_err(|_| micro_block::Error::InvalidData)?;
+        let rest = &bytes[HEADER..];
+        let (index, refs) = rest
+            .split_at_checked(index_size)
+            .ok_or(micro_block::Error::InvalidData)?;
+        let index = FlatBlock::new(index)?;
+        if !refs.len().is_multiple_of(REFERENCE_BYTES) {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let mut macros: Vec<Macro> = Vec::new();
+        macros
+            .try_reserve_exact(index.row_count())
+            .map_err(BlockError::Memory)?;
+        let mut block_indices = BTreeSet::new();
+        for row in 0..index.row_count() {
+            let end = index.cell(row, 0)?.bytes()?;
+            let id = BlockId::new(index.cell(row, 1)?.as_u64()?, index.cell(row, 2)?.as_u64()?)?;
+            let length = NonZeroU64::new(index.cell(row, 3)?.as_u64()?)
+                .filter(|length| length.get() <= file.object_payload_capacity())
+                .ok_or(micro_block::Error::InvalidData)?;
+            if end.is_empty() || !block_indices.insert(id.index()) {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            let object =
+                file.recover_object(BlockObjectRef { first: id, length }, BlockKind::Data)?;
+            let bytes = read_object(&object)?;
+            let block = macro_block::Block::open(&bytes)?;
+            let first = block.microblock(0)?.cell(0, 0)?.bytes()?;
+            if block.end_key()? != end
+                || macros
+                    .last()
+                    .is_some_and(|prior| prior.end_key.as_slice() > first)
+            {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            macros.push(Macro {
+                end_key: end.to_vec(),
+                object,
+            });
+        }
+        let mut overflow = Vec::new();
+        overflow
+            .try_reserve_exact(refs.len() / REFERENCE_BYTES)
+            .map_err(BlockError::Memory)?;
+        for reference in refs.chunks_exact(REFERENCE_BYTES) {
+            let reference = BlockObjectRef::decode(reference)?;
+            if !block_indices.insert(reference.first.index())
+                || reference.length.get() > crate::MAX_ROW_BYTES as u64
+            {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            overflow.push(file.recover_object(reference, BlockKind::Data)?);
+        }
+        Ok(Self {
+            tablet,
+            root,
+            macros,
+            overflow,
+        })
+    }
+
+    pub(crate) fn read_overflow(&self, ordinal: u64) -> Result<Vec<u8>> {
+        let ordinal = usize::try_from(ordinal).map_err(|_| micro_block::Error::InvalidData)?;
+        let object = self
+            .overflow
+            .get(ordinal)
+            .ok_or(micro_block::Error::InvalidData)?;
+        read_object(object)
+    }
+
+    pub fn macroblock_count(&self) -> usize {
+        self.macros.len()
+    }
+
+    /// The first macroblock whose end key can cover the search key.
+    pub fn lower_bound(&self, key: &[u8]) -> Option<usize> {
+        let position = self
+            .macros
+            .partition_point(|block| block.end_key.as_slice() < key);
+        (position < self.macros.len()).then_some(position)
+    }
+
+    pub fn read_macroblock(&self, position: usize) -> Result<Macroblock> {
+        let block = self
+            .macros
+            .get(position)
+            .ok_or(micro_block::Error::InvalidArgument)?;
+        Ok(Macroblock(read_object(&block.object)?))
+    }
+}
+
+pub struct Macroblock(Vec<u8>);
+
+impl Macroblock {
+    pub fn open(&self) -> Result<macro_block::Block<'_>> {
+        Ok(macro_block::Block::open(&self.0)?)
+    }
+}
+
+fn read_object(object: &BlockObject) -> Result<Vec<u8>> {
+    let size = usize::try_from(object.reference().length.get())
+        .map_err(|_| micro_block::Error::SizeOverflow)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(BlockError::Memory)?;
+    bytes.resize(size, 0);
+    object.read_at(0, &mut bytes)?;
+    Ok(bytes)
+}

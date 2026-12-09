@@ -1694,7 +1694,8 @@ int ObSlaveMapUtil::build_partition_map_by_sqcs(
 int ObSlaveMapUtil::build_affinitized_partition_map_by_sqcs(
   common::ObIArray<ObPxSqcMeta> &sqcs,
   ObDfo &child,
-  ObPxPartChMapArray &map)
+  ObPxPartChMapArray &map,
+  bool single_task_per_tablet)
 {
   int ret = OB_SUCCESS;
   DASRuntimeTabletArray accesses;
@@ -1746,7 +1747,7 @@ int ObSlaveMapUtil::build_affinitized_partition_map_by_sqcs(
     // 3 threads, 5 partitions, task_per_part = 0, rest_task = 3 to do partitions 1, 2, 3
     int64_t task_per_part = sqc_task_count / accesses.count();
     int64_t rest_task = sqc_task_count % accesses.count();
-    if (task_per_part > 0) {
+    if (task_per_part > 0 && !single_task_per_tablet) {
       // Scenario 1: Number of threads > Number of partitions
       // Key point: the number of threads allocated to each partition should be consecutive
       int64_t t = 0;
@@ -1760,10 +1761,9 @@ int ObSlaveMapUtil::build_affinitized_partition_map_by_sqcs(
         }
       }
     } else {
-      // Scenario 2: number of threads < number of partitions
-      // Key point: ensure each partition has at least one thread processing
+      // Single-owner write branches send all rows for a tablet to the same task.
       for (int64_t p = 0; OB_SUCC(ret) && p < accesses.count(); ++p) {
-        int64_t t = p % rest_task;
+        int64_t t = p % sqc_task_count;
         int64_t tablet_id = accesses.at(p)->tablet_id_.id();
         // Specific meaning, reference ObPxPartChMapItem:
         // first：tablet_id, second: prefix_task_count, third: sqc_task_idx
@@ -1826,7 +1826,8 @@ int ObSlaveMapUtil::build_ppwj_slave_mn_map(ObDfo &parent, ObDfo &child)
 // And ensure: pkey minimized distribution (under full utilization of computing power, let as few threads as possible handle the same partition concurrently)
 // pkey-hash, pkey-range etc can all use this map
 int ObSlaveMapUtil::build_pkey_affinitized_ch_mn_map(ObDfo &parent,
-                                                     ObDfo &child)
+                                                     ObDfo &child,
+                                                     bool single_task_per_tablet)
 {
   int ret = OB_SUCCESS;
   if (1 != parent.get_child_count()) {
@@ -1855,7 +1856,8 @@ int ObSlaveMapUtil::build_pkey_affinitized_ch_mn_map(ObDfo &parent,
       } else if (OB_FAIL(build_affinitized_partition_map_by_sqcs(
           sqcs,
           child,
-          map))) {
+          map,
+          single_task_per_tablet))) {
       } else if (map.count() <= 0) {
         ret = OB_ERR_UNEXPECTED;
       }
@@ -2028,7 +2030,9 @@ int ObSlaveMapUtil::build_pkey_mn_ch_map(ObExecContext &ctx, ObDfo &child, ObDfo
   }
   case ObPQDistributeMethod::Type::PARTITION_HASH:
   case ObPQDistributeMethod::Type::PARTITION_RANGE: {
-    if (OB_FAIL(build_pkey_affinitized_ch_mn_map(parent, child))) {
+    const bool single_task_per_tablet = child_dist_method == ObPQDistributeMethod::PARTITION_HASH
+        && parent.requires_single_tablet_writer();
+    if (OB_FAIL(build_pkey_affinitized_ch_mn_map(parent, child, single_task_per_tablet))) {
     }
     break;
   }

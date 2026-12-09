@@ -24,13 +24,14 @@ namespace storage
 {
 
 ObTabletBindingReplayExecutor::ObTabletBindingReplayExecutor()
-  : ObTabletReplayExecutor(), user_ctx_(nullptr), user_data_(nullptr)
+  : ObTabletReplayExecutor(), user_ctx_(nullptr), user_data_(nullptr), committed_(false)
 {}
 
 int ObTabletBindingReplayExecutor::init(
     mds::BufferCtx &user_ctx,
     const ObTabletBindingMdsUserData &user_data,
-    const share::SCN &scn)
+    const share::SCN &scn,
+    const bool committed)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -42,6 +43,7 @@ int ObTabletBindingReplayExecutor::init(
     user_ctx_ = &user_ctx;
     user_data_ = &user_data;
     scn_ = scn;
+    committed_ = committed;
     is_inited_ = true;
   }
   return ret;
@@ -50,7 +52,11 @@ int ObTabletBindingReplayExecutor::init(
 
 int ObTabletBindingReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
 {
-  return replay_mds_status(tablet_handle, *user_data_, *user_ctx_, scn_);
+  const int ret = replay_mds_status(tablet_handle, *user_data_, *user_ctx_, scn_);
+  if (ret == OB_SUCCESS && committed_) {
+    static_cast<mds::MdsCtx &>(*user_ctx_).single_log_commit(scn_, scn_);
+  }
+  return ret;
 }
 
 }

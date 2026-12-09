@@ -17,19 +17,19 @@
 #ifndef OB_STORAGE_TABLE_ACCESS_CONTEXT_H
 #define OB_STORAGE_TABLE_ACCESS_CONTEXT_H
 
+#include <memory>
 #include "ob_table_access_param.h"
 #include "ob_sample_filter.h"
 #include "storage/lob/ob_lob_locator.h"
-#include "storage/tx/ob_defensive_check_mgr.h"
 #include "share/scn.h"
 #include "storage/access/ob_micro_block_handle_mgr.h"
 #include "share/ob_fork_table_info.h"
 
 namespace oceanbase
 {
-namespace compaction
+namespace data_plane
 {
-struct ObCachedTransStateMgr;
+class ILocalPhysicalRead;
 }
 namespace common
 {
@@ -215,14 +215,12 @@ struct ObTableAccessContext
            common::ObIAllocator &allocator,
            common::ObIAllocator &stmt_allocator,
            const common::ObVersionRange &trans_version_range,
-           memtable::ObMvccMdsFilter *mds_filter = nullptr,
            const bool for_exist = false);
   // used for exist or simple scan
   int init(const common::ObQueryFlag &query_flag,
            ObStoreCtx &ctx,
            common::ObIAllocator &allocator,
            const common::ObVersionRange &trans_version_range,
-           memtable::ObMvccMdsFilter *mds_filter = nullptr,
            CachedIteratorNode *cached_iter_node = nullptr);
   // used for fork table scan
   int init_for_fork(ObTableAccessContext &other,
@@ -330,6 +328,7 @@ public:
   // whether this ctx is initialized via init_for_fork(); fork ctx shallow-copies many pointer
   // members from the main ctx, thus it must NOT manage/release their lifecycles.
   bool is_fork_ctx_;
+  bool bulk_scan_ = false;
   bool use_fuse_row_cache_; // temporary code
   bool need_scn_;
   bool need_release_truncate_part_filter_;
@@ -339,6 +338,7 @@ public:
   ObSQLMode sql_mode_;
   ObMicroBlockHandleMgr micro_block_handle_mgr_;
   ObStoreCtx *store_ctx_;
+  std::shared_ptr<const data_plane::ILocalPhysicalRead> pending_row_read_;
   common::ObLimitParam *limit_param_;
   // sql statement level allocator, available before sql execute finish
   common::ObIAllocator *stmt_allocator_;
@@ -360,7 +360,6 @@ public:
   ObStoreRowIterPool<ObStoreRowIterator> *stmt_iter_pool_;
   ObBlockRowStore *block_row_store_;
   ObRowSampleFilter *sample_filter_;
-  compaction::ObCachedTransStateMgr *trans_state_mgr_;
   ObTruncatePartitionFilter *truncate_part_filter_;
   ObMdsReadInfoCollector *mds_collector_; // used for collect mds info when query mds sstable
   uint64_t *row_scan_cnt_;

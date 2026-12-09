@@ -21,6 +21,7 @@ mod settings;
 mod temporal;
 mod statement;
 pub use settings::{CompileSettings, SqlMode, SqlModeError};
+#[cfg(feature = "cxx")]
 mod text;
 mod write;
 mod transaction;
@@ -28,10 +29,10 @@ pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, 
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
 pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
 pub use statement::{parse_statement, ParsedStatement,
-    PrepareError, QuerySource, RoleActivation, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
+    PrepareError, QuerySource, SavepointCommand, RoleActivation, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
     SyntaxError, TableReference, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
-pub use parser::ShowWarnings;
+pub use parser::{ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 pub use parser::query::ExplainFormat;
 pub use parser::kill_query_target;
 pub use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};

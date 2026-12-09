@@ -4,10 +4,13 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+cxx = ["dep:cxx"]
+
 [dependencies]
 optimizer = { workspace = true }
 rewrite = { workspace = true }
-cxx = "=1.0.202"
+cxx = { version = "=1.0.202", optional = true }
 binding = { workspace = true }
 catalog-metadata = { workspace = true }
 executor = { workspace = true }

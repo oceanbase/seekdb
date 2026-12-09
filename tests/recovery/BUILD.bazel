@@ -1,0 +1,13 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "tablet_storage_bridge",
+    srcs = ["tablet_storage_bridge.cpp"],
+    linkopts = select({
+        "@platforms//os:macos": ["-Wl,-dead_strip"],
+        "@platforms//os:windows": ["/OPT:REF"],
+        "//conditions:default": ["-Wl,--gc-sections"],
+    }),
+    deps = ["//rust:tablet_storage", "//rust:transaction", "//rust:wal"],
+    tags = ["no-remote"],
+)

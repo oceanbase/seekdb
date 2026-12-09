@@ -47,6 +47,9 @@ inline int from_rust_code(const wal_rs::Code code)
     case wal_rs::Code::NoSpace: return common::OB_LOG_OUTOF_DISK_SPACE;
     case wal_rs::Code::NoMemory: return OB_ALLOCATE_MEMORY_FAILED;
     case wal_rs::Code::Closed: return OB_NOT_RUNNING;
+    case wal_rs::Code::LocalAppendDisabled: return OB_NOT_MASTER;
+    case wal_rs::Code::Timeout: return OB_TIMEOUT;
+    case wal_rs::Code::ApplyPending: return OB_EAGAIN;
     default: return OB_ERR_UNEXPECTED;
   }
 }

@@ -434,13 +434,69 @@ ObLSMeta::ObReentrantRLockGuard::~ObReentrantRLockGuard()
   unlock_reentrant_guard(lock_, first_locked_, ret_);
 }
 
-OB_SERIALIZE_MEMBER(ObLSMeta,
-                    ls_persistent_state_,   // FARM COMPAT WHITELIST
-                    clog_checkpoint_scn_,
-                    clog_base_lsn_,
-                    restore_status_,
-                    tablet_change_checkpoint_scn_,
-                    all_id_meta_);
+int ObLSMeta::serialize(char *buf, const int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  OB_UNIS_ENCODE(UNIS_VERSION);
+  if (OB_SUCC(ret)) {
+    const int64_t length_pos = pos;
+    pos += serialization::OB_SERIALIZE_SIZE_NEED_BYTES;
+    const int64_t payload_pos = pos;
+    if (OB_FAIL(serialize_(buf, buf_len, pos))) {
+    } else {
+      int64_t len_offset = 0;
+      ret = serialization::encode_fixed_bytes_i64(
+          buf + length_pos, serialization::OB_SERIALIZE_SIZE_NEED_BYTES, len_offset, pos - payload_pos);
+    }
+  }
+  return ret;
+}
+
+int ObLSMeta::deserialize(const char *buf, const int64_t data_len, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  int64_t version = 0;
+  int64_t length = 0;
+  if (buf == nullptr || pos < 0 || pos > data_len) {
+    return OB_INVALID_ARGUMENT;
+  }
+  OB_UNIS_DECODE(version);
+  OB_UNIS_DECODE(length);
+  if (OB_FAIL(ret)) {
+  } else if (version != UNIS_VERSION) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_WARN("unsupported LS metadata version", K(ret), K(version), "expected", static_cast<int64_t>(UNIS_VERSION));
+  } else if (length < 0 || length > data_len - pos) {
+    ret = OB_DESERIALIZE_ERROR;
+  } else {
+    int64_t payload_pos = 0;
+    if (OB_FAIL(deserialize_(buf + pos, length, payload_pos))) {
+    } else {
+      pos += length;
+    }
+  }
+  return ret;
+}
+
+OB_UNIS_SERIALIZE_SIZE(ObLSMeta);
+int ObLSMeta::serialize_(char *buf, const int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_,
+              restore_status_, tablet_change_checkpoint_scn_, all_id_meta_);
+  return ret;
+}
+OB_DESERIALIZE_NOHEADER(ObLSMeta, EmptyParent, _,
+                        ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_, restore_status_,
+                        tablet_change_checkpoint_scn_, all_id_meta_);
+int64_t ObLSMeta::get_serialize_size_() const
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, ls_persistent_state_, clog_checkpoint_scn_, clog_base_lsn_,
+              restore_status_, tablet_change_checkpoint_scn_, all_id_meta_);
+  return len;
+}
+
 
 }
 }

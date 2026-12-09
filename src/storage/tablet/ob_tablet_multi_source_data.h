@@ -22,7 +22,7 @@
 #include "storage/memtable/ob_multi_source_data.h"
 #include "storage/tablet/ob_tablet_common.h"
 #include "storage/tablet/ob_tablet_status.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 #include "share/scn.h"
 
 namespace oceanbase

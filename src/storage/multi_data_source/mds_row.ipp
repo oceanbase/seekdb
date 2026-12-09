@@ -26,7 +26,7 @@
 #include "storage/multi_data_source/adapter_define/mds_dump_node.h"
 #include "storage/multi_data_source/runtime_utility/common_define.h"
 #include "storage/multi_data_source/runtime_utility/mds_service.h"
-#include "storage/tx/ob_tx_seq.h"
+#include "data_plane/transaction/ob_tx_seq.h"
 #ifndef STORAGE_MULTI_DATA_SOURCE_MDS_ROW_H_IPP
 #define STORAGE_MULTI_DATA_SOURCE_MDS_ROW_H_IPP
 #include "mds_row.h"

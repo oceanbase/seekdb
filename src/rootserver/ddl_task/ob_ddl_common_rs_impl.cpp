@@ -17,6 +17,7 @@
 
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "rust/config.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_server_struct.h"
@@ -41,7 +42,7 @@
 #include "sql/engine/px/ob_px_dtl_msg.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
 #include "rootserver/ob_index_builder.h"
@@ -249,6 +250,10 @@ int ObDDLTaskUtil::get_domain_index_share_table_snapshot(const ObTableSchema *ta
   bool need_update_snapshot = false;
   if (OB_ISNULL(local_management_service) || OB_ISNULL(table_schema) || OB_ISNULL(index_schema)) {
     ret = OB_ERR_SYS;
+  } else if (create_index_arg.is_offline_rebuild_ && table_schema->is_user_hidden_table()
+             && (is_local_fts_index(create_index_arg.index_type_)
+                 || is_multivalue_index_aux(create_index_arg.index_type_))) {
+    // The auxiliary tasks pin their snapshots when their catalog records are created.
   } else if (OB_FAIL(ObDDLTaskUtil::check_need_update_domain_index_share_table_snapshot(
                  table_schema, index_schema, task_id, create_index_arg, need_update_snapshot))) {
   } else if (!need_update_snapshot) {
@@ -831,7 +836,6 @@ int ObDDLTaskUtil::check_and_cancel_single_replica_dag(
     common::hash::ObHashMap<common::ObTabletID, common::ObTabletID>& check_dag_exit_tablets_map,
     const uint64_t data_format_version,
     int64_t &check_dag_exit_retry_cnt,
-    bool is_complement_data_dag,
     bool &all_dag_exit)
 {
   int ret = OB_SUCCESS;
@@ -883,16 +887,11 @@ int ObDDLTaskUtil::check_and_cancel_single_replica_dag(
         arg.tablet_task_id_ = 1; // to ensure arg valid only.
         int tmp_ret = OB_SUCCESS;
         bool is_dag_exist = true;
-        if (is_complement_data_dag && OB_TMP_FAIL(
+        if (OB_TMP_FAIL(
             rootserver_local_runtime()->check_and_cancel_ddl_complement_data_dag(arg, is_dag_exist))) {
           saved_ret = OB_SUCC(saved_ret) ? tmp_ret : saved_ret;
           is_tablet_dag_exist = true;
           LOG_WARN("check and cancel ddl complement dag failed", K(tmp_ret), K(arg));
-        } else if (!is_complement_data_dag && OB_TMP_FAIL(
-            rootserver_local_runtime()->check_and_cancel_delete_lob_meta_row_dag(arg, is_dag_exist))) {
-          saved_ret = OB_SUCC(saved_ret) ? tmp_ret : saved_ret;
-          is_tablet_dag_exist = true;
-          LOG_WARN("check and cancel delete lob meta row dag failed", K(tmp_ret), K(arg));
         } else if (is_dag_exist) {
           is_tablet_dag_exist = true;
           if (REACH_COUNT_INTERVAL(1000L)) {

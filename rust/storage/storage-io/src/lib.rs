@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod block_file;
+mod block_object;
 mod capacity;
 pub use capacity::{FileSize, GrowthPolicy};
 mod named;
@@ -21,12 +22,6 @@ pub use named::{NamedOpenedFile, NamedOwner, NamedSnapshot, OwnerPhase};
 mod drop_witness;
 #[cfg(any(test, feature = "ownership-test-support"))]
 pub use drop_witness::DropWitness;
-#[cfg(feature = "cxx")]
-mod bridge;
-#[cfg(feature = "cxx")]
-pub use bridge::{ffi, new_service_handle, RequestOptions, SchemaMaintenanceWorker, SchemaRefreshRequests, ServiceHandle, StandbyLogPoll};
-#[cfg(feature = "cxx")]
-mod file_session;
 mod header;
 mod service;
 mod startup_capacity;
@@ -40,6 +35,7 @@ pub use block_file::{
     SpaceBudget,
     UnmarkedBlockFile,
 };
+pub use block_object::{BlockObject, BlockObjectRef, BlockObjectWriter};
 #[cfg(test)]
 pub(crate) use block_file::ReleaseOutcome;
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};

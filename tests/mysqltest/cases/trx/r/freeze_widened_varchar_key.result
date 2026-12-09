@@ -1,0 +1,11 @@
+CREATE TABLE tx_freeze_wide_key (id VARCHAR(100) PRIMARY KEY, v INT NOT NULL);
+INSERT INTO tx_freeze_wide_key VALUES ('First',1),('second',2);
+ALTER TABLE tx_freeze_wide_key MODIFY id VARCHAR(101) NOT NULL;
+DROP TABLE tx_freeze_wide_key;
+INSERT INTO tx_freeze_wide_key VALUES (REPEAT('x',101),3);
+SELECT LEFT(id,6) AS prefix, CHAR_LENGTH(id) AS key_length, v FROM tx_freeze_wide_key ORDER BY id;
+prefix	key_length	v
+First	5	1
+second	6	2
+xxxxxx	101	3
+DROP TABLE tx_freeze_wide_key;

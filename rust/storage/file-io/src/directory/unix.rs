@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation, Record};
+use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation};
 use std::ffi::{CStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -329,43 +329,16 @@ impl Stream {
 
 /// The record header and its terminated name must be readable until this call returns.
 unsafe fn copy_entry(entry: *const libc::dirent) -> Entry {
-    let mut result = Entry {
-        name: OsString::new(),
-        record: Record::default(),
-    };
     // A variable-length readdir record can be shorter than libc::dirent.
     // Read its fields without forming a reference to the entire struct.
-    unsafe {
-        result.name = OsString::from_vec(
+    let name = unsafe {
+        OsString::from_vec(
             CStr::from_ptr(std::ptr::addr_of!((*entry).d_name).cast())
                 .to_bytes()
                 .to_vec(),
-        );
-        #[allow(
-            clippy::unnecessary_cast,
-            reason = "ino_t and off_t vary with the target ABI"
-        )]
-        let inode = (*entry).d_ino as u64;
-        result.record.inode = inode;
-        result.record.record_length = (*entry).d_reclen;
-        result.record.raw_type = u32::from((*entry).d_type);
-        #[cfg(target_vendor = "apple")]
-        {
-            result.record.seek_offset = (*entry).d_seekoff;
-            result.record.name_length = u64::from((*entry).d_namlen);
-        }
-        #[cfg(not(target_vendor = "apple"))]
-        {
-            #[allow(
-                clippy::unnecessary_cast,
-                reason = "ino_t and off_t vary with the target ABI"
-            )]
-            let offset = (*entry).d_off as i64;
-            result.record.offset = offset;
-            result.record.name_length = result.name.len() as u64;
-        }
-    }
-    result
+        )
+    };
+    Entry { name }
 }
 
 fn errno_address() -> *mut libc::c_int {
@@ -432,16 +405,5 @@ mod tests {
         }
         let value = unsafe { copy_entry(entry) };
         assert_eq!(value.name, "x");
-        assert_eq!(value.record.name_length, 1);
-        assert_eq!(value.record.raw_type, u32::from(libc::DT_UNKNOWN));
-        assert_eq!(value.record.inode, 123);
-        assert_eq!(
-            value.record.record_length as usize,
-            std::mem::size_of_val(&storage)
-        );
-        #[cfg(target_vendor = "apple")]
-        assert_eq!(value.record.seek_offset, 456);
-        #[cfg(not(target_vendor = "apple"))]
-        assert_eq!(value.record.offset, -7);
     }
 }

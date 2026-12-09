@@ -108,13 +108,11 @@ class ObIVectorIndexService;
 }
 namespace data_plane
 {
-class ObIDmlService;
 class ObIMajorFreezeCoordinator;
 class ObIOptimizerStorageService;
 class ObIReadTimestampService;
 class ObIRangeService;
 class ObIStorageEstimator;
-class ObIWriteContextService;
 }
 namespace rootserver
 {
@@ -171,12 +169,10 @@ class ObTabletGCService;
 namespace tmp_file { class ObTmpFileManager; }
 namespace transaction
 {
-class ObTransService;
 class ObTimestampService;
 class ObTimestampAccess;
 class ObTransIDService;
 class CatalogObjectIdLog;
-class ObUniqueIDService;
 class ObTxLoopWorker;
 namespace tablelock
 {
@@ -243,7 +239,9 @@ public:
   bool is_stopped();
   int wait_until_refreshed(
       int64_t abs_timeout_us) override;
-  int get_min_dep_lsn(wal::LSN &min_dep_lsn) override;
+  int wait_for_native_index_writes(
+      const common::ObTabletID &tablet, int64_t schema_version, int64_t abs_timeout_us) override;
+  int get_wal_recycle_limit(wal::LSN &min_dep_lsn) override;
 
 public:
   class ObRefreshCpuFreqTimeTask: public common::ObTimerTask
@@ -321,7 +319,6 @@ private:
   int parse_role(const common::ObString &role);
   int init_px_target_mgr();
   int init_storage();
-  int init_tx_data_cache();
   int init_bandwidth_throttle();
   int refresh_cpu_frequency();
   int init_refresh_cpu_frequency();
@@ -422,7 +419,6 @@ public:
   {
     return server_runtime_controller_.get_server_cpu(min_cpu, max_cpu);
   }
-  transaction::ObTransService * trans_service() { return mods_trans_service_; }
   logservice::ObLogService * log_service() { return mods_log_service_; }
   storage::ObLSService * ls_service() { return mods_ls_service_; }
   storage::ObILSRuntimeAdapter * ls_runtime_adapter() { return &ls_runtime_adapter_; }
@@ -465,7 +461,6 @@ public:
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
   transaction::ObTransIDService * trans_id_service() { return mods_trans_id_service_; }
   transaction::CatalogObjectIdLog * catalog_object_id_log() { return mods_catalog_object_id_log_; }
-  transaction::ObUniqueIDService * unique_id_service() { return mods_unique_id_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
   storage::checkpoint::ObCheckPointService * check_point_service() { return mods_check_point_service_; }
@@ -483,9 +478,7 @@ public:
   data_plane::ObIStorageEstimator * storage_estimator();
   data_plane::ObIReadTimestampService * read_timestamp_service();
   data_plane::ObIRangeService * range_service();
-  data_plane::ObIWriteContextService * write_context_service();
   common::ObITabletScan * tablet_scan_service();
-  data_plane::ObIDmlService * dml_service();
   data_plane::ObIMemoryPressureService * memory_pressure_service()
   {
     return this;
@@ -581,7 +574,6 @@ private:
   storage::ObStorageMetaMemMgr * mods_storage_meta_mem_mgr_ = nullptr;
   storage::mds::ObMdsService * mods_mds_service_ = nullptr;
   share::ObSharedMemAllocMgr * mods_shared_mem_alloc_mgr_ = nullptr;
-  transaction::ObTransService * mods_trans_service_ = nullptr;
   storage::ObLogStorageAdapter * mods_log_storage_adapter_ = nullptr;
   logservice::ObLogService * mods_log_service_ = nullptr;
   storage::ObLSService * mods_ls_service_ = nullptr;
@@ -607,7 +599,6 @@ private:
   transaction::ObTimestampAccess * mods_timestamp_access_ = nullptr;
   transaction::ObTransIDService * mods_trans_id_service_ = nullptr;
   transaction::CatalogObjectIdLog * mods_catalog_object_id_log_ = nullptr;
-  transaction::ObUniqueIDService * mods_unique_id_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;
   storage::checkpoint::ObCheckPointService * mods_check_point_service_ = nullptr;

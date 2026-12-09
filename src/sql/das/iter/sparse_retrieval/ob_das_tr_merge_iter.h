@@ -38,7 +38,6 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
     : ObDASIterParam(DAS_ITER_TEXT_RETRIEVAL_MERGE),
       ir_ctdef_(nullptr),
       ir_rtdef_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       query_tokens_(),
       dim_weights_(),
@@ -54,7 +53,6 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
 
   const ObDASIRScanCtDef *ir_ctdef_;
   ObDASIRScanRtDef *ir_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   ObArray<ObString> query_tokens_;
   ObArray<double> dim_weights_;

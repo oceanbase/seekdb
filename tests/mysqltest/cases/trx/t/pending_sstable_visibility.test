@@ -1,0 +1,64 @@
+CREATE TABLE tx_pending_rows (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY uv(v));
+INSERT INTO tx_pending_rows VALUES (1,10),(2,20);
+--disable_query_log
+let $tablet = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='tx_pending_rows', tablet_id, 1);
+--enable_query_log
+
+connect (reader,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection reader;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION READ ONLY;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+
+connection default;
+START TRANSACTION;
+UPDATE tx_pending_rows SET v=11 WHERE id=1;
+DELETE FROM tx_pending_rows WHERE id=2;
+INSERT INTO tx_pending_rows VALUES (3,30);
+SAVEPOINT first_batch;
+INSERT INTO tx_pending_rows VALUES (99,99);
+ROLLBACK TO SAVEPOINT first_batch;
+--disable_query_log
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$tablet;
+eval SELECT COUNT(*) > 0 AS pending_sstable FROM oceanbase.__all_virtual_table_mgr WHERE tablet_id=$tablet AND table_type IN (11,12) AND contain_uncommitted_row='YES';
+--enable_query_log
+SELECT id,v FROM tx_pending_rows WHERE id=1;
+SELECT id,v FROM tx_pending_rows WHERE id IN (1,2,3,99) ORDER BY id;
+
+connection reader;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+
+connection default;
+UPDATE tx_pending_rows SET v=12 WHERE id=1;
+SAVEPOINT second_batch;
+INSERT INTO tx_pending_rows VALUES (98,98);
+ROLLBACK TO SAVEPOINT second_batch;
+--disable_query_log
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$tablet;
+--enable_query_log
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+ROLLBACK TO SAVEPOINT first_batch;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+COMMIT;
+
+connection reader;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+COMMIT;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+disconnect reader;
+
+connection default;
+--error ER_DUP_ENTRY
+INSERT INTO tx_pending_rows VALUES (4,11);
+START TRANSACTION;
+UPDATE tx_pending_rows SET v=31 WHERE id=3;
+SAVEPOINT last_batch;
+INSERT INTO tx_pending_rows VALUES (97,97);
+ROLLBACK TO SAVEPOINT last_batch;
+--disable_query_log
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$tablet;
+--enable_query_log
+SELECT id,v FROM tx_pending_rows WHERE id=3;
+ROLLBACK;
+SELECT id,v FROM tx_pending_rows ORDER BY id;
+DROP TABLE tx_pending_rows;

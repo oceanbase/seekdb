@@ -29,7 +29,6 @@ namespace storage
 {
 
 class ObLobMetaIterator;
-class ObStoreCtxGuard;
 
 class ObPersistentLobApator : public ObILobApator
 {
@@ -37,8 +36,7 @@ public:
   explicit ObPersistentLobApator():
     allocator_(lib::ObMemAttr("LobPersist", ObCtxIds::LOB_CTX_ID)),
     table_param_inited_(false),
-    meta_table_param_(nullptr),
-    meta_table_dml_param_(nullptr)
+    meta_table_param_(nullptr)
   {}
 
   virtual ~ObPersistentLobApator();
@@ -57,26 +55,10 @@ public:
     ObLobPieceInfo& info) override;
   virtual int revert_scan_iter(ObLobMetaIterator *iter) override;
   virtual int fetch_lob_id(ObLobAccessParam& param, uint64_t &lob_id) override;
-  // write meta tablet
-  virtual int write_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info) override;
-  // erase meta tablet item
-  virtual int erase_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info) override;
-  // update lob meta tablet item
-  virtual int update_lob_meta(ObLobAccessParam& param, ObLobMetaInfo& old_row, ObLobMetaInfo& new_row) override;
-
-  // write piece tablet
-  int write_lob_piece_tablet(ObLobAccessParam& param, ObLobPieceInfo& in_row) {return OB_NOT_IMPLEMENT; };
-  // erase piece tablet item
-  int erase_lob_piece_tablet(ObLobAccessParam& param, ObLobPieceInfo& in_row) {return OB_NOT_IMPLEMENT; };
-  // update piece tabliet item
-  int update_lob_piece_tablet(ObLobAccessParam& param, ObLobPieceInfo& in_row) {return OB_NOT_IMPLEMENT; };
   static void set_lob_meta_row(
       blocksstable::ObDatumRow& datum_row,
       ObLobMetaInfo& in_row);
 
-  int write_lob_meta(ObLobAccessParam &param, blocksstable::ObDatumRowIterator& row_iter);
-  int erase_lob_meta(ObLobAccessParam &param, blocksstable::ObDatumRowIterator& row_iter);
-  int update_lob_meta(ObLobAccessParam& param, blocksstable::ObDatumRowIterator &row_iter);
 
   int prepare_table_scan_param(
       const ObLobAccessParam &param,
@@ -91,7 +73,6 @@ public:
 
 private:
   int get_meta_table_param(const ObTableParam *&table_param);
-  int get_meta_table_dml_param(const ObTableDMLParam *&table_param);
   // get schema from schema service 
 
   int inner_get_tablet(
@@ -109,19 +90,12 @@ private:
       const common::ObTabletID &lob_meta_tablet_id,
       const common::ObTabletID &lob_piece_tablet_id);
 
-  int prepare_lob_meta_dml(ObLobAccessParam& param);
 
-  int build_lob_meta_table_dml(ObLobAccessParam& param);
 
-  int build_lob_meta_table_dml(
-      ObLobAccessParam& param,
-      ObDMLBaseParam &dml_base_param,
-      ObStoreCtxGuard *store_ctx_guard);
 
 
   int init_table_param();
   int init_meta_column_ids(ObSEArray<uint64_t, 6> &meta_column_ids);
-  int set_dml_seq_no(ObLobAccessParam &param);
 
   int build_common_scan_param(
       const ObLobAccessParam &param,
@@ -140,7 +114,6 @@ private:
   mutable ObSpinLock lock_;
   bool table_param_inited_;
   ObTableParam *meta_table_param_;
-  ObTableDMLParam *meta_table_dml_param_;
 
 private:
   static const uint64_t LOB_EXPIRE_TIME_US = 3 * 1000 * 1000; // 3s

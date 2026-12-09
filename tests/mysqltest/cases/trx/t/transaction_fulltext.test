@@ -1,0 +1,59 @@
+CREATE TABLE tx_fulltext (id INT PRIMARY KEY, body VARCHAR(120), FULLTEXT INDEX ft(body));
+INSERT INTO tx_fulltext VALUES (1,'amber market'),(2,'forest field'),(3,'amber stone');
+
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection writer;
+START TRANSACTION;
+SAVEPOINT before_change;
+UPDATE tx_fulltext SET body='amber lemon fruit' WHERE id=2;
+DELETE FROM tx_fulltext WHERE id=3;
+INSERT INTO tx_fulltext VALUES (4,'amber river');
+SELECT id FROM tx_fulltext WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+
+connection default;
+SELECT id FROM tx_fulltext WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+
+connection writer;
+ROLLBACK TO SAVEPOINT before_change;
+SELECT id FROM tx_fulltext WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+UPDATE tx_fulltext SET body='amber lemon fruit' WHERE id=2;
+DELETE FROM tx_fulltext WHERE id=3;
+COMMIT;
+disconnect writer;
+
+connection default;
+SELECT id FROM tx_fulltext WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+SELECT id FROM tx_fulltext WHERE MATCH(body) AGAINST('forest' IN BOOLEAN MODE) ORDER BY id;
+DROP TABLE tx_fulltext;
+
+CREATE TABLE tx_fulltext_heap (id INT, body VARCHAR(120));
+INSERT INTO tx_fulltext_heap VALUES (1,'amber market'),(2,'forest field'),(3,'amber stone');
+ALTER TABLE tx_fulltext_heap ADD FULLTEXT INDEX ft(body);
+SELECT id FROM tx_fulltext_heap WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+UPDATE tx_fulltext_heap SET body='amber fruit' WHERE id=2;
+DELETE FROM tx_fulltext_heap WHERE id=3;
+SELECT id FROM tx_fulltext_heap WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+DROP INDEX ft ON tx_fulltext_heap;
+CREATE FULLTEXT INDEX ft ON tx_fulltext_heap(body);
+SELECT id FROM tx_fulltext_heap WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+DROP TABLE tx_fulltext_heap;
+
+CREATE TABLE tx_fulltext_key (id INT PRIMARY KEY, body VARCHAR(120));
+INSERT INTO tx_fulltext_key VALUES (1,'amber market'),(2,'forest field'),(3,'amber stone');
+CREATE FULLTEXT INDEX ft ON tx_fulltext_key(body);
+SELECT id FROM tx_fulltext_key WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+UPDATE tx_fulltext_key SET body='amber fruit' WHERE id=2;
+DELETE FROM tx_fulltext_key WHERE id=3;
+SELECT id FROM tx_fulltext_key WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+ALTER TABLE tx_fulltext_key DROP INDEX ft;
+CREATE FULLTEXT INDEX ft ON tx_fulltext_key(body);
+SELECT id FROM tx_fulltext_key WHERE MATCH(body) AGAINST('amber' IN BOOLEAN MODE) ORDER BY id;
+DROP TABLE tx_fulltext_key;
+
+CREATE TABLE tx_fulltext_ik (id INT PRIMARY KEY, body VARCHAR(200));
+INSERT INTO tx_fulltext_ik VALUES (1,'北京 天安门'),(2,'上海 外滩');
+CREATE FULLTEXT INDEX ft ON tx_fulltext_ik(body) WITH PARSER ik;
+SELECT id FROM tx_fulltext_ik WHERE MATCH(body) AGAINST('北京' IN BOOLEAN MODE) ORDER BY id;
+UPDATE tx_fulltext_ik SET body='北京 故宫' WHERE id=2;
+SELECT id FROM tx_fulltext_ik WHERE MATCH(body) AGAINST('北京' IN BOOLEAN MODE) ORDER BY id;
+DROP TABLE tx_fulltext_ik;

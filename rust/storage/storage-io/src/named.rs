@@ -1110,10 +1110,6 @@ impl Drop for PhysicalLease {
     }
 }
 impl NamedOpenedFile {
-    #[cfg(feature = "cxx")]
-    pub(crate) fn check_admission(&self) -> io::Result<()> {
-        self.lease.owner.state.lock().unwrap().check(false)
-    }
     pub fn extent(&self) -> u64 {
         self.lease.extent
     }

@@ -221,7 +221,8 @@ int ObStaticMergeParam::init_sstable_logic_seq()
 }
 
 int ObStaticMergeParam::get_basic_info_from_result(
-   const ObGetMergeTablesResult &get_merge_table_result)
+   const ObGetMergeTablesResult &get_merge_table_result,
+   const ObTablet &tablet)
 {
   int ret = OB_SUCCESS;
 
@@ -238,8 +239,9 @@ int ObStaticMergeParam::get_basic_info_from_result(
 
     if (is_major_or_meta_merge_type(get_merge_type())) {
       // for major or meta, need set create_snapshot as last major/meta sstable
-      create_snapshot_version_ = tables_handle_.get_table(0)->get_snapshot_version();
-      read_base_version_ = tables_handle_.get_table(0)->get_snapshot_version();
+      const auto &base = static_cast<const ObSSTable &>(*tables_handle_.get_table(0));
+      create_snapshot_version_ = base.get_snapshot_version();
+      read_base_version_ = tablet.get_major_data_version(base);
     } else {
       create_snapshot_version_ = 0;
     }
@@ -317,10 +319,7 @@ int ObStaticMergeParam::cal_major_merge_param(
 void ObCtxMergeInfoCollector::prepare(ObBasicTabletMergeCtx &ctx)
 {
   int tmp_ret = OB_SUCCESS;
-  if (nullptr == ctx.merge_dag_
-    || typeid(*ctx.merge_dag_) == typeid(ObTxTableMergeDag)) {
-    // Do not initialize progress for Tx*Table mini merge.
-  } else if (OB_TMP_FAIL(ctx.prepare_merge_progress(merge_progress_))) {
+  if (nullptr != ctx.merge_dag_ && OB_TMP_FAIL(ctx.prepare_merge_progress(merge_progress_))) {
     LOG_WARN_RET(tmp_ret, "failed to init merge progress");
   }
 }
@@ -363,17 +362,6 @@ void ObMergeFilterCtx::collect_filter_statistics(
 {
   lib::ObMutexGuard guard(lock_);
   filter_statistics_.add(input_stat);
-}
-
-void ObBasicTabletMergeCtx::collect_tnode_dml_stat(const ObTransNodeDMLStat tnode_stat)
-{
-  if (OB_LIKELY(1 >= get_concurrent_cnt())) {
-    // serial mini compaction
-    info_collector_.tnode_stat_ = tnode_stat;
-  } else {
-    // parallel mini compaction
-    info_collector_.tnode_stat_.atomic_inc(tnode_stat);
-  }
 }
 
 int ObBasicTabletMergeCtx::prepare_merge_progress(
@@ -431,7 +419,7 @@ int ObBasicTabletMergeCtx::build_ctx(bool &finish_flag)
     }
   } else if (OB_FAIL(try_swap_tablet(get_merge_table_result))) {
     LOG_PRINT_WRAPPER("failed to try swap tablet handle");
-  } else if (OB_FAIL(static_param_.get_basic_info_from_result(get_merge_table_result))) {
+  } else if (OB_FAIL(static_param_.get_basic_info_from_result(get_merge_table_result, *get_tablet()))) {
     LOG_PRINT_WRAPPER("failed to get basic infor from result");
   } else if (FALSE_IT(time_guard_click(ObStorageCompactionTimeGuard::COMPACTION_POLICY))) {
   } else if (OB_FAIL(prepare_schema())) { // get schema(medium info)
@@ -899,6 +887,10 @@ int ObBasicTabletMergeCtx::build_update_table_store_param(
 
   param.sstable_ = sstable;
   param.allow_duplicate_sstable_ = false;
+  if (sstable != nullptr && is_major_or_meta_merge_type(merge_type)
+      && static_param_.schema_->is_user_data_table()) {
+    param.expected_tablet_ = get_tablet();
+  }
 
   if (OB_FAIL(param.init_with_compaction_info(ObCompactionTableStoreParam(
                      get_inner_table_merge_type(),
@@ -966,75 +958,6 @@ int ObBasicTabletMergeCtx::build_index_tree(
   } else if (OB_FAIL(merge_info.prepare_sstable_builder(index_read_info))) {
   } else if (OB_FAIL(merge_info.get_sstable_build_desc().init(static_desc_, *get_schema()))) {
   } else if (OB_FAIL(merge_info.prepare_index_builder())) {
-  }
-  return ret;
-}
-
-int ObBasicTabletMergeCtx::get_schema_info_from_tables(
-  const ObTablesHandleArray &merge_tables_handle,
-  const int64_t column_cnt_in_schema,
-  int64_t &max_column_cnt_in_memtable,
-  int64_t &max_schema_version_in_memtable)
-{
-  int ret = OB_SUCCESS;
-  int64_t max_column_cnt_on_recorder = 0;
-  max_column_cnt_in_memtable = 0;
-  max_schema_version_in_memtable = 0;
-  ObITable *table = nullptr;
-  memtable::ObMemtable *memtable = nullptr;
-  for (int i = merge_tables_handle.get_count() - 1; OB_SUCC(ret) && i >= 0; --i) {
-    if (OB_ISNULL(table = merge_tables_handle.get_table(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(memtable = static_cast<memtable::ObMemtable *>(table))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(memtable->get_schema_info(column_cnt_in_schema,
-        max_schema_version_in_memtable, max_column_cnt_in_memtable))) {
-    }
-  } // end of for
-  if (FAILEDx(tablet_handle_.get_obj()->get_max_column_cnt_on_schema_recorder(max_column_cnt_on_recorder))) {
-  } else {
-    max_column_cnt_in_memtable = MAX(max_column_cnt_in_memtable, max_column_cnt_on_recorder);
-  }
-  return ret;
-}
-
-// TODO(@lixia.yq): input schema_on_tablet is from tablet, if generate new schema from memtable_info, the old one could be freed
-int ObBasicTabletMergeCtx::update_storage_schema_by_memtable(
-  const ObStorageSchema &schema_on_tablet,
-  const ObTablesHandleArray &merge_tables_handle)
-{
-  int ret = OB_SUCCESS;
-  int64_t max_column_cnt_in_memtable = 0;
-  int64_t max_schema_version_in_memtable = 0;
-  int64_t column_cnt_in_schema = 0;
-  bool column_info_simplified = false;
-  if (!is_mini_merge(get_merge_type()) || get_tablet_id().is_ls_inner_tablet()) {
-    // do nothing
-  } else if (OB_FAIL(schema_on_tablet.get_store_column_count(column_cnt_in_schema, true/*full_col*/))) {
-  } else if (OB_FAIL(get_schema_info_from_tables(merge_tables_handle, column_cnt_in_schema,
-      max_column_cnt_in_memtable, max_schema_version_in_memtable))) {
-  } else if (FALSE_IT(column_info_simplified = max_column_cnt_in_memtable > column_cnt_in_schema)) {
-    // can't get new added column info from memtable, need simplify column info
-  } else if (column_info_simplified
-    || max_schema_version_in_memtable > schema_on_tablet.get_schema_version()) {
-    // need alloc new storage schema & set column cnt
-    ObStorageSchema *storage_schema = nullptr;
-    if (OB_FAIL(ObStorageSchemaUtil::alloc_storage_schema(mem_ctx_.get_allocator(), storage_schema))) {
-    } else if (OB_FAIL(storage_schema->init(mem_ctx_.get_allocator(), schema_on_tablet, column_info_simplified))) {
-      ObStorageSchemaUtil::free_storage_schema(mem_ctx_.get_allocator(), storage_schema);
-      storage_schema = nullptr;
-    } else {
-      // only update column cnt by memtable, use schema version on tablet_schema
-      storage_schema->column_cnt_ = MAX(storage_schema->column_cnt_, max_column_cnt_in_memtable);
-      storage_schema->store_column_cnt_ = MAX(column_cnt_in_schema, max_column_cnt_in_memtable);
-      storage_schema->schema_version_ = MAX(max_schema_version_in_memtable, schema_on_tablet.get_schema_version());
-      static_param_.schema_ = storage_schema;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    // ATTENTION! Critical diagnostic log, DO NOT CHANGE!!!
-    FLOG_INFO("get storage schema to merge", "param", get_dag_param(), KPC_(static_param_.schema), K(schema_on_tablet),
-      K(max_column_cnt_in_memtable), K(max_schema_version_in_memtable));
   }
   return ret;
 }

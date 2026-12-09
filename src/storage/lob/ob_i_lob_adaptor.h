@@ -31,9 +31,6 @@ class ObLobMetaIterator;
 // TODO interface define
 class ObILobApator {
 public:
-  virtual int write_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info) = 0;
-  virtual int update_lob_meta(ObLobAccessParam& param, ObLobMetaInfo& old_row, ObLobMetaInfo& new_row) = 0;
-  virtual int erase_lob_meta(ObLobAccessParam &param, ObLobMetaInfo& row_info) = 0;
   virtual int scan_lob_meta(ObLobAccessParam &param, ObLobMetaIterator *&meta_iter) = 0;
   virtual int get_lob_data(ObLobAccessParam &param, uint64_t piece_id, ObLobPieceInfo& info) = 0;
   virtual int revert_scan_iter(ObLobMetaIterator *iter) = 0;

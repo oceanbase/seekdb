@@ -1,4 +1,4 @@
-# Pin the toolchain so the staticlib is built the same way everywhere.
+# Pin the toolchain so the server is built the same way everywhere.
 # An exact version, not a channel: `stable` floats to whatever is newest at
 # install time, so two runners weeks apart would compile the network engine
 # with different compilers. Bump deliberately, in its own reviewed commit.

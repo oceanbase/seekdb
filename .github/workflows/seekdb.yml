@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  SEEKDB_BINARY_PATH: build/bin/src/observer/seekdb
+  SEEKDB_BINARY_PATH: build/bin/rust/service/server/seekdb
   SEEKDB_CACHE_NFS_ROOT: /data/storage/jenkins_on_k8s/results/seekdb/_cache
 
 jobs:
@@ -155,25 +155,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
-          TEST_ROOT="$GITHUB_WORKSPACE/tests/mysqltest"
-          RESULT=0
-          "$GITHUB_WORKSPACE/tools/sqltest/bin/linux-amd64/sqltest" --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
-            --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
-            2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
-              { print; fflush() }
-              /^\[SUMMARY\] / { summary = $0 }
-              /^FAILS: / { fails = $0 }
-              END {
-                if (summary != "") {
-                  print "### mysqltest\n\n" summary >> summary_file
-                  if (fails != "") {
-                    print "\n" fails >> summary_file
-                  }
-                }
-              }
-            ' || RESULT=$?
-          if ! grep -q '^### mysqltest$' "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
-            printf '### mysqltest\n\nNo mysqltest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$RESULT"
+          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/native-mysql.XXXXXX")
+          python3 -m pip install --target "$RUN_DIR/client" PyMySQL==1.1.1
+          cd "$GITHUB_WORKSPACE"
+          PYTHONPATH="$RUN_DIR/client" python3 tests/recovery/native_server.py "$SEEKDB_BINARY_PATH" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

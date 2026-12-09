@@ -28,6 +28,7 @@
 #include "lib/container/ob_array_wrap.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"
+#include "rust/config.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -365,6 +366,8 @@ int write_bootstrap_global_stat()
     {"ddl_epoch", 0},
     {"change_stream_applied_scn", 0},
     {"change_stream_min_dep_lsn", 0},
+    {"change_stream_resume_end_lsn", 0},
+    {"change_stream_resume_schema_version", 0},
   };
   const ObArrayWrap<CoreTableCell> cells(stats, ARRAYSIZEOF(stats));
   return seed_core_table_cells("__all_global_stat", cells);
@@ -377,7 +380,7 @@ int ObBootstrap::create_core_related_partitions()
 
   if (OB_FAIL(check_inner_stat())) {
   } else {
-    ret = with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t) {
+    ret = with_catalog_write_transaction([&](data_plane::ILocalTransaction &tx, int64_t) {
       int ret = OB_SUCCESS;
       ObTableCreator table_creator(SCN::base_scn());
       if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {
@@ -437,7 +440,7 @@ int ObBootstrap::create_sys_table_partitions(const common::ObIArray<share::schem
 #endif
   if (OB_FAIL(check_inner_stat())) {
   } else {
-    ret = with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t) {
+    ret = with_catalog_write_transaction([&](data_plane::ILocalTransaction &tx, int64_t) {
       int ret = OB_SUCCESS;
       ObTableCreator table_creator(SCN::base_scn());
       if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {

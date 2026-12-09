@@ -5,5 +5,4 @@ edition = "2024"
 publish = false
 
 [dependencies]
-cxx = "=1.0.202"
 s2rst = "=0.5.1"

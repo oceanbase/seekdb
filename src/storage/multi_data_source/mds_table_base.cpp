@@ -26,8 +26,6 @@ namespace storage
 namespace mds
 {
 
-TLOCAL(MdsTLocalInfo, TLOCAL_MDS_INFO);
-
 int MdsTableBase::advance_state_to(State new_state) const
 {
   int ret = OB_SUCCESS;

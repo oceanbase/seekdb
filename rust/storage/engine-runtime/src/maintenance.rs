@@ -1,0 +1,457 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
+
+use crate::{Error, Instance};
+
+const RETIRED_METADATA_BATCH: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+const TABLET_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Progress through the applied WAL is local to one maintenance worker.
+#[derive(Default)]
+pub struct Maintenance {
+    observed_lsn: Option<u64>,
+    retired_after: Option<transaction::TabletId>,
+}
+
+#[derive(Debug)]
+pub struct MaintenanceReport {
+    pub recycled_through: u64,
+}
+
+impl Maintenance {
+    pub fn tick(
+        &mut self,
+        instance: &Instance,
+        history_floor: u64,
+    ) -> Result<Option<MaintenanceReport>, Error> {
+        let report = match self.maintain(instance, history_floor) {
+            Err(
+                Error::Wal(wal::Error::ApplyPending)
+                | Error::Transaction(transaction::Error::EffectsPending)
+                | Error::Transaction(transaction::Error::Wal(wal::Error::ApplyPending))
+                | Error::Tablet(tablet_storage::Error::CutoffPending)
+                | Error::Tablet(tablet_storage::Error::DeadlineExpired)
+                | Error::Tablet(tablet_storage::Error::Transaction(transaction::Error::Wal(
+                    wal::Error::ApplyPending,
+                ))),
+            ) => Ok(None),
+            result => result,
+        }?;
+        // A quiet tablet can still hold obsolete physical versions while
+        // commits on other tablets keep the flush path busy.
+        instance
+            .tablets()
+            .compact_next_tablet_history(instance.engine().reader())
+            .map_err(Error::Tablet)?;
+        Ok(report)
+    }
+
+    fn maintain(
+        &mut self,
+        instance: &Instance,
+        history_floor: u64,
+    ) -> Result<Option<MaintenanceReport>, Error> {
+        let engine = instance.engine();
+        let tablets = instance.tablets();
+
+        let eviction = engine.tablets_for_eviction();
+        for tablet in &eviction {
+            tablets
+                .resume_resident_eviction(
+                    engine,
+                    *tablet,
+                    Instant::now() + TABLET_MAINTENANCE_TIMEOUT,
+                )
+                .map_err(Error::Tablet)?;
+        }
+        let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
+        if self.observed_lsn == Some(applied.curr_lsn) {
+            let report = if eviction.is_empty() {
+                None
+            } else {
+                Some(MaintenanceReport {
+                    recycled_through: instance.checkpoint()?,
+                })
+            };
+            self.reclaim_retired(instance)?;
+            return Ok(report);
+        }
+
+        if history_floor != 0 {
+            engine
+                .advance_history_floor(history_floor)
+                .map_err(Error::Transaction)?;
+        }
+        flush_applied_tablets(instance)?;
+
+        // Keep the position from the start of the pass. Writes admitted while
+        // individual roots were published may still need a follow-up flush.
+        let recycled_through = instance.checkpoint()?;
+        self.observed_lsn = Some(applied.curr_lsn);
+        self.reclaim_retired(instance)?;
+        Ok(Some(MaintenanceReport { recycled_through }))
+    }
+
+    fn reclaim_retired(&mut self, instance: &Instance) -> Result<(), Error> {
+        let engine = instance.engine();
+        let retired = engine
+            .next_retired_tablet(self.retired_after)
+            .map_err(Error::Transaction)?;
+        self.retired_after = retired.map(|(tablet, _)| tablet);
+        let Some((tablet, retired_scn)) = retired else {
+            return Ok(());
+        };
+
+        instance.checkpoint.reclaim_retired(
+            engine,
+            instance.tablets(),
+            tablet,
+            retired_scn,
+            RETIRED_METADATA_BATCH,
+        )
+    }
+}
+
+fn flush_applied_tablets(instance: &Instance) -> Result<(), Error> {
+    let engine = instance.engine();
+    let tablets = instance.tablets();
+    for tablet in engine.tablets_for_freeze(0).map_err(Error::Transaction)? {
+        let flush = || {
+            tablets
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + TABLET_MAINTENANCE_TIMEOUT)
+                .result
+        };
+        match flush() {
+            Err(tablet_storage::Error::UnregisteredTablet(_)) => {
+                // A backfill may own private rows before its create effect
+                // installs the root. Never ignore missing committed coverage.
+                let (_, mut committed) = engine
+                    .freeze_committed_tablet(tablet, 0)
+                    .map_err(Error::Transaction)?
+                    .into_rows();
+                if committed
+                    .next()
+                    .transpose()
+                    .map_err(Error::Transaction)?
+                    .is_some()
+                {
+                    flush().map_err(Error::Tablet)?;
+                }
+            }
+            result => {
+                result.map_err(Error::Tablet)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn checkpoint_reopens_after_the_latest_tablet_root_is_torn() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let engine = instance.engine();
+            let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&writer).unwrap();
+            engine
+                .write_statement_batch(
+                    &writer,
+                    &statement,
+                    tablet,
+                    &[Mutation::put(b"key", b"value")],
+                )
+                .unwrap();
+            engine.end_statement(&writer, &statement, false).unwrap();
+            engine.commit(&writer).unwrap();
+            drop(statement);
+            instance
+                .tablets()
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(10))
+                .result
+                .unwrap();
+            assert!(
+                engine
+                    .checkpoint()
+                    .unwrap()
+                    .required_publications()
+                    .iter()
+                    .any(|publication| publication.tablet == tablet)
+            );
+            instance.checkpoint().unwrap();
+            tablet
+        };
+
+        tear_latest_tablet_root(directory.path());
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"value");
+    }
+
+    #[test]
+    fn checkpoint_reopens_an_empty_table_after_the_latest_tablet_root_is_torn() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            assert!(instance.engine().checkpoint().unwrap().required_publications().is_empty());
+            instance.checkpoint().unwrap();
+            tablet
+        };
+
+        tear_latest_tablet_root(directory.path());
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        assert!(reopened.find_table(&snapshot, "events").unwrap().is_some());
+        let engine = reopened.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(&tx, &statement, tablet, &[Mutation::put(b"key", b"new")])
+            .unwrap();
+        engine.end_statement(&tx, &statement, false).unwrap();
+        engine.commit(&tx).unwrap();
+        drop(statement);
+        let snapshot = engine.snapshot(None).unwrap();
+        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"new");
+    }
+
+    fn tear_latest_tablet_root(directory: &std::path::Path) {
+        // Tear the newer of the two on-disk KV superblocks.
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(directory.join("tablet/data"))
+            .unwrap();
+        let mut generation = |offset| {
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            let mut header = [0; 24];
+            file.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..8], b"KVROOT01");
+            u64::from_le_bytes(header[16..].try_into().unwrap())
+        };
+        let latest = if generation(0) > generation(4096) { 0 } else { 4096 };
+        file.seek(SeekFrom::Start(latest)).unwrap();
+        file.write_all(&[0; 8]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+    }
+
+    #[test]
+    fn ongoing_commits_do_not_starve_physical_history_compaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let busy = instance.create_table("incoming", b"schema").unwrap();
+            let engine = instance.engine();
+            let mut maintenance = Maintenance::default();
+            let mut write = |tablet, value| {
+                let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                let statement = engine.begin_statement(&tx).unwrap();
+                engine
+                    .write_statement_batch(
+                        &tx,
+                        &statement,
+                        tablet,
+                        &[Mutation::put(b"key", &[value])],
+                    )
+                    .unwrap();
+                engine.end_statement(&tx, &statement, false).unwrap();
+                let version = engine.commit(&tx).unwrap();
+                maintenance.tick(&instance, version).unwrap();
+            };
+            write(tablet, 1);
+            let old = engine.snapshot(None).unwrap();
+            for value in 2..=5 {
+                write(tablet, value);
+            }
+            let reader = instance.tablets().pin_read(tablet, &old).unwrap();
+            assert_eq!(
+                &*reader.get_many(&[b"key"]).unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .value,
+                &[1]
+            );
+            drop(reader);
+            drop(old);
+            instance
+                .tablets()
+                .resume_resident_eviction(engine, tablet, Instant::now() + Duration::from_secs(10))
+                .unwrap();
+            assert!(!engine.tablets_for_freeze(0).unwrap().contains(&tablet));
+            for value in 6..=9 {
+                write(busy, value);
+            }
+            assert!(
+                instance
+                    .tablets()
+                    .pin(tablet)
+                    .unwrap()
+                    .versions()
+                    .unwrap()
+                    .count()
+                    <= 2
+            );
+            tablet
+        };
+        let instance = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let reader = instance.tablets().pin_read(tablet, &snapshot).unwrap();
+        assert_eq!(
+            &*reader.get_many(&[b"key"]).unwrap()[0]
+                .as_ref()
+                .unwrap()
+                .value,
+            &[5]
+        );
+        assert!(
+            instance
+                .tablets()
+                .pin(tablet)
+                .unwrap()
+                .versions()
+                .unwrap()
+                .count()
+                <= 2
+        );
+    }
+
+    #[test]
+    fn retirement_must_be_in_the_selected_checkpoint_before_physically_reclaiming() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            instance.checkpoint().unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let engine = instance.engine();
+            let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&writer).unwrap();
+            let keys: Vec<_> = (0..=RETIRED_METADATA_BATCH.get()).map(usize::to_be_bytes).collect();
+            let rows: Vec<_> = keys
+                .iter()
+                .map(|key| Mutation::put(key, b"value"))
+                .collect();
+            engine
+                .write_statement_batch(&writer, &statement, tablet, &rows)
+                .unwrap();
+            engine.end_statement(&writer, &statement, false).unwrap();
+            engine.commit(&writer).unwrap();
+            drop(statement);
+            instance
+                .tablets()
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(10))
+                .result
+                .unwrap();
+            instance.drop_table("events").unwrap();
+            engine
+                .advance_history_floor(engine.snapshot(None).unwrap().version())
+                .unwrap();
+            assert!(engine.can_release_tablet(tablet).unwrap());
+
+            // A drop can publish after the maintenance worker chose the
+            // checkpoint, but before it visits the retired roots.
+            Maintenance::default().reclaim_retired(&instance).unwrap();
+            assert!(instance.tablets().pin(tablet).is_ok());
+            tablet
+        };
+
+        let instance = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        assert!(instance.find_table(&snapshot, "events").unwrap().is_none());
+        Maintenance::default().reclaim_retired(&instance).unwrap();
+        assert!(instance.tablets().pin(tablet).is_ok());
+
+        instance.checkpoint().unwrap();
+        Maintenance::default().reclaim_retired(&instance).unwrap();
+        assert!(matches!(
+            instance.tablets().pin(tablet),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+        ));
+        // One bounded pass leaves a tombstone until the last stored row is removed.
+        assert!(matches!(
+            instance.tablets().register(tablet),
+            Err(tablet_storage::Error::StaleRoot)
+        ));
+        drop(snapshot);
+        drop(instance);
+
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        assert!(reopened.find_table(&snapshot, "events").unwrap().is_none());
+        Maintenance::default().reclaim_retired(&reopened).unwrap();
+        assert!(matches!(
+            reopened.tablets().pin(tablet),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+        ));
+    }
+
+    #[test]
+    fn flushes_earlier_commits_while_a_later_wal_group_is_pending() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = Instance::open(directory.path()).unwrap();
+        let tablet = instance.create_table("events", b"schema").unwrap();
+        let engine = instance.engine();
+        let payload = vec![0x42; 1024 * 1024];
+        for key in 0..18_u8 {
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&tx).unwrap();
+            instance
+                .tablets()
+                .insert_batch(
+                    engine,
+                    &tx,
+                    &statement,
+                    tablet.into(),
+                    &[Mutation::insert(&[key], &payload)],
+                )
+                .unwrap();
+            engine.end_statement(&tx, &statement, false).unwrap();
+            engine.commit(&tx).unwrap();
+        }
+        let pending = instance
+            .stream
+            .submit_for_apply(b"held apply", 0)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let cutoff = engine.applied_wal_position(0).unwrap();
+        assert!(cutoff.curr_lsn >= wal::BLOCK_SIZE);
+
+        Maintenance::default().tick(&instance, 0).unwrap();
+        let installed = instance.tablets().pin(tablet).unwrap().coverage().unwrap();
+        assert_eq!(installed.replay_lsn, cutoff.curr_lsn);
+        assert_eq!(installed.through, cutoff.prev_scn);
+        assert_eq!(
+            instance.stream.applied_tail(),
+            Err(wal::Error::ApplyPending)
+        );
+        pending.mark_applied().unwrap();
+    }
+}

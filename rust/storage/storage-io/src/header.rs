@@ -28,7 +28,7 @@ pub(crate) fn check_block_size(block_size: u64) -> Result<(), BlockError> {
     Ok(())
 }
 
-fn raw_crc32c(bytes: &[u8]) -> u64 {
+pub(crate) fn raw_crc32c(bytes: &[u8]) -> u64 {
     let mut crc = 0u32;
     for byte in bytes {
         crc ^= u32::from(*byte);

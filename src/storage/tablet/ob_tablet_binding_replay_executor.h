@@ -35,14 +35,15 @@ public:
   int init(
       mds::BufferCtx &user_ctx,
       const ObTabletBindingMdsUserData &user_data,
-      const share::SCN &scn);
+      const share::SCN &scn,
+      bool committed = false);
 
 protected:
   bool is_replay_update_tablet_status_() const override
   {
      // TODO (jiahua.cjh): binding is pre barrier that doesn't
      // need call ObLS::replay_get_tablet. Consider refactor base execuator interface
-    return true;
+    return !committed_;
   }
 
   int do_replay_(ObTabletHandle &tablet_handle) override;
@@ -56,6 +57,7 @@ private:
   mds::BufferCtx *user_ctx_;
   const ObTabletBindingMdsUserData *user_data_;
   share::SCN scn_;
+  bool committed_;
 };
 
 

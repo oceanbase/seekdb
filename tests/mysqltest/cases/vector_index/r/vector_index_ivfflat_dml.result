@@ -32,13 +32,13 @@ update t1 set c6 = '[1,2,3]' where c1 = 2;
 update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 c3
+2
 6
 7
 8
 9
-2
 10
 100
 drop table t1, t2;
@@ -72,7 +72,7 @@ update t1 set c6 = '[1,2,3]' where c1 = 2;
 update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 c3
 1
 2
@@ -120,10 +120,10 @@ update t1 set c2 = 16 where c1 < 5;
 update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 c3
-2
 1
+2
 99
 100
 drop table t1, t2;
@@ -166,10 +166,10 @@ update t1 set c2 = 16 where c1 < 5;
 update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 c3
-2
 1
+2
 99
 100
 drop table t1, t2;

@@ -929,6 +929,7 @@ int ObConflictChecker::init_das_scan_rtdef()
   das_scan_rtdef_.sql_mode_ = my_session->get_sql_mode();
   das_scan_rtdef_.stmt_allocator_.set_alloc(&das_ref_.get_das_alloc());
   das_scan_rtdef_.scan_allocator_.set_alloc(&das_ref_.get_das_alloc());
+  const bool read_latest = DAS_CTX(eval_ctx_.exec_ctx_).get_local_write() == nullptr;
   ObQueryFlag query_flag(ObQueryFlag::Forward, // scan_order
                          false, // daily_merge
                          false, // optimize
@@ -936,7 +937,7 @@ int ObConflictChecker::init_das_scan_rtdef()
                          false, // full_row
                          false, // index_back
                          false, // query_stat
-                         true // read_latest
+                         read_latest
                         );
   das_scan_rtdef_.scan_flag_.flag_ = query_flag.flag_;
   int64_t schema_version = task_exec_ctx.get_query_begin_schema_version();
@@ -996,9 +997,10 @@ int ObConflictChecker::init_attach_scan_rtdef(const ObDASBaseCtDef *attach_ctdef
       attach_scan_rtdef->sql_mode_ = my_session->get_sql_mode();
       attach_scan_rtdef->stmt_allocator_.set_alloc(&das_ref_.get_das_alloc());
       attach_scan_rtdef->scan_allocator_.set_alloc(&das_ref_.get_das_alloc());
+      const bool read_latest = DAS_CTX(ctx).get_local_write() == nullptr;
       ObQueryFlag query_flag(ObQueryFlag::Forward/*scan_order*/, false/*daily_merge*/, false/*optimize*/,
                             false/*sys scan*/, false/*full_row*/, false/*index_back*/, false/*query_stat*/,
-                            true/*read_latest*/);
+                            read_latest);
       attach_scan_rtdef->scan_flag_.flag_ = query_flag.flag_;
       attach_scan_rtdef->runtime_schema_version_ = task_exec_ctx.get_query_begin_schema_version();
       attach_scan_rtdef->eval_ctx_ = &eval_ctx_;

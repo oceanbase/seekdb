@@ -1,0 +1,17 @@
+create table t_bm25_document_length (id int primary key, document varchar(512), fulltext index ft(document));
+insert into t_bm25_document_length values (1, 'zebra elm iris violet sage'), (2, 'zebra zebra iris violet sage');
+select id, round(match(document) against ('zebra'), 4) as score from t_bm25_document_length where match(document) against ('zebra') order by id;
+id	score
+1	0.3143
+2	0.4000
+update t_bm25_document_length set document = 'zebra zebra elm elm iris iris violet violet sage sage alder alder ash ash' where id = 2;
+insert into t_bm25_document_length values (3, repeat('birch ', 40));
+select id from t_bm25_document_length where match(document) against ('zebra') order by match(document) against ('zebra') desc, id;
+id
+1
+2
+select id from t_bm25_document_length where match(document) against ('zebra') order by match(document) against ('zebra') desc, id;
+id
+2
+1
+drop table t_bm25_document_length;

@@ -12,15 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Platform-independent binary64 math layer.
-//!
-//! Every platform links the same pinned pure-Rust `libm` implementation, so a
-//! value computed on Linux, macOS, and Windows is bit-identical.  The C++
-//! `ob_math_compat` layer must be the only caller of the bridge; SQL and geo
-//! code must not call the platform libm directly when the result is
-//! observable.
+//! Platform-independent binary64 math backed by the pinned portable libm.
 
-mod bridge;
+pub use libm::{
+    acos, acosh, asin, asinh, atan, atan2, atanh, cbrt, cos, cosh, exp, exp2, expm1, hypot,
+    log, log10, log1p, log2, pow, sin, sinh, tan, tanh,
+};
 
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,49 @@
+CREATE TABLE double_order(id INT PRIMARY KEY, v DOUBLE(30,4), KEY ix(v));
+INSERT INTO double_order VALUES (1,1.0625),(2,1.0626),(3,-1.0625);
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+id
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+id
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v = 1.06255 ORDER BY id;
+id
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06255 ORDER BY id;
+id
+SELECT id FROM double_order IGNORE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+id
+2
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+id
+2
+CREATE TABLE double_primary(v DOUBLE(30,4) PRIMARY KEY, payload INT);
+INSERT INTO double_primary VALUES (-1.0625,1),(-0.0,2),(1.0625,3),(1.0626,4);
+CREATE TABLE double_primary_rounding(v DOUBLE(63,5) PRIMARY KEY, payload INT);
+INSERT INTO double_primary_rounding VALUES (2.65940,1),(2.65941,2);
+SELECT payload FROM double_primary_rounding WHERE v = 2.65940;
+payload
+1
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v = 1.06251 ORDER BY id;
+id
+SELECT id FROM double_order FORCE INDEX(ix) WHERE v > 1.06251 ORDER BY id;
+id
+2
+SELECT payload FROM double_primary WHERE v BETWEEN -1.0625 AND 1.06255 ORDER BY v;
+payload
+1
+2
+3
+SELECT payload FROM double_primary WHERE v = 1.0625;
+payload
+3
+SELECT payload FROM double_primary_rounding WHERE v = 2.65940;
+payload
+1
+SELECT payload FROM double_primary_rounding WHERE v >= 2.65940 ORDER BY v;
+payload
+1
+2
+SELECT payload FROM double_primary_rounding WHERE v < 2.65940;
+payload
+SELECT payload FROM double_primary_rounding WHERE v > 2.6594001 ORDER BY v;
+payload
+2
+DROP TABLE double_primary,double_order,double_primary_rounding;

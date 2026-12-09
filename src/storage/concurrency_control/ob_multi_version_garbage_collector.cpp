@@ -20,9 +20,9 @@
 #include "rust/transactions.h"
 #include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
-#include "storage/tx/ob_trans_service.h"
-#include "storage/tx/ob_ts_mgr.h"
-#include "storage/tx/ob_weak_read_util.h"
+#include "storage/tx_storage/ob_ls_service.h"
+#include "storage/ls/ob_ts_mgr.h"
+#include "storage/concurrency_control/ob_weak_read_util.h"
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
@@ -323,14 +323,11 @@ int ObMultiVersionGarbageCollector::study_min_unallocated_WRS(
   const int64_t max_read_stale_time =
     transaction::ObWeakReadUtil::max_stale_time_for_weak_consistency();
 
-  transaction::ObTransService *trans_service =
-      ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-  if (OB_ISNULL(trans_service)) {
+  auto *service = share::server_service<storage::ObLSService>();
+  if (OB_ISNULL(service)) {
     ret = OB_NOT_INIT;
-    MVCC_LOG(WARN, "transaction service is nullptr", K(ret));
-  } else if (OB_FAIL(trans_service->get_weak_read_snapshot_version(
-                -1, // system variable : max read stale time for user
-                min_unallocated_WRS))) {
+    MVCC_LOG(WARN, "LS service is nullptr", K(ret));
+  } else if (OB_FAIL(service->get_weak_read_snapshot_version(-1, min_unallocated_WRS))) {
     MVCC_LOG(WARN, "fail to get weak read snapshot", K(ret));
     if (OB_REPLICA_NOT_READABLE == ret) {
       // The global weak read service cannot provide services in some cases(for
@@ -349,18 +346,8 @@ int ObMultiVersionGarbageCollector::study_min_unallocated_WRS(
 int ObMultiVersionGarbageCollector::study_max_committed_txn_version(
   share::SCN &max_committed_txn_version)
 {
-  int ret = OB_SUCCESS;
-
-  transaction::ObTransService *trans_service =
-      ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-  if (OB_ISNULL(trans_service)) {
-    ret = OB_NOT_INIT;
-    MVCC_LOG(WARN, "transaction service is nullptr", K(ret));
-  } else {
-    max_committed_txn_version =
-        trans_service->get_tx_version_mgr().get_max_commit_ts(false /*elr*/);
-  }
-
+  auto *service = share::server_service<storage::ObLSService>();
+  int ret = service == nullptr ? OB_NOT_INIT : service->get_transaction_snapshot_version(max_committed_txn_version);
   if (OB_SUCC(ret) && max_committed_txn_version.is_base_scn()) {
     // if the max committed txn version is base_scn(not updated by any txns and
     // async loop worker), we need ignore it and retry the next time

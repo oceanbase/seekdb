@@ -16,8 +16,6 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_px_sqc_proxy.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "sql/dtl/ob_dtl_channel_group.h"
 #include "sql/engine/px/ob_sqc_ctx.h"
 #include "sql/engine/px/ob_px_util.h"
@@ -351,22 +349,6 @@ int ObPxSQCProxy::report(int end_ret) const
     sqc_ssstore_row_read_count += task.get_ssstore_read_row_count();
     finish_msg.dml_row_info_.add_px_dml_row_info(task.dml_row_info_);
     finish_msg.temp_table_id_ = task.temp_table_id_;
-    if (OB_NOT_NULL(session)) {
-      transaction::ObTxDesc *&sqc_tx_desc = session->get_tx_desc();
-      transaction::ObTxDesc *&task_tx_desc = tasks.at(i).get_tx_desc();
-      transaction::ObTxExecResult &task_tx_result = tasks.at(i).get_tx_result();
-      if (OB_NOT_NULL(task_tx_desc)) {
-        if (OB_NOT_NULL(sqc_tx_desc)) {
-          OZ(data_plane::query_transaction_service()->merge_tx_state(*sqc_tx_desc, *task_tx_desc));
-          OZ(finish_msg.get_trans_result().merge_result(task_tx_result));
-          OZ(data_plane::query_transaction_service()->release_tx(*task_tx_desc));
-        } else {
-          sql::ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
-          sqc_tx_desc = task_tx_desc;
-        }
-        task_tx_desc = NULL;
-      }
-    }
     if (0 == i) {
       OZ(finish_msg.fb_info_.assign(tasks.at(i).fb_info_));
     } else {
@@ -385,23 +367,20 @@ int ObPxSQCProxy::report(int end_ret) const
   finish_msg.sqc_id_ = sqc.get_sqc_id();
   finish_msg.dfo_id_ = sqc.get_dfo_id();
   finish_msg.rc_ = sqc_ret;
-  // If session is null, rc will not be SUCCESS, it's fine not to set trans_result
-  if (OB_NOT_NULL(session) && OB_NOT_NULL(session->get_tx_desc())) {
-    // overwrite ret
-    if (OB_FAIL(data_plane::query_transaction_service()
-                ->get_tx_exec_result(*session->get_tx_desc(),
-                                     finish_msg.get_trans_result()))) {
-      LOG_WARN("fail get tx result", K(ret),
-               "msg_trans_result", finish_msg.get_trans_result(),
-               "tx_desc", data_plane::ObTxDescLogView(session->get_tx_desc()));
-      finish_msg.rc_ = (OB_SUCCESS != sqc_ret) ? sqc_ret : ret;
-    } else {
-      LOG_TRACE("report trans_result",
-                "msg_trans_result", finish_msg.get_trans_result(),
-                "tx_desc", data_plane::ObTxDescLogView(session->get_tx_desc()));
+#ifdef ERRSIM
+  if (OB_SUCC(ret)) {
+    int64_t query_timeout = 0;
+    session->get_query_timeout(query_timeout);
+    int ecode = EVENT_CALL(EventTable::EN_PX_SQC_NOT_REPORT_TO_QC, query_timeout);
+    if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
+      static bool errsim = false;
+      errsim = !errsim;
+      if (errsim) {
+        return OB_SUCCESS;
+      }
     }
   }
-
+#endif
 
   ObDtlChannel *ch = sqc.get_sqc_channel();
   // overwrite ret

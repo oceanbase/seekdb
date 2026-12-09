@@ -764,11 +764,11 @@ struct ObMemLobCommon
 struct ObMemLobExternFlags
 {
   ObMemLobExternFlags() :
-    has_tx_info_(0), has_location_info_(1), has_read_snapshot_(1), read_latest_(0), reserved_(0)
+    has_tx_info_(0), has_location_info_(1), has_read_snapshot_(1), read_latest_(0), has_local_read_scope_(0), reserved_(0)
   {}
 
   ObMemLobExternFlags(bool enable) :
-    has_tx_info_(0), has_location_info_(enable), has_read_snapshot_(enable), read_latest_(0), reserved_(0)
+    has_tx_info_(0), has_location_info_(enable), has_read_snapshot_(enable), read_latest_(0), has_local_read_scope_(0), reserved_(0)
   {} 
 
   ObMemLobExternFlags(const ObMemLobExternFlags &flags) { *this = flags; }
@@ -789,7 +789,8 @@ struct ObMemLobExternFlags
   uint16_t has_location_info_ : 1; // Tablet identity and collation metadata are present.
   uint16_t has_read_snapshot_ : 1; // Indicate whether has ObTxReadSnapshot
   uint16_t read_latest_ : 1; // Preserve the scan's read-latest mode for out-of-row LOB reads.
-  uint16_t reserved_ : 12;
+  uint16_t has_local_read_scope_ : 1; // Snapshot bytes identify the owning query LOB context.
+  uint16_t reserved_ : 11;
 };
 
 // Memory Locator V2, Extern Header:

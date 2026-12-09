@@ -19,7 +19,6 @@
 //! Entity expansion, XML newline and attribute normalization, fragment rules,
 //! and recover/syntax options live here rather than in the C++ adapter.
 
-mod bridge;
 mod name;
 
 use quick_xml::escape::unescape;

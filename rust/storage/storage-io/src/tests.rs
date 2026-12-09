@@ -657,6 +657,7 @@ fn partial_creation_extension_is_closed_then_removed() {
     let directory = Directory::new();
     let result = UnmarkedBlockFile::open_with(
         &directory.path(),
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 3),
@@ -699,6 +700,7 @@ fn failed_creation_cleanup_preserves_both_errors_and_partial_file() {
         let cleanup_message = cleanup.to_string();
         let result = UnmarkedBlockFile::open_with(
             &directory.path(),
+            true,
             BlockConfig {
                 block_size: BLOCK,
                 initial_size: crate::FileSize::Bytes(BLOCK * 3),
@@ -772,6 +774,7 @@ fn opening_valid_existing_file_never_extends_or_removes_it() {
     let before = fs::read(directory.path()).unwrap();
     let reopened = UnmarkedBlockFile::open_with(
         &directory.path(),
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 99),
@@ -1002,6 +1005,7 @@ fn substituted_entry_is_never_removed_after_creation_failure() {
     let moved = path.with_extension("created");
     let error = UnmarkedBlockFile::open_with(
         &path,
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 3),
@@ -1242,6 +1246,115 @@ fn failed_group_hold_does_not_keep_earlier_blocks() {
     assert!(matches!(owner.hold(&[data_member(first), data_member(later)]), Err(BlockError::NotAllocated(2))));
     drop(writer);
     assert_eq!(indices(&owner.allocate_many(2).unwrap()), [2, 1]);
+}
+
+#[test]
+fn immutable_object_reads_across_blocks_and_survives_reopen() {
+    let directory = Directory::new();
+    let block_size = 2 * 1024 * 1024;
+    let capacity = block_size * 10;
+    let open = || {
+        UnmarkedBlockFile::open(
+            &directory.path(),
+            BlockConfig {
+                block_size,
+                initial_size: FileSize::Bytes(capacity),
+                direct_io: false,
+                punch_holes: false,
+            },
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+        )
+        .unwrap()
+    };
+    let file = open().finish_marking().unwrap();
+    let payload: Vec<_> = (0..16 * 1024 * 1024)
+        .map(|offset| (offset % 251) as u8)
+        .collect();
+    let mut writer = BlockObjectWriter::new(
+        &file,
+        GrowthPolicy {
+            max_bytes: capacity,
+            next_bytes: 0,
+        },
+        SpaceBudget::default(),
+        BlockKind::Data,
+    )
+    .unwrap();
+    for chunk in payload.chunks(1009) {
+        writer.append(chunk).unwrap();
+    }
+    let object = writer.finish().unwrap();
+    let reference = object.reference();
+    assert_eq!(reference.length.get(), payload.len() as u64);
+    object.set_published(true);
+    assert!(file.snapshot().published_data_blocks > 1);
+    drop(object);
+    drop(file);
+
+    let mut recovery = open();
+    let object = recovery.recover_object(reference, BlockKind::Data).unwrap();
+    let file = recovery.finish_marking().unwrap();
+    let reader = object.clone();
+    drop(object);
+    while file.allocate().is_ok() {}
+    let start = block_size as usize - 512;
+    let mut range = vec![0; block_size as usize * 2];
+    reader.read_at(start as u64, &mut range).unwrap();
+    assert_eq!(range, payload[start..start + range.len()]);
+    assert!(reader.read_at(payload.len() as u64, &mut [0]).is_err());
+    drop(reader);
+    assert!(file.allocate().is_ok());
+}
+
+#[test]
+fn corrupt_object_blocks_prevent_recovery_from_enabling_allocation() {
+    let directory = Directory::new();
+    let file = directory.open(4, false).finish_marking().unwrap();
+    let mut writer = BlockObjectWriter::new(
+        &file,
+        growth_policy(4),
+        SpaceBudget::default(),
+        BlockKind::Data,
+    )
+    .unwrap();
+    writer.append(&vec![0xba; BLOCK as usize]).unwrap();
+    let reference = writer.finish().unwrap().reference();
+    drop(file);
+    let bytes = OpenOptions::new().write(true).open(directory.path()).unwrap();
+    file_io::write_all_at(&bytes, &[0x43], reference.first.index() * BLOCK + 512).unwrap();
+    bytes.sync_all().unwrap();
+    drop(bytes);
+
+    let mut recovery = directory.open(4, false);
+    assert!(matches!(
+        recovery.recover_object(reference, BlockKind::Data),
+        Err(BlockError::ChecksumMismatch)
+    ));
+    assert!(matches!(
+        recovery.finish_marking(),
+        Err(BlockError::MarkingAborted)
+    ));
+}
+
+#[test]
+fn exhausted_object_writer_cannot_publish_a_partial_stream() {
+    let directory = Directory::new();
+    let file = directory.open(2, false).finish_marking().unwrap();
+    let mut writer = BlockObjectWriter::new(
+        &file,
+        growth_policy(2),
+        SpaceBudget::default(),
+        BlockKind::Data,
+    )
+    .unwrap();
+    assert!(matches!(
+        writer.append(&vec![0; BLOCK as usize]),
+        Err(BlockError::Exhausted)
+    ));
+    assert!(writer.finish().is_err());
+    assert!(file.allocate().is_ok());
 }
 
 #[test]

@@ -75,7 +75,7 @@ cpio, m4 and the normal SeekDB build prerequisites:
   # Edit work/gcc-12.4.0/libquadmath as desired, then:
   python3 rebuild.py library --jobs 16
   python3 rebuild.py engine --jobs 16
-  work/seekdb/build/bin/src/observer/seekdb --version
+  test -x work/seekdb/build/bin/rust/service/server/seekdb
 
 The library step builds a replacement static libquadmath from the supplied
 source. CC and CFLAGS can select a suitable C compiler and compiler flags.
@@ -219,7 +219,7 @@ def engine(root, jobs, options):
     manifest = json.loads((root / "manifest.json").read_text())
     configs = ["--config=" + value for value in manifest["relink"]["build_config"].split(",") if value]
     subprocess.run([sys.executable, "build.py", "build", "--lockfile_mode=error",
-                    "-j" + str(jobs), *configs, *options, "//src/observer:seekdb"], cwd=source, check=True)
+                    "-j" + str(jobs), *configs, *options, "//:seekdb"], cwd=source, check=True)
 
 
 def main():

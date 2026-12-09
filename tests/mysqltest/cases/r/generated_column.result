@@ -57,7 +57,7 @@ Outputs & filters:
       table_columns([{t1: ({t1: (t1.c1, t1.c2, t1.c3)})}]),
       update([t1.c1=column_conv(VARCHAR,utf8mb4_general_ci,length:10,NOT NULL,'ab')], [t1.c2=column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,column_conv(VARCHAR,
       utf8mb4_general_ci,length:8,NULL,substr(column_conv(VARCHAR,utf8mb4_general_ci,length:10,NOT NULL,'ab'), 2)))])
-  1 - output([t1.c1], [column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,substr(t1.c1, 2))], [t1.c3]), filter([column_conv(VARCHAR,utf8mb4_general_ci,
+  1 - output([t1.c1], [column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,substr(t1.c1, 2))], [t1.c3], [PARTITION_ID]), filter([column_conv(VARCHAR,utf8mb4_general_ci,
       length:8,NULL,substr(t1.c1, 2)) = 'bcde']), rowset=16
       access([t1.c1], [t1.c3]), partitions(p4)
       is_index_back=false, is_global_index=false, filter_before_indexback[false], 
@@ -79,7 +79,7 @@ Outputs & filters:
       table_columns([{t1: ({t1: (t1.c1, t1.c2, t1.c3)})}]),
       update([t1.c1=column_conv(VARCHAR,utf8mb4_general_ci,length:10,NOT NULL,'abcde')], [t1.c2=column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,column_conv(VARCHAR,
       utf8mb4_general_ci,length:8,NULL,substr(column_conv(VARCHAR,utf8mb4_general_ci,length:10,NOT NULL,'abcde'), 2)))])
-  1 - output([t1.c1], [column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,substr(t1.c1, 2))], [t1.c3]), filter([column_conv(VARCHAR,utf8mb4_general_ci,
+  1 - output([t1.c1], [column_conv(VARCHAR,utf8mb4_general_ci,length:8,NULL,substr(t1.c1, 2))], [t1.c3], [PARTITION_ID]), filter([column_conv(VARCHAR,utf8mb4_general_ci,
       length:8,NULL,substr(t1.c1, 2)) = 'bcde']), rowset=16
       access([t1.c1], [t1.c3]), partitions(p4)
       is_index_back=false, is_global_index=false, filter_before_indexback[false], 

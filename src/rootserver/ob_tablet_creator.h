@@ -121,12 +121,13 @@ const static int64_t BATCH_ARG_SIZE = 1024 * 1024;  // 1M
 
   using RegisterMds = std::function<int(transaction::ObTxDataSourceType, const char *, int64_t)>;
 
-  explicit ObTabletCreator(const share::SCN &major_frozen_scn)
+  explicit ObTabletCreator(const share::SCN &major_frozen_scn, const bool rebuild_rows = false)
                 : major_frozen_scn_(major_frozen_scn),
                   allocator_("TbtCret"),
                   single_batch_arg_(NULL),
                   need_check_tablet_cnt_(false),
-                  inited_(false) {}
+                  inited_(false),
+                  rebuild_rows_(rebuild_rows) {}
   
   virtual ~ObTabletCreator();
   int init(const bool need_check_tablet_cnt);
@@ -139,6 +140,7 @@ private:
   ObBatchCreateTabletHelper *single_batch_arg_;
   bool need_check_tablet_cnt_;
   bool inited_;
+  const bool rebuild_rows_;
 };
 }
 }

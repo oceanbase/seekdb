@@ -897,10 +897,11 @@ private:
   static int build_pkey_random_ch_mn_map(ObDfo &parent, ObDfo &child);
 
   // for child with ObPQDistributeMethod::Type::PARTITION_HASH or PARTITION_RANGE
-  static int build_pkey_affinitized_ch_mn_map(ObDfo &parent, ObDfo &child);
+  static int build_pkey_affinitized_ch_mn_map(ObDfo &parent, ObDfo &child, bool single_task_per_tablet);
   static int build_affinitized_partition_map_by_sqcs(common::ObIArray<ObPxSqcMeta> &sqcs,
                                                      ObDfo &child,
-                                                     ObPxPartChMapArray &map);
+                                                     ObPxPartChMapArray &map,
+                                                     bool single_task_per_tablet);
 
 private:
   static int build_partition_map_by_sqcs(common::ObIArray<ObPxSqcMeta> &sqcs,

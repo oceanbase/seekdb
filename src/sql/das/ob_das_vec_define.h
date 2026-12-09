@@ -83,6 +83,8 @@ public:
       can_extract_range_(false),
       block_max_spec_(alloc),
       relevance_col_cnt_(0),
+      candidate_filters_(alloc),
+      candidate_filter_calcs_(alloc),
       is_hybrid_(false),
       use_rowkey_vid_tbl_(false),
       skip_delta_buffer_(false) {}
@@ -189,6 +191,8 @@ public:
   bool can_extract_range_;
   ObSPIVBlockMaxSpec block_max_spec_;
   int64_t relevance_col_cnt_;
+  ExprFixedArray candidate_filters_;
+  ExprFixedArray candidate_filter_calcs_;
   bool is_hybrid_;
   bool use_rowkey_vid_tbl_;
   bool skip_delta_buffer_;  // true: HNSW + heap table + sync_mode=async, skip delta_buffer in scan

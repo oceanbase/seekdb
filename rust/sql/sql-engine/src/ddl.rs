@@ -25,6 +25,7 @@ pub enum DdlStatement<'sql> {
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
+    DropDatabase { name: &'sql [u8], if_exists: bool },
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
@@ -82,6 +83,10 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             }
             DdlStatement::CreateDatabase { name, if_not_exists }
         }
+        NodeKind::DropDatabase => {
+            let syntax = node.drop_database().ok_or(StatementError::Unsupported)?;
+            DdlStatement::DropDatabase { name: syntax.name, if_exists: syntax.if_exists }
+        }
         _ => return Ok(None),
     };
     Ok(Some(ddl))
@@ -107,9 +112,13 @@ pub struct InlineIndex {
 impl CreateTable<'_> {
     /// Bind column and inline index declarations after the caller authorizes the target.
     pub fn bind_elements<E>(&self) -> Result<CreateTableElements, StatementError<E>> {
+        self.bind_elements_for_storage(false)
+    }
+
+    pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_column_elements(columns).map_err(|error| match error {
+        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;

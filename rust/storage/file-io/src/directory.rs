@@ -276,72 +276,12 @@ impl Directory {
 #[derive(Debug)]
 pub struct Entry {
     name: OsString,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub(crate) record: Record,
 }
 
 impl Entry {
     pub fn file_name(&self) -> OsString {
         self.name.clone()
     }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Record {
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub inode: u64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub offset: i64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub seek_offset: u64,
-    #[cfg_attr(
-        not(all(unix, feature = "cxx")),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub record_length: u16,
-    #[cfg_attr(
-        not(all(unix, feature = "cxx")),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub name_length: u64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
-    pub raw_type: u32,
 }
 
 /// A pull iterator. EOF and errors are terminal, and EOF reports a failed stream close.

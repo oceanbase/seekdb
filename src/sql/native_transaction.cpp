@@ -26,12 +26,8 @@
 #include "data_plane/access/ob_tablet_scan.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "data_plane/blocksstable/ob_datum_row_iterator.h"
-#include "data_plane/ob_i_dml_service.h"
-#include "data_plane/ob_i_write_context_service.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
-#include "data_plane/transaction/ob_tx_options.h"
-#include "data_plane/tablelock/ob_table_lock.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "lib/time/ob_time_utility.h"
 #include "lib/allocator/page_arena.h"
 #include "share/rc/ob_server_runtime.h"
@@ -249,7 +245,7 @@ int add_primary_range(storage::ObTableScanParam &scan, ObObj *bounds,
   return OB_SUCC(ret) ? scan.key_ranges_.push_back(range) : ret;
 }
 
-int start_snapshot_scan(const ObTxReadSnapshot &snapshot, const ObTransID &tx, int64_t seq, int64_t deadline, uint64_t table_id, uint64_t tablet_id,
+int start_snapshot_scan(const ObTxReadSnapshot &snapshot, int64_t deadline, uint64_t table_id, uint64_t tablet_id,
     int64_t catalog_version, int64_t table_version, ObIAllocator &arena, const ObTableParam &table_param,
     storage::ObTableScanParam &scan, ObITabletScan *&service, ObNewRowIterator *&iterator)
 {
@@ -266,8 +262,8 @@ int start_snapshot_scan(const ObTxReadSnapshot &snapshot, const ObTransID &tx, i
   scan.scan_allocator_ = &arena;
   scan.table_param_ = &table_param;
   scan.reserved_cell_count_ = scan.column_ids_.count();
-  scan.tx_id_ = tx;
-  scan.tx_seq_base_ = seq;
+  scan.tx_id_ = snapshot.tx_id();
+  scan.tx_seq_base_ = snapshot.tx_seq().cast_to_int();
   const int ret = scan.snapshot_.assign(snapshot);
   return OB_SUCCESS == ret ? service->table_scan(scan, iterator) : ret;
 }
@@ -276,8 +272,7 @@ int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint
     int64_t catalog_version, int64_t table_version, ObIAllocator &arena, const ObTableParam &table_param,
     storage::ObTableScanParam &scan, ObITabletScan *&service, ObNewRowIterator *&iterator)
 {
-  return start_snapshot_scan(statement.snapshot(), tx_desc_id(&statement.descriptor()),
-      tx_desc_seq_base(&statement.descriptor()), statement.deadline_micros(), table_id, tablet_id,
+  return start_snapshot_scan(statement.snapshot(), statement.deadline_micros(), table_id, tablet_id,
       catalog_version, table_version, arena, table_param, scan, service, iterator);
 }
 
@@ -355,6 +350,29 @@ int32_t update_native_point(table_access::EngineStatement &statement, uint64_t t
       std::move(before));
 }
 
+static int write_local_row(table_access::EngineStatement &statement, LocalWriteMode mode,
+    const ObTabletID &tablet, const ObDmlTablePlan &plan, int64_t key_count,
+    ObDatumRow &row, const ObDatumRow *before = nullptr,
+    const ObIArray<uint64_t> *updated_columns = nullptr, bool creating_index = false)
+{
+  auto *writer = statement.writer();
+  if (writer == nullptr) {
+    return OB_NOT_SUPPORTED;
+  }
+  auto schema = LocalWriteSchema::from(plan.get_data_table());
+  schema.updated_column_ids = updated_columns;
+  schema.allow_update_patch = !schema.dml_table.is_storage_index_table();
+  schema.creating_index = creating_index;
+  const bool insert = mode == LocalWriteMode::INSERT;
+  row.row_flag_.set_flag(insert ? ObDmlFlag::DF_INSERT
+      : mode == LocalWriteMode::UPDATE ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_DELETE);
+  int64_t affected = 0;
+  const int ret = writer->write_rows(mode, tablet, schema, statement.snapshot(), statement.deadline_micros(),
+      plan.get_col_descs(), key_count, &row, 1, before, -1, nullptr,
+      insert ? &affected : nullptr, insert ? nullptr : &affected);
+  return ret == OB_SUCCESS && affected != 1 ? OB_ERR_UNEXPECTED : ret;
+}
+
 int PointAccess::write(uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
@@ -366,24 +384,17 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
   ObTableParam projection(arena);
   ObSEArray<uint64_t, 2> columns;
   ObDmlTablePlan plan(arena, updating);
-  ObWriteContext write_context;
-  ObDmlExecution execution;
   ObDatumRow row;
   ObDatumRow before;
   ObSEArray<uint64_t, 1> updated_columns;
-  concurrent_control::ObWriteFlag write_flag;
-  auto *write_service = share::server_service<ObIWriteContextService>();
-  auto *dml = share::server_service<ObIDmlService>();
-  if (nullptr == write_service || nullptr == dml) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(check_bound_key(layout, key))) {
+  if (OB_FAIL(check_bound_key(layout, key))) {
   } else if (updating) {
     if (OB_FAIL(before.init(arena, 2))) {
     } else if (OB_FAIL(before.deep_copy(*existing->state_->row, arena))) {
     } else if (OB_FAIL(updated_columns.push_back(layout.columns[1].id))) {
     }
   }
-  // Keep only the copied before-image when opening the write context.
+  // The write uses the copied before image after the lookup is released.
   existing.reset();
   if (OB_FAIL(ret)) {
   } else if (!has_payload && !layout.columns[1].nullable_for_write) {
@@ -394,38 +405,17 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
   } else if (OB_FAIL(plan.build_bound_table(table_id, table_version, catalog_version,
       projection.get_read_info(), columns))) {
   } else if (OB_FAIL(row.init(arena, 2))) {
-  } else if (OB_FAIL(write_service->acquire_write_context(statement_.deadline_micros(), statement_.descriptor(),
-          statement_.snapshot(), 0, write_flag, write_context))) {
   } else {
-    ObDmlWriteSpec spec;
-    spec.timeout_ = statement_.deadline_micros();
-    spec.schema_version_ = table_version;
-    if (OB_FAIL(dml->prepare_execution(spec, plan, statement_.snapshot(), arena,
-            write_context, write_flag, execution))) {
+    row.storage_datums_[0].set_int(key);
+    if (!has_payload) {
+      row.storage_datums_[1].set_null();
     } else {
-      row.row_flag_.set_flag(updating ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
-      row.storage_datums_[0].set_int(key);
-      if (!has_payload) {
-        row.storage_datums_[1].set_null();
-      } else {
-        const auto *data = payload.empty() ? &EMPTY_PAYLOAD : payload.data();
-        row.storage_datums_[1].set_string(reinterpret_cast<const char *>(data), payload.size());
-      }
-      int64_t affected = 0;
-      statement_.mark_storage_written();
-      if (updating) {
-        DatumRowUpdatePair rows(before, row);
-        ret = dml->update_rows(ObTabletID(tablet_id), statement_.descriptor(),
-            execution, columns, updated_columns, &rows, affected);
-      } else {
-        ObSingleDatumRowIteratorWrapper rows(&row);
-        ret = dml->insert_rows(ObTabletID(tablet_id), statement_.descriptor(),
-            execution, columns, &rows, affected);
-      }
-      if (OB_SUCC(ret) && affected != 1) {
-        ret = OB_ERR_UNEXPECTED;
-      }
+      const auto *data = payload.empty() ? &EMPTY_PAYLOAD : payload.data();
+      row.storage_datums_[1].set_string(reinterpret_cast<const char *>(data), payload.size());
     }
+    ret = write_local_row(statement_, updating ? LocalWriteMode::UPDATE : LocalWriteMode::INSERT,
+        ObTabletID(tablet_id), plan, layout.key_columns, row, updating ? &before : nullptr,
+        updating ? &updated_columns : nullptr);
   }
   return ret;
 }
@@ -438,8 +428,6 @@ NativeScanRow::NativeScanRow(std::unique_ptr<State> state) noexcept
 struct ScanSnapshot::State
 {
   ObTxReadSnapshot snapshot;
-  ObTransID tx;
-  int64_t seq;
   int64_t deadline;
 };
 
@@ -458,8 +446,6 @@ std::unique_ptr<ScanSnapshot> capture_scan_snapshot(
   if (code != OB_SUCCESS) {
     return nullptr;
   }
-  state->tx = tx_desc_id(&statement.descriptor());
-  state->seq = tx_desc_seq_base(&statement.descriptor());
   state->deadline = statement.deadline_micros();
   auto result = std::unique_ptr<ScanSnapshot>(new (std::nothrow) ScanSnapshot(std::move(state)));
   code = result ? OB_SUCCESS : OB_ALLOCATE_MEMORY_FAILED;
@@ -494,7 +480,7 @@ std::unique_ptr<NativeScanRow> ScanSnapshot::open_partition(uint64_t table, uint
   if (code != OB_SUCCESS) {
     return nullptr;
   }
-  code = start_snapshot_scan(state_->snapshot, state_->tx, state_->seq, state_->deadline, table, tablet,
+  code = start_snapshot_scan(state_->snapshot, state_->deadline, table, tablet,
       catalog_version, version, cursor->arena, cursor->table_param, cursor->scan, cursor->service, cursor->iterator);
   if (code != OB_SUCCESS) {
     return nullptr;
@@ -620,17 +606,7 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
 
 int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept
 {
-  const int64_t remaining = statement.deadline_micros() - ObTimeUtility::current_time();
-  if (remaining <= 0) {
-    return OB_TIMEOUT;
-  }
-  ObTxParam options;
-  options.access_mode_ = ObTxAccessMode::RW;
-  options.isolation_ = ObTxIsolationLevel::RC;
-  options.timeout_us_ = remaining;
-  options.lock_timeout_us_ = remaining;
-  statement.mark_storage_written();
-  return lock_table(statement.descriptor(), options, id, tablelock::EXCLUSIVE, remaining);
+  return statement.lock_index_base(id);
 }
 
 int32_t write_native_row(table_access::EngineStatement &statement, const NativeRowWrite &request,
@@ -647,19 +623,12 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
       || (update ? request.updated_columns.empty() : !request.updated_columns.empty())) {
     return OB_INVALID_ARGUMENT;
   }
-  auto *write_service = share::server_service<ObIWriteContextService>();
-  auto *dml = share::server_service<ObIDmlService>();
-  if (write_service == nullptr || dml == nullptr) {
-    return OB_NOT_INIT;
-  }
   int ret = OB_SUCCESS;
   ObArenaAllocator arena(ObMemAttr("NativeRowWrite"));
   ObTableParam projection(arena);
   ObSEArray<uint64_t, 8> columns;
   ObSEArray<uint64_t, 8> updated_columns;
   ObDmlTablePlan plan(arena, update);
-  ObWriteContext write_context;
-  ObDmlExecution execution;
   ObDatumRow before;
   ObDatumRow after;
   const auto materialize = [&](rust::Slice<const NativeWriteCell> cells, ObDatumRow &row) {
@@ -693,41 +662,16 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
       return ret;
     }
   }
-  concurrent_control::ObWriteFlag write_flag;
   if ((!insert && OB_FAIL(materialize(request.before, before)))
       || (!erase && OB_FAIL(materialize(request.after, after)))) {
   } else if (OB_FAIL(init_row_projection(request.table_id, layout, arena, projection, columns))) {
   } else if (OB_FAIL(plan.build_bound_table(request.table_id, request.table_version, request.catalog_version,
       projection.get_read_info(), columns, request.local_index))) {
-  } else if (OB_FAIL(write_service->acquire_write_context(statement.deadline_micros(), statement.descriptor(),
-      statement.snapshot(), 0, write_flag, write_context))) {
   } else {
-    ObDmlWriteSpec spec;
-    spec.timeout_ = statement.deadline_micros();
-    spec.schema_version_ = request.table_version;
-    spec.creating_local_index_ = request.creating_index;
-    if (OB_FAIL(dml->prepare_execution(spec, plan, statement.snapshot(), arena, write_context, write_flag, execution))) {
-    } else {
-      int64_t affected = 0;
-      const ObTabletID tablet(request.tablet_id);
-      statement.mark_storage_written();
-      if (update) {
-        after.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-        DatumRowUpdatePair rows(before, after);
-        ret = dml->update_rows(tablet, statement.descriptor(), execution, columns, updated_columns, &rows, affected);
-      } else if (insert) {
-        after.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-        ObSingleDatumRowIteratorWrapper rows(&after);
-        ret = dml->insert_rows(tablet, statement.descriptor(), execution, columns, &rows, affected);
-      } else {
-        before.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
-        ObSingleDatumRowIteratorWrapper rows(&before);
-        ret = dml->delete_rows(tablet, statement.descriptor(), execution, columns, &rows, affected);
-      }
-      if (OB_SUCC(ret) && affected != 1) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
+    const auto mode = update ? LocalWriteMode::UPDATE : insert ? LocalWriteMode::INSERT : LocalWriteMode::DELETE;
+    ret = write_local_row(statement, mode, ObTabletID(request.tablet_id), plan, layout.key_columns,
+        erase ? before : after, update ? &before : nullptr, update ? &updated_columns : nullptr,
+        request.creating_index);
   }
   return ret;
 }

@@ -20,8 +20,6 @@
 //! and a leading plus sign are rejected, and an incomplete exponent is not
 //! consumed. Range errors cover overflow and underflow to zero.
 
-#[cfg(not(test))]
-mod bridge;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorKind {

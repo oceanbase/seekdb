@@ -16,9 +16,9 @@
 
 #define USING_LOG_PREFIX TABLELOCK
 #include "sql/tablelock/ob_lock_executor.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "query/session/ob_session_inner_sql.h"
-#include "data_plane/transaction/ob_deadlock.h"
 #include "share/ob_dml_sql_splicer.h"
 
 #include "common/mysqlclient/ob_mysql_proxy.h"
@@ -88,7 +88,14 @@ int ObLockContext::init(ObExecContext &ctx,
         has_inner_tx_ = true;
       }
       if (OB_SUCC(ret) && parent_tx_id.is_valid()) {
-        (void) register_for_deadlock_(*session_info, parent_tx_id);
+        const auto &child = session_info->local_transaction();
+        if (!child) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (auto *writable = child->writable(); writable != nullptr) {
+          ret = writable->register_suspended_parent(parent_tx_id.get_id());
+        } else {
+          ret = OB_NOT_SUPPORTED;
+        }
       }
     }
     OX (my_exec_ctx_ = &ctx);
@@ -160,28 +167,6 @@ int ObLockContext::valid_execute_context(ObExecContext &ctx)
   CK (OB_NOT_NULL(ctx.get_my_session()));
   CK (OB_NOT_NULL(ctx.get_sql_ctx()->schema_guard_));
   return ret;
-}
-
-void ObLockContext::register_for_deadlock_(ObSQLSessionInfo &session_info,
-                                           const ObTransID &parent_tx_id)
-{
-  int ret = OB_SUCCESS;
-  int64_t query_timeout = 0;
-  ObTransID child_tx_id = session_info.get_tx_id();
-
-  if (parent_tx_id != child_tx_id &&
-      parent_tx_id.is_valid() &&
-      child_tx_id.is_valid()) {
-    if (OB_FAIL(session_info.get_query_timeout(query_timeout))) {
-    } else {
-      if (OB_FAIL(data_plane::register_autonomous_transaction_dependency(
-              parent_tx_id, child_tx_id, query_timeout))) {
-      }
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("not register to deadlock", K(ret), K(parent_tx_id), K(child_tx_id));
-  }
 }
 
 int ObLockContext::open_inner_conn_()
@@ -418,16 +403,13 @@ int ObUnLockExecutor::execute_(ObExecContext &ctx,
       OZ (stack_ctx.init(ctx));
       if (OB_SUCC(ret)) {
         ObSQLSessionInfo *session = GET_MY_SESSION(ctx);
-        ObTxParam tx_param;
         query::ObSessionInnerSql session_io(session);
         const data_plane::ObSessionLockOwner owner(
             session_id, session_create_ts);
-        OZ (ObSqlTransControl::build_tx_param(session, tx_param));
-        CK (OB_NOT_NULL(session->get_tx_desc()));
+        CK (OB_NOT_NULL(session->local_transaction()));
         OZ (data_plane::release_session_locks(
                 session_io,
-                *session->get_tx_desc(),
-                tx_param,
+                *session->local_transaction(),
                 owner,
                 to_scope_(release_type),
                 release_cnt));

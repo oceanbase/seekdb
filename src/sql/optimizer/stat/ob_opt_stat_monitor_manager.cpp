@@ -27,6 +27,10 @@
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "share/tablet/ob_tablet_mapping_operator.h"
+
+#include <algorithm>
 
 namespace oceanbase
 {
@@ -293,12 +297,69 @@ int ObOptStatMonitorManager::update_opt_stat_monitoring_info(const obcall::ObFlu
   return ret;
 }
 
+static int collect_transaction_dml_stats(ObOptStatMonitorManager &monitor, ObMySQLProxy *proxy)
+{
+  int ret = OB_SUCCESS;
+  std::vector<data_plane::TabletDmlCounts> stats;
+  ObArray<ObTabletID> ids;
+  ObArray<share::ObTabletTablePair> mappings;
+  if (OB_FAIL(data_plane::take_local_dml_stats(stats)) || stats.empty()) {
+  } else if (OB_ISNULL(proxy)) {
+    ret = OB_NOT_INIT;
+  } else {
+    for (const auto &stat : stats) {
+      if (OB_FAIL(ids.push_back(ObTabletID(stat.tablet_id_)))) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret) && OB_FAIL(share::ObTabletMappingTableOperator::batch_get(*proxy, ids, mappings))) {
+      if (ret == OB_ITEM_NOT_MATCH) {
+        // Retired Tablets are removed from the current catalog.
+        ret = OB_SUCCESS;
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < mappings.count(); ++i) {
+      const auto &mapping = mappings.at(i);
+      const uint64_t tablet = mapping.get_tablet_id().id();
+      auto stat = std::lower_bound(stats.begin(), stats.end(), tablet,
+          [](const data_plane::TabletDmlCounts &entry, uint64_t key) {
+            return entry.tablet_id_ < key;
+          });
+      if (stat == stats.end() || stat->tablet_id_ != tablet) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        ObOptDmlStat dml;
+        dml.table_id_ = mapping.get_table_id();
+        dml.tablet_id_ = tablet;
+        dml.insert_row_count_ = std::min(stat->inserted_, uint64_t{INT64_MAX});
+        dml.update_row_count_ = std::min(stat->updated_, uint64_t{INT64_MAX});
+        dml.delete_row_count_ = std::min(stat->deleted_, uint64_t{INT64_MAX});
+        if (OB_FAIL(monitor.update_local_cache(dml))) {
+        } else {
+          *stat = {tablet, 0, 0, 0};
+        }
+      }
+    }
+  }
+  if (OB_FAIL(ret) && !stats.empty()) {
+    const int restore_ret = data_plane::restore_local_dml_stats(stats);
+    if (restore_ret != OB_SUCCESS) {
+      LOG_WARN("failed to return transaction DML statistics", K(restore_ret));
+    }
+  }
+  return ret;
+}
+
 int ObOptStatMonitorManager::maintain_opt_stat_monitoring_info(int64_t *flushed_dml_epoch)
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(maintenance_lock_);
   bool has_column_usage = false;
   bool has_dml_stat = false;
+  if (OB_FAIL(collect_transaction_dml_stats(*this, GCTX.sql_proxy_))) {
+    LOG_WARN("failed to collect transaction DML statistics", K(ret));
+    return ret;
+  }
   {
     // Use the write lock so a producer cannot publish a cache entry between the
     // empty check and the epoch snapshot. Data arriving after this snapshot has
@@ -310,10 +371,7 @@ int ObOptStatMonitorManager::maintain_opt_stat_monitoring_info(int64_t *flushed_
       *flushed_dml_epoch = monitor_modified_epoch_.load(std::memory_order_acquire);
     }
   }
-  if (!has_column_usage && !has_dml_stat) {
-    // Steady-state fast path: do not check table writability, acquire schema,
-    // or execute SQL when neither monitoring cache contains data.
-  } else if (has_column_usage && OB_FAIL(update_column_usage_info_())) {
+  if (has_column_usage && OB_FAIL(update_column_usage_info_())) {
     LOG_WARN("failed to update column usage info", K(ret));
   } else if (has_dml_stat && OB_FAIL(update_dml_stat_info_(flushed_dml_epoch))) {
     LOG_WARN("failed to update DML statistics", K(ret));
@@ -378,7 +436,9 @@ int ObOptStatMonitorManager::update_dml_stat_info()
 {
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(maintenance_lock_);
-  if (OB_FAIL(update_dml_stat_info_(NULL))) {
+  if (OB_FAIL(collect_transaction_dml_stats(*this, GCTX.sql_proxy_))) {
+    LOG_WARN("failed to collect transaction DML statistics", K(ret));
+  } else if (OB_FAIL(update_dml_stat_info_(NULL))) {
     LOG_WARN("failed to update DML statistics", K(ret));
   }
   return ret;
@@ -1016,10 +1076,9 @@ int ObOptStatMonitorManager::check_opt_stats_expired(ObIArray<ObOptDmlStat> &dml
   if (!dml_stats.empty()) {
     ObSEArray<OptStatExpiredTableInfo, 4> stale_infos;
     int64_t begin_ts = ObTimeUtility::current_time();
-    int64_t global_async_stale_max_table_size = DEFAULT_ASYNC_STALE_MAX_TABLE_SIZE;
-    if (OB_FAIL(get_async_stale_max_table_size(
-                                               OB_INVALID_ID,
-                                               global_async_stale_max_table_size))) {
+    int64_t global_async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
+    if (OB_FAIL(get_async_table_size(OB_INVALID_ID,
+        ObAsyncStaleMaxTableSizePrefs{}.get_stat_pref_name(), global_async_stale_max_table_size))) {
       LOG_WARN("failed to get async stale max table size", K(ret));
     } else if (OB_UNLIKELY(global_async_stale_max_table_size <= 0)) {
       LOG_WARN("skip to check opt stats expired", K(global_async_stale_max_table_size));
@@ -1200,7 +1259,8 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
   ObSEArray<ObOptTableStat, 4> no_table_stats;
   ObArenaAllocator allocator("OptStatMonitor", OB_MALLOC_NORMAL_BLOCK_SIZE);
   int64_t begin_ts = ObTimeUtility::current_time();
-  int64_t async_stale_max_table_size = DEFAULT_ASYNC_STALE_MAX_TABLE_SIZE;
+  int64_t async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
+  int64_t async_full_table_size = DEFAULT_ASYNC_FULL_TABLE_SIZE;
   if (OB_FAIL(get_expired_table_part_info(allocator, expired_table_info, part_level, part_infos, subpart_infos))) {
     LOG_WARN("failed to get expired table part info", K(ret));
   } else if (part_level == share::schema::ObPartitionLevel::PARTITION_LEVEL_MAX) {
@@ -1214,9 +1274,8 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
                                                                      partition_ids,
                                                                      table_stats))) {
     LOG_WARN("failed to get table stat", K(ret));
-  } else if (OB_FAIL(get_async_stale_max_table_size(
-                                                    expired_table_info.table_id_,
-                                                    async_stale_max_table_size))) {
+  } else if (OB_FAIL(get_async_table_size(expired_table_info.table_id_,
+      ObAsyncStaleMaxTableSizePrefs{}.get_stat_pref_name(), async_stale_max_table_size))) {
     LOG_WARN("failed to get async stale max table size", K(ret));
   } else if (OB_UNLIKELY(async_stale_max_table_size <= 0)) {
     LOG_INFO("skip to mark the opt stat expired", K(async_stale_max_table_size));
@@ -1230,12 +1289,14 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
                                                      expired_table_stats,
                                                      no_table_stats))) {
     LOG_WARN("failed to get need mark opt stats expired", K(ret));
+  } else if (!no_table_stats.empty() && OB_FAIL(get_async_table_size(expired_table_info.table_id_,
+      ObAsyncGatherFullTableSizePrefs{}.get_stat_pref_name(), async_full_table_size))) {
+    LOG_WARN("failed to get async statistics collection preference", K(ret));
   } else if (OB_FAIL(do_mark_the_opt_stat_expired(
                                                   expired_table_stats,
                                                   expired_partition_ids))) {
     LOG_WARN("failed to do mark the opt stat expired", K(ret));
-  } else if (OB_FAIL(do_mark_the_opt_stat_missing(
-                                                  no_table_stats))) {
+  } else if (async_full_table_size > 0 && OB_FAIL(do_mark_the_opt_stat_missing(no_table_stats))) {
     LOG_WARN("failed to do mark the opt stat missing", K(ret));
   } else {
     obcall::ObUpdateStatCacheArg stat_arg;
@@ -1692,30 +1753,27 @@ int ObOptStatMonitorManager::gen_values_list(const ObIArray<ObOptTableStat> &no_
   return ret;
 }
 
-int ObOptStatMonitorManager::get_async_stale_max_table_size(const uint64_t table_id,
-                                                            int64_t &async_stale_max_table_size)
+int ObOptStatMonitorManager::get_async_table_size(uint64_t table_id, const char *preference,
+                                                 int64_t &table_size)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator tmp_alloc("OptStatPrefs", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObAsyncStaleMaxTableSizePrefs prefs;
-  ObString opt_name(prefs.get_stat_pref_name());
   ObObj result;
   ObObj dest_obj;
   ObCastCtx cast_ctx(&tmp_alloc, NULL, CM_NONE, ObCharset::get_system_collation());
-  async_stale_max_table_size = DEFAULT_ASYNC_MAX_SCAN_ROWCOUNT;
   if (OB_FAIL(ObDbmsStatsPreferences::get_prefs(mysql_proxy_, tmp_alloc,
-                                                table_id, opt_name, result))) {
+                                                table_id, ObString(preference), result))) {
     LOG_WARN("failed to get prefs", K(ret));
   } else if (result.is_null()) {
     //do nothing
   } else if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, result, dest_obj))) {
     LOG_WARN("failed to type", K(ret), K(result));
-  } else if (OB_FAIL(dest_obj.get_number().extract_valid_int64_with_trunc(async_stale_max_table_size))) {
+  } else if (OB_FAIL(dest_obj.get_number().extract_valid_int64_with_trunc(table_size))) {
     LOG_WARN("failed to extract valid int64 with trunc", K(ret), K(result));
-  } else if (async_stale_max_table_size < 0) {
+  } else if (table_size < 0) {
     ret = OB_ERR_DBMS_STATS_PL;
   }
-  LOG_TRACE("get_async_stale_max_table_size", K(async_stale_max_table_size), K(result));
+  LOG_TRACE("get async statistics table size", K(preference), K(table_size), K(result));
   return ret;
 }
 

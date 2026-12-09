@@ -21,6 +21,8 @@ pub enum ColumnKind {
     Utf8mb4Char,
     Timestamp,
     MysqlDateTime,
+    Text(sql_types::LobKind),
+    Blob(sql_types::LobKind),
     Other,
 }
 

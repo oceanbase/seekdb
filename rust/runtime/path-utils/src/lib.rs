@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod bridge;
-
 use globset::Glob;
 use std::ffi::OsStr;
 use std::fs;

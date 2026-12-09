@@ -32,7 +32,7 @@
 #include "storage/truncate_info/ob_truncate_info.h"
 #include "storage/truncate_info/ob_truncate_info_array.h"
 #include "storage/truncate_info/ob_truncate_tablet_arg.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
@@ -280,7 +280,7 @@ int ObForkTableHelper::copy_tablet_autoinc_seq_info_()
       
       if (OB_FAIL(fork_mds_arg.set_autoinc_seq_arg(arg))) {
       } else if (OB_FAIL(storage::ObTabletForkMdsHelper::register_mds(
-                     fork_mds_arg, false, trans_))) {
+                     fork_mds_arg, trans_))) {
       } else {
         LOG_INFO("fork table: successfully registered fork mds for autoinc seq",
                  K(arg.autoinc_params_.count()));
@@ -341,7 +341,7 @@ int ObForkTableHelper::copy_tablet_truncate_info_()
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(fork_mds_arg.set_truncate_arg(truncate_arg))) {
         } else if (OB_FAIL(storage::ObTabletForkMdsHelper::register_mds(
-                       fork_mds_arg, false /*need_flush_redo*/, trans_))) {
+                       fork_mds_arg, trans_))) {
         } else {
           ++registered_cnt;
         }

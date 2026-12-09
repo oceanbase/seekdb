@@ -542,12 +542,12 @@ seekdb のハイブリッド検索 + マルチモデルエンジンは、従来�
 # リポジトリをクローン
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-./build.py init
 ./build.py build seekdb
 mkdir -p ~/seekdb/bin
-cp build/bin/src/observer/seekdb ~/seekdb/bin
+cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
-./bin/seekdb
+./bin/seekdb init --listen-address=127.0.0.1 --mysql-port=2881
+SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
 ```
 
 この例では作業ディレクトリとして $HOME/seekdb を使用しています。テストには新しい空のディレクトリを使用してください。詳細は[開発者ガイド](docs/developer-guide/en/README.md)を参照してください。

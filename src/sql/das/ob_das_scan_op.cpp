@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "ob_das_scan_op.h"
 #include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/das/iter/ob_das_iter_utils.h"
 
@@ -215,6 +216,19 @@ ObDASScanOp::~ObDASScanOp()
   }
 }
 
+static int open_retained_scan_snapshot(ObTableScanParam &param)
+{
+  int ret = OB_SUCCESS;
+  if (param.fb_snapshot_.is_valid()) {
+    if (OB_FAIL(data_plane::open_retained_local_snapshot(
+        param.fb_snapshot_.get_val_for_tx(), param.timeout_, param.snapshot_))
+        && ret == OB_SNAPSHOT_DISCARDED) {
+      ret = OB_INVALID_QUERY_TIMESTAMP;
+    }
+  }
+  return ret;
+}
+
 int ObDASScanOp::init_scan_param()
 {
   int ret = OB_SUCCESS;
@@ -227,6 +241,11 @@ int ObDASScanOp::init_scan_param()
   scan_param_.is_for_foreign_check_ = scan_rtdef_->is_for_foreign_check_;
   scan_param_.timeout_ = scan_rtdef_->timeout_ts_;
   scan_param_.scan_flag_ = scan_rtdef_->scan_flag_;
+  scan_param_.locking_read_writer_ = nullptr;
+  if (local_write_ != nullptr && scan_param_.scan_flag_.iter_uncommitted_row()) {
+    scan_param_.locking_read_writer_ = local_write_;
+    scan_param_.scan_flag_.set_not_iter_uncommitted_row();
+  }
   scan_param_.reserved_cell_count_ = scan_ctdef_->access_column_ids_.count();
   if (in_part_retry_ && retry_alloc_ != nullptr) {
     scan_param_.allocator_      = retry_alloc_;
@@ -254,35 +273,24 @@ int ObDASScanOp::init_scan_param()
   scan_param_.main_table_scan_stat_.tsc_monitor_info_ = scan_rtdef_->tsc_monitor_info_;
   scan_param_.in_row_cache_threshold_ = scan_rtdef_->in_row_cache_threshold_;
   scan_param_.row_scan_cnt_ = &scan_rtdef_->row_scan_cnt_;
-  if (scan_rtdef_->is_for_foreign_check_) {
-    scan_param_.trans_desc_ = trans_desc_;
-  }
   scan_param_.tablet_id_ = tablet_id_;
   if (scan_rtdef_->sample_info_ != nullptr) {
     scan_param_.sample_info_ = *scan_rtdef_->sample_info_;
   }
   if (OB_NOT_NULL(snapshot_)) {
     if (OB_FAIL(scan_param_.snapshot_.assign(*snapshot_))) {
-    } else if (snapshot_->read_elr() && !scan_param_.trans_desc_) {
-      scan_param_.trans_desc_ = trans_desc_;
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("snapshot is null", K(ret), KPC(this));
   }
-  // set tx_id for read-latest,
-  // TODO: add if(query_flag.is_read_latest) ..
-  if (OB_NOT_NULL(trans_desc_)) {
-    scan_param_.tx_id_ = data_plane::tx_desc_id(trans_desc_);
-    scan_param_.tx_seq_base_ = data_plane::tx_desc_seq_base(trans_desc_);
-  } else {
-    scan_param_.tx_id_.reset();
-  }
+  scan_param_.tx_id_.reset();
   if (!scan_ctdef_->pd_expr_spec_.pushdown_filters_.empty()) {
     scan_param_.op_filters_ = &scan_ctdef_->pd_expr_spec_.pushdown_filters_;
   }
   scan_param_.pd_storage_filters_ = scan_rtdef_->p_pd_expr_op_->pd_storage_filters_;
-  if (FAILEDx(scan_param_.column_ids_.assign(scan_ctdef_->access_column_ids_))) {
+  if (FAILEDx(open_retained_scan_snapshot(scan_param_))) {
+  } else if (FAILEDx(scan_param_.column_ids_.assign(scan_ctdef_->access_column_ids_))) {
   }
   return ret;
 }
@@ -372,8 +380,7 @@ int ObDASScanOp::open_op()
                                                                  attach_ctdef_,
                                                                  attach_rtdef_,
                                                                  tablet_ids_,
-                                                                 trans_desc_,
-                                                                 snapshot_,
+                                                                 &scan_param_.snapshot_,
                                                                  op_alloc_,
                                                                  result))) {
     } else {
@@ -1308,8 +1315,7 @@ int ObLocalIndexLookupOp::check_lookup_row_cnt()
                       K(ret), K_(lookup_rowkey_cnt), K_(lookup_row_cnt),
                       "index_table_id", index_ctdef_->ref_table_id_ ,
                       "data_table_tablet_id", tablet_id_ ,
-                      KPC_(snapshot),
-                      "tx_desc", data_plane::ObTxDescLogView(tx_desc_));
+                      KPC_(snapshot));
       (void)print_trans_info_and_key_range_();
     }
   }
@@ -1361,15 +1367,9 @@ OB_INLINE int ObLocalIndexLookupOp::init_scan_param()
   scan_param_.fb_snapshot_ = lookup_rtdef_->fb_snapshot_;
   scan_param_.tablet_id_ = tablet_id_;
   scan_param_.main_table_scan_stat_.tsc_monitor_info_ = lookup_rtdef_->tsc_monitor_info_;
-  if (lookup_rtdef_->is_for_foreign_check_) {
-    scan_param_.trans_desc_ = tx_desc_;
-  }
   // lookup to main table should invoke multi get
   scan_param_.is_get_ = true;
   scan_param_.is_for_foreign_check_ = lookup_rtdef_->is_for_foreign_check_;
-  if (lookup_rtdef_->is_for_foreign_check_) {
-    scan_param_.trans_desc_ = tx_desc_;
-  }
   if (OB_NOT_NULL(snapshot_)) {
     if (OB_FAIL(scan_param_.snapshot_.assign(*snapshot_))) {
     }
@@ -1377,20 +1377,16 @@ OB_INLINE int ObLocalIndexLookupOp::init_scan_param()
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("snapshot is null", K(ret), KPC(this));
   }
-  // set tx_id for read-latest,
-  // TODO: add if(query_flag.is_read_latest) ..
-  if (OB_NOT_NULL(tx_desc_)) {
-    scan_param_.tx_id_ = data_plane::tx_desc_id(tx_desc_);
-    scan_param_.tx_seq_base_ = data_plane::tx_desc_seq_base(tx_desc_);
-  } else {
-    scan_param_.tx_id_.reset();
-  }
+  scan_param_.tx_id_.reset();
   if (!lookup_ctdef_->pd_expr_spec_.pushdown_filters_.empty()) {
     scan_param_.op_filters_ = &lookup_ctdef_->pd_expr_spec_.pushdown_filters_;
   }
   scan_param_.pd_storage_filters_ = lookup_rtdef_->p_pd_expr_op_->pd_storage_filters_;
-  if (FAILEDx(scan_param_.column_ids_.assign(lookup_ctdef_->access_column_ids_))) {
+  if (FAILEDx(open_retained_scan_snapshot(scan_param_))) {
+  } else if (FAILEDx(scan_param_.column_ids_.assign(lookup_ctdef_->access_column_ids_))) {
   }
+  scan_param_.lob_read_scope_ = lookup_rtdef_->eval_ctx_ == nullptr ? 0
+      : lookup_rtdef_->eval_ctx_->exec_ctx_.lob_read_scope(scan_param_.snapshot_);
   return ret;
 }
 int ObLocalIndexLookupOp::reuse_iter()

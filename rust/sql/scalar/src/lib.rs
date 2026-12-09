@@ -1699,7 +1699,7 @@ impl PhysicalExpr {
                     ValueRef::Null => return Ok(Value::Null),
                     ValueRef::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
                         match text.collation {
-                            SqlCollation::Native(_) => {
+                            SqlCollation::Supported(_) => {
                                 let mut count = 0;
                                 for _ in utf8_character_widths(bytes) {
                                     if count % 1024 == 0 {
@@ -1797,7 +1797,7 @@ impl PhysicalExpr {
                     value @ Value::Null => Ok(value),
                     Value::Text(bytes, source)
                         if matches!((target.text.collation, source.collation),
-                            (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                            (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
                     {
                         assign_character(bytes, *target, *overflow, *assignment)
                     }
@@ -1808,7 +1808,7 @@ impl PhysicalExpr {
                 value @ Value::Null => Ok(value),
                 Value::Text(bytes, source)
                     if matches!((target.text.collation, source.collation),
-                        (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                        (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
                 {
                     let limit = target.kind.max_bytes() as usize;
                     if bytes.len() <= limit {

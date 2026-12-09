@@ -18,6 +18,7 @@
 #define OCEANBASE_STORAGE_OB_COMPLEMENT_DATA_TASK_H
 
 #include "data_plane/scheduler/ob_dag_scheduler.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "storage/ob_storage_rpc_arg.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_table_access_context.h"
@@ -27,6 +28,10 @@
 
 namespace oceanbase
 {
+namespace data_plane
+{
+class ILocalReadView;
+}
 
 namespace storage
 {
@@ -298,6 +303,7 @@ private:
   ObArray<ObColDesc> org_col_ids_;
   ObArray<int32_t> output_projector_;
   ObComplementWriteMacroOperator write_op_;
+  transaction::ObTxReadSnapshot snapshot_;
   ObScan *scan_;
   common::ObArenaAllocator allocator_;
   ObComplementRowIterator row_iter_;
@@ -374,7 +380,8 @@ public:
                  const ObTabletID &tablet_id,
                  ObTabletTableIterator &table_iter,
                  common::ObQueryFlag &query_flag,
-                 blocksstable::ObDatumRange &range);
+                 blocksstable::ObDatumRange &range,
+                 const data_plane::ILocalReadView *view = nullptr);
   virtual int get_next_row(const blocksstable::ObDatumRow *&tmp_row) override;
   int get_origin_table_checksum(
       ObArray<int64_t> &report_col_checksums, 
@@ -398,14 +405,14 @@ private:
   int construct_multiple_scan_merge(ObTablet &tablet, blocksstable::ObDatumRange &range);
   int construct_multiple_scan_merge(
       ObTabletTableIterator &table_iter,
-      blocksstable::ObDatumRange &range);
+      blocksstable::ObDatumRange &range,
+      const data_plane::ILocalReadView *view);
 private:
   bool is_inited_;
   uint64_t table_id_;
   uint64_t dest_table_id_;
   int64_t schema_version_;
   ObExtendedGCParam extended_gc_;
-  transaction::ObTransService *txs_;
   blocksstable::ObDatumRow default_row_;
   blocksstable::ObDatumRow write_row_; // with extra rowkey.
   ObIStoreRowIterator *row_iter_;

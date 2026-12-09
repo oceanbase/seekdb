@@ -1,0 +1,20 @@
+CREATE TABLE tx_estimate_rows (id INT PRIMARY KEY, v INT NOT NULL);
+DELETE FROM tx_estimate_rows WHERE id >= 7;
+INSERT INTO tx_estimate_rows VALUES (128,1),(129,2),(130,3);
+SELECT COUNT(*) AS visible_rows FROM tx_estimate_rows;
+visible_rows
+10
+EXPLAIN SELECT * FROM tx_estimate_rows;
+Query Plan
+===========================================================
+|ID|OPERATOR       |NAME            |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------
+|0 |TABLE FULL SCAN|tx_estimate_rows|10|<cost>|
+===========================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([tx_estimate_rows.id], [tx_estimate_rows.v]), filter(nil), rowset=<batch size>
+      access([tx_estimate_rows.id], [tx_estimate_rows.v]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([tx_estimate_rows.id]), range(MIN ; MAX)always true
+DROP TABLE tx_estimate_rows;

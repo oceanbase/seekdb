@@ -16,10 +16,11 @@
 
 #define USING_LOG_PREFIX RS
 #include "rust/config.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rootserver/ob_create_index_on_empty_table_helper.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
 #include "rootserver/ob_ddl_service.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "common/ob_timeout_ctx.h"
 #include "share/ob_share_util.h"
 #include "share/scn.h"
@@ -47,7 +48,7 @@ int ObCreateIndexOnEmptyTableHelper::check_create_index_on_empty_table_opt(
                                                   sql_mode,
                                                   is_create_index_on_empty_table_opt))) {
   } else if (!is_create_index_on_empty_table_opt) {
-  } else if (OB_FAIL(ddl_service.lock_table(trans, table_schema))) {
+  } else if (OB_FAIL(ddl_service.lock_partitions(trans, table_schema))) {
     if (OB_TRY_LOCK_ROW_CONFLICT == ret || OB_ERR_EXCLUSIVE_LOCK_CONFLICT == ret || OB_EAGAIN == ret) {
       ret = OB_SUCCESS;
       is_create_index_on_empty_table_opt = false;

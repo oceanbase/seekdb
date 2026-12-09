@@ -18,16 +18,26 @@
 #include "share/rc/ob_server_runtime.h"
 #define USING_LOG_PREFIX STORAGE
 
+#include <new>
 #include "data_plane/ob_log_service_handler.h"
 #include "logservice/ob_log_service.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/compaction/ob_tablet_merge_ctx.h"
+#include "storage/compaction/ob_medium_compaction_func.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/ls/rust_transaction_runtime.h"
+#include "storage/ls/transaction_sstable_writer.h"
+#include "storage/compaction/ob_freeze_info_mgr.h"
+#include "share/ob_debug_sync.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "rust/tablet_storage.h"
 #include "storage/ls/ob_i_ls_runtime_adapter.h"
 #include "storage/tablet/ob_tablet_iterator.h"
-#include "storage/tx/ob_timestamp_service.h"
-#include "storage/tx/ob_trans_id_service.h"
+#include "storage/tablet/ob_tablet_obj_load_helper.h"
+#include "storage/ls/ob_timestamp_service.h"
+#include "storage/ls/ob_trans_id_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
+#include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase
 {
@@ -43,15 +53,8 @@ using namespace mds;
 
 const share::SCN ObLS::LS_INNER_TABLET_FROZEN_SCN = share::SCN::base_scn();
 
-const uint64_t ObLS::INNER_TABLET_ID_LIST[TOTAL_INNER_TABLET_NUM] = {
-    common::ObTabletID::LS_TX_CTX_TABLET_ID,
-    common::ObTabletID::LS_TX_DATA_TABLET_ID,
-    common::ObTabletID::LS_LOCK_TABLET_ID,
-};
-
 ObLS::ObLS(storage_io::BlockOwner &block_file)
-  : ls_tx_svr_(this),
-    replay_handler_(),
+  : replay_handler_(),
     ls_freezer_(this),
     ls_sync_tablet_seq_handler_(),
     ls_ddl_log_handler_(),
@@ -76,24 +79,18 @@ int ObLS::init(const ObRestoreStatus &restore_status,
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
   ObLogService *logservice = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
-  ObTransService *txs_svr = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(ls_meta_.init(restore_status, create_scn, clog_base_lsn))) {
   } else if (OB_FAIL(ls_freezer_.init(this))) {
   } else {
-    ObTxWalParam tx_wal_param(get_log_handler());
     common::ObInOutBandwidthThrottle *bandwidth_throttle = GCTX.bandwidth_throttle_;
     if (OB_ISNULL(bandwidth_throttle)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(txs_svr->create_ls(*this, &tx_wal_param, nullptr))) {
     } else if (OB_FAIL(ls_tablet_svr_.init(this))) {
-    } else if (OB_FAIL(tx_table_.init(this))) {
     } else if (OB_FAIL(checkpoint_executor_.init(this, get_log_handler()))) {
     } else if (OB_FAIL(data_checkpoint_.init(this))) {
-    } else if (OB_FAIL(ls_tx_svr_.register_common_checkpoint(checkpoint::DATA_CHECKPOINT_TYPE, &data_checkpoint_))) {
-    } else if (OB_FAIL(lock_table_.init(this))) {
+    } else if (OB_FAIL(checkpoint_units_.register_common_checkpoint(checkpoint::DATA_CHECKPOINT_TYPE, &data_checkpoint_))) {
     } else if (OB_FAIL(ls_sync_tablet_seq_handler_.init(this))) {
     } else if (OB_FAIL(ls_ddl_log_handler_.init(this))) {
     } else if (OB_FAIL(keep_alive_ls_handler_.init(get_log_handler()))) {
@@ -112,31 +109,6 @@ int ObLS::init(const ObRestoreStatus &restore_status,
     if (OB_FAIL(ret)) {
       destroy();
     }
-  }
-  return ret;
-}
-
-int ObLS::create_ls_inner_tablet(const SCN &create_scn)
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  if (OB_FAIL(tx_table_.create_tablet(create_scn))) {
-  } else if (OB_FAIL(lock_table_.create_tablet(create_scn))) {
-  }
-  if (OB_FAIL(ret)) {
-    do {
-      if (OB_TMP_FAIL(remove_ls_inner_tablet())) {
-      }
-    } while (OB_TMP_FAIL(tmp_ret));
-  }
-  return ret;
-}
-
-int ObLS::remove_ls_inner_tablet()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(tx_table_.remove_tablet())) {
-  } else if (OB_FAIL(lock_table_.remove_tablet())) {
   }
   return ret;
 }
@@ -257,7 +229,6 @@ int ObLS::stop_()
 {
   int ret = OB_SUCCESS;
 
-  tx_table_.stop();
   keep_alive_ls_handler_.stop();
   if (OB_FAIL(log_handler_.stop())) {
   }
@@ -320,27 +291,15 @@ int ObLS::prepare_for_safe_destroy()
 // memtables which are delayed GC in t3m due to performance problem.
 int ObLS::prepare_for_safe_destroy_()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(lock_table_.prepare_for_safe_destroy())) {
-  } else if (OB_FAIL(ls_tablet_svr_.prepare_for_safe_destroy())) {
-  } else if (OB_FAIL(tx_table_.prepare_for_safe_destroy())) {
-  }
-  return ret;
+  return ls_tablet_svr_.prepare_for_safe_destroy();
 }
 
 void ObLS::destroy()
 {
-  // TODO: (yanyuan.cxf) destroy all the sub module.
-  int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  int64_t start_ts = ObTimeUtility::current_time();
-  {
-    
-  }
-  ObTransService *txs_svr = (true ? ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>() : nullptr);
   FLOG_INFO("ObLS destroy", K(this), K(*this), K(lbt()));
   if (running_state_.is_running()) {
-    if (OB_TMP_FAIL(offline_(start_ts))) {
+    if (OB_TMP_FAIL(offline_())) {
     }
   }
   if (OB_TMP_FAIL(stop_())) {
@@ -350,16 +309,9 @@ void ObLS::destroy()
     }
   }
   unregister_from_service_();
-  tx_table_.destroy();
-  lock_table_.destroy();
   ls_tablet_svr_.destroy();
   keep_alive_ls_handler_.destroy();
-  // may be not ininted, need bypass remove at txs_svr
-  // test case may not init ls and ObTransService may have been destroyed before ls destroy.
-  if (OB_ISNULL(txs_svr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(txs_svr->remove_ls(false))) {
-  }
+  checkpoint_units_.reset();
   checkpoint_executor_.reset();
   log_handler_.destroy();
   ls_meta_.reset();
@@ -373,17 +325,6 @@ void ObLS::destroy()
   is_inited_ = false;
 }
 
-int ObLS::offline_tx_(const int64_t start_ts)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_tx_svr_.prepare_offline(start_ts))) {
-  } else if (OB_FAIL(tx_table_.prepare_offline())) {
-  } else if (OB_FAIL(ls_tx_svr_.offline())) {
-  } else if (OB_FAIL(tx_table_.offline())) {
-  }
-  return ret;
-}
-
 int ObLS::offline_compaction_()
 {
   int ret = OB_SUCCESS;
@@ -393,7 +334,7 @@ int ObLS::offline_compaction_()
   return ret;
 }
 
-int ObLS::start_local_log_(const int64_t deadline_us, const bool activate_handlers)
+int ObLS::finish_local_replay_(const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
   wal::LSN end_lsn;
@@ -403,17 +344,30 @@ int ObLS::start_local_log_(const int64_t deadline_us, const bool activate_handle
     LOG_WARN("finish local replay failed", K(ret), K(end_lsn), K(deadline_us));
   }
   if (OB_SUCC(ret)) {
-    // Local recovery has drained its replay tasks. Close the replay cache now;
-    // incomplete transaction contexts keep the tiny owner alive until they
-    // are eventually released, but no free ObTxCtx is retained.
-    ls_tx_svr_.close_replay_tx_ctx_cache();
+    if (!rust_transaction_runtime_) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(rust_transaction_runtime_->seal(end_lsn))) {
+      LOG_WARN("failed to seal Rust transaction replay", K(ret), K(end_lsn));
+    }
   }
-  if (OB_SUCC(ret)) {
-    log_handler_.set_local_append_enabled(true);
+  return ret;
+}
+
+int ObLS::start_local_log_(const int64_t deadline_us, const bool activate_handlers)
+{
+  const bool rust_runtime_started =
+      rust_transaction_runtime_ && rust_transaction_runtime_->running_engine() != nullptr;
+  int ret = rust_runtime_started ? OB_SUCCESS : finish_local_replay_(deadline_us);
+  if (OB_SUCC(ret) && OB_FAIL(log_handler_.set_local_append_enabled(true))) {
+    LOG_WARN("failed to enable local append", K(ret));
+  } else if (OB_SUCC(ret)) {
     if (!activate_handlers) {
       is_local_append_mode_ = true;
     } else if (OB_FAIL(activate_local_append_())) {
-      log_handler_.set_local_append_enabled(false);
+      const int fence_ret = log_handler_.set_local_append_enabled(false);
+      if (OB_SUCCESS != fence_ret) {
+        LOG_ERROR("failed to fence local append after activation error", K(ret), K(fence_ret));
+      }
     } else {
       is_local_append_mode_ = true;
     }
@@ -435,25 +389,33 @@ int ObLS::prepare_local_append_(const int64_t deadline_us)
 int ObLS::activate_local_append_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(local_log_handler_set_.activate_except(
-      logservice::ObLogBaseType::TRANS_SERVICE_LOG_BASE_TYPE))) {
+  if (!rust_transaction_runtime_) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(rust_transaction_runtime_->promote())) {
+    LOG_WARN("failed to activate Rust transaction runtime", K(ret), K_(ls_meta));
+  } else if (OB_FAIL(local_log_handler_set_.activate())) {
     LOG_WARN("failed to activate local append handlers", K(ret));
-  } else if (OB_FAIL(local_log_handler_set_.activate_handler(
-      logservice::ObLogBaseType::TRANS_SERVICE_LOG_BASE_TYPE))) {
-    LOG_WARN("failed to activate local transaction admission", K(ret));
+  } else {
+    checkpoint_executor_.online();
   }
   return ret;
 }
 
-int ObLS::fence_local_append_()
+int ObLS::fence_local_append_(const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
   // Keep replay disabled: prepare-to-standby only seals this process's append
   // side. The restart path selects and activates the standby replay profile.
-  log_handler_.set_local_append_enabled(false);
-  local_log_handler_set_.deactivate();
-  log_handler_.wait_append_sync();
-  LOG_INFO("local append is fenced for the remaining process lifetime", K_(ls_meta));
+  if (OB_FAIL(log_handler_.set_local_append_enabled(false))) {
+  } else {
+    local_log_handler_set_.deactivate();
+    log_handler_.wait_append_sync();
+    if (OB_FAIL(log_handler_.wait_fenced_local_append(deadline_us))) {
+      LOG_WARN("failed to drain fenced WAL appends", K(ret));
+    } else {
+      LOG_INFO("local append is fenced for the remaining process lifetime", K_(ls_meta));
+    }
+  }
   return ret;
 }
 
@@ -463,11 +425,14 @@ int ObLS::stop_local_log_(const int64_t deadline_us)
   bool is_done = false;
   wal::LSN end_lsn;
   logservice::ObLogApplyService *apply_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>()->get_log_apply_service();
-  log_handler_.set_local_append_enabled(false);
+  if (OB_FAIL(log_handler_.set_local_append_enabled(false))) {
+    return ret;
+  }
   local_log_handler_set_.deactivate();
   if (OB_FAIL(apply_service->wait_append_sync())) {
-  } else if (OB_FAIL(apply_service->stop_local_append())) {
+  } else if (OB_FAIL(log_handler_.wait_fenced_local_append(deadline_us))) {
   }
+  // A durable WAL tail may still have flush notifications and callbacks to deliver.
   while (OB_SUCC(ret) && !is_done) {
     if (OB_FAIL(apply_service->is_apply_done(is_done, end_lsn))) {
     } else if (!is_done && ObTimeUtility::current_time() >= deadline_us) {
@@ -477,13 +442,15 @@ int ObLS::stop_local_log_(const int64_t deadline_us)
       ob_usleep(5 * 1000);
     }
   }
-  if (OB_SUCC(ret)) {
+  if (OB_SUCC(ret) && OB_FAIL(apply_service->stop_local_append())) {
+    LOG_WARN("failed to stop local apply", K(ret));
+  } else if (OB_SUCC(ret)) {
     is_local_append_mode_ = false;
   }
   return ret;
 }
 
-int ObLS::offline_(const int64_t start_ts)
+int ObLS::offline_()
 {
   int ret = OB_SUCCESS;
 
@@ -504,11 +471,11 @@ int ObLS::offline_(const int64_t start_ts)
   } else if (OB_FAIL(offline_compaction_())) {
   } else if (OB_FAIL(ls_wrs_handler_.offline())) {
   } else if (OB_FAIL(ls_ddl_log_handler_.offline())) {
-  } else if (OB_FAIL(offline_tx_(start_ts))) {
-  } else if (OB_FAIL(lock_table_.offline())) {
   } else if (OB_FAIL(ls_tablet_svr_.offline())) {
   } else if (OB_FAIL(tablet_empty_shell_handler_.offline())) {
   } else if (OB_FAIL(running_state_.post_offline())) {
+  } else {
+    rust_transaction_runtime_.reset();
   }
 
   return ret;
@@ -526,7 +493,7 @@ int ObLS::offline()
     retry_times++;
     {
       ObLSLockGuard lock_myself(this, lock_, read_lock, write_lock);
-      if (OB_FAIL(offline_(start_ts))) {
+      if (OB_FAIL(offline_())) {
       }
     }
     if (OB_EAGAIN == ret) {
@@ -537,15 +504,6 @@ int ObLS::offline()
     }
   } while (OB_EAGAIN == ret);
   FLOG_INFO("ls offline end", KR(ret));
-  return ret;
-}
-
-int ObLS::online_tx_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ls_tx_svr_.online())) {
-  } else if (OB_FAIL(tx_table_.online())) {
-  }
   return ret;
 }
 
@@ -639,10 +597,42 @@ int ObLS::register_composition_log_handler_(
   return ret;
 }
 
+int ObLS::prepare_rust_transaction_runtime_(const LocalLogMode log_mode)
+{
+  int ret = OB_SUCCESS;
+  std::optional<::rust::Box<wal::wal_rs::Stream>> stream;
+  std::vector<uint8_t> checkpoint;
+  auto *log_service = ::oceanbase::share::server_service<logservice::ObLogService>();
+  if (!is_inited_ || log_service == nullptr) {
+    ret = OB_NOT_INIT;
+  } else if (rust_transaction_runtime_ || is_local_append_mode_
+             || log_service->is_replay_enabled() || log_service->is_replay_handoff_complete()) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (OB_FAIL(log_handler_.clone_wal_stream(stream))) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.read_transaction_checkpoint(checkpoint))) {
+  } else {
+    std::unique_ptr<RustTransactionRuntime> recovery(new (std::nothrow) RustTransactionRuntime());
+    if (!recovery) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(recovery->attach(*this, **stream, replay_handler_,
+                                         {checkpoint.data(), checkpoint.size()}, ls_meta_.get_clog_base_lsn(),
+                                         ls_meta_.get_clog_checkpoint_scn(),
+                                         log_mode == LocalLogMode::REPLAY))) {
+    } else {
+      // The validated image and WAL can recover from this persisted LS point.
+      rust_transaction_checkpoint_scn_.atomic_store(ls_meta_.get_clog_checkpoint_scn());
+      rust_transaction_runtime_ = std::move(recovery);
+    }
+  }
+  return ret;
+}
+
 int ObLS::register_common_service()
 {
   int ret = OB_SUCCESS;
-  REGISTER_TO_LOGSERVICE(TRANS_SERVICE_LOG_BASE_TYPE, &ls_tx_svr_);
+  if (OB_FAIL(checkpoint_executor_.register_handler(TRANS_SERVICE_LOG_BASE_TYPE, &checkpoint_units_))) {
+    LOG_WARN("failed to register Tablet checkpoint units", K(ret));
+  }
   REGISTER_TO_LOGSERVICE(STORAGE_SCHEMA_LOG_BASE_TYPE, &ls_tablet_svr_);
   REGISTER_TO_LOGSERVICE(TABLET_SEQ_SYNC_LOG_BASE_TYPE, &ls_sync_tablet_seq_handler_);
   REGISTER_TO_LOGSERVICE(DDL_LOG_BASE_TYPE, &ls_ddl_log_handler_);
@@ -655,14 +645,6 @@ int ObLS::register_common_service()
   REGISTER_REPLAY_CHECKPOINT_HANDLER(CATALOG_OBJECT_ID_LOG_BASE_TYPE, ::oceanbase::share::server_service<::oceanbase::transaction::CatalogObjectIdLog>());
   if (OB_SUCC(ret) &&
       OB_FAIL(register_composition_log_handler_(MAJOR_FREEZE_LOG_BASE_TYPE))) {
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(local_log_handler_set_.register_handler(
-        OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE, &lock_table_))) {
-    } else if (OB_FAIL(checkpoint_executor_.register_handler(
-        OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE, &lock_table_))) {
-      local_log_handler_set_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
-    }
   }
   return ret;
 }
@@ -765,7 +747,7 @@ void ObLS::destroy_vector_idx_scheduler_()
 
 void ObLS::unregister_common_service_()
 {
-  UNREGISTER_FROM_LOGSERVICE(TRANS_SERVICE_LOG_BASE_TYPE, &ls_tx_svr_);
+  rust_transaction_runtime_.reset();
   UNREGISTER_FROM_LOGSERVICE(STORAGE_SCHEMA_LOG_BASE_TYPE, &ls_tablet_svr_);
   UNREGISTER_FROM_LOGSERVICE(TABLET_SEQ_SYNC_LOG_BASE_TYPE, &ls_sync_tablet_seq_handler_);
   UNREGISTER_FROM_LOGSERVICE(DDL_LOG_BASE_TYPE, &ls_ddl_log_handler_);
@@ -776,8 +758,6 @@ void ObLS::unregister_common_service_()
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(TRANS_ID_LOG_BASE_TYPE);
   UNREGISTER_REPLAY_CHECKPOINT_HANDLER(CATALOG_OBJECT_ID_LOG_BASE_TYPE);
   unregister_log_handlers_(MAJOR_FREEZE_LOG_BASE_TYPE);
-  checkpoint_executor_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
-  local_log_handler_set_.unregister_handler(OBJ_LOCK_GARBAGE_COLLECT_SERVICE_LOG_BASE_TYPE);
 }
 
 void ObLS::unregister_local_services_()
@@ -814,6 +794,11 @@ int ObLS::online_in_replay_mode_without_lock()
   return online_without_lock_(LocalLogMode::REPLAY);
 }
 
+int ObLS::prepare_restored_transaction_runtime()
+{
+  return rust_transaction_runtime_ ? OB_SUCCESS : prepare_rust_transaction_runtime_(LocalLogMode::REPLAY);
+}
+
 int ObLS::online_local_log_(const LocalLogMode log_mode)
 {
   int ret = OB_SUCCESS;
@@ -821,8 +806,9 @@ int ObLS::online_local_log_(const LocalLogMode log_mode)
     if (OB_FAIL(start_local_log_())) {
       LOG_WARN("failed to start local append", K(ret));
     }
+  } else if (OB_FAIL(log_handler_.set_local_append_enabled(false))) {
+    LOG_WARN("failed to fence local append in replay mode", K(ret));
   } else {
-    log_handler_.set_local_append_enabled(false);
     local_log_handler_set_.deactivate();
     is_local_append_mode_ = false;
     LOG_INFO("local log handlers entered replay mode", K_(ls_meta));
@@ -830,25 +816,31 @@ int ObLS::online_local_log_(const LocalLogMode log_mode)
   return ret;
 }
 
-int ObLS::online_without_lock_(const LocalLogMode log_mode)
+int ObLS::prepare_online_()
 {
   int ret = OB_SUCCESS;
-  const bool is_append_mode = LocalLogMode::APPEND == log_mode;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (running_state_.is_running()) {
-    LOG_INFO("ls is running state, do nothing", K(ret));
-  } else if (OB_FAIL(ls_tablet_svr_.online())) {
-  } else if (OB_FAIL(lock_table_.online())) {
-  } else if (OB_FAIL(online_tx_())) {
-  } else if (!is_append_mode && OB_FAIL(ls_tx_svr_.block_tx())) {
+  if (OB_FAIL(ls_tablet_svr_.online())) {
   } else if (OB_FAIL(ls_ddl_log_handler_.online())) {
   } else if (OB_FAIL(log_handler_.online(ls_meta_.get_clog_base_lsn(),
                                          ls_meta_.get_clog_checkpoint_scn()))) {
   } else if (OB_FAIL(ls_wrs_handler_.online())) {
   } else if (OB_FAIL(online_compaction_())) {
+  }
+  return ret;
+}
+
+int ObLS::online_without_lock_(const LocalLogMode log_mode)
+{
+  int ret = OB_SUCCESS;
+  const bool rust_runtime_started =
+      rust_transaction_runtime_ && rust_transaction_runtime_->running_engine() != nullptr;
+  if (IS_NOT_INIT) {
+    ret = OB_NOT_INIT;
+  } else if (running_state_.is_running()) {
+    LOG_INFO("ls is running state, do nothing", K(ret));
+  } else if (!rust_transaction_runtime_ && OB_FAIL(prepare_rust_transaction_runtime_(log_mode))) {
+  } else if (!rust_runtime_started && OB_FAIL(prepare_online_())) {
   } else if (OB_FAIL(online_local_log_(log_mode))) {
-  } else if (FALSE_IT(checkpoint_executor_.online())) {
   } else if (FALSE_IT(tablet_gc_handler_.online())) {
   } else if (FALSE_IT(tablet_empty_shell_handler_.online())) {
   } else if (OB_FAIL(online_advance_epoch_())) {
@@ -864,6 +856,8 @@ int ObLS::set_ls_meta(const ObLSMeta &ls_meta)
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+  } else if (!ls_meta.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
   } else {
     ls_meta_ = ls_meta;
     ObAllIDMeta all_id_meta;
@@ -903,11 +897,13 @@ int ObLS::get_ls_meta(ObLSMeta &ls_meta) const
 
 int ObLS::get_physical_restore_base(
     ObLSMeta &ls_meta,
-    SCN &checkpoint_scn) const
+    SCN &checkpoint_scn,
+    std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
   ObAllIDMeta id_meta;
   checkpoint_scn.reset();
+  transaction_checkpoint.clear();
   if (OB_FAIL(get_ls_meta(ls_meta))) {
     LOG_WARN("failed to snapshot ls meta for physical restore", K(ret));
   } else if (OB_FAIL(checkpoint_executor_.get_physical_restore_checkpoint_scn(
@@ -930,6 +926,21 @@ int ObLS::get_physical_restore_base(
       }
     }
   }
+  if (OB_SUCC(ret)) {
+    if (OB_FAIL(read_rust_transaction_restore_checkpoint_(transaction_checkpoint))) {
+    } else {
+      namespace native_tx = transaction::transaction_rs;
+      const auto position = native_tx::inspect_transaction_checkpoint(
+          {transaction_checkpoint.data(), transaction_checkpoint.size()});
+      SCN transaction_scn;
+      if (position.code != native_tx::Code::Ok) {
+        ret = OB_CHECKSUM_ERROR;
+      } else if (OB_FAIL(transaction_scn.convert_for_logservice(position.replay_scn))) {
+      } else {
+        checkpoint_scn = SCN::min(checkpoint_scn, transaction_scn);
+      }
+    }
+  }
   return ret;
 }
 
@@ -946,14 +957,62 @@ int ObLS::try_sync_reserved_snapshot(
   return ret;
 }
 
+static int check_native_tablet_writers(
+    const ObTabletID &tablet, const bool schema, const uint64_t boundary, ObTransID &block_tx_id)
+{
+  namespace native_tx = transaction::transaction_rs;
+  int ret = OB_SUCCESS;
+  block_tx_id.reset();
+  auto *service = share::server_service<ObLSService>();
+  TransactionEngineLease lease;
+  const int64_t deadline = ObTimeUtility::current_time() + 100000;
+  if (!tablet.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(service->lease_transaction_engine(lease, deadline))) {
+  } else {
+    const auto blocker = lease.get()->tablet_write_blocker(tablet.id(), schema, boundary);
+    if (blocker.code == native_tx::Code::Fenced) {
+      ret = OB_NOT_MASTER;
+    } else if (blocker.code != native_tx::Code::Ok) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (blocker.transaction_id != 0) {
+      block_tx_id = ObTransID(blocker.transaction_id);
+      ret = OB_EAGAIN;
+    }
+  }
+  return ret;
+}
+
+int ObLS::check_modify_schema_elapsed(
+    const ObTabletID &tablet, const int64_t schema_version, ObTransID &block_tx_id)
+{
+  return schema_version <= 0 ? OB_INVALID_ARGUMENT
+      : check_native_tablet_writers(tablet, true, schema_version, block_tx_id);
+}
+
+int ObLS::check_modify_time_elapsed(
+    const ObTabletID &tablet, const int64_t timestamp, ObTransID &block_tx_id)
+{
+  SCN boundary;
+  const int ret = boundary.convert_from_ts(timestamp);
+  return ret == OB_SUCCESS
+      ? check_native_tablet_writers(tablet, false, boundary.get_val_for_tx(), block_tx_id) : ret;
+}
+
 int ObLS::get_ls_info(ObLSVTInfo &ls_info)
 {
   int ret = OB_SUCCESS;
   bool tx_blocked = false;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ls_tx_svr_.check_tx_blocked(tx_blocked))) {
   } else {
+    auto *service = share::server_service<ObLSService>();
+    TransactionEngineLease lease;
+    tx_blocked = !share::server_is_write_enabled() || service == nullptr
+        || service->lease_transaction_engine(lease, ObTimeUtility::current_time() + 100000) != OB_SUCCESS
+        || lease.get()->read_current()->status() != transaction::transaction_rs::Code::Ok;
     // The primary database uses the weak-read timestamp; the standby database
     // uses its readable SCN.
     ls_info.weak_read_scn_ = ls_wrs_handler_.get_ls_weak_read_ts();
@@ -971,16 +1030,6 @@ int ObLS::get_ls_info(ObLSVTInfo &ls_info)
   return ret;
 }
 
-int ObLS::ObLSInnerTabletIDIter::get_next(common::ObTabletID  &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  if (pos_ >= TOTAL_INNER_TABLET_NUM) {
-    ret = OB_ITER_END;
-  } else {
-    tablet_id = INNER_TABLET_ID_LIST[pos_++];
-  }
-  return ret;
-}
 
 ObLS::RDLockGuard::RDLockGuard(RWLock &lock, const int64_t abs_timeout_us)
   : lock_(lock), ret_(OB_SUCCESS), start_ts_(0)
@@ -1274,7 +1323,7 @@ int ObLS::logstream_freeze(const bool is_sync,
     const int64_t abs_timeout_ts = (0 == input_abs_timeout_ts)
                                        ? ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME
                                        : input_abs_timeout_ts;
-    ret = logstream_freeze_task(abs_timeout_ts);
+    ret = logstream_freeze_task(abs_timeout_ts, true /* materialize_transaction_rows */);
   } else {
     const bool is_ls_freeze = true;
     (void)ls_freezer_.submit_an_async_freeze_task(is_ls_freeze);
@@ -1287,7 +1336,7 @@ int ObLS::logstream_freeze(const bool is_sync,
   return ret;
 }
 
-int ObLS::logstream_freeze_task(const int64_t abs_timeout_ts)
+int ObLS::logstream_freeze_task(const int64_t abs_timeout_ts, const bool materialize_transaction_rows)
 {
   int ret = OB_SUCCESS;
   const int64_t start_time = ObClockGenerator::getClock();
@@ -1304,6 +1353,7 @@ int ObLS::logstream_freeze_task(const int64_t abs_timeout_ts)
     } else if (OB_UNLIKELY(is_offline())) {
       ret = OB_LS_OFFLINE;
       STORAGE_LOG(WARN, "offline ls not allowed freeze", K(ret), K_(ls_meta));
+    } else if (materialize_transaction_rows && OB_FAIL(materialize_rust_tablets_(0, abs_timeout_ts))) {
     } else if (OB_FAIL(ls_freezer_.logstream_freeze())) {
     }
   }
@@ -1376,10 +1426,12 @@ int ObLS::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t start_time = ObClockGenerator::getClock();
     const int64_t abs_timeout_ts =
         (0 == input_abs_timeout_ts) ? start_time + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME : input_abs_timeout_ts;
+    bool rust_materialization_pending = source == ObFreezeSourceFlag::USER_MINOR_FREEZE;
     bool is_retry_code = false;
     bool is_not_timeout = false;
     do {
-      ret = tablet_freeze_task(tablet_ids, need_rewrite_meta, is_sync, abs_timeout_ts, freeze_epoch);
+      ret = tablet_freeze_task(tablet_ids, need_rewrite_meta, is_sync, abs_timeout_ts,
+                               freeze_epoch, &rust_materialization_pending);
       const int64_t current_time = ObClockGenerator::getClock();
       if (OB_FAIL(ret) &&
           current_time - start_time > 10LL * 1000LL * 1000LL &&
@@ -1389,7 +1441,13 @@ int ObLS::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
 
       is_retry_code = OB_EAGAIN == ret || OB_MINOR_FREEZE_NOT_ALLOW == ret || OB_ALLOCATE_MEMORY_FAILED == ret;
       is_not_timeout = current_time < abs_timeout_ts;
+      if (rust_materialization_pending && ret == OB_EAGAIN && is_not_timeout) {
+        ob_usleep(1000);
+      }
     } while (is_retry_code && is_not_timeout);
+    if (rust_materialization_pending && ret == OB_EAGAIN && !is_not_timeout) {
+      ret = OB_TIMEOUT;
+    }
   } else {
     //Async tablet freeze. Must record tablet ids before submit task
     const bool is_ls_freeze = false;
@@ -1408,7 +1466,8 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
                              const bool need_rewrite_meta,
                              const bool is_sync,
                              const int64_t abs_timeout_ts,
-                             const int64_t freeze_epoch)
+                             const int64_t freeze_epoch,
+                             bool *rust_materialization_pending)
 {
   int ret = OB_SUCCESS;
 
@@ -1428,10 +1487,20 @@ int ObLS::tablet_freeze_task(const ObIArray<ObTabletID> &tablet_ids,
     } else if (OB_UNLIKELY(is_offline())) {
       ret = OB_LS_OFFLINE;
       STORAGE_LOG(WARN, "ls has offlined", K(ret), K_(ls_meta));
-    } else if (OB_FAIL(ls_freezer_.tablet_freeze(
-                   tablet_ids, need_rewrite_meta, frozen_memtable_handles, freeze_failed_tablets))) {
-      if (REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL)) {
-        STORAGE_LOG(WARN, "tablet freeze failed", KR(ret), K(tablet_ids), K(freeze_failed_tablets));
+    } else {
+      if (rust_materialization_pending != nullptr && *rust_materialization_pending) {
+        for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
+          ret = materialize_rust_tablet_(tablet_ids.at(i), 0 /* minimum */, abs_timeout_ts);
+        }
+        if (OB_SUCC(ret)) {
+          *rust_materialization_pending = false;
+        }
+      }
+      if (OB_SUCC(ret) && OB_FAIL(ls_freezer_.tablet_freeze(
+              tablet_ids, need_rewrite_meta, frozen_memtable_handles, freeze_failed_tablets))) {
+        if (REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL)) {
+          STORAGE_LOG(WARN, "tablet freeze failed", KR(ret), K(tablet_ids), K(freeze_failed_tablets));
+        }
       }
     }
   }
@@ -1475,12 +1544,709 @@ void ObLS::record_async_freeze_tablets_(const ObIArray<ObTabletID> &tablet_ids, 
   }
 }
 
+int ObLS::materialize_rust_tablets_(const uint64_t minimum, const int64_t deadline_us, const bool installed_only)
+{
+  using transaction::transaction_rs::Code;
+  TransactionEngineLease lease;
+  int ret = rust_transaction_runtime_->lease_engine(lease);
+  if (OB_FAIL(ret)) {
+  } else {
+    const auto plan = lease.get()->tablets_for_freeze(minimum);
+    if (plan.code == Code::ApplyPending) {
+      ret = OB_EAGAIN;
+    } else if (plan.code == Code::Fenced || plan.code == Code::LocalAppendDisabled) {
+      ret = OB_NOT_MASTER;
+    } else if (plan.code != Code::Ok) {
+      ret = OB_IO_ERROR;
+    } else {
+      for (const uint64_t id : plan.tablets) {
+        if (ObClockGenerator::getClock() >= deadline_us) {
+          ret = OB_TIMEOUT;
+        } else {
+          ret = installed_only ? resume_installed_rust_eviction_(ObTabletID(id), deadline_us, lease)
+                               : materialize_rust_tablet_(ObTabletID(id), minimum, deadline_us);
+          if (ret == OB_TABLET_NOT_EXIST) {
+            ret = OB_EAGAIN;
+          }
+        }
+        if (OB_FAIL(ret)) {
+          LOG_WARN("could not materialize transaction rows", KR(ret), K(id), K(minimum));
+          break;
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+static int evict_transaction_rows(const TransactionEngineLease &lease, const ObTabletID &tablet_id,
+                                  const TransactionRowCoverage &coverage, const int64_t deadline_us,
+                                  const transaction::transaction_rs::FrozenTabletHandle *frozen,
+                                  const bool no_pending_sstables = false)
+{
+  using namespace transaction::transaction_rs;
+  const TabletCoverage installed{tablet_id.id(), coverage.from_version_, coverage.through_version_,
+                                 coverage.replay_lsn_};
+  do {
+    if (ObClockGenerator::getClock() >= deadline_us) {
+      return OB_TIMEOUT;
+    }
+    const auto progress = frozen == nullptr ? lease.get()->evict_installed_tablet_rows(installed, no_pending_sstables)
+                                            : lease.get()->evict_published_tablet_rows(*frozen, installed, no_pending_sstables);
+    if (progress.code == Code::PhysicalMergeRequired && frozen == nullptr) {
+      // Another publication can supersede the pinned root while resuming eviction.
+      return OB_SUCCESS;
+    } else if (progress.code == Code::ApplyPending) {
+      return OB_EAGAIN;
+    } else if (progress.code == Code::LocalAppendDisabled || progress.code == Code::Fenced) {
+      return OB_NOT_MASTER;
+    } else if (progress.code != Code::Ok) {
+      const int ret = OB_STATE_NOT_MATCH;
+      LOG_WARN("could not evict published transaction rows", KR(ret), K(tablet_id), K(coverage), K(progress.code));
+      return ret;
+    } else if (!progress.more) {
+      return OB_SUCCESS;
+    }
+  } while (true);
+}
+
+static int native_flush_status(const tablet_storage_rs::Status status)
+{
+  using tablet_storage_rs::StorageCode;
+  using transaction::transaction_rs::Code;
+  switch (status.storage) {
+    case StorageCode::Ok: return OB_SUCCESS;
+    case StorageCode::Busy:
+    case StorageCode::StaleRoot: return OB_EAGAIN;
+    case StorageCode::NotRegistered:
+    case StorageCode::Corrupt: return OB_CHECKSUM_ERROR;
+    case StorageCode::Unsupported: return OB_NOT_SUPPORTED;
+    case StorageCode::Limit: return OB_SIZE_OVERFLOW;
+    case StorageCode::TimedOut: return OB_TIMEOUT;
+    case StorageCode::Transaction:
+      switch (status.transaction) {
+        case Code::ApplyPending:
+        case Code::PhysicalMergeRequired: return OB_EAGAIN;
+        case Code::Fenced:
+        case Code::LocalAppendDisabled: return OB_NOT_MASTER;
+        default: return OB_STATE_NOT_MATCH;
+      }
+    default: return OB_IO_ERROR;
+  }
+}
+
+static uint64_t native_maintenance_timeout(int64_t deadline_us)
+{
+  const int64_t now = ObClockGenerator::getClock();
+  return deadline_us > now ? deadline_us - now : 0;
+}
+
+static int flush_native_tablet(const tablet_storage_rs::StoreHandle &store, const TransactionEngineLease &lease,
+                               const ObTabletID &tablet_id, uint64_t minimum, int64_t deadline_us)
+{
+  const auto result = store.flush_tablet(*lease.get(), tablet_id.id(), minimum, native_maintenance_timeout(deadline_us));
+  if (result.published_through > 0 && result.published_through < INT64_MAX) {
+    auto *freeze_info = share::server_service<ObFreezeInfoMgr>();
+    if (freeze_info != nullptr) {
+      freeze_info->get_snapshot_gc_scn_renewal_state().update_target_scn(result.published_through);
+    }
+  }
+  return native_flush_status(result.status);
+}
+
+static int major_sum_column(const ObTablet &tablet, uint32_t &column_id)
+{
+  int ret = OB_SUCCESS;
+  ObArenaAllocator allocator("MajorSumSchema");
+  ObStorageSchema *physical = nullptr;
+  column_id = 0;
+  if (OB_FAIL(tablet.load_storage_schema(allocator, physical))) {
+  } else if (schema::is_fts_index_aux(physical->get_index_type())) {
+    auto &schema_service = schema::ObMultiVersionSchemaService::get_instance();
+    schema::ObSchemaGetterGuard guard;
+    const schema::ObTableSchema *schema = nullptr;
+    uint64_t table_id = OB_INVALID_ID;
+    int64_t schema_version = 0;
+    if (OB_FAIL(schema_service.get_runtime_schema_guard(guard))) {
+    } else if (OB_FAIL(guard.get_schema_version(schema_version))) {
+    } else if (OB_FAIL(compaction::ObMediumCompactionScheduleFunc::get_table_id(
+        schema_service, tablet.get_tablet_id(), schema_version, table_id))) {
+    } else if (OB_FAIL(guard.get_table_schema(table_id, schema))) {
+    } else if (schema == nullptr) {
+      ret = OB_EAGAIN;
+    } else {
+      for (auto it = schema->column_begin(); it != schema->column_end(); ++it) {
+        if ((*it)->get_skip_index_attr().has_bm25_token_freq_param()) {
+          column_id = static_cast<uint32_t>((*it)->get_column_id());
+          break;
+        }
+      }
+      if (column_id == 0) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+  }
+  ObTabletObjLoadHelper::free(allocator, physical);
+  return ret;
+}
+
+int ObLS::flush_native_tablet_through(const tablet_storage_rs::StoreHandle &store,
+                                     const ObTablet &tablet, const uint64_t cutoff)
+{
+  int ret = OB_SUCCESS;
+  const int64_t deadline = ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, deadline);
+  TransactionEngineLease lease;
+  if (!guard.locked()) {
+    ret = OB_TIMEOUT;
+  } else if (IS_NOT_INIT || !rust_transaction_runtime_) {
+    ret = OB_NOT_INIT;
+  } else if (is_offline()) {
+    ret = OB_LS_OFFLINE;
+  } else if (OB_FAIL(rust_transaction_runtime_->lease_engine(lease))) {
+  } else {
+    {
+      const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+      ret = flush_native_tablet(store, lease, tablet.get_tablet_id(), cutoff, deadline);
+    }
+    uint32_t column_id = 0;
+    if (OB_SUCC(ret) && OB_FAIL(major_sum_column(tablet, column_id))) {
+    } else if (OB_SUCC(ret) && column_id != 0) {
+      ret = native_flush_status(store.schedule_major_sum(
+          tablet.get_tablet_id().id(), cutoff, column_id, native_maintenance_timeout(deadline)));
+    }
+  }
+  return ret;
+}
+
+int ObLS::finish_native_major_merge(const tablet_storage_rs::StoreHandle &store,
+                                    const ObTablet &tablet, uint64_t cutoff)
+{
+  int ret = flush_native_tablet_through(store, tablet, cutoff);
+  if (OB_SUCC(ret)) {
+    ret = native_flush_status(store.install_major_baseline(tablet.get_tablet_id().id(), cutoff));
+  }
+  return ret;
+}
+
+int ObLS::resume_installed_rust_eviction_(const ObTabletID &tablet_id, const int64_t deadline_us,
+                                          TransactionEngineLease &lease, const bool no_pending_sstables)
+{
+  ObTabletHandle pinned;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
+  int ret = get_tablet(tablet_id, pinned, ObTabletCommon::DEFAULT_GET_TABLET_NO_WAIT,
+                       ObMDSGetTabletMode::READ_WITHOUT_CHECK);
+  if (ret == OB_TABLET_NOT_EXIST) {
+    ret = OB_SUCCESS;
+  } else if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(pinned.get_obj())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (pinned.get_obj()->get_tablet_addr().is_disked()
+      && !pinned.get_obj()->is_empty_shell() && !tablet_id.is_ls_inner_tablet()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    ret = native_flush_status(native_store->resume_reclamation(
+        *lease.get(), tablet_id.id(), native_maintenance_timeout(deadline_us)));
+  } else {
+    const auto &tablet = *pinned.get_obj();
+    const auto &meta = tablet.get_tablet_meta();
+    const auto &coverage = meta.transaction_row_coverage_;
+    if (tablet.get_tablet_addr().is_disked() && !meta.is_empty_shell_
+        && meta.tablet_id_ == tablet_id && meta.has_readable_transaction_row_coverage()) {
+      ret = evict_transaction_rows(lease, tablet_id, coverage, deadline_us, nullptr, no_pending_sstables);
+    }
+  }
+  return ret;
+}
+
+static bool has_transaction_sstable_support(const ObStorageSchema &schema)
+{
+  const auto type = schema.get_index_type();
+  return schema.is_user_data_table()
+      || schema.get_table_type() == share::schema::SYSTEM_TABLE
+      || share::schema::is_aux_lob_table(schema.get_table_type())
+      || share::schema::is_index_support_empty_table_opt(type)
+      || share::schema::ObSimpleTableSchemaV2::is_spatial_index(type)
+      || share::schema::is_local_fts_index(type)
+      || share::schema::is_multivalue_index_aux(type)
+      || share::schema::is_vec_delta_buffer_type(type)
+      || share::schema::is_vec_index_snapshot_data_type(type)
+      || share::schema::is_vec_index_id_type(type)
+      || share::schema::is_vec_rowkey_vid_type(type)
+      || share::schema::is_vec_vid_rowkey_type(type)
+      || share::schema::is_local_hybrid_vec_index(type)
+      || share::schema::is_local_vec_ivf_index(type)
+      || type == share::schema::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY;
+}
+
+static int64_t transaction_freeze_lower_bound(const ObTablet &tablet, const ObTabletTableStore &store)
+{
+  const auto start = tablet.get_clog_checkpoint_scn().get_val_for_tx();
+  const auto *meta_major = store.get_meta_major_sstable();
+  const auto major = MAX(tablet.get_last_major_snapshot_version(),
+      meta_major == nullptr ? 0 : meta_major->get_snapshot_version());
+  // A logical major snapshot can advance without covering local row writes.
+  return tablet.get_tablet_meta().transaction_row_coverage_.is_valid() ? start : MAX(start, major);
+}
+
+int ObLS::writeback_transaction_tablet(const ObTabletID &id)
+{
+  const int64_t deadline = ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, deadline);
+  if (!guard.locked() || IS_NOT_INIT || is_offline() || !is_local_append_mode_ || !rust_transaction_runtime_) {
+    return OB_EAGAIN;
+  }
+  return materialize_rust_tablet_(id, 0, deadline, nullptr, nullptr, 0, false, false);
+}
+
+int64_t ObLS::prepare_transaction_writeback(const int64_t limit, common::ObIArray<ObTabletID> &writeback)
+{
+  using transaction::transaction_rs::Code;
+  constexpr int64_t writeback_bytes = 40L << 20;
+  constexpr int64_t idle_writeback_bytes = 16L << 20;
+  int64_t bytes = 0;
+  TransactionEngineLease lease;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, ObClockGenerator::getClock() + 10000);
+  if (limit <= 0 || !guard.locked() || IS_NOT_INIT || is_offline() || !is_local_append_mode_
+      || !rust_transaction_runtime_ || rust_transaction_runtime_->lease_engine(lease) != OB_SUCCESS) {
+    return bytes;
+  }
+
+  const auto due = lease.get()->tablets_for_eviction();
+  if (!due.empty()) {
+    std::unique_lock checkpoint_guard(rust_transaction_checkpoint_mutex_, std::try_to_lock);
+    if (checkpoint_guard.owns_lock()) {
+      for (const uint64_t id : due) {
+        const int rc = resume_installed_rust_eviction_(ObTabletID(id),
+            ObClockGenerator::getClock() + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME, lease, !rust_transaction_pending_sstables_);
+        if (rc != OB_SUCCESS && rc != OB_EAGAIN) {
+          LOG_WARN_RET(rc, "could not resume transaction row eviction", K(id));
+        }
+      }
+    }
+  }
+
+  const uint64_t retained = lease.get()->retained_row_bytes();
+  if (retained < static_cast<uint64_t>(MIN(limit, idle_writeback_bytes))) {
+    return bytes;
+  }
+  const bool sample = retained < static_cast<uint64_t>(limit);
+  // Start one batch with room for concurrent writes while its SSTables are built.
+  const bool active_pressure = retained >= static_cast<uint64_t>(limit - limit / 4);
+  const auto plan = lease.get()->tablets_for_freeze(0);
+  if (plan.code != Code::Ok) {
+    return bytes;
+  }
+  const uint64_t idle_batch_bytes = static_cast<uint64_t>(MAX(idle_writeback_bytes, limit / 4));
+  uint64_t idle_bytes = 0;
+  for (const uint64_t id : plan.tablets) {
+    const ObTabletID tablet_id(id);
+    ObTabletHandle pinned;
+    if (tablet_id.is_ls_inner_tablet()
+        || get_tablet(tablet_id, pinned) != OB_SUCCESS) {
+      continue;
+    }
+    auto &tablet = *pinned.get_obj();
+    const auto &meta = tablet.get_tablet_meta();
+    if (!meta.local_status_.is_none()
+        || tablet.has_truncate_info() || (meta.fork_info_.is_valid() && !meta.fork_info_.is_complete())) {
+      continue;
+    }
+
+    ObArenaAllocator allocator("RustFreezeSize");
+    ObStorageSchema *schema = nullptr;
+    ObTabletMemberWrapper<ObTabletTableStore> store;
+    if (tablet.load_storage_schema(allocator, schema) == OB_SUCCESS && has_transaction_sstable_support(*schema)
+        && tablet.fetch_table_store(store) == OB_SUCCESS) {
+      const auto lower = transaction_freeze_lower_bound(tablet, *store.get_member());
+      if (lower >= 0) {
+        bool idle = false;
+        const auto dirty = lease.get()->unpublished_tablet_bytes(id, lower, limit - bytes, sample, idle);
+        const bool eligible = idle ? idle_bytes < idle_batch_bytes : !sample || active_pressure;
+        if (eligible && dirty >= (idle ? idle_writeback_bytes : writeback_bytes)) {
+          const auto *last = static_cast<const blocksstable::ObSSTable *>(
+              store.get_member()->get_minor_sstables().get_boundary_table(true /* last */));
+          blocksstable::ObSSTableMetaHandle metadata;
+          // A sparse update can require a full predecessor image in the new MINI.
+          // Allow small updates to accumulate after a large physical publication.
+          if (last == nullptr || (last->get_meta(metadata) == OB_SUCCESS
+              && dirty >= static_cast<uint64_t>(metadata.get_sstable_meta().get_basic_meta().original_size_ / 2))) {
+            const int rc = writeback.push_back(tablet_id);
+            if (rc != OB_SUCCESS) {
+              LOG_WARN_RET(rc, "could not enqueue transaction tablet for writeback", K(rc), K(tablet_id));
+            } else if (idle) {
+              idle_bytes += dirty;
+            }
+          }
+        }
+        if (!sample) {
+          bytes += dirty;
+        }
+        if (bytes == limit) {
+          break;
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
+int ObLS::materialize_rust_tablet_(const ObTabletID &tablet_id, const uint64_t minimum,
+                                   const int64_t deadline_us,
+                                   const TransactionEffectSource *effect_source,
+                                   const share::schema::ObTableSchema *effect_schema,
+                                   const int64_t effect_storage_schema_version,
+                                    const bool allow_truncate_info, const bool include_pending)
+{
+  namespace native_tx = transaction::transaction_rs;
+  int ret = OB_SUCCESS;
+  TransactionEngineLease lease;
+  ObTabletHandle pinned;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
+  ObArenaAllocator allocator("RustTabFreeze");
+  ObStorageSchema *schema = nullptr;
+  ObStorageSchema updated_schema;
+  ObTableHandleV2 candidate;
+  if (effect_source == nullptr && OB_FAIL(rust_transaction_runtime_->lease_engine(lease))) {
+  } else if (OB_FAIL(get_tablet(tablet_id, pinned))) {
+  } else if (tablet_id.is_ls_inner_tablet()) {
+  } else if (pinned.get_obj()->get_tablet_addr().is_disked()
+      && !pinned.get_obj()->is_empty_shell()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    if (effect_source != nullptr) {
+      ret = OB_NOT_SUPPORTED;
+    } else {
+      const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+      ret = flush_native_tablet(*native_store, lease, tablet_id, minimum, deadline_us);
+    }
+  } else if (OB_FAIL(pinned.get_obj()->load_storage_schema(allocator, schema))) {
+  } else if (!has_transaction_sstable_support(*schema)) {
+    if (effect_source != nullptr) {
+      const auto lower = pinned.get_obj()->get_clog_checkpoint_scn().get_val_for_tx();
+      if (lower < 0) {
+        ret = OB_STATE_NOT_MATCH;
+      } else {
+        auto rows = effect_source->freeze(tablet_id.id(), lower, minimum);
+        if (rows->status() != native_tx::Code::Ok || !rows->is_empty()) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      }
+    }
+  // A durable effect exports the source Tablet's own rows at its fixed cutoff.
+  // The fork copy later merges inherited SSTables with the Tablet's local minors.
+  } else if (!pinned.get_obj()->get_tablet_meta().local_status_.is_none()
+      || (!allow_truncate_info && pinned.get_obj()->has_truncate_info())
+      || (effect_source == nullptr && pinned.get_obj()->get_tablet_meta().fork_info_.is_valid()
+          && !pinned.get_obj()->get_tablet_meta().fork_info_.is_complete())) {
+    ret = minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+  } else {
+    auto &tablet = *pinned.get_obj();
+    const auto start = tablet.get_clog_checkpoint_scn();
+    const auto &previous = tablet.get_tablet_meta().transaction_row_coverage_;
+    if (minimum != 0 && previous.is_valid() && previous.through_version_ >= minimum) {
+      return OB_SUCCESS;
+    }
+    ObTabletMemberWrapper<ObTabletTableStore> store;
+    ObSEArray<ObTableHandleV2, 8> memtables;
+    if (OB_FAIL(tablet.fetch_table_store(store)) || OB_FAIL(tablet.get_memtables(memtables))) {
+      return ret;
+    }
+    const blocksstable::ObSSTable *meta_major = store.get_member()->get_meta_major_sstable();
+    const auto lower = transaction_freeze_lower_bound(tablet, *store.get_member());
+    if (lower < 0) {
+      return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+    }
+    if (previous.is_valid()) {
+      if (static_cast<uint64_t>(lower) != previous.through_version_
+          || (meta_major != nullptr && meta_major->get_physical_write_upper() > lower)) {
+        return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+      }
+      const auto &majors = store.get_member()->get_major_sstables();
+      for (int64_t i = 0; i < majors.count(); ++i) {
+        const auto *major = majors.at(i);
+        const auto certified = major->get_transaction_coverage_through();
+        if (major->get_physical_write_upper() > lower
+            && (certified == 0 || certified > previous.through_version_)) {
+          return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+        }
+      }
+    }
+    if (store.get_member()->get_ddl_memtable_count() != 0
+        || !store.get_member()->get_ddl_sstables().empty()) {
+      return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+    }
+    for (int64_t i = 0; i < memtables.count(); ++i) {
+      if (!memtables.at(i).get_table()->is_empty()) {
+        return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+      }
+    }
+    const auto &minors = store.get_member()->get_minor_sstables();
+    bool contains_pending = false;
+    for (int64_t i = 0; i < minors.count(); ++i) {
+      const auto *sstable = minors.at(i);
+      contains_pending |= sstable->contain_uncommitted_row();
+      const auto upper = sstable->contain_uncommitted_row() ? sstable->get_max_merged_trans_version()
+          : MAX(sstable->get_max_merged_trans_version(), sstable->get_upper_trans_version());
+      const auto certified = sstable->get_transaction_coverage_through();
+      if ((sstable->contain_uncommitted_row() && !previous.is_valid())
+          || (upper > lower && (!previous.is_valid() || certified == 0 || certified > previous.through_version_))) {
+        return minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+      }
+    }
+    std::unique_lock checkpoint_guard(rust_transaction_checkpoint_mutex_, std::defer_lock);
+    if (effect_source == nullptr) {
+      // Reclamation must observe either the old root or the newly selected SSTable.
+      checkpoint_guard.lock();
+    }
+    auto installed_coverage = previous;
+    auto frozen = effect_source == nullptr ? lease.get()->freeze_tablet(tablet_id.id(), lower, !contains_pending, include_pending)
+        : effect_source->freeze(tablet_id.id(), lower, minimum);
+    SCN end;
+    const auto status = frozen->status();
+    if (status == native_tx::Code::ApplyPending) {
+      ret = OB_EAGAIN;
+    } else if (status == native_tx::Code::PhysicalMergeRequired || status == native_tx::Code::InvalidVersion) {
+      // This Tablet can still recover from the complete transaction checkpoint.
+      ret = minimum == 0 ? OB_SUCCESS : OB_EAGAIN;
+    } else if (status == native_tx::Code::Fenced || status == native_tx::Code::LocalAppendDisabled) {
+      ret = OB_NOT_MASTER;
+    } else if (status != native_tx::Code::Ok) {
+      ret = OB_IO_ERROR;
+    } else if (OB_FAIL(end.convert_for_logservice(frozen->replay_scn()))) {
+    } else if (frozen->replay_scn() < minimum) {
+      ret = OB_EAGAIN;
+    } else if (OB_FAIL(build_transaction_sstable(*this, pinned, deadline_us, *schema, updated_schema,
+        start, end, *frozen, allocator, candidate, effect_schema, effect_storage_schema_version))) {
+      if (ret == OB_NOT_SUPPORTED && minimum == 0) {
+        ret = OB_SUCCESS;
+      }
+    } else if (candidate.is_valid()) {
+      const blocksstable::ObSSTable *sstable = nullptr;
+      ObTabletHandle installed;
+      if (OB_FAIL(candidate.get_sstable(sstable))) {
+      } else {
+        ObUpdateTableStoreParam param(tablet.get_snapshot_version(), tablet.get_multi_version_start(),
+                                      updated_schema.is_valid() ? &updated_schema : schema, sstable, false);
+        param.expected_tablet_ = &tablet;
+        param.transaction_row_coverage_ = {
+          previous.is_valid() ? previous.from_version_ : static_cast<uint64_t>(lower),
+          static_cast<uint64_t>(end.get_val_for_tx()),
+          frozen->replay_lsn()
+        };
+        if (sstable->contain_uncommitted_row()) {
+          DEBUG_SYNC(BEFORE_PENDING_SSTABLE_ROOT_INSTALL);
+        }
+        if (OB_FAIL(param.init_with_compaction_info(
+                ObCompactionTableStoreParam(compaction::MINI_MERGE, end, false, false)))) {
+        } else if (OB_FAIL(update_tablet_table_store(tablet_id, param, installed))) {
+        } else if (OB_ISNULL(installed.get_obj())) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          if (sstable->contain_uncommitted_row()) {
+            DEBUG_SYNC(AFTER_PENDING_SSTABLE_ROOT_INSTALL);
+            rust_transaction_pending_sstables_ = true;
+          }
+          installed_coverage = installed.get_obj()->get_tablet_meta().transaction_row_coverage_;
+          // The native MINI bypasses the memtable merge context that requests
+          // snapshot GC renewal for normal minor compaction.
+          auto *freeze_info = share::server_service<ObFreezeInfoMgr>();
+          const int64_t published_version = sstable->get_max_merged_trans_version();
+          if (freeze_info != nullptr && published_version > 0 && published_version < INT64_MAX) {
+            freeze_info->get_snapshot_gc_scn_renewal_state().update_target_scn(published_version);
+          }
+        }
+      }
+    }
+    if (OB_SUCC(ret) && effect_source == nullptr && status == native_tx::Code::Ok && installed_coverage.is_valid()) {
+      ret = evict_transaction_rows(lease, tablet_id, installed_coverage, deadline_us, &*frozen,
+                                   !rust_transaction_pending_sstables_);
+    }
+  }
+  return ret;
+}
+
+int ObLS::materialize_effect_source(const ObTabletID &source_tablet, const uint64_t through,
+                                    const TransactionEffectSource &effect_source,
+                                    const share::schema::ObTableSchema &effect_schema,
+                                    const int64_t effect_storage_schema_version,
+                                    const bool allow_truncate_info)
+{
+  if (!source_tablet.is_valid()
+      || source_tablet.is_ls_inner_tablet() || through == 0 || effect_storage_schema_version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  int ret = OB_EAGAIN;
+  for (int attempt = 0; attempt < 3 && ret == OB_EAGAIN; ++attempt) {
+    ret = materialize_rust_tablet_(source_tablet, through, INT64_MAX, &effect_source, &effect_schema,
+                                  effect_storage_schema_version, allow_truncate_info);
+  }
+  return ret;
+}
+
+int ObLS::prepare_data_for_major_freeze(const SCN &cutoff, const int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  {
+    ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, deadline_us);
+    if (!guard.locked()) {
+      ret = OB_TIMEOUT;
+    } else if (is_offline()) {
+      ret = OB_LS_OFFLINE;
+    } else {
+      ret = materialize_rust_tablets_(cutoff.get_val_for_tx(), deadline_us);
+    }
+  }
+  return ret;
+}
+
+int ObLS::read_rust_transaction_restore_checkpoint_(std::vector<uint8_t> &image)
+{
+  constexpr int64_t RETRY_DEADLINE_US = 10L * 1000L * 1000L;
+  constexpr int64_t RETRY_INTERVAL_US = 10L * 1000L;
+  int ret = OB_SUCCESS;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0);
+  if (!guard.locked() || is_offline()) {
+    ret = OB_EAGAIN;
+  } else {
+    const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+    const int64_t deadline = ObTimeUtility::current_time() + RETRY_DEADLINE_US;
+    int64_t retry_count = 0;
+    while (true) {
+      ret = publish_rust_transaction_checkpoint_();
+      if (ret != OB_EAGAIN || ObTimeUtility::current_time() >= deadline) {
+        break;
+      }
+      if (retry_count == 0) {
+        LOG_INFO("waiting for WAL application before restore checkpoint", K(deadline));
+      }
+      ++retry_count;
+      ob_usleep(RETRY_INTERVAL_US);
+    }
+    if (OB_SUCC(ret)) {
+      ret = STORAGE_META_SERVICE.read_transaction_checkpoint(image);
+    }
+    if (retry_count > 0) {
+      LOG_INFO("restore checkpoint publication retry finished", KR(ret), K(retry_count));
+    }
+  }
+  return ret;
+}
+
+int ObLS::flush_rust_transaction_checkpoint_()
+{
+  // Maintenance can change the image without advancing the WAL. Serialize
+  // capture and publication so an older image cannot replace it at the same LSN.
+  const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+  return publish_rust_transaction_checkpoint_();
+}
+
+int ObLS::pending_row_resolution_scn(uint64_t &scn)
+{
+  using transaction::transaction_rs::Code;
+  TransactionEngineLease lease;
+  if (!rust_transaction_runtime_) {
+    return OB_EAGAIN;
+  }
+  int ret = rust_transaction_runtime_->lease_engine(lease);
+  if (OB_SUCC(ret)) {
+    const auto result = lease.get()->pending_row_resolution_scn();
+    if (result.code == Code::Ok) {
+      scn = result.version;
+    } else {
+      ret = result.code == Code::ApplyPending ? OB_EAGAIN : OB_STATE_NOT_MATCH;
+    }
+  }
+  return ret;
+}
+
+int ObLS::resolve_pending_row(
+    const uint64_t id, const uint64_t sequence, bool &pending, int64_t &commit_version)
+{
+  return rust_transaction_runtime_ ? rust_transaction_runtime_->resolve_pending_row(
+      id, sequence, pending, commit_version) : OB_EAGAIN;
+}
+
+int ObLS::publish_rust_transaction_checkpoint_()
+{
+  if (!rust_transaction_runtime_) {
+    return OB_EAGAIN;
+  }
+  TransactionEngineLease lease;
+  int ret = rust_transaction_runtime_->lease_engine(lease);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  using transaction::transaction_rs::Code;
+  uint64_t oldest_pending = UINT64_MAX;
+  if (rust_transaction_pending_sstables_) {
+    if (OB_FAIL(ls_tablet_svr_.oldest_pending_sstable_boundary(oldest_pending))) {
+      return ret;
+    }
+    rust_transaction_pending_sstables_ = oldest_pending != UINT64_MAX;
+  }
+  const auto checkpoint = lease.get()->checkpoint(oldest_pending);
+  if (checkpoint->status() == Code::ApplyPending) {
+    return OB_EAGAIN;
+  }
+  if (checkpoint->status() == Code::Fenced) {
+    return OB_NOT_MASTER;
+  }
+  if (checkpoint->status() != Code::Ok) {
+    return OB_IO_ERROR;
+  }
+
+  SCN replay_scn;
+  if (OB_FAIL(replay_scn.convert_for_logservice(checkpoint->replay_scn()))) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.write_transaction_checkpoint(
+      checkpoint->replay_lsn(), checkpoint->bytes(), true /* refresh_at_same_lsn */))) {
+  } else if (lease.get()->acknowledge_checkpoint(*checkpoint) != Code::Ok) {
+    ret = OB_STATE_NOT_MATCH;
+  } else {
+    rust_transaction_checkpoint_scn_.inc_update(replay_scn);
+    LOG_INFO("published transaction checkpoint", K(replay_scn),
+        "replay_lsn", checkpoint->replay_lsn(),
+        "mvcc_retained_row_bytes", lease.get()->retained_row_bytes(),
+        "checkpoint_bytes", checkpoint->bytes().size());
+  }
+  return ret;
+}
+
+int ObLS::update_tablet_to_empty_shell(const ObTabletID &tablet_id)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_EMPTY_SHELL))) {
+    return ret;
+  }
+  // Serialize with checkpoint capture, selection and acknowledgment.
+  const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+  return ls_tablet_svr_.update_tablet_to_empty_shell(tablet_id);
+}
+
+bool ObLS::checkpoint_allows_tablet_release_(const ObTabletID &tablet_id)
+{
+  TransactionEngineLease lease;
+  return rust_transaction_runtime_ && rust_transaction_runtime_->lease_engine(lease) == OB_SUCCESS
+      && lease.get()->can_release_tablet(tablet_id.id());
+}
+
 int ObLS::advance_checkpoint_by_flush(SCN recycle_scn,
                                       const int64_t abs_timeout_ts,
                                       const bool is_global_freeze,
                                       const ObFreezeSourceFlag source)
 {
   int ret = OB_SUCCESS;
+  {
+    ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, abs_timeout_ts);
+    if (!guard.locked()) {
+      return OB_TIMEOUT;
+    }
+    if (OB_FAIL(materialize_rust_tablets_(0, abs_timeout_ts, !is_global_freeze /* installed_only */))) {
+      return ret;
+    } else if (OB_FAIL(flush_rust_transaction_checkpoint_())) {
+      return ret;
+    }
+  }
   if (is_global_freeze) {
     ObDataCheckpoint::set_global_freeze();
     LOG_INFO("set global freeze");
@@ -1503,6 +2269,7 @@ int ObLS::flush_to_recycle_clog()
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(is_offline())) {
     ret = OB_MINOR_FREEZE_NOT_ALLOW;
+  } else if (OB_FAIL(flush_rust_transaction_checkpoint_())) {
   } else if (FALSE_IT(ObDataCheckpoint::set_freeze_source(ObFreezeSourceFlag::CLOG_CHECKPOINT))) {
   } else if (OB_FAIL(checkpoint_executor_.advance_checkpoint_by_flush(SCN::invalid_scn() /*recycle_scn*/))) {
   }

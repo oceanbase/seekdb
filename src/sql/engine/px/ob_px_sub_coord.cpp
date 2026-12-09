@@ -453,7 +453,6 @@ int ObPxSubCoord::create_tasks(ObPxInitSqcArgs &sqc_arg, ObSqcCtx &sqc_ctx, bool
     task.set_qc_id(sqc.get_qc_id());
     task.set_interrupt_id(sqc.get_interrupt_id());
     task.set_fulltree(sqc.is_fulltree());
-    task.set_use_local_thread(is_fast_sqc);
     if (OB_SUCC(ret)) {
       ObPxTask *task_ptr = nullptr;
       if (OB_FAIL(sqc_ctx.add_task(task, task_ptr))) {
@@ -689,14 +688,19 @@ int ObPxSubCoord::start_ddl()
     start_param.execution_id_ = ddl_execution_id;
     start_param.table_id_ = ddl_table_id;
     start_param.worker_count_ = px_thread_count;
-    if (OB_FAIL(get_participants(sqc_arg_.sqc_, ddl_table_id,
+    start_param.deadline_ = plan_ctx->get_timeout_timestamp();
+    if (OB_ISNULL(exec_ctx->get_my_session())) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (FALSE_IT(start_param.snapshot_hold_id_ =
+        exec_ctx->get_my_session()->get_ddl_info().get_snapshot_hold_id(ddl_task_id))) {
+    } else if (OB_FAIL(get_participants(sqc_arg_.sqc_, ddl_table_id,
                                  start_param.participants_))) {
     } else if (OB_FAIL(data_plane::ObDirectInsertOrchestrator::start(
                    exec_ctx->get_allocator(), start_param, *this,
                    ddl_session_))) {
     }
     FLOG_INFO("start ddl with direct insert session", K(ret), K(ddl_task_id),
-        K(ddl_execution_id), K(ddl_table_id), KP(ddl_session_));
+        K(ddl_execution_id), K(ddl_table_id), K(px_thread_count), KP(ddl_session_));
   }
   ddl_rewrite_ret_code(ret);
   return ret;

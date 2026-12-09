@@ -7066,10 +7066,8 @@ int ObAggregateProcessor::get_asmvt_result(const ObAggrInfo &aggr_info,
 {
   int ret = OB_SUCCESS;
   common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  common::ObILobReadService *lob_read_service =
-      eval_ctx_.exec_ctx_.get_lob_read_service();
-  if (OB_ISNULL(lob_read_service)) {
-    ret = OB_NOT_INIT;
+  const common::ObLobReadOptions *lob_options = nullptr;
+  if (OB_FAIL(eval_ctx_.exec_ctx_.get_lob_read_options(lob_options))) {
   } else if (OB_ISNULL(extra) || OB_UNLIKELY(extra->empty())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (extra->is_iterated() && OB_FAIL(extra->rewind())) {
@@ -7079,7 +7077,7 @@ int ObAggregateProcessor::get_asmvt_result(const ObAggrInfo &aggr_info,
     const ObChunkDatumStore::StoredRow *storted_row = NULL;
     bool inited_tmp_obj = false;
     ObObj *tmp_obj = NULL;
-    mvt_agg_result mvt_res(tmp_alloc, *lob_read_service);
+    mvt_agg_result mvt_res(tmp_alloc, *lob_options);
     while (OB_SUCC(ret) && OB_SUCC(extra->get_next_row(storted_row))) {
       if (OB_ISNULL(storted_row)) {
         ret = OB_ERR_UNEXPECTED;

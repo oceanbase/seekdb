@@ -1,11 +1,7 @@
-exports_files(["LICENSE", "Cargo.lock"], visibility = ["//src/observer:__pkg__"])
+exports_files(["Cargo.lock"])
 
 alias(
     name = "seekdb",
-    actual = select({
-        "@platforms//os:emscripten": "//src/wasm:database",
-        "@platforms//os:ios": "//src/observer:ios_framework",
-        "//conditions:default": "//src/observer:seekdb",
-    }),
+    actual = "//rust/service/server:seekdb",
     visibility = ["//visibility:public"],
 )

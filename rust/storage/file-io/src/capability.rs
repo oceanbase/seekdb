@@ -25,7 +25,7 @@ const PROBE_SIZE: usize = 4096;
 pub enum DirectoryCapabilities {
     BufferedWorker,
     DirectWorker,
-    DirectNativeAio,
+    DirectLinuxAio,
 }
 
 /// Verifies directory I/O, durability, and cleanup before publishing a capability.
@@ -63,8 +63,8 @@ fn probe_directory_non_windows(directory: &Path) -> io::Result<DirectoryCapabili
             return Ok(DirectoryCapabilities::BufferedWorker);
         }
         #[cfg(target_os = "linux")]
-        if crate::asynchronous::native::probe(file.clone(), buffer)? {
-            return Ok(DirectoryCapabilities::DirectNativeAio);
+        if crate::asynchronous::linux_aio::probe(file.clone(), buffer)? {
+            return Ok(DirectoryCapabilities::DirectLinuxAio);
         }
         Ok(DirectoryCapabilities::DirectWorker)
     })();

@@ -2955,8 +2955,8 @@ def_table_schema(
   ('max_end_scn', 'uint'),
   ('write_ref_count', 'int'),
   ('mem_used', 'int'),
-  ('btree_item_count', 'int'),
-  ('btree_mem_used', 'int'),
+  ('btree_item_count', 'int', 'true'),
+  ('btree_mem_used', 'int', 'true'),
   ('insert_row_count', 'int'),
   ('update_row_count', 'int'),
   ('delete_row_count', 'int'),
@@ -2985,40 +2985,24 @@ def_table_schema(
   ('expired_time', 'timestamp', 'true'),
   ('ref_cnt', 'int'),
   ('last_op_sn', 'int'),
-  ('pending_write', 'int'),
+  ('pending_write', 'int', 'true'),
   ('state', 'int'),
   ('part_trans_action', 'int'),
   ('trans_ctx_addr', 'varchar:20'),
-  ('pending_log_size', 'int'),
-  ('flushed_log_size', 'int'),
+  ('pending_log_size', 'int', 'true'),
+  ('flushed_log_size', 'int', 'true'),
   ('is_exiting', 'int'),
   ('last_request_time', 'timestamp', 'true'),
   ('start_scn', 'uint'),
   ('end_scn', 'uint'),
   ('rec_scn', 'uint'),
-  ('busy_cbs', 'int'),
+  ('busy_cbs', 'int', 'true'),
   ('replay_complete', 'int'),
   ('serial_log_final_scn', 'int'),
   ('callback_list_stats', 'longtext')
   ],  )
 
-def_table_schema(
-  owner = 'chensen.cs',
-  table_name     = '__all_virtual_trans_ctx_mgr_stat',
-  table_id       = '11028',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns     = [],
-  rowkey_columns = [
-  ],
-
-  normal_columns = [
-  ('is_stopped', 'int'),
-  ('block_tx', 'int'),
-  ('block_normal_tx', 'int'),
-  ('block_all', 'int'),
-  ('total_trans_ctx_count', 'int'),
-  ('mgr_addr', 'bigint:20')
-  ],  )
+# 11028: __all_virtual_trans_ctx_mgr_stat # removed (retired C++ transaction diagnostic; ID reserved)
 
 def_table_schema(
   owner = 'wuyuefei.wyf',
@@ -3309,25 +3293,7 @@ def_table_schema(
 
 # 11084: __all_virtual_server_object_pool # removed (always-empty virtual table; ID reserved)
 
-def_table_schema(
-  owner = 'shanyan.g',
-  table_name     = '__all_virtual_trans_lock_stat',
-  table_id       = '11085',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns     = [],
-  rowkey_columns = [
-  ],
-
-  normal_columns = [
-  ('trans_id', 'int'),
-  ('tablet_id', 'int'),
-  ('rowkey', 'varchar:512', 'true'),
-  ('session_id', 'int'),
-  ('ctx_create_time', 'timestamp', 'true'),
-  ('expired_time', 'timestamp', 'true'),
-  ('time_after_recv', 'int'),
-  ('row_lock_addr', 'uint', 'true')
-  ],  )
+# 11085: __all_virtual_trans_lock_stat # removed (retired C++ transaction diagnostic; ID reserved)
 
 
 # 11090: __all_virtual_trans_result_info_stat # abandoned in 4.0
@@ -3842,7 +3808,7 @@ def_table_schema(
   ('session_id', 'int'),
   ('block_session_id', 'int'),
   ('type', 'int'),
-  ('lock_mode', 'varchar:MAX_LOCK_MODE_BUF_LENGTH'),
+  ('lock_mode', 'varchar:MAX_LOCK_MODE_BUF_LENGTH', 'true'),
   ('last_compact_cnt', 'int'),
   ('total_update_cnt', 'int'),
   ('trans_id', 'int'),
@@ -3893,25 +3859,7 @@ def_table_schema(
   ]
   )
 
-def_table_schema(
-  owner = 'jingyan.kfy',
-  table_name = '__all_virtual_memstore_allocator_info',
-  table_id = '12033',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns = [],
-  rowkey_columns = [
-  ],
-
-  normal_columns = [
-  ('tablet_id', 'int'),
-  ('start_scn', 'uint'),
-  ('end_scn', 'uint'),
-  ('is_active', 'varchar:MAX_COLUMN_YES_NO_LENGTH'),
-  ('retire_clock', 'int'),
-  ('mt_protection_clock', 'int'),
-  ('address', 'varchar:OB_MAX_POINTER_ADDR_LEN'),
-  ('ref_count', 'int')
-  ],  )
+# 12033: __all_virtual_memstore_allocator_info # removed (retired C++ transaction diagnostic; ID reserved)
 
 def_table_schema(
     owner = 'baichangmin.bcm',
@@ -4862,20 +4810,20 @@ def_table_schema(
   normal_columns = [
   ('lock_id', 'varchar:MAX_LOCK_ID_BUF_LENGTH'),
   ('lock_mode', 'varchar:MAX_LOCK_MODE_BUF_LENGTH'),
-  ('owner_id', 'int'),
+  ('owner_id', 'int', 'true'),
   ('create_trans_id', 'int'),
   ('op_type', 'varchar:MAX_LOCK_OP_TYPE_BUF_LENGTH'),
   ('op_status', 'varchar:MAX_LOCK_OP_STATUS_BUF_LENGTH'),
-  ('trans_version', 'uint'),
-  ('create_timestamp', 'int'),
-  ('create_schema_version', 'int'),
-  ('extra_info', 'varchar:MAX_LOCK_OP_EXTRA_INFO_LENGTH'),
-  ('time_after_create', 'int'),
+  ('trans_version', 'uint', 'true'),
+  ('create_timestamp', 'int', 'true'),
+  ('create_schema_version', 'int', 'true'),
+  ('extra_info', 'varchar:MAX_LOCK_OP_EXTRA_INFO_LENGTH', 'true'),
+  ('time_after_create', 'int', 'true'),
   ('obj_type', 'varchar:MAX_LOCK_OBJ_TYPE_BUF_LENGTH'),
   ('obj_id', 'int'),
-  ('owner_type', 'int'),
-  ('priority', 'varchar:MAX_LOCK_OP_PRIORITY_BUF_LENGTH'),
-  ('wait_seq', 'int')
+  ('owner_type', 'int', 'true'),
+  ('priority', 'varchar:MAX_LOCK_OP_PRIORITY_BUF_LENGTH', 'true'),
+  ('wait_seq', 'int', 'true')
   ],  )
 
 
@@ -4900,23 +4848,7 @@ def_local_table(
   primary_key = ['id'],
 )
 
-def_table_schema(
-  owner = 'gengli.wzy',
-  table_name     = '__all_virtual_tx_data_table',
-  table_id       = '12292',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns     = [],
-  rowkey_columns = [
-  ],
-
-  normal_columns = [
-  ('state', 'varchar:MAX_TX_DATA_TABLE_STATE_LENGTH'),
-  ('start_scn', 'uint'),
-  ('end_scn', 'uint'),
-  ('tx_data_count', 'int'),
-  ('min_tx_log_scn', 'uint'),
-  ('max_tx_log_scn', 'uint')
-  ],  )
+# 12292: __all_virtual_tx_data_table # removed (retired C++ transaction diagnostic; ID reserved)
 
 def_table_schema(
   owner = 'chunrun.ct',
@@ -5986,6 +5918,18 @@ def_local_table(
     ('payload', 'varbinary:1048576', 'false'),
   ],
   primary_key = ['tablet_id'],
+)
+
+def_local_table(
+  table_name = '__all_storage_transaction_checkpoint',
+  namespace = 'storage_transaction_checkpoint',
+  namespace_id = 11,
+  columns = [
+    ('chunk_id', 'int', 'false'),
+    ('replay_lsn', 'int', 'false'),
+    ('payload', 'varbinary:1048576', 'false'),
+  ],
+  primary_key = ['chunk_id'],
 )
 
 def_local_table(
@@ -11573,40 +11517,6 @@ def_table_schema(
     UNION ALL
 
     SELECT
-    TRANS_ID AS TRANS_ID,
-    SESSION_ID AS SESSION_ID,
-    'TR' AS TYPE,
-    TRANS_ID AS ID1,
-    SESSION_ID AS ID2,
-    CONCAT(CONCAT(TABLET_ID, '-'), ROWKEY) AS ID3,
-    'X' AS LMODE,
-    'NONE' AS REQUEST,
-    TIME_AFTER_RECV AS CTIME,
-    0 AS BLOCK
-    FROM
-    oceanbase.__ALL_VIRTUAL_TRANS_LOCK_STAT
-    WHERE ROWKEY IS NOT NULL AND ROWKEY <> ''
-
-    UNION ALL
-
-    SELECT
-    TRANS_ID AS TRANS_ID,
-    SESSION_ID AS SESSION_ID,
-    'TX' AS TYPE,
-    TRANS_ID AS ID1,
-    SESSION_ID AS ID2,
-    NULL AS ID3,
-    'X' AS LMODE,
-    'NONE' AS REQUEST,
-    MIN(TIME_AFTER_RECV) AS CTIME,
-    0 AS BLOCK
-    FROM
-    oceanbase.__ALL_VIRTUAL_TRANS_LOCK_STAT
-    GROUP BY TRANS_ID, SESSION_ID
-
-    UNION ALL
-
-    SELECT
     OBJ_LOCK.CREATE_TRANS_ID AS TRANS_ID,
     TRX_WRITE_PART.SESSION_ID AS SESSION_ID,
     CASE WHEN OBJ_LOCK.OBJ_TYPE IN ('TABLE', 'TABLET') THEN 'TM'
@@ -11628,7 +11538,7 @@ def_table_schema(
     TRX_WRITE_PART.TX_ID = OBJ_LOCK.CREATE_TRANS_ID
     WHERE
     OBJ_LOCK.OBJ_TYPE IN ('TABLE', 'TABLET', 'DBMS_LOCK') AND
-    OBJ_LOCK.EXTRA_INFO LIKE '%tx_ctx%'
+    OBJ_LOCK.OP_TYPE = 'IN_TRANS_COMMON_LOCK'
 """.replace("\n", " ")
 )
 

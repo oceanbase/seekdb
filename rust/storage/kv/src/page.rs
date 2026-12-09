@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cmp::Ordering;
+
 use crate::{Error, Result};
 
 pub const PAGE_SIZE: usize = 4096;
-pub const MAX_KEY_SIZE: usize = 512;
+pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
+pub(crate) const INLINE_KEY_SIZE: usize = 512;
+pub(crate) const KEY_PREFIX_SIZE: usize = 64;
+const OVERFLOW_KEY: u16 = u16::MAX;
 pub const MAX_VALUE_SIZE: usize = 16 * 1024 * 1024;
 pub(crate) const INLINE_VALUE_SIZE: usize = 1024;
 pub(crate) const HEADER_SIZE: usize = 24;
@@ -39,14 +44,80 @@ pub(crate) struct Value {
 }
 
 #[derive(Debug)]
+pub(crate) struct Key {
+    pub prefix: Vec<u8>,
+    pub length: usize,
+    pub head: u64,
+}
+
+impl Key {
+    fn tag(&self) -> u16 {
+        if self.head == 0 {
+            self.length as u16
+        } else {
+            OVERFLOW_KEY
+        }
+    }
+
+    fn encoded_size(&self) -> usize {
+        self.prefix.len() + if self.head == 0 { 0 } else { 12 }
+    }
+
+    fn encode(&self, output: &mut Vec<u8>) {
+        if self.head != 0 {
+            output.extend_from_slice(&(self.length as u32).to_le_bytes());
+            output.extend_from_slice(&self.head.to_le_bytes());
+        }
+        output.extend_from_slice(&self.prefix);
+    }
+
+    fn decode(tag: u16, input: &mut Input<'_>) -> Result<Self> {
+        if tag == OVERFLOW_KEY {
+            let length = input.u32()? as usize;
+            let head = input.u64()?;
+            if !(INLINE_KEY_SIZE + 1..=MAX_KEY_SIZE).contains(&length) || head < 2 {
+                return Err(Error::Corrupt("invalid overflow key"));
+            }
+            Ok(Self {
+                prefix: input.take(KEY_PREFIX_SIZE)?.to_vec(),
+                length,
+                head,
+            })
+        } else {
+            let length = usize::from(tag);
+            if length > INLINE_KEY_SIZE {
+                return Err(Error::Corrupt("invalid inline key length"));
+            }
+            Ok(Self {
+                prefix: input.take(length)?.to_vec(),
+                length,
+                head: 0,
+            })
+        }
+    }
+
+    /// Return the order if the common inline portion settles the comparison.
+    pub fn compare_prefix(&self, other: &[u8], other_length: usize) -> Option<Ordering> {
+        let shared = self.prefix.len().min(other.len());
+        match self.prefix[..shared].cmp(&other[..shared]) {
+            Ordering::Equal if self.length == shared || other_length == shared => {
+                Some(self.length.cmp(&other_length))
+            }
+            Ordering::Equal => None,
+            order => Some(order),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Entry {
-    pub key: Vec<u8>,
+    pub key: Key,
     pub value: Value,
 }
 
 #[derive(Debug)]
 pub(crate) struct Child {
-    pub key: Vec<u8>,
+    pub key: Key,
     pub page: u64,
 }
 
@@ -64,10 +135,10 @@ impl Node {
         }
     }
 
-    pub fn first_key(&self) -> Option<&[u8]> {
+    pub fn first_key(&self) -> Option<&Key> {
         match self {
-            Self::Leaf(entries) => entries.first().map(|entry| entry.key.as_slice()),
-            Self::Branch(children) => children.first().map(|child| child.key.as_slice()),
+            Self::Leaf(entries) => entries.first().map(|entry| &entry.key),
+            Self::Branch(children) => children.first().map(|child| &child.key),
         }
     }
 
@@ -75,9 +146,9 @@ impl Node {
         match self {
             Self::Leaf(entries) => {
                 let entry = &entries[index];
-                14 + entry.key.len() + entry.value.inline.len()
+                14 + entry.key.encoded_size() + entry.value.inline.len()
             }
-            Self::Branch(children) => 10 + children[index].key.len(),
+            Self::Branch(children) => 10 + children[index].key.encoded_size(),
         }
     }
 
@@ -111,18 +182,18 @@ impl Node {
         match self {
             Self::Leaf(entries) => {
                 for entry in entries {
-                    payload.extend_from_slice(&(entry.key.len() as u16).to_le_bytes());
+                    payload.extend_from_slice(&entry.key.tag().to_le_bytes());
                     payload.extend_from_slice(&(entry.value.length as u32).to_le_bytes());
                     payload.extend_from_slice(&entry.value.head.to_le_bytes());
-                    payload.extend_from_slice(&entry.key);
+                    entry.key.encode(&mut payload);
                     payload.extend_from_slice(&entry.value.inline);
                 }
             }
             Self::Branch(children) => {
                 for child in children {
-                    payload.extend_from_slice(&(child.key.len() as u16).to_le_bytes());
+                    payload.extend_from_slice(&child.key.tag().to_le_bytes());
                     payload.extend_from_slice(&child.page.to_le_bytes());
-                    payload.extend_from_slice(&child.key);
+                    child.key.encode(&mut payload);
                 }
             }
         }
@@ -145,13 +216,13 @@ impl Node {
             1 => {
                 let mut entries = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let key_length = input.u16()? as usize;
+                    let tag = input.u16()?;
                     let length = input.u32()? as usize;
                     let head = input.u64()?;
-                    if key_length > MAX_KEY_SIZE || length > MAX_VALUE_SIZE {
-                        return Err(Error::Corrupt("invalid key or value length"));
+                    if length > MAX_VALUE_SIZE {
+                        return Err(Error::Corrupt("invalid value length"));
                     }
-                    let key = input.take(key_length)?.to_vec();
+                    let key = Key::decode(tag, &mut input)?;
                     let inline = if head == 0 {
                         if length > INLINE_VALUE_SIZE {
                             return Err(Error::Corrupt("invalid inline value length"));
@@ -177,13 +248,10 @@ impl Node {
                 }
                 let mut children = Vec::with_capacity(count);
                 for _ in 0..count {
-                    let length = input.u16()? as usize;
+                    let tag = input.u16()?;
                     let page = input.u64()?;
-                    if length > MAX_KEY_SIZE {
-                        return Err(Error::Corrupt("invalid branch key length"));
-                    }
                     children.push(Child {
-                        key: input.take(length)?.to_vec(),
+                        key: Key::decode(tag, &mut input)?,
                         page,
                     });
                 }
@@ -194,13 +262,16 @@ impl Node {
         if !input.0.is_empty() {
             return Err(Error::Corrupt("trailing tree payload"));
         }
-        let keys: Box<dyn Iterator<Item = &[u8]> + '_> = match &node {
-            Self::Leaf(entries) => Box::new(entries.iter().map(|entry| entry.key.as_slice())),
-            Self::Branch(children) => Box::new(children.iter().map(|child| child.key.as_slice())),
+        let keys: Box<dyn Iterator<Item = &Key> + '_> = match &node {
+            Self::Leaf(entries) => Box::new(entries.iter().map(|entry| &entry.key)),
+            Self::Branch(children) => Box::new(children.iter().map(|child| &child.key)),
         };
-        let mut previous = None;
+        let mut previous: Option<&Key> = None;
         for key in keys {
-            if previous.is_some_and(|previous| previous >= key) {
+            if previous
+                .and_then(|previous| previous.compare_prefix(&key.prefix, key.length))
+                .is_some_and(|order| order != Ordering::Less)
+            {
                 return Err(Error::Corrupt("unordered tree keys"));
             }
             previous = Some(key);

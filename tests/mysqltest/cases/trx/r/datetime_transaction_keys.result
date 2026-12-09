@@ -1,0 +1,16 @@
+CREATE TABLE tx_datetime_keys (at_time DATETIME(6), code VARCHAR(10), v DECIMAL(12,2), PRIMARY KEY(at_time,code));
+INSERT INTO tx_datetime_keys VALUES ('1970-01-01 00:00:00.000001','a',30),('1970-01-01 00:00:00','a',20),('1969-12-31 23:59:59.999999','b',10),('1969-12-31 23:59:59.999999','a',9);
+INSERT INTO tx_datetime_keys VALUES ('1969-12-31 23:59:59.999999','a',3) ON DUPLICATE KEY UPDATE v=v+VALUES(v);
+SELECT code,v FROM tx_datetime_keys WHERE at_time BETWEEN '1969-12-31 23:59:59.999999' AND '1970-01-01 00:00:00.000001' ORDER BY at_time,code;
+code	v
+a	12.00
+b	10.00
+a	20.00
+a	30.00
+SELECT code,v FROM tx_datetime_keys WHERE at_time BETWEEN '1969-12-31 23:59:59.999999' AND '1970-01-01 00:00:00.000001' ORDER BY at_time DESC,code DESC;
+code	v
+a	30.00
+a	20.00
+b	10.00
+a	12.00
+DROP TABLE tx_datetime_keys;

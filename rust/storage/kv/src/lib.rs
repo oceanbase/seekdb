@@ -34,6 +34,7 @@
 mod file;
 mod page;
 
+use std::cmp::Ordering as KeyOrder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
@@ -44,8 +45,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use file::{read_exact_at, write_all_at, Allocation, FileLock, LIVE};
-use page::{decode_overflow, encode_overflow, encode_root, Child, Entry, Node, Root, Value};
-use page::{INLINE_VALUE_SIZE, MAX_DEPTH, PAYLOAD_SIZE};
+use page::{decode_overflow, encode_overflow, encode_root, Child, Entry, Key, Node, Root, Value};
+use page::{INLINE_KEY_SIZE, INLINE_VALUE_SIZE, KEY_PREFIX_SIZE, MAX_DEPTH, PAYLOAD_SIZE};
 pub use page::{MAX_KEY_SIZE, MAX_VALUE_SIZE, PAGE_SIZE};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -225,17 +226,38 @@ impl Store {
         )
     }
 
+    /// Recover a published store without initializing missing metadata.
+    pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self> {
+        Self::open_directory(
+            directory.as_ref(),
+            Options::default(),
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+            false,
+        )
+    }
+
     pub fn open_with_options(
         directory: impl AsRef<Path>,
         options: Options,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self> {
+        Self::open_directory(directory.as_ref(), options, durability, summary, true)
+    }
+
+    fn open_directory(
+        directory: &Path,
+        options: Options,
+        durability: file_io::DirectoryDurability,
+        summary: &mut file_io::DirectorySyncSummary,
+        allow_create: bool,
+    ) -> Result<Self> {
         summary.clear();
         if options.max_transaction_pages == 0 {
             return Err(Error::InvalidOptions);
         }
-        let files = file::open(directory.as_ref(), durability, summary)?;
+        let files = file::open(directory, durability, summary, allow_create)?;
         let root = files.roots[files.slot].unwrap();
         let store = Self {
             shared: Arc::new(Shared {
@@ -287,11 +309,31 @@ impl Store {
         self.shared.check()?;
         let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
         let root = visible.root;
+        Ok(self.pin_root(&mut visible, root))
+    }
+
+    /// Pin the selected root and its durable fallback under one publication barrier.
+    /// Owners of externally stored data must account for both recovery roots.
+    pub fn recovery_snapshots(&self) -> Result<(Snapshot, Option<Snapshot>)> {
+        let mut writer = self.shared.writer.lock().map_err(|_| Error::Poisoned)?;
+        while writer.flushing {
+            self.shared.check()?;
+            writer = self.shared.committed.wait(writer).map_err(|_| Error::Poisoned)?;
+        }
+        self.shared.check()?;
+        let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
+        let root = visible.root;
+        let current = self.pin_root(&mut visible, root);
+        let fallback = writer.roots[1 - writer.slot].map(|root| self.pin_root(&mut visible, root));
+        Ok((current, fallback))
+    }
+
+    fn pin_root(&self, visible: &mut Visible, root: Root) -> Snapshot {
         *visible.pins.entry(root.generation).or_default() += 1;
-        Ok(Snapshot {
+        Snapshot {
             shared: Arc::clone(&self.shared),
             root,
-        })
+        }
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -445,33 +487,70 @@ impl Shared {
         Node::decode(&self.read_page(id, pages)?, id)
     }
 
+    fn compare_key(&self, key: &Key, target: &[u8], pages: u64) -> Result<KeyOrder> {
+        if let Some(order) = key.compare_prefix(target, target.len()) {
+            return Ok(order);
+        }
+        let mut order = KeyOrder::Equal;
+        let mut offset = key.prefix.len();
+        self.walk_chain(key.head, key.length - offset, pages, |_, bytes| {
+            if order == KeyOrder::Equal {
+                let end = offset + bytes.len();
+                order = bytes.cmp(&target[offset.min(target.len())..end.min(target.len())]);
+                offset = end;
+            }
+            Ok(order == KeyOrder::Equal)
+        })?;
+        if order == KeyOrder::Equal {
+            order = key.length.cmp(&target.len());
+        }
+        Ok(order)
+    }
+
+    fn key_bytes(&self, key: &Key, pages: u64) -> Result<Vec<u8>> {
+        self.expand_key(key.prefix.clone(), key.head, key.length, pages)
+    }
+
+    fn expand_key(&self, mut prefix: Vec<u8>, head: u64, length: usize, pages: u64) -> Result<Vec<u8>> {
+        if head != 0 {
+            let remaining = length - prefix.len();
+            prefix.reserve_exact(remaining);
+            self.walk_chain(head, remaining, pages, |_, bytes| {
+                prefix.extend_from_slice(bytes);
+                Ok(true)
+            })?;
+        }
+        Ok(prefix)
+    }
+
     fn value(&self, value: &Value, pages: u64) -> Result<Vec<u8>> {
         if value.head == 0 {
             return Ok(value.inline.clone());
         }
         let mut result = Vec::with_capacity(value.length);
-        self.walk_value(value, pages, |_, bytes| {
+        self.walk_chain(value.head, value.length, pages, |_, bytes| {
             result.extend_from_slice(bytes);
-            Ok(())
+            Ok(true)
         })?;
         Ok(result)
     }
 
-    fn walk_value(
+    fn walk_chain(
         &self,
-        value: &Value,
+        mut id: u64,
+        mut remaining: usize,
         pages: u64,
-        mut visit: impl FnMut(u64, &[u8]) -> Result<()>,
+        mut visit: impl FnMut(u64, &[u8]) -> Result<bool>,
     ) -> Result<()> {
-        let mut id = value.head;
-        let mut remaining = value.length;
         while id != 0 {
             let page = self.read_page(id, pages)?;
             let (next, bytes) = decode_overflow(&page, id)?;
             if bytes.len() > remaining || bytes.len() != remaining.min(PAYLOAD_SIZE - 8) {
                 return Err(Error::Corrupt("invalid overflow chain length"));
             }
-            visit(id, bytes)?;
+            if !visit(id, bytes)? {
+                return Ok(());
+            }
             remaining -= bytes.len();
             id = next;
         }
@@ -488,6 +567,15 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn pin_same_root(&self) -> Result<Self> {
+        let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
+        *visible.pins.get_mut(&self.root.generation).unwrap() += 1;
+        Ok(Self {
+            shared: Arc::clone(&self.shared),
+            root: self.root,
+        })
+    }
+
     pub fn generation(&self) -> u64 {
         self.root.generation
     }
@@ -535,6 +623,11 @@ pub struct Transaction<'a> {
     dirty: bool,
     failed: bool,
     completed: bool,
+}
+
+struct WrittenNode {
+    first: Vec<u8>,
+    page: u64,
 }
 
 impl Transaction<'_> {
@@ -598,18 +691,29 @@ impl Transaction<'_> {
         }
         let children = self.modify(self.root, key, None, 0)?;
         self.set_root(children)?;
+        self.collapse_root()?;
         self.dirty = true;
         Ok(true)
     }
 
-    fn set_root(&mut self, mut children: Vec<Child>) -> Result<()> {
+    fn set_root(&mut self, mut children: Vec<WrittenNode>) -> Result<()> {
         self.root = match children.len() {
             0 => self.write_node(None, Node::Leaf(Vec::new()))?,
             1 => children.pop().unwrap().page,
-            _ => self.write_node(None, Node::Branch(children))?,
+            _ => {
+                let children = children
+                    .into_iter()
+                    .map(|node| self.make_child(node))
+                    .collect::<Result<Vec<_>>>()?;
+                self.write_node(None, Node::Branch(children))?
+            }
         };
-        // Lazy deletion removes empty pages. Collapse unary roots without
-        // forcing neighboring leaf rewrites or a full tree compaction.
+        Ok(())
+    }
+
+    // Lazy deletion can leave a unary root. Insertion preserves or grows
+    // the number of children and needs no extra root page read.
+    fn collapse_root(&mut self) -> Result<()> {
         while let Node::Branch(children) =
             self.shared.node(self.root, self.writer.allocation.pages)?
         {
@@ -618,6 +722,7 @@ impl Transaction<'_> {
             }
             let old = self.root;
             self.root = children[0].page;
+            self.retire_key(&children[0].key)?;
             self.retire(old)?;
         }
         Ok(())
@@ -629,27 +734,29 @@ impl Transaction<'_> {
         key: &[u8],
         value: Option<Value>,
         depth: usize,
-    ) -> Result<Vec<Child>> {
+    ) -> Result<Vec<WrittenNode>> {
         if depth >= MAX_DEPTH {
             return Err(Error::Corrupt("tree depth limit exceeded"));
         }
-        let mut node = self.shared.node(id, self.writer.allocation.pages)?;
+        let pages = self.writer.allocation.pages;
+        let mut node = self.shared.node(id, pages)?;
         match &mut node {
             Node::Leaf(entries) => {
-                let position = entries.binary_search_by(|entry| entry.key.as_slice().cmp(key));
+                let position = key_position(self.shared, entries, key, pages, |entry| &entry.key)?;
                 match (position, value) {
                     (Ok(index), Some(value)) => {
                         self.retire_value(&entries[index].value)?;
                         entries[index].value = value;
                     }
                     (Ok(index), None) => {
-                        self.retire_value(&entries[index].value)?;
-                        entries.remove(index);
+                        let entry = entries.remove(index);
+                        self.retire_value(&entry.value)?;
+                        self.retire_key(&entry.key)?;
                     }
                     (Err(index), Some(value)) => entries.insert(
                         index,
                         Entry {
-                            key: key.to_vec(),
+                            key: self.make_key(key)?,
                             value,
                         },
                     ),
@@ -657,9 +764,23 @@ impl Transaction<'_> {
                 }
             }
             Node::Branch(children) => {
-                let index = child_index(children, key);
-                let replacement = self.modify(children[index].page, key, value, depth + 1)?;
-                children.splice(index..index + 1, replacement);
+                let index = child_index(self.shared, children, key, pages)?;
+                let written = self.modify(children[index].page, key, value, depth + 1)?;
+                let mut old = Some(children.remove(index).key);
+                let mut replacement = Vec::with_capacity(written.len());
+                for child in written {
+                    if let Some(prior) = old.as_ref() {
+                        if self.shared.compare_key(prior, &child.first, pages)? == KeyOrder::Equal {
+                            replacement.push(Child { key: old.take().unwrap(), page: child.page });
+                            continue;
+                        }
+                    }
+                    replacement.push(self.make_child(child)?);
+                }
+                if let Some(old) = old {
+                    self.retire_key(&old)?;
+                }
+                children.splice(index..index, replacement);
             }
         }
         if node.len() == 0 {
@@ -671,17 +792,11 @@ impl Transaction<'_> {
         } else {
             None
         };
-        let key = node.first_key().unwrap().to_vec();
-        let mut children = vec![Child {
-            key,
-            page: self.write_node(Some(id), node)?,
-        }];
+        let first = self.shared.key_bytes(node.first_key().unwrap(), self.writer.allocation.pages)?;
+        let mut children = vec![WrittenNode { first, page: self.write_node(Some(id), node)? }];
         if let Some(right) = right {
-            let key = right.first_key().unwrap().to_vec();
-            children.push(Child {
-                key,
-                page: self.write_node(None, right)?,
-            });
+            let first = self.shared.key_bytes(right.first_key().unwrap(), self.writer.allocation.pages)?;
+            children.push(WrittenNode { first, page: self.write_node(None, right)? });
         }
         Ok(children)
     }
@@ -731,6 +846,20 @@ impl Transaction<'_> {
         Ok(id)
     }
 
+    fn make_child(&mut self, node: WrittenNode) -> Result<Child> {
+        Ok(Child { key: self.make_key(&node.first)?, page: node.page })
+    }
+
+    fn make_key(&mut self, bytes: &[u8]) -> Result<Key> {
+        let (prefix, head) = if bytes.len() <= INLINE_KEY_SIZE {
+            (bytes, 0)
+        } else {
+            let (prefix, tail) = bytes.split_at(KEY_PREFIX_SIZE);
+            (prefix, self.write_chain(tail)?)
+        };
+        Ok(Key { prefix: prefix.to_vec(), length: bytes.len(), head })
+    }
+
     fn make_value(&mut self, bytes: &[u8]) -> Result<Value> {
         if bytes.len() <= INLINE_VALUE_SIZE {
             return Ok(Value {
@@ -739,26 +868,39 @@ impl Transaction<'_> {
                 inline: bytes.to_vec(),
             });
         }
+        Ok(Value {
+            length: bytes.len(),
+            head: self.write_chain(bytes)?,
+            inline: Vec::new(),
+        })
+    }
+
+    fn write_chain(&mut self, bytes: &[u8]) -> Result<u64> {
         let mut head = 0;
         for chunk in bytes.chunks(PAYLOAD_SIZE - 8).rev() {
             let id = self.allocate()?;
             self.write_page(id, &encode_overflow(id, head, chunk)?)?;
             head = id;
         }
-        Ok(Value {
-            length: bytes.len(),
-            head,
-            inline: Vec::new(),
-        })
+        Ok(head)
     }
 
     fn retire_value(&mut self, value: &Value) -> Result<()> {
-        if value.head == 0 {
+        self.retire_chain(value.head, value.length)
+    }
+
+    fn retire_key(&mut self, key: &Key) -> Result<()> {
+        self.retire_chain(key.head, key.length - key.prefix.len())
+    }
+
+    fn retire_chain(&mut self, head: u64, length: usize) -> Result<()> {
+        if head == 0 {
             return Ok(());
         }
-        // Copy just the current page, not the entire value or chain index.
         let shared = Arc::clone(self.shared);
-        shared.walk_value(value, self.writer.allocation.pages, |id, _| self.retire(id))
+        shared.walk_chain(head, length, self.writer.allocation.pages, |id, _| {
+            self.retire(id).map(|()| true)
+        })
     }
 
     /// Returns after the transaction's root is synced or ordered for writeback.
@@ -839,10 +981,28 @@ fn check_key(key: &[u8]) -> Result<()> {
     }
 }
 
-fn child_index(children: &[Child], key: &[u8]) -> usize {
-    children
-        .partition_point(|child| child.key.as_slice() <= key)
-        .saturating_sub(1)
+fn key_position<T>(
+    shared: &Shared,
+    items: &[T],
+    key: &[u8],
+    pages: u64,
+    stored: impl Fn(&T) -> &Key,
+) -> Result<std::result::Result<usize, usize>> {
+    let (mut begin, mut end) = (0, items.len());
+    while begin < end {
+        let middle = begin + (end - begin) / 2;
+        match shared.compare_key(stored(&items[middle]), key, pages)? {
+            KeyOrder::Less => begin = middle + 1,
+            KeyOrder::Equal => return Ok(Ok(middle)),
+            KeyOrder::Greater => end = middle,
+        }
+    }
+    Ok(Err(begin))
+}
+
+fn child_index(shared: &Shared, children: &[Child], key: &[u8], pages: u64) -> Result<usize> {
+    Ok(key_position(shared, children, key, pages, |child| &child.key)?
+        .unwrap_or_else(|index| index.saturating_sub(1)))
 }
 
 fn find(shared: &Shared, mut id: u64, pages: u64, key: &[u8]) -> Result<Option<Value>> {
@@ -850,12 +1010,11 @@ fn find(shared: &Shared, mut id: u64, pages: u64, key: &[u8]) -> Result<Option<V
     for _ in 0..MAX_DEPTH {
         match shared.node(id, pages)? {
             Node::Leaf(mut entries) => {
-                return Ok(entries
-                    .binary_search_by(|entry| entry.key.as_slice().cmp(key))
+                return Ok(key_position(shared, &entries, key, pages, |entry| &entry.key)?
                     .ok()
                     .map(|index| entries.remove(index).value));
             }
-            Node::Branch(children) => id = children[child_index(&children, key)].page,
+            Node::Branch(children) => id = children[child_index(shared, &children, key, pages)?].page,
         }
     }
     Err(Error::Corrupt("tree depth limit exceeded"))
@@ -874,10 +1033,6 @@ pub type Record = (Vec<u8>, Vec<u8>);
 /// source snapshot alive, or prevents mutation of its source transaction.
 pub struct Cursor<'a> {
     shared: &'a Shared,
-    state: CursorState,
-}
-
-struct CursorState {
     pages: u64,
     range: Range,
     stack: Vec<(Vec<Child>, usize)>,
@@ -887,47 +1042,43 @@ struct CursorState {
 
 impl<'a> Cursor<'a> {
     fn new(shared: &'a Shared, root: u64, pages: u64, range: Range) -> Result<Self> {
-        Ok(Self {
-            shared,
-            state: CursorState::new(shared, root, pages, range)?,
-        })
-    }
-}
-
-impl CursorState {
-    fn new(shared: &Shared, root: u64, pages: u64, range: Range) -> Result<Self> {
         for bound in [&range.start, &range.end] {
             if let Bound::Included(key) | Bound::Excluded(key) = bound {
                 check_key(key)?;
             }
         }
+        let start = match &range.start {
+            Bound::Included(key) | Bound::Excluded(key) => Some(key.clone()),
+            Bound::Unbounded => None,
+        };
         let mut cursor = Self {
+            shared,
             pages,
             range,
             stack: Vec::new(),
             leaf: Vec::new().into_iter(),
             done: false,
         };
-        let start = match &cursor.range.start {
-            Bound::Included(key) | Bound::Excluded(key) => key.clone(),
-            Bound::Unbounded => Vec::new(),
-        };
-        cursor.descend(shared, root, Some(&start))?;
+        cursor.descend(root, start.as_deref())?;
         Ok(cursor)
     }
 
-    fn descend(&mut self, shared: &Shared, mut id: u64, key: Option<&[u8]>) -> Result<()> {
+    fn descend(&mut self, mut id: u64, key: Option<&[u8]>) -> Result<()> {
         loop {
             if self.stack.len() >= MAX_DEPTH {
                 return Err(Error::Corrupt("tree depth limit exceeded"));
             }
-            match shared.node(id, self.pages)? {
+            match self.shared.node(id, self.pages)? {
                 Node::Leaf(entries) => {
                     self.leaf = entries.into_iter();
                     return Ok(());
                 }
                 Node::Branch(children) => {
-                    let index = key.map_or(0, |key| child_index(&children, key));
+                    let index = if let Some(key) = key {
+                        child_index(self.shared, &children, key, self.pages)?
+                    } else {
+                        0
+                    };
                     id = children[index].page;
                     self.stack.push((children, index));
                 }
@@ -935,12 +1086,13 @@ impl CursorState {
         }
     }
 
-    fn advance(&mut self, shared: &Shared) -> Result<bool> {
+    fn advance(&mut self) -> Result<bool> {
         while let Some((children, index)) = self.stack.last_mut() {
-            *index += 1;
-            if *index < children.len() {
-                let page = children[*index].page;
-                self.descend(shared, page, None)?;
+            let next = *index + 1;
+            if next < children.len() {
+                *index = next;
+                let page = children[next].page;
+                self.descend(page, None)?;
                 return Ok(true);
             }
             self.stack.pop();
@@ -948,40 +1100,44 @@ impl CursorState {
         Ok(false)
     }
 
-    fn next_record(&mut self, shared: &Shared) -> Result<Option<Record>> {
-        shared.check()?;
+    fn read_entry(&mut self) -> Result<Option<(Vec<u8>, Value)>> {
+        self.shared.check()?;
         loop {
             if let Some(entry) = self.leaf.next() {
+                let current = self.shared.expand_key(
+                    entry.key.prefix,
+                    entry.key.head,
+                    entry.key.length,
+                    self.pages,
+                )?;
                 let before = match &self.range.start {
-                    Bound::Included(key) => entry.key < *key,
-                    Bound::Excluded(key) => entry.key <= *key,
+                    Bound::Included(key) => current < *key,
+                    Bound::Excluded(key) => current <= *key,
                     Bound::Unbounded => false,
                 };
-                if before {
-                    continue;
-                }
                 let after = match &self.range.end {
-                    Bound::Included(key) => entry.key > *key,
-                    Bound::Excluded(key) => entry.key >= *key,
+                    Bound::Included(key) => current > *key,
+                    Bound::Excluded(key) => current >= *key,
                     Bound::Unbounded => false,
                 };
                 if after {
                     return Ok(None);
                 }
-                let value = shared.value(&entry.value, self.pages)?;
-                return Ok(Some((entry.key, value)));
-            }
-            if !self.advance(shared)? {
+                if !before {
+                    return Ok(Some((current, entry.value)));
+                }
+            } else if !self.advance()? {
                 return Ok(None);
             }
         }
     }
-    fn next(&mut self, shared: &Shared) -> Option<Result<Record>> {
+
+    fn next_entry(&mut self) -> Option<Result<(Vec<u8>, Value)>> {
         if self.done {
             return None;
         }
-        match self.next_record(shared) {
-            Ok(Some(record)) => Some(Ok(record)),
+        match self.read_entry() {
+            Ok(Some(entry)) => Some(Ok(entry)),
             Ok(None) => {
                 self.done = true;
                 None
@@ -992,13 +1148,28 @@ impl CursorState {
             }
         }
     }
+
+    /// Advance without reading the value's overflow pages.
+    pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
+        self.next_entry().map(|entry| entry.map(|(key, _)| key))
+    }
 }
 
 impl Iterator for Cursor<'_> {
     type Item = Result<Record>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.state.next(self.shared)
+        let (key, value) = match self.next_entry()? {
+            Ok(entry) => entry,
+            Err(error) => return Some(Err(error)),
+        };
+        Some(match self.shared.value(&value, self.pages) {
+            Ok(value) => Ok((key, value)),
+            Err(error) => {
+                self.done = true;
+                Err(error)
+            }
+        })
     }
 }
 
@@ -1018,21 +1189,46 @@ fn rebuild(
     }
     let node = shared.node(id, root.pages)?;
     allocation.mark_reachable(id, state)?;
-    let first = node.first_key().unwrap_or_default().to_vec();
+    let mut first = Vec::new();
+    let mut previous: Option<Vec<u8>> = None;
+    let mut check_key = |key: &Key| -> Result<Vec<u8>> {
+        let bytes = if key.head != 0 {
+            let mut bytes = key.prefix.clone();
+            shared.walk_chain(key.head, key.length - bytes.len(), root.pages, |page, part| {
+                allocation.mark_reachable(page, state)?;
+                bytes.extend_from_slice(part);
+                Ok(true)
+            })?;
+            bytes
+        } else {
+            key.prefix.clone()
+        };
+        if let Some(previous) = &previous {
+            if previous >= &bytes {
+                return Err(Error::Corrupt("unordered tree keys"));
+            }
+        } else {
+            first.clone_from(&bytes);
+        }
+        previous = Some(bytes.clone());
+        Ok(bytes)
+    };
     match node {
         Node::Leaf(entries) => {
             for entry in entries {
+                check_key(&entry.key)?;
                 if entry.value.head != 0 {
-                    shared.walk_value(&entry.value, root.pages, |page, _| {
-                        allocation.mark_reachable(page, state)
+                    shared.walk_chain(entry.value.head, entry.value.length, root.pages, |page, _| {
+                        allocation.mark_reachable(page, state).map(|()| true)
                     })?;
                 }
             }
         }
         Node::Branch(children) => {
             for child in children {
+                let key = check_key(&child.key)?;
                 let first = rebuild(shared, allocation, root, child.page, depth + 1, state)?;
-                if first != child.key {
+                if first != key {
                     return Err(Error::Corrupt("branch separator differs from child"));
                 }
             }

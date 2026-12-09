@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_tablet_handle.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
 namespace oceanbase
 {
@@ -181,6 +182,26 @@ const ObTableStoreIterator *ObTabletTableIterator::table_iter() const
   return &table_store_iter_;
 }
 
+TransactionRowCoverage ObTabletTableIterator::certify_transaction_rows(
+    const ObIArray<ObITable *> &tables, const bool applies_truncate_filter) const
+{
+  const auto *tablet = get_tablet();
+  return tablet == nullptr || get_fork_infos() != nullptr
+      ? TransactionRowCoverage{}
+      : tablet->certify_transaction_read_tables(tables, applies_truncate_filter);
+}
+
+TransactionRowCoverage ObTabletTableIterator::certify_complete_transaction_rows(
+    const int64_t snapshot_version, const bool applies_truncate_filter) const
+{
+  ObTabletTableIterator complete;
+  ObSEArray<ObITable *, 8> selected;
+  return get_tablet() != nullptr && get_fork_infos() == nullptr
+      && complete.set_tablet_handle(tablet_handle_) == OB_SUCCESS
+      && complete.get_read_tables_from_tablet(snapshot_version, false, false, selected) == OB_SUCCESS
+      ? complete.certify_transaction_rows(selected, applies_truncate_filter) : TransactionRowCoverage{};
+}
+
 int ObTabletTableIterator::set_tablet_handle(const ObTabletHandle &tablet_handle)
 {
   int ret = OB_SUCCESS;
@@ -233,6 +254,72 @@ int ObTabletTableIterator::get_mds_sstables_from_tablet(const int64_t snapshot_v
   } else if (OB_FAIL(tablet_handle_.get_obj()->inner_get_mds_sstables(table_store_iter_))) {
   }
 
+  return ret;
+}
+
+int ObTabletTableIterator::get_read_tables_from_tablet(
+    const int64_t snapshot_version,
+    const bool allow_no_ready_read,
+    const bool major_sstable_only,
+    ObIArray<ObITable *> &tables)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(refresh_read_tables_from_tablet(snapshot_version, allow_no_ready_read, major_sstable_only))) {
+  } else {
+    while(OB_SUCC(ret)) {
+      ObITable *table = nullptr;
+      if (OB_FAIL(table_store_iter_.get_next(table))) {
+          if (OB_LIKELY(OB_ITER_END == ret)) {
+          ret = OB_SUCCESS;
+          break;
+        } else {
+          STORAGE_LOG(WARN, "failed to get next table iter", K(ret), KPC(this));
+        }
+      } else if (OB_ISNULL(table)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(tables.push_back(table))) {
+      }
+    }
+  }
+  return ret;
+}
+
+TabletPhysicalRead::TabletPhysicalRead() = default;
+TabletPhysicalRead::TabletPhysicalRead(TabletPhysicalRead &&other) noexcept = default;
+TabletPhysicalRead::~TabletPhysicalRead() = default;
+
+void TabletPhysicalRead::reset()
+{
+  read_.reset();
+  native_rows_.reset();
+  coverage_ = {};
+}
+
+int TabletPhysicalRead::open_native(const data_plane::ILocalReadView &view, const common::ObTabletID tablet_id)
+{
+  return view.pin_native_rows(tablet_id.id(), native_rows_);
+}
+
+const data_plane::ILocalRowSource *TabletPhysicalRead::rows() const
+{
+  return native_rows_ ? native_rows_.get() : read_.get();
+}
+
+int TabletPhysicalRead::open(const data_plane::ILocalReadView &view, const common::ObTabletID tablet_id,
+                             const ObTabletTableIterator &source, const TransactionRowCoverage proof,
+                             const bool allow_physical_only, const common::ObIArray<share::schema::ObColDesc> *projection)
+{
+  int ret = OB_SUCCESS;
+  if (source.get_tablet() == nullptr || source.get_tablet()->get_tablet_id() != tablet_id) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const data_plane::LocalTabletCoverage coverage{
+        proof.from_version_, proof.through_version_, proof.replay_lsn_};
+    if (OB_FAIL(view.pin_physical(tablet_id.id(), coverage, allow_physical_only, projection, read_))) {
+    } else {
+      coverage_ = proof;
+    }
+  }
   return ret;
 }
 

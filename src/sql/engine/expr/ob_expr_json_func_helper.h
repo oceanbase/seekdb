@@ -44,6 +44,19 @@ namespace oceanbase
 {
 namespace sql
 {
+struct JsonUpdateStoragePolicy : public ObIExprExtraInfo
+{
+  OB_UNIS_VERSION(1);
+public:
+  JsonUpdateStoragePolicy(ObIAllocator &allocator, ObExprOperatorType type)
+      : ObIExprExtraInfo(allocator, type), lob_threshold_(0)
+  {}
+
+  int deep_copy(ObIAllocator &allocator, ObExprOperatorType type,
+                ObIExprExtraInfo *&copied_info) const override;
+
+  uint32_t lob_threshold_;
+};
 enum class JsonMutation : uint8_t { Set = 0, Insert = 1, Replace = 2, Remove = 3, ArrayAppend = 4, ArrayInsert = 5 };
 class JsonPathCache;
 const static int32_t OB_LITERAL_MAX_INT_LEN = 21;

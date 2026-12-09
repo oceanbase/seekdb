@@ -160,6 +160,17 @@ inline int ObITabletMdsInterface::get_mds_data_from_tablet(
     }
   } else {
   }
+  if constexpr (std::is_same_v<V, ObTabletBindingMdsUserData>) {
+    const auto &binding = get_tablet_meta_().initial_lob_binding_;
+    if (ret == OB_SNAPSHOT_DISCARDED && !binding.is_empty()) {
+      V data;
+      data.set_default_value();
+      data.lob_meta_tablet_id_ = binding.meta_;
+      data.lob_piece_tablet_id_ = binding.piece_;
+      ret = read_op(data);
+    }
+  }
+
   return ret;
 }
 

@@ -18,7 +18,6 @@
 #define OCEANBASE_OBSERVER_OB_SERVICE_H_
 
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
-#include "storage/tx/ob_tx_result_struct.h"
 #include "storage/ob_storage_rpc_arg.h"
 #include "observer/ob_server_schema_updater.h"
 #include "share/ob_rpc_struct.h"
@@ -114,7 +113,9 @@ public:
   int calc_column_checksum_request(const obcall::ObCalcColumnChecksumRequestArg &arg, obcall::ObCalcColumnChecksumRequestRes &res);
   int build_ddl_local(const obcall::ObDDLLocalBuildArg &arg, obcall::ObDDLLocalBuildResult &res);
   int check_and_cancel_ddl_complement_data_dag(const obcall::ObDDLLocalBuildArg &arg, bool &is_dag_exist);
-  int check_and_cancel_delete_lob_meta_row_dag(const obcall::ObDDLLocalBuildArg &arg, bool &is_dag_exist);
+  int stop_partition_write(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result);
+  int check_partition_log(const obcall::Int64 &switchover_timestamp, obcall::Int64 &result);
+  int get_wrs_info(const obcall::ObGetWRSArg &arg, obcall::ObGetWRSResult &result);
   ////////////////////////////////////////////////////////////////
   // ObCallMinorFreezeP @RS minor freeze
   int minor_freeze(const obcall::ObMinorFreezeArg &arg,

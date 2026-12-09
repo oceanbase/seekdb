@@ -62,7 +62,7 @@ use bridge::ffi;
 use cxx::UniquePtr;
 
 pub use watermark::{
-    applied_scn, minimum_dependent_lsn, parse_watermark, persist_minimum_lsn, publish_applied_scn,
+    applied_scn, minimum_dependent_lsn, parse_watermark, publish_applied_scn,
     renew_watermark,
 };
 
@@ -175,12 +175,9 @@ impl Statement<'_> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<Result<T>> {
-        let mut savepoint = 0;
-        checked(self.engine.as_mut().create_savepoint(&mut savepoint))?;
+        checked(self.engine.as_mut().create_savepoint())?;
         let result = work(self);
-        if result.is_err() {
-            checked(self.engine.as_mut().rollback_to_savepoint(savepoint))?;
-        }
+        checked(self.engine.as_mut().finish_savepoint(result.is_err()))?;
         Ok(result)
     }
 

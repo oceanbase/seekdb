@@ -6,7 +6,6 @@ rust_library(
     name = "sql_types",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
-    compile_data = ["//src/oblib:utf8_collation_data"],
     edition = "2021",
     deps = ["//rust/shared/sql-decimal:sql_decimal"],
 )

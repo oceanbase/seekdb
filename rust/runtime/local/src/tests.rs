@@ -25,7 +25,7 @@ impl Table {
             Self::Composite => (vec![I, I, I], vec![], vec![0, 1], vec![2]),
             Self::Indexed => (vec![I; 6], vec![0, 1], vec![2], vec![3]),
             Self::Mixed => (
-                vec![I, LocalKind::Text, LocalKind::Blob, I],
+                vec![I, Kind::Text, Kind::Blob, I],
                 vec![1, 2, 3],
                 vec![0],
                 vec![],
@@ -67,9 +67,9 @@ fn record(table: Table, id: i64) -> Vec<Cell> {
         .kinds
         .iter()
         .map(|&kind| match kind {
-            LocalKind::Integer => Cell::Integer(0),
-            LocalKind::Text => Cell::Text(vec![]),
-            LocalKind::Blob => Cell::Blob(vec![]),
+            Kind::Integer => Cell::Integer(0),
+            Kind::Text => Cell::Text(vec![]),
+            Kind::Blob => Cell::Blob(vec![]),
             _ => unreachable!(),
         })
         .collect();
@@ -79,9 +79,9 @@ fn record(table: Table, id: i64) -> Vec<Cell> {
 fn insert(table: Table, row: Vec<Cell>, upsert: bool) -> Mutation {
     Mutation {
         action: if upsert {
-            LocalAction::Upsert
+            Action::Upsert
         } else {
-            LocalAction::Insert
+            Action::Insert
         },
         query: Query::all(table.schema()),
         assignments: row
@@ -103,7 +103,7 @@ fn all(store: &kv::Store, query: Query) -> Vec<Vec<Cell>> {
     }
     rows
 }
-fn predicate(column: usize, compare: LocalCompare, value: i64) -> Predicate {
+fn predicate(column: usize, compare: Compare, value: i64) -> Predicate {
     Predicate {
         column,
         compare,
@@ -180,11 +180,11 @@ fn cleanup_uses_time_order_and_upserts_remove_old_index_keys() {
     let mut query = Query::all(Table::Composite.schema());
     query.order = Some(2);
     query.limit = Some(1);
-    query.predicates.push(predicate(2, LocalCompare::Less, 250));
+    query.predicates.push(predicate(2, Compare::Less, 250));
     let mut tx = store.begin().unwrap();
     assert_eq!(
         Mutation {
-            action: LocalAction::Delete,
+            action: Action::Delete,
             query,
             assignments: vec![]
         }
@@ -220,7 +220,7 @@ fn long_cursor_keeps_its_view_while_other_tables_are_modified() {
     assert_eq!(cursor.next_row().unwrap().unwrap()[2], Cell::Integer(0));
     let mut tx = store.begin().unwrap();
     Mutation {
-        action: LocalAction::Delete,
+        action: Action::Delete,
         query: Query::all(Table::Indexed.schema()),
         assignments: vec![],
     }
@@ -250,14 +250,14 @@ fn conditional_updates_count_affected_rows_and_clamp_to_another_column() {
     tx.commit().unwrap();
     let mut query = Query::all(Table::Indexed.schema());
     query.predicates = vec![
-        predicate(3, LocalCompare::GreaterEqual, 60),
-        predicate(4, LocalCompare::Less, 100),
-        predicate(5, LocalCompare::NotEqual, 1),
+        predicate(3, Compare::GreaterEqual, 60),
+        predicate(4, Compare::Less, 100),
+        predicate(5, Compare::NotEqual, 1),
     ];
     let mut tx = store.begin().unwrap();
     assert_eq!(
         Mutation {
-            action: LocalAction::Update,
+            action: Action::Update,
             query,
             assignments: vec![Assignment {
                 column: 4,
@@ -287,7 +287,7 @@ fn aggregates_and_paginated_queries_preserve_empty_and_null_semantics() {
     let store = kv::Store::open(&directory.0).unwrap();
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![0];
-    query.aggregate = LocalAggregate::Max;
+    query.aggregate = Aggregate::Max;
     assert_eq!(all(&store, query.clone()), vec![vec![Cell::Null]]);
     let mut tx = store.begin().unwrap();
     for id in [9, -3, 0, 2] {
@@ -307,8 +307,8 @@ fn aggregates_and_paginated_queries_preserve_empty_and_null_semantics() {
         vec![vec![Cell::Integer(0)], vec![Cell::Integer(2)]]
     );
     let mut query = Query::all(Table::Mixed.schema());
-    query.aggregate = LocalAggregate::Count;
-    query.predicates = vec![predicate(0, LocalCompare::Greater, 100)];
+    query.aggregate = Aggregate::Count;
+    query.predicates = vec![predicate(0, Compare::Greater, 100)];
     assert_eq!(all(&store, query), vec![vec![Cell::Integer(0)]]);
 }
 #[test]
@@ -325,8 +325,8 @@ fn primary_ranges_and_in_lists_handle_signed_boundaries_without_duplicates() {
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![0];
     query.predicates = vec![
-        predicate(0, LocalCompare::Greater, -3),
-        predicate(0, LocalCompare::LessEqual, 9),
+        predicate(0, Compare::Greater, -3),
+        predicate(0, Compare::LessEqual, 9),
     ];
     assert_eq!(
         all(&store, query),
@@ -338,13 +338,13 @@ fn primary_ranges_and_in_lists_handle_signed_boundaries_without_duplicates() {
     );
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![0];
-    query.predicates = vec![predicate(0, LocalCompare::Greater, i64::MAX)];
+    query.predicates = vec![predicate(0, Compare::Greater, i64::MAX)];
     assert!(all(&store, query).is_empty());
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![0];
     query.predicates = vec![Predicate {
         column: 0,
-        compare: LocalCompare::In,
+        compare: Compare::In,
         values: vec![
             Cell::Integer(9),
             Cell::Integer(-3),
@@ -359,7 +359,7 @@ fn primary_ranges_and_in_lists_handle_signed_boundaries_without_duplicates() {
     let mut tx = store.begin().unwrap();
     assert_eq!(
         Mutation {
-            action: LocalAction::Delete,
+            action: Action::Delete,
             query,
             assignments: vec![]
         }
@@ -380,7 +380,7 @@ fn transaction_reads_its_writes_and_can_compute_a_following_update() {
         .unwrap();
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![3];
-    query.predicates = vec![predicate(0, LocalCompare::Equal, 22)];
+    query.predicates = vec![predicate(0, Compare::Equal, 22)];
     let mut old = None;
     query
         .visit_transaction(&tx, |row| {
@@ -390,7 +390,7 @@ fn transaction_reads_its_writes_and_can_compute_a_following_update() {
         .unwrap();
     assert_eq!(old, Some(Cell::Integer(0)));
     Mutation {
-        action: LocalAction::Update,
+        action: Action::Update,
         query: query.clone(),
         assignments: vec![Assignment {
             column: 3,
@@ -438,78 +438,130 @@ fn large_payload_batch_fits_the_transaction_budget() {
 }
 
 #[test]
-fn concurrent_bridge_cursors_keep_snapshots_and_release_them_at_end() {
+fn exhausted_cursors_release_their_snapshots() {
     let directory = Directory::new();
-    let store = crate::bridge::open_storage(directory.0.to_str().unwrap());
-    assert_eq!(store.status(), 0);
+    let store = kv::Store::open(&directory.0).unwrap();
     let schema = Table::Mixed.schema();
-    let query = ffi::Query {
-        schema: ffi::Schema {
-            namespace_id: schema.namespace_id,
-            columns: schema
-                .kinds
-                .iter()
-                .enumerate()
-                .map(|(i, &kind)| ffi::Column {
-                    kind,
-                    nullable: schema.nullable.contains(&i),
-                })
-                .collect(),
-            primary: schema.primary.iter().map(|&i| i as u32).collect(),
-            indexes: vec![],
-        },
-        columns: vec![0],
-        conditions: vec![],
-        order_column: -1,
-        limit: -1,
-        offset: 0,
-        aggregate: ffi::Aggregate::None,
-    };
-    let mut tx = store.kv().unwrap().begin().unwrap();
+    let mut query = Query::all(Arc::clone(&schema));
+    query.columns = vec![0];
+
+    let mut tx = store.begin().unwrap();
     insert(Table::Mixed, record(Table::Mixed, 7), false)
-        .execute(&mut tx)
-        .unwrap();
+        .execute(&mut tx).unwrap();
     tx.commit().unwrap();
     let mut cursors: Vec<_> = (0..65)
-        .map(|_| {
-            let cursor = store.cursor_open(&query);
-            assert_eq!(cursor.status(), 0);
-            cursor
-        })
+        .map(|_| RowCursor::new(&store, query.clone()).unwrap())
         .collect();
-    assert!(store.kv().unwrap().get(b"unrelated").is_ok());
-    let mut tx = store.kv().unwrap().begin().unwrap();
+    let mut tx = store.begin().unwrap();
     insert(Table::Mixed, record(Table::Mixed, 8), false)
-        .execute(&mut tx)
-        .unwrap();
+        .execute(&mut tx).unwrap();
     tx.commit().unwrap();
+
     for cursor in &mut cursors {
-        assert_eq!(cursor.next(), 0);
-        assert_eq!(cursor.row()[0].integer, 7);
-        assert_eq!(cursor.next(), ffi::Code::End.repr as i32);
-        assert_eq!(cursor.next(), ffi::Code::End.repr as i32);
+        assert_eq!(cursor.next_row().unwrap(), Some(vec![Cell::Integer(7)]));
+        assert_eq!(cursor.next_row().unwrap(), None);
     }
     drop(store);
-    // Exhausted C++ bridge handles may remain alive without pinning the store.
     let reopened = kv::Store::open(&directory.0).unwrap();
     assert_eq!(all(&reopened, Query::all(schema)).len(), 2);
+    assert_eq!(cursors[0].next_row().unwrap(), None);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn bridge_open_exposes_directory_failure_before_failed_store_is_dropped() {
-    let failed = crate::bridge::open_storage("/proc/self");
-    assert_ne!(failed.status(), 0);
-    let sync = failed.open_sync_error();
-    assert!(sync.stage == file_io::bridge::ffi::SyncStage::FlushFailed);
-    assert!(sync.primary.domain == file_io::bridge::ffi::ErrorDomain::Posix);
-    assert_eq!(sync.primary.native_code, 22);
-    assert!(failed.open_error().contains("/proc"));
-    assert_eq!(failed.directory_summary().count, 0);
+fn checkpoint_staging_keeps_previous_head_visible() {
+    use crate::checkpoint::{self, Publication};
+
     let directory = Directory::new();
-    let opened = crate::bridge::open_storage(directory.0.to_str().unwrap());
-    assert_eq!(opened.status(), 0);
-    assert!(opened.open_sync_error().stage == file_io::bridge::ffi::SyncStage::Complete);
-    assert_eq!(opened.directory_summary().count, 0);
-    assert!(opened.open_error().is_empty());
+    let store = kv::Store::open(&directory.0).unwrap();
+    let schema = Schema {
+        namespace_id: 11,
+        kinds: vec![I, I, Kind::Blob],
+        nullable: vec![],
+        primary: vec![0],
+        indexes: vec![],
+    };
+    let read = || {
+        let mut image = Vec::new();
+        checkpoint::read(&store, &schema, |chunk| image.extend_from_slice(chunk)).unwrap();
+        image
+    };
+
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 1, b"old", false, || assert!(read().is_empty())).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    let new = vec![0xab; 9 * 1024 * 1024 + 17];
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, &new, false, || assert_eq!(read(), b"old")).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert_eq!(read(), new);
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 1, b"stale", true, || unreachable!()).unwrap(),
+        Publication::Superseded
+    ));
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, &new, true, || unreachable!()).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, b"replacement", true, || assert_eq!(read(), new)).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert_eq!(read(), b"replacement");
+    drop(store);
+
+    let reopened = kv::Store::open(&directory.0).unwrap();
+    let mut image = Vec::new();
+    checkpoint::read(&reopened, &schema, |chunk| image.extend_from_slice(chunk)).unwrap();
+    assert_eq!(image, b"replacement");
+}
+
+#[test]
+fn tablet_roots_recover_from_one_snapshot_during_replacement_and_removal() {
+    use crate::tablet_root::{self, Kind as RootKind, Owner};
+
+    let directory = Directory::new();
+    let store = kv::Store::open(&directory.0).unwrap();
+    let schema = Schema {
+        namespace_id: 8,
+        kinds: vec![I, I, Kind::Blob],
+        nullable: vec![],
+        primary: vec![0],
+        indexes: vec![],
+    };
+    assert!(matches!(
+        tablet_root::publish(&store, &schema, 1, RootKind::Descriptor, Some(Owner::Legacy), b"descriptor"),
+        Err(crate::records::Error::Invalid)
+    ));
+    tablet_root::publish(&store, &schema, 1, RootKind::Descriptor, Some(Owner::Rust), b"descriptor").unwrap();
+    tablet_root::publish(&store, &schema, 2, RootKind::EmptyShell, None, b"empty shell").unwrap();
+
+    let mut recovered = Vec::new();
+    tablet_root::visit(&store, &schema, |root| {
+        if root.id == 1 {
+            tablet_root::publish(&store, &schema, 1, RootKind::EmptyShell, None, b"new shell").unwrap();
+            tablet_root::remove(&store, &schema, 2).unwrap();
+        }
+        recovered.push((root.id, root.kind, root.owner, root.bytes));
+        true
+    }).unwrap();
+    assert_eq!(recovered, [
+        (1, RootKind::Descriptor, Owner::Rust, b"descriptor".to_vec()),
+        (2, RootKind::EmptyShell, Owner::Legacy, b"empty shell".to_vec()),
+    ]);
+    drop(store);
+
+    let reopened = kv::Store::open(&directory.0).unwrap();
+    tablet_root::publish(&reopened, &schema, 1, RootKind::Block, Some(Owner::Rust), b"block address").unwrap();
+    assert!(matches!(
+        tablet_root::publish(&reopened, &schema, 1, RootKind::Block, Some(Owner::Legacy), b"wrong owner"),
+        Err(crate::records::Error::Duplicate)
+    ));
+    let root = tablet_root::get(&reopened, &schema, 1).unwrap().unwrap();
+    assert_eq!(root.kind, RootKind::EmptyShell);
+    assert_eq!(root.owner, Owner::Rust);
+    assert_eq!(root.bytes, b"new shell");
+    assert!(tablet_root::get(&reopened, &schema, 2).unwrap().is_none());
+    tablet_root::remove(&reopened, &schema, 2).unwrap();
 }

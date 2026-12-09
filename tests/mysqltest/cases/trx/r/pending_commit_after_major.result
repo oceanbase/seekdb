@@ -1,0 +1,17 @@
+CREATE TABLE tx_late_commit (id INT PRIMARY KEY, v INT);
+START TRANSACTION;
+INSERT INTO tx_late_commit VALUES (1,10);
+UPDATE tx_late_commit SET v=20 WHERE id=1;
+SAVEPOINT flush_redo;
+INSERT INTO tx_late_commit VALUES (2,30);
+ROLLBACK TO SAVEPOINT flush_redo;
+SELECT * FROM tx_late_commit;
+id	v
+COMMIT;
+SELECT * FROM tx_late_commit;
+id	v
+1	20
+SELECT * FROM tx_late_commit;
+id	v
+1	20
+DROP TABLE tx_late_commit;

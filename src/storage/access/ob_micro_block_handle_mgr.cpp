@@ -424,7 +424,7 @@ int ObMicroBlockHandleMgr::get_micro_block_handle(
     const bool need_submit_io,
     const bool use_multi_block_prefetch,
     ObMicroBlockDataHandle &micro_block_handle,
-    int16_t cur_level)
+    int16_t cur_level, bool cache_data)
 {
   int ret = OB_SUCCESS;
   
@@ -458,7 +458,7 @@ int ObMicroBlockHandleMgr::get_micro_block_handle(
                                          index_block_info,
                                          is_data_block,
                                          use_multi_block_prefetch,
-                                         micro_block_handle))) {
+                                         micro_block_handle, cache_data))) {
       } else {
         REALTIME_MONITOR_ADD_IO_READ_BYTES(access_ctx, size);
       }
@@ -482,7 +482,7 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
     ObMicroBlockDataHandle *micro_data_handles,
     const int64_t max_micro_handle_cnt,
     const int64_t max_prefetch_idx,
-    const ObMultiBlockIOParam &multi_io_params)
+    const ObMultiBlockIOParam &multi_io_params, bool use_cache)
 {
   int ret = OB_SUCCESS;
   
@@ -494,7 +494,7 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
     if (1 == multi_io_params.count()) {
       for (int64_t i = 0; OB_SUCC(ret) && i < multi_io_params.count(); i++) {
         const ObMicroIndexInfo &index_info = micro_data_infos[multi_io_params.prefetch_idx_[i] % max_micro_handle_cnt];
-        if (OB_FAIL(data_block_cache_->prefetch(block_file, macro_id, index_info, true,
+        if (OB_FAIL(data_block_cache_->prefetch(block_file, macro_id, index_info, use_cache,
                                                 macro_handle, &block_io_allocator_))) {
         } else {
           ObMicroBlockDataHandle &micro_handle = micro_data_handles[multi_io_params.prefetch_idx_[i] % max_micro_handle_cnt];
@@ -502,13 +502,13 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
           cache_mem_ctrl_.add_hold_size(micro_handle.get_handle_size());
           micro_handle.io_handle_ = macro_handle;
           micro_handle.allocator_ = &block_io_allocator_;
-          cache_mem_ctrl_.update_data_block_io_size(index_info.get_block_size(), true, true);
+          cache_mem_ctrl_.update_data_block_io_size(index_info.get_block_size(), true, use_cache);
           REALTIME_MONITOR_ADD_IO_READ_BYTES(access_ctx, index_info.get_block_size());
         }
       }
     } else if (OB_FAIL(data_block_cache_->prefetch_multi_block(block_file, macro_id,
                 multi_io_params,
-                true, /* use_cache */
+                use_cache,
                 macro_handle))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < multi_io_params.count(); i++) {
@@ -524,7 +524,7 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
       }
       if (OB_SUCC(ret)) {
         cache_mem_ctrl_.add_hold_size(multi_io_params.get_data_cache_size());
-        cache_mem_ctrl_.update_data_block_io_size(multi_io_params.get_data_cache_size(), true, true);
+        cache_mem_ctrl_.update_data_block_io_size(multi_io_params.get_data_cache_size(), true, use_cache);
         REALTIME_MONITOR_ADD_IO_READ_BYTES(access_ctx, multi_io_params.get_data_cache_size());
       }
     }
@@ -537,7 +537,7 @@ int ObMicroBlockHandleMgr::submit_async_io(
     const ObMicroIndexInfo &index_block_info,
     const bool is_data_block,
     const bool use_multi_block_prefetch,
-    ObMicroBlockDataHandle &micro_block_handle)
+    ObMicroBlockDataHandle &micro_block_handle, bool cache_data)
 {
   int ret = OB_SUCCESS;
   const MacroBlockId &macro_id = index_block_info.get_macro_id();
@@ -547,6 +547,9 @@ int ObMicroBlockHandleMgr::submit_async_io(
   bool is_use_block_cache = query_flag_->is_use_block_cache();
   bool use_cache = is_data_block ? is_use_block_cache && cache_mem_ctrl_.get_cache_use_flag()
                                     : is_use_block_cache;
+  if (is_data_block && !use_multi_block_prefetch) {
+    use_cache = use_cache && cache_data;
+  }
   if (use_cache && is_data_block && use_multi_block_prefetch) {
     micro_block_handle.block_state_ = ObSSTableMicroBlockState::NEED_MULTI_IO;
     ret = OB_SUCCESS;

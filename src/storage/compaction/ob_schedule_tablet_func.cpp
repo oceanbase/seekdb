@@ -17,6 +17,7 @@
 #include "storage/compaction/ob_schedule_tablet_func.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/compaction/ob_medium_compaction_func.h"
+#include "storage/meta_store/storage_meta_service.h"
 namespace oceanbase
 {
 using namespace storage;
@@ -47,6 +48,7 @@ int ObScheduleTabletFunc::schedule_tablet(
   int tmp_ret = OB_SUCCESS;
   ObTablet *tablet = nullptr;
   ObTabletID tablet_id;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
   bool need_diagnose = false;
   time_guard_.click(ObCompactionScheduleTimeGuard::GET_TABLET);
   tablet_cnt_.loop_tablet_cnt_++;
@@ -56,6 +58,28 @@ int ObScheduleTabletFunc::schedule_tablet(
     ret = OB_INVALID_ARGUMENT;
   } else if (FALSE_IT(tablet = tablet_handle.get_obj())) {
   } else if (FALSE_IT(tablet_id = tablet->get_tablet_id())) {
+  } else if (tablet->get_tablet_meta().last_persisted_committed_tablet_status_
+                 .tablet_status_.is_deleted_for_gc()) {
+    // Retired roots may still serve historical reads. Their physical cleanup
+    // must not hold up compaction of the live catalog.
+    tablet_merge_finish = true;
+    ++tablet_cnt_.finish_cnt_;
+  } else if (!tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    if (merge_version_ <= ObBasicMergeScheduler::INIT_COMPACTION_SCN
+        || tablet->get_tablet_meta().create_scn_.get_val_for_tx() > merge_version_) {
+      tablet_merge_finish = true;
+    } else if (ls_could_schedule_merge_ && !should_skip_merge_) {
+      ret = ls_status_.get_ls().finish_native_major_merge(*native_store, *tablet, merge_version_);
+      tablet_merge_finish = OB_SUCC(ret);
+      if (OB_EAGAIN == ret) {
+        ret = OB_SUCCESS;
+      }
+    }
+    if (tablet_merge_finish) {
+      ++tablet_cnt_.finish_cnt_;
+    }
   } else if (OB_FAIL(tablet_status_.init_for_major(
                  ls_status_.get_ls(), merge_version_, *tablet,
                  should_skip_merge_, ls_could_schedule_new_round_))) {

@@ -40,7 +40,6 @@ public:
       rtdef_(nullptr),
       child_iters_(nullptr),
       child_scan_rtdefs_(),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       is_reverse_(false)
   {}
@@ -51,7 +50,6 @@ public:
   ObDASIndexMergeRtDef *rtdef_;
   const common::ObIArray<ObDASIter*> *child_iters_;
   const common::ObIArray<ObDASScanRtDef*> *child_scan_rtdefs_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   bool is_reverse_;
 
@@ -165,7 +163,6 @@ public:
       mem_ctx_(),
       merge_ctdef_(nullptr),
       merge_rtdef_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       is_reverse_(false),
       child_match_against_exprs_(),
@@ -216,7 +213,6 @@ private:
   lib::MemoryContext mem_ctx_;
   const ObDASIndexMergeCtDef *merge_ctdef_;
   ObDASIndexMergeRtDef *merge_rtdef_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   bool is_reverse_;
   // need to fill default value for columns that do not have corresponding output when union merge,

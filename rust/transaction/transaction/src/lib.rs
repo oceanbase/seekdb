@@ -1,0 +1,67 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+mod change_stream;
+mod checkpoint;
+mod column_row;
+mod log;
+mod mvcc;
+mod recovery;
+mod txn;
+
+pub use change_stream::{
+    BatchCheckpoint, ChangeCheckpoint, ChangeCommit, ChangePoll, ChangeStream,
+    ChangedRow, CommittedChanges, NetChanges,
+};
+pub use checkpoint::{
+    Checkpoint, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
+};
+pub use log::{EffectKind, StorageEffect};
+pub use mvcc::{
+    Dml, FrozenRowVersion, FrozenTabletData, FrozenTabletRow, Mutation, PhysicalRowVersion, PointChange, RowData,
+    RowSource, ScanChange, ScanRange, TabletId, VisibleVersion,
+};
+pub use recovery::{Recovery, ReplayEffectCommit};
+pub use txn::{
+    HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
+    BaseRow, CommitProgress, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
+    ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
+    Snapshot, SnapshotId, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Materialize a sparse row over its validated physical predecessor.
+pub fn apply_column_delta(predecessor: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
+    column_row::overlay(predecessor, delta).ok_or(Error::InvalidBatch)
+}
+
+/// Extract a sorted, unique set of column IDs from a stored row.
+pub fn project_column_row(row: &[u8], columns: &[u32]) -> Result<Vec<u8>> {
+    column_row::project(row, std::iter::empty(), columns, row.len()).ok_or(Error::InvalidBatch)
+}
+
+/// Visit the stored columns in ID order. An explicit SQL NULL has no bytes.
+pub fn visit_column_row<'a>(
+    row: &'a [u8],
+    mut visit: impl FnMut(u32, Option<&'a [u8]>),
+) -> Result<()> {
+    let mut fields = column_row::Fields::new(row).ok_or(Error::InvalidBatch)?;
+    while let Some((id, field)) = fields.next().ok_or(Error::InvalidBatch)? {
+        let bytes = if field[4..8] == [0; 4] { None } else { Some(&field[8..]) };
+        visit(id, bytes);
+    }
+    Ok(())
+}

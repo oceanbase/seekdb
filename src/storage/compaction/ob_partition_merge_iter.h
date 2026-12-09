@@ -40,7 +40,6 @@ using namespace blocksstable;
 
 namespace storage
 {
-struct ObTransNodeDMLStat;
 }
 namespace compaction
 {
@@ -116,7 +115,6 @@ public:
   virtual int get_curr_range(blocksstable::ObDatumRange &range) const { UNUSED(range); return OB_NOT_SUPPORTED; }
   virtual int64_t get_iter_row_count() const { return iter_row_count_; }
   virtual int64_t get_ghost_row_count() const { return 0; }
-  virtual int collect_tnode_dml_stat(storage::ObTransNodeDMLStat &tnode_stat) const { UNUSED(tnode_stat); return OB_NOT_SUPPORTED; }
   OB_INLINE bool is_compact_completed_row() const
   {
     bool bret = false;
@@ -265,7 +263,6 @@ public:
   virtual int64_t get_ghost_row_count() const override { return ghost_row_count_; }
   virtual OB_INLINE bool is_multi_version_minor_iter() const { return true; }
   virtual bool is_curr_row_commiting() const;
-  virtual int collect_tnode_dml_stat(storage::ObTransNodeDMLStat &tnode_stat) const override;
   INHERIT_TO_STRING_KV("ObPartitionMinorRowMergeIter", ObPartitionMergeIter, K_(ghost_row_count),
                        K_(check_committing_trans_compacted), K_(row_queue));
 protected:

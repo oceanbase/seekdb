@@ -753,8 +753,8 @@ static int eval_trim_inner(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_dat
         // TRIM may open independent scans for one LOB.  Keep their cursors
         // isolated, as the legacy path did, while retaining the explicit
         // read service and deadline required by the Share interface.
-        const common::ObLobReadOptions trim_options(
-            *shared_options.read_service_, shared_options.timeout_ts_);
+        common::ObLobReadOptions trim_options = shared_options;
+        trim_options.reuse_reader_ = false;
         if (OB_FAIL(str_iter.init(0, &trim_options, &calc_alloc))) {
         } else if (OB_FAIL(text_trim2(str_iter, output_result, trim_type,
                                      pattern, pattern_len_in_char, cs_type,
@@ -781,8 +781,8 @@ static int eval_trim_inner(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_dat
       } else {
         const common::ObLobReadOptions &shared_options =
             *access_ctx->lob_read_options_;
-        const common::ObLobReadOptions trim_options(
-            *shared_options.read_service_, shared_options.timeout_ts_);
+        common::ObLobReadOptions trim_options = shared_options;
+        trim_options.reuse_reader_ = false;
         if (OB_FAIL(text_trim(str_forward_iter,
                 str_backward_iter,
                 calc_alloc,

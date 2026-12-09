@@ -19,7 +19,6 @@
 #include "rust/config.h"
 #include <new>
 #include "data_plane/ob_iter_cache_api.h"
-#include "data_plane/ob_tx_ctx_cache_api.h"
 #include "data_plane/transaction/ob_i_read_timestamp_service.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "query/command/ob_root_command_service.h"
@@ -131,7 +130,6 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       in_bytes_(0),
       out_bytes_(0),
       iter_cache_(nullptr),
-      tx_ctx_cache_(nullptr),
       executing_sql_stat_record_()
 {
 }
@@ -173,30 +171,6 @@ int ObSQLSessionInfo::init(uint32_t sessid,
     package_state_map_.clear();
   }
   return ret;
-}
-
-void *ObSQLSessionInfo::get_tx_ctx_cache(const bool create)
-{
-  // Internal connection pools can outlive every user connection. They must
-  // not retain a transaction context while the server has no foreground work.
-  if (!is_inited_ || !is_user_session()) {
-    return nullptr;
-  }
-  void *cache = ATOMIC_LOAD(&tx_ctx_cache_);
-  if (create && nullptr == cache) {
-    // Retain one returned context. Delayed cleanup and parallel execution can
-    // check out additional contexts without increasing the cache's idle size.
-    void *new_cache = data_plane::create_tx_ctx_cache(1);
-    if (nullptr != new_cache) {
-      if (ATOMIC_BCAS(&tx_ctx_cache_, nullptr, new_cache)) {
-        cache = new_cache;
-      } else {
-        data_plane::close_tx_ctx_cache(new_cache);
-        cache = ATOMIC_LOAD(&tx_ctx_cache_);
-      }
-    }
-  }
-  return cache;
 }
 
 //for test
@@ -466,16 +440,13 @@ void ObSQLSessionInfo::destroy(bool skip_sys_var)
     // bug: 
     if (false == get_is_deserialized()) {
       {
-        // session disconnects, call data_plane::ObITransactionService::end_trans to roll back the transaction,
+        // Roll back the session transaction when the client disconnects.
         // Here stmt_timeout = current time + statement query timeout, not the start_time of the last sql, related bug_id : 7961445
         set_query_start_time(ObTimeUtility::current_time());
         // Here calling end_trans does not require locking, because calling reclaim_value means there is no query concurrently using the session
         // Call this function before session.set_session_state(SESSION_KILLED),
         bool need_disconnect = false;
-        // NOTE: only rollback trans if it is started on this node
-        // otherwise the transaction maybe rollbacked by idle session disconnect
-        if (is_in_transaction()
-            && data_plane::tx_desc_session_id(tx_desc_) == get_server_sid()) {
+        if (has_local_transaction()) {
           transaction::ObTransID tx_id = get_tx_id();
           if (OB_SUCCESS == share::check_server_runtime_ready()) {
             if (OB_FAIL(ObSqlTransControl::rollback_trans(this, need_disconnect))) {
@@ -525,9 +496,6 @@ void ObSQLSessionInfo::destroy(bool skip_sys_var)
     reset_all_package_state();
     if (OB_NOT_NULL(iter_cache_)) {
       data_plane::destroy_iter_cache(get_session_allocator(), iter_cache_);
-    }
-    if (OB_NOT_NULL(tx_ctx_cache_)) {
-      data_plane::close_tx_ctx_cache(tx_ctx_cache_);
     }
     reset(skip_sys_var);
     is_inited_ = false;
@@ -617,8 +585,7 @@ int ObSQLSessionInfo::drop_temp_tables(const bool is_disconn,
   if (OB_FAIL(get_autocommit(ac))) {
   } else if (!(is_inner() && !is_user_session())
              && (get_has_temp_table_flag()
-                 || has_accessed_session_level_temp_table()
-                 || has_tx_level_temp_table())
+                 || has_accessed_session_level_temp_table())
              && (!get_is_deserialized() || ac)) {
     bool need_drop_temp_table = false;
     // Cleanup is needed on direct connection disconnect or reset connection.
@@ -719,18 +686,6 @@ int ObSQLSessionInfo::check_global_read_only_privilege(const bool read_only,
     if (!sql_traits.is_readonly_stmt_) {
       ret = OB_ERR_OPTION_PREVENTS_STATEMENT;
       LOG_WARN("the server is running with read_only, cannot execute stmt");
-    } else {
-      /** session1            session2                    session3
-       *  begin                                           begin;
-       *  insert into xxx;                                (without write stmt)
-       *                      set @@global.read_only = 1;
-       *  commit; (should fail)                           commit; (should success)
-       */
-      if (sql_traits.is_commit_stmt_ && is_in_transaction()
-          && !data_plane::tx_desc_is_clean(tx_desc_)) {
-        ret = OB_ERR_OPTION_PREVENTS_STATEMENT;
-        LOG_WARN("the server is running with read_only, cannot execute stmt");
-      }
     }
   }
   return ret;
@@ -1746,9 +1701,21 @@ void *ObSessionAccess::get_iter_cache(sql::ObSQLSessionInfo *session)
   return nullptr == session ? nullptr : session->get_iter_cache();
 }
 
-void *ObSessionAccess::get_tx_ctx_cache(sql::ObSQLSessionInfo *session, const bool create)
+void ObSessionAccess::get_current_sql_id(
+    const sql::ObSQLSessionInfo *session,
+    char *buffer,
+    const int64_t buffer_size)
 {
-  return nullptr == session ? nullptr : session->get_tx_ctx_cache(create);
+  if (nullptr != session && nullptr != buffer && buffer_size > 0) {
+    session->get_cur_sql_id(buffer, buffer_size);
+  }
+}
+
+void ObSessionAccess::set_query_command(sql::ObSQLSessionInfo *session)
+{
+  if (nullptr != session) {
+    session->set_mysql_cmd(obmysql::COM_QUERY);
+  }
 }
 
 int ObSessionAccess::get_force_parallel_dml_dop(

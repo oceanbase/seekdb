@@ -18,7 +18,7 @@ mod bridge;
 pub mod snapshot_pin;
 
 use bridge::ffi;
-pub use ffi::{ObTxDesc, StatementHandle};
+pub use ffi::{ILocalTransaction, StatementHandle};
 use cxx::UniquePtr;
 use std::pin::Pin;
 
@@ -73,7 +73,7 @@ impl WriteTransaction {
     }
 
     /// The stream dispatcher joins plugin workers before the owner advances or ends.
-    pub fn descriptor(&self) -> *mut ObTxDesc {
+    pub fn descriptor(&self) -> *mut ILocalTransaction {
         self.engine.descriptor()
     }
 

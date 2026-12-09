@@ -142,6 +142,7 @@ public:
   int create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res) override;
   int alter_database(const obcall::ObAlterDatabaseArg &arg);
   int alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res);
+  int alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res, int64_t check_task_id);
   int start_redef_table(const obcall::ObStartRedefTableArg &arg, obcall::ObStartRedefTableRes &res);
   int copy_table_dependents(const obcall::ObCopyTableDependentsArg &arg);
   int finish_redef_table(const obcall::ObFinishRedefTableArg &arg);

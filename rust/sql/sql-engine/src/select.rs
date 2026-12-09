@@ -67,6 +67,7 @@ impl<M> ReadTable<M> {
     }
 }
 
+#[derive(Clone)]
 pub struct SelectColumn {
     pub descriptor: ColumnDesc,
     pub display_length: Option<u32>,

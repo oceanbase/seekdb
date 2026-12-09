@@ -4,13 +4,11 @@ load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(["src/bridge.rs", "include/reservation_log.h"], visibility = ["//rust:__pkg__"])
-
 rust_library(
     name = "id-allocator",
     crate_name = "id_allocator",
     crate_root = "src/lib.rs",
-    srcs = ["src/lib.rs", "src/bridge.rs"],
+    srcs = ["src/lib.rs"],
     deps = all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),

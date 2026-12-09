@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_DATA_PLANE_API_LOB_OB_LOB_ACCESS_CONTEXT_H_
 #define OCEANBASE_DATA_PLANE_API_LOB_OB_LOB_ACCESS_CONTEXT_H_
 
+#include <cstdint>
+
 namespace oceanbase
 {
 namespace common
@@ -24,8 +26,13 @@ namespace common
 class ObIAllocator;
 class ObILobAccessContext;
 }
+namespace transaction { class ObTxReadSnapshot; }
 namespace data_plane
 {
+uint64_t lob_read_scope(const common::ObILobAccessContext *context,
+                        const transaction::ObTxReadSnapshot &snapshot);
+void bind_lob_read_snapshot(common::ObILobAccessContext &context,
+                                const transaction::ObTxReadSnapshot &snapshot);
 
 // Query may retain and pass this opaque handle, but the data plane owns its
 // construction, destruction, and layout.

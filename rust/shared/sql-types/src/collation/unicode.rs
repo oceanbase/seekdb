@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{decode_utf8, find, hash_padded_weights, hex, matches_at, skip_whitespace};
+use super::weights::{UNICODE_WEIGHTS, UNICODE_WIDTHS};
+use super::{decode_utf8, hash_padded_weights};
 use std::cmp::Ordering;
 use std::hash::Hasher;
 
@@ -22,7 +23,7 @@ pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
     if !pad_space {
         return left.cmp(right);
     }
-    let pad = UNICODE_WEIGHTS.character(0x20)[0];
+    let pad = character(0x20)[0];
     loop {
         match (left.next(), right.next()) {
             (Some(l), Some(r)) if l == r => {}
@@ -35,7 +36,7 @@ pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
 }
 
 pub(super) fn hash(text: &str, state: &mut impl Hasher) {
-    hash_padded_weights(Scanner::new(text.as_bytes()), UNICODE_WEIGHTS.character(0x20)[0], state);
+    hash_padded_weights(Scanner::new(text.as_bytes()), character(0x20)[0], state);
 }
 
 fn compare_suffix(first: u16, rest: Scanner<'_>, pad: u16) -> Ordering {
@@ -86,7 +87,7 @@ impl Iterator for Scanner<'_> {
                 return Some(0xfffd);
             };
 
-            self.explicit = UNICODE_WEIGHTS.character(code);
+            self.explicit = character(code);
             if self.explicit.is_empty() {
                 let base = match code {
                     0x3400..=0x4db5 => 0xfb80,
@@ -100,98 +101,23 @@ impl Iterator for Scanner<'_> {
     }
 }
 
-const SOURCE: &[u8] = include_bytes!("../../../../../src/oblib/lib/charset/ob_ctype_uca_tab.h");
-const PAGE_WIDTHS: [usize; 256] = read_page_widths(SOURCE);
-const WEIGHT_COUNT: usize = weight_count(&PAGE_WIDTHS);
-
-struct UnicodeWeights {
-    offsets: [usize; 256],
-    weights: [u16; WEIGHT_COUNT],
+fn character(code: u16) -> &'static [u16] {
+    let code = usize::from(code);
+    let page = code >> 8;
+    let width = UNICODE_WIDTHS[page];
+    let start = PAGE_OFFSETS[page] + (code & 0xff) * width;
+    &UNICODE_WEIGHTS[start..start + width]
 }
 
-impl UnicodeWeights {
-    fn character(&self, code: u16) -> &[u16] {
-        let code = usize::from(code);
-        let page = code >> 8;
-        let width = PAGE_WIDTHS[page];
-        let start = self.offsets[page] + (code & 0xff) * width;
-        &self.weights[start..start + width]
-    }
-}
-
-// Use the same UCA 4.0 data as the SQL engine.
-#[allow(long_running_const_eval)]
-static UNICODE_WEIGHTS: UnicodeWeights = read_weights(SOURCE);
-
-const fn read_page_widths(source: &[u8]) -> [usize; 256] {
-    let name = b"ob_uca_length[256]";
-    let mut table = source.len() - name.len();
-    while !matches_at(source, name, table) {
-        assert!(table > 0);
-        table -= 1;
-    }
-    let mut cursor = find(source, b"{", table) + 1;
-    let mut widths = [0; 256];
-    let mut page = 0;
-    while page < widths.len() {
-        cursor = skip_whitespace(source, cursor);
-        assert!(source[cursor].is_ascii_digit());
-        widths[page] = (source[cursor] - b'0') as usize;
-        cursor = skip_whitespace(source, cursor + 1);
-        page += 1;
-        if page < widths.len() {
-            assert!(source[cursor] == b',');
-            cursor += 1;
-        }
-    }
-    assert!(matches_at(source, b"};", cursor));
-    widths
-}
-
-const fn weight_count(widths: &[usize; 256]) -> usize {
-    let mut page = 0;
-    let mut count = 0;
-    while page < widths.len() {
-        count += widths[page] * 256;
-        page += 1;
-    }
-    count
-}
-
-const fn read_weights(source: &[u8]) -> UnicodeWeights {
-    let mut table = UnicodeWeights {
-        offsets: [0; 256],
-        weights: [0; WEIGHT_COUNT],
-    };
-    let prefix = b"static uint16 uca_";
-    let mut cursor = 0;
+const PAGE_OFFSETS: [usize; 256] = {
+    let mut offsets = [0; 256];
     let mut page = 0;
     let mut offset = 0;
-    while page < PAGE_WIDTHS.len() {
-        let width = PAGE_WIDTHS[page];
-        if width != 0 {
-            cursor = find(source, prefix, cursor) + prefix.len();
-            let page_id =
-                hex(source[cursor]) * 256 + hex(source[cursor + 1]) * 16 + hex(source[cursor + 2]);
-            assert!(page == page_id as usize);
-            table.offsets[page] = offset;
-            let end = offset + width * 256;
-            cursor = find(source, b"{", cursor) + 1;
-            while offset < end {
-                cursor = find(source, b"0x", cursor) + 2;
-                let weight = hex(source[cursor]) * 4096
-                    + hex(source[cursor + 1]) * 256
-                    + hex(source[cursor + 2]) * 16
-                    + hex(source[cursor + 3]);
-                assert!(!(offset - table.offsets[page] + 1).is_multiple_of(width) || weight == 0);
-                table.weights[offset] = weight;
-                cursor += 4;
-                offset += 1;
-            }
-            assert!(matches_at(source, b"};", skip_whitespace(source, cursor)));
-        }
+    while page < offsets.len() {
+        offsets[page] = offset;
+        offset += UNICODE_WIDTHS[page] * 256;
         page += 1;
     }
-    assert!(offset == WEIGHT_COUNT);
-    table
-}
+    assert!(offset == UNICODE_WEIGHTS.len());
+    offsets
+};

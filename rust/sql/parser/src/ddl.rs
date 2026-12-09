@@ -1009,6 +1009,10 @@ pub struct DropDatabaseSyntax<'a> {
 }
 
 impl Node {
+    pub fn use_database(&self) -> Option<&[u8]> {
+        (self.kind == Kind::UseDatabase).then(|| database_name(self).as_text())
+    }
+
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
             name: database_name(self).as_text(),

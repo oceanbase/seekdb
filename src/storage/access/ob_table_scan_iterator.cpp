@@ -17,7 +17,10 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "data_plane/access/ob_table_scan_access.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "storage/access/ob_table_scan_iterator.h"
+#include "storage/ls/transaction_row_batch.h"
+#include "storage/meta_store/storage_meta_service.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sample_iter_helper.h"
 
@@ -39,10 +42,7 @@ ObTableScanIterator::ObTableScanIterator()
       get_merge_(NULL),
       scan_merge_(NULL),
       multi_scan_merge_(NULL),
-      memtable_row_sample_iterator_(NULL),
-      row_sample_iterator_(NULL),
       block_sample_iterator_(NULL),
-      // i_sample_iter_(NULL),
       main_table_param_(),
       main_table_ctx_(),
       get_table_param_(),
@@ -50,10 +50,8 @@ ObTableScanIterator::ObTableScanIterator()
       scan_param_(NULL),
       table_scan_range_(),
       main_iter_(NULL),
-      sample_ranges_(),
       cached_iter_node_(NULL),
-      cached_iter_(NULL),
-      ddl_block_sample_iterator_(NULL)
+      cached_iter_(NULL)
 {
 }
 
@@ -69,15 +67,13 @@ void ObTableScanIterator::reset()
   reset_scan_iter(get_merge_);
   reset_scan_iter(scan_merge_);
   reset_scan_iter(multi_scan_merge_);
-  reset_scan_iter(memtable_row_sample_iterator_);
   reset_scan_iter(block_sample_iterator_);
-  reset_scan_iter(ddl_block_sample_iterator_);
-  // reset_scan_iter(i_sample_iter_);
   if (nullptr != cached_iter_node_) {
     ObGlobalIteratorPool *iter_pool = ::oceanbase::share::server_service<::oceanbase::storage::ObGlobalIteratorPool>();
     iter_pool->release(cached_iter_node_);
   }
 
+  sampling_read_.reset();
   main_table_param_.reset();
   main_table_ctx_.reset();
   get_table_param_.reset();
@@ -86,7 +82,6 @@ void ObTableScanIterator::reset()
   scan_param_ = NULL;
   table_scan_range_.reset();
   main_iter_ = NULL;
-  sample_ranges_.reset();
   cached_iter_ = NULL;
   current_iter_type_ = T_INVALID_ITER_TYPE;
   is_inited_ = false;
@@ -114,10 +109,7 @@ void ObTableScanIterator::reuse_row_iters()
   REUSE_SCAN_ITER(get_merge_);
   REUSE_SCAN_ITER(scan_merge_);
   REUSE_SCAN_ITER(multi_scan_merge_);
-  REUSE_SCAN_ITER(memtable_row_sample_iterator_);
   REUSE_SCAN_ITER(block_sample_iterator_);
-  REUSE_SCAN_ITER(ddl_block_sample_iterator_);
-  // REUSE_SCAN_ITER(i_sample_iter_);
 
 #undef REUSE_SCAN_ITER
 }
@@ -210,7 +202,7 @@ int ObTableScanIterator::prepare_table_context()
     ObVersionRange trans_version_range;
     trans_version_range.multi_version_start_ = 0;
     trans_version_range.base_version_ = 0;
-    trans_version_range.snapshot_version_ = ctx_guard_.get_store_ctx().mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+    trans_version_range.snapshot_version_ = ctx_guard_.get_store_ctx().get_snapshot_version().get_val_for_tx();
     if (OB_UNLIKELY(!trans_version_range.is_valid())) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "trans version range is not valid", K(ret), K(trans_version_range));
@@ -238,7 +230,7 @@ void ObTableScanIterator::reuse()
   table_scan_range_.reset();
   main_iter_ = NULL;
   reuse_row_iters();
-  sample_ranges_.reuse();
+  sampling_read_.reset();
   main_table_param_.reuse();
 }
 
@@ -249,7 +241,6 @@ void ObTableScanIterator::reset_for_switch()
   main_table_ctx_.reuse();
   get_table_param_.reset();
   ctx_guard_.reset();
-  sample_ranges_.reset();
   scan_param_ = NULL;
 }
 
@@ -294,7 +285,9 @@ int ObTableScanIterator::advance_scan(ObTableScanParam &scan_param)
     if (FALSE_IT(table_scan_range_.reset())) {
     } else if (OB_FAIL(table_scan_range_.init(*scan_param_))) {
     } else if (OB_UNLIKELY(!table_scan_range_.is_scan() || table_scan_range_.get_ranges().count() != 1)) {
+      ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "Unexpected table scan range", K(ret), K(table_scan_range_));
+    } else if (OB_FAIL(check_local_physical_ranges(scan_merge_->local_physical_read()))) {
     } else if (OB_FAIL(main_iter_->advance_scan(table_scan_range_.get_ranges().at(0)))) {
     } else {
     }
@@ -379,9 +372,7 @@ int ObTableScanIterator::rescan_for_iter()
     RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, get_merge_);
     RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, scan_merge_);
     RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, multi_scan_merge_);
-    RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, memtable_row_sample_iterator_);
     RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, block_sample_iterator_);
-    RESET_NOT_REFRESHED_ITER(get_table_param_.refreshed_merge_, ddl_block_sample_iterator_);
     get_table_param_.refreshed_merge_ = nullptr;
   }
 #undef RESET_NOT_REFRESHED_ITER
@@ -451,13 +442,13 @@ int ObTableScanIterator::init_scan_iter(T *&iter)
 }
 
 
-#define INIT_AND_OPEN_ITER(ITER_PTR, RANGE, USE_FUSE_CACHE)              \
+#define INIT_AND_OPEN_ITER(ITER_PTR, RANGE, USE_FUSE_CACHE, VIEW)              \
 do {                                                                     \
   if (nullptr == ITER_PTR && OB_FAIL(init_scan_iter(ITER_PTR))) {        \
     STORAGE_LOG(WARN, "Failed to init single merge", K(ret));            \
   } else {                                                               \
     main_table_ctx_.use_fuse_row_cache_ = USE_FUSE_CACHE;                \
-    if (OB_FAIL(ITER_PTR->open(RANGE))) {                                \
+    if (OB_FAIL(ITER_PTR->open(RANGE, VIEW))) {                                \
       STORAGE_LOG(WARN, "Fail to open multiple merge iterator", K(ret)); \
     } else {                                                             \
       main_iter_ = ITER_PTR;                                             \
@@ -468,20 +459,54 @@ do {                                                                     \
 int ObTableScanIterator::open_iter()
 {
   int ret = OB_SUCCESS;
+  const auto &snapshot = scan_param_->snapshot_;
+  const auto *view = snapshot.local_read_view();
+  const auto &sample = scan_param_->sample_info_;
+  // Row sampling consumes the same lease as its row merge. A separate
+  // lease is needed for block discovery or a physical base-only scan.
+  const bool sample_scan = view != nullptr && table_scan_range_.is_scan()
+      && (sample.is_block_sample()
+          || (!sample.is_no_sample() && sample.scope_ == SampleInfo::SAMPLE_BASE_DATA));
+  const bool block_row_merge = sample_scan && sample.is_block_sample()
+      && sample.scope_ != SampleInfo::SAMPLE_BASE_DATA && scan_param_->frozen_version_ == -1;
+  const bool check_sample_rows = sample_scan && (sample.scope_ != SampleInfo::SAMPLE_BASE_DATA
+      || scan_param_->frozen_version_ != -1);
+  const auto &tablet_id = main_table_param_.iter_param_.tablet_id_;
+  const tablet_storage_rs::StoreHandle *native_sample_store = nullptr;
+  if (!sample_scan || table_scan_range_.is_empty()) {
+    sampling_read_.reset();
+  }
+
+  const sql::ObStoragePushdownFlag requested_pushdown(scan_param_->pd_storage_flag_);
+  auto &pushdown = main_table_param_.iter_param_.pd_storage_flag_;
+  pushdown.set_blockscan_pushdown(requested_pushdown.is_blockscan_pushdown());
+  pushdown.set_filter_pushdown(requested_pushdown.is_filter_pushdown());
   void *buf = NULL;
   if (OB_UNLIKELY(!table_scan_range_.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "Unexpected error for invalid table scan range", K(ret), K(table_scan_range_));
+  } else if (sample.is_ddl_block_sample()) {
+    ret = OB_NOT_SUPPORTED;
   } else if (table_scan_range_.is_empty()) {
     //ret = OB_ITER_END;
+  } else if (view != nullptr && table_scan_range_.is_scan() && scan_param_->frozen_version_ == -1
+             && (sample_scan || (sample.is_row_sample() && sample.scope_ == SampleInfo::SAMPLE_INCR_DATA))
+             && !tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+             && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_sample_store))) {
+  } else if (native_sample_store == nullptr && sample_scan && !block_row_merge
+             && OB_FAIL(check_local_sampling(*view, snapshot.version().get_val_for_tx()))) {
+  } else if (!block_row_merge
+             && OB_FAIL(check_local_physical_ranges(
+                 native_sample_store == nullptr && check_sample_rows ? sampling_read_.get() : nullptr))) {
   } else {
     get_table_param_.frozen_version_ = scan_param_->frozen_version_;
+    get_table_param_.pin_tables_ = scan_param_->snapshot_.local_read_view() != nullptr;
     get_table_param_.sample_info_ = scan_param_->sample_info_;
     if (table_scan_range_.is_get()) {
       if (OB_FAIL(init_and_open_get_merge_iter_())) {
       }
     } else if (table_scan_range_.is_scan()) {
-      if (OB_FAIL(init_and_open_scan_merge_iter_())) {
+      if (OB_FAIL(init_and_open_scan_merge_iter_(block_row_merge, native_sample_store != nullptr))) {
       }
     } else {
       ret = OB_ERR_UNEXPECTED;
@@ -496,91 +521,249 @@ int ObTableScanIterator::open_iter()
   return ret;
 }
 
+int ObTableScanIterator::encode_local_key(const ObDatumRowkey &key, ObSqlString &encoded) const
+{
+  const auto &read_info = get_table_param_.tablet_iter_.get_tablet()->get_rowkey_read_info();
+  return TransactionRowBatch::encode_key(key, read_info, encoded);
+}
+
+int ObTableScanIterator::check_local_sampling(const data_plane::ILocalReadView &view, const int64_t version)
+{
+  const auto &sample = scan_param_->sample_info_;
+  auto &source = get_table_param_.tablet_iter_;
+  if (scan_param_->frozen_version_ != -1) {
+    // These readers select a physical subset. Check its ranges against MVCC
+    // without crediting it with the whole Tablet's coverage.
+    return sampling_read_.open(view, main_table_param_.iter_param_.tablet_id_, source);
+  }
+
+  int ret = OB_SUCCESS;
+  if (sample.is_block_sample() && !source.table_iter()->is_valid()
+      && OB_FAIL(source.refresh_read_tables_from_tablet(version, false, false))) {
+  } else {
+    // Block-range discovery and the row reader may select different
+    // physical lists. Both derive their coverage from this pinned root.
+    const auto query = source.certify_complete_transaction_rows(version);
+    const auto latest = query.is_valid() && version != INT64_MAX
+        ? source.certify_complete_transaction_rows(INT64_MAX) : query;
+    ret = sampling_read_.open(view, main_table_param_.iter_param_.tablet_id_, source, latest);
+  }
+  return ret;
+}
+
+int ObTableScanIterator::check_local_physical_ranges(const data_plane::ILocalPhysicalRead *read,
+                                                     bool *merge_local_range)
+{
+  const auto &tablet = main_table_param_.iter_param_.tablet_id_;
+  auto *locking_read = scan_param_->locking_read_writer_;
+  int ret = OB_SUCCESS;
+  if (read != nullptr) {
+    ret = read->check_physical_scan();
+    if (ret == OB_SUCCESS) {
+      read = nullptr;
+    } else if (ret != OB_NOT_SUPPORTED) {
+      return ret;
+    } else {
+      ret = OB_SUCCESS;
+    }
+  }
+  if (locking_read == nullptr && read == nullptr) {
+    return OB_SUCCESS;
+  }
+
+  const auto check_range = [&](data_plane::LocalScanBound lower, data_plane::LocalScanBound upper,
+                               bool allow_range_merge) {
+    int result = locking_read == nullptr ? OB_SUCCESS
+        : locking_read->check_locking_read(tablet, lower, upper, scan_param_->timeout_);
+    if (result == OB_SUCCESS && read != nullptr) {
+      result = read->check_physical_scan(lower, upper);
+      if (result == OB_NOT_SUPPORTED && allow_range_merge && merge_local_range != nullptr
+          && supports_local_range_merge()) {
+        *merge_local_range = true;
+        result = OB_SUCCESS;
+      }
+    }
+    return result;
+  };
+
+  ObSqlString lower;
+  ObSqlString upper;
+  if (table_scan_range_.is_get()) {
+    const auto &rowkeys = table_scan_range_.get_rowkeys();
+    for (int64_t i = 0; OB_SUCC(ret) && i < rowkeys.count(); ++i) {
+      if (OB_FAIL(encode_local_key(rowkeys.at(i), lower))) {
+      } else {
+        const data_plane::LocalScanBound bound{std::string_view(lower.ptr(), lower.length()), true};
+        ret = check_range(bound, bound, false);
+      }
+    }
+  } else {
+    const auto &ranges = table_scan_range_.get_ranges();
+    for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); ++i) {
+      const auto &range = ranges.at(i);
+      data_plane::LocalScanBound start;
+      data_plane::LocalScanBound end;
+      if (!range.get_start_key().is_min_rowkey()) {
+        if (OB_FAIL(encode_local_key(range.get_start_key(), lower))) {
+        } else {
+          start = {std::string_view(lower.ptr(), lower.length()), range.is_left_closed()};
+        }
+      }
+      if (OB_SUCC(ret) && !range.get_end_key().is_max_rowkey()) {
+        if (OB_FAIL(encode_local_key(range.get_end_key(), upper))) {
+        } else {
+          end = {std::string_view(upper.ptr(), upper.length()), range.is_right_closed()};
+        }
+      }
+      if (OB_SUCC(ret)) {
+        ret = check_range(start, end, true);
+      }
+    }
+  }
+  return ret;
+}
+
+bool ObTableScanIterator::supports_local_range_merge(bool native_sample) const
+{
+  const auto &param = main_table_param_.iter_param_;
+  const auto &sample = scan_param_->sample_info_;
+  const bool samples_merged_rows = (sample.is_row_sample() || sample.is_block_sample())
+      && (native_sample || sample.scope_ != SampleInfo::SAMPLE_BASE_DATA) && scan_param_->frozen_version_ == -1;
+  if (!table_scan_range_.is_scan()
+      || (!sample.is_no_sample() && !samples_merged_rows)
+      || param.is_advance_scan()) {
+    return false;
+  }
+  const auto &info = get_table_param_.tablet_iter_.get_tablet()->get_rowkey_read_info();
+  const auto &columns = info.get_columns_desc();
+  for (int64_t i = 0; i < info.get_schema_rowkey_count(); ++i) {
+    if (columns.at(i).col_order_ != ObOrderType::ASC) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ObTableScanIterator::supports_local_point_change() const
+{
+  return table_scan_range_.is_get()
+      && !main_table_param_.iter_param_.enable_pd_aggregate()
+      && !main_table_param_.iter_param_.enable_pd_group_by();
+}
+
+int ObTableScanIterator::load_local_point_changes()
+{
+  const auto &rowkeys = table_scan_range_.get_rowkeys();
+  const ObMultipleMerge &merge = rowkeys.count() == 1
+      ? static_cast<ObMultipleMerge &>(*single_merge_) : static_cast<ObMultipleMerge &>(*get_merge_);
+  int ret = OB_SUCCESS;
+  const auto *read = merge.local_physical_read();
+  const auto *rows = merge.local_row_source();
+  if (rows == nullptr) {
+    return OB_SUCCESS;
+  }
+  if (!supports_local_point_change()) {
+    // Aggregate pushdown can only consume physical rows.
+    return check_local_physical_ranges(read);
+  }
+  if (read != nullptr) {
+    ret = read->check_no_resident_rows();
+    if (ret != OB_NOT_SUPPORTED) {
+      return ret;
+    }
+  }
+  ret = OB_SUCCESS;
+  std::vector<data_plane::LocalPointKey> keys;
+  keys.reserve(rowkeys.count());
+  ObSqlString encoded;
+  ObSqlString packed;
+  for (int64_t i = 0; OB_SUCC(ret) && i < rowkeys.count(); ++i) {
+    const size_t offset = packed.length();
+    if (OB_FAIL(encode_local_key(rowkeys.at(i), encoded))) {
+    } else if (OB_FAIL(packed.append(encoded.ptr(), encoded.length()))) {
+    } else {
+      keys.push_back({offset, static_cast<size_t>(encoded.length())});
+    }
+  }
+  std::vector<data_plane::LocalPointChange> changes;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(rows->read_point_changes(
+      std::string_view(packed.ptr(), packed.length()), keys, changes))) {
+  } else if (rowkeys.count() == 1) {
+    single_merge_->set_local_point_change(std::move(changes.front()));
+  } else {
+    get_merge_->set_local_point_changes(std::move(changes));
+  }
+  return ret;
+}
+
 int ObTableScanIterator::init_and_open_get_merge_iter_()
 {
   int ret = OB_SUCCESS;
+  const auto *view = scan_param_->snapshot_.local_read_view();
   if (table_scan_range_.get_rowkeys().count() == 1) {
-    INIT_AND_OPEN_ITER(single_merge_, table_scan_range_.get_rowkeys().at(0), true);
-    if (OB_SUCC(ret)) {
+    INIT_AND_OPEN_ITER(single_merge_, table_scan_range_.get_rowkeys().at(0), true, view);
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(load_local_point_changes())) {
+    } else {
       main_table_ctx_.use_fuse_row_cache_ = !single_merge_->is_read_memtable_only();
     }
   } else {
-    INIT_AND_OPEN_ITER(get_merge_, table_scan_range_.get_rowkeys(), false);
-  }
-  return ret;
-}
-
-int ObTableScanIterator::sort_sample_ranges()
-{
-  int ret = OB_SUCCESS;
-  const ObStorageDatumUtils &datum_utils = scan_param_->table_param_->get_read_info().get_datum_utils();
-  if (OB_UNLIKELY(!datum_utils.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "Unexpected error for invalid datum utils", K(ret), KPC(scan_param_->table_param_));
-  } else if (sample_ranges_.count() > 1 && scan_param_->scan_flag_.is_support_sort_scan()) {
-    ObDatumComparor<ObDatumRange> comparor(datum_utils, ret, scan_param_->scan_flag_.is_reverse_scan());
-    lib::ob_sort(sample_ranges_.begin(), sample_ranges_.end(), comparor);
-    if (OB_FAIL(ret)) {
+    INIT_AND_OPEN_ITER(get_merge_, table_scan_range_.get_rowkeys(), false, view);
+    if (OB_SUCC(ret)) {
+      ret = load_local_point_changes();
     }
   }
   return ret;
 }
 
-int ObTableScanIterator::init_and_open_scan_merge_iter_()
+int ObTableScanIterator::init_and_open_scan_merge_iter_(bool block_row_merge, bool native_sample)
 {
   int ret = OB_SUCCESS;
 
-  if (table_scan_range_.get_ranges().count() == 1) {
-    if (scan_param_->sample_info_.is_row_sample() ||
-        scan_param_->sample_info_.is_block_sample() ||
-        scan_param_->sample_info_.is_ddl_block_sample()) {
-      bool need_scan_multiple_range = false;
-      STORAGE_LOG(INFO, "start init sample iterator", K(scan_param_->sample_info_));
+  main_table_ctx_.use_fuse_row_cache_ = false;
+  const auto &sample = scan_param_->sample_info_;
+  const auto *view = scan_param_->snapshot_.local_read_view();
+  const bool allow_overlay = supports_local_range_merge(native_sample);
+  const bool legacy_base_only = !native_sample && !sample.is_no_sample()
+      && sample.scope_ == SampleInfo::SAMPLE_BASE_DATA;
+
+  if ((!native_sample && sample.is_block_sample())
+      || (table_scan_range_.get_ranges().count() == 1 && !sample.is_row_sample())) {
+    if (!native_sample && sample.is_block_sample()) {
       ObGetSampleIterHelper sample_iter_helper(table_scan_range_, main_table_ctx_, *scan_param_, get_table_param_);
-      if (OB_FAIL(sample_iter_helper.check_scan_range_count(need_scan_multiple_range, sample_ranges_))) {
-      } else if (OB_FAIL(sort_sample_ranges())) {
-      } else if (need_scan_multiple_range) {
-        // this branch means the sample is row(memtable row) sample
-        if (!scan_param_->sample_info_.is_row_sample()) {
-          main_table_param_.iter_param_.disable_blockscan();
-        }
-        INIT_AND_OPEN_ITER(multi_scan_merge_, sample_ranges_, false);
-        if (OB_FAIL(ret)) {
-        } else if (scan_param_->sample_info_.is_row_sample()) {
-          // Row Sample and Hybrid Sample are scan, do not need extra iterator.
-        } else {
-          if (OB_FAIL(
-                  sample_iter_helper.get_sample_iter(memtable_row_sample_iterator_, main_iter_, multi_scan_merge_))) {
-          } else {
-            STORAGE_LOG(
-                INFO, "finish init memtable row sample iter", KP(memtable_row_sample_iterator_), KP(main_iter_));
-          }
-        }
-      } else if (scan_param_->sample_info_.is_block_sample()) {
-        // this branch means the sample is block sample
-        // TODO : @yuanzhe block sample uses a different initialization logic and different open interface
-        if (nullptr == scan_merge_ && OB_FAIL(init_scan_iter(scan_merge_))) {
-          STORAGE_LOG(WARN, "Failed to init scanmerge", K(ret));
-        } else if (OB_FAIL(sample_iter_helper.get_sample_iter(block_sample_iterator_, main_iter_, scan_merge_))) {
-        } else {
-          STORAGE_LOG(INFO, "finish init block row sample iter", KP(block_sample_iterator_), KP(main_iter_));
-        }
-      } else if (scan_param_->sample_info_.is_ddl_block_sample()) {
-        // this branch means the sample is ddl block sample
-        if (nullptr == scan_merge_ && OB_FAIL(init_scan_iter(scan_merge_))) {
-          STORAGE_LOG(WARN, "Failed to init scanmerge", K(ret));
-        } else if (OB_FAIL(sample_iter_helper.get_sample_iter(ddl_block_sample_iterator_, main_iter_, scan_merge_))) {
-        } else {
-          STORAGE_LOG(INFO, "finish init ddl block block sample iter", KP(ddl_block_sample_iterator_), KP(main_iter_));
-        }
+      if (!get_table_param_.tablet_iter_.table_iter()->is_valid() &&
+          OB_FAIL(get_table_param_.tablet_iter_.refresh_read_tables_from_tablet(
+              main_table_ctx_.store_ctx_->get_snapshot_version().get_val_for_tx(),
+              false /* allow_not_ready */, false /* major_sstable_only */))) {
+        STORAGE_LOG(WARN, "Failed to read tables for block sampling", K(ret));
+      } else if (scan_merge_ == nullptr && OB_FAIL(init_scan_iter(scan_merge_))) {
+        STORAGE_LOG(WARN, "Failed to initialize scan merge for block sampling", K(ret));
       } else {
-        ret = OB_ERR_UNEXPECTED;
+        bool needs_overlay = false;
+        // Block discovery reads physical boundaries. The row merge applies
+        // truncate filtering, so its selected tables certify the sampled rows.
+        if (block_row_merge && OB_FAIL(scan_merge_->pin_local_read(*view, sampling_read_))) {
+        } else if (block_row_merge
+                   && OB_FAIL(check_local_physical_ranges(sampling_read_.get(), &needs_overlay))) {
+        } else {
+          if (needs_overlay) {
+            main_table_param_.iter_param_.disable_blockscan();
+            main_table_param_.iter_param_.disable_pd_filter();
+          }
+          ret = sample_iter_helper.get_sample_iter(block_sample_iterator_, main_iter_, scan_merge_,
+                                                    (needs_overlay || (block_row_merge && scan_merge_->has_pending_rows())) ? view : nullptr);
+        }
       }
+    } else if (scan_merge_ == nullptr && OB_FAIL(init_scan_iter(scan_merge_))) {
+    } else if (OB_FAIL(scan_merge_->open(table_scan_range_.get_ranges().at(0), view, true, allow_overlay))) {
     } else {
-      INIT_AND_OPEN_ITER(scan_merge_, table_scan_range_.get_ranges().at(0), false);
+      main_iter_ = scan_merge_;
     }
+  } else if (multi_scan_merge_ == nullptr && OB_FAIL(init_scan_iter(multi_scan_merge_))) {
+  } else if (OB_FAIL(multi_scan_merge_->open(table_scan_range_.get_ranges(), legacy_base_only ? nullptr : view, true, allow_overlay))) {
   } else {
-    INIT_AND_OPEN_ITER(multi_scan_merge_, table_scan_range_.get_ranges(), false);
+    main_iter_ = multi_scan_merge_;
   }
 
   return ret;
@@ -614,12 +797,6 @@ int ObTableScanIterator::get_next_row(blocksstable::ObDatumRow *&row)
       }
     }
   }
-  if (OB_SUCC(ret) || OB_ITER_END == ret) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(check_txn_status_if_read_uncommitted_())) {
-      ret = tmp_ret;
-    }
-  }
   return ret;
 }
 
@@ -642,33 +819,6 @@ int ObTableScanIterator::get_next_rows(int64_t &count, int64_t capacity)
       if (OB_ITER_END != ret) {
         STORAGE_LOG(WARN, "Fail to get next row, ", K(ret), K(*scan_param_), K_(main_table_param),
             KP(single_merge_), KP(get_merge_), KP(scan_merge_), KP(multi_scan_merge_), KPC(cached_iter_node_));
-      }
-    }
-  }
-  if (OB_SUCC(ret) || OB_ITER_END == ret) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(check_txn_status_if_read_uncommitted_())) {
-      ret = tmp_ret;
-    }
-  }
-  return ret;
-}
-
-int ObTableScanIterator::check_txn_status_if_read_uncommitted_()
-{
-  int ret = OB_SUCCESS;
-  memtable::ObMvccAccessCtx &acc_ctx = ctx_guard_.get_store_ctx().mvcc_acc_ctx_;
-  if (acc_ctx.snapshot_.tx_id_.is_valid() && acc_ctx.mem_ctx_) {
-    if (acc_ctx.mem_ctx_->is_tx_rollbacked()) {
-      if (acc_ctx.mem_ctx_->is_for_replay()) {
-        // goes here means the txn was killed due to LS's GC etc,
-        // return NOT_MASTER
-        ret = OB_NOT_MASTER;
-      } else {
-        // The txn has been killed during normal processing. So we return
-        // OB_TRANS_KILLED to prompt this abnormal state.
-        ret = OB_TRANS_KILLED;
-        STORAGE_LOG(WARN, "txn has terminated", K(ret), "tx_id", acc_ctx.snapshot_.tx_id_);
       }
     }
   }

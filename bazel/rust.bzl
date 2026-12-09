@@ -1,4 +1,4 @@
-"""Expose CXX interfaces backed by the single Rust archive."""
+"""Expose headers for archived C++ callers without enabling their old link targets."""
 
 load(":cxx.bzl", "cxx_bridge", "cxx_generate")
 load(":defs.bzl", "cc_library")
@@ -6,22 +6,17 @@ load(":defs.bzl", "cc_library")
 def _platform_label(platform):
     return "//conditions:default" if platform == "default" else "@platforms//os:" + platform
 
-def rust_modules(modules, generated_headers = []):
+def rust_modules(modules, generated_headers = [], retired_modules = []):
     """Paths in each module are relative to its crate directory.
 
     features and platform_cfgs configure the CXX generator.
     The crate declares its Rust features and cfgs independently.
-    Each module exposes headers and a library with the Rust archive.
-    exclude_platforms disables that library and omits its bridge from the final link.
+    Bridge headers preserve source references for the retired C++ callers.
+    The linked bridge libraries are incompatible with supported builds.
     """
     native.alias(
         name = "cxxbridge",
         actual = "@cxxbridge_source//:cxxbridge",
-        visibility = ["//visibility:public"],
-    )
-    native.alias(
-        name = "archive",
-        actual = "//rust/service/seekdb-rust:archive",
         visibility = ["//visibility:public"],
     )
     cxx_generate(name = "_cxx_header", header = "cxx.h")
@@ -32,7 +27,6 @@ def rust_modules(modules, generated_headers = []):
     )
 
     headers = ["cxx.h"] + generated_headers
-    bridges = []
     for interface, module in modules.items():
         package = module["package"]
         name = interface.replace("-", "_")
@@ -47,23 +41,21 @@ def rust_modules(modules, generated_headers = []):
             }) + select(module.get("platform_cfgs", {"//conditions:default": []})),
         )
         headers.append(name + ".h")
-        excluded = module.get("exclude_platforms", [])
-        compatible_with = []
-        if excluded:
-            bridges += select({
-                "//conditions:default": [":" + name + "_bridge"],
-            } | {_platform_label(platform): [] for platform in excluded})
-            compatible_with = select({
-                "//conditions:default": [],
-            } | {_platform_label(platform): ["@platforms//:incompatible"] for platform in excluded})
-        else:
-            bridges += [":" + name + "_bridge"]
         cc_library(
             name = name,
-            deps = [":" + name + "_bridge", ":archive"],
-            target_compatible_with = compatible_with,
+            deps = [":" + name + "_bridge"],
+            target_compatible_with = ["@platforms//:incompatible"],
             visibility = ["//visibility:public"],
         )
+
+    # Preserve the old labels as incompatible while archived C++ BUILD files refer to them.
+    for name in retired_modules:
+        for suffix in ["", "_bridge", "_headers"]:
+            cc_library(
+                name = name + suffix,
+                target_compatible_with = ["@platforms//:incompatible"],
+                visibility = ["//visibility:public"],
+            )
 
     native.filegroup(
         name = "generated_headers",
@@ -72,6 +64,6 @@ def rust_modules(modules, generated_headers = []):
     )
     cc_library(
         name = "bridges",
-        deps = bridges,
+        target_compatible_with = ["@platforms//:incompatible"],
         visibility = ["//visibility:public"],
     )

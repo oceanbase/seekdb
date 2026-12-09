@@ -70,5 +70,29 @@ COMMIT;
 SELECT /*+ INDEX(rv_heap idx) */ id,tag,v FROM rv_heap ORDER BY l2_distance(v,'[1,0,0]') APPROXIMATE LIMIT 10;
 id	tag	v
 2	30	[3,0,0]
+# A can use an index entry published after its snapshot for an already committed row
+CREATE TABLE rv_late (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX idx(v) WITH (distance=l2,type=hnsw,lib=vsag,sync_mode=async)) ORGANIZATION HEAP;
+CALL dbms_index_manager.refresh();
+ALTER SYSTEM SET debug_sync_timeout = '30s';
+SET ob_global_debug_sync = 'CS_ASYNC_VECTOR_INDEX_BEFORE_APPLY SIGNAL late_ready WAIT_FOR late_apply EXECUTE 1';
+INSERT INTO rv_late VALUES (1,'[1,0,0]');
+SET ob_global_debug_sync = 'now WAIT_FOR late_ready TIMEOUT 10';
+BEGIN;
+SELECT id FROM rv_late ORDER BY id;
+id
+1
+SET ob_global_debug_sync = 'now SIGNAL late_apply';
+INSERT INTO rv_late VALUES (2,'[0,0,0]');
+CALL dbms_index_manager.refresh();
+SELECT /*+ INDEX(rv_late idx) */ id,v FROM rv_late ORDER BY l2_distance(v,'[0,0,0]') APPROXIMATE LIMIT 2;
+id	v
+1	[1,0,0]
+COMMIT;
+SELECT /*+ INDEX(rv_late idx) */ id,v FROM rv_late ORDER BY l2_distance(v,'[0,0,0]') APPROXIMATE LIMIT 2;
+id	v
+2	[0,0,0]
+1	[1,0,0]
+SET ob_global_debug_sync = 'reset';
+ALTER SYSTEM RESET debug_sync_timeout;
 USE test;
 DROP DATABASE vector_index_heap_rr_snapshot;

@@ -1,0 +1,25 @@
+CREATE TABLE tx_added_partition (id INT PRIMARY KEY,j JSON,INDEX elements ((CAST(j->'$.v' AS UNSIGNED ARRAY)))) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(20));
+INSERT INTO tx_added_partition VALUES (1,'{"v":[7]}');
+START TRANSACTION;
+INSERT INTO tx_added_partition VALUES (11,'{"v":[7]}');
+ALTER TABLE tx_added_partition ADD PARTITION (PARTITION p2 VALUES LESS THAN(30));
+SELECT id FROM tx_added_partition FORCE INDEX(elements) WHERE 7 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+COMMIT;
+INSERT INTO tx_added_partition VALUES (21,'{"v":[7]}');
+SELECT id FROM tx_added_partition FORCE INDEX(elements) WHERE 7 MEMBER OF(j->'$.v') ORDER BY id;
+id
+1
+11
+21
+DROP TABLE tx_added_partition;
+CREATE TABLE tx_added_subpartition (id INT,k INT,PRIMARY KEY(id,k)) PARTITION BY RANGE(id) SUBPARTITION BY RANGE(k) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION p0s0 VALUES LESS THAN(10)));
+INSERT INTO tx_added_subpartition VALUES (1,1);
+ALTER TABLE tx_added_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION p0s1 VALUES LESS THAN(20));
+INSERT INTO tx_added_subpartition VALUES (1,11);
+SELECT id,k FROM tx_added_subpartition ORDER BY id,k;
+id	k
+1	1
+1	11
+DROP TABLE tx_added_subpartition;

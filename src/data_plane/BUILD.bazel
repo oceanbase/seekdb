@@ -273,16 +273,6 @@ cc_library(
     ],
 )
 
-cc_library(
-    name = "virtual_tx_data",
-    hdrs = ["api/data_plane/transaction/ob_virtual_tx_data.h"],
-    includes = ["api"],
-    features = ["layering_check"],
-    visibility = [
-        "//src/observer:__subpackages__",
-        "//src/storage:__subpackages__",
-    ],
-)
 
 cc_library(
     name = "tx_read_snapshot_interface",

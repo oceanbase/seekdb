@@ -1,0 +1,101 @@
+CREATE TABLE tx_global_rows (id INT PRIMARY KEY, v INT NOT NULL) PARTITION BY HASH(id) PARTITIONS 4;
+CREATE UNIQUE INDEX u_v ON tx_global_rows(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 4;
+INSERT INTO tx_global_rows VALUES (1,10),(2,20),(3,30);
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+UPDATE tx_global_rows SET v=24 WHERE id=2;
+UPDATE tx_global_rows SET v=21 WHERE id=2;
+DELETE FROM tx_global_rows WHERE id=3;
+BEGIN;
+SAVEPOINT before_insert;
+INSERT INTO tx_global_rows VALUES (7,70);
+ROLLBACK TO SAVEPOINT before_insert;
+INSERT INTO tx_global_rows VALUES (6,60);
+COMMIT;
+SELECT id,v FROM tx_global_rows ORDER BY id;
+id	v
+1	10
+2	21
+6	60
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	21
+6	60
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+COMMIT;
+START TRANSACTION;
+UPDATE /*+ PARALLEL(2) DISABLE_PARALLEL_DML */ tx_global_rows SET v=v+100;
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	110
+2	121
+6	160
+SAVEPOINT before_delete;
+DELETE FROM tx_global_rows;
+SELECT COUNT(*) FROM tx_global_rows FORCE INDEX(PRIMARY);
+COUNT(*)
+0
+SELECT COUNT(*) FROM tx_global_rows FORCE INDEX(u_v);
+COUNT(*)
+0
+ROLLBACK TO SAVEPOINT before_delete;
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	110
+2	121
+6	160
+ROLLBACK;
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	21
+6	60
+INSERT INTO tx_global_rows VALUES (9,21),(7,70),(8,70) ON DUPLICATE KEY UPDATE v=VALUES(v)+1;
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	22
+6	60
+7	71
+REPLACE INTO tx_global_rows VALUES (1,22);
+SELECT id,v FROM tx_global_rows FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+1	22
+6	60
+7	71
+SELECT id,v FROM tx_global_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	22
+6	60
+7	71
+DROP TABLE tx_global_rows;
+CREATE TABLE tx_multi_base (id INT PRIMARY KEY, v INT);
+CREATE TABLE tx_multi_indexed (id INT PRIMARY KEY, u INT, UNIQUE KEY uk(u));
+INSERT INTO tx_multi_base VALUES (1,10),(2,20);
+INSERT INTO tx_multi_indexed VALUES (1,10),(2,20);
+START TRANSACTION;
+UPDATE tx_multi_base SET v=30 WHERE id=2;
+SELECT id,v FROM tx_multi_base ORDER BY id;
+id	v
+1	10
+2	30
+SELECT id,u FROM tx_multi_indexed FORCE INDEX(uk) ORDER BY id;
+id	u
+1	10
+2	20
+COMMIT;
+SELECT id,v FROM tx_multi_base ORDER BY id;
+id	v
+1	10
+2	30
+DROP TABLE tx_multi_base, tx_multi_indexed;

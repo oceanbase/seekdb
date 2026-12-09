@@ -16,7 +16,6 @@
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 #include "ob_tablet_merge_info.h"
 #include "storage/compaction/ob_basic_tablet_merge_ctx.h"
-#include "storage/compaction/filter/ob_tx_data_minor_filter.h"
 
 namespace oceanbase
 {
@@ -89,60 +88,7 @@ int ObTabletMergeInfo::build_create_sstable_param(const ObBasicTabletMergeCtx &c
   if (OB_UNLIKELY(!ctx.is_valid() || !res.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(param.init_for_merge(ctx, res))) {
-  } else if (ctx.get_tablet_id().is_ls_tx_data_tablet()) {
-      ret = record_start_tx_scn_for_tx_data(ctx, param);
   }
-  return ret;
-}
-
-int ObTabletMergeInfo::record_start_tx_scn_for_tx_data(const ObBasicTabletMergeCtx &ctx, ObTabletCreateSSTableParam &param)
-{
-  int ret = OB_SUCCESS;
-  // set INT64_MAX for invalid check
-  param.set_filled_tx_scn(SCN::max_scn());
-  const ObTablesHandleArray &tables_handle = ctx.get_tables_handle();
-  if (is_mini_merge(ctx.get_merge_type())) {
-    // when this merge is MINI_MERGE, use the start_scn of the oldest tx data memtable as start_tx_scn
-    ObTxDataMemtable *tx_data_memtable = nullptr;
-    if (tables_handle.empty()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("tables handle is unexpected empty", KR(ret), K(ctx));
-    } else if (OB_ISNULL(tx_data_memtable = (ObTxDataMemtable*)tables_handle.get_table(0))) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("table ptr is unexpected nullptr", KR(ret), K(ctx));
-    } else {
-      param.set_filled_tx_scn(tx_data_memtable->get_start_scn());
-    }
-  } else if (is_minor_merge(ctx.get_merge_type())) {
-    // when this merge is MINOR_MERGE, use max_filtered_end_scn in filter if filtered some tx data
-    ObTxDataMinorFilter *compaction_filter = (ObTxDataMinorFilter*)ctx.filter_ctx_.compaction_filter_;
-    ObSSTableMetaHandle sstable_meta_hdl;
-    ObSSTable *oldest_tx_data_sstable = static_cast<ObSSTable *>(tables_handle.get_table(0));
-    if (OB_ISNULL(oldest_tx_data_sstable)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("tx data sstable is unexpected nullptr", KR(ret));
-    } else if (OB_FAIL(oldest_tx_data_sstable->get_meta(sstable_meta_hdl))) {
-    } else {
-      param.set_filled_tx_scn(sstable_meta_hdl.get_sstable_meta().get_filled_tx_scn());
-
-      if (OB_NOT_NULL(compaction_filter)) {
-        // if compaction_filter is valid, update filled_tx_log_ts if recycled some tx data
-        SCN recycled_scn;
-        if (compaction_filter->get_max_filtered_end_scn() > SCN::min_scn()) {
-          recycled_scn = compaction_filter->get_max_filtered_end_scn();
-        } else {
-          recycled_scn = compaction_filter->get_recycle_scn();
-        }
-        if (recycled_scn > param.filled_tx_scn()) {
-          param.set_filled_tx_scn(recycled_scn);
-        }
-      }
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("unexpected merge type when merge tx data table", KR(ret), K(ctx));
-  }
-
   return ret;
 }
 

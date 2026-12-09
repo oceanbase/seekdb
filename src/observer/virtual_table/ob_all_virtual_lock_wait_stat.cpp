@@ -32,126 +32,87 @@ namespace observer
 void ObAllVirtualLockWaitStat::reset()
 {
   rowkey_[0] = '\0';
-  lock_mode_[0] = '\0';
   start_to_read_ = false;
-  node_iter_ = nullptr;
   ObVirtualTableScannerIterator::reset();
 }
 
 int ObAllVirtualLockWaitStat::inner_get_next_row(ObNewRow *&row)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-
-  if (!start_to_read_) {
-    start_to_read_ = true;
-  }
-  if (OB_ISNULL(node_iter_ = ::oceanbase::share::server_service<::oceanbase::memtable::ObLockWaitMgr>()
-                                        ->next(node_iter_, &cur_node_))) {
+  auto *manager = ::oceanbase::share::server_service<ObLockWaitMgr>();
+  if (OB_ISNULL(manager)) {
+    ret = OB_NOT_INIT;
+  } else if (!manager->next(cur_node_, !start_to_read_)) {
     ret = OB_ITER_END;
   } else {
-    const int type = get_lock_type(node_iter_->hash_);
+    start_to_read_ = true;
     const int64_t col_count = output_column_ids_.count();
     for (int64_t i = 0; OB_SUCC(ret) && i < col_count; ++i) {
       uint64_t col_id = output_column_ids_.at(i);
       switch (col_id) {
         case TABLET_ID:
-          cur_row_.cells_[i].set_int(node_iter_->tablet_id_);
+          cur_row_.cells_[i].set_int(cur_node_.tablet_id_);
           break;
         case ROWKEY:
           {
-            snprintf(rowkey_, sizeof(rowkey_), "%s", node_iter_->key_);
+            snprintf(rowkey_, sizeof(rowkey_), "%s", cur_node_.key_);
             cur_row_.cells_[i].set_varchar(rowkey_);
             cur_row_.cells_[i].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
             break;
           }
         case ADDR:
-          cur_row_.cells_[i].set_uint64((uint64_t)node_iter_->addr_);
+          cur_row_.cells_[i].set_uint64((uint64_t)cur_node_.addr_);
           break;
         case NEED_WAIT:
-          cur_row_.cells_[i].set_bool(node_iter_->need_wait_);
+          cur_row_.cells_[i].set_bool(cur_node_.need_wait_);
           break;
         case RECV_TS:
-          cur_row_.cells_[i].set_int(node_iter_->recv_ts_);
+          cur_row_.cells_[i].set_int(cur_node_.recv_ts_);
           break;
         case LOCK_TS:
-          cur_row_.cells_[i].set_int(node_iter_->lock_ts_);
+          cur_row_.cells_[i].set_int(cur_node_.lock_ts_);
           break;
         case ABS_TIMEOUT:
-          cur_row_.cells_[i].set_int(node_iter_->abs_timeout_);
+          cur_row_.cells_[i].set_int(cur_node_.abs_timeout_);
           break;
         case TRY_LOCK_TIMES:
-          cur_row_.cells_[i].set_int(node_iter_->try_lock_times_);
+          cur_row_.cells_[i].set_int(cur_node_.try_lock_times_);
           break;
         case TIME_AFTER_RECV:
           {
             int64_t cur_ts = ObTimeUtility::current_time();
-            cur_row_.cells_[i].set_int(cur_ts - node_iter_->recv_ts_);
+            cur_row_.cells_[i].set_int(cur_ts - cur_node_.recv_ts_);
             break;
           }
         case SESSION_ID:
           {
-            cur_row_.cells_[i].set_int(node_iter_->sessid_);
+            cur_row_.cells_[i].set_int(cur_node_.sessid_);
             break;
           }
         case BLOCK_SESSION_ID:
-          cur_row_.cells_[i].set_int(node_iter_->block_sessid_);
+          cur_row_.cells_[i].set_int(cur_node_.block_sessid_);
           break;
         case TYPE:
-          cur_row_.cells_[i].set_int(type);
+          // Native row conflicts are tracked by the blocking transaction.
+          cur_row_.cells_[i].set_int(2);
           break;
-        case LMODE: {
-          if (type == 1 || type == 2) {
-            cur_row_.cells_[i].set_varchar("X");
-          } else if (type == 3) {
-            char lock_mode_tmp[MAX_LOCK_MODE_BUF_LENGTH];
-            if (OB_FAIL(lock_mode_to_string(node_iter_->lock_mode_,
-                                            lock_mode_tmp,
-                                            sizeof(lock_mode_tmp)))) {
-            } else {
-              snprintf(lock_mode_, sizeof(lock_mode_), "%s", lock_mode_tmp);
-              cur_row_.cells_[i].set_varchar(lock_mode_);
-            }
-          }
-          if (OB_SUCC(ret)) {
-            cur_row_.cells_[i].set_collation_type(
-                ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          }
-          cur_row_.cells_[i].set_collation_type(
-              ObCharset::get_default_collation(
-                  ObCharset::get_default_charset()));
+        case LMODE:
+          cur_row_.cells_[i].set_null();
           break;
-        }
         case LAST_COMPACT_CNT:
-          cur_row_.cells_[i].set_int(node_iter_->last_compact_cnt_);
+          cur_row_.cells_[i].set_int(cur_node_.last_compact_cnt_);
           break;
         case TOTAL_UPDATE_CNT:
-          cur_row_.cells_[i].set_int(node_iter_->total_update_cnt_);
+          cur_row_.cells_[i].set_int(cur_node_.total_update_cnt_);
           break;
         case TRANS_ID:
-          cur_row_.cells_[i].set_int(node_iter_->tx_id_);
+          cur_row_.cells_[i].set_int(cur_node_.tx_id_);
           break;
-        case HOLDER_TRANS_ID: {
-          // The default value is holder_tx_id on the ObLockWaitNode,
-          // which is the holder for TX lock only gererated when the
-          // row is dumped into sstable.
-          // Actually, the lock on a row, which we named it as TR lock, is a
-          // part of TX. It represents a class of resources held by TX lock.
-          ObTransID holder_tx_id { node_iter_->holder_tx_id_ };
-          // If the waiter is waitting on the row, we need to get the
-          // real holder from the hash_holder, instead of the holder_tx_id
-          // on the ObLockWaitNode.
-          if (type == 1) {
-            // TODO(yangyifei.yyf): rowkey holder is unstable now, so we use
-            // tmp ret to catch error code here. We we fix it in the future.
-            if (OB_TMP_FAIL(get_rowkey_holder(node_iter_->hash_, holder_tx_id))) {
-            }
-          }
-          cur_row_.cells_[i].set_int(holder_tx_id.get_id());
+        case HOLDER_TRANS_ID:
+          cur_row_.cells_[i].set_int(cur_node_.holder_tx_id_);
           break;
-        }
         case HOLDER_SESSION_ID:
-          cur_row_.cells_[i].set_int(node_iter_->holder_sessid_);
+          cur_row_.cells_[i].set_int(cur_node_.holder_sessid_);
           break;
         default:
           ret = OB_ERR_UNEXPECTED;
@@ -162,31 +123,6 @@ int ObAllVirtualLockWaitStat::inner_get_next_row(ObNewRow *&row)
     if (OB_SUCC(ret)) {
       row = &cur_row_;
     }
-  }
-  return ret;
-}
-
-int ObAllVirtualLockWaitStat::get_lock_type(int64_t hash) const
-{
-  int type = 0;
-  if (LockHashHelper::is_rowkey_hash(hash)) {
-    type = 1;
-  } else if (LockHashHelper::is_trans_hash(hash)) {
-    type = 2;
-  } else if (LockHashHelper::is_table_lock_hash(hash)) {
-    type = 3;
-  }
-  return type;
-}
-
-int ObAllVirtualLockWaitStat::get_rowkey_holder(int64_t hash, transaction::ObTransID &holder)
-{
-  int ret = OB_SUCCESS;
-  ObLockWaitMgr *lwm = NULL;
-  if (OB_ISNULL(lwm = ::oceanbase::share::server_service<::oceanbase::memtable::ObLockWaitMgr>())) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(ERROR, "server LockWaitMgr is null");
-  } else if (OB_FAIL(lwm->get_hash_holder(hash, holder))){
   }
   return ret;
 }

@@ -1,0 +1,21 @@
+load("//bazel:native_rust.bzl", "native_rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+native_rust_library(
+    crate_name = "tablet_storage",
+    deps = [
+        "//rust/storage/file-io:file_io",
+        "//rust/storage/kv:kv",
+        "//rust/storage/micro-block:micro_block",
+        "//rust/storage/storage-io:storage_io",
+        "//rust/transaction/transaction:transaction",
+    ],
+)
+
+rust_test(
+    name = "tablet_storage_test",
+    crate = ":tablet_storage",
+    deps = ["//rust/replication/wal:wal"],
+)

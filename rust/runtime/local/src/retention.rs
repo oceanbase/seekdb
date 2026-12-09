@@ -13,26 +13,23 @@
 
 use std::sync::Arc;
 
-use crate::bridge::ffi::{self, Action, Aggregate, Compare};
-use crate::records::{Cell, Mutation, Predicate, Query, Schema};
+use crate::records::{Action, Aggregate, Compare, Cell, Mutation, Predicate, Query, Schema};
 use crate::Store;
 
 pub use crate::records::Error;
 
 pub fn prune_deadlock_history(
     store: &Store,
-    descriptor: &ffi::Schema,
+    schema: Arc<Schema>,
     report_time: usize,
     cutoff: i64,
     batch_size: usize,
 ) -> Result<(), Error> {
-    let schema = Schema::from_descriptor(descriptor)?;
-    let store = store.kv().map_err(|_| Error::Invalid)?;
     let mut tx = store.begin()?;
     Mutation {
         action: Action::Delete,
         query: Query {
-            table: Arc::new(schema),
+            table: schema,
             columns: vec![],
             predicates: vec![Predicate {
                 column: report_time,

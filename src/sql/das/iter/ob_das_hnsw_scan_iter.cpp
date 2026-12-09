@@ -22,6 +22,7 @@
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "sql/engine/ob_physical_plan.h"
+#include "sql/engine/ob_operator.h"
 #include "sql/das/ob_das_scan_op.h"
 #include "data_plane/access/ob_table_scan_access.h"
 #include "sql/das/iter/ob_das_vec_scan_utils.h"
@@ -148,7 +149,6 @@ int ObDASHNSWScanIter::inner_init(ObDASIterParam &param)
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObDASHNSWScanIterParam &hnsw_scan_param = static_cast<ObDASHNSWScanIterParam &>(param);
-    tx_desc_ = hnsw_scan_param.tx_desc_;
     snapshot_ = hnsw_scan_param.snapshot_;
     use_vid_ = hnsw_scan_param.use_vid_;
 
@@ -411,7 +411,6 @@ int ObDASHNSWScanIter::inner_release()
     adaptor_vid_iter_->~ObVectorQueryVidIterator();
     adaptor_vid_iter_ = nullptr;
   }
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
 
   ObDasVecScanUtils::release_scan_param(delta_buf_scan_param_);
@@ -916,13 +915,23 @@ int ObDASHNSWScanIter::process_adaptor_state_hnsw(ObIAllocator &allocator, bool 
   query::ObIVectorIndexService *vec_index_service =
       ::oceanbase::share::server_service<::oceanbase::query::ObIVectorIndexService>();
   ObPluginVectorIndexAdapterGuard adaptor_guard;
-  ObVectorQueryAdaptorResultContext ada_ctx(extra_column_count_, &vec_op_alloc_, &allocator);
+  ObVectorQueryAdaptorResultContext ada_ctx(extra_column_count_, &vec_op_alloc_, &allocator, snapshot_);
   share::ObVectorIndexAcquireCtx index_ctx;
   index_ctx.inc_tablet_id_ = delta_buf_tablet_id_;
   index_ctx.vbitmap_tablet_id_ = index_id_tablet_id_;
+  const auto *index_id_ctdef = vec_aux_ctdef_->get_vec_aux_tbl_ctdef(
+      vec_aux_ctdef_->get_index_id_tbl_idx(), ObTSCIRScanType::OB_VEC_IDX_ID_SCAN);
+  if (index_id_ctdef != nullptr) {
+    index_ctx.vbitmap_table_id_ = index_id_ctdef->ref_table_id_;
+  }
   index_ctx.snapshot_tablet_id_ = snapshot_tablet_id_;
   index_ctx.embedded_tablet_id_ = embedded_tablet_id_;
   index_ctx.data_tablet_id_ = com_aux_vec_tablet_id_;
+  const auto *data_ctdef = vec_aux_ctdef_->get_vec_aux_tbl_ctdef(
+      vec_aux_ctdef_->get_com_aux_tbl_idx(), ObTSCIRScanType::OB_VEC_COM_AUX_SCAN);
+  if (data_ctdef != nullptr) {
+    index_ctx.data_table_id_ = data_ctdef->ref_table_id_;
+  }
   bool ls_leader = true;
 
   if (OB_ISNULL(vec_index_service)) {
@@ -1070,26 +1079,18 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_brute_force_not_bq(
   } else if (OB_FAIL(adaptor->vsag_query_vids(reinterpret_cast<float *>(search_vec.ptr()), brute_vids, brute_cnt, distances_snap, true, search_vec.length()))) {
   } else if (distances_inc == nullptr && distances_snap == nullptr) {
     need_complete_data = check_need_complete_data ? true : false;
-  } else if (distances_inc == nullptr || distances_snap == nullptr) {
-    bool is_snap = distances_inc == nullptr;
-    for (int i = 0; i < brute_cnt && OB_SUCC(ret) && !need_complete_data; ++i) {
-      double distance = distances_inc == nullptr ? distances_snap[i] : distances_inc[i];
-      // if distances == -1, means vid not exist
-      if (distance != -1 && distance <= distance_threshold_) {
-        max_heap.push(brute_vids[i], distance, is_snap);
-      } else {
-        need_complete_data = check_need_complete_data ? true : false;
-      }
-    }
   } else {
     for (int i = 0; i < brute_cnt && OB_SUCC(ret) && !need_complete_data; ++i) {
-      bool is_snap = distances_inc[i] == -1;
-      double distance = distances_inc[i] == -1 ? distances_snap[i] : distances_inc[i];
-      // if distances == -1, means vid not exist
-      if (distance != -1 && distance <= distance_threshold_) {
-        max_heap.push(brute_vids[i], distance, is_snap);
+      const int64_t vid = brute_vids[i];
+      const bool is_snap = distances_inc == nullptr || distances_inc[i] == -1 ||
+                           !ada_ctx->is_vid_visible(vid, false);
+      const double distance = is_snap ? (distances_snap == nullptr ? -1 : distances_snap[i]) : distances_inc[i];
+      if (!ada_ctx->is_vid_visible(vid, is_snap)) {
+        continue;
+      } else if (distance != -1 && distance <= distance_threshold_) {
+        max_heap.push(vid, distance, is_snap);
       } else {
-        need_complete_data = check_need_complete_data ? true : false;
+        need_complete_data = check_need_complete_data;
       }
     }
   }
@@ -1213,9 +1214,12 @@ int ObDASHNSWScanIter::process_empty_filter_fallback(
                                                 batch, batch_count, snap, true, query_cond_.query_vector_.length()))) {
     } else {
       for (int64_t i = 0; i < batch_count && !need_complete_data; ++i) {
-        const bool is_snap = OB_ISNULL(inc) || inc[i] == -1;
+        const bool is_snap = OB_ISNULL(inc) || inc[i] == -1 ||
+                             !ada_ctx->is_vid_visible(batch[i], false);
         const float value = is_snap ? (OB_ISNULL(snap) ? -1 : snap[i]) : inc[i];
-        if (value == -1) {
+        if (!ada_ctx->is_vid_visible(batch[i], is_snap)) {
+          continue;
+        } else if (value == -1) {
           need_complete_data = check_need_complete_data;
         } else if (value <= distance_threshold_) {
           heap.push(batch[i], value, is_snap);
@@ -1351,7 +1355,8 @@ void ObDASHNSWScanIter::release_brute_force_distance_memory(ObPluginVectorIndexA
   }
 }
 
-int ObDASHNSWScanIter::merge_and_sort_brute_force_results_bq(const DistanceResult& dist_result,
+int ObDASHNSWScanIter::merge_and_sort_brute_force_results_bq(ObVectorQueryAdaptorResultContext &ada_ctx,
+                                                             const DistanceResult& dist_result,
                                                              int64_t* brute_vids,
                                                              int brute_cnt,
                                                              ObSimpleMaxHeap& snap_heap,
@@ -1368,8 +1373,10 @@ int ObDASHNSWScanIter::merge_and_sort_brute_force_results_bq(const DistanceResul
       need_complete_data = check_need_complete_data ? true : false;
     } else {
       for (int i = 0; i < brute_cnt && OB_SUCC(ret) && !need_complete_data; ++i) {
-        bool has_incr = (dist_result.distances_inc != nullptr && dist_result.distances_inc[i] != -1.0);
-        bool has_snap = (dist_result.distances_snap != nullptr && dist_result.distances_snap[i] != -1.0);
+        bool has_incr = (dist_result.distances_inc != nullptr && dist_result.distances_inc[i] != -1.0 &&
+                         ada_ctx.is_vid_visible(brute_vids[i], false));
+        bool has_snap = (dist_result.distances_snap != nullptr && dist_result.distances_snap[i] != -1.0 &&
+                         ada_ctx.is_vid_visible(brute_vids[i], true));
 
         if (!has_incr && !has_snap) {
           need_complete_data = check_need_complete_data ? true : false;
@@ -1516,7 +1523,7 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_brute_force_bq(
       if (OB_FAIL(snap_heap.init())) {
       } else if (OB_FAIL(incr_heap.init())) {
       } else if (OB_FAIL(query_brute_force_distances(adaptor, ctx.search_vec, brute_vids, brute_cnt, dist_result))) {
-      } else if (OB_FAIL(merge_and_sort_brute_force_results_bq(dist_result, brute_vids, brute_cnt,
+      } else if (OB_FAIL(merge_and_sort_brute_force_results_bq(*ada_ctx, dist_result, brute_vids, brute_cnt,
                                                           snap_heap, incr_heap, need_complete_data, check_need_complete_data))) {
       } else if (OB_SUCC(ret) && !need_complete_data) {
         if (OB_FAIL(build_brute_force_result_iterator_bq(adaptor, snap_heap, incr_heap, adaptor_vid_iter_))) {
@@ -1538,6 +1545,7 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
   int ret = OB_SUCCESS;
   int64_t *brute_vids = nullptr;
   int brute_cnt = 0;
+  const bool snapshot_bound = uses_snapshot_bound_pre_filter();
   if (is_primary_pre_with_rowkey_with_filter_) {
     if (OB_FAIL(process_adaptor_state_pre_filter_with_rowkey(ada_ctx, adaptor, brute_vids, brute_cnt, is_vectorized))) {
     }
@@ -1548,6 +1556,21 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
     go_brute_force_ = false;
   }
   if (OB_FAIL(ret)) {
+  } else if (snapshot_bound) {
+    const bool only_complete = go_brute_force_ || empty_filter_fallback_;
+    query_cond_.only_complete_data_ = only_complete;
+    ret = process_adaptor_state_post_filter_once(ada_ctx, adaptor);
+    query_cond_.only_complete_data_ = false;
+    if (only_complete && adaptor_vid_iter_ != nullptr) {
+      adaptor_vid_iter_->~ObVectorQueryVidIterator();
+      adaptor_vid_iter_ = nullptr;
+    }
+    if (OB_FAIL(ret) || PVQ_REFRESH == ada_ctx->get_status()) {
+    } else if (go_brute_force_) {
+      bool need_complete_data = false;
+      ret = process_adaptor_state_pre_filter_brute_force(
+          ada_ctx, adaptor, brute_vids, brute_cnt, need_complete_data, false);
+    }
   } else if (go_brute_force_) {
     bool need_complete_data = false;
     if (OB_FAIL(process_adaptor_state_pre_filter_brute_force(ada_ctx, adaptor, brute_vids, brute_cnt, need_complete_data, true))) {
@@ -1592,7 +1615,7 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
       adaptor_vid_iter_ = nullptr;
     }
     bool need_complete_data = false;
-    if (OB_FAIL(process_empty_filter_fallback(ada_ctx, adaptor, need_complete_data, true))) {
+    if (OB_FAIL(process_empty_filter_fallback(ada_ctx, adaptor, need_complete_data, !snapshot_bound))) {
     } else if (need_complete_data) {
       query_cond_.only_complete_data_ = true;
       if (OB_FAIL(process_adaptor_state_post_filter(ada_ctx, adaptor, is_vectorized))) {
@@ -1624,12 +1647,19 @@ int ObDASHNSWScanIter::build_extra_info_rowkey(const ObRowkey &rowkey, ObRowkey 
   return ret;
 }
 
+bool ObDASHNSWScanIter::uses_snapshot_bound_pre_filter() const
+{
+  return snapshot_->local_read_view() != nullptr && ObVectorIndexUtil::is_sync_mode_async(vec_index_param_);
+}
+
 int ObDASHNSWScanIter::init_pre_filter(ObPluginVectorIndexAdaptor *adaptor, ObVectorQueryAdaptorResultContext *ada_ctx)
 {
   int ret = OB_SUCCESS;
   bool init_as_range = false;
   ObArray<const ObNewRange *> rk_range;
-  if (!empty_filter_fallback_ && is_primary_pre_with_rowkey_with_filter_ && extra_column_count_ > 0) {
+  // The range filter sees only the embedded rowkey. Native async searches also need the VID.
+  if (!empty_filter_fallback_ && is_primary_pre_with_rowkey_with_filter_ && extra_column_count_ > 0 &&
+      !uses_snapshot_bound_pre_filter()) {
     if (rowkey_vid_iter_->get_scan_param().pd_storage_filters_ != nullptr) { // has filter
       // not support
     } else {
@@ -2562,7 +2592,7 @@ int ObDASHNSWScanIter::filter_func_lookup_iter(bool is_vectorized,
       func_filter_scan_param_.need_switch_param_ = false;
       if (OB_FAIL(ObDasVecScanUtils::init_scan_param(rowkey_doc_tablet_id_,
                    static_cast<const ObDASScanCtDef*>(func_iter->index_ctdef_),
-                   static_cast<ObDASScanRtDef*>(func_iter->index_rtdef_), tx_desc_, snapshot_, func_filter_scan_param_))) {
+                   static_cast<ObDASScanRtDef*>(func_iter->index_rtdef_), snapshot_, func_filter_scan_param_))) {
       } else if (OB_FALSE_IT(func_iter->set_index_scan_param(func_filter_scan_param_))) {
       } else if (OB_FAIL(func_iter->do_table_scan())) {
       } else {
@@ -2665,8 +2695,10 @@ int ObDASHNSWScanIter::filter_by_index_back(int64_t vid,
 {
   INIT_SUCC(ret);
   double* rel_array = nullptr;
-  ObEvalCtx::BatchInfoScopeGuard guard(*vec_aux_rtdef_->eval_ctx_);
+  ObEvalCtx &eval_ctx = *vec_aux_rtdef_->eval_ctx_;
+  ObEvalCtx::BatchInfoScopeGuard guard(eval_ctx);
   guard.set_batch_size(1);
+  guard.set_batch_idx(0);
   if (OB_FAIL(set_rowkey_by_vid(row))) {
     if (OB_ITER_END != ret) {
     } else {
@@ -2674,8 +2706,23 @@ int ObDASHNSWScanIter::filter_by_index_back(int64_t vid,
     }
   } else if (vec_aux_ctdef_->relevance_col_cnt_ > 0) {
     if (OB_FAIL(filter_func_lookup_iter(is_vectorized, filter_res))) {
-    } else if (OB_FALSE_IT(guard.set_batch_idx(0))) {
-    } else if (OB_FAIL(get_one_relevance(vec_op_alloc_, rel_array))) {
+    } else if (filter_res) {
+      guard.set_batch_idx(0);
+      // The lookup has projected MATCH scores. Qualify the candidate before
+      // it consumes a slot in the bounded result iterator.
+      const auto &calcs = vec_aux_ctdef_->candidate_filter_calcs_;
+      for (int64_t i = 0; i < calcs.count(); ++i) {
+        ObExpr &calc = *calcs.at(i);
+        calc.get_eval_info(eval_ctx).clear_evaluated_flag();
+        if (calc.is_batch_result()) {
+          calc.get_evaluated_flags(eval_ctx).unset(eval_ctx.get_batch_idx());
+        }
+      }
+      bool filtered = false;
+      if (OB_FAIL(ObOperator::filter_row(eval_ctx, vec_aux_ctdef_->candidate_filters_, filtered))) {
+      } else if (OB_FALSE_IT(filter_res = !filtered)) {
+      } else if (filter_res && OB_FAIL(get_one_relevance(vec_op_alloc_, rel_array))) {
+      }
     }
   } else {
     filter_res = true;
@@ -2698,13 +2745,10 @@ int ObDASHNSWScanIter::filter_by_index_back(int64_t vid,
     filter_res = true;
   }
 
-  if (OB_SUCC(ret) && vec_aux_ctdef_->relevance_col_cnt_ > 0) {
-    if (OB_ISNULL(rel_array)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (filter_res) {
-      if (OB_FAIL(add_one_relevance(vid, rel_array))) {
-      }
-    } else {
+  if (rel_array != nullptr) {
+    if (OB_FAIL(ret) || !filter_res) {
+      vec_op_alloc_.free(rel_array);
+    } else if (OB_FAIL(add_one_relevance(vid, rel_array))) {
       vec_op_alloc_.free(rel_array);
     }
   }
@@ -2853,7 +2897,7 @@ int ObDASHNSWScanIter::process_adaptor_state_post_filter_once(
         ada_ctx->set_flag(PVQP_SECOND);
         cur_state = ObVidAdaLookupStatus::QUERY_INDEX_ID_TBL;
       }
-    } else if (adaptor->get_can_skip() == SKIP) {
+    } else if (snapshot_->local_read_view() == nullptr && adaptor->get_can_skip() == SKIP) {
       // Normal skip mode: decide path based on rb_flag_
       if (OB_FAIL(ada_ctx->init_bitmaps())) {
       } else {
@@ -2920,7 +2964,7 @@ int ObDASHNSWScanIter::prepare_state(const ObVidAdaLookupStatus& cur_state, ObVe
       break;
     }
     case ObVidAdaLookupStatus::QUERY_INDEX_ID_TBL: {
-      if (OB_FAIL(do_index_id_table_scan())) {
+      if (!skip_delta_buffer_ && OB_FAIL(do_index_id_table_scan())) {
       }
       break;
     }
@@ -2967,10 +3011,14 @@ int ObDASHNSWScanIter::call_pva_interface(const ObVidAdaLookupStatus& cur_state,
       break;
     }
     case ObVidAdaLookupStatus::QUERY_INDEX_ID_TBL: {
+      if (skip_delta_buffer_) {
+        ret = adaptor.prepare_async_index_view(ada_ctx, snapshot_->version());
+        break;
+      }
       ObNewRowIterator *real_index_id_iter = index_id_iter_->get_output_result_iter();
       if (!index_id_scan_param_.snapshot_.is_valid() || !index_id_scan_param_.snapshot_.core_.version_.is_valid()) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(adaptor.check_index_id_table_readnext_status(&ada_ctx, real_index_id_iter, index_id_scan_param_.snapshot_.core_.version_, skip_delta_buffer_))) {
+      } else if (OB_FAIL(adaptor.check_index_id_table_readnext_status(&ada_ctx, real_index_id_iter, index_id_scan_param_.snapshot_.core_.version_))) {
       }
       break;
     }
@@ -3535,7 +3583,6 @@ int ObDASHNSWScanIter::do_com_aux_vec_table_scan()
                                                            com_aux_vec_tablet_id_,
                                                            com_aux_tbl_ctdef,
                                                            com_aux_tbl_rtdef,
-                                                           tx_desc_,
                                                            snapshot_,
                                                            com_aux_vec_scan_param_,
                                                            true/*is_get*/))) {
@@ -3588,10 +3635,10 @@ int ObDASHNSWScanIter::do_rowkey_vid_table_scan()
     ObDASScanIter *inv_idx_scan_iter = static_cast<ObDASScanIter *>(inv_idx_scan_iter_);
     if (!is_primary_pre_with_rowkey_with_filter_ &&
         OB_FAIL(ObDasVecScanUtils::init_scan_param(rowkey_vid_tablet_id_, rowkey_vid_ctdef, rowkey_vid_rtdef,
-                                                  tx_desc_, snapshot_, rowkey_vid_scan_param_))) {
+                                                  snapshot_, rowkey_vid_scan_param_))) {
     } else if (is_primary_pre_with_rowkey_with_filter_ &&
         OB_FAIL(ObDasVecScanUtils::init_scan_param(rowkey_vid_tablet_id_, rowkey_vid_ctdef, rowkey_vid_rtdef,
-                                                  tx_desc_, snapshot_, rowkey_vid_scan_param_,
+                                                  snapshot_, rowkey_vid_scan_param_,
                                                   inv_idx_scan_iter->get_scan_param().is_get_))) {
     } else if (OB_FAIL(rowkey_vid_iter_->do_table_scan())) {
     } else {
@@ -3617,7 +3664,7 @@ int ObDASHNSWScanIter::do_aux_table_scan_need_reuse(bool &first_scan,
 
   ObNewRange scan_range;
   if (first_scan) {
-    if (OB_FAIL(ObDasVecScanUtils::init_vec_aux_scan_param(tablet_id, ctdef, rtdef,tx_desc_, snapshot_, scan_param, is_get))) {
+    if (OB_FAIL(ObDasVecScanUtils::init_vec_aux_scan_param(tablet_id, ctdef, rtdef,snapshot_, scan_param, is_get))) {
     } else if (OB_FALSE_IT(ObDasVecScanUtils::set_whole_range(scan_range, ctdef->ref_table_id_))) {
     } else if (OB_FAIL(scan_param.key_ranges_.push_back(scan_range))) {
     } else if (OB_FALSE_IT(iter->set_scan_param(scan_param))) {
@@ -3647,7 +3694,7 @@ int ObDASHNSWScanIter::do_aux_table_scan(bool &first_scan,
   if (first_scan) {
     scan_param.need_switch_param_ = false;
     if (OB_FAIL(
-            ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, tx_desc_, snapshot_, scan_param))) {
+            ObDasVecScanUtils::init_scan_param(tablet_id, ctdef, rtdef, snapshot_, scan_param))) {
     } else if (OB_FALSE_IT(iter->set_scan_param(scan_param))) {
     } else if (OB_FAIL(iter->do_table_scan())) {
     } else {

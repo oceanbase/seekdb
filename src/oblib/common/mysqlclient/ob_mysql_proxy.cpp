@@ -22,7 +22,7 @@ using namespace oceanbase::common;
 using namespace oceanbase::common::sqlclient;
 
 OB_SERIALIZE_MEMBER(ObSessionDDLInfo, ddl_info_.ddl_info_, // FARM COMPAT WHITELIST
-                                      session_id_);
+                                      session_id_, snapshot_hold_id_);
 
 ObCommonSqlProxy::ObCommonSqlProxy()
     : inited_(false),

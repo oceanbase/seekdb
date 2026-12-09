@@ -14,13 +14,12 @@ Existing `CARGO_HOME` and `RUSTUP_HOME` settings are preserved. Without override
 
 ### Native module tests
 
-Run the XML, compression, SQL network compression, HTTP, and crypto module tests with Bazel:
+Run the XML, compression, HTTP, and crypto module tests with Bazel:
 
 ```bash
 python3 build.py test -j32 \
   //rust/libraries/xml-parser:xml_parser_test \
   //rust/libraries/compression:compression_test \
-  //rust/service/mysql-service:compression_test \
   //rust/runtime/http-client:http_client_test \
   //rust/libraries/crypto:crypto_test \
   --@rules_rust//rust/settings:extra_rustc_flags=-Cpanic=unwind \
@@ -86,6 +85,8 @@ On Windows, the existing SDK libcurl DLL and its zlib DLL dependency remain in t
 
 ## Windows host packages
 
+These tools prepare the legacy Windows SDK. The standalone Rust server target supports Linux and macOS.
+
 Install Python 3 and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. The project dependency SDK includes LLVM 18.1.8; no separate LLVM installation is needed.
 
 The bundled jemalloc build also requires a POSIX shell, core utilities (including `chmod`), `awk`, `grep`, `sed`, and GNU Make. A full Git for Windows installation provides the shell and utilities; minimal Git distributions may omit required commands. GNU Make must also be available. MSYS2 can supply these tools with `pacman -S make coreutils gawk grep sed`. Add the required tool directories to the build process's `PATH`, keeping Visual Studio's compiler and linker directories first. These utilities run the build scripts; the library is compiled with clang-cl and the MSVC runtime.
@@ -101,10 +102,9 @@ where grep
 where sed
 where lib
 python build.py init
-python build.py build seekdb
 ```
 
-`build.py` selects clang-cl from `deps\prebuilt\native\llvm`. The executable is `build\bin\src\observer\seekdb\seekdb.exe`. The build retains `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH` to bypass the compiler version check in newer MSVC standard library headers, for both project C++ and Cargo's C++ bridges.
+`build.py` selects clang-cl from `deps\prebuilt\native\llvm`.
 
 The Windows allocator uses the bundled jemalloc `je_` APIs. Server startup sets decay to 1000/0 ms for new arenas and arena 0 through `je_mallctl`, before logger workers start. Background threads remain disabled because the upstream Windows backend does not support them.
 

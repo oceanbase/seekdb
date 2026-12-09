@@ -1,0 +1,27 @@
+CREATE TABLE tx_trial_payloads (id INT PRIMARY KEY, v VARBINARY(16020));
+CREATE TABLE tx_trial_target (id INT PRIMARY KEY, v VARBINARY(16020));
+INSERT INTO tx_trial_payloads VALUES (0,REPEAT('x',16000));
+INSERT INTO tx_trial_payloads SELECT id+1,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+2,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+4,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+8,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+16,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+32,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+64,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_payloads SELECT id+128,v FROM tx_trial_payloads;
+INSERT INTO tx_trial_target VALUES (255,'prior');
+BEGIN;
+SAVEPOINT before_trial;
+INSERT INTO tx_trial_target SELECT id,v FROM tx_trial_payloads ORDER BY id ON DUPLICATE KEY UPDATE v=CONCAT(tx_trial_target.v,':updated');
+SELECT COUNT(*),SUM(LENGTH(v)) FROM tx_trial_target;
+COUNT(*)	SUM(LENGTH(v))
+256	4080013
+SELECT v FROM tx_trial_target WHERE id=255;
+v
+prior:updated
+ROLLBACK TO SAVEPOINT before_trial;
+SELECT id,v FROM tx_trial_target;
+id	v
+255	prior
+COMMIT;
+DROP TABLE tx_trial_payloads,tx_trial_target;

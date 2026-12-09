@@ -42,7 +42,6 @@ TextRetrievalScan::TextRetrievalScan()
     myself_allocator_(lib::ObMemAttr("SRMergeIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
-    tx_desc_(nullptr),
     snapshot_(nullptr),
     query_tokens_(),
     dim_weights_(),
@@ -85,7 +84,6 @@ int TextRetrievalScan::inner_init(ObDASIterParam &param)
     ObDASTRMergeIterParam &merge_param = static_cast<ObDASTRMergeIterParam &>(param);
     ir_ctdef_ = merge_param.ir_ctdef_;
     ir_rtdef_ = merge_param.ir_rtdef_;
-    tx_desc_ = merge_param.tx_desc_;
     snapshot_ = merge_param.snapshot_;
     flags_ = merge_param.flags_;
     for (int64_t i = 0; OB_SUCC(ret) && i < merge_param.query_tokens_.count(); ++i) {
@@ -141,7 +139,7 @@ int TextRetrievalScan::init_das_iter_scan_params()
         total_doc_cnt_tablet_id_,
         ir_ctdef_->get_doc_agg_ctdef(),
         ir_rtdef_->get_doc_agg_rtdef(),
-        tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+        snapshot_, mem_context_->get_arena_allocator(),
         *total_doc_cnt_scan_param_))) {
     } else {
       static_cast<ObDASScanIter*>(children_[children_cnt_ - 1])->set_scan_param(*total_doc_cnt_scan_param_);
@@ -173,7 +171,7 @@ int TextRetrievalScan::init_das_iter_scan_params()
           if (OB_FAIL(init_das_iter_scan_param(
               inv_idx_tablet_id_,
               ir_ctdef_->get_inv_idx_scan_ctdef(), ir_rtdef_->get_inv_idx_scan_rtdef(),
-              tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+              snapshot_, mem_context_->get_arena_allocator(),
               *inv_scan_params_[i]))) {
           } else {
             inv_scan_params_[i]->scan_flag_.scan_order_ = ObQueryFlag::Forward;
@@ -194,7 +192,7 @@ int TextRetrievalScan::init_das_iter_scan_params()
                 inv_idx_tablet_id_,
                 ir_ctdef_->get_inv_idx_agg_ctdef(),
                 ir_rtdef_->get_inv_idx_agg_rtdef(),
-                tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+                snapshot_, mem_context_->get_arena_allocator(),
                 *inv_agg_params_[i]))) {
             } else {
               static_cast<ObDASScanIter*>(children_[i + dim_iter_cnt])->set_scan_param(*inv_agg_params_[i]);
@@ -234,7 +232,7 @@ int TextRetrievalScan::init_block_max_iter_param()
           inv_idx_tablet_id_,
           ir_ctdef_->get_block_max_scan_ctdef(),
           ir_rtdef_->get_block_max_scan_rtdef(),
-          tx_desc_, snapshot_, mem_context_->get_arena_allocator(),
+          snapshot_, mem_context_->get_arena_allocator(),
           *block_max_scan_params_[i]))) {
       }
     }
@@ -268,7 +266,6 @@ int TextRetrievalScan::init_doc_length_est_param()
 int TextRetrievalScan::init_das_iter_scan_param(const ObTabletID &tablet_id,
                                                const ObDASScanCtDef *ctdef,
                                                ObDASScanRtDef *rtdef,
-                                               transaction::ObTxDesc *tx_desc,
                                                transaction::ObTxReadSnapshot *snapshot,
                                                common::ObArenaAllocator &allocator,
                                                ObTableScanParam &scan_param)
@@ -308,13 +305,8 @@ int TextRetrievalScan::init_das_iter_scan_param(const ObTabletID &tablet_id,
       scan_param.op_filters_ = &ctdef->pd_expr_spec_.pushdown_filters_;
     }
     scan_param.pd_storage_filters_ = rtdef->p_pd_expr_op_->pd_storage_filters_;
-    if (OB_NOT_NULL(tx_desc)) {
-      scan_param.tx_id_ = tx_desc->get_tx_id();
-    } else {
-      scan_param.tx_id_.reset();
-    }
-
     if (OB_NOT_NULL(snapshot)) {
+      scan_param.tx_id_ = snapshot->tx_id();
       if (OB_FAIL(scan_param.snapshot_.assign(*snapshot))) {
       }
     } else {
@@ -694,7 +686,6 @@ int TextRetrievalScan::inner_release()
   myself_allocator_.reset();
   ir_ctdef_ = nullptr;
   ir_rtdef_ = nullptr;
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
   topk_limit_ = 0;
   inv_idx_tablet_switched_ = false;

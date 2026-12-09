@@ -30,7 +30,7 @@ namespace share
 {
 class SCN;
 }
-namespace transaction { class ObTxDesc; }
+namespace data_plane { class ILocalTransaction; }
 namespace table_access { class EngineStatement; }
 namespace rootserver
 {
@@ -39,8 +39,9 @@ class ObTableCreator
 public:
   ObTableCreator(
       const share::SCN &frozen_scn,
-      ObMySQLTransaction &trans)
-                : tablet_creator_(frozen_scn),
+      ObMySQLTransaction &trans,
+      const bool rebuild_rows = false)
+                : tablet_creator_(frozen_scn, rebuild_rows),
                   trans_(&trans),
                   inited_(false),
                   fork_table_info_builder_{} {}
@@ -57,7 +58,7 @@ public:
       share::schema::ObSchemaGetterGuard &schema_guard,
       const bool need_tablet_cnt_check);
   int execute();
-  int execute_system(transaction::ObTxDesc &tx);
+  int execute_system(data_plane::ILocalTransaction &tx);
   int execute_native(table_access::EngineStatement &statement, int64_t schema_version);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
@@ -78,12 +79,6 @@ public:
       const share::schema::ObTableSchema *data_table_schema,
       const uint64_t data_format_version,
       const common::ObIArray<bool> &need_create_empty_majors);
-
-  // create tablets of hidden table from original table, used by ddl table redefinition
-  int add_create_bind_tablets_of_hidden_table_arg(
-      const share::schema::ObTableSchema &orig_table_schema,
-      const share::schema::ObTableSchema &hidden_table_schema,
-      const uint64_t data_format_version);
 
   // create tablets in a table
   //

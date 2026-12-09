@@ -18,10 +18,6 @@ use std::sync::{Condvar, OnceLock};
 
 pub(crate) trait Consumer: Send + Sync {
     fn process(&mut self, bytes: &[u8]) -> Result<i32, ()>;
-    #[cfg(feature = "cxx")]
-    fn foreign(&self) -> Option<&crate::bridge::ffi::CallbackAdapter> {
-        None
-    }
 }
 pub(crate) type CallbackOwner = Box<dyn Consumer>;
 
@@ -135,7 +131,7 @@ impl Registry {
             .filter(|state| device.is_none_or(|device| state.device() == device))
             .collect()
     }
-    #[cfg(any(feature = "cxx", test))]
+    #[cfg(test)]
     pub(super) fn has_device(&self, device: DeviceId) -> bool {
         self.entries
             .values()
@@ -270,54 +266,6 @@ impl Request {
     pub fn submission_error(&self) -> i32 {
         self.state.submission_error
     }
-    #[cfg(feature = "cxx")]
-    pub(crate) fn rejected(error: io::Error, callback: Option<CallbackOwner>) -> Self {
-        let number = file_io::bridge::error_number(io::Error::from(error.kind()));
-        let result = Arc::new(ResultOwner {
-            outcome: OnceLock::new(),
-        });
-        let state = Arc::new(RequestState {
-            progress: Mutex::new(Progress {
-                phase: Phase::Ready,
-                lifetime: None,
-                control: None,
-                callback: None,
-            }),
-            changed: Condvar::new(),
-            result: Arc::downgrade(&result),
-            options: RequestOptions {
-                device: DeviceId(0),
-                execution: Execution::WorkerRequired,
-                length: 0,
-                alignment: 1,
-                window: 0..0,
-                policy: RequestPolicy::default(),
-                tag: 0,
-                statistics_lane: None,
-            },
-            id: RequestId(0),
-            began: Instant::now(),
-            handles: AtomicUsize::new(1),
-            submission_error: error.raw_os_error().unwrap_or(number),
-            statistics: None,
-            registry: Weak::new(),
-            service_wake: None,
-            drain_waiters: None,
-        });
-        result
-            .outcome
-            .set(Outcome {
-                completion: PublishedCompletion::freeze(
-                    state.empty_completion(CompletionStatus::IoError(error)),
-                ),
-                callback,
-                callback_error: 0,
-                elapsed: Duration::ZERO,
-            })
-            .ok()
-            .unwrap();
-        Self { state, result }
-    }
     pub fn id(&self) -> RequestId {
         self.state.id
     }
@@ -358,25 +306,13 @@ impl Request {
             .and_then(|o| o.completion.data())
             .unwrap_or(&[])
     }
-    #[cfg(any(feature = "cxx", test))]
+    #[cfg(test)]
     pub(crate) fn completed(&self) -> Option<&PublishedCompletion> {
         self.result.outcome.get().map(|o| &o.completion)
     }
-    #[cfg(any(feature = "cxx", test))]
+    #[cfg(test)]
     pub(crate) fn callback_error(&self) -> i32 {
         self.result.outcome.get().map_or(0, |o| o.callback_error)
-    }
-    #[cfg(feature = "cxx")]
-    pub fn callback_output(&self) -> io::Result<&crate::bridge::ffi::CallbackAdapter> {
-        self.result
-            .outcome
-            .get()
-            .filter(|o| {
-                o.callback_error == 0 && matches!(o.completion.status, CompletionStatus::Complete)
-            })
-            .and_then(|o| o.callback.as_ref())
-            .and_then(|c| c.foreign())
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
     /// An elapsed wait window leaves pending I/O running. Once a callback starts,
     /// this call drains it before returning so its borrowed caller context stays valid.
@@ -392,19 +328,6 @@ impl Request {
     pub fn wait(&self, until: Instant) -> io::Result<RequestResult> {
         self.wait_until(until)?
             .ok_or_else(|| io::ErrorKind::WouldBlock.into())
-    }
-    #[cfg(feature = "cxx")]
-    pub fn wait_micros(&self, timeout_us: u64) -> i32 {
-        let until = if timeout_us == u64::MAX {
-            None
-        } else {
-            Instant::now().checked_add(Duration::from_micros(timeout_us))
-        };
-        if self.state.wait(until) {
-            0
-        } else {
-            file_io::bridge::error_number(io::ErrorKind::WouldBlock.into())
-        }
     }
     #[cfg(any(test, feature = "ownership-test-support"))]
     pub fn watch_final_charge(&self) -> io::Result<crate::DropWitness> {

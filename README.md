@@ -560,12 +560,12 @@ Before building, please install the required toolchain and dependencies for your
 # Clone the repository
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-./build.py init
 ./build.py build seekdb
 mkdir -p ~/seekdb/bin
-cp build/bin/src/observer/seekdb ~/seekdb/bin
+cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
-./bin/seekdb
+./bin/seekdb init --listen-address=127.0.0.1 --mysql-port=2881
+SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
 ```
 
 In this example, the working directory is $HOME/seekdb, please use a fresh directory for testing. Please see the [Developer Guide](docs/developer-guide/en/README.md) for detailed instructions.
