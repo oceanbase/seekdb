@@ -275,6 +275,33 @@ impl<'tx> CatalogEdit<'_, 'tx> {
         Ok(tablets)
     }
 
+    /// Stage one available local index and return its tablet for removal.
+    pub fn drop_index(&mut self, base: ObjectId, id: ObjectId, expected: i64, sql: &[u8]) -> Result<u64> {
+        let statement = Statement::from_handle(self.statement.handle());
+        let mut target = None;
+        visit_definitions(&statement.reader(), self.base_version, Some(&[id.0]), |index| {
+            if index.version != expected || index.data_table != base.0 {
+                return Err(STALE);
+            }
+            if !index.is_ordinary_local_index() || !index.is_available_index()
+                || index.is_partitioned() || index.is_user_hidden() || index.tablet == 0
+            {
+                return Err(Error::Unsupported);
+            }
+            target = Some(RelationRemoval {
+                id,
+                database: index.database,
+                base: Some(base),
+                name: index.name.to_vec(),
+                tablet: index.tablet,
+            });
+            Ok(())
+        })?;
+        let target = target.ok_or(STALE)?;
+        self.remove_relation(&target, sql)?;
+        Ok(target.tablet)
+    }
+
     /// Stage the catalog deletion of one relation resolved by the caller at
     /// this publication's base version. The caller owns dependency checks and
     /// must register tablet removal in the same transaction.

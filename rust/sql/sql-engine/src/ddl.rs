@@ -23,6 +23,7 @@ pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
+    DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
 }
 
@@ -60,6 +61,16 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
             binding::ddl::create_index(node).ok_or(StatementError::Unsupported)?,
         ),
+        NodeKind::DropIndex => {
+            let syntax = node.drop_index().ok_or(StatementError::Unsupported)?;
+            DdlStatement::DropIndex {
+                table: TableReference {
+                    database: syntax.table.database.map(Node::as_text),
+                    name: syntax.table.table.as_text(),
+                },
+                name: syntax.index.as_text(),
+            }
+        }
         NodeKind::CreateDatabase => {
             let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) =
                 node.database_definition()
@@ -131,7 +142,7 @@ fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> R
         let column = key.plain_name.ok_or(StatementError::Unsupported)?;
         let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
             .ok_or(StatementError::UnknownColumn)?;
-        if columns[slot].key_position != 0 {
+        if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
             return Err(StatementError::Unsupported);
         }
         indexes.push(InlineIndex { name: name.to_vec(), slot });

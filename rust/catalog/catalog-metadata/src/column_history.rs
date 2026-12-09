@@ -24,6 +24,12 @@ pub enum ColumnKind {
     Other,
 }
 
+impl ColumnKind {
+    pub fn supports_native_index_key(self) -> bool {
+        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Utf8mb4 | Self::Utf8mb4Char)
+    }
+}
+
 pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
         return ColumnKind::Signed(width);

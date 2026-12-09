@@ -28,7 +28,7 @@ use crate::native_bridge::ffi::{
     physical_schema_version, refresh_physical_catalog, remove_native_tablets,
 };
 use crate::native_catalog::{
-    Access, Catalog, CatalogError, LOCAL_TENANT_ID, Session, Table, adapt_column, name_matches, storage_column,
+    Access, Catalog, CatalogError, LOCAL_TENANT_ID, NativeIndexFact, Session, Table, adapt_column, name_matches, storage_column,
 };
 use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, signaled};
 use super::StatementError;
@@ -43,6 +43,7 @@ fn check_storage(code: i32) -> table_access::Result<()> {
 pub(crate) enum Plan<'sql> {
     Relation(CreatePlan),
     Drop { names: Vec<DropTarget>, sql: &'sql [u8], if_exists: bool },
+    DropIndex { table: sql_engine::TableReference<'sql>, name: &'sql [u8], sql: &'sql [u8] },
     Database { name: Vec<u8>, sql: &'sql [u8], if_not_exists: bool },
 }
 
@@ -54,13 +55,15 @@ impl Plan<'_> {
             Self::Relation(plan) => publish_native_table(session, plan, timeout_us, closed),
             Self::Drop { names, sql, if_exists } =>
                 publish_drop(session, names, sql, *if_exists, timeout_us, closed, diagnostics),
+            Self::DropIndex { table, name, sql } =>
+                publish_drop_index(session, *table, name, sql, timeout_us, closed),
             Self::Database { name, sql, if_not_exists } => publish_database(session, name, sql, *if_not_exists, timeout_us, closed),
         }
     }
 }
 
 pub(crate) fn bind<'sql>(
-    session: &Session, ddl: DdlStatement<'_>, sql: &'sql [u8],
+    session: &Session, ddl: DdlStatement<'sql>, sql: &'sql [u8],
 ) -> Result<Option<Plan<'sql>>, StatementError> {
     match ddl {
         DdlStatement::CreateTable(ddl) => bind_create(session, ddl, sql).map(|plan| plan.map(Plan::Relation)),
@@ -73,6 +76,10 @@ pub(crate) fn bind<'sql>(
             Ok(Some(Plan::Drop { names, sql, if_exists }))
         }
         DdlStatement::CreateIndex(index) => bind_create_index(session, index, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::DropIndex { table, name } => {
+            resolve_drop_index(&mut session.catalog()?, table, name)?;
+            Ok(Some(Plan::DropIndex { table, name, sql }))
+        }
         DdlStatement::CreateDatabase { name, if_not_exists } => {
             let (name, exists) = session.catalog()?.create_database_target(name)?;
             if exists {
@@ -81,6 +88,44 @@ pub(crate) fn bind<'sql>(
             Ok(Some(Plan::Database { name, sql, if_not_exists }))
         }
     }
+}
+
+fn resolve_drop_index(
+    catalog: &mut Catalog<'_>, table: sql_engine::TableReference<'_>, name: &[u8],
+) -> Result<(Table, NativeIndexFact), CatalogError> {
+    let table = catalog.resolve(table.database, table.name, Access::Index)?;
+    catalog.require_base_storage(&table, true)?;
+    let index = catalog.indexes(&table)?.into_iter().find(|index| name_matches(false, &index.name, name))
+        .ok_or(CatalogError::Engine(-5209))?;
+    if !index.ordinary_local || !index.available || index.partitioned || index.tablet_id == 0 {
+        return Err(CatalogError::UnsupportedTable);
+    }
+    Ok((table, index))
+}
+
+fn publish_drop_index(
+    session: &Session, table: sql_engine::TableReference<'_>, name: &[u8], sql: &[u8],
+    timeout_us: i64, closed: Option<&AtomicBool>,
+) -> i32 {
+    let publish = || -> table_access::Result<()> {
+        let (expires, deadline) = publication_deadlines(timeout_us)?;
+        let cancelled = || check_connected(closed);
+        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let mut catalog = session.catalog().map_err(publication_error)?;
+        let (table, index) = resolve_drop_index(&mut catalog, table, name).map_err(publication_error)?;
+        let published = writer.publish(deadline, allocate_revision, |catalog| {
+            check_storage(lock_native_index_base(
+                table_access::point_adapter::statement(catalog.statement()), table.id(),
+            ))?;
+            catalog.require_table(ObjectId(table.id()), table.version())?;
+            let tablet = catalog.drop_index(ObjectId(table.id()), ObjectId(index.id), index.version, sql)?;
+            check_storage(remove_native_tablets(
+                table_access::point_adapter::statement(catalog.statement()), &[tablet],
+            ))
+        }, cancelled)?;
+        refresh_committed(published, deadline)
+    };
+    publish().err().map_or(0, table_access::Error::code)
 }
 
 pub(crate) struct DropTarget {
@@ -241,7 +286,7 @@ fn bind_create_index(
     }
     let slot = columns.iter().position(|column| name_matches(false, &column.name, key_name))
         .ok_or(StatementError::UnknownColumn)?;
-    if slot == 0 {
+    if slot == 0 || !columns[slot].data_type.supports_native_index_key() {
         return Err(StatementError::Unsupported);
     }
     let index_columns = vec![index_column(&columns[slot], 1), index_column(primary, 2)];
