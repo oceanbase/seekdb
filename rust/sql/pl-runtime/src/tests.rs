@@ -4306,6 +4306,47 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
 }
 
 #[test]
+fn arithmetic_overflow_reaches_stacked_diagnostics() {
+    let expression = PhysicalExpr::try_new(PhysicalExprKind::Binary(
+        BinaryOp::AddSigned, local(0), literal(Value::Signed(1)),
+    )).unwrap();
+    let program = Program::prepare(
+        vec![
+            Instruction::Assign { slot: 0, expression },
+            Instruction::Return(Some(local(0))),
+            Instruction::EndHandler,
+        ],
+        vec![],
+        1,
+    ).unwrap().with_handlers(vec![Handler {
+        protected: 0..1,
+        depth: 1,
+        entry: 2,
+        body_end: 3,
+        resume: 1,
+        conditions: Box::new([Matcher::Exception]),
+    }]).unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(program), vec![Value::Signed(i64::MAX)]).unwrap();
+
+    assert_eq!(runtime.step(frame, 10), Ok(Event::HandlerBoundary));
+    let stacked = runtime.capture_handler_warning_count(frame, 0).unwrap();
+    assert_eq!(stacked.count, 1);
+    assert_eq!(stacked.condition.mysql_errno, 1690);
+    assert_eq!(stacked.condition.sqlstate, *b"22003");
+    assert_eq!(
+        &*stacked.condition.message,
+        b"BIGINT value is out of range in ''(9223372036854775807 + 1)''",
+    );
+    assert_eq!(after_handling(&mut runtime, frame), Ok(Event::Complete(Ok(Completion {
+        returned: Return::Value(Value::Signed(i64::MAX)),
+        outputs: vec![],
+        restore_diagnostics: false,
+        consume_warning: false,
+    }))));
+}
+
+#[test]
 fn cursor_transitions_follow_host_completion_and_stop_invalid_fetches() {
     let cursor = |action, command, outputs: Box<[Slot]>| Instruction::Cursor {
         slot: 1,
