@@ -20,7 +20,7 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::{CandidateLookup, FulltextSource, ScanBounds};
+use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_LIMIT};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadInterruption {
@@ -35,15 +35,24 @@ pub enum ReadInterruption {
 pub struct ReadControl<'a> {
     deadline: Option<(Instant, ReadInterruption)>,
     cancelled: Option<&'a AtomicBool>,
+    memory_limit: Option<usize>,
 }
 
 impl<'a> ReadControl<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { deadline: Some((deadline, ReadInterruption::TimedOut)), cancelled }
+        Self { deadline: Some((deadline, ReadInterruption::TimedOut)), cancelled, memory_limit: None }
     }
 
     pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { deadline: Some((deadline, ReadInterruption::TransactionTimedOut)), cancelled }
+        Self { deadline: Some((deadline, ReadInterruption::TransactionTimedOut)), cancelled, memory_limit: None }
+    }
+
+    pub fn with_memory_limit(self, bytes: usize) -> Self {
+        Self { memory_limit: Some(bytes), ..self }
+    }
+
+    pub(crate) fn memory_limit(self) -> usize {
+        self.memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT)
     }
 
     pub fn deadline(self) -> Option<Instant> {
@@ -69,7 +78,7 @@ pub trait Cursor {
 
 pub trait ReadTypes {
     type Table;
-    type Error: From<scalar::Error> + From<ReadInterruption>;
+    type Error: From<scalar::Error> + From<ReadInterruption> + From<MemoryLimit>;
 }
 
 /// Bounds restrict candidate keys. SQL rechecks the predicates used to

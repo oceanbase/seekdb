@@ -20,7 +20,7 @@ use physical_plan::{AggregateExpr, SortKey};
 use row_data::{NullOrder, Value, ValueRef};
 use scalar::{Decimal, Error, InputSlot};
 
-use crate::BatchSource;
+use crate::{BatchSource, MemoryLimit, memory::{MemoryBudget, Reservation, row_bytes}};
 
 type Row = Vec<Value>;
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
@@ -94,45 +94,36 @@ pub(super) struct Sort<'a, S: BatchSource> {
     keys: &'a [SortKey],
     check: Check<'a, S::Error>,
     sorted: IntoIter<Row>,
+    memory: Reservation<'a>,
 }
 
 impl<'a, S: BatchSource> Sort<'a, S> {
-    pub(super) fn new(input: S, keys: &'a [SortKey], check: Check<'a, S::Error>) -> Self {
-        Self { input: Some(input), keys, check, sorted: Vec::new().into_iter() }
+    pub(super) fn new(input: S, keys: &'a [SortKey], check: Check<'a, S::Error>, memory: &'a MemoryBudget) -> Self {
+        Self { input: Some(input), keys, check, sorted: Vec::new().into_iter(), memory: memory.reserve() }
     }
 }
 
 impl<S: BatchSource<Row = Row>> BatchSource for Sort<'_, S>
 where
-    S::Error: From<Error>,
+    S::Error: From<Error> + From<MemoryLimit>,
 {
     type Row = Row;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
         if let Some(mut input) = self.input.take() {
-            const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
-            let mut bytes = 0usize;
             let mut rows = Vec::new();
             while let Some(batch) = input.next_batch(max_rows)? {
                 (self.check)()?;
-                for row in &batch {
-                    bytes = bytes
-                        .saturating_add(std::mem::size_of::<Row>() * 2)
-                        .saturating_add(
-                            row.capacity().saturating_mul(std::mem::size_of::<Value>()),
-                        );
-                    for value in row {
-                        if let Value::Text(data, _) | Value::Binary(data) = value {
-                            bytes = bytes.saturating_add(data.len());
-                        }
-                    }
+                let required = rows.len().checked_add(batch.len()).ok_or(MemoryLimit)?;
+                let capacity = rows.capacity();
+                if required > capacity {
+                    let target = required.max(capacity.saturating_mul(2)).max(4);
+                    self.memory.grow((target - capacity).saturating_mul(std::mem::size_of::<Row>()))?;
+                    rows.try_reserve_exact(target - rows.len()).map_err(|_| MemoryLimit)?;
+                    self.memory.grow((rows.capacity() - target).saturating_mul(std::mem::size_of::<Row>()))?;
                 }
-                if bytes > MEMORY_LIMIT {
-                    return Err(Error::ValueTooLong.into());
-                }
-                rows.try_reserve(batch.len())
-                    .map_err(|_| Error::ValueTooLong)?;
+                self.memory.grow(batch.iter().map(row_bytes).fold(0, usize::saturating_add))?;
                 rows.extend(batch);
             }
             sort(&mut rows, self.keys, self.check)?;
@@ -140,6 +131,14 @@ where
         }
         (self.check)()?;
         let batch: Vec<_> = self.sorted.by_ref().take(max_rows.get()).collect();
+        if self.sorted.len() == 0 {
+            self.sorted = Vec::new().into_iter();
+            self.memory.resize(0)?;
+        } else {
+            for row in &batch {
+                self.memory.release(row_bytes(row));
+            }
+        }
         Ok((!batch.is_empty()).then_some(batch))
     }
 }
@@ -148,17 +147,18 @@ pub(super) struct Distinct<'a, S> {
     input: S,
     keys: &'a [SortKey],
     previous: Option<Row>,
+    memory: Reservation<'a>,
 }
 
 impl<'a, S> Distinct<'a, S> {
-    pub(super) fn new(input: S, keys: &'a [SortKey]) -> Self {
-        Self { input, keys, previous: None }
+    pub(super) fn new(input: S, keys: &'a [SortKey], memory: &'a MemoryBudget) -> Self {
+        Self { input, keys, previous: None, memory: memory.reserve() }
     }
 }
 
 impl<S: BatchSource<Row = Row>> BatchSource for Distinct<'_, S>
 where
-    S::Error: From<Error>,
+    S::Error: From<Error> + From<MemoryLimit>,
 {
     type Row = Row;
     type Error = S::Error;
@@ -172,6 +172,7 @@ where
                         continue;
                     }
                 }
+                self.memory.resize(row_bytes(&row))?;
                 self.previous = Some(row.clone());
                 output.push(row);
             }
@@ -179,6 +180,8 @@ where
                 return Ok(Some(output));
             }
         }
+        self.previous = None;
+        self.memory.resize(0)?;
         Ok(None)
     }
 }
@@ -190,6 +193,7 @@ pub(super) struct Aggregate<'a, S: BatchSource> {
     check: Check<'a, S::Error>,
     pending: IntoIter<Row>,
     current: Option<Group>,
+    memory: Reservation<'a>,
 }
 
 pub(super) struct RowNumber<'a, S> {
@@ -198,20 +202,25 @@ pub(super) struct RowNumber<'a, S> {
     output: InputSlot,
     previous: Option<Row>,
     number: u64,
+    memory: Reservation<'a>,
 }
 
 impl<'a, S> RowNumber<'a, S> {
-    pub(super) fn new(input: S, partition: &'a [SortKey], output: InputSlot) -> Self {
-        Self { input, partition, output, previous: None, number: 0 }
+    pub(super) fn new(input: S, partition: &'a [SortKey], output: InputSlot, memory: &'a MemoryBudget) -> Self {
+        Self { input, partition, output, previous: None, number: 0, memory: memory.reserve() }
     }
 }
 
-impl<S: BatchSource<Row = Row>> BatchSource for RowNumber<'_, S> where S::Error: From<Error> {
+impl<S: BatchSource<Row = Row>> BatchSource for RowNumber<'_, S> where S::Error: From<Error> + From<MemoryLimit> {
     type Row = Row;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
-        let Some(mut rows) = self.input.next_batch(max_rows)? else { return Ok(None) };
+        let Some(mut rows) = self.input.next_batch(max_rows)? else {
+            self.previous = None;
+            self.memory.resize(0)?;
+            return Ok(None);
+        };
         for row in &mut rows {
             if !self.partition.is_empty() {
                 let same_partition = match &self.previous {
@@ -219,6 +228,7 @@ impl<S: BatchSource<Row = Row>> BatchSource for RowNumber<'_, S> where S::Error:
                     None => false,
                 };
                 if !same_partition {
+                    self.memory.resize(row_bytes(row))?;
                     self.previous = Some(row.clone());
                     self.number = 0;
                 }
@@ -231,8 +241,10 @@ impl<S: BatchSource<Row = Row>> BatchSource for RowNumber<'_, S> where S::Error:
 }
 
 impl<'a, S: BatchSource> Aggregate<'a, S> {
-    pub(super) fn new(input: S, keys: &'a [SortKey], expressions: &'a [AggregateExpr], check: Check<'a, S::Error>) -> Self {
-        Self { input: Some(input), keys, expressions, check, pending: Vec::new().into_iter(), current: None }
+    pub(super) fn new(
+        input: S, keys: &'a [SortKey], expressions: &'a [AggregateExpr], check: Check<'a, S::Error>, memory: &'a MemoryBudget,
+    ) -> Self {
+        Self { input: Some(input), keys, expressions, check, pending: Vec::new().into_iter(), current: None, memory: memory.reserve() }
     }
 }
 
@@ -256,7 +268,7 @@ impl Group {
 
 impl<S: BatchSource<Row = Row>> BatchSource for Aggregate<'_, S>
 where
-    S::Error: From<Error>,
+    S::Error: From<Error> + From<MemoryLimit>,
 {
     type Row = Row;
     type Error = S::Error;
@@ -273,6 +285,9 @@ where
                         accumulate_row(self.expressions, &mut group.states, &row)?;
                     }
                     _ => {
+                        self.memory.resize(row_bytes(&row).saturating_add(
+                            self.expressions.len().saturating_mul(std::mem::size_of::<Option<i128>>()),
+                        ))?;
                         if let Some(group) = self.current.replace(Group::new(row, self.expressions)?) {
                             output.push(group.finish(self.expressions)?);
                         }
@@ -290,6 +305,7 @@ where
                         .collect::<Result<_, Error>>()?;
                     output.push(row);
                 }
+                self.memory.resize(0)?;
                 break;
             }
         }

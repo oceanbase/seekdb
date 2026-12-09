@@ -32,15 +32,23 @@ use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, S
 use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
-#[derive(Debug, Clone)]
-struct StorageError;
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum StorageError {
+    Storage,
+    Interrupted(ReadInterruption),
+    MemoryLimit,
+}
 
 impl From<scalar::Error> for StorageError {
-    fn from(_: scalar::Error) -> Self { Self }
+    fn from(_: scalar::Error) -> Self { Self::Storage }
 }
 
 impl From<ReadInterruption> for StorageError {
-    fn from(_: ReadInterruption) -> Self { Self }
+    fn from(error: ReadInterruption) -> Self { Self::Interrupted(error) }
+}
+
+impl From<executor::MemoryLimit> for StorageError {
+    fn from(_: executor::MemoryLimit) -> Self { Self::MemoryLimit }
 }
 
 struct LocalCatalog;
@@ -147,7 +155,7 @@ impl ScanReader for PointReader {
 
 impl IndexReader for PointReader {
     type Index = ();
-    const INVALID_ROW: StorageError = StorageError;
+    const INVALID_ROW: StorageError = StorageError::Storage;
 
     fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &Value) -> Result<PointCursor<'a>, StorageError> {
         panic!("unexpected index lookup")
@@ -156,35 +164,35 @@ impl IndexReader for PointReader {
 
 impl AnnReader for PointReader {
     fn ann(&self, _: &(), _: &AnnSearch) -> Result<(Vec<u64>, impl CandidateLookup<Error = StorageError>), StorageError> {
-        Err::<(Vec<u64>, Self), _>(StorageError)
+        Err::<(Vec<u64>, Self), _>(StorageError::Storage)
     }
 }
 
 impl FulltextReader for PointReader {
     fn fulltext(&self, _: &(), _: &FulltextSearch) -> Result<impl FulltextSource<Error = StorageError>, StorageError> {
-        Err::<Self, _>(StorageError)
+        Err::<Self, _>(StorageError::Storage)
     }
 }
 
 impl PartitionedReader for PointReader {
-    const WORKER_UNAVAILABLE: StorageError = StorageError;
+    const WORKER_UNAVAILABLE: StorageError = StorageError::Storage;
 
     fn layout(storage: &RowLayout) -> &RowLayout { storage }
 
     fn snapshot(&self, _: &RowLayout) -> Result<impl PartitionReader<Error = StorageError>, StorageError> {
-        Err::<Self, _>(StorageError)
+        Err::<Self, _>(StorageError::Storage)
     }
 }
 
 impl CandidateLookup for PointReader {
     type Error = StorageError;
-    fn lookup(&mut self, _: u64) -> Result<Option<Value>, StorageError> { Err(StorageError) }
+    fn lookup(&mut self, _: u64) -> Result<Option<Value>, StorageError> { Err(StorageError::Storage) }
 }
 
 impl PartitionReader for PointReader {
     type Error = StorageError;
     fn open(&self, _: RangeInclusive<i64>) -> Result<impl Cursor<Error = StorageError> + '_, StorageError> {
-        Err::<PointCursor<'_>, _>(StorageError)
+        Err::<PointCursor<'_>, _>(StorageError::Storage)
     }
 }
 
@@ -199,8 +207,8 @@ impl Source for PointReader {
 impl FulltextSource for PointReader {
     type Error = StorageError;
     fn terms(&self) -> usize { panic!("unexpected fulltext read") }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, StorageError> { Err(StorageError) }
-    fn rank_error(&self, _: RankError) -> StorageError { StorageError }
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, StorageError> { Err(StorageError::Storage) }
+    fn rank_error(&self, _: RankError) -> StorageError { StorageError::Storage }
 }
 
 #[test]
@@ -476,6 +484,35 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     }).unwrap();
     assert_eq!(zone.0.get(), 2);
     assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(StatementError::Unsupported)));
+}
+
+#[test]
+fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
+    let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 10 ORDER BY id + 1 DESC";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let reader = PointReader::default();
+    let eval = scalar::EvalContext::default();
+    let tiny_budget = ReadControl::default().with_memory_limit(1);
+    let result = plan.execute(&[], &reader, tiny_budget, eval, |mut batches| {
+        batches.next_batch(NonZeroUsize::MIN).map(|_| ())
+    });
+    assert_eq!(result, Err(StorageError::MemoryLimit));
+    assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+
+    let cancelled = AtomicBool::new(false);
+    let control = ReadControl::new(Instant::now() + Duration::from_secs(1), Some(&cancelled));
+    let result = plan.execute(&[], &reader, control, eval, |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(10)]]);
+        cancelled.store(true, Ordering::Release);
+        batches.next_batch(NonZeroUsize::MIN).map(|_| ())
+    });
+    assert_eq!(result, Err(StorageError::Interrupted(ReadInterruption::Cancelled)));
+    assert_eq!(reader.closed.load(Ordering::Relaxed), 2);
 }
 
 #[test]

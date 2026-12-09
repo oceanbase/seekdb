@@ -26,6 +26,7 @@ use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{Cursor, IndexReader, PartitionReader, ReadControl, ReadInterruption, ScanBounds, StatementReader};
 use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
+use crate::memory::{MemoryBudget, row_bytes};
 use scalar::{EvalContext, PhysicalExpr};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
@@ -223,7 +224,8 @@ pub fn execute<R: StatementReader>(
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(plan, parameters, reader, control, eval, &mut |root| {
+    let memory = MemoryBudget::new(control.memory_limit());
+    instantiate(plan, parameters, reader, control, eval, &memory, &mut |root| {
         consume(QueryBatches { layout, root: Some(&mut &mut *root), control })
     })
 }
@@ -234,6 +236,7 @@ fn instantiate<R: StatementReader>(
     reader: &R,
     control: ReadControl<'_>,
     eval: EvalContext<'_>,
+    memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let mut pipeline = RowPipeline { steps: Vec::new(), parameters, eval };
@@ -272,7 +275,7 @@ fn instantiate<R: StatementReader>(
                 }));
             }
             PhysicalNode::ScalarSubquery { input } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
                     let mut pending = true;
                     run(&mut Scan(|| {
                         if !std::mem::take(&mut pending) {
@@ -297,26 +300,26 @@ fn instantiate<R: StatementReader>(
                 return scan(table, access, &pipeline, reader, control, run);
             }
             PhysicalNode::IndexNestedLoopJoin(join) => {
-                return join_rows(join, &pipeline, reader, control, run);
+                return join_rows(join, &pipeline, reader, control, memory, run);
             }
             PhysicalNode::Sort { input, keys } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
-                    pipeline.batches(&mut Sort::new(child, keys, &check), run)
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut Sort::new(child, keys, &check, memory), run)
                 });
             }
             PhysicalNode::Distinct { input, keys } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
-                    pipeline.batches(&mut Distinct::new(child, keys), run)
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut Distinct::new(child, keys, memory), run)
                 });
             }
             PhysicalNode::Aggregate { input, keys, expressions } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
-                    pipeline.batches(&mut Aggregate::new(child, keys, expressions, &check), run)
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut Aggregate::new(child, keys, expressions, &check, memory), run)
                 });
             }
             PhysicalNode::RowNumber { input, partition, output } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
-                    pipeline.batches(&mut RowNumber::new(child, partition, *output), run)
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut RowNumber::new(child, partition, *output, memory), run)
                 });
             }
             PhysicalNode::Limit { input, count: 0 } => {
@@ -324,7 +327,7 @@ fn instantiate<R: StatementReader>(
                 return run(&mut Scan(|| Ok(None)));
             }
             PhysicalNode::Limit { input, count } => {
-                return instantiate(input, parameters, reader, control, eval, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
                     pipeline.batches(&mut Limit::new(child, *count), run)
                 });
             }
@@ -464,9 +467,10 @@ fn join_rows<R: StatementReader>(
     pipeline: &RowPipeline<'_>,
     reader: &R,
     control: ReadControl<'_>,
+    memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(&join.outer, pipeline.parameters, reader, control, pipeline.eval, &mut |outer| {
+    instantiate(&join.outer, pipeline.parameters, reader, control, pipeline.eval, memory, &mut |outer| {
         let inner = reader.prepare(&join.inner.table)?;
         let inner = &inner;
         let probe = |row: Vec<Value>| {
@@ -475,7 +479,10 @@ fn join_rows<R: StatementReader>(
                 return Ok(None);
             }
             let key = key.clone();
+            let mut reservation = memory.reserve();
+            reservation.grow(row_bytes(&row))?;
             index_rows(reader, inner, &join.inner.index, &key, control, move |base| {
+                let _hold = &reservation;
                 let width = row.len() + base.layout().len();
                 pipeline.evaluate(RowValues::Borrowed {
                     width,

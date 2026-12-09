@@ -672,6 +672,10 @@ impl From<scalar::Error> for ExecutionError {
     fn from(error: scalar::Error) -> Self { scalar_error(error) }
 }
 
+impl From<executor::MemoryLimit> for ExecutionError {
+    fn from(_: executor::MemoryLimit) -> Self { Self::Engine(-4013) }
+}
+
 pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
     use scalar::Error;
     ExecutionError::Engine(match error.into() {
