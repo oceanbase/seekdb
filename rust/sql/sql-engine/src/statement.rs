@@ -156,6 +156,7 @@ pub enum SavepointCommand<'sql> {
 }
 
 pub enum SessionCommand<'sql> {
+    UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
@@ -189,6 +190,9 @@ pub enum SessionValue<'sql> {
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    if let Some(database) = root.use_database() {
+        return Some(SessionCommand::UseDatabase(database));
+    }
     if let Some(settings) = root.transaction_settings() {
         return Some(SessionCommand::SetTransaction(settings));
     }

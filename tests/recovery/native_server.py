@@ -50,8 +50,9 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password):
+def connect(port, password, database=None):
     return pymysql.connect(host="127.0.0.1", port=port, user="root", password=password,
+                           database=database,
                            autocommit=True, connect_timeout=3, read_timeout=30, write_timeout=30)
 
 
@@ -176,6 +177,66 @@ def expect_error(cursor, sql, code):
         assert error.args[0] == code, error
     else:
         raise AssertionError(f"expected MySQL error {code} executing {sql}")
+
+
+def run_databases(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "databases"
+    log = work / "databases.log"
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as admin, admin.cursor() as ddl:
+            ddl.execute("CREATE DATABASE app")
+            ddl.execute("CREATE DATABASE app_next")
+            expect_error(ddl, "CREATE DATABASE app", 1007)
+            ddl.execute("CREATE DATABASE IF NOT EXISTS app")
+            ddl.execute("CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT)")
+            ddl.execute("CREATE TABLE app.archive(id BIGINT PRIMARY KEY)")
+            ddl.execute("CREATE TABLE app_next.events(id BIGINT PRIMARY KEY, value BIGINT)")
+            ddl.execute("CREATE UNIQUE INDEX event_value ON app.events(value)")
+            ddl.execute("INSERT INTO app_next.events VALUES (1, 20)")
+            ddl.execute("USE app")
+            ddl.execute("INSERT INTO events VALUES (1, 10)")
+            ddl.execute("INSERT INTO archive VALUES (7)")
+            with closing(connect(port, password, "app")) as app, app.cursor() as reader:
+                reader.execute("SELECT value FROM events WHERE id=1")
+                assert reader.fetchall() == ((10,),)
+                app.select_db("app_next")
+                reader.execute("SELECT value FROM events WHERE id=1")
+                assert reader.fetchall() == ((20,),)
+
+                reader.execute("USE app")
+                reader.execute("START TRANSACTION")
+                reader.execute("UPDATE events SET value=11 WHERE id=1")
+                expect_error(ddl, "DROP DATABASE app", 1205)
+                reader.execute("ROLLBACK")
+
+                reader.execute("START TRANSACTION")
+                reader.execute("SELECT id FROM events WHERE value=10")
+                assert reader.fetchall() == ((1,),)
+                ddl.execute("DROP DATABASE app")
+                expect_error(ddl, "USE app", 1049)
+                reader.execute("SELECT id FROM archive WHERE id=7")
+                assert reader.fetchall() == ((7,),)
+                reader.execute("SELECT id FROM events WHERE value=10")
+                assert reader.fetchall() == ((1,),)
+                reader.execute("ROLLBACK")
+                expect_error(reader, "SELECT id FROM events", 1049)
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        try:
+            connect(port, password, "app").close()
+        except pymysql.MySQLError as error:
+            assert error.args[0] == 1049, error
+        else:
+            raise AssertionError("a dropped database was accepted at login")
+        with closing(connect(port, password, "app_next")) as client, client.cursor() as cursor:
+            cursor.execute("SELECT value FROM events WHERE id=1")
+            assert cursor.fetchall() == ((20,),)
+            cursor.execute("CREATE DATABASE app")
+            cursor.execute("USE app")
+            expect_error(cursor, "SELECT id FROM events", 1146)
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY)")
+            cursor.execute("INSERT INTO events VALUES (1)")
 
 
 def run_transaction_modes(binary, work):
@@ -417,13 +478,15 @@ def main():
         run_startup_validation(binary, Path(directory))
         run_crash_with_open_transaction(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
+        run_databases(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
-    print("Native MySQL startup validation, open-transaction crash, streamed LOBs, transaction modes, index "
-          f"lifecycle, savepoints, concurrent writes, WAL recycling, {recovery}, and shutdown passed")
+    print("Native MySQL startup validation, open-transaction crash, streamed LOBs, database "
+          "namespaces, transaction modes, index lifecycle, savepoints, concurrent writes, "
+          f"WAL recycling, {recovery}, and shutdown passed")
 
 
 if __name__ == "__main__":

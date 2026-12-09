@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{Access, Table, Writer, DATABASE};
+use crate::rows::{table_name, Access, Table, Writer};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
@@ -104,6 +104,12 @@ impl QueryError {
             Self::Storage(error) if matches!(*error, engine_runtime::Error::TableNotFound) => {
                 (1051, b"42S02", "Unknown table")
             }
+            Self::Storage(error) if matches!(*error, engine_runtime::Error::DatabaseExists) => {
+                (1007, b"HY000", "Database already exists")
+            }
+            Self::Storage(error) if matches!(*error, engine_runtime::Error::DatabaseNotFound) => {
+                (1049, b"42000", "Unknown database")
+            }
             Self::ActiveTransaction => (
                 1568,
                 b"25001",
@@ -152,6 +158,7 @@ impl QueryError {
 
 pub(crate) struct Session<'a> {
     instance: &'a Instance,
+    database: String,
     active: Option<Transaction>,
     autocommit: bool,
     isolation: Isolation,
@@ -169,6 +176,7 @@ impl<'a> Session<'a> {
     pub(crate) fn new(instance: &'a Instance) -> Self {
         Self {
             instance,
+            database: engine_runtime::DEFAULT_DATABASE.to_owned(),
             active: None,
             autocommit: true,
             isolation: Isolation::RepeatableRead,
@@ -180,6 +188,24 @@ impl<'a> Session<'a> {
     pub(crate) fn status(&self) -> u16 {
         u16::from(self.autocommit) * SERVER_STATUS_AUTOCOMMIT
             | u16::from(self.active.is_some()) * SERVER_STATUS_IN_TRANS
+    }
+
+    pub(crate) fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
+        let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+        let snapshot = self
+            .instance
+            .engine()
+            .snapshot(None)
+            .map_err(QueryError::Transaction)?;
+        if !self
+            .instance
+            .database_exists(&snapshot, database)
+            .map_err(QueryError::storage)?
+        {
+            return Err(QueryError::storage(engine_runtime::Error::DatabaseNotFound));
+        }
+        self.database = database.to_owned();
+        Ok(())
     }
 
     pub(crate) fn query(
@@ -206,6 +232,9 @@ impl<'a> Session<'a> {
                     .classify::<QueryError>()
                     .map_err(QueryError::plan)?
                 {
+                    Statement::Session(SessionCommand::UseDatabase(database)) => {
+                        self.select_database(database).map(|()| Reply::Ok(0))
+                    }
                     Statement::Session(SessionCommand::SetNames { charset, collation })
                         if charset.eq_ignore_ascii_case(b"utf8mb4")
                             && collation
@@ -276,11 +305,13 @@ impl<'a> Session<'a> {
             let mut access = Access {
                 instance: self.instance,
                 snapshot,
+                database: self.database.as_bytes(),
             };
-            let plan = sql_engine::prepare_select(DATABASE, query, false, || {
+            let plan = sql_engine::prepare_select(access.database, query, false, || {
                 Ok(Access {
                     instance: access.instance,
                     snapshot: access.snapshot.clone(),
+                    database: access.database,
                 })
             })
             .map_err(QueryError::plan)?;
@@ -327,6 +358,7 @@ impl<'a> Session<'a> {
         mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
         let instance = self.instance;
+        let database = self.database.as_bytes();
         let engine = instance.engine();
         let host = Host {
             instance,
@@ -339,7 +371,11 @@ impl<'a> Session<'a> {
                 .statement_snapshot(statement)
                 .map_err(QueryError::Transaction)?;
             operation(
-                &mut Access { instance, snapshot },
+                &mut Access {
+                    instance,
+                    snapshot,
+                    database,
+                },
                 &mut Writer {
                     instance,
                     tx,
@@ -373,9 +409,31 @@ impl<'a> Session<'a> {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
         match command {
-            DdlStatement::CreateTable(table)
-                if table.target.database.is_none_or(|db| db == DATABASE) =>
-            {
+            DdlStatement::CreateDatabase {
+                name,
+                if_not_exists,
+            } => {
+                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                self.begin_ddl()?;
+                match self.instance.create_database(database) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::DatabaseExists) if if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::DropDatabase { name, if_exists } => {
+                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                if database == engine_runtime::DEFAULT_DATABASE {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                match self.instance.drop_database(database) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::DatabaseNotFound) if if_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::CreateTable(table) => {
                 let columns = table
                     .bind_elements_for_storage::<()>(true)
                     .map_err(|_| QueryError::Unsupported)?;
@@ -383,17 +441,15 @@ impl<'a> Session<'a> {
                     return Err(QueryError::Unsupported);
                 }
                 Table::layout_for(columns.columns)?;
-                let name =
-                    std::str::from_utf8(table.target.name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
+                let name = table_name(self.database.as_bytes(), table.target)?;
                 match self.instance.create_table(name, source) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
-            DdlStatement::CreateIndex(index) if index.database.is_none_or(|db| db == DATABASE) => {
-                let name = std::str::from_utf8(index.table).map_err(|_| QueryError::Syntax)?;
+            DdlStatement::CreateIndex(index) => {
                 self.begin_ddl()?;
                 let snapshot = self
                     .instance
@@ -403,11 +459,14 @@ impl<'a> Session<'a> {
                 let access = Access {
                     instance: self.instance,
                     snapshot,
+                    database: self.database.as_bytes(),
                 };
-                let table = access.table(sql_engine::TableReference {
+                let reference = sql_engine::TableReference {
                     database: index.database,
                     name: index.table,
-                })?;
+                };
+                let table = access.table(reference)?;
+                let name = table_name(access.database, reference)?;
                 let column = table.index_column(&index.column)?;
                 match self.instance.create_index(
                     name,
@@ -422,11 +481,9 @@ impl<'a> Session<'a> {
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
-            DdlStatement::DropIndex { table, name }
-                if table.database.is_none_or(|db| db == DATABASE) =>
-            {
-                let table = std::str::from_utf8(table.name).map_err(|_| QueryError::Syntax)?;
+            DdlStatement::DropIndex { table, name } => {
                 self.begin_ddl()?;
+                let table = table_name(self.database.as_bytes(), table)?;
                 self.instance
                     .drop_index(table, name)
                     .map_err(QueryError::storage)
@@ -438,18 +495,14 @@ impl<'a> Session<'a> {
                 let [table] = relations.as_slice() else {
                     return Err(QueryError::Unsupported);
                 };
-                if table.database.is_some_and(|db| db != DATABASE) {
-                    return Err(QueryError::Unsupported);
-                }
-                let name = std::str::from_utf8(table.name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
+                let name = table_name(self.database.as_bytes(), *table)?;
                 match self.instance.drop_table(name) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
-            _ => Err(QueryError::Unsupported),
         }
     }
 

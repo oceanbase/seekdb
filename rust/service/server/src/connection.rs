@@ -23,6 +23,7 @@ use row_data::Value;
 
 const CAPABILITIES: u32 = caps::CLIENT_PROTOCOL_41
     | caps::CLIENT_TRANSACTIONS
+    | caps::CLIENT_CONNECT_WITH_DB
     | caps::CLIENT_SECURE_CONNECTION
     | caps::CLIENT_PLUGIN_AUTH
     | caps::CLIENT_CONNECT_ATTRS
@@ -51,14 +52,21 @@ pub(crate) fn serve(
     ))?;
     let mut request = Vec::new();
     let sequence = read_message(stream, 1, MAX_LOGIN, &mut request)?;
-    let authenticated = login::parse_login(&request, CAPABILITIES).is_some_and(|login| {
+    let authenticated = login::parse_login(&request, CAPABILITIES).filter(|login| {
         field(&request, login.user) == Some(b"root")
             && field(&request, login.auth).is_some_and(|response| {
                 native_password::password_matches(response, &scramble, verifier).unwrap_or(false)
             })
     });
-    if !authenticated {
+    let Some(authenticated) = authenticated else {
         return send_error(stream, sequence, 1045, b"28000", b"Access denied");
+    };
+    if let Some(database) =
+        field(&request, authenticated.db).filter(|database| !database.is_empty())
+    {
+        if let Err(error) = session.select_database(database) {
+            return error.send(stream, sequence);
+        }
     }
     send_ok(stream, sequence, session.status())?;
 
@@ -72,6 +80,10 @@ pub(crate) fn serve(
         }
         match request.split_first() {
             Some((&1, [])) => return Ok(()),
+            Some((&2, database)) => match session.select_database(database) {
+                Ok(()) => send_ok(stream, sequence, session.status())?,
+                Err(error) => error.send(stream, sequence)?,
+            },
             Some((&14, [])) => send_ok(stream, sequence, session.status())?,
             Some((&3, query)) => {
                 let mut result = ResultWriter::new(stream, sequence);

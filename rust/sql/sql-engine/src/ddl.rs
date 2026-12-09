@@ -25,6 +25,7 @@ pub enum DdlStatement<'sql> {
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
+    DropDatabase { name: &'sql [u8], if_exists: bool },
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
@@ -81,6 +82,10 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, Qu
                 return Err(QueryError::Unsupported);
             }
             DdlStatement::CreateDatabase { name, if_not_exists }
+        }
+        NodeKind::DropDatabase => {
+            let syntax = node.drop_database().ok_or(QueryError::Unsupported)?;
+            DdlStatement::DropDatabase { name: syntax.name, if_exists: syntax.if_exists }
         }
         _ => return Ok(None),
     };

@@ -147,6 +147,72 @@ fn startup_finishes_bootstrapping_an_empty_wal() {
 }
 
 #[test]
+fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = engine_runtime::TableName {
+        database: "app",
+        table: "events",
+    };
+    let neighbor = engine_runtime::TableName {
+        database: "app_next",
+        table: "events",
+    };
+    let (base, retired_index, neighbor_tablet) = {
+        let instance = Instance::open(dir.path()).unwrap();
+        instance.create_database("app").unwrap();
+        instance.create_database("app_next").unwrap();
+        let base = instance.create_table(app, b"schema").unwrap();
+        let neighbor_tablet = instance.create_table(neighbor, b"schema").unwrap();
+        insert(&instance, base, b"key", b"value", true);
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, app).unwrap().unwrap();
+        instance
+            .create_index(app, table.revision, b"idx", 2, false, |key, _| {
+                Ok(Some(key.to_vec()))
+            })
+            .unwrap();
+        drop(snapshot);
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let index = instance
+            .find_table(&snapshot, app)
+            .unwrap()
+            .unwrap()
+            .indexes[0]
+            .tablet;
+        engine_runtime::Maintenance::default()
+            .tick(&instance, snapshot.version())
+            .unwrap();
+        instance.drop_database("app").unwrap();
+        assert!(instance.database_exists(&snapshot, "app").unwrap());
+        let old = instance.tablets().pin_read(index, &snapshot).unwrap();
+        assert!(old.get_many(&[b"key"]).unwrap()[0].is_some());
+        (base, index, neighbor_tablet)
+    };
+
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    assert!(!instance.database_exists(&snapshot, "app").unwrap());
+    assert_eq!(
+        instance
+            .find_table(&snapshot, neighbor)
+            .unwrap()
+            .unwrap()
+            .tablet,
+        neighbor_tablet
+    );
+    let mut maintenance = engine_runtime::Maintenance::default();
+    for _ in 0..5 {
+        maintenance.tick(&instance, snapshot.version()).unwrap();
+    }
+    for retired in [base, retired_index] {
+        assert!(matches!(
+            instance.tablets().pin(retired),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == retired
+        ));
+    }
+}
+
+#[test]
 fn standby_seeds_from_physical_roots_and_resumes_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let primary_path = directory.path().join("primary");

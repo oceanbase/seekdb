@@ -85,7 +85,8 @@ impl NativeConnection {
                 self.variables = next;
                 reply(Code::Ok)
             }
-            SessionCommand::SetVariable(None) | SessionCommand::Savepoint(_) | SessionCommand::SetTransaction(_) => reply(Code::Unsupported),
+            SessionCommand::SetVariable(None) | SessionCommand::Savepoint(_) | SessionCommand::SetTransaction(_) |
+            SessionCommand::UseDatabase(_) => reply(Code::Unsupported),
             SessionCommand::ShowWarnings(show) => {
                 *out = self.show_warnings(show);
                 reply(Code::Ok)

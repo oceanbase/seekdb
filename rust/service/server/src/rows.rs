@@ -36,8 +36,6 @@ use transaction::{Mutation, ScanRange, Snapshot, TabletId, Transaction};
 use crate::session::QueryError;
 use engine_runtime::Instance;
 
-pub(crate) const DATABASE: &[u8] = b"test";
-
 const BOUNDS: sql_engine::StackBounds = sql_engine::StackBounds {
     low: 0,
     high: usize::MAX,
@@ -303,17 +301,25 @@ fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
 pub(crate) struct Access<'a> {
     pub instance: &'a Instance,
     pub snapshot: Snapshot,
+    pub database: &'a [u8],
+}
+
+pub(crate) fn table_name<'a>(
+    selected: &'a [u8],
+    source: TableReference<'a>,
+) -> Result<engine_runtime::TableName<'a>, QueryError> {
+    Ok(engine_runtime::TableName {
+        database: std::str::from_utf8(source.database.unwrap_or(selected))
+            .map_err(|_| QueryError::Syntax)?,
+        table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
+    })
 }
 
 impl Access<'_> {
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
-        if source.database.is_some_and(|database| database != DATABASE) {
-            return Err(QueryError::Unsupported);
-        }
-        let name = std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?;
         let table = self
             .instance
-            .find_table(&self.snapshot, name)
+            .find_table(&self.snapshot, table_name(self.database, source)?)
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
         let sql_engine::TextStatement::Sql(parsed) =
@@ -364,7 +370,7 @@ impl Access<'_> {
             catalog: table.metadata(),
             handle: table,
             name: source.name.to_vec(),
-            database: DATABASE.to_vec(),
+            database: source.database.unwrap_or(self.database).to_vec(),
             columns,
         })
     }
@@ -383,7 +389,7 @@ impl ReadCatalog for Access<'_> {
             .table(source)
             .map_err(sql_engine::QueryError::Catalog)?;
         Ok(ReadTable {
-            database: DATABASE.to_vec(),
+            database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
             columns: table.metadata(),
             slots: table.columns.iter().map(|c| c.id).collect(),

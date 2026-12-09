@@ -14,7 +14,7 @@
 
 use std::{
     num::NonZeroU64,
-    ops::Bound::Unbounded,
+    ops::Bound::{Excluded, Included, Unbounded},
     time::{Duration, Instant},
 };
 
@@ -27,7 +27,55 @@ use transaction::{
 use crate::{Error, Instance};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
+pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
+const DATABASE_MARKER: &[u8] = b"SDB1";
+
+#[derive(Clone, Copy)]
+pub struct TableName<'a> {
+    pub database: &'a str,
+    pub table: &'a str,
+}
+
+impl<'a> From<&'a str> for TableName<'a> {
+    fn from(table: &'a str) -> Self {
+        Self {
+            database: DEFAULT_DATABASE,
+            table,
+        }
+    }
+}
+
+fn check_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.as_bytes().contains(&0) {
+        return Err(Error::InvalidCatalog);
+    }
+    Ok(())
+}
+
+fn database_key(database: &str) -> Result<Vec<u8>, Error> {
+    check_name(database)?;
+    let mut key = vec![0];
+    key.extend_from_slice(database.as_bytes());
+    Ok(key)
+}
+
+fn table_prefix(database: &str) -> Result<Vec<u8>, Error> {
+    check_name(database)?;
+    let mut key = vec![1];
+    key.extend_from_slice(database.as_bytes());
+    key.push(0);
+    Ok(key)
+}
+
+impl TableName<'_> {
+    fn key(self) -> Result<Vec<u8>, Error> {
+        check_name(self.table)?;
+        let mut key = table_prefix(self.database)?;
+        key.extend_from_slice(self.table.as_bytes());
+        Ok(key)
+    }
+}
 
 pub struct Table {
     pub tablet: TabletId,
@@ -140,7 +188,28 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         })
         .map_err(Error::Tablet)?;
     for row in rows {
-        let (_, row) = row.map_err(Error::Tablet)?;
+        let (key, row) = row.map_err(Error::Tablet)?;
+        if let Some((0, name)) = key.split_first() {
+            check_name(std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?)?;
+            if row.value.as_ref() != DATABASE_MARKER {
+                return Err(Error::InvalidCatalog);
+            }
+            continue;
+        }
+        let Some((1, name)) = key.split_first() else {
+            return Err(Error::InvalidCatalog);
+        };
+        let delimiter = name
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(Error::InvalidCatalog)?;
+        let (database, rest) = name.split_at(delimiter);
+        let relation = &rest[1..];
+        let database = std::str::from_utf8(database).map_err(|_| Error::InvalidCatalog)?;
+        check_name(std::str::from_utf8(relation).map_err(|_| Error::InvalidCatalog)?)?;
+        if !has_database(&catalog, database)? {
+            return Err(Error::InvalidCatalog);
+        }
         let table = Table::decode(&row.value)?;
         tablets.pin(table.tablet).map_err(Error::Tablet)?;
         for index in table.indexes {
@@ -150,14 +219,121 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
     Ok(())
 }
 
+fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<bool, Error> {
+    if database == DEFAULT_DATABASE {
+        return Ok(true);
+    }
+    let key = database_key(database)?;
+    let [row] = read
+        .get_many(&[&key])
+        .map_err(Error::Tablet)?
+        .try_into()
+        .map_err(|_| Error::InvalidCatalog)?;
+    match row {
+        None => Ok(false),
+        Some(row) if row.value.as_ref() == DATABASE_MARKER => Ok(true),
+        Some(_) => Err(Error::InvalidCatalog),
+    }
+}
+
 impl Instance {
-    pub fn find_table(&self, snapshot: &Snapshot, name: &str) -> Result<Option<Table>, Error> {
+    pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
         let read = self
             .tablets
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
+        has_database(&read, database)
+    }
+
+    pub fn create_database(&self, database: &str) -> Result<(), Error> {
+        self.change_database(database, true)
+    }
+
+    /// Retire every table and index in this namespace at the same version.
+    pub fn drop_database(&self, database: &str) -> Result<(), Error> {
+        self.change_database(database, false)
+    }
+
+    fn change_database(&self, database: &str, create: bool) -> Result<(), Error> {
+        let key = database_key(database)?;
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let catalog = self
+            .tablets
+            .pin_read(TABLET, &snapshot)
+            .map_err(Error::Tablet)?;
+        match (create, has_database(&catalog, database)?) {
+            (true, true) => return Err(Error::DatabaseExists),
+            (false, false) => return Err(Error::DatabaseNotFound),
+            _ => {}
+        }
+        if !create && database == DEFAULT_DATABASE {
+            return Err(Error::InvalidCatalog);
+        }
+        let tx = self
+            .engine
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged = (|| {
+            if create {
+                return self.update_catalog(&tx, &[Mutation::insert(&key, DATABASE_MARKER)], true);
+            }
+            let prefix = table_prefix(database)?;
+            let mut upper = prefix.clone();
+            *upper.last_mut().unwrap() = 1;
+            let rows = catalog
+                .scan(ScanRange {
+                    lower: Included(&prefix),
+                    upper: Excluded(&upper),
+                    reverse: false,
+                    limit: usize::MAX,
+                })
+                .map_err(Error::Tablet)?;
+            let mut tables = Vec::new();
+            let mut tablets = Vec::new();
+            for row in rows {
+                let (key, row) = row.map_err(Error::Tablet)?;
+                let table = Table::decode(&row.value)?;
+                tablets.push(table.tablet);
+                tablets.extend(table.indexes.iter().map(|index| index.tablet));
+                tables.push((key, row.value));
+            }
+            if !tablets.is_empty() {
+                self.engine
+                    .stage_tablet_removal(&tx, &tablets)
+                    .map_err(Error::Transaction)?;
+            }
+            for (key, value) in tables {
+                self.update_catalog(
+                    &tx,
+                    &[Mutation::delete_row(&key, Some(&key), &value)],
+                    false,
+                )?;
+            }
+            self.update_catalog(
+                &tx,
+                &[Mutation::delete_row(&key, Some(&key), DATABASE_MARKER)],
+                false,
+            )
+        })();
+        self.finish_catalog(&tx, staged)
+    }
+
+    pub fn find_table<'a>(
+        &self,
+        snapshot: &Snapshot,
+        name: impl Into<TableName<'a>>,
+    ) -> Result<Option<Table>, Error> {
+        let name = name.into();
+        let read = self
+            .tablets
+            .pin_read(TABLET, snapshot)
+            .map_err(Error::Tablet)?;
+        if !has_database(&read, name.database)? {
+            return Err(Error::DatabaseNotFound);
+        }
         let [row] = read
-            .get_many(&[name.as_bytes()])
+            .get_many(&[&name.key()?])
             .map_err(Error::Tablet)?
             .try_into()
             .map_err(|_| Error::InvalidCatalog)?;
@@ -165,25 +341,29 @@ impl Instance {
     }
 
     /// Publish the table definition and its tablet at the same commit version.
-    pub fn create_table(&self, name: &str, definition: &[u8]) -> Result<TabletId, Error> {
-        self.change_table(name, Change::Create(definition))
+    pub fn create_table<'a>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        definition: &[u8],
+    ) -> Result<TabletId, Error> {
+        self.change_table(name.into(), Change::Create(definition))
     }
 
     /// Retire the tablet and remove the name. Pinned readers retain the old view.
-    pub fn drop_table(&self, name: &str) -> Result<TabletId, Error> {
-        self.change_table(name, Change::Drop)
+    pub fn drop_table<'a>(&self, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
+        self.change_table(name.into(), Change::Drop)
     }
 
     /// Publish metadata for the same physical layout. The expected revision
     /// protects a caller that prepared the new metadata before acquiring DDL admission.
-    pub fn revise_table(
+    pub fn revise_table<'a>(
         &self,
-        name: &str,
+        name: impl Into<TableName<'a>>,
         expected: NonZeroU64,
         definition: &[u8],
     ) -> Result<(), Error> {
         self.change_table(
-            name,
+            name.into(),
             Change::Revise {
                 expected,
                 definition,
@@ -194,9 +374,9 @@ impl Instance {
 
     /// Build from a pinned snapshot while the base table admits writes.
     /// Publish after reconciling the remaining changes under a write reservation.
-    pub fn create_index(
+    pub fn create_index<'a>(
         &self,
-        table: &str,
+        table: impl Into<TableName<'a>>,
         expected: NonZeroU64,
         name: &[u8],
         column: u64,
@@ -207,7 +387,7 @@ impl Instance {
             return Err(Error::InvalidCatalog);
         }
         self.change_table(
-            table,
+            table.into(),
             Change::AddIndex {
                 expected,
                 name,
@@ -220,8 +400,12 @@ impl Instance {
     }
 
     /// Remove the index from the published schema and retire its tablet at the same version.
-    pub fn drop_index(&self, table: &str, name: &[u8]) -> Result<(), Error> {
-        self.change_table(table, Change::DropIndex(name))
+    pub fn drop_index<'a>(
+        &self,
+        table: impl Into<TableName<'a>>,
+        name: &[u8],
+    ) -> Result<(), Error> {
+        self.change_table(table.into(), Change::DropIndex(name))
             .map(|_| ())
     }
 
@@ -413,10 +597,8 @@ impl Instance {
         end.map_err(Error::Transaction)
     }
 
-    fn change_table(&self, name: &str, change: Change<'_>) -> Result<TabletId, Error> {
-        if name.is_empty() {
-            return Err(Error::InvalidCatalog);
-        }
+    fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
+        let key = name.key()?;
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, name)?;
@@ -425,7 +607,7 @@ impl Instance {
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
-            let key = name.as_bytes();
+            let key = key.as_slice();
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create(_), Some(_)) => return Err(Error::TableExists),
                 (
@@ -545,56 +727,62 @@ impl Instance {
                     )
                 }
             };
-            let statement = self
-                .engine
-                .begin_statement(&tx)
-                .map_err(Error::Transaction)?;
-            let write = match (&next, &table) {
-                (Some(next), None) => self
-                    .tablets
-                    .insert_batch(
-                        &self.engine,
-                        &tx,
-                        &statement,
-                        TABLET.into(),
-                        &[Mutation::insert(key, &next.encode())],
-                    )
-                    .map_err(Error::Tablet),
-                (Some(next), Some(previous)) => self
-                    .engine
-                    .write_statement_batch(
-                        &tx,
-                        &statement,
-                        TABLET,
-                        &[Mutation::update(key, &next.encode(), &previous.encode())],
-                    )
-                    .map_err(Error::Transaction),
-                (None, Some(previous)) => self
-                    .engine
-                    .write_statement_batch(
-                        &tx,
-                        &statement,
-                        TABLET,
-                        &[Mutation::delete_row(key, Some(key), &previous.encode())],
-                    )
-                    .map_err(Error::Transaction),
+            match (&next, &table) {
+                (Some(next), None) => {
+                    self.update_catalog(&tx, &[Mutation::insert(key, &next.encode())], true)
+                }
+                (Some(next), Some(previous)) => self.update_catalog(
+                    &tx,
+                    &[Mutation::update(key, &next.encode(), &previous.encode())],
+                    false,
+                ),
+                (None, Some(previous)) => self.update_catalog(
+                    &tx,
+                    &[Mutation::delete_row(key, Some(key), &previous.encode())],
+                    false,
+                ),
                 (None, None) => Err(Error::InvalidCatalog),
-            };
-            let end = self.engine.end_statement(&tx, &statement, write.is_err());
-            write?;
-            end.map_err(Error::Transaction)?;
+            }?;
             Ok(tablet)
         })();
-        let tablet = match staged {
-            Ok(tablet) => tablet,
+        self.finish_catalog(&tx, staged)
+    }
+
+    fn update_catalog(
+        &self,
+        tx: &Transaction,
+        mutations: &[Mutation<'_>],
+        insert: bool,
+    ) -> Result<(), Error> {
+        let statement = self
+            .engine
+            .begin_statement(tx)
+            .map_err(Error::Transaction)?;
+        let write = if insert {
+            self.tablets
+                .insert_batch(&self.engine, tx, &statement, TABLET.into(), mutations)
+                .map_err(Error::Tablet)
+        } else {
+            self.engine
+                .write_statement_batch(tx, &statement, TABLET, mutations)
+                .map_err(Error::Transaction)
+        };
+        let end = self.engine.end_statement(tx, &statement, write.is_err());
+        write?;
+        end.map_err(Error::Transaction)
+    }
+
+    fn finish_catalog<T>(&self, tx: &Transaction, staged: Result<T, Error>) -> Result<T, Error> {
+        let value = match staged {
+            Ok(value) => value,
             Err(error) => {
-                self.engine.abort(&tx).map_err(Error::Transaction)?;
+                self.engine.abort(tx).map_err(Error::Transaction)?;
                 return Err(error);
             }
         };
         if let CommitProgress::Install(commit) = self
             .engine
-            .commit_with_storage(&tx)
+            .commit_with_storage(tx)
             .map_err(Error::Transaction)?
         {
             install(&self.tablets, commit.effects())
@@ -603,7 +791,7 @@ impl Instance {
                 .publish()
                 .map_err(|error| Error::CommitUnknown(Box::new(Error::Transaction(error))))?;
         }
-        Ok(tablet)
+        Ok(value)
     }
 }
 
@@ -684,7 +872,7 @@ mod tests {
                 &statement,
                 TABLET.into(),
                 &[Mutation::insert(
-                    b"pending",
+                    &TableName::from("pending").key().unwrap(),
                     &Table {
                         tablet,
                         revision: NonZeroU64::MIN,

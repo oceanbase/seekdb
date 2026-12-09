@@ -16,7 +16,7 @@ mod catalog;
 mod maintenance;
 mod replication;
 
-pub use catalog::{Index, Table};
+pub use catalog::{Index, Table, TableName, DEFAULT_DATABASE};
 pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
 
@@ -44,6 +44,8 @@ pub enum Error {
     DemotedRole,
     ReplicationPosition,
     InvalidCatalog,
+    DatabaseExists,
+    DatabaseNotFound,
     TableExists,
     IndexExists,
     IndexNotFound,
