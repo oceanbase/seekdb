@@ -4,6 +4,8 @@ The native SQL entry lives in [the `sql-engine` crate](../../../rust/sql/sql-eng
 
 The directories immediately under `rust/` group related crates. Each Rust product crate lives one level below its group, and its directory name matches its Cargo package name. For example, `rust/sql` groups the SQL crates and `rust/sql/sql-engine` contains the SQL entry crate.
 
+In `rust/sql` and `sql-session`, a module named `foo` starts in `foo.rs`. Its child modules live in `foo/`. Keep the crate entry point in `lib.rs`.
+
 ## SQL dependencies
 
 The following dependencies are direct dependencies within the SQL pipeline. Shared crates such as `row-data`, `sql-types`, and `catalog-metadata` are declared separately in each manifest.
@@ -11,7 +13,7 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `parser` owns the AST and the source ranges. It has no dependency on another SQL crate.
 - `bound-statement` owns the typed query and write descriptions. `BoundQuery` and `BoundWrite` contain resolved identifiers and operands. The model uses resolved facts and source ranges for diagnostics.
 - `binding` depends on `parser` and `bound-statement`. It resolves names, types, expressions, and statement-specific syntax.
-- `scalar` owns the scalar program and its evaluator. The planner builds programs, and the executor and PL runtime evaluate them.
+- `scalar` owns the scalar program, its evaluator, and `EvalContext`. The planner builds programs. The executor and PL runtime supply the statement clock and time zone when they evaluate a program.
 - `physical-plan` depends on `scalar`. It owns physical plan descriptions. A read root connects scans, row operators, blocking operators, and joins through child plans.
 - `planner` depends on `bound-statement`, `physical-plan`, and `scalar`. Its optimizer selects an access strategy. Its code generator assigns physical slots and turns that strategy into a physical plan. `OptimizedQuery` is private to the planner.
 - `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout.
@@ -26,7 +28,7 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 
 `mysql-service` depends on `sql-session` for authenticated connections. Each SQL worker keeps its sessions. The reactor delivers requests and sends responses. The worker applies backpressure to the live statement as it encodes and streams a result.
 
-`sql-session` calls the `sql-engine` entry and supplies catalog, transaction, and storage adapters. The read adapters supply the snapshot capabilities selected in the plan. Ordinary and prepared statements share compilation and execution. The session owns the prepared registry and active transaction. A Rust caller uses `CompiledQuery::execute` to pull typed batches while the statement lives. MySQL owns result metadata conversion, text and binary encoding, and packet delivery.
+`sql-session` calls the `sql-engine` entry and supplies catalog, transaction, and storage adapters. The read adapters supply the snapshot capabilities selected in the plan. Ordinary and prepared statements share compilation and execution. The session owns the prepared registry, the inputs that invalidate its plans, and the active transaction. A Rust caller uses `CompiledQuery::execute` to pull typed batches while the statement lives. MySQL owns result metadata conversion, text and binary encoding, and packet delivery.
 
 C++ schema code uses the binding bridge for stored expressions and generated-column dependencies. Native DDL publishes catalog changes through `table-access` and uses the storage adapter for tablet creation. The `legacy_ddl_declarations` Bazel target allows mixed C++ source files to compile while those files still contain retired DDL code. It generates a header and provides no link library. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
 

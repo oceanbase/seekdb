@@ -67,7 +67,7 @@ This page records an earlier layout and replay of the native SELECT pipeline. In
 | `executor` | Instantiate physical operators on the live snapshot. Pull typed result batches or apply typed writes through the snapshot and write adapters. |
 | `mysql-service` | Pull each batch on demand, encode it, then flush before requesting more rows. |
 
-A query plan owns one root. Filters, projections, sort, distinct, aggregation, and limits each own their input. An index nested loop join owns an outer plan and a correlated index probe. EXPLAIN follows the plan to the selected scan and uses that scan's access path and index metadata.
+A query plan owns one root. Filters, projections, sort, distinct, aggregation, and limits each own their input. An index nested loop join owns an outer plan and a correlated index probe. Plain `EXPLAIN` reports `access`, `table`, and `key` for a scan. `EXPLAIN EXTENDED` walks the operator tree and describes filters, projections, and access paths.
 
 The executor owns cursors, sort and aggregate buffers, and parallel workers for one execution. It can evaluate adjacent filters and projections directly against a borrowed row. A second projection reads the first projection's output, as when the executor discards hidden ORDER BY columns after sorting.
 
@@ -81,7 +81,17 @@ Primary bounds and secondary index keys restrict candidate rows. SQL rechecks th
 
 ## Statement and transaction lifetime
 
-The session owns the active transaction and the registry of prepared plans. Text and prepared commands run through the same compiled query, write, or transaction dispatch. A write retry carries the original compiled write, parameters, and deadline. Statement rollback finishes before the retry. The session closes implicit autocommit transactions after statement completion. Explicit transactions remain governed by the existing commit and rollback paths.
+The session owns the active transaction and the registry of prepared plans. Text and prepared commands run through the same compiled query, write, or transaction dispatch. A prepared plan compiles again when the database, catalog publication, or compile settings change. The MySQL statement ID and cached parameter types remain valid across compilation.
+
+The MySQL worker records the request receipt time. A supported `SELECT` hint supplies the query timeout in place of `ob_query_timeout`. The transport cap and transaction expiration also constrain execution. A write retry carries the original compiled write, parameters, clock, and deadline. Statement rollback finishes before the retry. The session closes implicit autocommit transactions after statement completion. Explicit transactions retain their earlier successful statements.
+
+## Compilation and evaluation settings
+
+Parsing reads lexical `sql_mode` flags. Binding reads the connection collation and the modes that affect type resolution. `SET NAMES utf8mb4` sets the connection collation. The session supplies these settings to both text and prepared compilation.
+
+At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. A fixed-offset `SET time_zone` takes effect on the next execution, including for an existing prepared statement.
+
+Named time zone lookup and SQL tests for daylight saving transitions remain open. Changes to the client and result character sets still require decoding and encoding support.
 
 The design follows DataFusion's child operators and schema-bearing pull streams, DuckDB's batch boundary, and PostgreSQL's separation of plans from execution state and cached plans. [DataFusion ExecutionPlan](https://docs.rs/datafusion/latest/datafusion/physical_plan/trait.ExecutionPlan.html) · [DuckDB execution format](https://duckdb.org/docs/current/internals/vector) · [PostgreSQL PlanState](https://github.com/postgres/postgres/blob/master/src/include/nodes/execnodes.h) · [PostgreSQL plan cache](https://github.com/postgres/postgres/blob/master/src/backend/utils/cache/plancache.c)
 
@@ -119,13 +129,12 @@ After the failed attempt rolls back successfully, the MySQL service puts the
 same request at the tail of its existing worker queue with no backoff.
 The SQL session reuses the compiled plan, parameters, and original deadline.
 An explicit transaction keeps its earlier statements. An implicit transaction
-rolls back before the next attempt. The client gets error `1205` if the
-statement deadline expires. Storage can also report transaction timeout
-(`4012`) if the transaction expires first. The queue does not detect lock
-cycles. In the four-client sysbench mixed read/write workload, a lock cycle
-can last until transaction timeout and stop the run. Remove queue-based
-retries once the Rust transaction subsystem can wake lock waiters directly
-and detect deadlocks.
+rolls back before the next attempt. After a lock conflict, `ob_trx_lock_timeout`
+and the remaining statement time bound the wait. The client gets `1205` when
+the lock wait expires. Storage can report transaction timeout `4012` when the
+transaction expires first. A lock cycle can persist until one request expires.
+Replace queue-based retries after the Rust transaction subsystem can wake lock
+waiters and detect deadlocks.
 
 ## Expression representation
 
@@ -135,13 +144,20 @@ types. The planner compiles them into `scalar::PhysicalExpr` roots that own
 references to their children. Physical plans and PL instructions hold the
 roots directly. The PL CXX bridge resolves input indices during preparation.
 
-## Batch expression evaluation TODO
+## Batch expression evaluation
 
-Add batch evaluation for `scalar::PhysicalExpr`. Accept the input batch and
-parameters and return a scalar or a column. Borrow input values during
-evaluation and share buffers for projections and slices. Keep the output
-valid after the input cursor advances. If evaluation needs reusable scratch
-memory across batches, let the runtime operator own it.
+Comparisons, membership predicates, lengths, and branch conditions can borrow
+input values. A projected value owns its output bytes after the input cursor
+advances. Prefix projections shrink the input row buffer. Filters compact
+owned batches in place. A projection can reuse a prior output for a repeated,
+deterministic expression. `CASE`, `AND`, and `OR` evaluate their branches on demand.
+
+Grouped aggregates sort the bound grouping keys and keep the current group
+across input batches. They use the same key comparison as sort and distinct.
+The values operator supplies literal rows for `UNION` and `UNION ALL`.
+
+Column-oriented evaluation and sharing of expressions within conditional trees
+remain open. Operator memory accounting and spill also remain open.
 
 ## Character sets and collations TODO
 
