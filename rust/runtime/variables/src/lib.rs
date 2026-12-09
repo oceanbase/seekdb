@@ -13,4 +13,6 @@
 // limitations under the License.
 
 pub mod instance;
-pub mod variables;
+mod variables;
+
+pub use variables::{Decimal, Isolation, Key, SessionSettings, Settings, Value};

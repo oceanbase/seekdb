@@ -12,7 +12,7 @@ rust_binary(
     }),
     visibility = ["//visibility:public"],
     deps = [
-        "//rust/runtime/config",
+        "//rust/runtime/variables",
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/retrieval/fulltext:fulltext",
         "//rust/service/mysql-wire:mysql_wire",

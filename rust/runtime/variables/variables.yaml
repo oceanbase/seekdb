@@ -1,0 +1,997 @@
+# Variable definitions for the Rust server.
+# Capacity values use bytes. Duration values use microseconds.
+# Each name has one declared scope and default.
+- {name: "__ob_client_capability_flag", type: "unsigned", scope: "session", default: 0, access: "read_only", max: 18446744073709551615}
+- {name: "_advance_checkpoint_interval", type: "duration", scope: "global", default: 600000000, max: 43200000000, description: "The execution interval for the advance checkpoint task, 0m means disable this feature. Range: [0m, 12h]"}
+- {name: "_aggregation_optimization_settings", type: "unsigned", scope: "global_and_session", default: 0}
+- {name: "_bloom_filter_enabled", type: "boolean", scope: "global", default: true, description: "enable join bloom filter"}
+- {name: "_bloom_filter_ratio", type: "signed", scope: "global", default: 35, max: 100, min: 0, description: "The px bloom filter false-positive rate. Range: [0,100]"}
+- {name: "_cache_wash_interval", type: "duration", scope: "global", default: 200000, min: 1000, max: 3000000, description: "specify interval of cache background wash"}
+- {name: "_chunk_row_store_mem_limit", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "the maximum size of memory used by ChunkRowStore, 0 means follow operator's setting. Range: [0, +∞)"}
+- {name: "_clear_last_archive_timestamp", type: "text", scope: "global", default: ""}
+- {name: "_compaction_prewarm_percentage", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "specifies the fixed percentage data to prewarm in compactionRange: [0, 100] in integer0 means not use this method, value > 0 means the corresponding percentage of data will be prewarmed"}
+- {name: "_complex_cbqt_table_num", type: "signed", scope: "global", default: 10, min: 0, description: "cost-based transform will be disabled when table count in a single stmt exceeds threshold"}
+- {name: "_create_audit_purge_job", type: "text", scope: "global", default: ""}
+- {name: "_data_storage_io_timeout", type: "duration", scope: "global", default: 10000000, min: 1000000, max: 600000000, description: "io timeout for data storage, Range [1s,600s]. The default value is 10s"}
+- {name: "_display_non_session_cursor", type: "boolean", scope: "global", default: true, description: "whether the content of non session cursors is displayed."}
+- {name: "_drop_audit_purge_job", type: "text", scope: "global", default: ""}
+- {name: "_enable_adaptive_auto_dop", type: "boolean", scope: "global", default: false, description: "Enable or disable adaptive auto dop feature."}
+- {name: "_enable_adaptive_compaction", type: "boolean", scope: "global", default: true, description: "specifies whether allow adaptive compaction schedule and information collection"}
+- {name: "_enable_add_fulltext_index_to_existing_table", type: "boolean", scope: "global", default: false, description: "enable create fulltext index after table is created"}
+- {name: "_enable_backtrace_function", type: "boolean", scope: "global", default: true, description: "Decide whether to let the backtrace function take effect"}
+- {name: "_enable_block_file_punch_hole", type: "boolean", scope: "global", default: false, description: "specifies whether to punch whole when free blocks in block_file"}
+- {name: "_enable_compaction_diagnose", type: "boolean", scope: "global", default: false, description: "enable compaction diagnose functionValue:  True:turned on;  False: turned off"}
+- {name: "_enable_constant_type_demotion", type: "boolean", scope: "global", default: true, description: "Controls whether to enable constant type demotion to optimize comparisons between constants and columns by downgrading the constant's type to match the column's type."}
+- {name: "_enable_convert_real_to_decimal", type: "boolean", scope: "global", default: false, description: "specifies whether convert column type float(M,D), double(M,D) to decimal(M,D) in DDL"}
+- {name: "_enable_das_batch_rescan_flag", type: "signed", scope: "global", default: 0, description: "enable das batch rescan for multiple scenarios."}
+- {name: "_enable_das_keep_order", type: "boolean", scope: "global", default: true, description: "enable das keep order optimization"}
+- {name: "_enable_ddl_worker_isolation", type: "boolean", scope: "global", default: false, description: "a switch controling ddl thread isolation"}
+- {name: "_enable_decimal_int_type", type: "boolean", scope: "global", default: true, description: "specifies wether use decimal_int type as backend for decimal values"}
+- {name: "_enable_defensive_check", type: "signed", scope: "global", default: 0, max: 2, min: 0, description: "specifies whether allow to do some defensive checks when the query is executed, 0 means defensive check is disabled, 1 means normal defensive check is enabled, 2 means more strict defensive check is enabled, such as check partition id validity"}
+- {name: "_enable_drop_and_add_index", type: "boolean", scope: "global", default: false, description: "it specifies that whether we can drop and add index in single statement"}
+- {name: "_enable_drop_column_instant", type: "boolean", scope: "global", default: true, description: "Whether to enable the capability for fast column deletion.Value:  True: drop column instant;  False: drop column inplace"}
+- {name: "_enable_filter_reordering", type: "boolean", scope: "global", default: true, description: "enable filter reordering in storage engine"}
+- {name: "_enable_hash_join_processor", type: "signed", scope: "global", default: 7, min: 1, max: 7, description: "which path to process for hash join, default 7 to auto choose 1: nest loop, 2: recursive, 4: in-memory"}
+- {name: "_enable_hgby_llc_ndv_adaptive", type: "boolean", scope: "global", default: true, description: "specifies whether llc ndv adptive is activated"}
+- {name: "_enable_hgby_skew_detection", type: "boolean", scope: "global", default: true, description: "specifies whether hgby skew detection is enabled"}
+- {name: "_enable_in_range_optimization", type: "boolean", scope: "global", default: true, description: "Enable extract query range optimization for in predicate"}
+- {name: "_enable_index_merge", type: "boolean", scope: "global", default: false, description: "enable index merge optimization"}
+- {name: "_enable_inner_session_mgr", type: "boolean", scope: "global", default: true, description: "enable/disable inner session mgr"}
+- {name: "_enable_mysql_compatible_dates", type: "boolean", scope: "global", default: true, description: "Specifies whether to use MySQL-compatible date format that allows for invalid dates."}
+- {name: "_enable_mysql_pl_priv_check", type: "boolean", scope: "global", default: false}
+- {name: "_enable_newsort", type: "boolean", scope: "global", default: true, description: "control if enable encode sort"}
+- {name: "_enable_old_charset_aggregation", type: "boolean", scope: "global_and_session", default: false}
+- {name: "_enable_optimizer_qualify_filter", type: "boolean", scope: "global", default: true, description: "Enable extracting qualify filters for window function"}
+- {name: "_enable_parallel_das_dml", type: "boolean", scope: "global", default: false, description: "By default, the das service is allowed to use multiple threads to submit das tasks"}
+- {name: "_enable_parallel_ddl", type: "boolean", scope: "session", default: true}
+- {name: "_enable_parallel_dml", type: "boolean", scope: "session", default: false}
+- {name: "_enable_parallel_minor_merge", type: "boolean", scope: "global", default: true, description: "specifies whether enable parallel minor merge. Value: True:turned on;  False: turned off"}
+- {name: "_enable_parallel_query", type: "boolean", scope: "session", default: true}
+- {name: "_enable_partition_level_retry", type: "boolean", scope: "global", default: true, description: "specifies whether allow the partition level retry when the leader changes"}
+- {name: "_enable_prefetch_limiting", type: "boolean", scope: "global", default: false, description: "enable limiting memory in prefetch for single query"}
+- {name: "_enable_px_batch_rescan", type: "boolean", scope: "global", default: true, description: "enable px batch rescan for nlj or subplan filter"}
+- {name: "_enable_px_ordered_coord", type: "boolean", scope: "global", default: false, description: "enable px task ordered coord"}
+- {name: "_enable_range_extraction_for_not_in", type: "boolean", scope: "global", default: true, description: "Enable extract query range for not in predicate"}
+- {name: "_enable_rust_tablet_storage", type: "boolean", scope: "global", default: false, restart: true, description: "Use Rust row storage for eligible newly created tables. Existing tablets keep their storage owner."}
+- {name: "_enable_skip_index", type: "boolean", scope: "global", default: true, description: "enable the skip index in storage engine"}
+- {name: "_enable_spf_batch_rescan", type: "boolean", scope: "global", default: false, description: "enable das batch rescan for subplan filter"}
+- {name: "_enable_storage_cardinality_estimation", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_enable_topn_runtime_filter", type: "boolean", scope: "global", default: true, description: "Enable topn runtime filter."}
+- {name: "_enable_values_table_folding", type: "boolean", scope: "global", default: true, description: "whether enable values statement folds self params"}
+- {name: "_enable_var_assign_use_das", type: "boolean", scope: "global", default: false, description: "enable use das if the sql statement has variable assignment"}
+- {name: "_fast_commit_callback_count", type: "signed", scope: "global", default: 10000, description: "[0,)trigger max callback count allowed within transaction for durable callback checkpoint, 0 represents not allow durable callbackRange: [0, not limited callback count"}
+- {name: "_force_hash_groupby_dump", type: "boolean", scope: "global", default: false, description: "force hash groupby to dumpValue:  True:turned on  False: turned off"}
+- {name: "_force_hash_join_spill", type: "boolean", scope: "global", default: false, description: "force hash join to dump after get all build hash table Value:  True:turned on  False: turned off"}
+- {name: "_force_parallel_ddl_dop", type: "unsigned", scope: "session", default: 1}
+- {name: "_force_parallel_dml_dop", type: "unsigned", scope: "session", default: 1}
+- {name: "_force_parallel_query_dop", type: "unsigned", scope: "session", default: 1}
+- {name: "_force_skip_encoding_partition_id", type: "signed", scope: "global", default: 0, min: 0, description: "Tablet ID to skip row-store encoding during major or meta compaction in an emergency. 0 disables the override."}
+- {name: "_force_subquery_unnest", type: "boolean", scope: "global", default: false, description: "aggressively unnest all subqueries that can be unnested, with correctness guaranteed."}
+- {name: "_groupby_nopushdown_cut_ratio", type: "unsigned", scope: "global_and_session", default: 3}
+- {name: "_hash_area_size", type: "capacity", scope: "global", default: 33554432, min: 4194304, max: 9223372036854775807, description: "size of maximum memory that could be used by HASH JOIN. Range: [4M,+∞)"}
+- {name: "_hash_join_enabled", type: "boolean", scope: "global", default: true, description: "enable/disable hash join"}
+- {name: "_hnsw_max_scan_vectors", type: "signed", scope: "global", default: 20000, description: "The upper limit of hnsw iter-filter search nums. Range: [0,)"}
+- {name: "_inlist_rewrite_threshold", type: "signed", scope: "global", default: 1000, description: "[1, 2147483647]specifies transform how much const params in IN list to values table"}
+- {name: "_io_callback_thread_count", type: "signed", scope: "global", default: 0, restart: true, max: 128, min: 0, description: "Maximum number of I/O callback worker threads. The default value is 0, which selects a limit of 16. Range: [0,128]. Changes take effect on restart"}
+- {name: "_io_read_batch_size", type: "capacity", scope: "global", default: 0, max: 16777216, description: "Maximum batch size in one read io request. Range:[0K,16M]"}
+- {name: "_io_read_redundant_limit_percentage", type: "signed", scope: "global", default: 0, max: 99, min: 0, description: "Maximum percentage of redundant size in one read io request, redundant data means blocks in the middle of the batch that hit in cache or filtered by skipping index but must be read. Range:[0,99]"}
+- {name: "_lcl_op_interval", type: "duration", scope: "global", default: 5000000, max: 5000000, description: "Scan interval for every detector node, smaller interval support larger deadlock scale, but cost more system resource. 0ms means disable deadlock, default value is 5s. Range:[0ms, 5s]"}
+- {name: "_lob_rowsets_max_rows", type: "signed", scope: "global", default: 65535, min: 1, max: 65535, description: "max batch size of physical plan with lob data"}
+- {name: "_max_schema_slot_num", type: "signed", scope: "global", default: 128, min: 2, max: 256, description: "the max schema slot number for multi-version schema memory management, Range: [2, 256] in integer"}
+- {name: "_max_tablet_cnt_per_gb", type: "signed", scope: "global", default: 20000, min: 1000, max: 49999, description: "The maximum number of tablets supported per 1GB of server runtime memory. Range: [1000, 50000)"}
+- {name: "_min_const_integer_precision", type: "signed", scope: "global", default: 1, min: 1, max: 20, description: "the minimum precision of integer constant"}
+- {name: "_minor_compaction_amplification_factor", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "thre L1 compaction write amplification factor, 0 means default 25, Range: [0,100] in integer"}
+- {name: "_minor_merge_write_amplification_threshold", type: "signed", scope: "global", default: 2000000, min: 0, description: "The write amplification threshold about minor compaction. The larger the value, the smaller the write amplicification"}
+- {name: "_mvcc_gc_using_min_txn_snapshot", type: "boolean", scope: "global", default: true, description: "specifies enable mvcc gc using active txn snapshot"}
+- {name: "_ndv_runtime_bloom_filter_size", type: "boolean", scope: "global", default: true, description: "whether to use NDV to build a bloom filter in runtime filter.Value:  True:turned on  False: turned off"}
+- {name: "_nested_loop_join_enabled", type: "boolean", scope: "global", default: true, description: "enable/disable nested loop join"}
+- {name: "_nlj_batching_enabled", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_non_standard_comparison_level", type: "text", scope: "global", default: "NONE", description: "Enable non-standard comparisons to optimize filtering by aligning constants with column types. Currently only affects comparisons between string columns and int constants NONE: all comparison types use standard comparison. EQUAL: non-standard comparisons rules will applied in equal conditions. RANGE: non-standard comparisons rules will applied in range conditions. "}
+- {name: "_ob_ddl_temp_file_compress_func", type: "text", scope: "global", default: "AUTO", description: "specific compression in ObTempBlockStore.AUTO: use compression algorithm from table schema;ZSTD: use ZSTD compression algorithm;NONE: do not use compression."}
+- {name: "_ob_ddl_timeout", type: "duration", scope: "global", default: 1000000000, min: 1000000, max: 9223372036854775807, description: "the config parameter of ddl timeoutRange: [1s, +∞)"}
+- {name: "_ob_enable_fast_parser", type: "boolean", scope: "global", default: true, description: "deprecated; the parser and statement parameterization are always enabled, this switch has no effect"}
+- {name: "_ob_enable_role_ids", type: "text", scope: "session", default: ""}
+- {name: "_ob_immediate_row_conflict_check", type: "boolean", scope: "global", default: false, description: "By default, OB's MySQL mode will check unique conflicts row by row after the update.When the switch is turned off, it will only check whether the final state of a batch of data after the update satisfies the unique constraint."}
+- {name: "_ob_obj_dep_maint_task_interval", type: "duration", scope: "global", default: 1000, max: 10000000, description: "The execution interval of the task of maintaining the dependency of the object. Range: [0, 10s]"}
+- {name: "_ob_ols_policy_session_labels", type: "text", scope: "session", default: ""}
+- {name: "_ob_pl_compile_max_concurrency", type: "signed", scope: "global", default: 4, min: 0, description: "The maximum number of threads that an observer node can compile PL concurrently."}
+- {name: "_ob_plan_cache_auto_flush_interval", type: "duration", scope: "global", default: 0, max: 9223372036854775807, description: "time interval for auto periodic flush plan cache. Range: [0s, +∞)"}
+- {name: "_ob_proxy_session_temporary_table_used", type: "boolean", scope: "session", default: false, access: "read_only"}
+- {name: "_ob_proxy_weakread_feedback", type: "signed", scope: "session", default: 0, access: "read_only"}
+- {name: "_ob_px_bcast_optimization", type: "enum", scope: "global_and_session", default: "SERVER", choices: ["WORKER", "SERVER"]}
+- {name: "_ob_px_slave_mapping_threshold", type: "signed", scope: "global_and_session", default: 200, max: 1000, min: 0}
+- {name: "_ob_sqlstat_enable", type: "boolean", scope: "global", default: true, description: "enable/disable sql stat"}
+- {name: "_optimizer_ads_time_limit", type: "signed", scope: "global", default: 10, max: 300, min: 0, description: "the maximum optimizer dynamic sampling time limit. Range: [0, 300]"}
+- {name: "_optimizer_better_inlist_costing", type: "boolean", scope: "global", default: true, description: "enable improved costing of index access using in-list(s)"}
+- {name: "_optimizer_cost_based_transformation", type: "signed", scope: "global_and_session", default: 1, max: 2, min: 0}
+- {name: "_optimizer_gather_stats_on_load", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_optimizer_group_by_placement", type: "boolean", scope: "global", default: true, description: "enable group by placement transform rule"}
+- {name: "_optimizer_null_aware_antijoin", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_optimizer_sortmerge_join_enabled", type: "boolean", scope: "global", default: true, description: "enable/disable merge join"}
+- {name: "_parallel_max_active_sessions", type: "signed", scope: "global", default: 0, min: 0, description: "maximum active parallel sessions allowed on the server runtime. Range: [0,+∞)"}
+- {name: "_parallel_min_message_pool", type: "capacity", scope: "global", default: 16777216, min: 16777216, max: 8589934592, description: "DTL message buffer pool reserve the mininum size after extend the size. Range: [16M,8G]"}
+- {name: "_parallel_server_sleep_time", type: "decimal", scope: "global", default: "1", min: "0", max: "2000", description: "sleep time between get channel data in millisecond. Range: [0, 2000]"}
+- {name: "_partition_wise_plan_enabled", type: "boolean", scope: "global", default: true, description: "enable/disable optimizer partition wise plan"}
+- {name: "_pdml_thread_cache_size", type: "capacity", scope: "global", default: 2097152, min: 1, max: 9223372036854775807, description: "The cache size of per pdml thread.Range:[1B, )"}
+- {name: "_preserve_order_for_groupby", type: "boolean", scope: "global", default: false, description: "Control whether the query results are sorted according to the GROUP BY expression"}
+- {name: "_preserve_order_for_pagination", type: "boolean", scope: "global", default: false, description: "enable preserver order for limit"}
+- {name: "_preset_runtime_bloom_filter_size", type: "boolean", scope: "global", default: false, description: "Whether build runtime bloom filter with row count estimated by optimizor.Value:  True:turned on  False: turned off"}
+- {name: "_print_sample_ppm", type: "signed", scope: "global", default: 0, max: 1000000, min: 0, description: "In the full link diagnosis, control the frequency of printing traces to the log (unit is ppm, parts per million)."}
+- {name: "_priv_control", type: "text", scope: "global", default: ""}
+- {name: "_private_buffer_size", type: "capacity", scope: "global", default: 16384, max: 9223372036854775807, description: "[0B,)the trigger remaining data size within transaction for immediate logging, 0B represents not trigger immediate loggingRange: [0B, total size of memory]"}
+- {name: "_push_join_predicate", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_pushdown_storage_level", type: "signed", scope: "global", default: 4, max: 4, min: 0, description: "the level of storage pushdown. Range: [0, 4] 0: disabled, 1:blockscan, 2: blockscan & filter, 3: blockscan & filter & aggregate, 4: blockscan & filter & aggregate & group by"}
+- {name: "_px_broadcast_fudge_factor", type: "signed", scope: "session", default: 100, max: 100, min: 0}
+- {name: "_px_chunklist_count_ratio", type: "signed", scope: "global", default: 1, min: 1, max: 128, description: "the ratio of the dtl buffer manager list. Range: [1, 128]"}
+- {name: "_px_dist_agg_partial_rollup_pushdown", type: "enum", scope: "global_and_session", default: "ADAPTIVE", choices: ["OFF", "ADAPTIVE"]}
+- {name: "_px_join_skew_handling", type: "boolean", scope: "global", default: true, description: "enables skew handling for parallel joins. The  default value is True."}
+- {name: "_px_join_skew_minfreq", type: "signed", scope: "global", default: 30, min: 1, max: 100, description: "sets minimum frequency(%) for skewed value for parallel joins. Range: [1, 100] in integer"}
+- {name: "_px_max_message_pool_pct", type: "decimal", scope: "global", default: "40", min: "0", max: "90", description: "The maximum percentage of server runtime memory available to the DTL message buffer pool. Range: [0,90]"}
+- {name: "_px_max_pipeline_depth", type: "signed", scope: "global", default: 2, min: 2, max: 3, description: "max parallel execution pipeline depth, range: [2,3]"}
+- {name: "_px_min_granules_per_slave", type: "signed", scope: "session", default: 13, max: 100, min: 0}
+- {name: "_px_object_sampling", type: "signed", scope: "global", default: 200, description: "[1, 100000]parallel query sampling for base objects (100000 = 100%)"}
+- {name: "_px_partial_rollup_pushdown", type: "enum", scope: "global_and_session", default: "ADAPTIVE", choices: ["OFF", "ADAPTIVE"]}
+- {name: "_px_partition_scan_threshold", type: "signed", scope: "session", default: 64, max: 100, min: 0}
+- {name: "_px_shared_hash_join", type: "boolean", scope: "global_and_session", default: true}
+- {name: "_px_worker_share_plan_enabled", type: "boolean", scope: "global", default: true, description: "Enable parallel execution optimization by sharing plan and only serializing necessary expressions."}
+- {name: "_query_record_size_limit", type: "signed", scope: "global", default: 65536, max: 67108864, min: 0, description: "set sql_audit and plan stat query sql size. Range: [0,67108864] in integer in integer."}
+- {name: "_recyclebin_object_purge_frequency", type: "duration", scope: "global", default: 600000000, max: 9223372036854775807, description: "the time to purge recyclebin. Range: [0m, +∞)"}
+- {name: "_rowsets_max_rows", type: "signed", scope: "global", default: 256, max: 65535, min: 0, description: "the row number processed by vectorized sql engine within one batch. Range: [0, 65535]"}
+- {name: "_rowsets_target_maxsize", type: "signed", scope: "global", default: 524288, min: 262144, max: 8388608, description: "the size of the memory reserved for vectorized sql engine. Range: [262144, 8388608]"}
+- {name: "_schema_memory_recycle_interval", type: "duration", scope: "global", default: 900000000, max: 9223372036854775807, description: "the time interval between the schedules of schema memory recycle task. 0 means only turn off gc current allocator, and other schema memory recycle task's interval will be 15mins. Range [0s,)"}
+- {name: "_set_last_archive_timestamp", type: "text", scope: "global", default: ""}
+- {name: "_set_purge_job_interval", type: "text", scope: "global", default: ""}
+- {name: "_set_purge_job_status", type: "text", scope: "global", default: ""}
+- {name: "_show_ddl_in_compat_mode", type: "boolean", scope: "session", default: false}
+- {name: "_sort_area_size", type: "capacity", scope: "global", default: 33554432, min: 2097152, max: 9223372036854775807, description: "size of maximum memory that could be used by SORT. Range: [2M,+∞)"}
+- {name: "_sql_insert_multi_values_split_opt", type: "boolean", scope: "global", default: true, description: "True means that the split + batch optimization for inserting multiple rows of the insert values ​​statement can be done"}
+- {name: "_sqlexec_disable_hash_based_distagg_tiv", type: "boolean", scope: "global", default: false, description: "disable hash based distinct aggregation in the second stage of three stage aggregation for gby queriesValue:  True:turned on  False: turned off"}
+- {name: "_storage_meta_memory_limit_percentage", type: "signed", scope: "global", default: 13, max: 49, min: 0, description: "maximum memory for storage metadata, as a percentage of total server runtime memory. Range: [0, 50), percentage, 0 means no limit to storage meta memory"}
+- {name: "_temporary_file_io_area_size", type: "signed", scope: "global", default: 1, max: 49, min: 0, description: "memory buffer size of temporary files, as a percentage of total server runtime memory. Range: [0, 50), percentage"}
+- {name: "_trx_max_log_cb_limit", type: "signed", scope: "global", default: 16, min: 0, description: "Control the upper limit of TxLogCbs involved in the participant to manage the maximum concurrency of  submiting logs in a transaction"}
+- {name: "_use_hash_rollup", type: "text", scope: "global", default: "AUTO", description: "policy of hash based rollup plan:AUTO: hash rollup plan is up to optimizer;FORCED: hash rollup plan is used by default;DISABLED: hash rollup plan is disabled;"}
+- {name: "_windowfunc_optimization_settings", type: "unsigned", scope: "global_and_session", default: 0, max: 9223372036854775807}
+- {name: "_with_subquery", type: "signed", scope: "global", default: 0, max: 2, min: 0, description: "WITH subquery transformation,0: optimizer,1: materialize,2: inline"}
+- {name: "activate_all_roles_on_login", type: "boolean", scope: "global", default: false}
+- {name: "auto_generate_certs", type: "boolean", scope: "global", default: true, access: "read_only"}
+- {name: "auto_increment_cache_size", type: "signed", scope: "global", default: 1000000, min: 1, max: 100000000}
+- {name: "auto_increment_increment", type: "unsigned", scope: "global_and_session", default: 1, min: 1, max: 65535}
+- {name: "auto_increment_offset", type: "unsigned", scope: "global_and_session", default: 1, min: 1, max: 65535}
+- {name: "autocommit", type: "boolean", scope: "global_and_session", default: true}
+- {name: "automatic_sp_privileges", type: "signed", scope: "global", default: 1}
+- {name: "back_log", type: "signed", scope: "global_and_session", default: 80, access: "read_only"}
+- {name: "basedir", type: "text", scope: "global", default: "/usr/local/mysql/", access: "read_only"}
+- {name: "bf_cache_miss_count_threshold", type: "signed", scope: "global", default: 100, min: 0, description: "bf cache miss count threshold, 0 means disable bf cache. Range:[0, )"}
+- {name: "big_tables", type: "boolean", scope: "global_and_session", default: false}
+- {name: "bind_address", type: "text", scope: "global", default: "*", access: "read_only"}
+- {name: "binlog_cache_size", type: "signed", scope: "global", default: 32768}
+- {name: "binlog_checksum", type: "text", scope: "global", default: "CRC32", access: "read_only"}
+- {name: "binlog_direct_non_transactional_updates", type: "signed", scope: "global_and_session", default: 0}
+- {name: "binlog_error_action", type: "enum", scope: "global", default: "ABORT_SERVER", choices: ["IGNORE_ERROR", "ABORT_SERVER"]}
+- {name: "binlog_format", type: "enum", scope: "global_and_session", default: "ROW", access: "read_only", choices: ["MIXED", "STATEMENT", "ROW"]}
+- {name: "binlog_group_commit_sync_delay", type: "signed", scope: "global", default: 0}
+- {name: "binlog_group_commit_sync_no_delay_count", type: "signed", scope: "global", default: 0}
+- {name: "binlog_gtid_simple_recovery", type: "signed", scope: "global_and_session", default: 1, access: "read_only"}
+- {name: "binlog_max_flush_queue_time", type: "signed", scope: "global", default: 0}
+- {name: "binlog_order_commits", type: "signed", scope: "global", default: 1}
+- {name: "binlog_row_image", type: "enum", scope: "global_and_session", default: "FULL", choices: ["MINIMAL", "NOBLOB", "FULL"]}
+- {name: "binlog_rows_query_log_events", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "binlog_stmt_cache_size", type: "signed", scope: "global", default: 32768}
+- {name: "binlog_transaction_dependency_history_size", type: "signed", scope: "global", default: 25000}
+- {name: "binlog_transaction_dependency_tracking", type: "enum", scope: "global", default: "COMMIT_ORDER", choices: ["COMMIT_ORDER", "WRITESET", "WRITESET_SESSION"]}
+- {name: "block_encryption_mode", type: "enum", scope: "global_and_session", default: "aes-128-ecb", choices: ["aes-128-ecb", "aes-192-ecb", "aes-256-ecb", "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "aes-128-cfb1", "aes-192-cfb1", "aes-256-cfb1", "aes-128-cfb8", "aes-192-cfb8", "aes-256-cfb8", "aes-128-cfb128", "aes-192-cfb128", "aes-256-cfb128", "aes-128-ofb", "aes-192-ofb", "aes-256-ofb", "sm4-ecb", "sm4-cbc", "sm4-cfb", "sm4-ofb"]}
+- {name: "bulk_insert_buffer_size", type: "signed", scope: "global_and_session", default: 8388608}
+- {name: "cardinality_estimation_model", type: "enum", scope: "global_and_session", default: "PARTIAL", choices: ["INDEPENDENT", "PARTIAL", "FULL"]}
+- {name: "character_set_client", type: "signed", scope: "global_and_session", default: 45}
+- {name: "character_set_connection", type: "signed", scope: "global_and_session", default: 45}
+- {name: "character_set_database", type: "signed", scope: "global_and_session", default: 45}
+- {name: "character_set_filesystem", type: "signed", scope: "global_and_session", default: 63}
+- {name: "character_set_results", type: "signed", scope: "global_and_session", default: 45, nullable: true}
+- {name: "character_set_server", type: "signed", scope: "global_and_session", default: 45}
+- {name: "character_set_system", type: "signed", scope: "global_and_session", default: 45, access: "read_only"}
+- {name: "character_sets_dir", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "check_proxy_users", type: "boolean", scope: "global", default: false}
+- {name: "clog_sync_time_warn_threshold", type: "duration", scope: "global", default: 100000, min: 1000, max: 10000000, description: "the time given to the commit log synchronization between a leader and its followers before a \\'warning\\' message is printed in the log file.  Range: [1ms,1000ms]"}
+- {name: "collation_connection", type: "signed", scope: "global_and_session", default: 45}
+- {name: "collation_database", type: "signed", scope: "global_and_session", default: 45}
+- {name: "collation_server", type: "signed", scope: "global_and_session", default: 45}
+- {name: "compaction_dag_cnt_limit", type: "signed", scope: "global", default: 50000, min: 10000, max: 500000, description: "the compaction dag count limit. Range: [10000,500000] in integer. default value is 50000"}
+- {name: "compaction_high_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of high priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
+- {name: "compaction_low_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of low priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
+- {name: "compaction_mid_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of middle priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
+- {name: "compaction_schedule_tablet_batch_cnt", type: "signed", scope: "global", default: 50000, min: 10000, max: 500000, description: "the batch size when scheduling tablet to execute compaction task. Range: [10000,500000] in integer. default value is 50000"}
+- {name: "completion_type", type: "enum", scope: "global_and_session", default: "NO_CHAIN", choices: ["NO_CHAIN", "CHAIN", "RELEASE"]}
+- {name: "concurrent_insert", type: "text", scope: "global_and_session", default: "AUTO"}
+- {name: "connect_timeout", type: "signed", scope: "global", default: 10, min: 2, max: 31536000}
+- {name: "core_file", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "cpu_count", type: "signed", scope: "global", default: 0, min: 0, description: "the number of CPU\\'s in the system. If this parameter is set to zero, the number will be set according to sysconf; otherwise, this parameter is used. Range: [0,+∞) in integer"}
+- {name: "cpu_quota_concurrency", type: "decimal", scope: "global", default: "10", min: "1", max: "20", description: "max allowed concurrency for 1 CPU quota. Range: [1,20]"}
+- {name: "cte_max_recursion_depth", type: "unsigned", scope: "global_and_session", default: 1000, max: 4294967295}
+- {name: "cursor_sharing", type: "enum", scope: "global_and_session", default: "FORCE", choices: ["FORCE", "EXACT"]}
+- {name: "data_dir", type: "text", scope: "global", default: "store", access: "startup_only", restart: true, description: "the directory for the data file"}
+- {name: "data_disk_usage_limit_percentage", type: "signed", scope: "global", default: 90, min: 50, max: 100, description: "the safe use percentage of data diskRange: [50,100] in integer"}
+- {name: "data_disk_write_limit_percentage", type: "signed", scope: "global", default: 0, max: 99, min: 0, description: "used to stop user write operations. When the user data disk reaches this watermark, SQL requests will report that the disk is full. The configuration should be greater than data_disk_usage_limit_percentage, with the recommended setting being: (1 - memstore_limit_size / data_disk_size) * 100%"}
+- {name: "datadir", type: "text", scope: "global", default: "/usr/local/mysql/data/", access: "read_only"}
+- {name: "datafile_disk_percentage", type: "signed", scope: "global", default: 0, max: 99, min: 0, description: "the percentage of disk space used by the data files. Range: [0,99] in integer"}
+- {name: "datafile_maxsize", type: "capacity", scope: "global", default: 1099511627776, max: 9223372036854775807, description: "the auto extend max size. Range: [0, +∞)"}
+- {name: "datafile_next", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "the auto extend step. 0 means using adaptive extend step size. Range: [0, +∞)"}
+- {name: "datafile_size", type: "capacity", scope: "global", default: 33554432, max: 9223372036854775807, description: "size of the data file. Range: [0, +∞)"}
+- {name: "date_format", type: "text", scope: "global_and_session", default: "%Y-%m-%d", access: "read_only"}
+- {name: "datetime_format", type: "text", scope: "global_and_session", default: "%Y-%m-%d %H:%i:%s", access: "read_only"}
+- {name: "ddl_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of ddl thread. Range: [0,100] in integer. Especially, 0 means default value"}
+- {name: "debug", type: "text", scope: "global_and_session", default: "d:t:i:o,/tmp/mysqld.trace"}
+- {name: "debug_sync", type: "text", scope: "session", default: ""}
+- {name: "debug_sync_timeout", type: "duration", scope: "global", default: 0, max: 9223372036854775807, description: "Enable the debug sync facility and optionally specify a default wait timeout in micro seconds. A zero value keeps the facility disabled, Range: [0, +∞]"}
+- {name: "default_authentication_plugin", type: "text", scope: "global_and_session", default: "mysql_native_password"}
+- {name: "default_collation_for_utf8mb4", type: "signed", scope: "global_and_session", default: 45}
+- {name: "default_compress_func", type: "text", scope: "global", default: "zstd", description: "default compress function name for create new table, values: none, zlib_1.0, zstd"}
+- {name: "default_password_lifetime", type: "unsigned", scope: "global", default: 0, max: 65535}
+- {name: "default_progressive_merge_num", type: "signed", scope: "global", default: 0, min: 0, description: "default progressive_merge_num for a newly created table. Range:[0,)"}
+- {name: "default_row_format", type: "text", scope: "global", default: "dynamic", description: "default row format in mysql mode"}
+- {name: "default_storage_engine", type: "text", scope: "global_and_session", default: "InnoDB"}
+- {name: "default_table_organization", type: "text", scope: "global", default: "INDEX", description: "The default_organization configuration option allows you to set the default table organization mode to either HEAP (unordered data storage) or INDEX (the data rows are held in an index defined on the primary key for the table) when creating new tables."}
+- {name: "default_tmp_storage_engine", type: "enum", scope: "global_and_session", default: "InnoDB", choices: ["InnoDB"]}
+- {name: "default_week_format", type: "signed", scope: "global_and_session", default: 0, max: 7, min: 0}
+- {name: "delay_key_write", type: "enum", scope: "global", default: "ON", choices: ["ON", "OFF", "ALL"]}
+- {name: "delayed_insert_limit", type: "unsigned", scope: "global", default: 100, min: 1, max: 18446744073709551615}
+- {name: "delayed_insert_timeout", type: "signed", scope: "global", default: 300, min: 1, max: 31536000}
+- {name: "delayed_queue_size", type: "unsigned", scope: "global", default: 1000, min: 1, max: 18446744073709551615}
+- {name: "disabled_storage_engines", type: "text", scope: "global_and_session", default: ""}
+- {name: "disconnect_on_expired_password", type: "boolean", scope: "global_and_session", default: true, access: "read_only"}
+- {name: "disk_io_thread_count", type: "signed", scope: "global", default: 1, restart: true, min: 1, max: 32, description: "Maximum number of PALF blocking I/O worker threads. The default value is 1. Explicit values must be even integers from 2 through 32. Changes take effect on restart"}
+- {name: "div_precision_increment", type: "signed", scope: "global_and_session", default: 4, max: 30, min: 0}
+- {name: "dtl_buffer_size", type: "capacity", scope: "global", default: 65536, min: 4096, max: 2097152, description: "to be removed"}
+- {name: "enable_async_syslog", type: "boolean", scope: "global", default: true, description: "specifies whether use async log for observer.log, elec.log and rs.log"}
+- {name: "enable_lock_priority", type: "boolean", scope: "global", default: false, description: "specifies whether to enable lock priority, which, when activated, gives certain DDL operations the highest table lock precedence."}
+- {name: "enable_major_freeze", type: "boolean", scope: "global", default: true, description: "specifies whether major_freeze function is turned on. Value:  True:turned on;  False: turned off"}
+- {name: "enable_monotonic_weak_read", type: "boolean", scope: "global", default: false, description: "specifies observer supportting atomicity and monotonic order read"}
+- {name: "enable_optimizer_rowgoal", type: "enum", scope: "global_and_session", default: "AUTO", choices: ["OFF", "AUTO", "ON"]}
+- {name: "enable_perf_event", type: "boolean", scope: "global", default: true, description: "specifies whether to enable perf event feature. The default value is True."}
+- {name: "enable_record_trace_id", type: "boolean", scope: "global", default: false, description: "specifies whether record app trace id is turned on."}
+- {name: "enable_record_trace_log", type: "boolean", scope: "global", default: true, description: "specifies whether to always record the trace log. The default value is True."}
+- {name: "enable_rich_error_msg", type: "boolean", scope: "global", default: false, description: "specifies whether add ip:port, time and trace id to user error message. The default value is FALSE."}
+- {name: "enable_rpc_service", type: "boolean", scope: "global", default: false, description: "specifies whether the standby gRPC service is enabled. Enabling takes effect dynamically; disabling takes effect after restart. Value: True: enabled False: disabled"}
+- {name: "enable_rpc_tls", type: "boolean", scope: "global", default: false, restart: true, description: "specifies whether mutual TLS (mTLS) is enabled for inter-node RPC communication. When True, certificates must exist in the wallet directory. Value: True: enabled False: disabled"}
+- {name: "enable_sql_operator_dump", type: "boolean", scope: "global", default: true, description: "specifies whether sql operators (sort/hash join/material/window function/interm result/...) allowed to write to disk"}
+- {name: "enable_sys_table_ddl", type: "boolean", scope: "global", default: false, description: "specifies whether a \\'system\\' table is allowed be to created manually. Value: True: allowed; False: not allowed"}
+- {name: "enable_tcp_keepalive", type: "boolean", scope: "global", default: true, description: "enable TCP keepalive for the TCP connection of sql protocol. Take effect for new established connections."}
+- {name: "enforce_gtid_consistency", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON", "WARN"]}
+- {name: "eq_range_index_dive_limit", type: "signed", scope: "global_and_session", default: 200, max: 4294967295, min: 0}
+- {name: "error_count", type: "unsigned", scope: "session", default: 0}
+- {name: "error_on_overlap_time", type: "boolean", scope: "global_and_session", default: false}
+- {name: "expire_logs_days", type: "signed", scope: "global", default: 0}
+- {name: "explicit_defaults_for_timestamp", type: "boolean", scope: "global_and_session", default: true}
+- {name: "external_user", type: "text", scope: "session", default: "", access: "read_only", nullable: true}
+- {name: "flush", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "flush_time", type: "signed", scope: "global", default: 0, max: 31536000, min: 0}
+- {name: "foreign_key_checks", type: "boolean", scope: "global_and_session", default: true}
+- {name: "freeze_trigger_percentage", type: "signed", scope: "global", default: 20, min: 1, max: 99, description: "the threshold of the size of the mem store when freeze will be triggered. Rang:(0,100)"}
+- {name: "ft_stopword_file", type: "text", scope: "global", default: "built-in"}
+- {name: "general_log", type: "boolean", scope: "global_and_session", default: false}
+- {name: "group_concat_max_len", type: "unsigned", scope: "global_and_session", default: 1024, min: 4, max: 18446744073709551615}
+- {name: "group_replication_allow_local_disjoint_gtids_join", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_allow_local_lower_version_join", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_auto_increment_increment", type: "signed", scope: "global", default: 7, min: 1, max: 65535}
+- {name: "group_replication_bootstrap_group", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_components_stop_timeout", type: "signed", scope: "global", default: 31536000, min: 2, max: 31536000}
+- {name: "group_replication_compression_threshold", type: "signed", scope: "global", default: 1000000, max: 4294967295, min: 0}
+- {name: "group_replication_enforce_update_everywhere_checks", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_exit_state_action", type: "enum", scope: "global", default: "READ_ONLY", choices: ["ABORT_SERVER", "READ_ONLY"]}
+- {name: "group_replication_flow_control_applier_threshold", type: "signed", scope: "global", default: 25000, max: 2147483647, min: 0}
+- {name: "group_replication_flow_control_certifier_threshold", type: "signed", scope: "global", default: 25000, max: 2147483647, min: 0}
+- {name: "group_replication_flow_control_mode", type: "enum", scope: "global", default: "QUOTA", choices: ["DISABLED", "QUOTA"]}
+- {name: "group_replication_force_members", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_group_name", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_group_seeds", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_gtid_assignment_block_size", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_ip_whitelist", type: "text", scope: "global_and_session", default: "AUTOMATIC"}
+- {name: "group_replication_local_address", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_member_weight", type: "signed", scope: "global", default: 50, max: 100, min: 0}
+- {name: "group_replication_poll_spin_loops", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "group_replication_recovery_complete_at", type: "enum", scope: "global", default: "TRANSACTIONS_APPLIED", choices: ["TRANSACTIONS_CERTIFIED", "TRANSACTIONS_APPLIED"]}
+- {name: "group_replication_recovery_reconnect_interval", type: "signed", scope: "global", default: 60, max: 31536000, min: 0}
+- {name: "group_replication_recovery_retry_count", type: "signed", scope: "global", default: 10, max: 31536000, min: 0}
+- {name: "group_replication_recovery_ssl_ca", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_capath", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_cert", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_cipher", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_crl", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_crlpath", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_key", type: "text", scope: "global_and_session", default: ""}
+- {name: "group_replication_recovery_ssl_verify_server_cert", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_recovery_use_ssl", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_single_primary_mode", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_ssl_mode", type: "enum", scope: "global", default: "DISABLED", choices: ["DISABLED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"]}
+- {name: "group_replication_start_on_boot", type: "boolean", scope: "global", default: false}
+- {name: "group_replication_transaction_size_limit", type: "signed", scope: "global", default: 0, max: 2147483647, min: 0}
+- {name: "group_replication_unreachable_majority_timeout", type: "signed", scope: "global", default: 0, max: 31536000, min: 0}
+- {name: "gtid_executed", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "gtid_executed_compression_period", type: "signed", scope: "global", default: 1000, max: 4294967295, min: 0}
+- {name: "gtid_mode", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "OFF_PERMISSIVE", "ON_PERMISSIVE", "ON"]}
+- {name: "gtid_next", type: "enum", scope: "session", default: "AUTOMATIC", choices: ["AUTOMATIC", "ANONYMOUS"]}
+- {name: "gtid_owned", type: "text", scope: "global_and_session", default: "", access: "read_only"}
+- {name: "gtid_purged", type: "text", scope: "global", default: ""}
+- {name: "have_compress", type: "boolean", scope: "global_and_session", default: true, access: "read_only"}
+- {name: "have_crypt", type: "text", scope: "session", default: "YES", access: "read_only"}
+- {name: "have_openssl", type: "text", scope: "global_and_session", default: "YES"}
+- {name: "have_profiling", type: "text", scope: "global_and_session", default: "NO"}
+- {name: "have_query_cache", type: "text", scope: "global", default: "NO", access: "read_only"}
+- {name: "have_ssl", type: "text", scope: "global_and_session", default: "YES"}
+- {name: "have_statement_timeout", type: "boolean", scope: "global_and_session", default: true, access: "read_only"}
+- {name: "have_symlink", type: "enum", scope: "global", default: "YES", access: "read_only", choices: ["NO", "YES"]}
+- {name: "host_cache_size", type: "signed", scope: "global", default: 279}
+- {name: "hostname", type: "text", scope: "global_and_session", default: ""}
+- {name: "identity", type: "unsigned", scope: "session", default: 0, max: 18446744073709551615}
+- {name: "ignore_builtin_innodb", type: "enum", scope: "global", default: "NO", access: "read_only", choices: ["NO", "YES"]}
+- {name: "ignore_db_dirs", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "information_schema_stats_expiry", type: "unsigned", scope: "global_and_session", default: 86400, max: 31536000}
+- {name: "init_connect", type: "text", scope: "global", default: ""}
+- {name: "init_file", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "init_slave", type: "text", scope: "global", default: "null"}
+- {name: "innodb_adaptive_flushing", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_adaptive_flushing_lwm", type: "signed", scope: "global", default: 10, max: 70, min: 0}
+- {name: "innodb_adaptive_hash_index", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_adaptive_hash_index_parts", type: "signed", scope: "global", default: 8, min: 1, max: 512}
+- {name: "innodb_adaptive_max_sleep_delay", type: "signed", scope: "global", default: 150000, max: 1000000, min: 0}
+- {name: "innodb_api_bk_commit_interval", type: "signed", scope: "global", default: 5, min: 1, max: 1073741824}
+- {name: "innodb_api_disable_rowlock", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "innodb_api_enable_binlog", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "innodb_api_trx_level", type: "signed", scope: "global", default: 0, max: 3, min: 0}
+- {name: "innodb_autoextend_increment", type: "signed", scope: "global", default: 64, min: 1, max: 1000}
+- {name: "innodb_autoinc_lock_mode", type: "signed", scope: "global", default: 1, access: "read_only", max: 2, min: 0}
+- {name: "innodb_background_drop_list_empty", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_chunk_size", type: "signed", scope: "global", default: 134217728, access: "read_only", min: 1048576}
+- {name: "innodb_buffer_pool_dump_at_shutdown", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_dump_now", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_dump_pct", type: "signed", scope: "global", default: 25, min: 1, max: 100}
+- {name: "innodb_buffer_pool_filename", type: "text", scope: "global", default: "ib_buffer_pool"}
+- {name: "innodb_buffer_pool_instances", type: "signed", scope: "global", default: 8, access: "read_only", min: 1, max: 64}
+- {name: "innodb_buffer_pool_load_abort", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_load_at_startup", type: "enum", scope: "global", default: "ON", access: "read_only", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_load_now", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_buffer_pool_size", type: "unsigned", scope: "global", default: 134217728, min: 5242880, max: 18446744073709551615}
+- {name: "innodb_change_buffer_max_size", type: "signed", scope: "global", default: 25, max: 50, min: 0}
+- {name: "innodb_change_buffering", type: "enum", scope: "global", default: "all", choices: ["none", "inserts", "deletes", "changes", "purges", "all"]}
+- {name: "innodb_change_buffering_debug", type: "signed", scope: "global", default: 0, max: 2, min: 0}
+- {name: "innodb_checksum_algorithm", type: "enum", scope: "global", default: "crc32", choices: ["crc32", "strict_crc32", "innodb", "strict_innodb", "none", "strict_none"]}
+- {name: "innodb_checksums", type: "enum", scope: "global", default: "ON", access: "read_only", choices: ["OFF", "ON"]}
+- {name: "innodb_cmp_per_index_enabled", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_commit_concurrency", type: "signed", scope: "global", default: 0, max: 100, min: 0}
+- {name: "innodb_compression_failure_threshold_pct", type: "signed", scope: "global", default: 5, max: 100, min: 0}
+- {name: "innodb_compression_level", type: "signed", scope: "global", default: 6, max: 9, min: 0}
+- {name: "innodb_compression_pad_pct_max", type: "signed", scope: "global", default: 50, max: 75, min: 0}
+- {name: "innodb_concurrency_tickets", type: "signed", scope: "global", default: 5000, min: 1, max: 4294967295}
+- {name: "innodb_data_file_path", type: "text", scope: "global", default: "ibdata1:12M:autoextend"}
+- {name: "innodb_data_home_dir", type: "text", scope: "global", default: ""}
+- {name: "innodb_deadlock_detect", type: "signed", scope: "global", default: 1}
+- {name: "innodb_default_row_format", type: "enum", scope: "global", default: "DYNAMIC", choices: ["REDUNDANT", "COMPACT", "DYNAMIC"]}
+- {name: "innodb_disable_resize_buffer_pool_debug", type: "boolean", scope: "global", default: true}
+- {name: "innodb_disable_sort_file_cache", type: "enum", scope: "global", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "innodb_doublewrite", type: "enum", scope: "global", default: "ON", access: "read_only", choices: ["OFF", "ON"]}
+- {name: "innodb_fast_shutdown", type: "signed", scope: "global", default: 1}
+- {name: "innodb_fil_make_page_dirty_debug", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "innodb_file_format", type: "enum", scope: "global", default: "Barracuda", choices: ["Antelope", "Barracuda"]}
+- {name: "innodb_file_format_check", type: "enum", scope: "global", default: "ON", access: "read_only", choices: ["OFF", "ON"]}
+- {name: "innodb_file_format_max", type: "enum", scope: "global", default: "Barracuda", choices: ["Antelope", "Barracuda"]}
+- {name: "innodb_file_per_table", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_fill_factor", type: "signed", scope: "global", default: 100, min: 10, max: 100}
+- {name: "innodb_flush_log_at_timeout", type: "signed", scope: "global", default: 1}
+- {name: "innodb_flush_log_at_trx_commit", type: "signed", scope: "global", default: 1}
+- {name: "innodb_flush_method", type: "enum", scope: "global", default: "null", access: "read_only", choices: ["null", "fsync", "O_DSYNC", "littlesync", "nosync", "O_DIRECT", "O_DIRECT_NO_FSYNC"]}
+- {name: "innodb_flush_neighbors", type: "enum", scope: "global", default: "1", choices: ["0", "1", "2"]}
+- {name: "innodb_flush_sync", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_flushing_avg_loops", type: "signed", scope: "global", default: 30, min: 1, max: 1000}
+- {name: "innodb_force_load_corrupted", type: "enum", scope: "global", default: "OFF", access: "read_only", choices: ["OFF", "ON"]}
+- {name: "innodb_force_recovery", type: "signed", scope: "global", default: 0, max: 6, min: 0}
+- {name: "innodb_ft_cache_size", type: "signed", scope: "global", default: 8000000, min: 1600000, max: 80000000}
+- {name: "innodb_ft_enable_diag_print", type: "boolean", scope: "global", default: false}
+- {name: "innodb_ft_num_word_optimize", type: "signed", scope: "global", default: 2000, min: 1000, max: 10000}
+- {name: "innodb_ft_result_cache_limit", type: "unsigned", scope: "global", default: 2000000000, min: 1000000, max: 4294967295}
+- {name: "innodb_ft_server_stopword_table", type: "text", scope: "global", default: ""}
+- {name: "innodb_ft_sort_pll_degree", type: "signed", scope: "global", default: 2, min: 1, max: 16}
+- {name: "innodb_ft_total_cache_size", type: "signed", scope: "global", default: 640000000, min: 32000000, max: 1600000000}
+- {name: "innodb_io_capacity", type: "signed", scope: "global", default: 200}
+- {name: "innodb_io_capacity_max", type: "signed", scope: "global", default: 2000}
+- {name: "innodb_large_prefix", type: "enum", scope: "global", default: "ON", choices: ["ON", "OFF"]}
+- {name: "innodb_limit_optimistic_insert_debug", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "innodb_lock_wait_timeout", type: "signed", scope: "global_and_session", default: 50}
+- {name: "innodb_locks_unsafe_for_binlog", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "innodb_log_buffer_size", type: "signed", scope: "global_and_session", default: 16777216, access: "read_only"}
+- {name: "innodb_log_checkpoint_now", type: "boolean", scope: "global", default: false}
+- {name: "innodb_log_checksums", type: "signed", scope: "global", default: 1}
+- {name: "innodb_log_compressed_pages", type: "signed", scope: "global", default: 1}
+- {name: "innodb_log_file_size", type: "signed", scope: "global_and_session", default: 50331648, access: "read_only"}
+- {name: "innodb_log_files_in_group", type: "signed", scope: "global_and_session", default: 2, access: "read_only"}
+- {name: "innodb_log_group_home_dir", type: "text", scope: "global", default: "./", access: "read_only"}
+- {name: "innodb_log_write_ahead_size", type: "signed", scope: "global", default: 8192}
+- {name: "innodb_lru_scan_depth", type: "unsigned", scope: "global", default: 1024, min: 100, max: 18446744073709551615}
+- {name: "innodb_max_dirty_pages_pct", type: "decimal", scope: "global", default: "75", min: "0", max: "99.999"}
+- {name: "innodb_max_dirty_pages_pct_lwm", type: "decimal", scope: "global", default: "0", min: "0", max: "99.999"}
+- {name: "innodb_max_purge_lag", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "innodb_max_purge_lag_delay", type: "signed", scope: "global", default: 0, max: 10000000, min: 0}
+- {name: "innodb_max_undo_log_size", type: "signed", scope: "global", default: 1073741824}
+- {name: "innodb_merge_threshold_set_all_debug", type: "signed", scope: "global", default: 50, min: 1, max: 50}
+- {name: "innodb_monitor_disable", type: "text", scope: "global", default: ""}
+- {name: "innodb_monitor_enable", type: "text", scope: "global", default: ""}
+- {name: "innodb_monitor_reset", type: "text", scope: "global", default: ""}
+- {name: "innodb_monitor_reset_all", type: "text", scope: "global", default: ""}
+- {name: "innodb_old_blocks_pct", type: "signed", scope: "global", default: 37}
+- {name: "innodb_old_blocks_time", type: "signed", scope: "global", default: 1000}
+- {name: "innodb_online_alter_log_max_size", type: "signed", scope: "global", default: 134217728}
+- {name: "innodb_open_files", type: "signed", scope: "global_and_session", default: 2000, access: "read_only"}
+- {name: "innodb_optimize_fulltext_only", type: "boolean", scope: "global", default: false}
+- {name: "innodb_page_cleaners", type: "signed", scope: "global_and_session", default: 1, access: "read_only"}
+- {name: "innodb_page_size", type: "enum", scope: "global", default: "16384", access: "read_only", choices: ["4096", "8192", "16384", "32768", "65536"]}
+- {name: "innodb_print_all_deadlocks", type: "signed", scope: "global", default: 0}
+- {name: "innodb_purge_batch_size", type: "signed", scope: "global", default: 300}
+- {name: "innodb_purge_rseg_truncate_frequency", type: "signed", scope: "global", default: 128}
+- {name: "innodb_purge_threads", type: "signed", scope: "global_and_session", default: 4, access: "read_only"}
+- {name: "innodb_random_read_ahead", type: "boolean", scope: "global", default: false}
+- {name: "innodb_read_ahead_threshold", type: "signed", scope: "global", default: 56}
+- {name: "innodb_read_io_threads", type: "signed", scope: "global_and_session", default: 4, access: "read_only"}
+- {name: "innodb_read_only", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "innodb_replication_delay", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "innodb_rollback_on_timeout", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "innodb_rollback_segments", type: "signed", scope: "global", default: 128}
+- {name: "innodb_saved_page_number_debug", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "innodb_sort_buffer_size", type: "signed", scope: "global", default: 1048576, access: "read_only", min: 65536, max: 67108864}
+- {name: "innodb_spin_wait_delay", type: "signed", scope: "global", default: 6}
+- {name: "innodb_stats_auto_recalc", type: "boolean", scope: "global", default: true, access: "read_only"}
+- {name: "innodb_stats_include_delete_marked", type: "boolean", scope: "global", default: false}
+- {name: "innodb_stats_method", type: "enum", scope: "global", default: "nulls_equal", choices: ["nulls_equal", "nulls_unequal", "nulls_ignored"]}
+- {name: "innodb_stats_on_metadata", type: "boolean", scope: "global", default: false}
+- {name: "innodb_stats_persistent", type: "enum", scope: "global", default: "ON", choices: ["OFF", "ON"]}
+- {name: "innodb_stats_persistent_sample_pages", type: "unsigned", scope: "global", default: 20, min: 1, max: 18446744073709551615}
+- {name: "innodb_stats_sample_pages", type: "unsigned", scope: "global", default: 8, min: 1, max: 18446744073709551615}
+- {name: "innodb_stats_transient_sample_pages", type: "unsigned", scope: "global", default: 8, min: 1, max: 18446744073709551615}
+- {name: "innodb_status_output", type: "boolean", scope: "global", default: false}
+- {name: "innodb_status_output_locks", type: "boolean", scope: "global", default: false}
+- {name: "innodb_strict_mode", type: "boolean", scope: "global_and_session", default: true}
+- {name: "innodb_sync_array_size", type: "signed", scope: "global_and_session", default: 1, access: "read_only"}
+- {name: "innodb_sync_debug", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "innodb_sync_spin_loops", type: "signed", scope: "global", default: 30}
+- {name: "innodb_table_locks", type: "signed", scope: "global_and_session", default: 1}
+- {name: "innodb_temp_data_file_path", type: "text", scope: "global", default: "ibtmp1:12M:autoextend"}
+- {name: "innodb_thread_concurrency", type: "signed", scope: "global", default: 0}
+- {name: "innodb_thread_sleep_delay", type: "signed", scope: "global", default: 10000}
+- {name: "innodb_tmpdir", type: "text", scope: "global_and_session", default: ""}
+- {name: "innodb_trx_purge_view_update_only_debug", type: "boolean", scope: "global", default: false}
+- {name: "innodb_trx_rseg_n_slots_debug", type: "signed", scope: "global", default: 0, max: 1024, min: 0}
+- {name: "innodb_undo_directory", type: "text", scope: "global", default: "./", access: "read_only"}
+- {name: "innodb_undo_log_truncate", type: "signed", scope: "global", default: 0}
+- {name: "innodb_undo_logs", type: "signed", scope: "global", default: 128}
+- {name: "innodb_undo_tablespaces", type: "signed", scope: "global_and_session", default: 0, access: "read_only"}
+- {name: "innodb_use_native_aio", type: "signed", scope: "global_and_session", default: 1, access: "read_only"}
+- {name: "innodb_version", type: "enum", scope: "global", default: "5.7.38", access: "read_only", choices: ["5.7.38"]}
+- {name: "innodb_write_io_threads", type: "signed", scope: "global_and_session", default: 4, access: "read_only"}
+- {name: "insert_id", type: "signed", scope: "session", default: 0}
+- {name: "interactive_timeout", type: "signed", scope: "global_and_session", default: 28800, min: 1, max: 31536000}
+- {name: "internal_sql_execute_timeout", type: "duration", scope: "global", default: 30000000, min: 1000, max: 3600000000, description: "the number of microseconds an internal DML request is permitted to execute before it is terminated. Range: [1000us, 1h]"}
+- {name: "internal_tmp_disk_storage_engine", type: "enum", scope: "global", default: "INNODB", choices: ["MYISAM", "INNODB"]}
+- {name: "is_result_accurate", type: "boolean", scope: "session", default: true}
+- {name: "join_buffer_size", type: "signed", scope: "global_and_session", default: 262144}
+- {name: "json_document_max_depth", type: "signed", scope: "global", default: 100, min: 100, max: 1024, description: "maximum nesting depth allowed in a JSON document"}
+- {name: "keep_files_on_create", type: "boolean", scope: "global_and_session", default: false}
+- {name: "key_buffer_size", type: "signed", scope: "global", default: 8388608, max: 4294967295, min: 0}
+- {name: "key_cache_age_threshold", type: "unsigned", scope: "global", default: 300, min: 100, max: 18446744073709551516}
+- {name: "key_cache_block_size", type: "signed", scope: "global", default: 1024, min: 512, max: 16384}
+- {name: "key_cache_division_limit", type: "signed", scope: "global", default: 100, min: 1, max: 100}
+- {name: "kvcache_memory_limit", type: "capacity", scope: "global", default: 0, max: 1099511627776, description: "the maximum memory used by KV cache. 0 derives the limit from memory_budget. The automatic value is min(1T, 40% of memory_budget). A dynamic increase cannot exceed the capacity reserved at startup. Range: [0M,1T]."}
+- {name: "language", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "large_files_support", type: "signed", scope: "global_and_session", default: 1, access: "read_only"}
+- {name: "last_insert_id", type: "unsigned", scope: "session", default: 0}
+- {name: "lc_messages", type: "text", scope: "global_and_session", default: "en_US"}
+- {name: "lc_messages_dir", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "lc_time_names", type: "text", scope: "global_and_session", default: "en_US"}
+- {name: "license", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "listen_address", type: "address", scope: "global", default: "127.0.0.1", restart: true}
+- {name: "lob_enable_block_cache_threshold", type: "capacity", scope: "global", default: 262144, max: 536870912, description: "For outrow-stored LOBs, if the length is less than or equal to that threshold, they can be admitted into the block cache to speed up the next query."}
+- {name: "local_infile", type: "boolean", scope: "global_and_session", default: true}
+- {name: "lock_wait_timeout", type: "signed", scope: "global_and_session", default: 31536000, min: 1, max: 31536000}
+- {name: "locked_in_memory", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "log_bin", type: "boolean", scope: "global", default: true, access: "read_only"}
+- {name: "log_bin_basename", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "log_bin_index", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "log_bin_trust_function_creators", type: "signed", scope: "global", default: 0}
+- {name: "log_bin_use_v1_row_events", type: "signed", scope: "global", default: 0}
+- {name: "log_builtin_as_identified_by_password", type: "signed", scope: "global", default: 0}
+- {name: "log_disk_percentage", type: "signed", scope: "global", default: 0, max: 99, min: 0, description: "percentage of disk space used to derive the soft log_disk_size target. Range: [0,99] in integer; only effective when log_disk_size is 0; when log_disk_percentage is 0: a) if data and log share a disk, defaults to 30; b) if data and log use different disks, defaults to 90"}
+- {name: "log_disk_size", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "soft target for log disk usage, used to drive checkpoint and recycling without limiting writes. Range: [0, +∞)"}
+- {name: "log_error", type: "text", scope: "global", default: "./obrd.16c.vd3-s2h6-n3.err", access: "read_only"}
+- {name: "log_error_verbosity", type: "signed", scope: "global", default: 3}
+- {name: "log_output", type: "text", scope: "global", default: "FILE"}
+- {name: "log_queries_not_using_indexes", type: "boolean", scope: "global", default: false}
+- {name: "log_restore_source", type: "text", scope: "global", default: "", description: "standby log source in ip:rpc_port form"}
+- {name: "log_row_value_options", type: "text", scope: "global_and_session", default: ""}
+- {name: "log_slave_updates", type: "boolean", scope: "global_and_session", default: false}
+- {name: "log_slow_admin_statements", type: "boolean", scope: "global", default: false}
+- {name: "log_slow_slave_statements", type: "boolean", scope: "global", default: false}
+- {name: "log_statements_unsafe_for_binlog", type: "signed", scope: "global", default: 1}
+- {name: "log_syslog", type: "boolean", scope: "global", default: false}
+- {name: "log_syslog_facility", type: "text", scope: "global", default: "daemon"}
+- {name: "log_syslog_include_pid", type: "signed", scope: "global", default: 1}
+- {name: "log_syslog_tag", type: "text", scope: "global", default: "null"}
+- {name: "log_throttle_queries_not_using_indexes", type: "signed", scope: "global", default: 0}
+- {name: "log_timestamps", type: "enum", scope: "global", default: "UTC", choices: ["UTC", "SYSTEM"]}
+- {name: "log_warnings", type: "signed", scope: "global", default: 2}
+- {name: "long_query_time", type: "decimal", scope: "global_and_session", default: "10", min: "0"}
+- {name: "low_priority_updates", type: "boolean", scope: "global_and_session", default: false}
+- {name: "lower_case_file_system", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "lower_case_table_names", type: "signed", scope: "global", default: 1, access: "read_only", max: 2, min: 0}
+- {name: "maintenance_interval_ms", type: "unsigned", scope: "global", default: 1000, min: 1, max: 86400000}
+- {name: "major_compact_trigger", type: "signed", scope: "global", default: 0, max: 65535, min: 0, description: "specifies how many minor freeze should be triggered between two major freeze, Range: [0,65535] in integer"}
+- {name: "major_freeze_duty_time", type: "text", scope: "global", default: "02:00", description: "the start time of system daily merge procedure. Range: [00:00, 24:00)"}
+- {name: "master_info_repository", type: "text", scope: "global_and_session", default: "FILE"}
+- {name: "master_verify_checksum", type: "boolean", scope: "global", default: false}
+- {name: "max_allowed_packet", type: "signed", scope: "global_and_session", default: 16777216, access: "session_read_only", min: 1024, max: 1073741824}
+- {name: "max_binlog_cache_size", type: "unsigned", scope: "global", default: 18446744073709500416}
+- {name: "max_binlog_size", type: "signed", scope: "global", default: 1073741824}
+- {name: "max_binlog_stmt_cache_size", type: "unsigned", scope: "global", default: 18446744073709500416}
+- {name: "max_connect_errors", type: "unsigned", scope: "global", default: 100, min: 1, max: 18446744073709551615}
+- {name: "max_connections", type: "unsigned", scope: "global", default: 2147483647, min: 1, max: 2147483647}
+- {name: "max_delayed_threads", type: "signed", scope: "global_and_session", default: 20}
+- {name: "max_digest_length", type: "signed", scope: "global", default: 1024, access: "read_only"}
+- {name: "max_error_count", type: "signed", scope: "global_and_session", default: 64, max: 65535, min: 0}
+- {name: "max_execution_time", type: "signed", scope: "global_and_session", default: 0}
+- {name: "max_heap_table_size", type: "signed", scope: "global_and_session", default: 16777216}
+- {name: "max_insert_delayed_threads", type: "signed", scope: "global_and_session", default: 0, min: 20, max: 16384}
+- {name: "max_join_size", type: "unsigned", scope: "global_and_session", default: 18446744073709547520}
+- {name: "max_length_for_sort_data", type: "signed", scope: "global_and_session", default: 1024}
+- {name: "max_partition_num", type: "signed", scope: "global", default: 8192, min: 8192, max: 65536, description: "set max partition num in mysql mode"}
+- {name: "max_prepared_stmt_count", type: "signed", scope: "global", default: 16382}
+- {name: "max_relay_log_size", type: "signed", scope: "global", default: 0}
+- {name: "max_seeks_for_key", type: "unsigned", scope: "global_and_session", default: 18446744073709551615, min: 1, max: 18446744073709551615}
+- {name: "max_sort_length", type: "signed", scope: "global_and_session", default: 1024}
+- {name: "max_sp_recursion_depth", type: "signed", scope: "global_and_session", default: 0, max: 255, min: 0}
+- {name: "max_stale_time_for_weak_consistency", type: "duration", scope: "global", default: 5000000, min: 5000000, max: 9223372036854775807, description: "the max data stale time that cluster weak read version behind current timestamp,no smaller than weak_read_version_refresh_interval, range: [5s, +∞)"}
+- {name: "max_string_print_length", type: "signed", scope: "global", default: 500, min: 0, description: "truncate very long string when printing to log file. Range:[0,]"}
+- {name: "max_syslog_file_count", type: "signed", scope: "global", default: 2, min: 0, description: "specifies the maximum number of the log files that can co-exist before the log file recycling kicks in. Each log file can occupy at most 256MB disk space. When this value is set to 0, no log file will be removed. Range: [0, +∞) in integer"}
+- {name: "max_tmp_tables", type: "signed", scope: "global", default: 32}
+- {name: "max_user_connections", type: "unsigned", scope: "global_and_session", default: 0, access: "session_read_only", max: 4294967295}
+- {name: "max_write_lock_count", type: "unsigned", scope: "global", default: 18446744073709500416}
+- {name: "mecab_rc_file", type: "text", scope: "global", default: ""}
+- {name: "memory_budget", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "the logical memory budget used to size caches and buffers. 0 targets 80% of cgroup or physical memory while reserving at least 1G for the system when possible. The minimum automatic value is 1G. Range: 0, [1G,)."}
+- {name: "memstore_memory_limit", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "the maximum memory used by Memstore. 0 derives the limit from memory_budget. The automatic value is 50% of memory_budget. Range: [0M,)."}
+- {name: "merger_check_interval", type: "duration", scope: "global", default: 600000000, min: 10000000, max: 3600000000, description: "the time interval between the schedules of the task that checks on the progress of MERGE. Range: [10s, 60m]"}
+- {name: "metadata_locks_cache_size", type: "signed", scope: "global", default: 1024, min: 1, max: 1048576}
+- {name: "metadata_locks_hash_instances", type: "signed", scope: "global", default: 8, min: 1, max: 1024}
+- {name: "micro_block_merge_verify_level", type: "signed", scope: "global", default: 2, max: 3, min: 0, description: "specify what kind of verification should be done when merging micro block. 0 : no verification will be done 1 : verify encoding algorithm, encoded micro block will be read to ensure data is correct 2 : verify encoding and compression algorithm, besides encoding verification, compressed block will be decompressed to ensure data is correct3 : verify encoding, compression algorithm and lost write protect"}
+- {name: "min_examined_row_limit", type: "signed", scope: "global_and_session", default: 0}
+- {name: "minor_compact_trigger", type: "signed", scope: "global", default: 2, max: 16, min: 0, description: "minor_compact_trigger, Range: [0,16] in integer"}
+- {name: "model_max_retries", type: "signed", scope: "global", default: 2, min: 1, description: "Used to control the retry times after a failed model interaction. Especially, the default value is 2"}
+- {name: "model_request_timeout", type: "duration", scope: "global", default: 60000000, min: 1000000, max: 9223372036854775807, description: "Used to control the HTTP timeout for accessing the  model. Especially, the default value is 60s."}
+- {name: "multi_range_count", type: "signed", scope: "global_and_session", default: 256}
+- {name: "myisam_data_pointer_size", type: "signed", scope: "global", default: 6}
+- {name: "myisam_max_sort_file_size", type: "signed", scope: "global", default: 9223372036853720064}
+- {name: "myisam_mmap_size", type: "unsigned", scope: "global", default: 18446744073709551615, access: "read_only", min: 7, max: 18446744073709551615}
+- {name: "myisam_repair_threads", type: "signed", scope: "global_and_session", default: 1}
+- {name: "myisam_sort_buffer_size", type: "signed", scope: "global_and_session", default: 8388608}
+- {name: "myisam_stats_method", type: "enum", scope: "global_and_session", default: "nulls_unequal", choices: ["nulls_unequal", "nulls_equal", "nulls_ignored"]}
+- {name: "myisam_use_mmap", type: "boolean", scope: "global", default: false}
+- {name: "mysql_firewall_mode", type: "boolean", scope: "global", default: false}
+- {name: "mysql_firewall_trace", type: "boolean", scope: "global", default: false}
+- {name: "mysql_native_password_proxy_users", type: "boolean", scope: "global", default: false}
+- {name: "mysql_port", type: "unsigned", scope: "global", default: 2881, min: 1, max: 65535, restart: true, description: "port number for mysql connection. Range: (1024, 65536) in integer"}
+- {name: "mysql_port_mode", type: "text", scope: "global", default: "specified", description: "port mode for mysql connection: specified, random, or disabled"}
+- {name: "mysqlx_bind_address", type: "text", scope: "global", default: "*", access: "read_only"}
+- {name: "mysqlx_connect_timeout", type: "signed", scope: "global", default: 30}
+- {name: "mysqlx_idle_worker_thread_timeout", type: "signed", scope: "global", default: 60}
+- {name: "mysqlx_max_allowed_packet", type: "signed", scope: "global", default: 67108864}
+- {name: "mysqlx_max_connections", type: "signed", scope: "global", default: 100}
+- {name: "mysqlx_min_worker_threads", type: "signed", scope: "global", default: 2}
+- {name: "mysqlx_port", type: "signed", scope: "global", default: 33060, access: "read_only"}
+- {name: "mysqlx_port_open_timeout", type: "signed", scope: "global", default: 0, access: "read_only"}
+- {name: "mysqlx_socket", type: "text", scope: "global", default: "/tmp/mysqlx.sock", access: "read_only"}
+- {name: "mysqlx_ssl_ca", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_capath", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_cert", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_cipher", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_crl", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_crlpath", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "mysqlx_ssl_key", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "named_pipe", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "named_pipe_full_access_group", type: "text", scope: "global", default: "empty string", access: "read_only"}
+- {name: "ncharacter_set_connection", type: "signed", scope: "session", default: 0, nullable: true}
+- {name: "ndb_allow_copying_alter_table", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_autoincrement_prefetch_sz", type: "signed", scope: "global_and_session", default: 1}
+- {name: "ndb_batch_size", type: "signed", scope: "global_and_session", default: 32768, access: "read_only"}
+- {name: "ndb_blob_read_batch_bytes", type: "signed", scope: "global_and_session", default: 65536}
+- {name: "ndb_blob_write_batch_bytes", type: "signed", scope: "global_and_session", default: 65536}
+- {name: "ndb_cache_check_time", type: "signed", scope: "global", default: 0}
+- {name: "ndb_clear_apply_status", type: "boolean", scope: "global", default: false}
+- {name: "ndb_cluster_connection_pool", type: "signed", scope: "global", default: 1, access: "read_only", min: 1, max: 63}
+- {name: "ndb_cluster_connection_pool_nodeids", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "ndb_data_node_neighbour", type: "signed", scope: "global", default: 0}
+- {name: "ndb_default_column_format", type: "enum", scope: "global", default: "FIXED", choices: ["FIXED", "DYNAMIC"]}
+- {name: "ndb_deferred_constraints", type: "signed", scope: "global_and_session", default: 0}
+- {name: "ndb_distribution", type: "enum", scope: "global", default: "KEYHASH", choices: ["LINHASH", "KEYHASH"]}
+- {name: "ndb_eventbuffer_free_percent", type: "signed", scope: "global", default: 20}
+- {name: "ndb_eventbuffer_max_alloc", type: "signed", scope: "global", default: 0}
+- {name: "ndb_extra_logging", type: "signed", scope: "global", default: 1}
+- {name: "ndb_force_send", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_fully_replicated", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_index_stat_enable", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_index_stat_option", type: "text", scope: "global_and_session", default: "loop_checkon=1000ms,loop_idle=1000ms,loop_busy=100ms, update_batch=1,read_batch=4,idle_batch=32,check_batch=32, check_delay=1m,delete_batch=8,clean_delay=0,error_batch=4, error_delay=1m,evict_batch=8,evict_delay=1m,cache_limit=32M, cache_lowpct=90"}
+- {name: "ndb_join_pushdown", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_log_apply_status", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "ndb_log_bin", type: "boolean", scope: "global_and_session", default: true, access: "read_only"}
+- {name: "ndb_log_binlog_index", type: "boolean", scope: "global", default: false}
+- {name: "ndb_log_empty_epochs", type: "boolean", scope: "global", default: false}
+- {name: "ndb_log_empty_update", type: "boolean", scope: "global", default: false}
+- {name: "ndb_log_exclusive_reads", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_log_fail_terminate", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "ndb_log_orig", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "ndb_log_transaction_id", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "ndb_log_update_as_write", type: "boolean", scope: "global", default: false}
+- {name: "ndb_log_update_minimal", type: "boolean", scope: "global", default: false}
+- {name: "ndb_log_updated_only", type: "boolean", scope: "global", default: false}
+- {name: "ndb_optimization_delay", type: "signed", scope: "global", default: 10}
+- {name: "ndb_optimized_node_selection", type: "signed", scope: "global", default: 3, access: "read_only"}
+- {name: "ndb_read_backup", type: "boolean", scope: "global", default: false}
+- {name: "ndb_recv_thread_activation_threshold", type: "signed", scope: "global", default: 8}
+- {name: "ndb_recv_thread_cpu_mask", type: "text", scope: "global", default: "[empty]"}
+- {name: "ndb_report_thresh_binlog_epoch_slip", type: "signed", scope: "global", default: 10}
+- {name: "ndb_report_thresh_binlog_mem_usage", type: "signed", scope: "global", default: 10}
+- {name: "ndb_row_checksum", type: "signed", scope: "global_and_session", default: 1}
+- {name: "ndb_show_foreign_key_mock_tables", type: "boolean", scope: "global", default: false}
+- {name: "ndb_slave_conflict_role", type: "enum", scope: "global", default: "NONE", choices: ["NONE", "PRIMARY", "SECONDARY", "PASS"]}
+- {name: "ndb_system_name", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "ndb_table_no_logging", type: "boolean", scope: "session", default: false}
+- {name: "ndb_table_temporary", type: "boolean", scope: "session", default: false}
+- {name: "ndb_use_copying_alter_table", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "ndb_use_exact_count", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_use_transactions", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndb_version", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "ndb_version_string", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "ndb_wait_connected", type: "signed", scope: "global", default: 30, access: "read_only", max: 31536000, min: 0}
+- {name: "ndb_wait_setup", type: "signed", scope: "global", default: 30, access: "read_only", max: 31536000, min: 0}
+- {name: "ndbinfo_database", type: "text", scope: "global", default: "ndbinfo", access: "read_only"}
+- {name: "ndbinfo_max_bytes", type: "signed", scope: "global_and_session", default: 0}
+- {name: "ndbinfo_max_rows", type: "signed", scope: "global_and_session", default: 10}
+- {name: "ndbinfo_offline", type: "boolean", scope: "global", default: false}
+- {name: "ndbinfo_show_hidden", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ndbinfo_table_prefix", type: "text", scope: "global", default: "ndb$", access: "read_only"}
+- {name: "ndbinfo_version", type: "text", scope: "global", default: "", access: "read_only"}
+- {name: "net_buffer_length", type: "signed", scope: "global_and_session", default: 16384, access: "session_read_only", min: 1024, max: 1048576}
+- {name: "net_read_timeout", type: "signed", scope: "global_and_session", default: 30, min: 1, max: 31536000}
+- {name: "net_retry_count", type: "unsigned", scope: "global", default: 10}
+- {name: "net_thread_count", type: "signed", scope: "global", default: 0, restart: true, max: 128, min: 0, description: "the number of MySQL I/O threads. Range: [0, 128] in integer, 0 selects an adaptive value"}
+- {name: "net_write_timeout", type: "signed", scope: "global_and_session", default: 60, min: 1, max: 31536000}
+- {name: "new", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ob_bnl_join_cache_size", type: "signed", scope: "global_and_session", default: 10485760, min: 1, max: 9223372036854775807}
+- {name: "ob_capability_flag", type: "unsigned", scope: "session", default: 0, access: "read_only", max: 18446744073709551615}
+- {name: "ob_check_sys_variable", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_compaction_schedule_interval", type: "duration", scope: "global", default: 120000000, min: 3000000, max: 300000000, description: "the time interval to schedule compaction, Range: [3s,5m]Range: [3s, 5m]"}
+- {name: "ob_compatibility_control", type: "enum", scope: "global", default: "MYSQL5.7", access: "read_only", choices: ["MYSQL5.7", "MYSQL8.0"]}
+- {name: "ob_compatibility_version", type: "unsigned", scope: "global", default: 17180000512}
+- {name: "ob_default_lob_inrow_threshold", type: "signed", scope: "global_and_session", default: 8192}
+- {name: "ob_early_lock_release", type: "boolean", scope: "global", default: false}
+- {name: "ob_enable_aggregation_pushdown", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_batched_multi_statement", type: "boolean", scope: "global", default: false, description: "enable use of batched multi statement"}
+- {name: "ob_enable_index_direct_select", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ob_enable_parameter_anonymous_block", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_pl_cache", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_plan_cache", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_ps_parameter_anonymous_block", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_rich_error_msg", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ob_enable_show_trace", type: "boolean", scope: "session", default: false}
+- {name: "ob_enable_transformation", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_enable_transmission_checksum", type: "boolean", scope: "global_and_session", default: true}
+- {name: "ob_encoding_granularity", type: "signed", scope: "global", default: 65536, min: 8192, max: 1048576, description: "Maximum rows for encoding in one micro block. Range:[8192,1048576]"}
+- {name: "ob_global_debug_sync", type: "text", scope: "session", default: ""}
+- {name: "ob_hnsw_ef_search", type: "unsigned", scope: "session", default: 64, min: 1, max: 160000}
+- {name: "ob_hnsw_extra_info_max_size", type: "unsigned", scope: "global_and_session", default: 1024, max: 16384}
+- {name: "ob_interm_result_mem_limit", type: "signed", scope: "global_and_session", default: 2147483648}
+- {name: "ob_ivf_nprobes", type: "unsigned", scope: "session", default: 8, min: 1, max: 65536}
+- {name: "ob_last_schema_version", type: "signed", scope: "session", default: 0}
+- {name: "ob_log_level", type: "text", scope: "global_and_session", default: "disabled"}
+- {name: "ob_max_read_stale_time", type: "signed", scope: "global_and_session", default: -1}
+- {name: "ob_org_cluster_id", type: "signed", scope: "session", default: 0, max: 4294967295, min: 0}
+- {name: "ob_pl_block_timeout", type: "signed", scope: "global_and_session", default: 3216672000000000, max: 9223372036854775807, min: 0}
+- {name: "ob_plan_cache_evict_high_percentage", type: "signed", scope: "global", default: 90, max: 100, min: 0}
+- {name: "ob_plan_cache_evict_low_percentage", type: "signed", scope: "global", default: 50, max: 100, min: 0}
+- {name: "ob_plan_cache_percentage", type: "signed", scope: "global", default: 2, max: 100, min: 0}
+- {name: "ob_proxy_global_variables_version", type: "signed", scope: "session", default: 0, access: "read_only"}
+- {name: "ob_proxy_partition_hit", type: "boolean", scope: "session", default: true, access: "read_only"}
+- {name: "ob_proxy_set_trx_executed", type: "boolean", scope: "session", default: false, access: "read_only"}
+- {name: "ob_proxy_user_privilege", type: "signed", scope: "session", default: 0, access: "read_only", max: 9223372036854775807, min: 0}
+- {name: "ob_query_timeout", type: "unsigned", scope: "global_and_session", default: 10000000, min: 1, max: 9223372036854775807}
+- {name: "ob_read_consistency", type: "enum", scope: "global_and_session", default: "STRONG", choices: ["", "FROZEN", "WEAK", "STRONG"]}
+- {name: "ob_reserved_meta_memory_percentage", type: "signed", scope: "global", default: 10, min: 1, max: 100}
+- {name: "ob_route_policy", type: "enum", scope: "global_and_session", default: "READONLY_ZONE_FIRST", choices: ["", "READONLY_ZONE_FIRST", "ONLY_READONLY_ZONE", "UNMERGE_ZONE_FIRST", "UNMERGE_FOLLOWER_FIRST", "FORCE_READONLY_ZONE"]}
+- {name: "ob_safe_weak_read_snapshot", type: "signed", scope: "session", default: 1, max: 9223372036854775807, min: 0}
+- {name: "ob_security_version", type: "unsigned", scope: "global", default: 17180000512}
+- {name: "ob_sparse_drop_ratio_search", type: "unsigned", scope: "session", default: 0, max: 100}
+- {name: "ob_sql_work_area_percentage", type: "signed", scope: "global", default: 5, max: 100, min: 0}
+- {name: "ob_ssl_invited_common_names", type: "text", scope: "global", default: "NONE", description: "when server use ssl, use it to control client identity with ssl subject common name. default NONE"}
+- {name: "ob_statement_trace_id", type: "text", scope: "session", default: "Y0-0", access: "read_only"}
+- {name: "ob_tcp_invited_nodes", type: "text", scope: "global", default: "127.0.0.1,::1"}
+- {name: "ob_temp_tablespace_size_percentage", type: "signed", scope: "global_and_session", default: 0}
+- {name: "ob_trace_info", type: "text", scope: "session", default: ""}
+- {name: "ob_trx_idle_timeout", type: "signed", scope: "global_and_session", default: 86400000000, max: 9223372036854775807, min: 0}
+- {name: "ob_trx_lock_timeout", type: "signed", scope: "global_and_session", default: -1}
+- {name: "ob_trx_timeout", type: "signed", scope: "global_and_session", default: 86400000000}
+- {name: "offline_mode", type: "signed", scope: "global", default: 0}
+- {name: "old", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "old_alter_table", type: "enum", scope: "global_and_session", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "old_passwords", type: "enum", scope: "global_and_session", default: "0", choices: ["0", "1", "2"]}
+- {name: "open_cursors", type: "signed", scope: "global", default: 50, max: 65535, min: 0, description: "specifies the maximum number of open cursors a session can have at once.can use this parameter to prevent a session from opening an excessive number of cursors.Range: [0, 65535] in integer"}
+- {name: "open_files_limit", type: "signed", scope: "global_and_session", default: 655360, access: "read_only"}
+- {name: "optimizer_dynamic_sampling", type: "unsigned", scope: "global_and_session", default: 1, max: 1}
+- {name: "optimizer_features_enable", type: "text", scope: "global_and_session", default: "1.0.0.0"}
+- {name: "optimizer_index_cost_adj", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "adjust costing of index scan"}
+- {name: "optimizer_prune_level", type: "signed", scope: "global_and_session", default: 1, max: 1, min: 0}
+- {name: "optimizer_search_depth", type: "signed", scope: "global_and_session", default: 62, max: 62, min: 0}
+- {name: "optimizer_switch", type: "text", scope: "global_and_session", default: ""}
+- {name: "optimizer_trace", type: "text", scope: "global_and_session", default: ""}
+- {name: "optimizer_trace_features", type: "text", scope: "global_and_session", default: ""}
+- {name: "optimizer_trace_limit", type: "signed", scope: "global_and_session", default: 1, max: 2147483647, min: 0}
+- {name: "optimizer_trace_max_mem_size", type: "unsigned", scope: "global_and_session", default: 16384, max: 4294967295}
+- {name: "optimizer_trace_offset", type: "signed", scope: "global_and_session", default: -1, min: -2147483647, max: 2147483647}
+- {name: "parallel_degree_limit", type: "unsigned", scope: "global_and_session", default: 0, max: 9223372036854775807}
+- {name: "parallel_degree_policy", type: "enum", scope: "global_and_session", default: "MANUAL", choices: ["MANUAL", "AUTO"]}
+- {name: "parallel_min_scan_time_threshold", type: "unsigned", scope: "global_and_session", default: 1000, min: 10, max: 9223372036854775807}
+- {name: "parallel_servers_target", type: "signed", scope: "global", default: 0, max: 9223372036854775807, min: 0}
+- {name: "parser_max_mem_size", type: "unsigned", scope: "global_and_session", default: 18446744073709551615, min: 10000000, max: 18446744073709551615}
+- {name: "partition_index_dive_limit", type: "signed", scope: "global_and_session", default: 10}
+- {name: "performance_schema", type: "boolean", scope: "global", default: false}
+- {name: "performance_schema_accounts_size", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_digests_size", type: "signed", scope: "global_and_session", default: 10000, access: "read_only"}
+- {name: "performance_schema_events_stages_history_long_size", type: "signed", scope: "global_and_session", default: 10000, access: "read_only"}
+- {name: "performance_schema_events_stages_history_size", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_events_statements_history_long_size", type: "signed", scope: "global_and_session", default: 10000, access: "read_only"}
+- {name: "performance_schema_events_statements_history_size", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_events_transactions_history_long_size", type: "signed", scope: "global_and_session", default: 10000, access: "read_only"}
+- {name: "performance_schema_events_transactions_history_size", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_events_waits_history_long_size", type: "signed", scope: "global_and_session", default: 10000, access: "read_only"}
+- {name: "performance_schema_events_waits_history_size", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_hosts_size", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_cond_classes", type: "signed", scope: "global_and_session", default: 80, access: "read_only"}
+- {name: "performance_schema_max_cond_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_digest_length", type: "signed", scope: "global_and_session", default: 1024, access: "read_only"}
+- {name: "performance_schema_max_file_classes", type: "signed", scope: "global_and_session", default: 80, access: "read_only"}
+- {name: "performance_schema_max_file_handles", type: "signed", scope: "global_and_session", default: 32768, access: "read_only"}
+- {name: "performance_schema_max_file_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_index_stat", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_memory_classes", type: "signed", scope: "global_and_session", default: 320, access: "read_only"}
+- {name: "performance_schema_max_metadata_locks", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_mutex_classes", type: "signed", scope: "global_and_session", default: 210, access: "read_only"}
+- {name: "performance_schema_max_mutex_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_prepared_statements_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_program_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_rwlock_classes", type: "signed", scope: "global_and_session", default: 50, access: "read_only"}
+- {name: "performance_schema_max_rwlock_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_socket_classes", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_max_socket_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_sql_text_length", type: "signed", scope: "global_and_session", default: 1024, access: "read_only"}
+- {name: "performance_schema_max_stage_classes", type: "signed", scope: "global_and_session", default: 150, access: "read_only"}
+- {name: "performance_schema_max_statement_classes", type: "signed", scope: "global_and_session", default: 193, access: "read_only"}
+- {name: "performance_schema_max_statement_stack", type: "signed", scope: "global_and_session", default: 10, access: "read_only"}
+- {name: "performance_schema_max_table_handles", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_table_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_table_lock_stat", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_max_thread_classes", type: "signed", scope: "global_and_session", default: 50, access: "read_only"}
+- {name: "performance_schema_max_thread_instances", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_session_connect_attrs_size", type: "signed", scope: "global_and_session", default: 512, access: "read_only"}
+- {name: "performance_schema_setup_actors_size", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_setup_objects_size", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "performance_schema_show_processlist", type: "boolean", scope: "global", default: false}
+- {name: "performance_schema_users_size", type: "signed", scope: "global_and_session", default: -1, access: "read_only"}
+- {name: "pid_file", type: "text", scope: "global", default: "3", access: "read_only"}
+- {name: "plan_cache_evict_interval", type: "duration", scope: "global", default: 5000000, max: 9223372036854775807, description: "time interval for periodic plan cache eviction. Range: [0s, +∞)"}
+- {name: "preload_buffer_size", type: "signed", scope: "global_and_session", default: 32768}
+- {name: "privilege_features_enable", type: "text", scope: "global", default: ""}
+- {name: "profiling", type: "enum", scope: "global_and_session", default: "OFF", choices: ["OFF", "ON"]}
+- {name: "profiling_history_size", type: "signed", scope: "global_and_session", default: 15}
+- {name: "protocol_version", type: "signed", scope: "global_and_session", default: 10}
+- {name: "proxy_user", type: "text", scope: "session", default: "", access: "read_only"}
+- {name: "pseudo_slave_mode", type: "boolean", scope: "session", default: false}
+- {name: "pseudo_thread_id", type: "signed", scope: "session", default: 2147483647, max: 2147483647, min: 0}
+- {name: "px_task_size", type: "capacity", scope: "global", default: 2097152, min: 1024, max: 9223372036854775807, description: "to be removed"}
+- {name: "px_workers_per_cpu_quota", type: "signed", scope: "global", default: 10, max: 20, min: 0, description: "the ratio(integer) between the number of system allocated px workers vs the maximum number of threads that can be scheduled concurrently. Range: [0, 20]"}
+- {name: "query_alloc_block_size", type: "signed", scope: "global_and_session", default: 8192}
+- {name: "query_cache_limit", type: "unsigned", scope: "global", default: 0, max: 18446744073709551615}
+- {name: "query_cache_min_res_unit", type: "unsigned", scope: "global", default: 0, max: 18446744073709551615}
+- {name: "query_cache_size", type: "unsigned", scope: "global", default: 0, max: 18446744073709551615}
+- {name: "query_cache_type", type: "enum", scope: "global", default: "OFF", access: "read_only", choices: ["OFF", "ON", "DEMAND"]}
+- {name: "query_cache_wlock_invalidate", type: "boolean", scope: "global_and_session", default: false}
+- {name: "query_memory_limit_percentage", type: "signed", scope: "global", default: 32, max: 100, min: 0, description: "the percentage of server runtime memory that can be used by a single SQL. The default value is 32. Range: [0,100]"}
+- {name: "query_prealloc_size", type: "signed", scope: "global_and_session", default: 8192}
+- {name: "rand_seed1", type: "unsigned", scope: "session", default: 0, max: 4294967295}
+- {name: "rand_seed2", type: "unsigned", scope: "session", default: 0, max: 4294967295}
+- {name: "range_alloc_block_size", type: "unsigned", scope: "global_and_session", default: 4096, min: 4096, max: 18446744073709550592}
+- {name: "range_index_dive_limit", type: "signed", scope: "global_and_session", default: 10}
+- {name: "range_optimizer_max_mem_size", type: "capacity", scope: "global_and_session", default: 8388608, description: "to limit the memory consumption for the query range optimizer. Range: [0M,+∞), 0 stands for unlimited"}
+- {name: "rbr_exec_mode", type: "enum", scope: "session", default: "STRICT", choices: ["STRICT", "IDEMPOTENT"]}
+- {name: "read_buffer_size", type: "signed", scope: "global_and_session", default: 131072}
+- {name: "read_only", type: "boolean", scope: "global", default: false}
+- {name: "read_rnd_buffer_size", type: "signed", scope: "global_and_session", default: 262144}
+- {name: "recyclebin", type: "boolean", scope: "global_and_session", default: false}
+- {name: "recyclebin_object_expire_time", type: "duration", scope: "global", default: 0, max: 9223372036854775807, description: "recyclebin object expire time, default 0 that means auto purge recyclebin off. Range: [0s, +∞)"}
+- {name: "redo_dir", type: "text", scope: "global", default: "", access: "startup_only", restart: true, description: "the directory for the redo/clog file"}
+- {name: "regexp_stack_limit", type: "signed", scope: "global", default: 8000000, max: 2147483647, min: 0}
+- {name: "regexp_time_limit", type: "signed", scope: "global", default: 32, max: 2147483647, min: 0}
+- {name: "relay_log", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "relay_log_basename", type: "text", scope: "global", default: "/usr/local/mysql/data/obrd-relay-bin", access: "read_only"}
+- {name: "relay_log_index", type: "text", scope: "global", default: "/usr/local/mysql/data/obrd-relay-bin.index", access: "read_only"}
+- {name: "relay_log_info_file", type: "text", scope: "global_and_session", default: "relay-log.info", access: "read_only"}
+- {name: "relay_log_info_repository", type: "text", scope: "global", default: "FILE"}
+- {name: "relay_log_purge", type: "signed", scope: "global", default: 1}
+- {name: "relay_log_recovery", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "relay_log_space_limit", type: "signed", scope: "global_and_session", default: 0, access: "read_only"}
+- {name: "replication_optimize_for_static_plugin_config", type: "boolean", scope: "global", default: false}
+- {name: "replication_sender_observe_commit_only", type: "boolean", scope: "global", default: false}
+- {name: "report_host", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "report_password", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "report_port", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "report_user", type: "text", scope: "global_and_session", default: "null", access: "read_only"}
+- {name: "require_secure_transport", type: "boolean", scope: "global", default: false}
+- {name: "rewriter_enabled", type: "boolean", scope: "global", default: true}
+- {name: "rewriter_verbose", type: "signed", scope: "global", default: 0}
+- {name: "rpc_port", type: "signed", scope: "global", default: 2882, min: 1025, max: 65535, description: "the port number for RPC protocol. Range: (1024, 65536) in integer"}
+- {name: "rpc_timeout", type: "duration", scope: "global", default: 2000000, max: 9223372036854775807, description: "the time during which a RPC request is permitted to execute before it is terminated"}
+- {name: "rpl_semi_sync_master_enabled", type: "boolean", scope: "global", default: false}
+- {name: "rpl_semi_sync_master_timeout", type: "signed", scope: "global", default: 10000, max: 4294967295, min: 0}
+- {name: "rpl_semi_sync_master_trace_level", type: "signed", scope: "global", default: 32, max: 4294967295, min: 0}
+- {name: "rpl_semi_sync_master_wait_for_slave_count", type: "signed", scope: "global", default: 1, min: 1, max: 65535}
+- {name: "rpl_semi_sync_master_wait_no_slave", type: "boolean", scope: "global", default: false}
+- {name: "rpl_semi_sync_master_wait_point", type: "enum", scope: "global", default: "AFTER_SYNC", choices: ["AFTER_SYNC", "AFTER_COMMIT"]}
+- {name: "rpl_semi_sync_slave_enabled", type: "boolean", scope: "global", default: false}
+- {name: "rpl_semi_sync_slave_trace_level", type: "signed", scope: "global", default: 32, max: 4294967295, min: 0}
+- {name: "rpl_stop_slave_timeout", type: "signed", scope: "global", default: 31536000, min: 2, max: 31536000}
+- {name: "runtime_bloom_filter_max_size", type: "signed", scope: "global_and_session", default: 2147483648}
+- {name: "runtime_filter_max_in_num", type: "signed", scope: "global_and_session", default: 1024, max: 10240, min: 0}
+- {name: "runtime_filter_type", type: "text", scope: "global_and_session", default: "BLOOM_FILTER,RANGE,IN"}
+- {name: "runtime_filter_wait_time_ms", type: "signed", scope: "global_and_session", default: 0}
+- {name: "secure_auth", type: "boolean", scope: "global", default: true}
+- {name: "secure_file_priv", type: "text", scope: "global", default: "/", nullable: true}
+- {name: "server_cpu_quota_max", type: "decimal", scope: "global", default: "0", min: "0", max: "16", description: "the maximum number of vCPUs allocated to the server runtime. 0 stands for adaptive. Range: [0, 16]"}
+- {name: "server_cpu_quota_min", type: "decimal", scope: "global", default: "0", min: "0", max: "16", description: "the minimum number of vCPUs allocated to the server runtime. 0 stands for adaptive. Range: [0, 16]"}
+- {name: "server_id", type: "signed", scope: "global", default: 1, max: 4294967295, min: 0}
+- {name: "server_id_bits", type: "signed", scope: "global", default: 32, access: "read_only"}
+- {name: "server_task_queue_size", type: "signed", scope: "global", default: 16384, min: 1024, description: "the size of the local server runtime task queue. Range: [1024,+∞)"}
+- {name: "server_uuid", type: "text", scope: "global", default: "ObExprUuid::gen_server_uuid", access: "read_only"}
+- {name: "session_track_gtids", type: "enum", scope: "global_and_session", default: "OFF", choices: ["OFF", "OWN_GTID", "ALL_GTIDS"]}
+- {name: "session_track_schema", type: "boolean", scope: "global_and_session", default: true}
+- {name: "session_track_state_change", type: "boolean", scope: "global_and_session", default: false}
+- {name: "session_track_system_variables", type: "text", scope: "global_and_session", default: "time_zone, autocommit, character_set_client, character_set_results, character_set_connection"}
+- {name: "session_track_transaction_info", type: "enum", scope: "global_and_session", default: "OFF", choices: ["OFF", "STATE", "CHARACTERISTICS"]}
+- {name: "sha256_password_auto_generate_rsa_keys", type: "boolean", scope: "global", default: true, access: "read_only"}
+- {name: "sha256_password_private_key_path", type: "text", scope: "global", default: "private_key.pem", access: "read_only"}
+- {name: "sha256_password_proxy_users", type: "boolean", scope: "global", default: false}
+- {name: "sha256_password_public_key_path", type: "text", scope: "global", default: "public_key.pem", access: "read_only"}
+- {name: "shared_memory", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "shared_memory_base_name", type: "text", scope: "global", default: "MYSQL", access: "read_only"}
+- {name: "show_compatibility_56", type: "boolean", scope: "global", default: false}
+- {name: "show_create_table_verbosity", type: "boolean", scope: "global_and_session", default: false}
+- {name: "show_old_temporals", type: "boolean", scope: "global_and_session", default: false}
+- {name: "skip_external_locking", type: "boolean", scope: "global", default: true, access: "read_only"}
+- {name: "skip_name_resolve", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "skip_networking", type: "boolean", scope: "global_and_session", default: false, access: "read_only"}
+- {name: "skip_show_database", type: "text", scope: "global", default: "0", access: "read_only"}
+- {name: "skip_slave_start", type: "boolean", scope: "global", default: false}
+- {name: "slave_allow_batching", type: "boolean", scope: "global", default: false}
+- {name: "slave_checkpoint_group", type: "signed", scope: "global", default: 512, min: 32, max: 524280}
+- {name: "slave_checkpoint_period", type: "signed", scope: "global", default: 300, min: 1, max: 4294967295}
+- {name: "slave_compressed_protocol", type: "boolean", scope: "global", default: false}
+- {name: "slave_exec_mode", type: "enum", scope: "global", default: "STRICT", choices: ["STRICT", "IDEMPOTENT"]}
+- {name: "slave_load_tmpdir", type: "text", scope: "global", default: ""}
+- {name: "slave_max_allowed_packet", type: "signed", scope: "global", default: 1073741824, min: 1024, max: 1073741824}
+- {name: "slave_net_timeout", type: "signed", scope: "global", default: 60, min: 1, max: 31536000}
+- {name: "slave_parallel_type", type: "enum", scope: "global", default: "DATABASE", choices: ["DATABASE", "LOGICAL_CLOCK"]}
+- {name: "slave_parallel_workers", type: "signed", scope: "global", default: 0, max: 1024, min: 0}
+- {name: "slave_pending_jobs_size_max", type: "unsigned", scope: "global", default: 16777216, min: 1024, max: 18446744073709551615}
+- {name: "slave_preserve_commit_order", type: "boolean", scope: "global", default: false}
+- {name: "slave_rows_search_algorithms", type: "enum", scope: "global_and_session", default: "TABLE_SCAN,INDEX_SCAN", choices: ["TABLE_SCAN,INDEX_SCAN", "INDEX_SCAN,HASH_SCAN", "TABLE_SCAN,HASH_SCAN", "TABLE_SCAN,INDEX_SCAN,HASH_SCAN"]}
+- {name: "slave_skip_errors", type: "text", scope: "global", default: "OFF"}
+- {name: "slave_sql_verify_checksum", type: "boolean", scope: "global", default: false}
+- {name: "slave_transaction_retries", type: "unsigned", scope: "global", default: 10, max: 18446744073709551615}
+- {name: "slave_type_conversions", type: "enum", scope: "global_and_session", default: "ALL_LOSSY", choices: ["ALL_LOSSY", "ALL_NON_LOSSY", "ALL_SIGNED", "ALL_UNSIGNED"]}
+- {name: "slow_launch_time", type: "signed", scope: "global", default: 2}
+- {name: "slow_query_log", type: "signed", scope: "global", default: 0}
+- {name: "slow_query_log_file", type: "text", scope: "global", default: "/usr/local/mysql/data/obrd-slow.log"}
+- {name: "socket", type: "text", scope: "global", default: "3", access: "read_only"}
+- {name: "sort_buffer_size", type: "signed", scope: "global_and_session", default: 262144}
+- {name: "spill_compression_codec", type: "text", scope: "global", default: "NONE", description: "specific the compression algorithm type to compress the spilled data in temp block store during the sql execution phase. The supported compression codec is ZSTD. NONE means no compression.The default value is NONE."}
+- {name: "sql_auto_is_null", type: "boolean", scope: "global_and_session", default: false}
+- {name: "sql_big_selects", type: "boolean", scope: "global_and_session", default: true}
+- {name: "sql_buffer_result", type: "signed", scope: "global_and_session", default: 0}
+- {name: "sql_log_off", type: "boolean", scope: "global_and_session", default: false}
+- {name: "sql_mode", type: "text", scope: "global_and_session", default: "", max_bytes: 4096}
+- {name: "sql_net_thread_count", type: "signed", scope: "global", default: 0, max: 64, min: 0, description: "the number of global mysql I/O threads. Range: [0, 64] in integer, default value is 0, 0 stands for GCONF.net_thread_count"}
+- {name: "sql_notes", type: "boolean", scope: "global_and_session", default: false}
+- {name: "sql_protocol_min_tls_version", type: "text", scope: "global", default: "none", description: "Minimum TLS version for the SQL listener. none and TLSv1.2 allow TLS 1.2 and 1.3. TLSv1.3 allows only TLS 1.3."}
+- {name: "sql_quote_show_create", type: "boolean", scope: "global_and_session", default: true}
+- {name: "sql_safe_updates", type: "boolean", scope: "global_and_session", default: false}
+- {name: "sql_select_limit", type: "signed", scope: "global_and_session", default: 9223372036854775807, max: 9223372036854775807, min: 0}
+- {name: "sql_slave_skip_counter", type: "signed", scope: "global", default: 0, max: 4294967295, min: 0}
+- {name: "sql_throttle_cpu", type: "decimal", scope: "global", default: "-1"}
+- {name: "sql_throttle_current_priority", type: "signed", scope: "global_and_session", default: 100}
+- {name: "sql_throttle_io", type: "signed", scope: "global", default: -1}
+- {name: "sql_throttle_logical_reads", type: "signed", scope: "global", default: -1}
+- {name: "sql_throttle_network", type: "decimal", scope: "global", default: "-1"}
+- {name: "sql_throttle_priority", type: "signed", scope: "global", default: -1}
+- {name: "sql_throttle_rt", type: "decimal", scope: "global", default: "-1"}
+- {name: "sql_warnings", type: "boolean", scope: "global_and_session", default: false}
+- {name: "ssl_ca", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_capath", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_cert", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_cipher", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_client_authentication", type: "boolean", scope: "global", default: false, description: "enable server SSL support. Takes effect after ca/cert/key file is configured correctly."}
+- {name: "ssl_crl", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_crlpath", type: "text", scope: "global_and_session", default: ""}
+- {name: "ssl_key", type: "text", scope: "global_and_session", default: ""}
+- {name: "storage_high_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of high priority storage tasks. Range: [0,100] in integer. Especially, 0 means default value"}
+- {name: "storage_rowsets_size", type: "signed", scope: "global", default: 8192, min: 1, max: 1048576, description: "the row number processed by vectorized storage engine within one batch. Range: (0,1048576]"}
+- {name: "stored_program_cache", type: "signed", scope: "global", default: 256, min: 16, max: 524288}
+- {name: "super_read_only", type: "boolean", scope: "global", default: false, access: "read_only"}
+- {name: "sync_binlog", type: "signed", scope: "global", default: 1}
+- {name: "sync_frm", type: "signed", scope: "global", default: 1}
+- {name: "sync_io_thread_count", type: "signed", scope: "global", default: 0, restart: true, max: 1024, min: 0, description: "Maximum number of data-file blocking I/O worker threads. The default value is 0, which selects a limit from the available CPU parallelism. Range: [0,1024]. Changes take effect on restart"}
+- {name: "sync_master_info", type: "signed", scope: "global", default: 10000}
+- {name: "sync_relay_log", type: "signed", scope: "global", default: 10000}
+- {name: "sync_relay_log_info", type: "signed", scope: "global", default: 10000}
+- {name: "sys_bkgd_net_percentage", type: "signed", scope: "global", default: 60, max: 100, min: 0, description: "the net percentage of sys background net. Range: [0, 100] in integer"}
+- {name: "syslog_level", type: "text", scope: "global", default: "EDIAG", description: "specifies the current level of logging. There are DEBUG, TRACE, WDIAG, EDIAG, INFO, WARN, ERROR, seven different log levels."}
+- {name: "system_time_zone", type: "text", scope: "global", default: "CST", access: "read_only"}
+- {name: "table_definition_cache", type: "signed", scope: "global_and_session", default: -1, min: 400, max: 524288}
+- {name: "table_open_cache", type: "signed", scope: "global", default: 2000}
+- {name: "table_open_cache_instances", type: "signed", scope: "global", default: 16, access: "read_only", min: 1, max: 64}
+- {name: "tablet_meta_table_check_interval", type: "duration", scope: "global", default: 1800000000, min: 60000000, max: 9223372036854775807, description: "the time interval that observer compares tablet meta table with local ls replica info and make adjustments to ensure the correctness of tablet meta table. Range: [1m,+∞)"}
+- {name: "tablet_size", type: "capacity", scope: "global", default: 134217728, max: 9223372036854775807, description: "default tablet size, has to be a multiple of 2M"}
+- {name: "tcp_keepcnt", type: "signed", scope: "global", default: 10, min: 1, description: "The maximum number of keepalive probes TCP should send before dropping the connection. Take effect for new established connections. Range: [1,+∞)"}
+- {name: "tcp_keepidle", type: "duration", scope: "global", default: 7200000000, min: 1000000, max: 9223372036854775807, description: "The time (in seconds) the connection needs to remain idle before TCP starts sending keepalive probe. Take effect for new established connections. Range: [1s, +∞]"}
+- {name: "tcp_keepintvl", type: "duration", scope: "global", default: 6000000, min: 1000000, max: 9223372036854775807, description: "The time (in seconds) between individual keepalive probes. Take effect for new established connections. Range: [1s, +∞]"}
+- {name: "temporary_file_max_disk_size", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "maximum disk usage of temporary file on a single node, 0 means no limit. Range: [0,+∞)"}
+- {name: "thread_cache_size", type: "signed", scope: "global", default: 9}
+- {name: "thread_handling", type: "enum", scope: "global_and_session", default: "one-thread-per-connection", access: "read_only", choices: ["no-threads", "one-thread-per-connection", "loaded-dynamically"]}
+- {name: "thread_pool_algorithm", type: "signed", scope: "global", default: 0, access: "read_only"}
+- {name: "thread_pool_high_priority_connection", type: "signed", scope: "global", default: 0}
+- {name: "thread_pool_max_unused_threads", type: "signed", scope: "global", default: 0}
+- {name: "thread_pool_prio_kickup_timer", type: "signed", scope: "global", default: 1000}
+- {name: "thread_pool_size", type: "signed", scope: "global", default: 16, access: "read_only"}
+- {name: "thread_pool_stall_limit", type: "signed", scope: "global", default: 6}
+- {name: "thread_stack", type: "signed", scope: "global_and_session", default: 262144, access: "read_only"}
+- {name: "time_format", type: "text", scope: "global_and_session", default: "%H:%i:%s"}
+- {name: "time_zone", type: "text", scope: "global_and_session", default: "+08:00", max_bytes: 64}
+- {name: "timestamp", type: "decimal", scope: "session", default: "0", min: "0"}
+- {name: "tls_version", type: "text", scope: "global_and_session", default: ""}
+- {name: "tmp_table_size", type: "unsigned", scope: "global_and_session", default: 16777216, min: 1024, max: 18446744073709551615}
+- {name: "tmpdir", type: "text", scope: "global_and_session", default: ""}
+- {name: "trace_log_slow_query_watermark", type: "duration", scope: "global", default: 1000000, min: 1000, max: 9223372036854775807, description: "the threshold of execution time (in milliseconds) of a query beyond which it is considered to be \\'slow query\\'. Range: [1ms,+∞)"}
+- {name: "tracefile_identifier", type: "text", scope: "session", default: ""}
+- {name: "transaction_alloc_block_size", type: "signed", scope: "global_and_session", default: 8192, min: 1024, max: 131072}
+- {name: "transaction_allow_batching", type: "boolean", scope: "session", default: false}
+- {name: "transaction_isolation", type: "isolation", scope: "global_and_session", default: "REPEATABLE-READ"}
+- {name: "transaction_prealloc_size", type: "signed", scope: "global_and_session", default: 4096, min: 1024, max: 131072}
+- {name: "transaction_read_only", type: "boolean", scope: "global_and_session", default: false}
+- {name: "transaction_write_set_extraction", type: "enum", scope: "global_and_session", default: "OFF", choices: ["OFF", "MURMUR32", "XXHASH64"]}
+- {name: "trx_commit_retry_interval", type: "duration", scope: "global", default: 100000, min: 1000, max: 5000000, description: "the time interval between the retries in case of failure during a transaction commit. Range: [1ms,5000ms]"}
+- {name: "tx_isolation", type: "text", scope: "global_and_session", default: "READ-COMMITTED"}
+- {name: "tx_read_only", type: "boolean", scope: "global_and_session", default: false}
+- {name: "undo_retention", type: "signed", scope: "global", default: 1800, max: 4294967295, min: 0, description: "the low threshold value of undo retention. The system retains undo for at least the time specified in this config when active txn protection is banned. Range: [0, 4294967295]"}
+- {name: "unique_checks", type: "boolean", scope: "global_and_session", default: true}
+- {name: "updatable_views_with_limit", type: "enum", scope: "global_and_session", default: "ON", choices: ["OFF", "ON", "NO", "YES"]}
+- {name: "use_ipv6", type: "boolean", scope: "global", default: false, restart: true, description: "Whether this server uses ipv6 address"}
+- {name: "validate_password_check_user_name", type: "enum", scope: "global", default: "on", choices: ["on", "off"]}
+- {name: "validate_password_dictionary_file", type: "text", scope: "global", default: ""}
+- {name: "validate_password_length", type: "unsigned", scope: "global", default: 0, max: 2147483647}
+- {name: "validate_password_mixed_case_count", type: "unsigned", scope: "global", default: 0, max: 2147483647}
+- {name: "validate_password_number_count", type: "unsigned", scope: "global", default: 0, max: 2147483647}
+- {name: "validate_password_policy", type: "enum", scope: "global", default: "low", choices: ["low", "medium"]}
+- {name: "validate_password_special_char_count", type: "unsigned", scope: "global", default: 0, max: 2147483647}
+- {name: "vector_index_memory_saving_mode", type: "boolean", scope: "global", default: true, description: "Specifies whether to enable the vector index memory saving mode. This can reduce the memory used by the partition table vector index rebuild."}
+- {name: "vector_index_optimize_duty_time", type: "text", scope: "global", default: "[24:00:00, 24:00:00]", description: "A runtime range bounded by start time and end time for vector index background task, e.g., [23:00:00, 24:00:00]"}
+- {name: "vector_memory_limit", type: "capacity", scope: "global", default: 0, max: 9223372036854775807, description: "the maximum memory used by the vector module. 0 derives the limit from effective memory, which is the smaller of physical memory and a finite cgroup memory limit. The automatic value is 50% of effective memory. The Vector allocator enforces this module limit independently of the TxShare aggregate limit. Range: [0M,)."}
+- {name: "version", type: "text", scope: "global", default: "8.0.0-seekdb", max_bytes: 64, access: "read_only"}
+- {name: "version_comment", type: "text", scope: "global", default: "SeekDB", max_bytes: 64, access: "read_only"}
+- {name: "version_compile_machine", type: "text", scope: "global_and_session", default: ""}
+- {name: "version_compile_os", type: "text", scope: "global_and_session", default: ""}
+- {name: "version_tokens_session", type: "text", scope: "global_and_session", default: ""}
+- {name: "version_tokens_session_number", type: "signed", scope: "global_and_session", default: 0, access: "read_only"}
+- {name: "wait_timeout", type: "signed", scope: "global_and_session", default: 28800, min: 1, max: 31536000}
+- {name: "warning_count", type: "unsigned", scope: "session", default: 0}
+- {name: "weak_read_version_refresh_interval", type: "duration", scope: "global", default: 1000000, min: 50000, max: 9223372036854775807, description: "the time interval to refresh cluster weak read version Range: [50ms, +∞)"}
+- {name: "workarea_size_policy", type: "text", scope: "global", default: "AUTO", description: "policy used to size SQL working areas (MANUAL/AUTO)"}
+- {name: "writing_throttling_maximum_duration", type: "duration", scope: "global", default: 7200000000, min: 1000000, max: 259200000000, description: "maximum duration of writting throttling(in minutes), max value is 3 days"}
+- {name: "writing_throttling_trigger_percentage", type: "signed", scope: "global", default: 60, min: 1, max: 100, description: "the threshold of the size of the mem store when writing_limit will be triggered. Rang:(0,100]. setting 100 means turn off writing limit"}

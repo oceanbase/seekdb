@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 pub use sql_decimal::Decimal;
@@ -25,8 +25,9 @@ pub use sql_decimal::Decimal;
 pub struct Key(&'static str);
 
 impl Key {
-    pub const PORT: Self = Self("port");
     pub const MYSQL_PORT: Self = Self("mysql_port");
+    pub const VERSION: Self = Self("version");
+    pub const VERSION_COMMENT: Self = Self("version_comment");
     pub const LISTEN_ADDRESS: Self = Self("listen_address");
     pub const AUTOCOMMIT: Self = Self("autocommit");
     pub const TRANSACTION_ISOLATION: Self = Self("transaction_isolation");
@@ -34,19 +35,10 @@ impl Key {
     pub const MAINTENANCE_INTERVAL_MS: Self = Self("maintenance_interval_ms");
 
     pub fn all() -> impl Iterator<Item = Self> {
-        DEFINITIONS
-            .iter()
-            .chain(CATALOG)
-            .map(|definition| definition.key)
+        CATALOG.iter().map(|definition| definition.key)
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {
-        if let Some(native) = DEFINITIONS
-            .iter()
-            .find(|entry| entry.key.0.as_bytes().eq_ignore_ascii_case(name))
-        {
-            return Some(native.key);
-        }
         CATALOG
             .binary_search_by(|entry| {
                 entry
@@ -57,14 +49,6 @@ impl Key {
             })
             .ok()
             .map(|index| CATALOG[index].key)
-    }
-
-    /// The listener exposes both names through the same stored value.
-    pub(crate) fn storage_key(self) -> Self {
-        match self {
-            Self::MYSQL_PORT => Self::PORT,
-            _ => self,
-        }
     }
 
     pub fn name(self) -> &'static str {
@@ -95,14 +79,9 @@ impl Key {
     }
 
     fn definition(self) -> &'static Definition {
-        DEFINITIONS
-            .iter()
-            .find(|definition| definition.key == self)
-            .unwrap_or_else(|| {
-                &CATALOG[CATALOG
-                    .binary_search_by_key(&self, |entry| entry.key)
-                    .expect("registered variable")]
-            })
+        &CATALOG[CATALOG
+            .binary_search_by_key(&self, |entry| entry.key)
+            .expect("registered variable")]
     }
 
     pub fn require_writable(self, session: bool) -> io::Result<()> {
@@ -363,152 +342,7 @@ struct Definition {
     restart: bool,
 }
 
-impl Definition {
-    const fn port(key: Key) -> Self {
-        Self::global(
-            key,
-            Kind::Integer {
-                min: 1,
-                max: u16::MAX as u64,
-            },
-            Value::Integer(2881),
-            true,
-        )
-    }
-
-    const fn parameter(
-        key: Key,
-        kind: Kind,
-        default: Value,
-        access: Access,
-        restart: bool,
-    ) -> Self {
-        Self {
-            key,
-            kind,
-            default,
-            scope: Scope::Global,
-            access,
-            allows_null: false,
-            restart,
-        }
-    }
-
-    const fn global(key: Key, kind: Kind, default: Value, restart: bool) -> Self {
-        Self::parameter(key, kind, default, Access::ReadWrite, restart)
-    }
-
-    const fn inherited(key: Key, kind: Kind, default: Value) -> Self {
-        Self {
-            key,
-            kind,
-            default,
-            scope: Scope::GlobalAndSession,
-            access: Access::ReadWrite,
-            allows_null: false,
-            restart: false,
-        }
-    }
-    const fn session(key: Key, kind: Kind, default: Value) -> Self {
-        Self {
-            key,
-            kind,
-            default,
-            scope: Scope::Session,
-            access: Access::ReadWrite,
-            allows_null: false,
-            restart: false,
-        }
-    }
-    const fn catalog(
-        key: Key,
-        kind: Kind,
-        default: Value,
-        scope: Scope,
-        access: Access,
-        allows_null: bool,
-    ) -> Self {
-        Self {
-            key,
-            kind,
-            default,
-            scope,
-            access,
-            allows_null,
-            restart: false,
-        }
-    }
-}
-
-const DEFINITIONS: &[Definition] = &[
-    Definition::port(Key::PORT),
-    Definition::global(
-        Key::LISTEN_ADDRESS,
-        Kind::Address,
-        Value::Address(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        true,
-    ),
-    Definition::inherited(Key::AUTOCOMMIT, Kind::Bool, Value::Bool(true)),
-    Definition::inherited(
-        Key::TRANSACTION_ISOLATION,
-        Kind::Isolation,
-        Value::Isolation(Isolation::RepeatableRead),
-    ),
-    Definition::inherited(Key::TRANSACTION_READ_ONLY, Kind::Bool, Value::Bool(false)),
-    Definition::global(
-        Key::MAINTENANCE_INTERVAL_MS,
-        Kind::Integer {
-            min: 1,
-            max: 86_400_000,
-        },
-        Value::Integer(1000),
-        false,
-    ),
-    Definition::inherited(
-        Key("sql_mode"),
-        Kind::Text { max_bytes: 4096 },
-        Value::Text(Cow::Borrowed("")),
-    ),
-    Definition::inherited(
-        Key("time_zone"),
-        Kind::Text { max_bytes: 64 },
-        Value::Text(Cow::Borrowed("+08:00")),
-    ),
-    Definition::inherited(
-        Key("ob_query_timeout"),
-        Kind::Integer {
-            min: 1,
-            max: i64::MAX as u64,
-        },
-        Value::Integer(10_000_000),
-    ),
-    Definition::session(
-        Key("last_insert_id"),
-        Kind::Integer {
-            min: 0,
-            max: u64::MAX,
-        },
-        Value::Integer(0),
-    ),
-    Definition::catalog(
-        Key("version"),
-        Kind::Text { max_bytes: 64 },
-        Value::Text(Cow::Borrowed("8.0.0-seekdb")),
-        Scope::Global,
-        Access::ReadOnly,
-        false,
-    ),
-    Definition::catalog(
-        Key("version_comment"),
-        Kind::Text { max_bytes: 64 },
-        Value::Text(Cow::Borrowed("SeekDB")),
-        Scope::Global,
-        Access::ReadOnly,
-        false,
-    ),
-];
-
-include!("variable_catalog.rs");
+include!(concat!(env!("OUT_DIR"), "/variable_catalog.rs"));
 
 #[derive(Clone, Default)]
 pub struct Settings(BTreeMap<Key, Value>);
@@ -523,7 +357,7 @@ impl Settings {
     }
 
     fn find(&self, key: Key) -> Option<&Value> {
-        self.0.get(&key.storage_key())
+        self.0.get(&key)
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -538,6 +372,13 @@ impl Settings {
             panic!("{} is not an integer", key.name())
         };
         *value
+    }
+
+    pub fn text(&self, key: Key) -> &str {
+        let Value::Text(value) = self.get(key) else {
+            panic!("{} is not text", key.name());
+        };
+        value
     }
 
     pub fn isolation(&self) -> Isolation {
@@ -561,7 +402,7 @@ impl Settings {
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
-        self.0.insert(key.storage_key(), value);
+        self.0.insert(key, value);
     }
 }
 
@@ -623,6 +464,6 @@ mod tests {
         first.set(key, key.parse("+05:30").unwrap());
         assert_eq!(first.get(key).unwrap().to_string(), "+05:30");
         assert_eq!(second.get(key).unwrap().to_string(), "+00:00");
-        assert!(first.get(Key::PORT).is_none());
+        assert!(first.get(Key::MYSQL_PORT).is_none());
     }
 }

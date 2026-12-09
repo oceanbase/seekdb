@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::rows::{Access, Table, Writer, DATABASE};
-use config::instance::{Config, Input};
-use config::variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
+use variables::instance::{Config, Input};
+use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
@@ -501,8 +501,8 @@ impl<'a> Session<'a> {
         for projection in projections {
             let value = match projection.value.ok_or(QueryError::Unsupported)? {
                 SessionValue::MysqlPort => Value::Signed(i64::from(snapshot.effective.port())),
-                SessionValue::Version => settings_view::text("8.0.0-seekdb"),
-                SessionValue::VersionComment => settings_view::text("SeekDB"),
+                SessionValue::Version => sql_value(snapshot.effective.get(Key::VERSION)),
+                SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VERSION_COMMENT)),
                 SessionValue::GlobalVariable(name) => {
                     sql_value(snapshot.effective.get(Key::named(name).filter(|key| key.global()).ok_or(QueryError::UnknownVariable)?))
                 }

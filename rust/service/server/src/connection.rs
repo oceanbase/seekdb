@@ -33,20 +33,22 @@ const MAX_LOGIN: usize = 1024 * 1024;
 pub(crate) fn serve(
     stream: &mut TcpStream,
     instance: &Instance,
-    config: &config::instance::Config,
+    config: &variables::instance::Config,
     id: u32,
     verifier: &[u8],
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let greeting_status = u16::from(config.snapshot().effective.boolean(config::variables::Key::AUTOCOMMIT)) * SERVER_STATUS_AUTOCOMMIT;
+    let settings = config.snapshot();
+    let greeting_status =
+        u16::from(settings.effective.boolean(variables::Key::AUTOCOMMIT)) * SERVER_STATUS_AUTOCOMMIT;
     let scramble =
         native_password::fresh_challenge().ok_or_else(|| io::Error::other("generate challenge"))?;
     stream.write_all(&handshake::build_greeting(
         id,
         &scramble,
-        b"8.0.0-seekdb",
+        settings.effective.text(variables::Key::VERSION).as_bytes(),
         CAPABILITIES,
         greeting_status,
     ))?;

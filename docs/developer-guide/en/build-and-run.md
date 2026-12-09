@@ -34,6 +34,8 @@ The Cargo workspace manifest, lockfile, and toolchain pin live at the repository
 
 Use rust/service/server/BUILD.bazel and Cargo.toml as the entry points for the standalone server. Declare new server dependencies in both build files. The CXX header definitions in rust/modules.bzl belong to the retired C++ callers.
 
+Edit `rust/runtime/variables/variables.yaml` to define an instance or session variable. Cargo and Bazel run `rust/runtime/variables/build.rs` before compiling the variable registry.
+
 Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and the patched standard library prepared by `init --wasm`. Cargo target dependencies select the community dependencies for each platform. Ordinary builds track manifest and lockfile changes without another init.
 
 ## Set build concurrency
@@ -123,11 +125,11 @@ Start the server in a terminal. Use a new data directory for a fresh instance.
 seekdb_bin="$PWD/target/release/seekdb"
 mkdir -p ./data
 cd ./data
-"$seekdb_bin" init --listen-address=127.0.0.1 --port=2881
+"$seekdb_bin" init --listen-address=127.0.0.1 --mysql-port=2881
 SEEKDB_ROOT_PASSWORD='change-this-password' "$seekdb_bin"
 ```
 
-Initialization saves the instance settings in `etc/seekdb.conf`. To restart, run the server from the same instance directory. A start option such as `--port=2882` overrides the file for that run only. To save a new port, run `SET GLOBAL port = 2882`, then restart without a port override.
+Initialization saves the instance settings in `etc/seekdb.conf`. To restart, run the server from the same instance directory. A start option such as `--mysql-port=2882` overrides the file for that run only. To save a new port, run `SET GLOBAL mysql_port = 2882`, then restart without a port override.
 
 Connect from another terminal with the password you supplied to the server.
 

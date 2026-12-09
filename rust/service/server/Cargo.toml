@@ -9,7 +9,7 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
-config = { workspace = true }
+variables = { workspace = true }
 engine-runtime = { workspace = true }
 libc = "0.2"
 mysql-wire = { workspace = true, features = ["native-password"] }

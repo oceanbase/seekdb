@@ -65,14 +65,14 @@ fulltext-query:
 fulltext-analysis:
 
 # Runtime (rust/runtime)
-config: sql-decimal
+variables: build/sql-decimal sql-decimal
 id-allocator:
 local: dev/file-io kv
 path-utils:
 
 # Services (rust/service)
 mysql-wire:
-server: catalog-metadata config engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction
+server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:

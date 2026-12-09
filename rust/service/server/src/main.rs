@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use config::{instance::{Config, Values}, variables::Key};
+use variables::{instance::{Config, Values}, Key};
 use engine_runtime::{Instance, Standby};
 use mysql_wire::native_password::password_verifier;
 
@@ -57,7 +57,7 @@ fn main() -> io::Result<()> {
         _ => (false, args.as_slice()),
     };
     let values = parse_options(options)?;
-    let configuration = Path::new(config::instance::PATH);
+    let configuration = Path::new(variables::instance::PATH);
     let config_error = |error| io::Error::other(format!("{}: {error}", configuration.display()));
     if install {
         return Config::install(configuration, values).map_err(config_error);
@@ -118,7 +118,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 
 fn usage() -> io::Error {
     io::Error::other(
-        "usage: seekdb [--port PORT] [--listen-address IP]\n       seekdb init [--port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
+        "usage: seekdb [--mysql-port PORT] [--listen-address IP]\n       seekdb init [--mysql-port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
     )
 }
 

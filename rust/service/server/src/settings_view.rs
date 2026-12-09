@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
-use config::{instance::Snapshot, variables::Key};
+use variables::{instance::Snapshot, Key};
 use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};

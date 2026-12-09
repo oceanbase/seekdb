@@ -19,7 +19,7 @@ use std::thread::{self, JoinHandle};
 
 use std::time::Duration;
 
-use config::variables::Key;
+use variables::Key;
 use engine_runtime::{Error, Instance, Maintenance};
 
 pub(crate) struct Worker {
@@ -28,7 +28,7 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn start(instance: Arc<Instance>, config: Arc<config::instance::Config>) -> io::Result<Self> {
+    pub(crate) fn start(instance: Arc<Instance>, config: Arc<variables::instance::Config>) -> io::Result<Self> {
         let (stop, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("storage-maintenance".to_owned())
