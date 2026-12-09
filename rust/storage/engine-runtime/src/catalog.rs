@@ -113,6 +113,14 @@ enum Change<'a> {
 }
 
 impl Table {
+    fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
+        std::iter::once(self.tablet).chain(self.indexes.iter().map(|index| index.tablet))
+    }
+
+    fn next_revision(&self) -> Result<NonZeroU64, Error> {
+        self.revision.checked_add(1).ok_or(Error::InvalidCatalog)
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 16 + self.definition.len());
         value.extend_from_slice(TABLE_FORMAT);
@@ -277,7 +285,7 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let staged = (|| {
             if create {
-                return self.update_catalog(&tx, &[Mutation::insert(&key, DATABASE_MARKER)], true);
+                return self.change_catalog_record(&tx, &key, None, Some(DATABASE_MARKER));
             }
             let prefix = table_prefix(database)?;
             let mut upper = prefix.clone();
@@ -295,8 +303,7 @@ impl Instance {
             for row in rows {
                 let (key, row) = row.map_err(Error::Tablet)?;
                 let table = Table::decode(&row.value)?;
-                tablets.push(table.tablet);
-                tablets.extend(table.indexes.iter().map(|index| index.tablet));
+                tablets.extend(table.tablets());
                 tables.push((key, row.value));
             }
             if !tablets.is_empty() {
@@ -305,17 +312,9 @@ impl Instance {
                     .map_err(Error::Transaction)?;
             }
             for (key, value) in tables {
-                self.update_catalog(
-                    &tx,
-                    &[Mutation::delete_row(&key, Some(&key), &value)],
-                    false,
-                )?;
+                self.change_catalog_record(&tx, &key, Some(&value), None)?;
             }
-            self.update_catalog(
-                &tx,
-                &[Mutation::delete_row(&key, Some(&key), DATABASE_MARKER)],
-                false,
-            )
+            self.change_catalog_record(&tx, &key, Some(DATABASE_MARKER), None)
         })();
         self.finish_catalog(&tx, staged)
     }
@@ -437,18 +436,8 @@ impl Instance {
                 .map_err(Error::Transaction)?;
             tablets.push(tablet_id(id.get())?);
         }
-        let ids = tablets
-            .iter()
-            .flat_map(|tablet| tablet.0.to_le_bytes())
-            .collect::<Vec<_>>();
         self.engine
-            .stage_storage_effect(
-                tx,
-                StorageEffect {
-                    kind: EffectKind::CreateNativeTablets,
-                    payload: &ids,
-                },
-            )
+            .stage_native_tablet_creation(tx, &tablets)
             .map_err(Error::Transaction)?;
         Ok(tablets)
     }
@@ -655,18 +644,14 @@ impl Instance {
                     )
                 }
                 (Change::Drop, Some(table)) => {
-                    let tablets: Vec<_> = std::iter::once(table.tablet)
-                        .chain(table.indexes.iter().map(|index| index.tablet))
-                        .collect();
+                    let tablets: Vec<_> = table.tablets().collect();
                     self.engine
                         .stage_tablet_removal(&tx, &tablets)
                         .map_err(Error::Transaction)?;
                     (None, table.tablet)
                 }
                 (Change::Truncate, Some(table)) => {
-                    let old: Vec<_> = std::iter::once(table.tablet)
-                        .chain(table.indexes.iter().map(|index| index.tablet))
-                        .collect();
+                    let old: Vec<_> = table.tablets().collect();
                     self.engine
                         .stage_tablet_removal(&tx, &old)
                         .map_err(Error::Transaction)?;
@@ -676,7 +661,7 @@ impl Instance {
                     for (index, id) in indexes.iter_mut().zip(tablets.into_iter().skip(1)) {
                         index.tablet = id;
                     }
-                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    let revision = table.next_revision()?;
                     (
                         Some(Table {
                             tablet,
@@ -694,7 +679,7 @@ impl Instance {
                         .position(|index| index.name.eq_ignore_ascii_case(name))
                         .ok_or(Error::IndexNotFound)?;
                     let removed = indexes.remove(position);
-                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    let revision = table.next_revision()?;
                     self.engine
                         .stage_write_schema(&tx, &[table.tablet], revision)
                         .map_err(Error::Transaction)?;
@@ -721,7 +706,7 @@ impl Instance {
                     if table.revision != expected {
                         return Err(Error::Transaction(transaction::Error::StaleSchema));
                     }
-                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    let revision = table.next_revision()?;
                     self.engine
                         .stage_write_schema(&tx, &[table.tablet], revision)
                         .map_err(Error::Transaction)?;
@@ -755,7 +740,7 @@ impl Instance {
                     {
                         return Err(Error::IndexExists);
                     }
-                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    let revision = table.next_revision()?;
                     let index = Index {
                         tablet: self.stage_create_tablet(&tx)?,
                         column,
@@ -776,44 +761,38 @@ impl Instance {
                     )
                 }
             };
-            match (&next, &table) {
-                (Some(next), None) => {
-                    self.update_catalog(&tx, &[Mutation::insert(key, &next.encode())], true)
-                }
-                (Some(next), Some(previous)) => self.update_catalog(
-                    &tx,
-                    &[Mutation::update(key, &next.encode(), &previous.encode())],
-                    false,
-                ),
-                (None, Some(previous)) => self.update_catalog(
-                    &tx,
-                    &[Mutation::delete_row(key, Some(key), &previous.encode())],
-                    false,
-                ),
-                (None, None) => Err(Error::InvalidCatalog),
-            }?;
+            let before = table.as_ref().map(Table::encode);
+            let after = next.as_ref().map(Table::encode);
+            self.change_catalog_record(&tx, key, before.as_deref(), after.as_deref())?;
             Ok(tablet)
         })();
         self.finish_catalog(&tx, staged)
     }
 
-    fn update_catalog(
+    fn change_catalog_record(
         &self,
         tx: &Transaction,
-        mutations: &[Mutation<'_>],
-        insert: bool,
+        key: &[u8],
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
     ) -> Result<(), Error> {
+        let mutation = match (before, after) {
+            (None, Some(value)) => Mutation::insert(key, value),
+            (Some(before), Some(value)) => Mutation::update(key, value, before),
+            (Some(before), None) => Mutation::delete_row(key, Some(key), before),
+            (None, None) => return Err(Error::InvalidCatalog),
+        };
         let statement = self
             .engine
             .begin_statement(tx)
             .map_err(Error::Transaction)?;
-        let write = if insert {
+        let write = if before.is_none() {
             self.tablets
-                .insert_batch(&self.engine, tx, &statement, TABLET.into(), mutations)
+                .insert_batch(&self.engine, tx, &statement, TABLET.into(), &[mutation])
                 .map_err(Error::Tablet)
         } else {
             self.engine
-                .write_statement_batch(tx, &statement, TABLET, mutations)
+                .write_statement_batch(tx, &statement, TABLET, &[mutation])
                 .map_err(Error::Transaction)
         };
         let end = self.engine.end_statement(tx, &statement, write.is_err());
@@ -863,14 +842,13 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
     for effect in effects {
         match effect.kind {
             EffectKind::CreateNativeTablets => {
-                let (ids, trailing) = effect.payload.as_ref().as_chunks::<8>();
-                if ids.is_empty() || !trailing.is_empty() {
+                let ids = effect
+                    .created_native_tablets()
+                    .ok_or(Error::InvalidCatalog)?
+                    .collect::<Vec<_>>();
+                if ids.iter().any(|id| id.0 <= TABLET.0) {
                     return Err(Error::InvalidCatalog);
                 }
-                let ids = ids
-                    .iter()
-                    .map(|id| decode_tablet(id))
-                    .collect::<Result<Vec<_>, _>>()?;
                 tablets.register_batch(&ids).map_err(Error::Tablet)?;
             }
             // The transaction engine publishes retirement at the commit version.

@@ -260,6 +260,16 @@ impl<T: AsRef<[u8]>> StorageEffect<T> {
         matches!(self.kind, EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
     }
 
+    pub fn created_native_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
+        if self.kind != EffectKind::CreateNativeTablets {
+            return None;
+        }
+        let ids = self.payload.as_ref();
+        valid_tablet_ids(ids).then(|| {
+            ids.as_chunks::<8>().0.iter().map(|&id| TabletId(u64::from_le_bytes(id)))
+        })
+    }
+
     pub fn removed_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
         (self.kind == EffectKind::DropTablets)
             .then(|| self.reserved_tablets())

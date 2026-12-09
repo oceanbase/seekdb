@@ -4475,15 +4475,29 @@ impl Engine {
         Ok(())
     }
 
+    /// Stage a native tablet root group for installation at the commit version.
+    pub fn stage_native_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
+        self.stage_tablet_group(tx, tablets, log::EffectKind::CreateNativeTablets)
+    }
+
     /// Stage the retirement of each Tablet at this transaction's commit version.
     /// The storage owner preserves data for snapshots older than that version.
     pub fn stage_tablet_removal(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
+        self.stage_tablet_group(tx, tablets, log::EffectKind::DropTablets)
+    }
+
+    fn stage_tablet_group(
+        &self,
+        tx: &Transaction,
+        tablets: &[TabletId],
+        kind: log::EffectKind,
+    ) -> Result<()> {
         if tablets.len() > wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
             return Err(Error::InvalidBatch);
         }
         let payload: Vec<_> = tablets.iter().flat_map(|tablet| tablet.0.to_le_bytes()).collect();
         self.stage_storage_effect(tx, StorageEffect {
-            kind: log::EffectKind::DropTablets,
+            kind,
             payload: &payload,
         })
     }
