@@ -16,7 +16,7 @@ use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use parser::BinaryOperator;
 
 use crate::types::{ColumnType, ScalarType};
-use crate::{BoundParameter, Expression, QueryContext};
+use crate::{BoundParameter, BoundExpr, QueryContext};
 
 use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
@@ -52,19 +52,19 @@ impl BindArithmeticOperator for ArithmeticOperator {
 pub(crate) trait BindArithmetic: Sized {
     fn bind(
         operator: ArithmeticOperator,
-        left: Expression,
-        right: Expression,
+        left: BoundExpr,
+        right: BoundExpr,
         context: QueryContext<'_>,
-    ) -> Option<Expression>;
+    ) -> Option<BoundExpr>;
 }
 
 impl BindArithmetic for Arithmetic {
     fn bind(
         operator: ArithmeticOperator,
-        left: Expression,
-        right: Expression,
+        left: BoundExpr,
+        right: BoundExpr,
         context: QueryContext<'_>,
-    ) -> Option<Expression> {
+    ) -> Option<BoundExpr> {
         let lhs = ArithmeticOperand::from_expression(&left)?;
         let rhs = ArithmeticOperand::from_expression(&right)?;
         let nullable = lhs.nullable
@@ -105,7 +105,7 @@ impl BindArithmetic for Arithmetic {
             length_in_characters: false,
             collation: BINARY_COLLATION,
         };
-        Some(Expression::Arithmetic(Box::new(Self {
+        Some(BoundExpr::Arithmetic(Box::new(Self {
             operator,
             left,
             right,
@@ -182,7 +182,7 @@ struct ArithmeticOperand {
 }
 
 impl ArithmeticOperand {
-    fn from_expression(expression: &Expression) -> Option<Self> {
+    fn from_expression(expression: &BoundExpr) -> Option<Self> {
         let Some(ty) = expression.scalar_type() else {
             return Some(Self {
                 exact: None,
@@ -211,7 +211,7 @@ impl ArithmeticOperand {
         if exact.is_some() || floating || ty.scalar == ScalarType::HexString
             || (matches!(
                 expression,
-                Expression::Parameter(BoundParameter::Value { .. })
+                BoundExpr::Parameter(BoundParameter::Value { .. })
             ) && matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar))
         {
             Some(Self {
@@ -230,7 +230,7 @@ pub(crate) trait NumericSigns: Sized {
     fn with_numeric_signs(self, negations: usize) -> Self;
 }
 
-impl NumericSigns for Expression {
+impl NumericSigns for BoundExpr {
     fn with_numeric_signs(mut self, negations: usize) -> Self {
         if negations == 0 {
             return self;

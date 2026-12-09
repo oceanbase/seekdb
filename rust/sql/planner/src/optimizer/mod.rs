@@ -25,7 +25,7 @@ use catalog_metadata::{AnnIndex, FulltextIndex};
 use physical_plan::{KeyAccess, KeyOperand};
 use row_data::Value;
 use bound_statement::{
-    BoundParameter, ColumnRef, Comparison, Expression, LiteralForm, BoundQuery, Predicate, RelationId, Source,
+    BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundQuery, BoundPredicate, RelationId, Source,
     SourceId, ValueRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -122,7 +122,7 @@ pub enum IndexPolicy {
 /// The catalog callback runs only if a secondary index can affect the choice.
 /// A forced index without an eligible lookup produces no plan.
 fn read_access<I, E>(
-    filter: &[Predicate],
+    filter: &[BoundPredicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
     find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
@@ -143,11 +143,11 @@ fn read_access<I, E>(
     })
 }
 
-fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef, &Expression)> {
+fn equalities(filter: &[BoundPredicate], id: u64) -> impl Iterator<Item = (&ColumnRef, &BoundExpr)> {
     filter
         .iter()
         .filter_map(|predicate| match predicate {
-            Predicate::Compare {
+            BoundPredicate::Compare {
                 operator: Comparison::Equal,
                 left,
                 right,
@@ -157,23 +157,23 @@ fn equalities(filter: &[Predicate], id: u64) -> impl Iterator<Item = (&ColumnRef
         })
         .flatten()
         .filter_map(move |(column, value)| match column {
-            Expression::Column(ValueRef::Column(column)) if column.id == id => {
+            BoundExpr::Column(ValueRef::Column(column)) if column.id == id => {
                 Some((column, value))
             }
             _ => None,
         })
 }
 
-fn key_operand(expression: &Expression) -> Option<KeyOperand> {
+fn key_operand(expression: &BoundExpr) -> Option<KeyOperand> {
     match expression {
-        Expression::SignedInteger { value, .. } => Some(KeyOperand::Signed(*value)),
-        Expression::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
+        BoundExpr::SignedInteger { value, .. } => Some(KeyOperand::Signed(*value)),
+        BoundExpr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
             Some(KeyOperand::Parameter(*index)),
         _ => None,
     }
 }
 
-pub(super) fn primary_access(filter: &[Predicate], key_id: Option<u64>) -> KeyAccess {
+pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> KeyAccess {
     let Some(id) = key_id else { return KeyAccess::Full };
     if let Some(key) = equalities(filter, id).find_map(|(_, value)| key_operand(value)) {
         return KeyAccess::Point(key);
@@ -181,12 +181,12 @@ pub(super) fn primary_access(filter: &[Predicate], key_id: Option<u64>) -> KeyAc
     primary_range(filter, id).unwrap_or(KeyAccess::Full)
 }
 
-fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
-    let primary = |expression: &Expression| {
-        matches!(expression, Expression::Column(ValueRef::Column(column)) if column.id == id)
+fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<KeyAccess> {
+    let primary = |expression: &BoundExpr| {
+        matches!(expression, BoundExpr::Column(ValueRef::Column(column)) if column.id == id)
     };
     for predicate in filter {
-        if let Predicate::Between { subject, lower, upper, negated: false, .. } = predicate {
+        if let BoundPredicate::Between { subject, lower, upper, negated: false, .. } = predicate {
             if primary(subject) {
                 if let (Some(lower), Some(upper)) = (key_operand(lower), key_operand(upper)) {
                     return Some(KeyAccess::Range { lower, upper });
@@ -195,7 +195,7 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
         }
     }
     let bound = |direction| filter.iter().find_map(|predicate| match predicate {
-        Predicate::Compare { operator, left, right, .. } if *operator == direction && primary(left) =>
+        BoundPredicate::Compare { operator, left, right, .. } if *operator == direction && primary(left) =>
             key_operand(right),
         _ => None,
     });
@@ -205,10 +205,10 @@ fn primary_range(filter: &[Predicate], id: u64) -> Option<KeyAccess> {
     })
 }
 
-fn index_search_key(filter: &[Predicate], column_id: u64) -> Option<Value> {
+fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<Value> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        Expression::SignedInteger { value, .. } => Some(Value::Signed(*value)),
-        Expression::Literal(literal)
+        BoundExpr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
+        BoundExpr::Literal(literal)
             if column.ty.scalar == ScalarType::Varchar
                 && column.ty.collation == literal.ty.collation =>
         {
@@ -235,7 +235,7 @@ fn optimize_table<I, E: From<Unsupported>>(
     primary_key: Option<u64>,
     policy: IndexPolicy,
     parallel: bool,
-    find_index: impl FnOnce(&[Predicate], u64) -> Result<Option<(I, Value)>, E>,
+    find_index: impl FnOnce(&[BoundPredicate], u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<OptimizedQuery<'_, I>, E> {
     check_native_query(&query)?;
     if query.ann.is_some() || fulltext::match_predicate(&query.filter).is_some() {
@@ -292,10 +292,10 @@ pub(super) fn optimize_join<I, E: From<Unsupported>>(
     {
         return Err(Unsupported.into());
     }
-    let [Predicate::Compare {
+    let [BoundPredicate::Compare {
         operator: Comparison::Equal,
-        left: Expression::Column(ValueRef::Column(left)),
-        right: Expression::Column(ValueRef::Column(right)),
+        left: BoundExpr::Column(ValueRef::Column(left)),
+        right: BoundExpr::Column(ValueRef::Column(right)),
         ..
     }] = conditions.as_slice()
     else {
@@ -367,10 +367,10 @@ mod tests {
                 nodes: vec![(root, Source::Table(relation))],
                 roots: vec![root],
             },
-            filter: vec![Predicate::Membership {
+            filter: vec![BoundPredicate::Membership {
                 comparison_type: bound_statement::ComparisonType::Value,
-                subject: Expression::Column(ValueRef::Column(column)),
-                values: vec![Expression::SignedInteger {
+                subject: BoundExpr::Column(ValueRef::Column(column)),
+                values: vec![BoundExpr::SignedInteger {
                     value: 7,
                     length: 1,
                     precision: 1,

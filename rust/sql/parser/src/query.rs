@@ -18,6 +18,7 @@ use crate::ast::{
 };
 pub use crate::ast::{NullPlacement, SortDirection};
 use crate::node::{Kind, Node};
+use crate::AstExpr;
 
 #[derive(Clone, Copy)]
 pub struct Query<'a>(&'a Node);
@@ -444,8 +445,8 @@ impl<'a> Update<'a> {
         query_assignments(self.syntax).iter().map(assignment_pair)
     }
 
-    pub fn filter(&self) -> Option<&'a Node> {
-        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
+    pub fn filter(&self) -> Option<AstExpr<'a>> {
+        query_has_filter(self.syntax).then(|| AstExpr(query_filter(self.syntax)))
     }
 
     pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
@@ -466,8 +467,8 @@ impl<'a> Delete<'a> {
         delete_targets(self.syntax).iter().map(RelationName::from_node)
     }
 
-    pub fn filter(&self) -> Option<&'a Node> {
-        query_has_filter(self.syntax).then(|| query_filter(self.syntax))
+    pub fn filter(&self) -> Option<AstExpr<'a>> {
+        query_has_filter(self.syntax).then(|| AstExpr(query_filter(self.syntax)))
     }
 
     pub fn order(&self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
@@ -574,16 +575,16 @@ impl<'a> Query<'a> {
         query_sources(self.0)
     }
 
-    pub fn filter(self) -> Option<&'a Node> {
-        query_has_filter(self.0).then(|| query_filter(self.0))
+    pub fn filter(self) -> Option<AstExpr<'a>> {
+        query_has_filter(self.0).then(|| AstExpr(query_filter(self.0)))
     }
 
     pub fn grouping(self) -> Option<Grouping<'a>> {
         query_has_grouping(self.0).then(|| Grouping(query_grouping(self.0)))
     }
 
-    pub fn having(self) -> Option<&'a Node> {
-        query_has_having(self.0).then(|| query_having(self.0))
+    pub fn having(self) -> Option<AstExpr<'a>> {
+        query_has_having(self.0).then(|| AstExpr(query_having(self.0)))
     }
 
     pub fn order(self) -> impl ExactSizeIterator<Item = SortKey<'a>> {
@@ -642,7 +643,7 @@ impl<'a> Query<'a> {
             return false;
         };
         projection.kind == Kind::ProjectList
-            && self.projections().all(|item| crate::expression::is_literal(item.expression()))
+            && self.projections().all(|item| crate::expression::is_literal(item.expression().as_node()))
     }
 }
 
@@ -673,8 +674,8 @@ impl<'a> Projection<'a> {
         self.0
     }
 
-    pub fn expression(self) -> &'a Node {
-        projection_expression(self.0)
+    pub fn expression(self) -> AstExpr<'a> {
+        AstExpr(projection_expression(self.0))
     }
 
     pub fn alias(self) -> Option<&'a Node> {

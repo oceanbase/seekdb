@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bound_statement::{Expression, LogicalOperator, BoundQuery, Predicate, Source};
+use bound_statement::{BoundExpr, LogicalOperator, BoundQuery, BoundPredicate, Source};
 
 pub(crate) fn query(query: &mut BoundQuery<'_>) {
     conditions(&mut query.filter);
@@ -26,18 +26,18 @@ pub(crate) fn query(query: &mut BoundQuery<'_>) {
     }
 }
 
-fn conditions(values: &mut Vec<Predicate>) {
+fn conditions(values: &mut Vec<BoundPredicate>) {
     let mut rewritten = Vec::with_capacity(values.len());
     for mut value in std::mem::take(values) {
         predicate(&mut value);
         match value {
-            Predicate::Logical {
+            BoundPredicate::Logical {
                 operator: LogicalOperator::And,
                 operands,
             } => {
                 rewritten.extend(operands.into_iter().map(|operand| match operand {
-                    Expression::Predicate(test) => *test,
-                    other => Predicate::Truth(other),
+                    BoundExpr::Predicate(test) => *test,
+                    other => BoundPredicate::Truth(other),
                 }));
             }
             other => rewritten.push(other),
@@ -46,32 +46,32 @@ fn conditions(values: &mut Vec<Predicate>) {
     *values = rewritten;
 }
 
-fn expression(expr: &mut Expression) {
+fn expression(expr: &mut BoundExpr) {
     match expr {
-        Expression::Predicate(expr) => predicate(expr),
-        Expression::Arithmetic(expr) => {
+        BoundExpr::Predicate(expr) => predicate(expr),
+        BoundExpr::Arithmetic(expr) => {
             expression(&mut expr.left);
             expression(&mut expr.right);
         }
-        Expression::Negate(expr) => expression(expr),
+        BoundExpr::Negate(expr) => expression(expr),
         _ => {}
     }
 }
 
-fn predicate(value: &mut Predicate) {
+fn predicate(value: &mut BoundPredicate) {
     match value {
-        Predicate::Compare { left, right, .. } => {
+        BoundPredicate::Compare { left, right, .. } => {
             expression(left);
             expression(right);
         }
-        Predicate::NullTest { operand, .. }
-        | Predicate::Not(operand)
-        | Predicate::Truth(operand) => expression(operand),
-        Predicate::Logical { operands, .. } => operands.iter_mut().for_each(expression),
-        Predicate::Membership { .. } | Predicate::Between { .. } => {
-            let raw = std::mem::replace(value, Predicate::Truth(Expression::Null));
+        BoundPredicate::NullTest { operand, .. }
+        | BoundPredicate::Not(operand)
+        | BoundPredicate::Truth(operand) => expression(operand),
+        BoundPredicate::Logical { operands, .. } => operands.iter_mut().for_each(expression),
+        BoundPredicate::Membership { .. } | BoundPredicate::Between { .. } => {
+            let raw = std::mem::replace(value, BoundPredicate::Truth(BoundExpr::Null));
             *value = match raw {
-                Predicate::Membership {
+                BoundPredicate::Membership {
                     mut subject,
                     mut values,
                     comparison_type,
@@ -79,9 +79,9 @@ fn predicate(value: &mut Predicate) {
                 } => {
                     expression(&mut subject);
                     values.iter_mut().for_each(expression);
-                    Predicate::membership(subject, values, comparison_type, negated)
+                    BoundPredicate::membership(subject, values, comparison_type, negated)
                 }
-                Predicate::Between {
+                BoundPredicate::Between {
                     mut subject,
                     mut lower,
                     mut upper,
@@ -91,7 +91,7 @@ fn predicate(value: &mut Predicate) {
                     expression(&mut subject);
                     expression(&mut lower);
                     expression(&mut upper);
-                    Predicate::between(subject, lower, upper, comparison_types, negated)
+                    BoundPredicate::between(subject, lower, upper, comparison_types, negated)
                 }
                 _ => unreachable!(),
             };

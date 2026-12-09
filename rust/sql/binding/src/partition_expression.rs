@@ -17,7 +17,7 @@ pub enum Stage {
     Operands { columns: bool, integer_result: bool },
 }
 
-pub enum Expression<'a> {
+pub enum BoundExpr<'a> {
     Operator(&'a [u8]),
     Builtin { name: &'a [u8], implicit_cast: bool },
     Case,
@@ -51,9 +51,9 @@ pub enum Operand {
     Other,
 }
 
-pub fn check(stage: Stage, expression: Expression<'_>) -> Check {
+pub fn check(stage: Stage, expression: BoundExpr<'_>) -> Check {
     use Check::*;
-    use Expression::*;
+    use BoundExpr::*;
 
     match stage {
         Stage::Functions => match expression {
@@ -179,11 +179,11 @@ mod tests {
             integer_result: false,
         };
         assert_eq!(
-            check(scalar, Expression::Operator(b"regexp")),
+            check(scalar, BoundExpr::Operator(b"regexp")),
             Check::IntegerRequired
         );
         assert_eq!(
-            check(columns, Expression::Operator(b"regexp")),
+            check(columns, BoundExpr::Operator(b"regexp")),
             Check::Disallowed
         );
     }

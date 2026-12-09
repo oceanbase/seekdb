@@ -15,7 +15,7 @@
 //! Select a compatible vector index for a bound approximate ordering.
 
 use catalog_metadata::AnnIndex;
-use bound_statement::{Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{BoundExpr, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
@@ -33,7 +33,7 @@ pub(crate) fn optimize_ann<'sql, I>(
     if !query.filter.is_empty() {
         return Err(Unsupported);
     }
-    let [OutputColumn { expression: Expression::Column(ValueRef::Column(output)), .. }] =
+    let [OutputColumn { expression: BoundExpr::Column(ValueRef::Column(output)), .. }] =
         query.projection.as_slice() else { return Err(Unsupported) };
     if output.generated || output.relation != relation
         || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {

@@ -18,7 +18,7 @@ use catalog_metadata::Column;
 use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
 use sql_types::column::ColumnType;
 
-use crate::{AnnOrder, BoundLimit, BoundOrder, Expression, OutputColumn, Predicate, Sources, ValueRef};
+use crate::{AnnOrder, BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, ValueRef};
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
@@ -27,11 +27,11 @@ pub struct BoundQuery<'sql> {
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
-    pub sources: Sources<Predicate>,
-    pub filter: Vec<Predicate>,
+    pub sources: Sources<BoundPredicate>,
+    pub filter: Vec<BoundPredicate>,
     pub named_window_columns: Vec<ValueRef>,
     pub grouping: Option<BoundGrouping>,
-    pub having: Vec<Predicate>,
+    pub having: Vec<BoundPredicate>,
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
@@ -49,9 +49,9 @@ pub struct BoundValuesColumn {
 }
 
 pub enum BoundRelation<'sql> {
-    Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
-    Generator { argument: Expression, alias: Cow<'sql, [u8]>, name: &'sql [u8], generated_id: Option<i64> },
-    Unnest { name: &'sql [u8], columns: Vec<(&'sql [u8], Expression)> },
+    Values { column_types: Vec<BoundValuesColumn>, cells: Vec<BoundExpr>, generated: Option<(i64, Vec<u8>)> },
+    Generator { argument: BoundExpr, alias: Cow<'sql, [u8]>, name: &'sql [u8], generated_id: Option<i64> },
+    Unnest { name: &'sql [u8], columns: Vec<(&'sql [u8], BoundExpr)> },
     JsonTable(BoundJsonTable<'sql>),
     Table(BoundTable<'sql>),
     View {
@@ -63,7 +63,7 @@ pub enum BoundRelation<'sql> {
         alias: Cow<'sql, [u8]>,
         anonymous_id: Option<i64>,
         column_aliases: Vec<&'sql [u8]>,
-        snapshot: Option<Box<Expression>>,
+        snapshot: Option<Box<BoundExpr>>,
         hybrid_search: bool,
         lateral: bool,
     },
@@ -88,7 +88,7 @@ pub struct BoundTable<'sql> {
     pub database_explicit: bool,
     pub index_hints: Option<TableIndexHints<'sql>>,
     pub sampling: Option<Sampling>,
-    pub snapshot: Option<Box<Expression>>,
+    pub snapshot: Option<Box<BoundExpr>>,
     pub partitions: Option<Box<PartitionSelection>>,
 }
 
@@ -124,7 +124,7 @@ pub struct BoundSet<'sql> {
 pub enum SetInput<'sql> {
     Compound(Vec<SetBranch<'sql>>),
     Recursive(Box<[BoundQuery<'sql>; 2]>),
-    Values { rows: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
+    Values { rows: Vec<BoundExpr>, generated: Option<(i64, Vec<u8>)> },
 }
 
 pub struct SetBranch<'sql> {
@@ -254,7 +254,7 @@ pub struct JsonTableColumn<'sql> {
 
 pub struct BoundJsonTable<'sql> {
     pub name: &'sql [u8],
-    pub document: Expression,
+    pub document: BoundExpr,
     pub path: Range<usize>,
     pub columns: Vec<JsonTableColumn<'sql>>,
 }

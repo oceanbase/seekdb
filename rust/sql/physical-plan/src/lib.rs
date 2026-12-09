@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{NodeId, Program, RowLayout};
+use scalar::{PhysicalExpr, RowLayout, SqlType};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub enum RowSelection {
@@ -35,9 +37,8 @@ pub enum KeyAccess {
 }
 
 pub struct Projection {
-    pub expressions: Program,
-    pub filter: Vec<NodeId>,
-    pub projection: Vec<NodeId>,
+    pub filter: Vec<Arc<PhysicalExpr>>,
+    pub projection: Vec<Arc<PhysicalExpr>>,
     pub output: RowLayout,
 }
 
@@ -103,6 +104,7 @@ pub enum ReadSource<T, I> {
 
 pub struct PhysicalQuery<T, I> {
     pub input: ReadSource<T, I>,
+    pub parameter_types: BTreeMap<usize, SqlType>,
     pub project: Projection,
     pub operators: Vec<ReadOperator>,
     pub output: RowLayout,

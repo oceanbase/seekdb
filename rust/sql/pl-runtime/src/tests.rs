@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::compiler::{CompileOptions, PackageCursorLookup, ParameterDefault, SqlArgumentType, SqlOperandContext};
-use scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
+use scalar::{BinaryOp, Comparison, DivisionByZero, PhysicalExprKind, OverflowPolicy};
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     overflow: OverflowPolicy::Error,
@@ -3651,39 +3651,41 @@ fn compiled_case_without_else_returns_case_not_found() {
     assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Err(Fault::CaseNotFound))));
 }
 
-fn expressions() -> Expressions {
-    Expressions::prepare(vec![
-        Node::Input(0),
-        Node::Input(1),
-        Node::Constant(Value::Signed(1)),
-        Node::Binary(BinaryOp::AddSigned, 0, 2),
-        Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 1),
-        Node::Constant(Value::Null),
-    ])
-    .unwrap()
+fn local(slot: Slot) -> Arc<PhysicalExpr> {
+    PhysicalExpr::input(slot)
+}
+
+fn literal(value: Value) -> Arc<PhysicalExpr> {
+    PhysicalExpr::constant(value)
 }
 
 fn loop_and_query() -> Arc<Program> {
+    let condition = PhysicalExpr::try_new(PhysicalExprKind::Binary(
+        BinaryOp::Compare(Comparison::Lt), local(0), local(1),
+    )).unwrap();
+    let increment = PhysicalExpr::try_new(PhysicalExprKind::Binary(
+        BinaryOp::AddSigned, local(0), literal(Value::Signed(1)),
+    )).unwrap();
     Arc::new(
         Program::prepare(
             vec![
                 Instruction::Branch {
-                    condition: 4,
+                    condition,
                     otherwise: 3,
                 },
                 Instruction::Assign {
                     slot: 0,
-                    expression: 3,
+                    expression: increment,
                 },
                 Instruction::Jump(0),
                 Instruction::Sql {
                     command: 42,
-                    bindings: Box::new([0]),
+                    bindings: Box::new([local(0)]),
                     outputs: Box::new([2]),
                 },
-                Instruction::Return(Some(0)),
+                Instruction::Return(Some(local(0))),
             ],
-            expressions(),
+
             vec![2],
             3,
         )
@@ -3896,11 +3898,11 @@ fn distinguishing_null_return_from_absent_return() {
         (vec![], Return::FellThrough),
         (vec![Instruction::Return(None)], Return::Procedure),
         (
-            vec![Instruction::Return(Some(5))],
+            vec![Instruction::Return(Some(literal(Value::Null)))],
             Return::Value(Value::Null),
         ),
     ] {
-        let program = Program::prepare(instructions, expressions(), vec![], 2).unwrap();
+        let program = Program::prepare(instructions, vec![], 2).unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(program), vec![]).unwrap();
         assert_eq!(
@@ -3994,19 +3996,19 @@ fn inner_handler_takes_precedence_and_the_next_statement_resumes() {
                 bindings: Box::new([]),
                 outputs: Box::new([]),
             },
-            Instruction::Return(Some(0)),
+            Instruction::Return(Some(local(0))),
             Instruction::Assign {
                 slot: 0,
-                expression: 5,
+                expression: literal(Value::Null),
             },
             Instruction::EndHandler,
             Instruction::Assign {
                 slot: 0,
-                expression: 2,
+                expression: literal(Value::Signed(1)),
             },
             Instruction::EndHandler,
         ],
-        expressions(),
+
         vec![],
         2,
     )
@@ -4055,17 +4057,17 @@ fn resignal_keeps_the_condition_and_an_exit_handler_skips_the_body() {
     let program = Program::prepare(
         vec![
             Instruction::Raise(duplicate_key()),
-            Instruction::Return(Some(5)),
+            Instruction::Return(Some(literal(Value::Null))),
             Instruction::Resignal(Resignal::default()),
             Instruction::EndHandler,
             Instruction::Assign {
                 slot: 0,
-                expression: 2,
+                expression: literal(Value::Signed(1)),
             },
             Instruction::EndHandler,
-            Instruction::Return(Some(0)),
+            Instruction::Return(Some(local(0))),
         ],
-        expressions(),
+
         vec![],
         2,
     )
@@ -4119,7 +4121,7 @@ fn stacked_diagnostics_are_scoped_to_the_pending_handler_request() {
             },
             Instruction::EndHandler,
         ],
-        expressions(),
+
         vec![],
         2,
     )
@@ -4150,7 +4152,6 @@ fn stacked_diagnostics_are_scoped_to_the_pending_handler_request() {
 
 #[test]
 fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
-    let expressions = Expressions::prepare(vec![Node::Constant(Value::Signed(9))]).unwrap();
     let request = |command| Instruction::Sql {
         command,
         bindings: Box::new([]),
@@ -4162,10 +4163,9 @@ fn deferred_warnings_fire_at_the_statement_end_while_still_readable() {
             request(11),
             Instruction::ApplyDeferredWarnings,
             Instruction::Return(None),
-            Instruction::Assign { slot: 0, expression: 0 },
+            Instruction::Assign { slot: 0, expression: literal(Value::Signed(9)) },
             Instruction::EndHandler,
         ],
-        expressions,
         vec![0],
         1,
     )
@@ -4241,19 +4241,19 @@ fn sqlwarning_and_sqlexception_use_severity_independently_of_sqlstate() {
                 bindings: Box::new([]),
                 outputs: Box::new([]),
             },
-            Instruction::Return(Some(0)),
+            Instruction::Return(Some(local(0))),
             Instruction::Assign {
                 slot: 0,
-                expression: 5,
+                expression: literal(Value::Null),
             },
             Instruction::EndHandler,
             Instruction::Assign {
                 slot: 0,
-                expression: 2,
+                expression: literal(Value::Signed(1)),
             },
             Instruction::EndHandler,
         ],
-        expressions(),
+
         vec![],
         2,
     )
@@ -4311,7 +4311,7 @@ fn cursor_transitions_follow_host_completion_and_stop_invalid_fetches() {
             cursor(CursorAction::Close, 3, Box::new([])),
             cursor(CursorAction::Fetch, 4, Box::new([0])),
         ],
-        expressions(),
+
         vec![0],
         2,
     )

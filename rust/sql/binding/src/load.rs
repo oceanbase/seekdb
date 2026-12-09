@@ -24,8 +24,8 @@ use parser::{LoadFormatKind, Node, NodeKind};
 use crate::{
     scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
     Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
-    ColumnScope, Comparison, Expression, Namespace, OperandInput, ParameterFacts,
-    Predicate, QueryContext,
+    ColumnScope, Comparison, BoundExpr, Namespace, OperandInput, ParameterFacts,
+    BoundPredicate, QueryContext,
 };
 
 /// Explicit byte separators override the executor's CSV defaults.
@@ -72,7 +72,7 @@ pub fn bind_load_set_value<C: CatalogSnapshot + ParameterFacts>(
     input: &Node,
     context: QueryContext<'_>,
     catalog: &C,
-) -> Result<Option<Expression>, BindError<C::Error>> {
+) -> Result<Option<BoundExpr>, BindError<C::Error>> {
     bind_set_value(input, context, catalog, 0)
 }
 
@@ -81,12 +81,12 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     context: QueryContext<'_>,
     catalog: &C,
     depth: usize,
-) -> Result<Option<Expression>, BindError<C::Error>> {
+) -> Result<Option<BoundExpr>, BindError<C::Error>> {
     if depth >= MAX_EXPRESSION_DEPTH {
         return Ok(None);
     }
     if let Some(name) = input.user_variable_reference() {
-        return Ok(Some(Expression::UserVariable(name.to_vec())));
+        return Ok(Some(BoundExpr::UserVariable(name.to_vec())));
     }
     if let Some((value, options)) = crate::weight_string::WeightString::read(input) {
         let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
@@ -126,7 +126,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         for argument in arguments {
             let value = match argument {
                 JsonValueArgument::Sql(node) => bind_set_value(node, context, catalog, depth + 1)?,
-                JsonValueArgument::Constant(value) => Some(value.map_or(Expression::Null, crate::scalar::json_option_integer)),
+                JsonValueArgument::Constant(value) => Some(value.map_or(BoundExpr::Null, crate::scalar::json_option_integer)),
             };
             let Some(value) = value else { return Ok(None) };
             operands.push(value);
@@ -147,23 +147,23 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let operands = operands.into_boxed_slice();
         // The LOAD executor supplies the file variable types after resolution.
         return Ok(Some(match function {
-            ScalarFunction::Numeric(function) => Expression::Numeric {
+            ScalarFunction::Numeric(function) => BoundExpr::Numeric {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::Round => Expression::Round { name: name.as_bytes().into(), operands, ty: None },
-            ScalarFunction::Truncate => Expression::Truncate { operands, ty: None },
-            ScalarFunction::Power => Expression::Power { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Round => BoundExpr::Round { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Truncate => BoundExpr::Truncate { operands, ty: None },
+            ScalarFunction::Power => BoundExpr::Power { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
-            ScalarFunction::StringEdit(function) => Expression::StringEdit {
+            ScalarFunction::StringEdit(function) => BoundExpr::StringEdit {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::Trim(function) => Expression::Trim {
+            ScalarFunction::Trim(function) => BoundExpr::Trim {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::StringLength(kind) => Expression::StringLength {
+            ScalarFunction::StringLength(kind) => BoundExpr::StringLength {
                 kind, name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::StringInteger(function) => Expression::StringInteger {
+            ScalarFunction::StringInteger(function) => BoundExpr::StringInteger {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
             ScalarFunction::JsonDocument(function) => {
@@ -172,34 +172,34 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 };
                 value
             }
-            ScalarFunction::Lower | ScalarFunction::Upper => Expression::CaseConversion {
+            ScalarFunction::Lower | ScalarFunction::Upper => BoundExpr::CaseConversion {
                 uppercase: matches!(function, ScalarFunction::Upper), name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::Concat => Expression::Concat {
+            ScalarFunction::Concat => BoundExpr::Concat {
                 syntax: crate::ConcatSyntax::Function(name).own_names(), operands, ty: None,
             },
-            ScalarFunction::ConcatWs => Expression::Concat {
+            ScalarFunction::ConcatWs => BoundExpr::Concat {
                 syntax: crate::ConcatSyntax::WithSeparator(name).own_names(), operands, ty: None,
             },
-            ScalarFunction::IfNull => Expression::IfNull { name: name.as_bytes().into(), operands, ty: None },
-            ScalarFunction::Coalesce => Expression::Coalesce { operands, ty: None },
-            ScalarFunction::NullIf => Expression::NullIf { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::IfNull => BoundExpr::IfNull { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Coalesce => BoundExpr::Coalesce { operands, ty: None },
+            ScalarFunction::NullIf => BoundExpr::NullIf { name: name.as_bytes().into(), operands, ty: None },
         }));
     }
     if let Some(case) = input.case_expression() {
         let value = BoundCase::bind_parts(case.operand(), case.arms(), case.otherwise(), |node| {
             bind_set_value(node, context, catalog, depth + 1)
         })?;
-        return Ok(value.map(|case| Expression::Case(Box::new(case))));
+        return Ok(value.map(|case| BoundExpr::Case(Box::new(case))));
     }
     if let Some((value, negated)) = input.null_test() {
         return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
-            Expression::Predicate(Box::new(Predicate::NullTest { operand, negated }))
+            BoundExpr::Predicate(Box::new(BoundPredicate::NullTest { operand, negated }))
         }));
     }
     if let Some(value) = input.logical_negation() {
         return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
-            Expression::Predicate(Box::new(Predicate::Not(operand)))
+            BoundExpr::Predicate(Box::new(BoundPredicate::Not(operand)))
         }));
     }
     if let Some(like) = input.like_expression() {
@@ -217,8 +217,8 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         } else {
             None
         };
-        let result = Predicate::like([subject, pattern], escape, like.negated, like.binary_pattern, context);
-        return Ok(result.map(|predicate| Expression::Predicate(Box::new(predicate))));
+        let result = BoundPredicate::like([subject, pattern], escape, like.negated, like.binary_pattern, context);
+        return Ok(result.map(|predicate| BoundExpr::Predicate(Box::new(predicate))));
     }
     if let Some((subject, lower, upper, negated)) = input.between_expression() {
         let Some(subject) = bind_set_value(subject, context, catalog, depth + 1)? else {
@@ -234,8 +234,8 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             crate::type_rules::comparison_type(&subject, &lower),
             crate::type_rules::comparison_type(&subject, &upper),
         ];
-        let predicate = Predicate::between(subject, lower, upper, comparison_types, negated);
-        return Ok(Some(Expression::Predicate(Box::new(predicate))));
+        let predicate = BoundPredicate::between(subject, lower, upper, comparison_types, negated);
+        return Ok(Some(BoundExpr::Predicate(Box::new(predicate))));
     }
     if let Some((subject, values, negated)) = input.membership_list() {
         if values.is_empty() {
@@ -252,15 +252,15 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             operands.push(value);
         }
         let comparison_type = crate::type_rules::membership_comparison_type(&subject, &operands);
-        let predicate = Predicate::membership(subject, operands, comparison_type, negated);
-        return Ok(Some(Expression::Predicate(Box::new(predicate))));
+        let predicate = BoundPredicate::membership(subject, operands, comparison_type, negated);
+        return Ok(Some(BoundExpr::Predicate(Box::new(predicate))));
     }
     if let Some((value, name)) = input.explicit_collation() {
         let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
         let Some(name) = name_case_collation(name, Some(context.case_sensitive_table_names), false)
             .catalog_name(name) else { return Ok(None) };
         let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
-        return Ok(Some(Expression::Collate { value: Box::new(value), collation, ty: None }));
+        return Ok(Some(BoundExpr::Collate { value: Box::new(value), collation, ty: None }));
     }
     if let Some((operand, target, charset)) = crate::scalar::scalar_cast(input) {
         let Some(value) = bind_set_value(operand, context, catalog, depth + 1)? else {
@@ -270,7 +270,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         else {
             return Ok(None);
         };
-        return Ok(Some(Expression::Cast {
+        return Ok(Some(BoundExpr::Cast {
             value: Box::new(value),
             target,
             output: CastOutput::Deferred { collation },
@@ -281,7 +281,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let operand = match signs.operand {
             UnaryOperand::Resolve(node) => bind_set_value(node, context, catalog, depth + 1)?,
             UnaryOperand::MinimumInteger(span) => i16::try_from(span.len()).ok().map(|length| {
-                Expression::SignedInteger {
+                BoundExpr::SignedInteger {
                     value: i64::MIN,
                     length,
                     precision: crate::integral_literal_precision(
@@ -297,7 +297,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some(value) = input.bitwise_negation() {
         return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
-            Expression::Bitwise {
+            BoundExpr::Bitwise {
                 operator: BitwiseOperator::Not,
                 operands: Box::new([operand]),
                 ty: None,
@@ -313,7 +313,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 };
                 operands.push(operand);
             }
-            return Ok(Some(Expression::Predicate(Box::new(Predicate::Logical { operator, operands }))));
+            return Ok(Some(BoundExpr::Predicate(Box::new(BoundPredicate::Logical { operator, operands }))));
         }
         enum Operator {
             Arithmetic(ArithmeticOperator),
@@ -340,18 +340,18 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         let value = match operator {
             Operator::Arithmetic(operator) => {
-                Expression::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))
+                BoundExpr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))
             }
-            Operator::Bitwise(operator) => Expression::Bitwise {
+            Operator::Bitwise(operator) => BoundExpr::Bitwise {
                 operator,
                 operands: Box::new([left, right]),
                 ty: None,
             },
             Operator::Comparison(operator) => {
                 let comparison_type = crate::type_rules::comparison_type(&left, &right);
-                Expression::Predicate(Box::new(Predicate::Compare { operator, comparison_type, left, right }))
+                BoundExpr::Predicate(Box::new(BoundPredicate::Compare { operator, comparison_type, left, right }))
             }
-            Operator::Concat => Expression::Concat {
+            Operator::Concat => BoundExpr::Concat {
                 syntax: crate::ConcatSyntax::Operator, operands: Box::new([left, right]), ty: None,
             },
         };

@@ -19,13 +19,13 @@ use crate::{
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
     BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
-    ParameterFacts, Predicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
+    ParameterFacts, BoundPredicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
 };
 
 pub struct BoundDelete<'sql, E> {
     pub from: BoundWriteFrom<'sql>,
     pub targets: Vec<RelationId>,
-    pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
+    pub filter: Result<Option<Vec<BoundPredicate>>, BindError<E>>,
     pub tail: Result<Option<BoundTail>, BindError<E>>,
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         query: QueryContext { unicode_column_names: true, ..context.query },
         ..context
     };
-    let filter = Conditions::read(delete.filter(), context.query);
+    let filter = Conditions::read(delete.filter().map(parser::AstExpr::as_node), context.query);
     let tail = TailInput::read(
         delete.order(),
         delete.limit(),

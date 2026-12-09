@@ -20,7 +20,7 @@ use parser::query::{NullPlacement, SortDirection};
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
-    BindError, BoundOrder, BoundParameter, ColumnScope, Expression, Namespace, ParameterType,
+    BindError, BoundOrder, BoundParameter, ColumnScope, BoundExpr, Namespace, ParameterType,
     QueryContext,
 };
 
@@ -125,7 +125,7 @@ impl<'sql> AggregateInput<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         if !scope.query_aggregates {
             return Ok(None);
         }
@@ -141,7 +141,7 @@ impl<'sql> AggregateInput<'sql> {
             let Some(value) = operand.bind(&inputs, context, argument_scope, parameters)? else {
                 return Ok(None);
             };
-            if matches!(value, Expression::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
+            if matches!(value, BoundExpr::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
                 return Ok(None);
             }
             if value.has_window(scope) {
@@ -170,7 +170,7 @@ impl<'sql> AggregateInput<'sql> {
             return Err(BindError::InvalidAggregate);
         }
         let ty = result_type(self.function, arguments.first(), context);
-        Ok(Some(Expression::Aggregate(Box::new(Aggregate {
+        Ok(Some(BoundExpr::Aggregate(Box::new(Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
@@ -182,7 +182,7 @@ impl<'sql> AggregateInput<'sql> {
 
 pub(crate) fn result_type(
     function: AggregateFunction,
-    argument: Option<&Expression>,
+    argument: Option<&BoundExpr>,
     context: QueryContext<'_>,
 ) -> Option<ColumnType> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
@@ -221,8 +221,8 @@ pub(crate) fn result_type(
         None if matches!(function, Sum | Avg)
             && matches!(
                 argument,
-                Expression::Null
-                    | Expression::Parameter(BoundParameter::Value {
+                BoundExpr::Null
+                    | BoundExpr::Parameter(BoundParameter::Value {
                         ty: ParameterType::Null,
                         ..
                     })

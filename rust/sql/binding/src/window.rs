@@ -26,7 +26,7 @@ use crate::window_frame::{
     FrameInput,
 };
 use crate::{
-    BindError, BindingCatalog, BoundOrder, ColumnScope, Expression, Namespace, QueryContext,
+    BindError, BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, QueryContext,
     ValueRef,
 };
 
@@ -87,7 +87,7 @@ pub enum WindowError {
 pub(crate) trait WindowResultType: Sized {
     fn result_type(
         self,
-        arguments: &[Expression],
+        arguments: &[BoundExpr],
         context: QueryContext<'_>,
     ) -> Option<ColumnType>;
 }
@@ -95,7 +95,7 @@ pub(crate) trait WindowResultType: Sized {
 impl WindowResultType for WindowFunction {
     fn result_type(
         self,
-        arguments: &[Expression],
+        arguments: &[BoundExpr],
         context: QueryContext<'_>,
     ) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self {
@@ -230,7 +230,7 @@ impl<'sql> WindowInput<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         if scope.query.is_none() || scope.set_output {
             return Ok(None);
         }
@@ -280,7 +280,7 @@ impl<'sql> WindowInput<'sql> {
         let mut unresolved_name = None;
         for argument in &self.arguments {
             match argument.bind(&inputs, context, location, catalog) {
-                Ok(Some(Expression::Row(_))) => return Ok(None),
+                Ok(Some(BoundExpr::Row(_))) => return Ok(None),
                 Ok(Some(argument)) => arguments.push(argument),
                 Ok(None) => return Ok(None),
                 Err(error) if is_name_error(&error) => {
@@ -311,7 +311,7 @@ impl<'sql> WindowInput<'sql> {
             self.function,
             WindowFunction::FirstValue | WindowFunction::LastValue
         ) {
-            arguments.push(Expression::SignedInteger {
+            arguments.push(BoundExpr::SignedInteger {
                 value: 1,
                 length: 1,
                 precision: 1,
@@ -327,7 +327,7 @@ impl<'sql> WindowInput<'sql> {
         } else {
             self.function.result_type(&arguments, context)
         };
-        Ok(Some(Expression::Window(Box::new(Window {
+        Ok(Some(BoundExpr::Window(Box::new(Window {
             function: self.function,
             arguments,
             distinct,
@@ -343,7 +343,7 @@ impl<'sql> WindowInput<'sql> {
 }
 
 fn offset_value_type(
-    arguments: &[Expression],
+    arguments: &[BoundExpr],
     connection_collation: u16,
 ) -> Option<Option<ColumnType>> {
     let [value, _, default] = arguments else {
@@ -355,7 +355,7 @@ fn offset_value_type(
         ty.nullable = true;
         return Some(Some(ty));
     }
-    let input = |value: &Expression| {
+    let input = |value: &BoundExpr| {
         if crate::set::is_null_output(value) {
             Some(None)
         } else {
@@ -474,7 +474,7 @@ impl<'sql> WindowSpecInput<'sql> {
         if self.order.iter().any(|(key, _)| {
             matches!(
                 key,
-                OperandInput::Constant(Expression::SignedInteger { .. })
+                OperandInput::Constant(BoundExpr::SignedInteger { .. })
             )
         }) {
             return Err(BindError::Window(WindowError::PositionalOrder));
@@ -496,7 +496,7 @@ impl<'sql> WindowSpecInput<'sql> {
             ignores_frame,
         );
 
-        let bind = |input: &OperandInput<'sql>| -> Result<Option<Expression>, BindError<E>> {
+        let bind = |input: &OperandInput<'sql>| -> Result<Option<BoundExpr>, BindError<E>> {
             let expression = input
                 .bind(scope, context, location, catalog)
                 .map_err(|error| {
@@ -605,36 +605,36 @@ pub(crate) struct NamedWindow<'sql> {
 }
 
 pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef> {
-    fn collect(expression: &Expression, columns: &mut Vec<ValueRef>) {
+    fn collect(expression: &BoundExpr, columns: &mut Vec<ValueRef>) {
         match expression {
-            Expression::Column(value) => columns.push(*value),
-            Expression::Arithmetic(arithmetic) => {
+            BoundExpr::Column(value) => columns.push(*value),
+            BoundExpr::Arithmetic(arithmetic) => {
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
             }
-            Expression::Bitwise { operands, .. } | Expression::Round { operands, .. } | Expression::IfNull { operands, .. } | Expression::Coalesce { operands, .. } | Expression::NullIf { operands, .. }
-            | Expression::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
-            | Expression::ArrayCall { operands, .. }
-            | Expression::MapCall { operands, .. }
-            | Expression::ArrayLambda { operands, .. }
-            | Expression::VectorCall { operands, .. } => {
+            BoundExpr::Bitwise { operands, .. } | BoundExpr::Round { operands, .. } | BoundExpr::IfNull { operands, .. } | BoundExpr::Coalesce { operands, .. } | BoundExpr::NullIf { operands, .. }
+            | BoundExpr::StringEdit { function: parser::expression::StringEditFunction::Substring, operands, .. }
+            | BoundExpr::ArrayCall { operands, .. }
+            | BoundExpr::MapCall { operands, .. }
+            | BoundExpr::ArrayLambda { operands, .. }
+            | BoundExpr::VectorCall { operands, .. } => {
                 for operand in operands {
                     collect(operand, columns);
                 }
             }
-            Expression::Case(case) => {
+            BoundExpr::Case(case) => {
                 for value in case.expressions() {
                     collect(value, columns);
                 }
             }
-            Expression::Negate(value) | Expression::Cast { value, .. } | Expression::Collate { value, .. } => collect(value, columns),
-            Expression::Predicate(predicate) => {
+            BoundExpr::Negate(value) | BoundExpr::Cast { value, .. } | BoundExpr::Collate { value, .. } => collect(value, columns),
+            BoundExpr::Predicate(predicate) => {
                 predicate.any_operand(|operand| {
                     collect(operand, columns);
                     false
                 });
             }
-            Expression::Row(items) => {
+            BoundExpr::Row(items) => {
                 for item in items {
                     collect(item, columns);
                 }

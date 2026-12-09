@@ -17,7 +17,7 @@ use std::{marker::PhantomData, num::NonZeroUsize};
 use binding::QueryContext;
 use catalog_metadata::{name_matches, Table};
 use executor::StatementReader;
-use bound_statement::{Expression, BoundQuery, RelationId, Source, ValueRef};
+use bound_statement::{BoundExpr, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
@@ -107,7 +107,7 @@ pub struct SelectExplanation<'a, T> {
 
 impl<T, I, C> SelectPlan<T, I, C> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
-        self.root.project.expressions.parameter_types(count)
+        (0..count).map(|slot| self.root.parameter_types.get(&slot).copied()).collect()
     }
 
     pub fn explain<'a>(
@@ -349,7 +349,7 @@ fn plan_join<C: ReadCatalog>(
         },
     )?;
     make_plan(generated, |expr| match expr {
-        Expression::Column(ValueRef::Column(column)) => {
+        BoundExpr::Column(ValueRef::Column(column)) => {
             Some(&origins[usize::from(column.relation != RelationId(0))])
         }
         _ => None,
@@ -360,7 +360,7 @@ type ColumnOrigin = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 fn make_plan<'a, T, I, E>(
     planner::GeneratedQuery { root, projection }: planner::GeneratedQuery<'_, T, I>,
-    origin: impl Fn(&Expression) -> Option<&'a ColumnOrigin>,
+    origin: impl Fn(&BoundExpr) -> Option<&'a ColumnOrigin>,
 ) -> Result<SelectPlan<T, I>, QueryError<E>> {
     let columns = projection.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = root.output.column(slot).ok_or(QueryError::<E>::Unsupported)?;

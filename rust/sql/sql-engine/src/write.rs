@@ -57,7 +57,7 @@ pub fn prepare_write<T, E>(
 
 impl<T> MutationPlan<T> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
-        self.write.program.parameter_types(count)
+        (0..count).map(|slot| self.write.parameter_types.get(&slot).copied()).collect()
     }
 
     pub fn execute<W: StatementWriter>(

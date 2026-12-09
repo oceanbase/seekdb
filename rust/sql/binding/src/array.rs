@@ -18,7 +18,7 @@ use sql_types::{
     IntegerWidth::{Bits8, Bits32, Bits64},
 };
 
-use crate::Expression;
+use crate::BoundExpr;
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 const COLLECTION_COLLATION: u16 = 46;
@@ -75,16 +75,16 @@ impl BindArray for ArrayFunction {
     }
 }
 
-pub(crate) fn bind_array_call(function: ArrayFunction, operands: Vec<Expression>) -> Expression {
+pub(crate) fn bind_array_call(function: ArrayFunction, operands: Vec<BoundExpr>) -> BoundExpr {
     let ty = result_type(function, &operands);
-    Expression::ArrayCall {
+    BoundExpr::ArrayCall {
         function,
         operands: operands.into_boxed_slice(),
         ty,
     }
 }
 
-fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<ColumnType> {
+fn result_type(function: ArrayFunction, operands: &[BoundExpr]) -> Option<ColumnType> {
     use ArrayFunction::*;
     Some(match function {
         Construct => {
@@ -143,7 +143,7 @@ fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<Colum
     })
 }
 
-pub(crate) fn array_child_type(input: &Expression) -> Option<ColumnType> {
+pub(crate) fn array_child_type(input: &BoundExpr) -> Option<ColumnType> {
     Some(match input.scalar_type()?.scalar {
         ScalarType::Array {
             element: ArrayElement::Vector(dimensions),
@@ -156,7 +156,7 @@ pub(crate) fn array_child_type(input: &Expression) -> Option<ColumnType> {
     })
 }
 
-pub(crate) fn aggregate_type(argument: &Expression) -> Option<ColumnType> {
+pub(crate) fn aggregate_type(argument: &BoundExpr) -> Option<ColumnType> {
     use ArrayElement as Element;
     let (element, depth) = if is_null(argument) {
         (Element::Integer(Unsigned(Bits8)), 1)
@@ -188,7 +188,7 @@ pub(crate) fn aggregate_type(argument: &Expression) -> Option<ColumnType> {
     Some(collection_type(element, depth, true))
 }
 
-fn scalar_element(operand: &Expression) -> Option<ArrayElement> {
+fn scalar_element(operand: &BoundExpr) -> Option<ArrayElement> {
     match operand.scalar_type()?.scalar {
         ScalarType::Array { element, depth: 1 } => Some(element),
         ScalarType::DenseVector(_) => Some(ArrayElement::Float32),
@@ -196,7 +196,7 @@ fn scalar_element(operand: &Expression) -> Option<ArrayElement> {
     }
 }
 
-pub(crate) fn constructor_type<'a>(operands: impl IntoIterator<Item = &'a Expression>) -> Option<(ArrayElement, u8)> {
+pub(crate) fn constructor_type<'a>(operands: impl IntoIterator<Item = &'a BoundExpr>) -> Option<(ArrayElement, u8)> {
     let mut element_type = None;
     for operand in operands {
         if is_null(operand) {
@@ -229,12 +229,12 @@ pub(crate) fn constructor_type<'a>(operands: impl IntoIterator<Item = &'a Expres
     Some(element_type.unwrap_or((ArrayElement::Integer(Unsigned(Bits8)), 1)))
 }
 
-fn is_null(expression: &Expression) -> bool {
+fn is_null(expression: &BoundExpr) -> bool {
     // An untyped output column can also represent an expression awaiting materialization.
     matches!(
         expression,
-        Expression::Null
-            | Expression::Parameter(crate::BoundParameter::Value {
+        BoundExpr::Null
+            | BoundExpr::Parameter(crate::BoundParameter::Value {
                 ty: crate::ParameterType::Null,
                 ..
             })

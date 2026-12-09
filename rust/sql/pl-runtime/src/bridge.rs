@@ -16,8 +16,9 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use scalar::{
+    PhysicalExpr,
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
-    Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType, FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy,
+    Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType, FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, PhysicalExprKind, OverflowPolicy,
     SqlCollation, Temporal, TextCollation, TextType, Truth, Value,
 };
 use std::sync::Arc;
@@ -1016,16 +1017,16 @@ fn native_collation(kind: ffi::ScalarKind) -> Option<TextCollation> {
     }
 }
 
-fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
+fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<PhysicalExprKind<usize>> {
     use ffi::ExpressionOp as Op;
     let operands = spec.operands.as_slice();
     let binary = |op| {
         let [left, right] = *operands else {
             return None;
         };
-        Some(Node::Binary(op, left, right))
+        Some(PhysicalExprKind::Binary(op, left, right))
     };
-    let unary = |node: fn(usize) -> Node| {
+    let unary = |node: fn(usize) -> PhysicalExprKind<usize>| {
         let [child] = *operands else { return None };
         Some(node(child))
     };
@@ -1044,8 +1045,8 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
     let overflow = if spec.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     let division = if spec.strict { DivisionByZero::Error } else { DivisionByZero::Null };
     match spec.op {
-        Op::Input if spec.input < slots && operands.is_empty() => Some(Node::Input(spec.input)),
-        Op::Constant if operands.is_empty() => Some(Node::Constant(spec.value.to_native()?)),
+        Op::Input if spec.input < slots && operands.is_empty() => Some(PhysicalExprKind::Input(spec.input)),
+        Op::Constant if operands.is_empty() => Some(PhysicalExprKind::Constant(spec.value.to_native()?)),
         Op::AddSigned => binary(BinaryOp::AddSigned),
         Op::SubSigned => binary(BinaryOp::SubSigned),
         Op::MulSigned => binary(BinaryOp::MulSigned),
@@ -1083,9 +1084,9 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::BitXor => binary(BinaryOp::Bitwise(BitwiseOp::Xor)),
         Op::BitLeftShift => binary(BinaryOp::Bitwise(BitwiseOp::LeftShift)),
         Op::BitRightShift => binary(BinaryOp::Bitwise(BitwiseOp::RightShift)),
-        Op::InvertBits => unary(Node::InvertBits),
-        Op::NegateInteger => unary(Node::NegateInteger),
-        Op::TryInteger => unary(Node::TryInteger),
+        Op::InvertBits => unary(PhysicalExprKind::InvertBits),
+        Op::NegateInteger => unary(PhysicalExprKind::NegateInteger),
+        Op::TryInteger => unary(PhysicalExprKind::TryInteger),
         Op::Eq => compare(Comparison::Eq),
         Op::Ne => compare(Comparison::Ne),
         Op::Lt => compare(Comparison::Lt),
@@ -1093,16 +1094,16 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         Op::Gt => compare(Comparison::Gt),
         Op::Ge => compare(Comparison::Ge),
         Op::NullSafeEq => compare(Comparison::NullSafeEq),
-        Op::And => Some(Node::And(operands.to_vec())),
-        Op::Or => Some(Node::Or(operands.to_vec())),
-        Op::Xor if operands.len() >= 2 => Some(Node::Xor(operands.to_vec())),
-        Op::Not => unary(Node::Not),
-        Op::Truth => unary(Node::Truth),
-        Op::IsNull => unary(Node::IsNull),
-        Op::IsNotNull => unary(Node::IsNotNull),
+        Op::And => Some(PhysicalExprKind::And(operands.to_vec())),
+        Op::Or => Some(PhysicalExprKind::Or(operands.to_vec())),
+        Op::Xor if operands.len() >= 2 => Some(PhysicalExprKind::Xor(operands.to_vec())),
+        Op::Not => unary(PhysicalExprKind::Not),
+        Op::Truth => unary(PhysicalExprKind::Truth),
+        Op::IsNull => unary(PhysicalExprKind::IsNull),
+        Op::IsNotNull => unary(PhysicalExprKind::IsNotNull),
         Op::IsTrue | Op::IsFalse | Op::IsNotTrue | Op::IsNotFalse => {
             let [input] = *operands else { return None };
-            Some(Node::IsTruth {
+            Some(PhysicalExprKind::IsTruth {
                 input,
                 expected: Truth::from(matches!(spec.op, Op::IsTrue | Op::IsNotTrue)),
                 negated: matches!(spec.op, Op::IsNotTrue | Op::IsNotFalse),
@@ -1110,7 +1111,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         }
         Op::Between | Op::NotBetween => {
             let [input, lower, upper] = *operands else { return None };
-            Some(Node::Between {
+            Some(PhysicalExprKind::Between {
                 input,
                 lower,
                 upper,
@@ -1121,7 +1122,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         }
         Op::In | Op::NotIn if operands.len() >= 2 => {
             let (input, members) = operands.split_first()?;
-            Some(Node::In {
+            Some(PhysicalExprKind::In {
                 input: *input,
                 members: members.to_vec(),
                 collation: native_collation(spec.text_kind),
@@ -1129,25 +1130,25 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 negated: spec.op == Op::NotIn,
             })
         }
-        Op::FirstNonNull if !operands.is_empty() => Some(Node::FirstNonNull {
+        Op::FirstNonNull if !operands.is_empty() => Some(PhysicalExprKind::FirstNonNull {
             inputs: operands.to_vec(),
             text_type: text_type(),
         }),
-        Op::ByteLength => unary(Node::ByteLength),
-        Op::CharacterLength => unary(Node::CharacterLength),
-        Op::ToDouble => unary(Node::ToDouble),
+        Op::ByteLength => unary(PhysicalExprKind::ByteLength),
+        Op::CharacterLength => unary(PhysicalExprKind::CharacterLength),
+        Op::ToDouble => unary(PhysicalExprKind::ToDouble),
         Op::ToFloat => {
             let [input] = *operands else { return None };
-            Some(Node::ToFloat { input, overflow })
+            Some(PhysicalExprKind::ToFloat { input, overflow })
         }
-        Op::Sqrt => unary(Node::Sqrt),
+        Op::Sqrt => unary(PhysicalExprKind::Sqrt),
         Op::Substring => {
             let (input, position, length) = match *operands {
                 [input, position] => (input, position, None),
                 [input, position, length] => (input, position, Some(length)),
                 _ => return None,
             };
-            Some(Node::Substring {
+            Some(PhysicalExprKind::Substring {
                 input,
                 position,
                 length,
@@ -1171,7 +1172,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             };
             let (pairs, remainder) = branches.as_chunks::<2>();
             let arms = pairs.iter().map(|&[when, then]| (when, then)).collect::<Vec<_>>();
-            (!arms.is_empty()).then(|| Node::Case {
+            (!arms.is_empty()).then(|| PhysicalExprKind::Case {
                 selector,
                 arms,
                 otherwise: remainder.first().copied(),
@@ -1179,7 +1180,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 fixed_scales: Vec::new(),
             })
         }
-        Op::Concat if !operands.is_empty() => Some(Node::Concat {
+        Op::Concat if !operands.is_empty() => Some(PhysicalExprKind::Concat {
             inputs: operands.to_vec(),
             text_type: if spec.text_kind == ffi::ScalarKind::Binary {
                 None
@@ -1190,7 +1191,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         }),
         Op::ToUtf8Text => {
             let [input] = *operands else { return None };
-            Some(Node::ToUtf8Text { input, target: text_type()? })
+            Some(PhysicalExprKind::ToUtf8Text { input, target: text_type()? })
         }
         Op::CastSigned | Op::CastUnsigned => {
             let [input] = *operands else { return None };
@@ -1207,7 +1208,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             } else {
                 IntegerType::Unsigned(width)
             };
-            Some(Node::CastInteger {
+            Some(PhysicalExprKind::CastInteger {
                 input,
                 target,
                 overflow,
@@ -1215,11 +1216,11 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
         }
         Op::ReinterpretSigned | Op::ReinterpretUnsigned => {
             let [input] = *operands else { return None };
-            Some(Node::ReinterpretInteger { input, signed: spec.op == Op::ReinterpretSigned })
+            Some(PhysicalExprKind::ReinterpretInteger { input, signed: spec.op == Op::ReinterpretSigned })
         }
         Op::AssignDecimal => {
             let [input] = *operands else { return None };
-            Some(Node::AssignDecimal {
+            Some(PhysicalExprKind::AssignDecimal {
                 input,
                 target: DecimalType::new(spec.precision, spec.scale).ok()?,
                 overflow,
@@ -1235,9 +1236,9 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             let labels = spec.enum_labels.iter().map(|label| Arc::from(label.bytes.as_slice())).collect();
             let definition = EnumSetType::new(kind, labels, native_collation(spec.enum_collation)?)?;
             Some(match spec.op {
-                Op::CastEnumSet => Node::CastEnumSet { input, target: definition, overflow },
-                Op::EnumSetToText => Node::EnumSetToText { input, source: definition, text_type: text_type()? },
-                _ => Node::EnumSetToInner { input, source: definition },
+                Op::CastEnumSet => PhysicalExprKind::CastEnumSet { input, target: definition, overflow },
+                Op::EnumSetToText => PhysicalExprKind::EnumSetToText { input, source: definition, text_type: text_type()? },
+                _ => PhysicalExprKind::EnumSetToInner { input, source: definition },
             })
         }
         _ => None,
@@ -1248,16 +1249,19 @@ fn instruction(
     spec: &ffi::StatementSpec,
     signals: &[ffi::SignalSpec],
     raised_conditions: &[ffi::ConditionSpec],
+    expressions: &[Arc<PhysicalExpr>],
 ) -> Option<Instruction> {
+    let expression = |index: usize| expressions.get(index).cloned();
+    let bindings = || spec.bindings.iter().map(|&index| expression(index)).collect::<Option<_>>();
     use ffi::StatementOp as Op;
     Some(match spec.op {
         Op::Assign => Instruction::Assign {
             slot: spec.destination,
-            expression: spec.expression,
+            expression: expression(spec.expression)?,
         },
-        Op::Evaluate => Instruction::Evaluate(spec.expression),
+        Op::Evaluate => Instruction::Evaluate(expression(spec.expression)?),
         Op::Branch => Instruction::Branch {
-            condition: spec.expression,
+            condition: expression(spec.expression)?,
             otherwise: spec.destination,
         },
         Op::Jump => Instruction::Jump(spec.destination),
@@ -1265,7 +1269,7 @@ fn instruction(
         Op::ApplyDeferredWarnings => Instruction::ApplyDeferredWarnings,
         Op::Sql => Instruction::Sql {
             command: spec.sql,
-            bindings: spec.bindings.clone().into_boxed_slice(),
+            bindings: bindings()?,
             outputs: spec.outputs.clone().into_boxed_slice(),
         },
         Op::CachedSessionRead => {
@@ -1283,11 +1287,11 @@ fn instruction(
                 slot: spec.cursor,
                 action,
                 command: spec.sql,
-                bindings: spec.bindings.clone().into_boxed_slice(),
+                bindings: bindings()?,
                 outputs: spec.outputs.clone().into_boxed_slice(),
             }
         }
-        Op::Return => Instruction::Return(Some(spec.expression)),
+        Op::Return => Instruction::Return(Some(expression(spec.expression)?)),
         Op::ReturnVoid => Instruction::Return(None),
         Op::EndHandler => Instruction::EndHandler,
         Op::Raise => Instruction::Raise(condition(raised_conditions.get(spec.expression)?.clone())),
@@ -1300,10 +1304,16 @@ fn instruction(
                 } else {
                     crate::SignalTarget::Resignal(state)
                 },
-                mysql_errno: (signal.errno_expression != usize::MAX)
-                    .then_some(signal.errno_expression),
-                message: (signal.message_expression != usize::MAX)
-                    .then_some(signal.message_expression),
+                mysql_errno: if signal.errno_expression == usize::MAX {
+                    None
+                } else {
+                    Some(expression(signal.errno_expression)?)
+                },
+                message: if signal.message_expression == usize::MAX {
+                    None
+                } else {
+                    Some(expression(signal.message_expression)?)
+                },
                 invalid_item_code: signal.invalid_item_code,
             })
         }
@@ -1344,14 +1354,15 @@ fn prepare(
     raised_conditions: &[ffi::ConditionSpec],
 ) -> Box<PreparedRoutine> {
     let program = (|| {
-        let nodes = expressions
-            .iter()
-            .map(|spec| expression(spec, slots))
-            .collect::<Option<_>>()?;
-        let expressions = scalar::Program::prepare(nodes).ok()?;
+        let mut roots = Vec::with_capacity(expressions.len());
+        for spec in expressions {
+            let kind = expression(spec, slots)?
+                .try_map_children(|index| roots.get(index).cloned().ok_or(())).ok()?;
+            roots.push(PhysicalExpr::try_new(kind).ok()?);
+        }
         let instructions = statements
             .iter()
-            .map(|spec| instruction(spec, signals, raised_conditions))
+            .map(|spec| instruction(spec, signals, raised_conditions, &roots))
             .collect::<Option<_>>()?;
         let handlers = handlers.iter().map(handler).collect::<Option<_>>()?;
         let warning_scopes = statements
@@ -1364,7 +1375,7 @@ fn prepare(
                 end: spec.warning_boundary,
             })
             .collect();
-        Program::prepare(instructions, expressions, outputs.to_vec(), slots)
+        Program::prepare(instructions, outputs.to_vec(), slots)
             .ok()
             .and_then(|program| program.with_handlers(handlers).ok())
             .and_then(|program| program.with_warning_scopes(warning_scopes).ok())

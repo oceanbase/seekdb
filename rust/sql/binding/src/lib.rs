@@ -97,7 +97,7 @@ pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
 };
 use predicate::Conditions;
-pub use predicate::{Comparison, LogicalOperator, Predicate};
+pub use predicate::{Comparison, LogicalOperator, BoundPredicate};
 use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
@@ -107,7 +107,7 @@ pub(crate) use statement::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
     BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
 };
-pub(crate) use bound_statement::{ColumnScope, Expression, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
+pub(crate) use bound_statement::{ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, ValueRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
@@ -512,7 +512,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
         ..context
     };
-    let Some(filter) = Conditions::read(query.filter(), context) else {
+    let Some(filter) = Conditions::read(query.filter().map(parser::AstExpr::as_node), context) else {
         return Ok(None);
     };
     let grouping = match query.grouping() {
@@ -524,7 +524,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
         None => None,
     };
-    let Some(having) = Conditions::read(query.having(), context) else {
+    let Some(having) = Conditions::read(query.having().map(parser::AstExpr::as_node), context) else {
         return Ok(None);
     };
     let Some(tail) = tail::TailInput::read(
@@ -554,7 +554,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let mut expressions = Vec::with_capacity(query.projections().len());
     for item in query.projections() {
-        let node = item.expression();
+        let node = item.expression().as_node();
         if usage == QueryUse::Exists
             && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
         {
@@ -620,7 +620,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         let (expression, column_name) = match input {
             ProjectionInput::ExistsStar => {
                 projection.push(OutputColumn {
-                    expression: Expression::SignedInteger { value: 1, length: 1, precision: 1 },
+                    expression: BoundExpr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
                     display_name: Cow::Borrowed(b"1"),
                     from_star: false,
@@ -651,7 +651,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     };
                     query.grouping().is_none_or(|group| {
                         group.keys().all(|key| independent(key.expression))
-                    }) && query.having().is_none_or(independent)
+                    }) && query.having().map(parser::AstExpr::as_node).is_none_or(independent)
                         && query.order().all(|key| independent(key.expression))
                 };
                 let projection_context = QueryContext {
@@ -667,10 +667,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 let name = match (&input, &value) {
-                    (OperandInput::Column(path), Expression::Column(ValueRef::Column(_))) => {
+                    (OperandInput::Column(path), BoundExpr::Column(ValueRef::Column(_))) => {
                         path.last().map(Node::as_text)
                     }
-                    (OperandInput::Column(path), Expression::OuterColumn { value: ValueRef::Column(_), .. })
+                    (OperandInput::Column(path), BoundExpr::OuterColumn { value: ValueRef::Column(_), .. })
                         if parent.is_some_and(namespace::ParentScope::within_lateral) =>
                     {
                         path.last().map(Node::as_text)
@@ -837,7 +837,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
 
 fn star_column(name: &[u8], value: ValueRef) -> OutputColumn<'static> {
     OutputColumn {
-        expression: Expression::Column(value),
+        expression: BoundExpr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
         display_name: Cow::Owned(name.to_vec()),
         from_star: true,

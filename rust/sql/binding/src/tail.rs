@@ -18,7 +18,7 @@ use parser::{
 };
 
 use crate::namespace::Namespace;
-use crate::{BindError, ColumnScope, Expression, OperandInput, QueryContext};
+use crate::{BindError, ColumnScope, BoundExpr, OperandInput, QueryContext};
 
 #[derive(Clone, Copy)]
 pub enum OrderParameter {
@@ -61,7 +61,7 @@ enum OrderInput<'sql> {
 }
 
 pub(crate) enum OutputReference {
-    Found(Expression),
+    Found(BoundExpr),
     Missing,
     NeedsParameterEquality,
 }
@@ -99,7 +99,7 @@ impl<'sql> TailInput<'sql> {
                             OrderInput::Expression(OperandInput::read(sort.expression, context)?)
                         }
                         OrderParameter::Constant => {
-                            OrderInput::Expression(OperandInput::Constant(Expression::Null))
+                            OrderInput::Expression(OperandInput::Constant(BoundExpr::Null))
                         }
                     }
                 }
@@ -153,7 +153,7 @@ impl<'sql> TailInput<'sql> {
                             ColumnScope::Order,
                         ));
                     };
-                    Expression::OutputColumn {
+                    BoundExpr::OutputColumn {
                         index,
                         ty: column.expression.scalar_type(),
                     }
@@ -265,9 +265,9 @@ fn find_output_column<E>(
             // Shared expressions with equal bound operands can carry plan cache constraints.
             if matches!(
                 (left, right),
-                (Expression::Arithmetic(_), Expression::Arithmetic(_))
-                    | (Expression::Bitwise { .. }, Expression::Bitwise { .. })
-                    | (Expression::Predicate(_), Expression::Predicate(_))
+                (BoundExpr::Arithmetic(_), BoundExpr::Arithmetic(_))
+                    | (BoundExpr::Bitwise { .. }, BoundExpr::Bitwise { .. })
+                    | (BoundExpr::Predicate(_), BoundExpr::Predicate(_))
             ) && (left.uses_parameter() || right.uses_parameter())
             {
                 return Ok(OutputReference::NeedsParameterEquality);
@@ -283,13 +283,13 @@ fn find_output_column<E>(
             column.explicit_alias
                 && matches!(
                     column.expression,
-                    Expression::Column(crate::ValueRef::Column(_))
+                    BoundExpr::Column(crate::ValueRef::Column(_))
                 )
                 && names_equal(&column.source_name, name)
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found(Expression::OutputColumn {
+        Some((index, column)) => OutputReference::Found(BoundExpr::OutputColumn {
             index,
             ty: column.expression.scalar_type(),
         }),

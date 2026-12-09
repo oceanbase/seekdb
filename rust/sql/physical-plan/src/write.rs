@@ -12,18 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{NodeId, Program};
+use scalar::{PhysicalExpr, SqlType};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::KeyAccess;
 
 pub struct Assignment {
     pub slot: usize,
-    pub value: NodeId,
+    pub value: Arc<PhysicalExpr>,
 }
 
 pub struct WriteRows {
     pub selection: KeyAccess,
-    pub condition: Vec<NodeId>,
+    pub condition: Vec<Arc<PhysicalExpr>>,
 }
 
 pub enum WriteOperation {
@@ -36,6 +38,6 @@ pub enum WriteOperation {
 }
 
 pub struct PhysicalWrite {
-    pub program: Program,
+    pub parameter_types: BTreeMap<usize, SqlType>,
     pub operation: WriteOperation,
 }

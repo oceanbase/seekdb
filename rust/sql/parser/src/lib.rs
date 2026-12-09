@@ -95,7 +95,7 @@ pub use command::{ShowWarnings, set_names, setting_assignments, setting_scope, s
 pub use ddl::TablePrimaryKey;
 pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
-pub use expression::CollectionChildren;
+pub use expression::{AstExpr, CollectionChildren};
 mod type_declaration;
 mod type_parameter;
 pub use type_parameter::{saturating_decimal_prefix, type_parameter_integer_part, IntegerDeclarationError};

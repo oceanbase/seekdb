@@ -17,7 +17,7 @@ use parser::{Node, NodeKind};
 
 use crate::scalar::OperandInput;
 use crate::types::{ColumnType, ScalarType};
-use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
+use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, QueryContext};
 
 pub use bound_statement::LambdaFunction;
 
@@ -65,7 +65,7 @@ impl<'sql> LambdaInput<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         if self.definition.has_duplicate_lambda_parameters() {
             return Err(BindError::DuplicateLambdaParameter);
         }
@@ -99,7 +99,7 @@ impl<'sql> LambdaInput<'sql> {
             operands.push(value);
         }
         let ty = result_type(self.function, &operands);
-        Ok(Some(Expression::ArrayLambda {
+        Ok(Some(BoundExpr::ArrayLambda {
             function: self.function,
             operands: operands.into_boxed_slice(),
             ty,
@@ -107,7 +107,7 @@ impl<'sql> LambdaInput<'sql> {
     }
 }
 
-fn result_type(function: LambdaFunction, operands: &[Expression]) -> Option<ColumnType> {
+fn result_type(function: LambdaFunction, operands: &[BoundExpr]) -> Option<ColumnType> {
     let [body, first, ..] = operands else {
         return None;
     };
@@ -136,13 +136,13 @@ fn result_type(function: LambdaFunction, operands: &[Expression]) -> Option<Colu
     })
 }
 
-fn valid_body(body: &Expression, scope: &Namespace<'_, '_>) -> bool {
+fn valid_body(body: &BoundExpr, scope: &Namespace<'_, '_>) -> bool {
     body.value_width() == 1
         && !matches!(
             body,
-            Expression::Subquery { .. }
-                | Expression::OuterOutput { .. }
-                | Expression::Quantified { .. }
+            BoundExpr::Subquery { .. }
+                | BoundExpr::OuterOutput { .. }
+                | BoundExpr::Quantified { .. }
         )
         && !body.has_aggregate(scope)
         && !body.has_window(scope)

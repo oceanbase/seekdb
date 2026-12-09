@@ -24,7 +24,7 @@ use crate::namespace::bind_catalog_column;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
-    matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, Expression, Namespace,
+    matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
     OutputColumn, QueryContext, ValueRef,
 };
 
@@ -134,8 +134,8 @@ impl<'sql> GroupingInput<'sql> {
     }
 }
 
-fn output(index: usize, column: &OutputColumn<'_>) -> Expression {
-    Expression::OutputColumn {
+fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
+    BoundExpr::OutputColumn {
         index,
         ty: column.expression.scalar_type(),
     }
@@ -147,7 +147,7 @@ pub(crate) fn bind_column_reference<E>(
     context: QueryContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<Expression>, BindError<E>> {
+) -> Result<Option<BoundExpr>, BindError<E>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -171,10 +171,10 @@ pub(crate) fn bind_column_reference<E>(
         bind_catalog_column(path, scope, context, location, catalog)
     };
     if matches!(&table_value, Err(BindError::QualifiedUsingColumn)) {
-        return table_value.map(|value| Some(Expression::Column(value)));
+        return table_value.map(|value| Some(BoundExpr::Column(value)));
     }
     if location == ColumnScope::HavingAggregate && table_value.is_ok() {
-        return table_value.map(|value| Some(Expression::Column(value)));
+        return table_value.map(|value| Some(BoundExpr::Column(value)));
     }
     let alias = if qualifier.is_empty() {
         catalog_output_column(scope, name, location, catalog)?
@@ -195,10 +195,10 @@ pub(crate) fn bind_column_reference<E>(
         OutputReference::NeedsParameterEquality => return Ok(None),
     };
     let rejects_alias =
-        |expression: &Expression| location == ColumnScope::Group && expression.has_aggregate(scope);
+        |expression: &BoundExpr| location == ColumnScope::Group && expression.has_aggregate(scope);
     match table_value {
         Ok(value) => {
-            let table = Expression::Column(value);
+            let table = BoundExpr::Column(value);
             if let Some(alias) = &alias {
                 if location != ColumnScope::HavingAggregate
                     && !rejects_alias(alias)
@@ -230,13 +230,13 @@ pub(crate) fn bind_column_reference<E>(
 }
 
 fn matched_column<E>(
-    expression: &Expression,
+    expression: &BoundExpr,
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Option<ValueRef> {
-    let Expression::Column(value) = scope.target(expression) else {
+    let BoundExpr::Column(value) = scope.target(expression) else {
         return None;
     };
     let [qualifier @ .., name] = path else {

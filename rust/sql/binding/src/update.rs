@@ -18,7 +18,7 @@ use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, WriteScope,
+    Namespace, OperandInput, ParameterFacts, BoundPredicate, QueryContext, ValueRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -26,7 +26,7 @@ pub struct BoundUpdate<'sql, E> {
     pub from: BoundWriteFrom<'sql>,
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
-    pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
+    pub filter: Result<Option<Vec<BoundPredicate>>, BindError<E>>,
     /// Ordering and limits are applied after resolving the WHERE condition.
     pub tail: Result<Option<BoundTail>, BindError<E>>,
 }
@@ -145,7 +145,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         }
         assignments.push(assignment);
     }
-    let filter = match Conditions::read(update.filter(), context) {
+    let filter = match Conditions::read(update.filter().map(parser::AstExpr::as_node), context) {
         Some(filter) => filter.bind(&scope, context, ColumnScope::Where, catalog),
         None => Ok(None),
     };

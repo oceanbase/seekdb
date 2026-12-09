@@ -186,14 +186,14 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         || !query.sources().is_empty()
         || query.filter().is_some()
         || !query.projections().any(|projection| {
-            let expression = projection.expression();
+            let expression = projection.expression().as_node();
             expression.kind() == NodeKind::SystemVariable || is_mysql_port(expression)
         })
     {
         return None;
     }
     let projections = query.projections().map(|projection| {
-        let expression = projection.expression();
+        let expression = projection.expression().as_node();
         let value = if is_mysql_port(expression) {
             Some(SessionValue::MysqlPort)
         } else if expression.kind() == NodeKind::SystemVariable {

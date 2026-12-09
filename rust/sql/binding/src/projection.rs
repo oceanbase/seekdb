@@ -27,8 +27,8 @@ pub(crate) fn names<'a>(
     null_template: bool,
 ) -> ProjectionNames<'a> {
     let mut expression_node = projection.expression();
-    while expression_node.kind() == NodeKind::Parenthesized {
-        expression_node = parser::expression::parenthesized_expression(expression_node);
+    while let Some(inner) = expression_node.parenthesized() {
+        expression_node = inner;
     }
     let explicit_alias = projection.alias();
     let expression = if null_template {

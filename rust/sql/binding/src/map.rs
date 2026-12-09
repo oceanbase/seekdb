@@ -14,7 +14,7 @@
 
 use parser::Node;
 
-use crate::Expression;
+use crate::BoundExpr;
 use crate::array::{collection_type, constructor_type};
 use crate::types::{ArrayElement, ColumnType, ScalarType};
 
@@ -43,19 +43,19 @@ impl BindMap for MapFunction {
     }
 }
 
-pub(crate) fn bind_map_call(function: MapFunction, operands: Vec<Expression>) -> Expression {
+pub(crate) fn bind_map_call(function: MapFunction, operands: Vec<BoundExpr>) -> BoundExpr {
     let ty = match function {
         MapFunction::Construct => constructor_result_type(&operands),
         MapFunction::Keys | MapFunction::Values => component_type(function, &operands[0]),
     };
-    Expression::MapCall {
+    BoundExpr::MapCall {
         function,
         operands: operands.into_boxed_slice(),
         ty,
     }
 }
 
-fn constructor_result_type(operands: &[Expression]) -> Option<ColumnType> {
+fn constructor_result_type(operands: &[BoundExpr]) -> Option<ColumnType> {
     let (key, key_depth) = constructor_type(operands.iter().step_by(2))?;
     if key_depth != 1 || matches!(key, ArrayElement::Vector(_)) {
         return None;
@@ -71,7 +71,7 @@ fn constructor_result_type(operands: &[Expression]) -> Option<ColumnType> {
     })
 }
 
-fn component_type(function: MapFunction, map: &Expression) -> Option<ColumnType> {
+fn component_type(function: MapFunction, map: &BoundExpr) -> Option<ColumnType> {
     let ty = map.scalar_type()?;
     let ScalarType::Map {
         key,

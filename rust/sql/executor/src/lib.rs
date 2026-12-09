@@ -28,7 +28,7 @@ use row_data::{Row, Value};
 use scalar::Error;
 
 fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized), parameters: &'a [Value]) -> impl Iterator<Item = Result<Value, Error>> + 'a {
-    plan.projection.iter().map(|&column| plan.expressions.evaluate_row_with_parameters(column, row, parameters))
+    plan.projection.iter().map(|expression| expression.evaluate_row_with_parameters(row, parameters))
 }
 
 use std::num::NonZeroUsize;

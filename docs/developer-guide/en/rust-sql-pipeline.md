@@ -119,10 +119,18 @@ can last until transaction timeout and stop the run. Remove queue-based
 retries once the Rust transaction subsystem can wake lock waiters directly
 and detect deadlocks.
 
+## Expression representation
+
+The parser exposes `AstExpr` views for query projections and filters. Binding
+produces `BoundExpr` and `BoundPredicate`. The optimizer uses these same bound
+types. The planner compiles them into `scalar::PhysicalExpr` roots that own
+references to their children. Physical plans and PL instructions hold the
+roots directly. The PL CXX bridge resolves input indices during preparation.
+
 ## Batch expression evaluation TODO
 
-Add a batch entry point for `scalar::Program` that takes the input batch and
-parameters and returns a scalar or a column. Borrow input values during
+Add batch evaluation for `scalar::PhysicalExpr`. Accept the input batch and
+parameters and return a scalar or a column. Borrow input values during
 evaluation and share buffers for projections and slices. Keep the output
 valid after the input cursor advances. If evaluation needs reusable scratch
 memory across batches, let the runtime operator own it.

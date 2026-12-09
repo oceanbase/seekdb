@@ -53,7 +53,7 @@ use scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
-    IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
+    IntegerType, IntegerWidth, PhysicalExpr, PhysicalExprKind as Expr, OverflowPolicy,
     SqlCollation, SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
 };
 use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
@@ -240,6 +240,10 @@ pub enum CompileError {
     DeclarationAfterHandler,
     Unsupported,
     InvalidProgram,
+}
+
+fn physical_expr(kind: Expr) -> Result<Arc<PhysicalExpr>, CompileError> {
+    PhysicalExpr::try_new(kind).map_err(|_| CompileError::Unsupported)
 }
 
 pub struct CompiledBody {
@@ -1761,8 +1765,8 @@ struct Binding {
 }
 
 enum BoundAssignment {
-    Scalar(NodeId),
-    Host(crate::SqlId, Box<[NodeId]>),
+    Scalar(Arc<PhysicalExpr>),
+    Host(crate::SqlId, Box<[Arc<PhysicalExpr>]>),
 }
 
 struct TriggerBinding {
@@ -1818,19 +1822,19 @@ impl TriggerBindings {
 
 struct BoundSqlExpression {
     sql: Vec<u8>,
-    values: Box<[NodeId]>,
+    values: Box<[Arc<PhysicalExpr>]>,
     locals: Vec<Binding>,
 }
 
 struct BoundSqlValue {
     command: crate::SqlId,
-    bindings: Box<[NodeId]>,
+    bindings: Box<[Arc<PhysicalExpr>]>,
     output: Option<SqlType>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CaseOperand {
-    value: NodeId,
+    value: Arc<PhysicalExpr>,
     ty: Option<SqlType>,
     host_result: Option<crate::SqlId>,
 }
@@ -1887,14 +1891,13 @@ struct LabelScope<'a> {
 struct CursorBinding {
     slot: Slot,
     open_command: crate::SqlId,
-    bindings: Box<[NodeId]>,
+    bindings: Box<[Arc<PhysicalExpr>]>,
 }
 
 struct Binder<'a> {
     scopes: Vec<Scope<'a>>,
     slots: usize,
     instructions: Vec<Instruction>,
-    expressions: Vec<Expr>,
     enum_sets: Vec<EnumSetType>,
     options: CompileOptions<'a>,
     return_type: Option<SqlType>,
@@ -1949,12 +1952,6 @@ impl<'a> Binder<'a> {
 
     fn lookup_input(&self, name: &[u8]) -> Option<Binding> {
         self.lookup(name).or_else(|| self.package_reads.get(&name.to_ascii_lowercase()).copied())
-    }
-
-    fn emit_expression(&mut self, expression: Expr) -> NodeId {
-        let id = self.expressions.len();
-        self.expressions.push(expression);
-        id
     }
 
     fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
@@ -2086,14 +2083,14 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         binary: bool,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let Some(ty @ (SqlType::Text(_) | SqlType::Blob(_))) = self.input_type(input)? {
             let value = self.bind_input(input, Some(ty))?;
-            return Ok(if binary && matches!(ty, SqlType::Text(_)) {
-                self.emit_expression(Expr::ToBinary(value))
+            return if binary && matches!(ty, SqlType::Text(_)) {
+                physical_expr(Expr::ToBinary(value))
             } else {
-                value
-            });
+                Ok(value)
+            };
         }
         let ty = self.choice_operand_type(input)?.value_type();
         let convert = match ty {
@@ -2114,7 +2111,7 @@ impl<'a> Binder<'a> {
             let target = self.connection_text(CollationCoercibility::Coercible)?;
             Expr::ToUtf8Text { input, target }
         };
-        Ok(self.emit_expression(expression))
+        physical_expr(expression)
     }
 
     fn bind_text_builtin(
@@ -2523,7 +2520,7 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         target: ChoiceType,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let source = self.choice_operand_type(input)?;
         let id = self.bind_input(input, source.value_type())?;
         let (source_type, bit) = match source {
@@ -2532,11 +2529,11 @@ impl<'a> Binder<'a> {
             ChoiceType::String { .. } | ChoiceType::Temporal(_) => (None, false),
         };
         let (Some(source_type), ChoiceType::Numeric(target)) = (source_type, target) else {
-            return Ok(self.coerce_compatible_value(id, source.value_type(), target.value_type()));
+            return self.coerce_compatible_value(id, source.value_type(), target.value_type());
         };
         let convert = match (source_type, target) {
             (source, ArithmeticType::Floating(target)) if target.width == FloatingWidth::Double => {
-                return Ok(self.widen_to_double(id, source.value_type()));
+                return self.widen_to_double(id, source.value_type());
             }
             (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
             (
@@ -2551,14 +2548,14 @@ impl<'a> Binder<'a> {
             }
             _ => return Ok(id),
         };
-        Ok(self.emit_expression(convert))
+        physical_expr(convert)
     }
 
     fn bind_case_operand(
         &mut self,
         input: &Input<'_>,
         ty: ChoiceType,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match ty {
             ChoiceType::Temporal(_) => self.bind_input(input, self.input_type(input)?),
             ChoiceType::Numeric(ArithmeticType::Floating(_)) => self.bind_numeric_value(input).map(|(id, _)| id),
@@ -2586,40 +2583,40 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn bind_numeric_comparison_value(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+    fn bind_numeric_comparison_value(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let ty = self.numeric_comparison_type(input)?;
         self.bind_input(input, ty)
     }
 
     fn coerce_numeric_comparison(
         &mut self,
-        id: NodeId,
+        id: Arc<PhysicalExpr>,
         ty: Option<SqlType>,
         domain: NumericComparison,
-    ) -> NodeId {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match domain {
             NumericComparison::Double => self.widen_to_double(id, ty),
             NumericComparison::Decimal if matches!(ty, Some(SqlType::Integer(_) | SqlType::Bit(_))) => {
-                self.emit_expression(Expr::IntegerToDecimal(id))
+                physical_expr(Expr::IntegerToDecimal(id))
             }
-            _ => id,
+            _ => Ok(id),
         }
     }
 
     fn numeric_comparison_pair(
         &mut self,
         comparison: Comparison,
-        left: (NodeId, Option<SqlType>),
-        right: (NodeId, Option<SqlType>),
+        left: (Arc<PhysicalExpr>, Option<SqlType>),
+        right: (Arc<PhysicalExpr>, Option<SqlType>),
         fixed_scale: Option<u8>,
-    ) -> (BinaryOp, NodeId, NodeId) {
+    ) -> Result<(BinaryOp, Arc<PhysicalExpr>, Arc<PhysicalExpr>), CompileError> {
         let domain = NumericComparison::for_type(left.1).max(NumericComparison::for_type(right.1));
         let operator = fixed_scale.map_or(BinaryOp::Compare(comparison), |scale| {
             BinaryOp::CompareFixedDouble(comparison, scale)
         });
-        let left = self.coerce_numeric_comparison(left.0, left.1, domain);
-        let right = self.coerce_numeric_comparison(right.0, right.1, domain);
-        (operator, left, right)
+        let left = self.coerce_numeric_comparison(left.0, left.1, domain)?;
+        let right = self.coerce_numeric_comparison(right.0, right.1, domain)?;
+        Ok((operator, left, right))
     }
 
     fn bind_choice(&mut self, choice: &Choice<'_>, ty: ChoiceType) -> Result<Expr, CompileError> {
@@ -2733,20 +2730,20 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+    fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let ty = self.integer_operand_type(input)?;
         self.bind_input(input, ty)
     }
 
-    fn bind_as_double(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+    fn bind_as_double(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let (id, source) = self.bind_numeric_value(input)?;
-        Ok(self.widen_to_double(id, source))
+        self.widen_to_double(id, source)
     }
 
     fn bind_numeric_value(
         &mut self,
         input: &Input<'_>,
-    ) -> Result<(NodeId, Option<SqlType>), CompileError> {
+    ) -> Result<(Arc<PhysicalExpr>, Option<SqlType>), CompileError> {
         let source = self.arithmetic_operand_type(input)?.value_type();
         let id = self.bind_arithmetic_input(input, source)?;
         Ok((id, source))
@@ -2756,19 +2753,19 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         ty: Option<SqlType>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let Some(ty) = self.bit_operand_type(input)? {
             let input = self.bind_input(input, Some(SqlType::Bit(ty)))?;
-            return Ok(self.emit_expression(Expr::ReinterpretInteger { input, signed: false }));
+            return physical_expr(Expr::ReinterpretInteger { input, signed: false });
         }
         self.bind_input(input, ty)
     }
 
-    fn widen_to_double(&mut self, input: NodeId, source: Option<SqlType>) -> NodeId {
+    fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<SqlType>) -> Result<Arc<PhysicalExpr>, CompileError> {
         if matches!(source, Some(SqlType::Floating(ty)) if ty.width == FloatingWidth::Double) {
-            input
+            Ok(input)
         } else {
-            self.emit_expression(Expr::ToDouble(input))
+            physical_expr(Expr::ToDouble(input))
         }
     }
 
@@ -2795,11 +2792,11 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         target: Option<SqlType>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let expression = match input {
             Input::EnumSetAsDouble(slot) => {
                 Self::check_input_type(target, SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))?;
-                Expr::ToDouble(self.emit_expression(Expr::Input(*slot)))
+                Expr::ToDouble(PhysicalExpr::input(*slot))
             }
             Input::Variable(name) => {
                 let binding = self
@@ -2935,14 +2932,14 @@ impl<'a> Binder<'a> {
                 _ => Value::Decimal(Arc::new(Decimal::from_integer(*value))),
             }),
         };
-        Ok(self.emit_expression(expression))
+        physical_expr(expression)
     }
 
     fn bind_assignment(
         &mut self,
         input: &Input<'_>,
         target: SqlType,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let SqlType::EnumSet(id) = target {
             return self.bind_enum_set_assignment(input, id);
         }
@@ -2994,21 +2991,21 @@ impl<'a> Binder<'a> {
             },
             _ => Expr::assignment(input_id, target, overflow).ok_or(CompileError::Unsupported)?,
         };
-        Ok(self.emit_expression(expression))
+        physical_expr(expression)
     }
 
     fn enum_set(&self, id: EnumSetId) -> Result<EnumSetType, CompileError> {
         self.enum_sets.get(id.0).cloned().ok_or(CompileError::InvalidProgram)
     }
 
-    fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<NodeId, CompileError> {
+    fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
         let source = self.enum_set(id)?;
         let text_type = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
         let input = self.bind_input(input, Some(SqlType::EnumSet(id)))?;
-        Ok(self.emit_expression(Expr::EnumSetToText { input, source, text_type }))
+        physical_expr(Expr::EnumSetToText { input, source, text_type })
     }
 
-    fn bind_enum_set_assignment(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<NodeId, CompileError> {
+    fn bind_enum_set_assignment(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
         let target = self.enum_set(id)?;
         let input = match self.input_type(input)? {
             Some(SqlType::EnumSet(source)) if self.enum_set(source)? == target =>
@@ -3020,14 +3017,14 @@ impl<'a> Binder<'a> {
             None if matches!(input, Input::Integer(_)) => self.bind_integer_operand(input)?,
             _ => return Err(CompileError::Unsupported),
         };
-        Ok(self.emit_expression(Expr::CastEnumSet { input, target, overflow: self.options.overflow }))
+        physical_expr(Expr::CastEnumSet { input, target, overflow: self.options.overflow })
     }
 
     fn bind_temporal_input(
         &mut self,
         input: &Input<'_>,
         target: TemporalType,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let expected = match self.input_type(input)? {
             Some(SqlType::Temporal(source)) if target.converts_from_without_context(source)
                 || target.converts_using_time_zone(source)
@@ -3041,7 +3038,7 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         target: SqlType,
-    ) -> Result<(NodeId, Option<SqlType>), CompileError> {
+    ) -> Result<(Arc<PhysicalExpr>, Option<SqlType>), CompileError> {
         let source = self.input_type(input)?;
         match (target, source) {
             (_, Some(SqlType::Bit(_))) => Ok((self.bind_input(input, source)?, source)),
@@ -3182,7 +3179,7 @@ impl<'a> Binder<'a> {
         };
         let assignment = match &declaration.default {
             Some(value) => self.bind_assignment_value(value, ty, false)?,
-            None => BoundAssignment::Scalar(self.emit_expression(Expr::Constant(Value::Null))),
+            None => BoundAssignment::Scalar(PhysicalExpr::constant(Value::Null)),
         };
         for name in declaration.names {
             let binding = self.declare(name, ty)?;
@@ -3399,7 +3396,7 @@ impl<'a> Binder<'a> {
                 let int32 = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
                 (
                     native_errno.as_ref().map(|value| self.bind_input(value, Some(int32))).transpose()?,
-                    native_message.map(|value| self.emit_expression(Expr::Constant(value))),
+                    native_message.map(|value| PhysicalExpr::constant(value)),
                 )
             } else {
                 // The SQL conversion of MYSQL_ERRNO must finish before MESSAGE_TEXT is read.
@@ -3486,7 +3483,7 @@ impl<'a> Binder<'a> {
         Ok(Some(input))
     }
 
-    fn bind_signal_value(&mut self, node: &'a Node, kind: SignalValueKind) -> Result<NodeId, CompileError> {
+    fn bind_signal_value(&mut self, node: &'a Node, kind: SignalValueKind) -> Result<Arc<PhysicalExpr>, CompileError> {
         if node.kind() == NodeKind::SystemVariable && !(self.options.system_variable_exists)(variable_name(node).as_bytes()) {
             return Err(CompileError::Unsupported);
         }
@@ -3523,7 +3520,7 @@ impl<'a> Binder<'a> {
         let slot = self.slots;
         self.slots += 1;
         self.assign_query(command, values, slot);
-        Ok(self.emit_expression(Expr::Input(slot)))
+        Ok(PhysicalExpr::input(slot))
     }
 
     fn bind_bare_signal_function(&self, name: &[u8]) -> Result<Vec<u8>, CompileError> {
@@ -3575,7 +3572,7 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+    fn bind_condition(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let ty = self.input_type(input)?;
         if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)))
             || ty.and_then(StringType::from_sql_type).is_some()
@@ -3587,7 +3584,7 @@ impl<'a> Binder<'a> {
 
     fn bind_control_predicate(
         &mut self, input: &RoutineValue<'a>, warnings: &mut Vec<Address>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
         match input {
             RoutineValue::Scalar { input, syntax } => {
@@ -3604,19 +3601,19 @@ impl<'a> Binder<'a> {
 
     fn eval_sql_value(
         &mut self, expression: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let BoundSqlValue { command, bindings, .. } = self.bind_sql_value(expression, Some(ty), mode)?;
         Ok(self.emit_sql_value(command, bindings, warnings))
     }
 
     fn emit_sql_value(
-        &mut self, command: crate::SqlId, bindings: Box<[NodeId]>, warnings: &mut Vec<Address>,
-    ) -> NodeId {
+        &mut self, command: crate::SqlId, bindings: Box<[Arc<PhysicalExpr>]>, warnings: &mut Vec<Address>,
+    ) -> Arc<PhysicalExpr> {
         let slot = self.slots;
         self.slots += 1;
         warnings.push(self.instructions.len());
         self.assign_query(command, bindings, slot);
-        self.emit_expression(Expr::Input(slot))
+        PhysicalExpr::input(slot)
     }
 
     fn finish_sql_warnings(&mut self, start: Address, requests: &[Address]) {
@@ -3680,26 +3677,26 @@ impl<'a> Binder<'a> {
 
     fn coerce_compatible_value(
         &mut self,
-        input: NodeId,
+        input: Arc<PhysicalExpr>,
         source: Option<SqlType>,
         target: Option<SqlType>,
-    ) -> NodeId {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match (source, target) {
             (
                 Some(SqlType::Varchar(_) | SqlType::Char(_)),
                 Some(SqlType::Varbinary(_) | SqlType::Binary(_)),
-            ) => self.emit_expression(Expr::ToBinary(input)),
+            ) => physical_expr(Expr::ToBinary(input)),
             (
                 Some(SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_))),
                 Some(SqlType::Temporal(target @ TemporalType::DateTime(_))),
-            ) => self.emit_expression(Expr::AssignTemporal {
+            ) => physical_expr(Expr::AssignTemporal {
                 input,
                 target,
                 mode: self.options.fractional_seconds_mode,
                 dates: self.options.date_representation,
                 overflow: self.options.overflow,
             }),
-            _ => input,
+            _ => Ok(input),
         }
     }
 
@@ -3707,7 +3704,7 @@ impl<'a> Binder<'a> {
         &mut self,
         input: &Input<'_>,
         target: Option<SqlType>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if target == Some(DOUBLE) {
             return self.bind_as_double(input);
         }
@@ -3717,7 +3714,7 @@ impl<'a> Binder<'a> {
             if matches!(source, Some(SqlType::Varchar(_) | SqlType::Char(_)
                 | SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_)))) {
                 let id = self.bind_input(input, source)?;
-                return Ok(self.coerce_compatible_value(id, source, target));
+                return self.coerce_compatible_value(id, source, target);
             }
         }
         self.bind_input(input, target)
@@ -3806,7 +3803,7 @@ impl<'a> Binder<'a> {
                     let right = self.bind_input(right, right_type)?;
                     let (operator, left, right) = self.numeric_comparison_pair(
                         *operation, (left, left_type), (right, right_type), scale,
-                    );
+                    )?;
                     return Ok(Expr::Binary(operator, left, right));
                 }
                 let comparison_type = Self::comparison_type(left_type, right_type)?;
@@ -3825,8 +3822,8 @@ impl<'a> Binder<'a> {
                 let right = self.bind_input(right, right_type.or(left_type))?;
                 Expr::Binary(
                     operator,
-                    self.coerce_compatible_value(left, left_type, comparison_type),
-                    self.coerce_compatible_value(right, right_type, comparison_type),
+                    self.coerce_compatible_value(left, left_type, comparison_type)?,
+                    self.coerce_compatible_value(right, right_type, comparison_type)?,
                 )
             }
             Predicate::Between { operands, negated } => {
@@ -3845,9 +3842,9 @@ impl<'a> Binder<'a> {
                     let lower_bound = self.bind_input(lower, lower_type)?;
                     let upper_bound = self.bind_input(upper, upper_type)?;
                     return Ok(Expr::Between {
-                        input: self.coerce_numeric_comparison(input, value_type, domain),
-                        lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain),
-                        upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain),
+                        input: self.coerce_numeric_comparison(input, value_type, domain)?,
+                        lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain)?,
+                        upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain)?,
                         collations: [None; 2],
                         fixed_scales: [
                             self.fixed_double_scale(value, lower)?,
@@ -3977,7 +3974,7 @@ impl<'a> Binder<'a> {
                 let slot = self.slots;
                 self.slots += 1;
                 self.instructions.push(Instruction::Assign { slot, expression: selector.value });
-                selector.value = self.emit_expression(Expr::Input(slot));
+                selector.value = PhysicalExpr::input(slot);
             }
             checks.push(start..self.instructions.len());
             Some((selector, false))
@@ -4008,7 +4005,7 @@ impl<'a> Binder<'a> {
                 .push(Instruction::Assign { slot, expression });
             let is_null = matches!(input, Input::Literal(Value::Null));
             Some((CaseOperand {
-                value: self.emit_expression(Expr::Input(slot)), ty, host_result: None,
+                value: PhysicalExpr::input(slot), ty, host_result: None,
             }, is_null))
         } else {
             None
@@ -4019,10 +4016,10 @@ impl<'a> Binder<'a> {
             let test_start = self.instructions.len();
             let condition = match test {
                 CaseTest::Equal(value) if sql_comparison => {
-                    let (selector, _) = selector.ok_or(CompileError::InvalidProgram)?;
+                    let (selector, _) = selector.as_ref().ok_or(CompileError::InvalidProgram)?;
                     let candidate =
                         self.bind_sql_case_value(&value, QueryMode::CaseOperand, &mut warnings)?;
-                    self.bind_sql_case_comparison(selector, candidate, &mut warnings)?
+                    self.bind_sql_case_comparison(selector.clone(), candidate, &mut warnings)?
                 }
                 CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => {
                     let (CaseOperand { value: selector, ty, .. }, is_null) =
@@ -4033,9 +4030,9 @@ impl<'a> Binder<'a> {
                         let value_type = self.numeric_comparison_type(&value)?;
                         let candidate = self.bind_input(&value, value_type)?;
                         let (operator, selector, candidate) = self.numeric_comparison_pair(
-                            Comparison::Eq, (*selector, *ty), (candidate, value_type), scale,
-                        );
-                        self.emit_expression(Expr::CaseWhenEqual { selector, candidate, operator })
+                            Comparison::Eq, (selector.clone(), *ty), (candidate, value_type), scale,
+                        )?;
+                        physical_expr(Expr::CaseWhenEqual { selector, candidate, operator })?
                     } else {
                         let value_type = self.input_type(&value)?;
                         if ty.is_none()
@@ -4066,19 +4063,19 @@ impl<'a> Binder<'a> {
                         };
                         // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
                         let (selector, candidate) = if comparison_type == Some(DOUBLE) {
-                            (self.widen_to_double(*selector, *ty), self.bind_as_double(&value)?)
+                            (self.widen_to_double(selector.clone(), *ty)?, self.bind_as_double(&value)?)
                         } else {
                             let candidate = self.bind_input(&value, value_type.or(*ty))?;
                             (
-                                self.coerce_compatible_value(*selector, *ty, comparison_type),
-                                self.coerce_compatible_value(candidate, value_type, comparison_type),
+                                self.coerce_compatible_value(selector.clone(), *ty, comparison_type)?,
+                                self.coerce_compatible_value(candidate, value_type, comparison_type)?,
                             )
                         };
-                        self.emit_expression(Expr::CaseWhenEqual {
+                        physical_expr(Expr::CaseWhenEqual {
                             selector,
                             candidate,
                             operator,
-                        })
+                        })?
                     }
                 }
                 CaseTest::Equal(RoutineValue::Sql { .. }) => return Err(CompileError::InvalidProgram),
@@ -4087,7 +4084,7 @@ impl<'a> Binder<'a> {
             let branch = self.instructions.len();
             checks.push(test_start..branch + 1);
             self.instructions.push(Instruction::Branch {
-                condition,
+                condition: condition.clone(),
                 otherwise: 0,
             });
             self.bind_statements(body)?;
@@ -4153,7 +4150,7 @@ impl<'a> Binder<'a> {
 
     fn bind_sql_case_comparison(
         &mut self, selector: CaseOperand, candidate: CaseOperand, warnings: &mut Vec<Address>,
-    ) -> Result<NodeId, CompileError> {
+    ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let selector_type = selector.ty.ok_or(CompileError::InvalidProgram)?;
         let candidate_type = candidate.ty.ok_or(CompileError::InvalidProgram)?;
         if selector.host_result.is_some() || candidate.host_result.is_some() {
@@ -4177,7 +4174,7 @@ impl<'a> Binder<'a> {
         self.slots += 1;
         warnings.push(self.instructions.len());
         self.assign_query(command, Box::new([selector.value, candidate.value]), slot);
-        Ok(self.emit_expression(Expr::Input(slot)))
+        Ok(PhysicalExpr::input(slot))
     }
 
     fn begin_label(&mut self, label: &Label<'a>, kind: LabelKind) -> Result<(), CompileError> {
@@ -4474,7 +4471,7 @@ impl<'a> Binder<'a> {
                     let condition = self.bind_control_predicate(&condition, &mut warnings)?;
                     let branch = self.instructions.len();
                     self.instructions.push(Instruction::Branch {
-                        condition,
+                        condition: condition.clone(),
                         otherwise: 0,
                     });
                     protected_end = Some(self.instructions.len());
@@ -4521,18 +4518,18 @@ impl<'a> Binder<'a> {
     fn sql_inputs(
         &mut self,
         rewritten: &EmbeddedSql<'_>,
-    ) -> Result<(Box<[NodeId]>, Vec<Binding>), CompileError> {
+    ) -> Result<(Box<[Arc<PhysicalExpr>]>, Vec<Binding>), CompileError> {
         rewritten
             .bindings
             .iter()
             .map(|reference| {
                 let mut binding = self.sql_input_binding(reference.node)?;
-                let input = self.emit_expression(Expr::Input(binding.slot));
+                let input = PhysicalExpr::input(binding.slot);
                 let input = if let SqlType::EnumSet(id) = binding.ty {
                     let source = self.enum_set(id)?;
                     let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
                     binding.ty = SqlType::EnumSetInner(source.kind(), text);
-                    self.emit_expression(Expr::EnumSetToInner { input, source })
+                    physical_expr(Expr::EnumSetToInner { input, source })?
                 } else {
                     input
                 };
@@ -4685,7 +4682,7 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn assign_query(&mut self, command: crate::SqlId, bindings: Box<[NodeId]>, destination: Slot) {
+    fn assign_query(&mut self, command: crate::SqlId, bindings: Box<[Arc<PhysicalExpr>]>, destination: Slot) {
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
     }
 
@@ -4863,7 +4860,7 @@ impl<'a> Binder<'a> {
     fn emit_assignment(&mut self, assignment: &BoundAssignment, slot: Slot) {
         match assignment {
             BoundAssignment::Scalar(expression) => {
-                self.instructions.push(Instruction::Assign { slot, expression: *expression });
+                self.instructions.push(Instruction::Assign { slot, expression: expression.clone() });
             }
             BoundAssignment::Host(command, bindings) => self.assign_query(*command, bindings.clone(), slot),
         }
@@ -4886,14 +4883,14 @@ impl<'a> Binder<'a> {
         result
     }
 
-    fn assignment_expression(&mut self, assignment: BoundAssignment) -> NodeId {
+    fn assignment_expression(&mut self, assignment: BoundAssignment) -> Arc<PhysicalExpr> {
         match assignment {
             BoundAssignment::Scalar(expression) => expression,
             BoundAssignment::Host(command, bindings) => {
                 let slot = self.slots;
                 self.slots += 1;
                 self.assign_query(command, bindings, slot);
-                self.emit_expression(Expr::Input(slot))
+                PhysicalExpr::input(slot)
             }
         }
     }
@@ -5273,7 +5270,7 @@ impl<'a> Binder<'a> {
                                 inputs.push(SIGNED_BIGINT);
                                 // The marker selects the callee's default even for a NULL payload.
                                 let payload = if enum_default { Value::Null } else { Value::Signed(0) };
-                                bindings.push(self.emit_expression(Expr::Constant(payload)));
+                                bindings.push(PhysicalExpr::constant(payload));
                                 continue;
                             };
                             let (actual_type, package_variable) = actuals[actual];
@@ -5300,7 +5297,7 @@ impl<'a> Binder<'a> {
                                     record_arguments.push(RecordArgument { index, parameter });
                                     // The host replaces the empty scalar slot with its current record.
                                     inputs.push(SIGNED_BIGINT);
-                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                    bindings.push(PhysicalExpr::constant(Value::Null));
                                     continue;
                                 }
                             };
@@ -5324,7 +5321,7 @@ impl<'a> Binder<'a> {
                                 // The current call interface evaluates package OUT operands without writing them back.
                                 package_arguments.push(PackageArgument { index, variable });
                                 inputs.push(formal_type);
-                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                bindings.push(PhysicalExpr::constant(Value::Null));
                                 continue;
                             }
                             let expression = match operand {
@@ -5361,7 +5358,7 @@ impl<'a> Binder<'a> {
                                 expression_bindings.extend(values);
                                 expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
                                 inputs.push(formal_type);
-                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                bindings.push(PhysicalExpr::constant(Value::Null));
                                 clear_diagnostics = true;
                                 continue;
                             }
@@ -5380,7 +5377,7 @@ impl<'a> Binder<'a> {
                                         index, name: name.to_vec(), scope: *scope, write_back: output && user,
                                     });
                                     inputs.push(formal_type);
-                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                    bindings.push(PhysicalExpr::constant(Value::Null));
                                     continue;
                                 }
                             };
@@ -5412,7 +5409,7 @@ impl<'a> Binder<'a> {
                             }
                             if formal.mode == ProcedureMode::Out {
                                 inputs.push(formal_type);
-                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                bindings.push(PhysicalExpr::constant(Value::Null));
                             } else {
                                 let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
                                 clear_diagnostics |= !matches!(argument,
@@ -5500,7 +5497,7 @@ impl<'a> Binder<'a> {
             Some(Input::Literal(Value::Decimal(value))) => {
                 let ty = value.exact_type();
                 let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(ty.scale()));
-                let input = self.emit_expression(Expr::Constant(Value::Decimal(Arc::new(value))));
+                let input = PhysicalExpr::constant(Value::Decimal(Arc::new(value)));
                 (Box::from([input]), vec![SqlType::Decimal(ty)])
             }
             Some(value) => {
@@ -5800,9 +5797,9 @@ pub(crate) fn compile_enum_set_parameter_default(
         Input::Integer(value) => Value::Unsigned(u64::try_from(value).ok()?),
         _ => return None,
     };
-    Expressions::prepare(vec![Expr::Constant(value),
-        Expr::CastEnumSet { input: 0, target, overflow: OverflowPolicy::Error }])
-        .ok()?.evaluate(1, &[]).ok()
+    let input = PhysicalExpr::constant(value);
+    PhysicalExpr::try_new(Expr::CastEnumSet { input, target, overflow: OverflowPolicy::Error })
+        .ok()?.evaluate(&[]).ok()
 }
 
 pub(crate) fn equivalent_enum_set_parameter_defaults(
@@ -5881,8 +5878,9 @@ pub(crate) fn compile_constant_parameter_default(
                 (Input::Literal(value @ (Value::Decimal(_) | Value::Float64(_))), SqlType::Floating(_)) => value,
                 _ => return None,
             };
-            Expressions::prepare(vec![Expr::Constant(value), Expr::assignment(0, target, OverflowPolicy::Error)?])
-                .ok()?.evaluate(1, &[]).ok()
+            let input = PhysicalExpr::constant(value);
+            PhysicalExpr::try_new(Expr::assignment(input, target, OverflowPolicy::Error)?)
+                .ok()?.evaluate(&[]).ok()
         }
         (input, SqlType::Decimal(target)) => {
             let exact = match input {
@@ -6010,7 +6008,6 @@ fn compile_body(
         scopes: vec![Scope::default()],
         slots: first_slot + trigger.fields.len(),
         instructions: Vec::new(),
-        expressions: Vec::new(),
         enum_sets: options.signature_enum_sets.to_vec(),
         options,
         return_type,
@@ -6071,11 +6068,6 @@ fn compile_body(
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
-    let expressions = match Expressions::prepare(binder.expressions) {
-        Ok(expressions) => expressions,
-        Err(scalar::Error::ProgramLimit) => return Ok(None),
-        Err(_) => return Err(CompileError::InvalidProgram),
-    };
     let handlers: Vec<_> = binder
         .handlers
         .into_iter()
@@ -6086,7 +6078,6 @@ fn compile_body(
         .filter_map(|(index, field)| field.written.then_some(first_slot + index)));
     let program = Program::prepare(
         binder.instructions,
-        expressions,
         outputs.clone(),
         binder.slots,
     )

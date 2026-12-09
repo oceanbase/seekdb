@@ -89,7 +89,7 @@ fn qualify(
     row: &(impl Row + ?Sized),
     parameters: &[Value],
 ) -> Result<Option<Vec<Value>>, scalar::Error> {
-    if project.expressions.matches_filter_with_parameters(&project.filter, row, parameters)? {
+    if scalar::matches_filter(&project.filter, row, parameters)? {
         Ok(Some(crate::project(project, row, parameters).collect::<Result<_, _>>()?))
     } else {
         Ok(None)
@@ -169,7 +169,7 @@ where
     R: StatementReader,
     E: RowEncoder<Error = R::Error>,
 {
-    let PhysicalQuery { input, project, operators, output } = plan;
+    let PhysicalQuery { input, project, operators, output, .. } = plan;
     let count = match operators.last() {
         Some(ReadOperator::Limit(count)) => *count,
         _ => u64::MAX,

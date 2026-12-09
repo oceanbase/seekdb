@@ -25,6 +25,35 @@ use crate::ast::{
 use crate::node::{Kind, Node};
 use crate::query::{child, list};
 
+/// A borrowed expression in the parsed SQL syntax tree.
+#[derive(Clone, Copy)]
+pub struct AstExpr<'a>(pub(crate) &'a Node);
+
+impl<'a> AstExpr<'a> {
+    pub fn kind(self) -> crate::NodeKind { self.0.kind() }
+
+    pub fn span(self) -> crate::Span { self.0.span() }
+
+    pub fn literal(self) -> Option<ExpressionLiteral<'a>> { self.0.literal() }
+
+    pub fn parenthesized(self) -> Option<Self> {
+        (self.kind() == Kind::Parenthesized).then(|| Self(parenthesized_expression(self.0)))
+    }
+
+    pub fn binary(self) -> Option<(BinaryOperator, Self, Self)> {
+        let expression = self.0.as_binary()?;
+        Some((expression.operator(), Self(expression.left()), Self(expression.right())))
+    }
+
+    pub fn unary(self) -> Option<(UnaryOperator, Self)> {
+        let expression = self.0.as_unary()?;
+        Some((expression.operator(), Self(expression.operand())))
+    }
+
+    /// Access syntax interfaces that still accept a general parser node.
+    pub fn as_node(self) -> &'a Node { self.0 }
+}
+
 #[derive(Clone, Copy)]
 pub struct Binary<'a>(&'a Node);
 

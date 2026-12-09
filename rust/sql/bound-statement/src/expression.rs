@@ -29,7 +29,7 @@ use sql_types::{
 use crate::{BoundLiteral, ColumnRef, ValueRef};
 
 #[derive(Clone, PartialEq)]
-pub enum Expression {
+pub enum BoundExpr {
     Null,
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
@@ -38,7 +38,7 @@ pub enum Expression {
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
-    DefaultColumn(Box<Expression>),
+    DefaultColumn(Box<BoundExpr>),
     InsertedValue(ColumnRef),
     InsertSelectColumn {
         index: usize,
@@ -61,7 +61,7 @@ pub enum Expression {
         set: bool,
     },
     Quantified {
-        query: Box<Expression>,
+        query: Box<BoundExpr>,
         any: bool,
     },
     SignedInteger {
@@ -75,140 +75,140 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
-    Negate(Box<Expression>),
+    Negate(Box<BoundExpr>),
     LambdaParameter(usize),
     ArrayLambda {
         function: LambdaFunction,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Numeric {
         function: NumericFunction,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Round {
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Truncate {
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Power {
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Logarithm {
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     StringEdit {
         function: StringEditFunction,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Trim {
         function: TrimFunction,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     StringLength {
         kind: StringLengthKind,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     StringInteger {
         function: StringIntegerFunction,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     JsonDocument {
         function: JsonDocumentFunction,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
         returning_collation: u16,
     },
     CaseConversion {
         uppercase: bool,
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Concat {
         syntax: ConcatSyntax<Box<[u8]>>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     IfNull {
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Coalesce {
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     NullIf {
         name: Box<[u8]>,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     MatchAgainst {
         mode: FulltextMode,
         columns: Box<[ValueRef]>,
-        search: Box<Expression>,
+        search: Box<BoundExpr>,
     },
     ElasticMatch {
-        columns: Box<[(ValueRef, Expression)]>,
-        search: Box<Expression>,
-        options: Box<Expression>,
+        columns: Box<[(ValueRef, BoundExpr)]>,
+        search: Box<BoundExpr>,
+        options: Box<BoundExpr>,
     },
     MatchScore,
     MapCall {
         function: MapFunction,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     ArrayCall {
         function: ArrayFunction,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     VectorCall {
         function: VectorFunction,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Bitwise {
         operator: BitwiseOperator,
-        operands: Box<[Expression]>,
+        operands: Box<[BoundExpr]>,
         ty: Option<ColumnType>,
     },
     Cast {
-        value: Box<Expression>,
+        value: Box<BoundExpr>,
         target: CastTarget,
         output: CastOutput,
     },
     Collate {
-        value: Box<Expression>,
+        value: Box<BoundExpr>,
         collation: u16,
         ty: Option<ColumnType>,
     },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
     Window(Box<Window>),
-    Predicate(Box<Predicate>),
-    Row(Vec<Expression>),
+    Predicate(Box<BoundPredicate>),
+    Row(Vec<BoundExpr>),
     OutputColumn {
         index: usize,
         ty: Option<ColumnType>,
@@ -233,7 +233,7 @@ pub enum BitwiseOperator {
 }
 
 pub struct OutputColumn<'sql> {
-    pub expression: Expression,
+    pub expression: BoundExpr,
     pub source_name: Cow<'sql, [u8]>,
     pub display_name: Cow<'sql, [u8]>,
     pub from_star: bool,
@@ -264,7 +264,7 @@ pub enum AggregateFunction {
 pub struct Aggregate {
     pub function: AggregateFunction,
     pub distinct: bool,
-    pub arguments: Vec<Expression>,
+    pub arguments: Vec<BoundExpr>,
     pub order: Vec<BoundOrder>,
     pub ty: Option<ColumnType>,
 }
@@ -282,8 +282,8 @@ pub enum ArithmeticOperator {
 #[derive(Clone, PartialEq)]
 pub struct Arithmetic {
     pub operator: ArithmeticOperator,
-    pub left: Expression,
-    pub right: Expression,
+    pub left: BoundExpr,
+    pub right: BoundExpr,
     /// File-driven SET arithmetic gets its operand types during execution setup.
     pub ty: Option<ColumnType>,
 }
@@ -321,9 +321,9 @@ pub enum ArrayFunction {
 
 #[derive(Clone, PartialEq)]
 pub struct BoundCase {
-    pub operand: Option<Expression>,
-    pub arms: Vec<[Expression; 2]>,
-    pub otherwise: Expression,
+    pub operand: Option<BoundExpr>,
+    pub arms: Vec<[BoundExpr; 2]>,
+    pub otherwise: BoundExpr,
     pub ty: Option<ColumnType>,
 }
 
@@ -361,7 +361,7 @@ pub enum VectorFunction {
 
 /// Result information available on the bound tree before physical lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExpressionType {
+pub enum BoundExprType {
     Resolved { ty: SqlType, nullable: bool },
     Parameter { expected: Option<SqlType> },
     Unresolved,
@@ -425,45 +425,45 @@ pub enum LogicalOperator {
 }
 
 #[derive(Clone, PartialEq)]
-pub enum Predicate {
+pub enum BoundPredicate {
     NullTest {
-        operand: Expression,
+        operand: BoundExpr,
         negated: bool,
     },
     AutoIncrementNullTest {
-        operand: Expression,
+        operand: BoundExpr,
         match_last_insert_id: bool,
     },
     Compare {
         operator: Comparison,
         comparison_type: ComparisonType,
-        left: Expression,
-        right: Expression,
+        left: BoundExpr,
+        right: BoundExpr,
     },
-    Like([Expression; 3]),
+    Like([BoundExpr; 3]),
     Logical {
         operator: LogicalOperator,
-        operands: Vec<Expression>,
+        operands: Vec<BoundExpr>,
     },
-    Not(Expression),
+    Not(BoundExpr),
     Between {
-        subject: Expression,
-        lower: Expression,
-        upper: Expression,
+        subject: BoundExpr,
+        lower: BoundExpr,
+        upper: BoundExpr,
         comparison_types: [ComparisonType; 2],
         negated: bool,
     },
     Membership {
-        subject: Expression,
-        values: Vec<Expression>,
+        subject: BoundExpr,
+        values: Vec<BoundExpr>,
         comparison_type: ComparisonType,
         negated: bool,
     },
     Exists {
-        query: Expression,
+        query: BoundExpr,
         negated: bool,
     },
-    Truth(Expression),
+    Truth(BoundExpr),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -497,7 +497,7 @@ pub struct BoundTemporalLiteral {
 
 #[derive(Clone, PartialEq)]
 pub struct BoundOrder {
-    pub expression: Expression,
+    pub expression: BoundExpr,
     pub descending: bool,
     pub nulls_first: bool,
 }
@@ -508,7 +508,7 @@ pub struct BoundLimit {
 }
 
 pub struct LimitValue {
-    pub expression: Expression,
+    pub expression: BoundExpr,
     pub cast_signed: bool,
 }
 
@@ -531,7 +531,7 @@ pub enum WindowFunction {
 #[derive(Clone, PartialEq)]
 pub struct Window {
     pub function: WindowFunction,
-    pub arguments: Vec<Expression>,
+    pub arguments: Vec<BoundExpr>,
     pub distinct: bool,
     pub ty: Option<ColumnType>,
     pub specification: BoundWindowSpec,
@@ -544,7 +544,7 @@ pub struct Window {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct BoundWindowSpec {
-    pub partition: Vec<Expression>,
+    pub partition: Vec<BoundExpr>,
     pub order: Vec<BoundOrder>,
     pub sort_text: Vec<u8>,
 }
@@ -558,7 +558,7 @@ pub struct Frame {
 
 #[derive(Clone, PartialEq)]
 pub struct BoundFrameOffset {
-    pub value: Expression,
+    pub value: BoundExpr,
     pub interval_unit: Option<Box<BoundIntervalUnit>>,
 }
 
@@ -643,7 +643,7 @@ impl Window {
         self.ty
     }
 
-    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+    pub fn expressions(&self) -> impl Iterator<Item = &BoundExpr> {
         self.arguments
             .iter()
             .chain(&self.specification.partition)
@@ -667,7 +667,7 @@ impl ConcatSyntax<&str> {
     }
 }
 
-impl Expression {
+impl BoundExpr {
     pub fn value_width(&self) -> usize {
         match self {
             Self::Row(items) => items.len(),
@@ -721,16 +721,16 @@ impl Expression {
                 .arguments
                 .iter()
                 .chain(aggregate.order.iter().map(|key| &key.expression))
-                .any(Expression::uses_parameter),
-            Self::Window(window) => window.expressions().any(Expression::uses_parameter),
+                .any(BoundExpr::uses_parameter),
+            Self::Window(window) => window.expressions().any(BoundExpr::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
-            Self::Row(items) => items.iter().any(Expression::uses_parameter),
+            Self::Row(items) => items.iter().any(BoundExpr::uses_parameter),
             _ => false,
         }
     }
 
-    pub fn result_type(&self) -> ExpressionType {
-        use ExpressionType::{Parameter, Resolved, Unresolved};
+    pub fn result_type(&self) -> BoundExprType {
+        use BoundExprType::{Parameter, Resolved, Unresolved};
         match self {
             Self::Null | Self::Parameter(BoundParameter::Value { ty: ParameterType::Null, .. }) => {
                 Resolved { ty: SqlType::Null, nullable: true }
@@ -768,7 +768,7 @@ impl Expression {
                 };
                 match ty.sql_type(coercibility) {
                     Some(sql_type) => Resolved { ty: sql_type, nullable: ty.nullable },
-                    None => ExpressionType::Unrepresentable,
+                    None => BoundExprType::Unrepresentable,
                 }
             }
         }
@@ -858,8 +858,8 @@ impl Expression {
     }
 }
 
-impl Predicate {
-    pub fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
+impl BoundPredicate {
+    pub fn any_operand(&self, mut test: impl FnMut(&BoundExpr) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. }
             | Self::AutoIncrementNullTest { operand, .. }
@@ -882,7 +882,7 @@ impl Predicate {
     }
 
     pub fn uses_parameter(&self) -> bool {
-        self.any_operand(Expression::uses_parameter)
+        self.any_operand(BoundExpr::uses_parameter)
     }
 
     pub fn ty(&self) -> ColumnType {
@@ -926,7 +926,7 @@ impl Predicate {
 }
 
 impl BoundCase {
-    pub fn expressions(&self) -> impl Iterator<Item = &Expression> {
+    pub fn expressions(&self) -> impl Iterator<Item = &BoundExpr> {
         self.operand
             .iter()
             .chain(self.arms.iter().flatten())

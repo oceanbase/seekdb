@@ -14,7 +14,7 @@
 
 mod scalar_forms;
 
-use crate::partition_expression::{check, stored_function_source, Check, Expression, Stage, StoredFunctionKind};
+use crate::partition_expression::{check, stored_function_source, Check, BoundExpr, Stage, StoredFunctionKind};
 use parser::{
     BinaryOperator, LiteralKind, Node, NodeKind, ParseErrorKind, ParseMode, SqlMode, StackBounds,
     UnaryOperator,
@@ -232,7 +232,7 @@ fn compile(root: &Node, partition: bool) -> Result<Vec<PartitionStep>, Error> {
                     )
                     && check(
                         Stage::Functions,
-                        Expression::Builtin {
+                        BoundExpr::Builtin {
                             name: &name,
                             implicit_cast: false,
                         },

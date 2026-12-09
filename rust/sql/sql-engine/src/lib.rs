@@ -41,11 +41,11 @@ pub enum QueryError<E> {
     Evaluation(scalar::Error),
 }
 
-impl<E> From<planner::ProgramError> for QueryError<E> {
-    fn from(error: planner::ProgramError) -> Self {
+impl<E> From<planner::LoweringError> for QueryError<E> {
+    fn from(error: planner::LoweringError) -> Self {
         match error {
-            planner::ProgramError::Unsupported => Self::Unsupported,
-            planner::ProgramError::Evaluation(error) => Self::Evaluation(error),
+            planner::LoweringError::Unsupported => Self::Unsupported,
+            planner::LoweringError::Evaluation(error) => Self::Evaluation(error),
         }
     }
 }

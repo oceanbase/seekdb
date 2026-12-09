@@ -14,10 +14,10 @@
 
 //! Bound statements, relation metadata and expressions produced by name and type resolution.
 
-use crate::{BoundCommonTable, BoundDelete, BoundInsert, BoundUpdate, Predicate};
+use crate::{BoundCommonTable, BoundDelete, BoundInsert, BoundUpdate, BoundPredicate};
 
-pub type Source = bound_statement::Source<Predicate>;
-pub type Sources = bound_statement::Sources<Predicate>;
+pub type Source = bound_statement::Source<BoundPredicate>;
+pub type Sources = bound_statement::Sources<BoundPredicate>;
 
 pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),

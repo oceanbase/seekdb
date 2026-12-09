@@ -65,7 +65,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     context: crate::QueryContext<'_>,
     catalog: &C,
 ) -> Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>, BindError<C::Error>> {
-    use crate::{types::ScalarType, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, Expression, Namespace, OperandInput};
+    use crate::{types::ScalarType, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput};
     use parser::query::row_elements;
 
     let layout = bind_rows(rows.iter().map(|row| row_elements(row).len()), RowTarget::Query,
@@ -79,7 +79,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     let mut cells = Vec::new();
     for syntax in rows {
         for (index, cell) in row_elements(syntax).iter().enumerate() {
-            let Some(input @ (OperandInput::Constant(Expression::SignedInteger { .. } | Expression::Literal(_) | Expression::Null)
+            let Some(input @ (OperandInput::Constant(BoundExpr::SignedInteger { .. } | BoundExpr::Literal(_) | BoundExpr::Null)
                               | OperandInput::Parameter(_)))
                 = OperandInput::read(cell, context) else { return Ok(None) };
             let Some(value) = input.bind(&scope, context, ColumnScope::From, catalog)? else { return Ok(None) };
@@ -88,7 +88,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             } else {
                 let Some(ty) = value.scalar_type() else { return Ok(None) };
                 if !matches!(ty.scalar, ScalarType::Integer(sql_types::IntegerType::Signed(_)))
-                    && !(ty.scalar == ScalarType::Varchar && matches!(value, Expression::Literal(_)))
+                    && !(ty.scalar == ScalarType::Varchar && matches!(value, BoundExpr::Literal(_)))
                 {
                     return Ok(None);
                 }

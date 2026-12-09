@@ -800,11 +800,9 @@ fn substring(bytes: &[u8], position: i64, length: i64, multibyte: bool) -> &[u8]
     &bytes[offset..offset + size]
 }
 
-pub type NodeId = usize;
-
 #[derive(Clone, Copy, Debug)]
-pub struct CaseSelector {
-    pub input: NodeId,
+pub struct CaseSelector<T> {
+    pub input: T,
     pub collation: Option<TextCollation>,
 }
 
@@ -815,149 +813,377 @@ pub enum CharacterAssignment {
 }
 
 #[derive(Clone, Debug)]
-pub enum Node {
+pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(usize),
     Parameter { slot: usize, expected: Option<SqlType> },
     Constant(Value),
-    Binary(BinaryOp, NodeId, NodeId),
+    Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
-        selector: NodeId,
-        candidate: NodeId,
+        selector: T,
+        candidate: T,
         operator: BinaryOp,
     },
-    And(Vec<NodeId>),
-    Or(Vec<NodeId>),
-    Xor(Vec<NodeId>),
-    Not(NodeId),
-    Truth(NodeId),
-    IsNull(NodeId),
-    IsNotNull(NodeId),
+    And(Vec<T>),
+    Or(Vec<T>),
+    Xor(Vec<T>),
+    Not(T),
+    Truth(T),
+    IsNull(T),
+    IsNotNull(T),
     IsTruth {
-        input: NodeId,
+        input: T,
         expected: Truth,
         negated: bool,
     },
     Between {
-        input: NodeId,
-        lower: NodeId,
-        upper: NodeId,
+        input: T,
+        lower: T,
+        upper: T,
         collations: [Option<TextCollation>; 2],
         fixed_scales: [Option<u8>; 2],
         negated: bool,
     },
     In {
-        input: NodeId,
-        members: Vec<NodeId>,
+        input: T,
+        members: Vec<T>,
         collation: Option<TextCollation>,
         fixed_scales: Vec<Option<u8>>,
         negated: bool,
     },
     FirstNonNull {
-        inputs: Vec<NodeId>,
+        inputs: Vec<T>,
         text_type: Option<TextType>,
     },
-    Absolute { input: NodeId, result: SqlType },
-    Round { input: NodeId, places: Option<NodeId>, result: SqlType },
-    ByteLength(NodeId),
-    CharacterLength(NodeId),
-    ToDouble(NodeId),
-    ToFloat { input: NodeId, overflow: OverflowPolicy },
-    AssignFloating { input: NodeId, target: FloatingType, overflow: OverflowPolicy },
-    NegateDouble(NodeId),
-    Sqrt(NodeId),
+    Absolute { input: T, result: SqlType },
+    Round { input: T, places: Option<T>, result: SqlType },
+    ByteLength(T),
+    CharacterLength(T),
+    ToDouble(T),
+    ToFloat { input: T, overflow: OverflowPolicy },
+    AssignFloating { input: T, target: FloatingType, overflow: OverflowPolicy },
+    NegateDouble(T),
+    Sqrt(T),
     Substring {
-        input: NodeId,
-        position: NodeId,
-        length: Option<NodeId>,
+        input: T,
+        position: T,
+        length: Option<T>,
         text_type: Option<TextType>,
     },
     Concat {
-        inputs: Vec<NodeId>,
+        inputs: Vec<T>,
         text_type: Option<TextType>,
         max_bytes: usize,
     },
     AssignCharacter {
-        input: NodeId,
+        input: T,
         target: CharacterType,
         overflow: OverflowPolicy,
         assignment: CharacterAssignment,
     },
     AssignText {
-        input: NodeId,
+        input: T,
         target: TextLobType,
         overflow: OverflowPolicy,
     },
     AssignBinary {
-        input: NodeId,
+        input: T,
         max_bytes: u32,
         overflow: OverflowPolicy,
     },
-    AssignJson(NodeId),
-    AssignGeometry(NodeId),
-    ToBinary(NodeId),
+    AssignJson(T),
+    AssignGeometry(T),
+    ToBinary(T),
     ToUtf8Text {
-        input: NodeId,
+        input: T,
         target: TextType,
     },
     CastInteger {
-        input: NodeId,
+        input: T,
         target: IntegerType,
         overflow: OverflowPolicy,
     },
     CastBit {
-        input: NodeId,
+        input: T,
         target: BitType,
         overflow: OverflowPolicy,
     },
     AssignTemporal {
-        input: NodeId,
+        input: T,
         target: TemporalType,
         mode: FractionalSecondsMode,
         dates: DateRepresentation,
         overflow: OverflowPolicy,
     },
-    TryInteger(NodeId),
+    TryInteger(T),
     ReinterpretInteger {
-        input: NodeId,
+        input: T,
         signed: bool,
     },
-    NegateInteger(NodeId),
-    InvertBits(NodeId),
-    IntegerToDecimal(NodeId),
+    NegateInteger(T),
+    InvertBits(T),
+    IntegerToDecimal(T),
     AssignDecimal {
-        input: NodeId,
+        input: T,
         target: DecimalType,
         overflow: OverflowPolicy,
     },
     CastEnumSet {
-        input: NodeId,
+        input: T,
         target: EnumSetType,
         overflow: OverflowPolicy,
     },
     EnumSetToText {
-        input: NodeId,
+        input: T,
         source: EnumSetType,
         text_type: TextType,
     },
     EnumSetToInner {
-        input: NodeId,
+        input: T,
         source: EnumSetType,
     },
     Case {
-        selector: Option<CaseSelector>,
-        arms: Vec<(NodeId, NodeId)>,
-        otherwise: Option<NodeId>,
+        selector: Option<CaseSelector<T>>,
+        arms: Vec<(T, T)>,
+        otherwise: Option<T>,
         text_type: Option<TextType>,
         fixed_scales: Vec<Option<u8>>,
     },
 }
 
-const MAX_DEPTH: usize = 64;
-const MAX_EVALUATION_NODES: usize = 65_536;
 
-impl Node {
-    pub fn assignment(input: NodeId, target: SqlType, overflow: OverflowPolicy) -> Option<Self> {
+impl<T> PhysicalExprKind<T> {
+    /// Resolves child references from an external expression representation.
+    pub fn try_map_children<U, E>(
+        self,
+        mut map: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<PhysicalExprKind<U>, E> {
+        Ok(match self {
+            Self::Input(value) => PhysicalExprKind::Input(value),
+            Self::Parameter { slot, expected } => PhysicalExprKind::Parameter { slot, expected },
+            Self::Constant(value) => PhysicalExprKind::Constant(value),
+            Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
+            Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
+                selector: map(selector)?,
+                candidate: map(candidate)?,
+                operator,
+            },
+            Self::And(value) => PhysicalExprKind::And(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
+            Self::Or(value) => PhysicalExprKind::Or(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
+            Self::Xor(value) => PhysicalExprKind::Xor(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
+            Self::Not(value) => PhysicalExprKind::Not(map(value)?),
+            Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
+            Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
+            Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
+            Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
+                input: map(input)?,
+                expected,
+                negated,
+            },
+            Self::Between { input, lower, upper, collations, fixed_scales, negated } => PhysicalExprKind::Between {
+                input: map(input)?,
+                lower: map(lower)?,
+                upper: map(upper)?,
+                collations,
+                fixed_scales,
+                negated,
+            },
+            Self::In { input, members, collation, fixed_scales, negated } => PhysicalExprKind::In {
+                input: map(input)?,
+                members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                collation,
+                fixed_scales,
+                negated,
+            },
+            Self::FirstNonNull { inputs, text_type } => PhysicalExprKind::FirstNonNull {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                text_type,
+            },
+            Self::Absolute { input, result } => PhysicalExprKind::Absolute { input: map(input)?, result },
+            Self::Round { input, places, result } => PhysicalExprKind::Round {
+                input: map(input)?,
+                places: places.map(&mut map).transpose()?,
+                result,
+            },
+            Self::ByteLength(value) => PhysicalExprKind::ByteLength(map(value)?),
+            Self::CharacterLength(value) => PhysicalExprKind::CharacterLength(map(value)?),
+            Self::ToDouble(value) => PhysicalExprKind::ToDouble(map(value)?),
+            Self::ToFloat { input, overflow } => PhysicalExprKind::ToFloat { input: map(input)?, overflow },
+            Self::AssignFloating { input, target, overflow } => PhysicalExprKind::AssignFloating {
+                input: map(input)?,
+                target,
+                overflow,
+            },
+            Self::NegateDouble(value) => PhysicalExprKind::NegateDouble(map(value)?),
+            Self::Sqrt(value) => PhysicalExprKind::Sqrt(map(value)?),
+            Self::Substring { input, position, length, text_type } => PhysicalExprKind::Substring {
+                input: map(input)?,
+                position: map(position)?,
+                length: length.map(&mut map).transpose()?,
+                text_type,
+            },
+            Self::Concat { inputs, text_type, max_bytes } => PhysicalExprKind::Concat {
+                inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
+                text_type,
+                max_bytes,
+            },
+            Self::AssignCharacter { input, target, overflow, assignment } => PhysicalExprKind::AssignCharacter {
+                input: map(input)?,
+                target,
+                overflow,
+                assignment,
+            },
+            Self::AssignText { input, target, overflow } => PhysicalExprKind::AssignText {
+                input: map(input)?,
+                target,
+                overflow,
+            },
+            Self::AssignBinary { input, max_bytes, overflow } => PhysicalExprKind::AssignBinary {
+                input: map(input)?,
+                max_bytes,
+                overflow,
+            },
+            Self::AssignJson(value) => PhysicalExprKind::AssignJson(map(value)?),
+            Self::AssignGeometry(value) => PhysicalExprKind::AssignGeometry(map(value)?),
+            Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
+            Self::ToUtf8Text { input, target } => PhysicalExprKind::ToUtf8Text { input: map(input)?, target },
+            Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
+                input: map(input)?,
+                target,
+                overflow,
+            },
+            Self::CastBit { input, target, overflow } => PhysicalExprKind::CastBit { input: map(input)?, target, overflow },
+            Self::AssignTemporal { input, target, mode, dates, overflow } => PhysicalExprKind::AssignTemporal {
+                input: map(input)?,
+                target,
+                mode,
+                dates,
+                overflow,
+            },
+            Self::TryInteger(value) => PhysicalExprKind::TryInteger(map(value)?),
+            Self::ReinterpretInteger { input, signed } => PhysicalExprKind::ReinterpretInteger {
+                input: map(input)?,
+                signed,
+            },
+            Self::NegateInteger(value) => PhysicalExprKind::NegateInteger(map(value)?),
+            Self::InvertBits(value) => PhysicalExprKind::InvertBits(map(value)?),
+            Self::IntegerToDecimal(value) => PhysicalExprKind::IntegerToDecimal(map(value)?),
+            Self::AssignDecimal { input, target, overflow } => PhysicalExprKind::AssignDecimal {
+                input: map(input)?,
+                target,
+                overflow,
+            },
+            Self::CastEnumSet { input, target, overflow } => PhysicalExprKind::CastEnumSet {
+                input: map(input)?,
+                target,
+                overflow,
+            },
+            Self::EnumSetToText { input, source, text_type } => PhysicalExprKind::EnumSetToText {
+                input: map(input)?,
+                source,
+                text_type,
+            },
+            Self::EnumSetToInner { input, source } => PhysicalExprKind::EnumSetToInner { input: map(input)?, source },
+            Self::Case { selector, arms, otherwise, text_type, fixed_scales } => PhysicalExprKind::Case {
+                selector: selector.map(|selector| Ok(CaseSelector { input: map(selector.input)?, collation: selector.collation })).transpose()?,
+                arms: arms.into_iter().map(|(condition, value)| Ok((map(condition)?, map(value)?))).collect::<Result<_, _>>()?,
+                otherwise: otherwise.map(&mut map).transpose()?,
+                text_type,
+                fixed_scales,
+            },
+        })
+    }
+
+    fn visit_children(&self, mut visit: impl FnMut(&T)) {
+        match self {
+            Self::Input(_)
+            | Self::Parameter { .. }
+            | Self::Constant(_) => {}
+            Self::Binary(_, left, right) => {
+                visit(left);
+                visit(right);
+            }
+            Self::CaseWhenEqual { selector, candidate, .. } => {
+                visit(selector);
+                visit(candidate);
+            }
+            Self::And(value)
+            | Self::Or(value)
+            | Self::Xor(value) => {
+                value.iter().for_each(&mut visit);
+            }
+            Self::Not(value)
+            | Self::Truth(value)
+            | Self::IsNull(value)
+            | Self::IsNotNull(value)
+            | Self::ByteLength(value)
+            | Self::CharacterLength(value)
+            | Self::ToDouble(value)
+            | Self::NegateDouble(value)
+            | Self::Sqrt(value)
+            | Self::AssignJson(value)
+            | Self::AssignGeometry(value)
+            | Self::ToBinary(value)
+            | Self::TryInteger(value)
+            | Self::NegateInteger(value)
+            | Self::InvertBits(value)
+            | Self::IntegerToDecimal(value) => {
+                visit(value);
+            }
+            Self::IsTruth { input, .. }
+            | Self::Absolute { input, .. }
+            | Self::ToFloat { input, .. }
+            | Self::AssignFloating { input, .. }
+            | Self::AssignCharacter { input, .. }
+            | Self::AssignText { input, .. }
+            | Self::AssignBinary { input, .. }
+            | Self::ToUtf8Text { input, .. }
+            | Self::CastInteger { input, .. }
+            | Self::CastBit { input, .. }
+            | Self::AssignTemporal { input, .. }
+            | Self::ReinterpretInteger { input, .. }
+            | Self::AssignDecimal { input, .. }
+            | Self::CastEnumSet { input, .. }
+            | Self::EnumSetToText { input, .. }
+            | Self::EnumSetToInner { input, .. } => {
+                visit(input);
+            }
+            Self::Between { input, lower, upper, .. } => {
+                visit(input);
+                visit(lower);
+                visit(upper);
+            }
+            Self::In { input, members, .. } => {
+                visit(input);
+                members.iter().for_each(&mut visit);
+            }
+            Self::FirstNonNull { inputs, .. }
+            | Self::Concat { inputs, .. } => {
+                inputs.iter().for_each(&mut visit);
+            }
+            Self::Round { input, places, .. } => {
+                visit(input);
+                places.iter().for_each(&mut visit);
+            }
+            Self::Substring { input, position, length, .. } => {
+                visit(input);
+                visit(position);
+                length.iter().for_each(&mut visit);
+            }
+            Self::Case { selector, arms, otherwise, .. } => {
+                if let Some(selector) = selector {
+                    visit(&selector.input);
+                }
+                for (condition, value) in arms {
+                    visit(condition);
+                    visit(value);
+                }
+                otherwise.iter().for_each(&mut visit);
+            }
+        }
+    }
+
+    pub fn assignment(input: T, target: SqlType, overflow: OverflowPolicy) -> Option<Self> {
         Some(match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Bit(target) => Self::CastBit { input, target, overflow },
@@ -984,221 +1210,93 @@ impl Node {
     }
 }
 
+const MAX_DEPTH: usize = 64;
+const MAX_EVALUATION_NODES: usize = 65_536;
+
+/// An immutable executable expression. Each child is independently owned.
 #[derive(Debug)]
-pub struct Program {
-    nodes: Box<[Node]>,
+pub struct PhysicalExpr {
+    kind: PhysicalExprKind,
+    depth: usize,
+    size: usize,
 }
 
-impl Program {
-    pub fn contains(&self, root: NodeId) -> bool {
-        root < self.nodes.len()
-    }
-
-    /// Operands precede their consumers. Each root has bounded stack use and work,
-    /// including when operand nodes are reused.
-    pub fn prepare(nodes: Vec<Node>) -> Result<Self, Error> {
-        let mut costs = Vec::with_capacity(nodes.len());
-        for node in &nodes {
-            let mut depth = 1;
-            let mut size = 1;
-            let mut visit = |child| {
-                let (child_depth, child_size) = *costs.get(child).ok_or(Error::InvalidProgram)?;
-                depth = depth.max(child_depth + 1);
-                size += child_size;
-                if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
-                    return Err(Error::ProgramLimit);
-                }
-                Ok(())
-            };
-            match node {
-                Node::Input(_) | Node::Parameter { .. } | Node::Constant(_) => {}
-                Node::Binary(_, left, right)
-                | Node::CaseWhenEqual { selector: left, candidate: right, .. } => {
-                    visit(*left)?;
-                    visit(*right)?;
-                }
-                Node::And(children)
-                | Node::Or(children)
-                | Node::Xor(children)
-                | Node::FirstNonNull { inputs: children, .. }
-                | Node::Concat { inputs: children, .. } => {
-                    for &child in children {
-                        visit(child)?;
-                    }
-                }
-                Node::Not(child)
-                | Node::Truth(child)
-                | Node::IsNull(child)
-                | Node::IsNotNull(child)
-                | Node::NegateInteger(child)
-                | Node::InvertBits(child)
-                | Node::IntegerToDecimal(child)
-                | Node::TryInteger(child)
-                | Node::Absolute { input: child, .. }
-                | Node::ByteLength(child)
-                | Node::CharacterLength(child)
-                | Node::ToDouble(child)
-                | Node::NegateDouble(child)
-                | Node::Sqrt(child) => {
-                    visit(*child)?;
-                }
-                Node::IsTruth { input, .. } => visit(*input)?,
-                Node::Round { input, places, .. } => {
-                    visit(*input)?;
-                    if let Some(places) = places {
-                        visit(*places)?;
-                    }
-                }
-                Node::Substring { input, position, length, .. } => {
-                    visit(*input)?;
-                    visit(*position)?;
-                    if let Some(length) = length {
-                        visit(*length)?;
-                    }
-                }
-                Node::Between { input, lower, upper, .. } => {
-                    visit(*input)?;
-                    visit(*lower)?;
-                    visit(*upper)?;
-                }
-                Node::In { input, members, .. } => {
-                    visit(*input)?;
-                    for &member in members {
-                        visit(member)?;
-                    }
-                }
-                Node::Case { selector, arms, otherwise, .. } => {
-                    if let Some(selector) = selector {
-                        visit(selector.input)?;
-                    }
-                    for &(condition, value) in arms {
-                        visit(condition)?;
-                        visit(value)?;
-                    }
-                    if let Some(child) = otherwise {
-                        visit(*child)?;
-                    }
-                }
-                Node::CastInteger { input, .. }
-                | Node::CastBit { input, .. }
-                | Node::AssignTemporal { input, .. }
-                | Node::ReinterpretInteger { input, .. }
-                | Node::AssignDecimal { input, .. }
-                | Node::CastEnumSet { input, .. }
-                | Node::EnumSetToText { input, .. }
-                | Node::EnumSetToInner { input, .. }
-                | Node::AssignCharacter { input, .. }
-                | Node::AssignText { input, .. }
-                | Node::AssignBinary { input, .. }
-                | Node::AssignJson(input)
-                | Node::AssignGeometry(input)
-                | Node::ToBinary(input)
-                | Node::ToUtf8Text { input, .. }
-                | Node::ToFloat { input, .. }
-                | Node::AssignFloating { input, .. } => visit(*input)?,
-            }
-            costs.push((depth, size));
+impl PhysicalExpr {
+    pub fn try_new(kind: PhysicalExprKind) -> Result<Arc<Self>, Error> {
+        let mut depth = 1;
+        let mut size = 1usize;
+        kind.visit_children(|child| {
+            depth = depth.max(child.depth + 1);
+            size = size.saturating_add(child.size);
+        });
+        if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
+            return Err(Error::ProgramLimit);
         }
-        Ok(Self {
-            nodes: nodes.into_boxed_slice(),
-        })
+        Ok(Arc::new(Self { kind, depth, size }))
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
-        let mut types = vec![None; count];
-        for node in &self.nodes {
-            if let Node::Parameter { slot, expected: Some(ty) } = node {
-                if let Some(parameter) = types.get_mut(*slot) {
-                    *parameter = Some(*ty);
-                }
-            }
-        }
-        types
+    pub fn input(slot: usize) -> Arc<Self> {
+        Arc::new(Self { kind: PhysicalExprKind::Input(slot), depth: 1, size: 1 })
     }
 
-    pub fn evaluate(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
-        self.evaluate_with_context(root, inputs, TemporalContext::default())
+    pub fn constant(value: Value) -> Arc<Self> {
+        Arc::new(Self { kind: PhysicalExprKind::Constant(value), depth: 1, size: 1 })
+    }
+
+    pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
+        self.evaluate_with_context(inputs, TemporalContext::default())
     }
 
     pub fn evaluate_with_context(
         &self,
-        root: NodeId,
         inputs: &[Value],
         context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
-        self.evaluate_input(root, &|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), &[], context)
+        self.eval(&|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), &[], context)
     }
 
-    pub fn evaluate_row(&self, root: NodeId, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
-        self.evaluate_row_with_parameters(root, row, &[])
+    pub fn evaluate_row(&self, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
+        self.evaluate_row_with_parameters(row, &[])
     }
 
     pub fn evaluate_row_with_parameters(
         &self,
-        root: NodeId,
         row: &(impl Row + ?Sized),
         parameters: &[Value],
     ) -> Result<Value, Error> {
-        self.evaluate_input(
-            root,
+        self.eval(
             &|slot| Ok(row.value(slot)?.into_owned()),
             parameters,
             TemporalContext::default(),
         )
     }
 
-    pub fn evaluate_without_row(&self, root: NodeId, parameters: &[Value]) -> Result<Value, Error> {
-        self.evaluate_input(root, &|_| Err(Error::MissingInput), parameters, TemporalContext::default())
+    pub fn evaluate_without_row(&self, parameters: &[Value]) -> Result<Value, Error> {
+        self.eval(&|_| Err(Error::MissingInput), parameters, TemporalContext::default())
     }
 
-    pub fn matches_filter(&self, filter: &[NodeId], row: &(impl Row + ?Sized)) -> Result<bool, Error> {
-        self.matches_filter_with_parameters(filter, row, &[])
-    }
-
-    pub fn matches_filter_with_parameters(
-        &self,
-        filter: &[NodeId],
-        row: &(impl Row + ?Sized),
-        parameters: &[Value],
-    ) -> Result<bool, Error> {
-        for &test in filter {
-            if self.evaluate_row_with_parameters(test, row, parameters)?.truth()? != Truth::True {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn evaluate_input(
-        &self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>,
-    ) -> Result<Value, Error> {
-        if !self.contains(root) {
-            return Err(Error::InvalidProgram);
-        }
-        self.eval(root, input, parameters, context)
-    }
-
-    fn eval(&self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
-        let child = |id| self.eval(id, input, parameters, context);
-        match &self.nodes[root] {
-            Node::Input(slot) => input(*slot),
-            Node::Parameter { slot, .. } => parameters.get(*slot).cloned().ok_or(Error::MissingInput),
-            Node::Constant(value) => Ok(value.clone()),
-            Node::Binary(op, left, right) => {
-                let left = child(*left)?;
+    fn eval(&self, input: &impl Fn(usize) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
+        let child = |expr: &Arc<Self>| expr.eval(input, parameters, context);
+        let kind = &self.kind;
+        match kind {
+            PhysicalExprKind::Input(slot) => input(*slot),
+            PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).cloned().ok_or(Error::MissingInput),
+            PhysicalExprKind::Constant(value) => Ok(value.clone()),
+            PhysicalExprKind::Binary(op, left, right) => {
+                let left = child(left)?;
                 if left.is_null() && op.skips_null_right() {
                     return Ok(Value::Null);
                 }
-                op.apply(&left, &child(*right)?)
+                op.apply(&left, &child(right)?)
             }
-            Node::CaseWhenEqual { selector, candidate, operator } => {
-                operator.apply(&child(*selector)?, &child(*candidate)?)
+            PhysicalExprKind::CaseWhenEqual { selector, candidate, operator } => {
+                operator.apply(&child(selector)?, &child(candidate)?)
             }
-            Node::And(children) | Node::Or(children) => {
-                let conjunction = matches!(&self.nodes[root], Node::And(_));
+            PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
+                let conjunction = matches!(kind, PhysicalExprKind::And(_));
                 let decisive = Truth::from(!conjunction);
                 let mut unknown = false;
-                for &id in children {
+                for id in children {
                     match child(id)?.truth()? {
                         value if value == decisive => return Ok(value.into()),
                         Truth::Unknown => unknown = true,
@@ -1212,9 +1310,9 @@ impl Program {
                 }
                 .into())
             }
-            Node::Xor(children) => {
+            PhysicalExprKind::Xor(children) => {
                 let mut parity = false;
-                for &id in children {
+                for id in children {
                     match child(id)?.truth()? {
                         Truth::Unknown => return Ok(Value::Null),
                         Truth::True => parity = !parity,
@@ -1223,22 +1321,22 @@ impl Program {
                 }
                 Ok(Truth::from(parity).into())
             }
-            Node::Not(id) => Ok(child(*id)?.truth()?.negated().into()),
-            Node::Truth(id) => Ok(child(*id)?.truth()?.into()),
-            Node::IsNull(id) => Ok(Truth::from(child(*id)?.is_null()).into()),
-            Node::IsNotNull(id) => Ok(Truth::from(!child(*id)?.is_null()).into()),
-            Node::IsTruth { input, expected, negated } => {
-                let matches = child(*input)?.truth()? == *expected;
+            PhysicalExprKind::Not(id) => Ok(child(id)?.truth()?.negated().into()),
+            PhysicalExprKind::Truth(id) => Ok(child(id)?.truth()?.into()),
+            PhysicalExprKind::IsNull(id) => Ok(Truth::from(child(id)?.is_null()).into()),
+            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!child(id)?.is_null()).into()),
+            PhysicalExprKind::IsTruth { input, expected, negated } => {
+                let matches = child(input)?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
-            Node::Between { input, lower, upper, collations, fixed_scales, negated } => {
-                let value = child(*input)?;
+            PhysicalExprKind::Between { input, lower, upper, collations, fixed_scales, negated } => {
+                let value = child(input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 // Both bounds are evaluated for a non-NULL value.
-                let lower = child(*lower)?;
-                let upper = child(*upper)?;
+                let lower = child(lower)?;
+                let upper = child(upper)?;
                 let value = value.as_ref();
                 let result = if (!lower.is_null()
                     && compare_bound(value, lower.as_ref(), collations[0], fixed_scales[0])?.is_lt())
@@ -1253,13 +1351,13 @@ impl Program {
                 };
                 Ok(if *negated { result.negated() } else { result }.into())
             }
-            Node::In { input, members, collation, fixed_scales, negated } => {
-                let value = child(*input)?;
+            PhysicalExprKind::In { input, members, collation, fixed_scales, negated } => {
+                let value = child(input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 let mut contains_null = false;
-                for (index, &id) in members.iter().enumerate() {
+                for (index, id) in members.iter().enumerate() {
                     let member = child(id)?;
                     if member.is_null() {
                         contains_null = true;
@@ -1271,8 +1369,8 @@ impl Program {
                 }
                 Ok(if contains_null { Truth::Unknown } else { Truth::from(*negated) }.into())
             }
-            Node::FirstNonNull { inputs, text_type } => {
-                for &id in inputs {
+            PhysicalExprKind::FirstNonNull { inputs, text_type } => {
+                for id in inputs {
                     let mut value = child(id)?;
                     if !value.is_null() {
                         if let (Value::Text(_, actual), Some(text_type)) = (&mut value, text_type) {
@@ -1283,13 +1381,13 @@ impl Program {
                 }
                 Ok(Value::Null)
             }
-            Node::Absolute { input, result } => {
-                let value = child(*input)?;
+            PhysicalExprKind::Absolute { input, result } => {
+                let value = child(input)?;
                 numeric_function(value, *result, None)
             }
-            Node::Round { input, places, result } => {
-                let value = child(*input)?;
-                let places = match places.map(child).transpose()? {
+            PhysicalExprKind::Round { input, places, result } => {
+                let value = child(input)?;
+                let places = match places.as_ref().map(child).transpose()? {
                     None => 0,
                     Some(Value::Null) => return Ok(Value::Null),
                     Some(Value::Signed(places)) => places,
@@ -1298,11 +1396,11 @@ impl Program {
                 };
                 numeric_function(value, *result, Some(places))
             }
-            Node::ByteLength(id) | Node::CharacterLength(id) => {
+            PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
-                let length = match child(*id)? {
+                let length = match child(id)? {
                     Value::Null => return Ok(Value::Null),
-                    Value::Text(bytes, text) if matches!(&self.nodes[root], Node::CharacterLength(_)) =>
+                    Value::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
                         match text.collation {
                             SqlCollation::Native(_) => utf8_character_widths(&bytes).count(),
                             SqlCollation::Other(_) => return Err(Error::TypeMismatch),
@@ -1315,31 +1413,31 @@ impl Program {
                 };
                 Ok(Value::Signed(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
             }
-            Node::ToDouble(id) => match child(*id)? {
+            PhysicalExprKind::ToDouble(id) => match child(id)? {
                 Value::Null => Ok(Value::Null),
                 value => Ok(Value::Float64(value.as_ref().to_double()?)),
             },
-            Node::ToFloat { input, overflow } => {
-                assign_floating(child(*input)?, FloatingType::SINGLE, *overflow)
+            PhysicalExprKind::ToFloat { input, overflow } => {
+                assign_floating(child(input)?, FloatingType::SINGLE, *overflow)
             }
-            Node::AssignFloating { input, target, overflow } => {
-                assign_floating(child(*input)?, *target, *overflow)
+            PhysicalExprKind::AssignFloating { input, target, overflow } => {
+                assign_floating(child(input)?, *target, *overflow)
             }
-            Node::NegateDouble(input) => match child(*input)? {
+            PhysicalExprKind::NegateDouble(input) => match child(input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Float64(value) => Ok(Value::Float64(-value)),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::Sqrt(id) => match child(*id)? {
+            PhysicalExprKind::Sqrt(id) => match child(id)? {
                 Value::Null => Ok(Value::Null),
                 Value::Float64(value) if value < 0.0 => Ok(Value::Null),
                 Value::Float64(value) => Ok(Value::Float64(value.sqrt())),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::Substring { input, position, length, text_type } => {
-                let input = child(*input)?;
-                let position = child(*position)?;
-                let length = length.map(child).transpose()?.unwrap_or(Value::Signed(i64::MAX));
+            PhysicalExprKind::Substring { input, position, length, text_type } => {
+                let input = child(input)?;
+                let position = child(position)?;
+                let length = length.as_ref().map(child).transpose()?.unwrap_or(Value::Signed(i64::MAX));
                 if input.is_null() || position.is_null() || length.is_null() {
                     return Ok(Value::Null);
                 }
@@ -1357,11 +1455,11 @@ impl Program {
                     _ => Err(Error::TypeMismatch),
                 }
             }
-            Node::Concat { inputs, text_type, max_bytes } => {
+            PhysicalExprKind::Concat { inputs, text_type, max_bytes } => {
                 let mut bytes = Vec::new();
                 let mut length = 0_usize;
                 let mut null = false;
-                for &id in inputs {
+                for id in inputs {
                     let value = child(id)?;
                     let input = match &value {
                         Value::Null => {
@@ -1387,8 +1485,8 @@ impl Program {
                     Ok(Value::Binary(Arc::from(bytes)))
                 }
             }
-            Node::AssignCharacter { input, target, overflow, assignment } => {
-                match child(*input)? {
+            PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
+                match child(input)? {
                     value @ Value::Null => Ok(value),
                     Value::Text(bytes, source)
                         if matches!((target.text.collation, source.collation),
@@ -1399,7 +1497,7 @@ impl Program {
                     _ => Err(Error::TypeMismatch),
                 }
             }
-            Node::AssignText { input, target, overflow } => match child(*input)? {
+            PhysicalExprKind::AssignText { input, target, overflow } => match child(input)? {
                 value @ Value::Null => Ok(value),
                 Value::Text(bytes, source)
                     if matches!((target.text.collation, source.collation),
@@ -1420,22 +1518,22 @@ impl Program {
                 }
                 _ => Err(Error::TypeMismatch),
             },
-            Node::AssignBinary { input, max_bytes, overflow } => match child(*input)? {
+            PhysicalExprKind::AssignBinary { input, max_bytes, overflow } => match child(input)? {
                 value @ Value::Null => Ok(value),
                 Value::Binary(bytes) if bytes.len() <= *max_bytes as usize => Ok(Value::Binary(bytes)),
                 Value::Binary(_) if *overflow == OverflowPolicy::Error => Err(Error::ValueTooLong),
                 Value::Binary(bytes) => Ok(Value::Binary(Arc::from(&bytes[..*max_bytes as usize]))),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::AssignJson(input) => match child(*input)? {
+            PhysicalExprKind::AssignJson(input) => match child(input)? {
                 value @ (Value::Null | Value::Json(_)) => Ok(value),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::AssignGeometry(input) => match child(*input)? {
+            PhysicalExprKind::AssignGeometry(input) => match child(input)? {
                 value @ (Value::Null | Value::Geometry(_)) => Ok(value),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::ToBinary(input) => match child(*input)? {
+            PhysicalExprKind::ToBinary(input) => match child(input)? {
                 value @ (Value::Null | Value::Binary(_)) => Ok(value),
                 Value::Text(bytes, _) => Ok(Value::Binary(bytes)),
                 Value::Signed(value) => Ok(Value::Binary(Arc::from(value.to_string().into_bytes()))),
@@ -1443,8 +1541,8 @@ impl Program {
                 Value::Decimal(value) => Ok(Value::Binary(Arc::from(value.to_sql_text().into_bytes()))),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::ToUtf8Text { input, target } => {
-                let bytes = match child(*input)? {
+            PhysicalExprKind::ToUtf8Text { input, target } => {
+                let bytes = match child(input)? {
                     Value::Null => return Ok(Value::Null),
                     Value::Signed(value) => Arc::from(value.to_string().into_bytes()),
                     Value::Unsigned(value) => Arc::from(value.to_string().into_bytes()),
@@ -1455,30 +1553,30 @@ impl Program {
                 };
                 Ok(Value::Text(bytes, *target))
             }
-            Node::CastInteger {
+            PhysicalExprKind::CastInteger {
                 input,
                 target,
                 overflow,
-            } => cast_integer(*target, &child(*input)?, *overflow),
-            Node::CastBit { input, target, overflow } => cast_bit(*target, &child(*input)?, *overflow),
-            Node::AssignTemporal { input, target, mode, dates, overflow } => match child(*input)? {
+            } => cast_integer(*target, &child(input)?, *overflow),
+            PhysicalExprKind::CastBit { input, target, overflow } => cast_bit(*target, &child(input)?, *overflow),
+            PhysicalExprKind::AssignTemporal { input, target, mode, dates, overflow } => match child(input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context, *overflow)?.map_or(Value::Null, Value::Temporal)),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::TryInteger(input) => match child(*input) {
+            PhysicalExprKind::TryInteger(input) => match child(input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
                 result => result,
             },
-            Node::ReinterpretInteger { input, signed } => {
-                let value = child(*input)?;
+            PhysicalExprKind::ReinterpretInteger { input, signed } => {
+                let value = child(input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 let bits = value.as_ref().integer_bits()?;
                 Ok(if *signed { Value::Signed(bits as i64) } else { Value::Unsigned(bits) })
             }
-            Node::NegateInteger(input) => match child(*input)? {
+            PhysicalExprKind::NegateInteger(input) => match child(input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Signed(value) => value.checked_neg().map(Value::Signed).ok_or(Error::NegationOverflow),
                 Value::Unsigned(value) | Value::Bit(value) => i64::try_from(-i128::from(value))
@@ -1486,15 +1584,15 @@ impl Program {
                     .map_err(|_| Error::NegationOverflow),
                 _ => Err(Error::TypeMismatch),
             },
-            Node::InvertBits(input) => {
-                let value = child(*input)?;
+            PhysicalExprKind::InvertBits(input) => {
+                let value = child(input)?;
                 if value.is_null() {
                     Ok(Value::Null)
                 } else {
                     Ok(Value::Unsigned(!value.as_ref().integer_bits()?))
                 }
             }
-            Node::IntegerToDecimal(input) => match child(*input)? {
+            PhysicalExprKind::IntegerToDecimal(input) => match child(input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Signed(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
                 Value::Unsigned(value) | Value::Bit(value) => {
@@ -1502,8 +1600,8 @@ impl Program {
                 }
                 _ => Err(Error::TypeMismatch),
             },
-            Node::AssignDecimal { input, target, overflow } => {
-                let value = child(*input)?;
+            PhysicalExprKind::AssignDecimal { input, target, overflow } => {
+                let value = child(input)?;
                 let mode = match overflow {
                     OverflowPolicy::Error => sql_decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => sql_decimal::AssignmentMode::Clamp,
@@ -1523,20 +1621,20 @@ impl Program {
                     .map(|value| value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
                     .map_err(Error::Decimal)
             }
-            Node::CastEnumSet { input, target, overflow } => enumset::cast(target, child(*input)?.as_ref(), *overflow),
-            Node::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(*input)?.as_ref(), *text_type),
-            Node::EnumSetToInner { input, source } => enumset::to_inner(source, child(*input)?.as_ref()),
-            Node::Case { selector, arms, otherwise, text_type, fixed_scales } => {
-                let selector = selector.map(|selector| {
-                    child(selector.input).map(|value| (value, selector.collation))
+            PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.as_ref(), *overflow),
+            PhysicalExprKind::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(input)?.as_ref(), *text_type),
+            PhysicalExprKind::EnumSetToInner { input, source } => enumset::to_inner(source, child(input)?.as_ref()),
+            PhysicalExprKind::Case { selector, arms, otherwise, text_type, fixed_scales } => {
+                let selector = selector.as_ref().map(|selector| {
+                    child(&selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
-                let mut selected = *otherwise;
+                let mut selected = otherwise.as_ref();
                 let candidates = if selector.as_ref().is_some_and(|(value, _)| value.is_null()) {
                     &[][..]
                 } else {
                     arms.as_slice()
                 };
-                for (index, &(condition, value)) in candidates.iter().enumerate() {
+                for (index, (condition, value)) in candidates.iter().enumerate() {
                     let condition = child(condition)?;
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
@@ -1556,6 +1654,19 @@ impl Program {
             }
         }
     }
+}
+
+pub fn matches_filter(
+    filter: &[Arc<PhysicalExpr>],
+    row: &(impl Row + ?Sized),
+    parameters: &[Value],
+) -> Result<bool, Error> {
+    for expression in filter {
+        if expression.evaluate_row_with_parameters(row, parameters)?.truth()? != Truth::True {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

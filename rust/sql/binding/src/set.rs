@@ -23,7 +23,7 @@ use sql_types::{
 };
 
 use crate::{
-    BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, Expression, OutputColumn,
+    BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, BoundExpr, OutputColumn,
     ParameterType, QueryContext, QueryUse, SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
@@ -115,7 +115,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 projection.push(OutputColumn {
-                    expression: Expression::OutputColumn { index, ty },
+                    expression: BoundExpr::OutputColumn { index, ty },
                     source_name: column.source_name.clone(),
                     display_name: column.display_name.clone(),
                     from_star: false,
@@ -134,7 +134,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 else {
                     return Ok(None);
                 };
-                column.expression = Expression::OutputColumn { index, ty };
+                column.expression = BoundExpr::OutputColumn { index, ty };
             }
         }
 
@@ -241,31 +241,31 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 }
 
 // An absent type represents SQL NULL. An absent result requests the compatibility path.
-pub(crate) fn is_null_output(expression: &Expression) -> bool {
+pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
     matches!(
         expression,
-        Expression::Null
-            | Expression::IfNull { ty: None, .. }
-            | Expression::JsonDocument { ty: None, .. }
-            | Expression::Coalesce { ty: None, .. }
-            | Expression::Truncate { ty: None, .. }
-            | Expression::StringLength { kind: parser::expression::StringLengthKind::Characters, ty: None, .. }
-            | Expression::Parameter(BoundParameter::Value {
+        BoundExpr::Null
+            | BoundExpr::IfNull { ty: None, .. }
+            | BoundExpr::JsonDocument { ty: None, .. }
+            | BoundExpr::Coalesce { ty: None, .. }
+            | BoundExpr::Truncate { ty: None, .. }
+            | BoundExpr::StringLength { kind: parser::expression::StringLengthKind::Characters, ty: None, .. }
+            | BoundExpr::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..
             })
-            | Expression::OutputColumn { ty: None, .. }
+            | BoundExpr::OutputColumn { ty: None, .. }
     )
 }
 
-fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<ColumnType>> {
+fn set_input_type(expression: &BoundExpr, pull_up: bool) -> Option<Option<ColumnType>> {
     if is_null_output(expression) {
         return Some(None);
     }
     // Keep the operand's original type for ordering inside its branch.
     expression.scalar_type().map(|ty| {
         let mut ty = ty.enum_set_labels();
-        ty.nullable |= !pull_up && !matches!(expression, Expression::Column(_));
+        ty.nullable |= !pull_up && !matches!(expression, BoundExpr::Column(_));
         Some(ty)
     })
 }

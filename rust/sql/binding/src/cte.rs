@@ -21,7 +21,7 @@ use parser::{
 };
 
 use crate::{
-    BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
+    BindError, BindingCatalog, BoundQuery, BoundSet, Column, BoundExpr, OutputColumn,
     OutputTarget, QueryContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
     output::{bind_target, variable_projection_type},
@@ -425,7 +425,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| OutputColumn {
-            expression: Expression::OutputColumn {
+            expression: BoundExpr::OutputColumn {
                 index,
                 ty: Some(column.ty),
             },

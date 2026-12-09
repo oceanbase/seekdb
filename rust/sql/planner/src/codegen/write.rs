@@ -17,10 +17,11 @@ use physical_plan::{
     KeyAccess,
 };
 use bound_statement::{AssignmentValue, BoundWrite};
-use scalar::Value;
+use scalar::{PhysicalExpr, Value};
+use std::sync::Arc;
 use sql_types::SqlType;
 
-use super::{Lowering, ProgramError};
+use super::{Lowering, LoweringError};
 
 pub struct WriteColumn {
     pub id: u64,
@@ -38,7 +39,7 @@ pub fn generate_write(
     write: BoundWrite,
     columns: &[WriteColumn],
     selection: KeyAccess,
-) -> Result<PhysicalWrite, ProgramError> {
+) -> Result<PhysicalWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
@@ -70,7 +71,7 @@ pub fn generate_write(
             for assignment in assignments {
                 let assignment = lower(&mut lowering, columns, assignment)?;
                 if !seen.insert(assignment.slot) {
-                    return Err(ProgramError::Unsupported);
+                    return Err(LoweringError::Unsupported);
                 }
                 updates.push(assignment);
             }
@@ -84,16 +85,16 @@ pub fn generate_write(
         }
     };
     Ok(PhysicalWrite {
-        program: lowering.finish()?,
+        parameter_types: lowering.parameter_types(),
         operation,
     })
 }
 
 fn select_rows(
     lowering: &mut Lowering<'_>,
-    filter: &[bound_statement::Predicate],
+    filter: &[bound_statement::BoundPredicate],
     selection: KeyAccess,
-) -> Result<WriteRows, ProgramError> {
+) -> Result<WriteRows, LoweringError> {
     let condition = filter
         .iter()
         .map(|test| lowering.predicate(test))
@@ -108,11 +109,11 @@ fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
     assignment: bound_statement::Assignment,
-) -> Result<Assignment, ProgramError> {
+) -> Result<Assignment, LoweringError> {
     let slot = columns
         .iter()
         .position(|column| column.id == assignment.column)
-        .ok_or(ProgramError::Unsupported)?;
+        .ok_or(LoweringError::Unsupported)?;
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
@@ -124,11 +125,11 @@ fn lower(
 fn lower_default(
     lowering: &mut Lowering<'_>,
     column: &WriteColumn,
-) -> Result<scalar::NodeId, ProgramError> {
+) -> Result<Arc<PhysicalExpr>, LoweringError> {
     let value = match &column.default {
         ColumnDefault::Absent => Value::Null,
         ColumnDefault::Constant(value) => value.clone(),
-        ColumnDefault::Unsupported => return Err(ProgramError::Unsupported),
+        ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
     lowering.constant_assignment(value, column.ty)
 }

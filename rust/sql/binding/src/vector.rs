@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, VectorMetric, query};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
-use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef};
+use crate::{ArrayFunction, BoundOrder, BoundExpr, OutputColumn, ValueRef};
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 pub use bound_statement::VectorFunction;
@@ -136,12 +136,12 @@ pub(crate) fn classify_bound_approximate_sort(
     let [order_item] = order else {
         return Some(classify_approximate_sort(order.len(), ApproximateFunction::Unsupported, []));
     };
-    let expression = if let Expression::OutputColumn { index, .. } = &order_item.expression {
+    let expression = if let BoundExpr::OutputColumn { index, .. } = &order_item.expression {
         &projection.get(*index)?.expression
     } else {
         &order_item.expression
     };
-    let Expression::VectorCall { function, operands, .. } = expression else {
+    let BoundExpr::VectorCall { function, operands, .. } = expression else {
         return Some(classify_approximate_sort(1, ApproximateFunction::Unsupported, []));
     };
     let function = match function {
@@ -154,8 +154,8 @@ pub(crate) fn classify_bound_approximate_sort(
     Some(classify_approximate_sort(1, function, [bound_approximate_operand(left)?, bound_approximate_operand(right)?]))
 }
 
-fn bound_approximate_operand(expression: &Expression) -> Option<ApproximateOperand> {
-    if matches!(expression, Expression::Column(ValueRef::Column(_))) {
+fn bound_approximate_operand(expression: &BoundExpr) -> Option<ApproximateOperand> {
+    if matches!(expression, BoundExpr::Column(ValueRef::Column(_))) {
         Some(ApproximateOperand::Column)
     } else if is_bound_vector_constant(expression) {
         Some(ApproximateOperand::Constant)
@@ -165,11 +165,11 @@ fn bound_approximate_operand(expression: &Expression) -> Option<ApproximateOpera
     }
 }
 
-fn is_bound_vector_constant(expression: &Expression) -> bool {
+fn is_bound_vector_constant(expression: &BoundExpr) -> bool {
     match expression {
-        Expression::Null | Expression::Literal(_) | Expression::SignedInteger { .. }
-        | Expression::UnsignedInteger { .. } | Expression::Parameter(_) => true,
-        Expression::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
+        BoundExpr::Null | BoundExpr::Literal(_) | BoundExpr::SignedInteger { .. }
+        | BoundExpr::UnsignedInteger { .. } | BoundExpr::Parameter(_) => true,
+        BoundExpr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_bound_vector_constant)
         }
         _ => false,
@@ -209,13 +209,13 @@ impl BindVector for VectorFunction {
 pub(crate) fn bind_vector_call(
     function: VectorFunction,
     metric: VectorMetric,
-    mut operands: Vec<Expression>,
-) -> Option<Expression> {
+    mut operands: Vec<BoundExpr>,
+) -> Option<BoundExpr> {
     if !operands.iter().all(is_vector_operand) {
         return None;
     }
     if let Some(metric) = metric_code(metric) {
-        operands.push(Expression::SignedInteger { value: metric, length: 1, precision: 1 });
+        operands.push(BoundExpr::SignedInteger { value: metric, length: 1, precision: 1 });
     }
     let (scalar, precision, scale, length) = if function == VectorFunction::Dimensions {
         (ScalarType::Integer(Signed(Bits64)), 20, 0, 20)
@@ -231,13 +231,13 @@ pub(crate) fn bind_vector_call(
         length_in_characters: false,
         collation: BINARY_COLLATION,
     });
-    Some(Expression::VectorCall { function, operands: operands.into_boxed_slice(), ty })
+    Some(BoundExpr::VectorCall { function, operands: operands.into_boxed_slice(), ty })
 }
 
-fn is_vector_operand(expression: &Expression) -> bool {
+fn is_vector_operand(expression: &BoundExpr) -> bool {
     match expression {
-        Expression::Null | Expression::Parameter(_) => true,
-        Expression::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
+        BoundExpr::Null | BoundExpr::Parameter(_) => true,
+        BoundExpr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_numeric_array_element)
         }
         _ => expression.scalar_type().is_some_and(|ty| {
@@ -252,10 +252,10 @@ fn is_vector_operand(expression: &Expression) -> bool {
     }
 }
 
-fn is_numeric_array_element(expression: &Expression) -> bool {
+fn is_numeric_array_element(expression: &BoundExpr) -> bool {
     match expression {
-        Expression::Null | Expression::Parameter(_) => true,
-        Expression::Negate(inner) => is_numeric_array_element(inner),
+        BoundExpr::Null | BoundExpr::Parameter(_) => true,
+        BoundExpr::Negate(inner) => is_numeric_array_element(inner),
         _ => expression.scalar_type().is_some_and(|ty| ty.scalar.is_numeric()),
     }
 }
@@ -291,16 +291,16 @@ pub(crate) fn bind_native_ann(
         return Err(Unsupported);
     }
     let expression = match &order.expression {
-        Expression::OutputColumn { index, .. } => &query.projection.get(*index).ok_or(Unsupported)?.expression,
+        BoundExpr::OutputColumn { index, .. } => &query.projection.get(*index).ok_or(Unsupported)?.expression,
         expression => expression,
     };
-    let Expression::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
+    let BoundExpr::VectorCall { function: VectorFunction::L2Distance, operands, .. } = expression else {
         return Err(Unsupported);
     };
     let [left, right] = operands.as_ref() else { return Err(Unsupported) };
     let (column, literal) = match (left, right) {
-        (Expression::Column(ValueRef::Column(column)), Expression::Literal(literal))
-        | (Expression::Literal(literal), Expression::Column(ValueRef::Column(column))) => (*column, literal),
+        (BoundExpr::Column(ValueRef::Column(column)), BoundExpr::Literal(literal))
+        | (BoundExpr::Literal(literal), BoundExpr::Column(ValueRef::Column(column))) => (*column, literal),
         _ => return Err(Unsupported),
     };
     let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };

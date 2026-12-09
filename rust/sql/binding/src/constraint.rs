@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, Expression, QueryContext, RelationId,
+    BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, BoundExpr, QueryContext, RelationId,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
     types::ScalarType,
 };
@@ -74,7 +74,7 @@ pub(crate) enum StoredExpression {
 pub(crate) fn bind_stored_expression(
     node: &parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
     catalog: &impl BindingCatalog,
-) -> Option<Expression> {
+) -> Option<BoundExpr> {
     let table = table.map(|mut table| {
         table.columns.retain(|column| {
             column.visibility != ColumnVisibility::Hidden && !column.auto_increment
@@ -96,28 +96,28 @@ pub(crate) fn bind_stored_expression(
     let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
     let supported = match kind {
         StoredExpression::Check => matches!(bound,
-            Expression::Predicate(_) | Expression::Boolean(_) | Expression::SignedInteger { .. })
+            BoundExpr::Predicate(_) | BoundExpr::Boolean(_) | BoundExpr::SignedInteger { .. })
             && supported_operand(&bound),
-        StoredExpression::GeneratedInteger | StoredExpression::DefaultInteger => matches!(bound, Expression::Arithmetic(_))
+        StoredExpression::GeneratedInteger | StoredExpression::DefaultInteger => matches!(bound, BoundExpr::Arithmetic(_))
             && is_integer_expression(&bound),
         StoredExpression::GeneratedText | StoredExpression::DefaultText => matches!(bound,
-            Expression::CaseConversion { .. } | Expression::Concat { .. } | Expression::StringEdit { .. })
+            BoundExpr::CaseConversion { .. } | BoundExpr::Concat { .. } | BoundExpr::StringEdit { .. })
             && is_text(&bound) && is_text_expression(&bound),
     };
     supported.then_some(bound)
 }
 
-fn is_text_expression(expression: &Expression) -> bool {
+fn is_text_expression(expression: &BoundExpr) -> bool {
     use parser::expression::StringEditFunction::{Left, Right, Substring};
 
     match expression {
-        Expression::Null => true,
-        Expression::Column(_) | Expression::Literal(_) => is_text(expression),
-        Expression::CaseConversion { operands, .. }
-        | Expression::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
+        BoundExpr::Null => true,
+        BoundExpr::Column(_) | BoundExpr::Literal(_) => is_text(expression),
+        BoundExpr::CaseConversion { operands, .. }
+        | BoundExpr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
             operands.iter().all(is_text_expression)
         }
-        Expression::StringEdit { function: Left | Right | Substring, operands, .. } => {
+        BoundExpr::StringEdit { function: Left | Right | Substring, operands, .. } => {
             operands.split_first().is_some_and(|(value, positions)| {
                 is_text_expression(value) && positions.iter().all(is_integer_expression)
             })
@@ -126,34 +126,34 @@ fn is_text_expression(expression: &Expression) -> bool {
     }
 }
 
-fn is_integer_expression(expression: &Expression) -> bool {
+fn is_integer_expression(expression: &BoundExpr) -> bool {
     match expression {
-        Expression::Null | Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } => true,
-        Expression::Column(_) => expression.scalar_type()
+        BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
+        BoundExpr::Column(_) => expression.scalar_type()
             .is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))),
-        Expression::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
+        BoundExpr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
             && is_integer_expression(&arithmetic.right),
         _ => false,
     }
 }
 
-fn supported_operand(expression: &Expression) -> bool {
+fn supported_operand(expression: &BoundExpr) -> bool {
     match expression {
-        Expression::Null | Expression::Boolean(_)
-        | Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } => true,
-        Expression::Column(_) => expression.scalar_type()
+        BoundExpr::Null | BoundExpr::Boolean(_)
+        | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
+        BoundExpr::Column(_) => expression.scalar_type()
             .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))) || is_text(expression),
-        Expression::Literal(_) => is_text(expression),
-        Expression::StringLength { operands, .. } => operands.iter()
-            .all(|operand| matches!(operand, Expression::Null) || is_text(operand)),
-        Expression::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right].into_iter()
+        BoundExpr::Literal(_) => is_text(expression),
+        BoundExpr::StringLength { operands, .. } => operands.iter()
+            .all(|operand| matches!(operand, BoundExpr::Null) || is_text(operand)),
+        BoundExpr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right].into_iter()
             .all(|operand| !is_text(operand) && supported_operand(operand)),
-        Expression::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
+        BoundExpr::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
         _ => false,
     }
 }
 
-fn is_text(expression: &Expression) -> bool {
+fn is_text(expression: &BoundExpr) -> bool {
     expression.scalar_type().is_some_and(|ty| matches!(ty.scalar,
         ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
         | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText))

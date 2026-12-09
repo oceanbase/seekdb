@@ -14,12 +14,12 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use crate::{BoundParameter, Comparison, ComparisonType, Expression, LogicalOperator, ParameterType, Predicate};
+use crate::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, ParameterType, BoundPredicate};
 use sql_types::column::{ColumnType, ScalarType};
 
-impl Predicate {
+impl BoundPredicate {
     pub fn membership(
-        subject: Expression, mut values: Vec<Expression>, comparison_type: ComparisonType, negated: bool,
+        subject: BoundExpr, mut values: Vec<BoundExpr>, comparison_type: ComparisonType, negated: bool,
     ) -> Self {
         if values.len() == 1 {
             Self::Compare {
@@ -43,22 +43,22 @@ impl Predicate {
     }
 
     pub fn between(
-        subject: Expression,
-        lower: Expression,
-        upper: Expression,
+        subject: BoundExpr,
+        lower: BoundExpr,
+        upper: BoundExpr,
         comparison_types: [ComparisonType; 2],
         negated: bool,
     ) -> Self {
         if matching_constant_types(&lower, &upper) {
             let comparison = |operator, comparison_type, left, right| {
-                Expression::Predicate(Box::new(Predicate::Compare {
+                BoundExpr::Predicate(Box::new(BoundPredicate::Compare {
                     operator,
                     comparison_type,
                     left,
                     right,
                 }))
             };
-            let bounds = Predicate::Logical {
+            let bounds = BoundPredicate::Logical {
                 operator: LogicalOperator::And,
                 operands: vec![
                     comparison(Comparison::GreaterEqual, comparison_types[0], subject.clone(), lower),
@@ -66,12 +66,12 @@ impl Predicate {
                 ],
             };
             if negated {
-                Predicate::Not(Expression::Predicate(Box::new(bounds)))
+                BoundPredicate::Not(BoundExpr::Predicate(Box::new(bounds)))
             } else {
                 bounds
             }
         } else {
-            Predicate::Between {
+            BoundPredicate::Between {
                 subject,
                 lower,
                 upper,
@@ -82,10 +82,10 @@ impl Predicate {
     }
 }
 
-fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
-    fn folded_literal(value: &Expression) -> &Expression {
-        if let Expression::Negate(operand) = value {
-            if matches!(operand.as_ref(), Expression::Literal(literal)
+fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
+    fn folded_literal(value: &BoundExpr) -> &BoundExpr {
+        if let BoundExpr::Negate(operand) = value {
+            if matches!(operand.as_ref(), BoundExpr::Literal(literal)
                 if matches!(literal.form, crate::LiteralForm::Decimal | crate::LiteralForm::Double))
             {
                 return operand;
@@ -94,38 +94,38 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
         value
     }
     match (folded_literal(left), folded_literal(right)) {
-        (Expression::Null, Expression::Null)
+        (BoundExpr::Null, BoundExpr::Null)
         | (
-            Expression::Parameter(BoundParameter::Prepare { .. }),
-            Expression::Parameter(BoundParameter::Prepare { .. }),
+            BoundExpr::Parameter(BoundParameter::Prepare { .. }),
+            BoundExpr::Parameter(BoundParameter::Prepare { .. }),
         )
         | (
-            Expression::Parameter(BoundParameter::Value {
+            BoundExpr::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..
             }),
-            Expression::Parameter(BoundParameter::Value {
+            BoundExpr::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..
             }),
         ) => true,
-        (Expression::Literal(left), Expression::Literal(right)) => {
+        (BoundExpr::Literal(left), BoundExpr::Literal(right)) => {
             same_decimal_bound_type(left.ty, right.ty)
                 || (left.form == crate::LiteralForm::Double
                     && right.form == crate::LiteralForm::Double)
         }
-        (Expression::TemporalLiteral(left), Expression::TemporalLiteral(right)) => {
+        (BoundExpr::TemporalLiteral(left), BoundExpr::TemporalLiteral(right)) => {
             left.kind == right.kind
         }
-        (Expression::SignedInteger { .. }, Expression::SignedInteger { .. })
-        | (Expression::UnsignedInteger { .. }, Expression::UnsignedInteger { .. })
-        | (Expression::Boolean(_), Expression::Boolean(_))
+        (BoundExpr::SignedInteger { .. }, BoundExpr::SignedInteger { .. })
+        | (BoundExpr::UnsignedInteger { .. }, BoundExpr::UnsignedInteger { .. })
+        | (BoundExpr::Boolean(_), BoundExpr::Boolean(_))
         | (
-            Expression::Parameter(BoundParameter::Value {
+            BoundExpr::Parameter(BoundParameter::Value {
                 ty: ParameterType::Scalar(_),
                 ..
             }),
-            Expression::Parameter(BoundParameter::Value {
+            BoundExpr::Parameter(BoundParameter::Value {
                 ty: ParameterType::Scalar(_),
                 ..
             }),

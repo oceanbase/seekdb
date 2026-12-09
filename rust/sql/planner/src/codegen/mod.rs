@@ -14,15 +14,15 @@
 
 //! Assign input slots and lower optimized SQL reads to physical operators.
 
-mod program;
-pub use program::{Lowering, ProgramError};
+mod expression;
+pub use expression::{Lowering, LoweringError};
 
 use physical_plan::{
     AnnSearch, FulltextSearch, IndexJoin, PhysicalQuery, Projection, ReadOperator, ReadSource, SortKey, Sum,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, Expression, ExpressionType, BoundQuery, Predicate};
+use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::SqlType;
 
@@ -34,13 +34,13 @@ pub struct GeneratedQuery<'sql, T, I> {
 pub(super) fn generate<'sql, T, I, const N: usize>(
     plan: OptimizedQuery<'sql, I>,
     inputs: [(T, &[u64]); N],
-) -> Result<GeneratedQuery<'sql, T, I>, ProgramError> {
+) -> Result<GeneratedQuery<'sql, T, I>, LoweringError> {
     let mut inputs = inputs.map(Some);
     let mut take_input = |bound_statement::RelationId(relation)| {
         inputs
             .get_mut(relation)
             .and_then(Option::take)
-            .ok_or(ProgramError::Unsupported)
+            .ok_or(LoweringError::Unsupported)
     };
     let lookup_columns;
     let (input, lowering, conditions) = match plan.strategy {
@@ -89,7 +89,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
             let outer_slot = outer_slots
                 .iter()
                 .position(|id| *id == outer_key.id)
-                .ok_or(ProgramError::Unsupported)?;
+                .ok_or(LoweringError::Unsupported)?;
             let input = IndexJoin {
                 outer,
                 inner,
@@ -99,7 +99,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
             let Some(bound_statement::Source::Join { conditions, .. }) =
                 plan.query.sources.get(conditions)
             else {
-                return Err(ProgramError::Unsupported);
+                return Err(LoweringError::Unsupported);
             };
             (
                 ReadSource::Join(input),
@@ -117,7 +117,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
 
 pub(super) fn generate_singleton<T, I>(
     query: BoundQuery<'_>,
-) -> Result<GeneratedQuery<'_, T, I>, ProgramError> {
+) -> Result<GeneratedQuery<'_, T, I>, LoweringError> {
     let root = project_query(&query, Lowering::new(&[]), &[], ReadSource::Singleton)?;
     Ok(GeneratedQuery { root, projection: query.projection })
 }
@@ -125,19 +125,19 @@ pub(super) fn generate_singleton<T, I>(
 fn project_query<T, I>(
     query: &BoundQuery<'_>,
     mut lowering: Lowering<'_>,
-    join_conditions: &[Predicate],
+    join_conditions: &[BoundPredicate],
     input: ReadSource<T, I>,
-) -> Result<PhysicalQuery<T, I>, ProgramError> {
+) -> Result<PhysicalQuery<T, I>, LoweringError> {
     let count = match &query.limit {
         None => u64::MAX,
         Some(limit) if limit.offset.is_none() => match &limit.count.expression {
-            Expression::SignedInteger { value, .. } => {
-                u64::try_from(*value).map_err(|_| ProgramError::Unsupported)?
+            BoundExpr::SignedInteger { value, .. } => {
+                u64::try_from(*value).map_err(|_| LoweringError::Unsupported)?
             }
-            Expression::UnsignedInteger { value, .. } => *value,
-            _ => return Err(ProgramError::Unsupported),
+            BoundExpr::UnsignedInteger { value, .. } => *value,
+            _ => return Err(LoweringError::Unsupported),
         },
-        _ => return Err(ProgramError::Unsupported),
+        _ => return Err(LoweringError::Unsupported),
     };
     let filter = join_conditions
         .iter()
@@ -153,17 +153,17 @@ fn project_query<T, I>(
         let descriptor = output_column(&item.expression)?;
         output.push(descriptor);
         let expression = match &item.expression {
-            Expression::Aggregate(aggregate) => {
+            BoundExpr::Aggregate(aggregate) => {
                 let [argument] = aggregate.arguments.as_slice() else {
-                    return Err(ProgramError::Unsupported);
+                    return Err(LoweringError::Unsupported);
                 };
                 let SqlType::Decimal(ty) = descriptor.ty else {
-                    return Err(ProgramError::Unsupported);
+                    return Err(LoweringError::Unsupported);
                 };
                 if aggregate.function != AggregateFunction::Sum || aggregate.distinct
                     || !aggregate.order.is_empty() || !matches!(output_column(argument)?.ty, SqlType::Integer(_))
                 {
-                    return Err(ProgramError::Unsupported);
+                    return Err(LoweringError::Unsupported);
                 }
                 sums.push(Sum { slot: slots.len(), ty });
                 argument
@@ -171,7 +171,7 @@ fn project_query<T, I>(
             expression => expression,
         };
         columns.push(output_column(expression)?);
-        let slot = if matches!(expression, Expression::Parameter(_)) {
+        let slot = if matches!(expression, BoundExpr::Parameter(_)) {
             lowering.assignment(expression, descriptor.ty)?
         } else {
             lowering.expression(expression)?
@@ -180,7 +180,7 @@ fn project_query<T, I>(
     }
     if !sums.is_empty() {
         if sums.len() != slots.len() || !query.order.is_empty() || query.options.distinct {
-            return Err(ProgramError::Unsupported);
+            return Err(LoweringError::Unsupported);
         }
         operators.push(ReadOperator::Sum(sums));
     }
@@ -189,14 +189,14 @@ fn project_query<T, I>(
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
-                Expression::OutputColumn { index, .. } if *index < output.len() => Some(*index),
+                BoundExpr::OutputColumn { index, .. } if *index < output.len() => Some(*index),
                 expression => query.projection.iter().position(|item| item.expression == *expression),
             };
             let slot = if let Some(slot) = projected {
                 slot
             } else {
                 if query.options.distinct {
-                    return Err(ProgramError::Unsupported);
+                    return Err(LoweringError::Unsupported);
                 }
                 let slot = slots.len();
                 slots.push(lowering.expression(&order.expression)?);
@@ -222,8 +222,8 @@ fn project_query<T, I>(
     }
     Ok(PhysicalQuery {
         input,
+        parameter_types: lowering.parameter_types(),
         project: Projection {
-            expressions: lowering.finish()?,
             filter,
             projection: slots,
             output: RowLayout::new(columns),
@@ -233,11 +233,11 @@ fn project_query<T, I>(
     })
 }
 
-fn output_column(expression: &Expression) -> Result<ColumnDesc, ProgramError> {
+fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     match expression.result_type() {
-        ExpressionType::Resolved { ty, nullable } => Ok(ColumnDesc { ty, nullable }),
-        ExpressionType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { ty, nullable: true }),
-        _ => Err(ProgramError::Unsupported),
+        BoundExprType::Resolved { ty, nullable } => Ok(ColumnDesc { ty, nullable }),
+        BoundExprType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { ty, nullable: true }),
+        _ => Err(LoweringError::Unsupported),
     }
 }
 
@@ -246,7 +246,7 @@ pub use write::{generate_write, ColumnDefault, WriteColumn};
 
 #[cfg(test)]
 mod tests {
-    use bound_statement::{ColumnRef, Comparison, Expression, Predicate, RelationId, ValueRef};
+    use bound_statement::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, ValueRef};
     use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
     use row_data::Value;
     use super::Lowering;
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
         let text = |id| {
-            Expression::Column(ValueRef::Column(ColumnRef {
+            BoundExpr::Column(ValueRef::Column(ColumnRef {
                 relation: RelationId(0), id, generated: false,
                 ty: ColumnType {
                     scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
@@ -265,15 +265,14 @@ mod tests {
         };
         let text_type = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit);
         let mut compiler = Lowering::new(&[19, 21, 16]);
-        let equivalent = compiler.predicate(&Predicate::Compare {
+        let equivalent = compiler.predicate(&BoundPredicate::Compare {
             comparison_type: bound_statement::ComparisonType::Text(TextCollation::Utf8mb4GeneralCi),
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
-        let program = compiler.finish().unwrap();
         let row = [Value::Signed(5), Value::Text(b"e"[..].into(), text_type),
             Value::Text("É ".as_bytes().into(), text_type)];
-        assert_eq!(program.evaluate(equivalent, &row).unwrap().truth(), Ok(row_data::Truth::True));
-        assert_eq!(program.evaluate(projection, &row).unwrap(), row[2]);
+        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(row_data::Truth::True));
+        assert_eq!(projection.evaluate(&row).unwrap(), row[2]);
     }
 }

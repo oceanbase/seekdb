@@ -17,7 +17,7 @@ use parser::Node;
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use crate::types::{ColumnType, ScalarType};
-use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
+use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, QueryContext};
 
 pub use bound_statement::BoundCase;
 
@@ -26,7 +26,7 @@ pub(crate) trait BindCase: Sized {
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        bind: impl FnMut(T) -> Result<Option<Expression>, BindError<E>>,
+        bind: impl FnMut(T) -> Result<Option<BoundExpr>, BindError<E>>,
     ) -> Result<Option<Self>, BindError<E>>;
 }
 
@@ -35,7 +35,7 @@ impl BindCase for BoundCase {
         operand: Option<T>,
         arms: impl ExactSizeIterator<Item = (T, T)>,
         otherwise: Option<T>,
-        mut bind: impl FnMut(T) -> Result<Option<Expression>, BindError<E>>,
+        mut bind: impl FnMut(T) -> Result<Option<BoundExpr>, BindError<E>>,
     ) -> Result<Option<Self>, BindError<E>> {
         let operand = if let Some(input) = operand {
             let Some(value) = bind(input)? else {
@@ -61,7 +61,7 @@ impl BindCase for BoundCase {
             };
             value
         } else {
-            Expression::Null
+            BoundExpr::Null
         };
         Ok(Some(Self { operand, arms: bound_arms, otherwise, ty: None }))
     }
@@ -87,7 +87,7 @@ impl<'sql> CaseInput<'sql> {
             .collect::<Option<Vec<_>>>()?;
         let otherwise = match syntax.otherwise() {
             Some(value) => read(value)?,
-            None => OperandInput::Constant(Expression::Null),
+            None => OperandInput::Constant(BoundExpr::Null),
         };
         Some(Self {
             operand,
@@ -113,7 +113,7 @@ impl<'sql> CaseInput<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         let bind = |input: &OperandInput<'sql>| {
             input
                 .bind(scope, context, location, catalog)
@@ -137,12 +137,12 @@ impl<'sql> CaseInput<'sql> {
         } else if scope.lambda.is_none() {
             return Ok(None);
         }
-        Ok(Some(Expression::Case(Box::new(bound))))
+        Ok(Some(BoundExpr::Case(Box::new(bound))))
     }
 }
 
 pub(crate) fn result_type<'a>(
-    values: impl Iterator<Item = &'a Expression> + Clone,
+    values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
 ) -> Option<Option<ColumnType>> {
     if let Some(ty) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {

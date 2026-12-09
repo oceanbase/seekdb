@@ -19,7 +19,7 @@ use parser::{InsertSource, Node, NodeKind};
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, Expression, Namespace, OperandInput, QueryContext,
+    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, QueryContext,
     RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
@@ -84,7 +84,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: QueryContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
             Ok(value) => value,
             Err(BindError::UnknownColumn(..)) if self.select.is_some() =>
@@ -93,11 +93,11 @@ impl DuplicateKeyScope<'_, '_> {
         };
         Ok(if inserted_value {
             match value {
-                ValueRef::Column(column) => Some(Expression::InsertedValue(column)),
+                ValueRef::Column(column) => Some(BoundExpr::InsertedValue(column)),
                 ValueRef::Coalesced { .. } => None,
             }
         } else {
-            Some(Expression::Column(value))
+            Some(BoundExpr::Column(value))
         })
     }
 
@@ -108,7 +108,7 @@ impl DuplicateKeyScope<'_, '_> {
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
         accepts: impl FnOnce(ColumnRef) -> bool,
-    ) -> Result<Option<Expression>, BindError<E>> {
+    ) -> Result<Option<BoundExpr>, BindError<E>> {
         let Some(select) = self.select else { return Ok(None) };
         let ValueRef::Column(column) = crate::namespace::bind_catalog_column(
             path, select.namespace, context, ColumnScope::FieldList, catalog,
@@ -124,7 +124,7 @@ impl DuplicateKeyScope<'_, '_> {
             columns.push(column);
             index
         });
-        Ok(Some(Expression::InsertSelectColumn {
+        Ok(Some(BoundExpr::InsertSelectColumn {
             index,
             ty: (!inserted_value).then_some(column.ty),
             inserted_value,

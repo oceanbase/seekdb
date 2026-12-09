@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
-    ColumnType, Expression, QueryContext,
+    ColumnType, BoundExpr, QueryContext,
     scalar::{encoding_input_width, same_utf8mb4_charset},
     types::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI},
 };
@@ -107,7 +107,7 @@ impl WeightString {
         }
     }
 
-    pub(crate) fn bind(self, input: Expression, context: Option<QueryContext<'_>>) -> Option<Expression> {
+    pub(crate) fn bind(self, input: BoundExpr, context: Option<QueryContext<'_>>) -> Option<BoundExpr> {
         if input.value_width() != 1 {
             return None;
         }
@@ -121,9 +121,9 @@ impl WeightString {
         values.push(input);
         for value in operands {
             let value = i64::try_from(value).ok()?;
-            values.push(Expression::SignedInteger { value, length: 0, precision: 0 });
+            values.push(BoundExpr::SignedInteger { value, length: 0, precision: 0 });
         }
-        Some(Expression::StringEdit {
+        Some(BoundExpr::StringEdit {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
@@ -131,7 +131,7 @@ impl WeightString {
         })
     }
 
-    fn result_type(self, input: &Expression, connection_collation: u16) -> Option<ColumnType> {
+    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<ColumnType> {
         let source = input.scalar_type();
         let length = if let Some(length) = source.and_then(temporal_width) {
             length

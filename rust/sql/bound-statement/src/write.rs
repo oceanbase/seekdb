@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Expression, Predicate};
+use crate::{BoundExpr, BoundPredicate};
 use sql_types::SqlType;
 
 pub enum AssignmentValue {
     Default,
-    Scalar(Expression),
+    Scalar(BoundExpr),
 }
 
 pub struct Assignment {
@@ -29,10 +29,10 @@ pub struct Assignment {
 pub enum BoundWrite {
     Insert(Vec<Vec<Assignment>>),
     Update {
-        filter: Vec<Predicate>,
+        filter: Vec<BoundPredicate>,
         assignments: Vec<Assignment>,
     },
     Delete {
-        filter: Vec<Predicate>,
+        filter: Vec<BoundPredicate>,
     },
 }

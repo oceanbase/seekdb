@@ -15,7 +15,7 @@
 //! Execution of bound stored programs. A frame borrows no host state and can
 //! suspend at a SQL request while the session enters another stored routine.
 
-use scalar::{NodeId, Program as Expressions, Truth, Value};
+use scalar::{PhysicalExpr, Truth, Value};
 use std::sync::Arc;
 
 mod conditions;
@@ -33,11 +33,11 @@ pub type SqlId = u32;
 pub enum Instruction {
     Assign {
         slot: Slot,
-        expression: NodeId,
+        expression: Arc<PhysicalExpr>,
     },
-    Evaluate(NodeId),
+    Evaluate(Arc<PhysicalExpr>),
     Branch {
-        condition: NodeId,
+        condition: Arc<PhysicalExpr>,
         otherwise: Address,
     },
     Jump(Address),
@@ -45,12 +45,12 @@ pub enum Instruction {
     ApplyDeferredWarnings,
     Sql {
         command: SqlId,
-        bindings: Box<[NodeId]>,
+        bindings: Box<[Arc<PhysicalExpr>]>,
         outputs: Box<[Slot]>,
     },
     OrderedCall {
         command: SqlId,
-        bindings: Box<[NodeId]>,
+        bindings: Box<[Arc<PhysicalExpr>]>,
         outputs: Box<[Slot]>,
     },
     CachedSessionRead {
@@ -61,10 +61,10 @@ pub enum Instruction {
         slot: Slot,
         action: CursorAction,
         command: SqlId,
-        bindings: Box<[NodeId]>,
+        bindings: Box<[Arc<PhysicalExpr>]>,
         outputs: Box<[Slot]>,
     },
-    Return(Option<NodeId>),
+    Return(Option<Arc<PhysicalExpr>>),
     Raise(Condition),
     CaseNotFound,
     Signal(Signal),
@@ -89,7 +89,6 @@ pub enum CursorError {
 #[derive(Debug)]
 pub struct Program {
     instructions: Box<[Instruction]>,
-    expressions: Expressions,
     outputs: Box<[Slot]>,
     handlers: Box<[Handler]>,
     warning_scopes: Box<[WarningScope]>,
@@ -116,34 +115,23 @@ impl WarningScope {
 impl Program {
     pub fn prepare(
         instructions: Vec<Instruction>,
-        expressions: Expressions,
-        outputs: Vec<Slot>,
+            outputs: Vec<Slot>,
         slots: usize,
     ) -> Result<Self, InvalidProgram> {
         let valid_slot = |slot| slot < slots;
-        let valid_expr = |root| expressions.contains(root);
         // The address following the last instruction is implicit fallthrough.
         let valid_address = |address| address <= instructions.len();
         let mut cursor_slots = 0;
         for statement in &instructions {
             let valid = match statement {
-                Instruction::Assign { slot, expression } => {
-                    valid_slot(*slot) && valid_expr(*expression)
-                }
-                Instruction::Evaluate(expression) => valid_expr(*expression),
-                Instruction::Branch {
-                    condition,
-                    otherwise,
-                } => valid_expr(*condition) && valid_address(*otherwise),
+                Instruction::Assign { slot, .. } => valid_slot(*slot),
+                Instruction::Branch { otherwise, .. } => valid_address(*otherwise),
                 Instruction::Jump(address) => valid_address(*address),
                 Instruction::Sql {
-                    bindings, outputs, ..
+                    outputs, ..
                 } | Instruction::OrderedCall {
-                    bindings, outputs, ..
-                } => {
-                    bindings.iter().copied().all(valid_expr)
-                        && outputs.iter().copied().all(valid_slot)
-                }
+                    outputs, ..
+                } => outputs.iter().copied().all(valid_slot),
                 Instruction::CachedSessionRead { output, .. } => valid_slot(*output),
                 Instruction::Cursor {
                     slot,
@@ -157,21 +145,17 @@ impl Program {
                     }
                     cursor_slots = cursor_slots.max(slot + 1);
                     match action {
-                        CursorAction::Open => {
-                            outputs.is_empty() && bindings.iter().copied().all(valid_expr)
-                        }
+                        CursorAction::Open => outputs.is_empty(),
                         CursorAction::Fetch => {
                             bindings.is_empty() && outputs.iter().copied().all(valid_slot)
                         }
                         CursorAction::Close => bindings.is_empty() && outputs.is_empty(),
                     }
                 }
-                Instruction::Return(expression) => expression.is_none_or(valid_expr),
-                Instruction::SignalFromExpressions(signal) => {
-                    signal.mysql_errno.is_none_or(valid_expr)
-                        && signal.message.is_none_or(valid_expr)
-                }
-                Instruction::Raise(_)
+                Instruction::Return(_)
+                | Instruction::Evaluate(_)
+                | Instruction::SignalFromExpressions(_)
+                | Instruction::Raise(_)
                 | Instruction::CaseNotFound
                 | Instruction::Signal(_)
                 | Instruction::Resignal(_)
@@ -188,7 +172,6 @@ impl Program {
         }
         Ok(Self {
             instructions: instructions.into_boxed_slice(),
-            expressions,
             outputs: outputs.into_boxed_slice(),
             handlers: Box::new([]),
             warning_scopes: Box::new([]),
@@ -382,14 +365,14 @@ impl Frame {
         let Some(statement) = self.program.instructions.get(self.next) else {
             return Ok(Progress::Return { returned: Return::FellThrough, consume_warning: false });
         };
-        let eval = |expression| self.program.expressions.evaluate_with_context(expression, &self.locals, context);
+        let eval = |expression: &Arc<PhysicalExpr>| expression.evaluate_with_context(&self.locals, context);
         let mut next = self.next + 1;
         match statement {
             Instruction::Assign { slot, expression } => {
-                self.locals[*slot] = eval(*expression).map_err(Fault::Scalar)?;
+                self.locals[*slot] = eval(expression).map_err(Fault::Scalar)?;
             }
             Instruction::Evaluate(expression) => {
-                eval(*expression).map_err(Fault::Scalar)?;
+                eval(expression).map_err(Fault::Scalar)?;
             }
             Instruction::Jump(address) => next = *address,
             Instruction::ClearDiagnostics => {
@@ -411,7 +394,7 @@ impl Frame {
                 condition,
                 otherwise,
             } => {
-                let condition = eval(*condition)
+                let condition = eval(condition)
                     .and_then(|value| Ok(value.truth()?))
                     .map_err(Fault::Scalar)?;
                 if condition != Truth::True {
@@ -420,7 +403,7 @@ impl Frame {
             }
             Instruction::Return(expression) => {
                 let returned = match expression {
-                    Some(expression) => Return::Value(eval(*expression).map_err(Fault::Scalar)?),
+                    Some(expression) => Return::Value(eval(expression).map_err(Fault::Scalar)?),
                     None => Return::Procedure,
                 };
                 // RETURN has already initiated control transfer. A matching
@@ -463,7 +446,7 @@ impl Frame {
                         _ => {}
                     }
                 }
-                let input: &[NodeId] = match statement {
+                let input: &[Arc<PhysicalExpr>] = match statement {
                     Instruction::Sql { bindings, .. } | Instruction::Cursor { bindings, .. } => {
                         self.session_reads.clear();
                         bindings
@@ -477,7 +460,6 @@ impl Frame {
                 };
                 let bindings = input
                     .iter()
-                    .copied()
                     .map(eval)
                     .collect::<Result<_, _>>()
                     .map_err(Fault::Scalar)?;
@@ -758,8 +740,8 @@ impl Runtime {
         let Instruction::OrderedCall { bindings, .. } = &frame.program.instructions[frame.next] else {
             return Err(ProtocolError::WrongReply);
         };
-        let expression = *bindings.get(index).ok_or(ProtocolError::InvalidInputCount)?;
-        match frame.program.expressions.evaluate_with_context(expression, &frame.locals, context) {
+        let expression = bindings.get(index).ok_or(ProtocolError::InvalidInputCount)?;
+        match expression.evaluate_with_context(&frame.locals, context) {
             Ok(value) => Ok(Ok(value)),
             Err(error) => {
                 frame.ordinal = frame.ordinal.checked_add(1).ok_or(ProtocolError::IdentifierExhausted)?;

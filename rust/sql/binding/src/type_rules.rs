@@ -15,7 +15,7 @@
 //! Comparison admissibility and prepared parameter types.
 
 use bound_statement::{
-    Assignment, AssignmentValue, BoundParameter, ComparisonType, Expression, ExpressionType,
+    Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundExprType,
     ValueRef, same_comparison_type,
 };
 use sql_types::{
@@ -24,8 +24,8 @@ use sql_types::{
 };
 
 pub(crate) fn bind_comparison(
-    left: &mut Expression,
-    right: &mut Expression,
+    left: &mut BoundExpr,
+    right: &mut BoundExpr,
 ) -> Option<ComparisonType> {
     if !comparable_expressions(left, right) {
         return None;
@@ -36,7 +36,7 @@ pub(crate) fn bind_comparison(
     Some(comparison_type(left, right))
 }
 
-pub(crate) fn bind_membership_item(subject: &Expression, value: &mut Expression) -> bool {
+pub(crate) fn bind_membership_item(subject: &BoundExpr, value: &mut BoundExpr) -> bool {
     if !comparable_membership_operands(subject, value) {
         return false;
     }
@@ -44,14 +44,14 @@ pub(crate) fn bind_membership_item(subject: &Expression, value: &mut Expression)
     true
 }
 
-pub(crate) fn bind_membership_subject(subject: &mut Expression, values: &[Expression]) {
+pub(crate) fn bind_membership_subject(subject: &mut BoundExpr, values: &[BoundExpr]) {
     constrain_parameter(subject, common_input_type(values));
 }
 
 pub(crate) fn bind_range(
-    subject: &mut Expression,
-    lower: &mut Expression,
-    upper: &mut Expression,
+    subject: &mut BoundExpr,
+    lower: &mut BoundExpr,
+    upper: &mut BoundExpr,
 ) -> Option<[ComparisonType; 2]> {
     if !comparable_expressions(subject, lower) || !comparable_expressions(subject, upper) {
         return None;
@@ -66,24 +66,24 @@ pub(crate) fn bind_range(
     ])
 }
 
-fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a Expression>) -> Option<SqlType> {
+fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Option<SqlType> {
     let mut types = inputs
         .into_iter()
-        .filter(|input| !matches!(input, Expression::Null))
+        .filter(|input| !matches!(input, BoundExpr::Null))
         .map(comparison_input_type);
     let first = types.next().flatten()?;
     types.all(|ty| ty == Some(first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut Expression, ty: Option<SqlType>) {
-    if let Expression::Parameter(BoundParameter::Prepare { expected, .. }) = expression {
+fn constrain_parameter(expression: &mut BoundExpr, ty: Option<SqlType>) {
+    if let BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) = expression {
         *expected = ty;
     }
 }
 
-fn comparison_input_type(expression: &Expression) -> Option<SqlType> {
+fn comparison_input_type(expression: &BoundExpr) -> Option<SqlType> {
     match expression.result_type() {
-        ExpressionType::Resolved { ty, .. } if ty != SqlType::Null => Some(ty),
+        BoundExprType::Resolved { ty, .. } if ty != SqlType::Null => Some(ty),
         _ => None,
     }
 }
@@ -104,7 +104,7 @@ pub(crate) fn bind_assignment(
     })
 }
 
-pub(crate) fn bind_projection_parameter(expression: &mut Expression) {
+pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
     constrain_parameter(
         expression,
         Some(SqlType::Varbinary(BinaryStringType {
@@ -114,7 +114,7 @@ pub(crate) fn bind_projection_parameter(expression: &mut Expression) {
     );
 }
 
-pub(crate) fn bind_integer_parameter(expression: &mut Expression) {
+pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
     constrain_parameter(expression, Some(SqlType::Integer(sql_types::IntegerType::Signed(
         sql_types::IntegerWidth::Bits64,
     ))));
@@ -132,16 +132,16 @@ pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
     }
 }
 
-pub(crate) fn bind_string_parameter(expression: &mut Expression, collation: u16) {
+pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
     let expected = string_parameter_type(collation).sql_type(CollationCoercibility::Coercible);
     constrain_parameter(expression, expected);
 }
 
-pub(crate) fn comparison_type(left: &Expression, right: &Expression) -> ComparisonType {
-    fn text(operand: &Expression) -> Option<TextType> {
+pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {
+    fn text(operand: &BoundExpr) -> Option<TextType> {
         let ty = match operand.result_type() {
-            ExpressionType::Resolved { ty, .. }
-            | ExpressionType::Parameter { expected: Some(ty) } => ty,
+            BoundExprType::Resolved { ty, .. }
+            | BoundExprType::Parameter { expected: Some(ty) } => ty,
             _ => return None,
         };
         match ty {
@@ -167,12 +167,12 @@ pub(crate) fn comparison_type(left: &Expression, right: &Expression) -> Comparis
 }
 
 pub(crate) fn membership_comparison_type(
-    subject: &Expression,
-    values: &[Expression],
+    subject: &BoundExpr,
+    values: &[BoundExpr],
 ) -> ComparisonType {
     let mut comparisons = values
         .iter()
-        .filter(|value| !matches!(value, Expression::Null))
+        .filter(|value| !matches!(value, BoundExpr::Null))
         .map(|value| comparison_type(subject, value));
     let first = comparisons.next().unwrap_or_default();
     if comparisons.all(|comparison| comparison == first) {
@@ -182,16 +182,16 @@ pub(crate) fn membership_comparison_type(
     }
 }
 
-fn comparable_membership_operands(left: &Expression, right: &Expression) -> bool {
+fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
     match (left, right) {
-        (Expression::Row(left), Expression::Row(right)) => {
+        (BoundExpr::Row(left), BoundExpr::Row(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right)
                     .all(|(left, right)| comparable_expressions(left, right))
         }
-        (Expression::Row(_), _) | (_, Expression::Row(_)) => false,
+        (BoundExpr::Row(_), _) | (_, BoundExpr::Row(_)) => false,
         _ => comparable_expressions(left, right),
     }
 }
@@ -211,9 +211,9 @@ fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
     (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
 }
 
-fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
-    let left_explicit = matches!(left, Expression::Collate { .. });
-    let right_explicit = matches!(right, Expression::Collate { .. });
+fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
+    let left_explicit = matches!(left, BoundExpr::Collate { .. });
+    let right_explicit = matches!(right, BoundExpr::Collate { .. });
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };

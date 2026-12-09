@@ -19,7 +19,7 @@
 mod codegen;
 mod optimizer;
 
-pub use codegen::{ColumnDefault, GeneratedQuery, ProgramError, WriteColumn};
+pub use codegen::{ColumnDefault, GeneratedQuery, LoweringError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundWrite};
@@ -30,13 +30,13 @@ pub fn plan_table<'sql, C: TableIndexes>(
     policy: IndexPolicy, parallel: bool, indexes: &mut C,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Storage>, C::Error>
 where
-    C::Error: From<ProgramError>,
+    C::Error: From<LoweringError>,
 {
     let plan = optimizer::optimize_native_table(query, &input.0, primary, policy, parallel, indexes)?;
     Ok(codegen::generate(plan, [input])?)
 }
 
-pub fn plan_singleton<T, I, E: From<Unsupported> + From<ProgramError>>(
+pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'_>,
 ) -> Result<GeneratedQuery<'_, T, I>, E> {
     optimizer::check_native_query(&query)?;
@@ -46,7 +46,7 @@ pub fn plan_singleton<T, I, E: From<Unsupported> + From<ProgramError>>(
     Ok(codegen::generate_singleton(query)?)
 }
 
-pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
+pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'sql>, inputs: [(T, &[u64]); 2], primary: u64,
     find_index: impl FnOnce(&T, u64, u64) -> Result<Option<I>, E>,
 ) -> Result<GeneratedQuery<'sql, T, I>, E> {
@@ -56,7 +56,7 @@ pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<ProgramError>>(
     Ok(codegen::generate(plan, inputs)?)
 }
 
-pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, ProgramError> {
+pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => KeyAccess::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {

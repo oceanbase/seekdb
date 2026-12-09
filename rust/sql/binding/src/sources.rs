@@ -28,13 +28,13 @@ use parser::{
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
-use crate::predicate::{Comparison, Conditions, Predicate};
+use crate::predicate::{Comparison, Conditions, BoundPredicate};
 use crate::type_rules::comparable_columns;
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
     table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
-    Expression, OperandInput, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
+    BoundExpr, OperandInput, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
     ValueRef,
 };
 
@@ -150,7 +150,7 @@ fn coalesced_column_type(left: ValueRef, right: ValueRef, collation: u16) -> Opt
     let mut ty = left.ty();
     let other = right.ty();
     if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
-        let values = [Expression::Column(left), Expression::Column(right)];
+        let values = [BoundExpr::Column(left), BoundExpr::Column(right)];
         return crate::scalar::conditional_label_type(values.iter(), collation);
     }
     ty.precision = ty.precision.max(other.precision);
@@ -783,7 +783,7 @@ fn append_derived_table<'sql, E>(
     query: crate::BoundQuery<'sql>,
     alias: Option<&'sql [u8]>,
     aliases: Vec<&'sql [u8]>,
-    snapshot: Option<Box<Expression>>,
+    snapshot: Option<Box<BoundExpr>>,
     hybrid_search: bool,
     lateral: bool,
     scope: &mut Vec<ScopedTable<'sql>>,
@@ -844,7 +844,7 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     context: QueryContext<'_>,
     catalog: &C,
     depth: usize,
-) -> Result<Option<Expression>, BindError<C::Error>> {
+) -> Result<Option<BoundExpr>, BindError<C::Error>> {
     use crate::{Arithmetic, ArithmeticOperator, OperandInput};
 
     if depth >= crate::scalar::MAX_EXPRESSION_DEPTH {
@@ -852,13 +852,13 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some(name) = syntax.user_variable_reference() {
         return Ok((context.creating_view.is_none() && !context.view_definition)
-            .then(|| Expression::UserVariable(name.to_vec())));
+            .then(|| BoundExpr::UserVariable(name.to_vec())));
     }
     if let Some((operator, left, right)) = syntax.binary_expression() {
         if let Some(operator) = ArithmeticOperator::from_syntax(operator) {
             if let (Some(left), Some(right)) = (bind_snapshot(left, context, catalog, depth + 1)?,
                                                bind_snapshot(right, context, catalog, depth + 1)?) {
-                return Ok(Some(Expression::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
+                return Ok(Some(BoundExpr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
             }
         }
     }
@@ -1300,10 +1300,10 @@ impl<'sql> JoinInput<'sql> {
             if !comparable_columns(left, right) {
                 return Ok(None);
             }
-            let left_expr = Expression::Column(left);
-            let right_expr = Expression::Column(right);
+            let left_expr = BoundExpr::Column(left);
+            let right_expr = BoundExpr::Column(right);
             let comparison_type = crate::type_rules::comparison_type(&left_expr, &right_expr);
-            conditions.push(Predicate::Compare {
+            conditions.push(BoundPredicate::Compare {
                 operator: Comparison::Equal, comparison_type, left: left_expr, right: right_expr,
             });
             let coalesced = if self.kind == JoinKind::Full {
@@ -1341,7 +1341,7 @@ fn set_star_merge(
     merges.insert(name, value);
 }
 
-type JoinConstraintBinding = (Vec<Predicate>, Vec<JoinKey>);
+type JoinConstraintBinding = (Vec<BoundPredicate>, Vec<JoinKey>);
 
 fn natural_names<'a>(
     scope: &'a Scope<'_>,

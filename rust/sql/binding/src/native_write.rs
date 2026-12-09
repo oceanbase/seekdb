@@ -16,7 +16,7 @@ use parser::{query::NamedTable, Node, NodeKind};
 
 use crate::{
     BindError, BoundInsertSource, BoundStatement, CatalogSnapshot, InsertRow, ParameterFacts,
-    Predicate, StatementContext,
+    BoundPredicate, StatementContext,
 };
 use crate::type_rules::bind_assignment;
 use bound_statement::BoundWrite;
@@ -87,7 +87,7 @@ impl WriteTarget<'_> {
         let Some(bound) = crate::bind_statement(node, sql, context, catalog)? else {
             return Ok(None);
         };
-        let filter = |filter: Option<Vec<Predicate>>| match filter {
+        let filter = |filter: Option<Vec<BoundPredicate>>| match filter {
             Some(filter) => Some(filter),
             None if self.has_filter => None,
             None => Some(Vec::new()),

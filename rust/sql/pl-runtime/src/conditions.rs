@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::Address;
-use scalar::{NodeId, Value};
+use scalar::{PhysicalExpr, Value};
+use std::sync::Arc;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,8 +137,8 @@ fn default_signal_errno(class: &[u8]) -> u16 {
 #[derive(Clone, Debug)]
 pub struct SignalOperands {
     pub target: SignalTarget,
-    pub mysql_errno: Option<NodeId>,
-    pub message: Option<NodeId>,
+    pub mysql_errno: Option<Arc<PhysicalExpr>>,
+    pub message: Option<Arc<PhysicalExpr>>,
     pub invalid_item_code: i32,
 }
 
@@ -151,11 +152,11 @@ impl SignalOperands {
     pub(crate) fn condition(
         &self,
         caught: Option<&Condition>,
-        eval: impl Fn(NodeId) -> Result<Value, scalar::Error>,
+        eval: impl Fn(&Arc<PhysicalExpr>) -> Result<Value, scalar::Error>,
     ) -> Result<Condition, crate::Fault> {
         use crate::Fault;
 
-        let mysql_errno = if let Some(expression) = self.mysql_errno {
+        let mysql_errno = if let Some(expression) = &self.mysql_errno {
             match eval(expression).map_err(Fault::Scalar)? {
                 Value::Signed(value) if (1..=i64::from(u16::MAX)).contains(&value) => {
                     Some(value as u16)
@@ -169,7 +170,7 @@ impl SignalOperands {
         } else {
             None
         };
-        let message = if let Some(expression) = self.message {
+        let message = if let Some(expression) = &self.message {
             match eval(expression).map_err(Fault::Scalar)? {
                 Value::Text(bytes, _) | Value::Binary(bytes) => {
                     let limit = match self.target {

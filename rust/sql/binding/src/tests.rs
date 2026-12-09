@@ -35,7 +35,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
-        let Expression::Round { ty: Some(ty), .. } = &query.projection[0].expression else {
+        let BoundExpr::Round { ty: Some(ty), .. } = &query.projection[0].expression else {
             panic!("expected ROUND expression");
         };
         assert!(ty.scalar == ScalarType::Float64);
@@ -116,15 +116,15 @@ fn snapshot_binding_keeps_each_explicit_source_expression() {
     let BoundRelation::Derived { snapshot, query, .. } = &query.relations[0] else {
         panic!("expected a derived source");
     };
-    assert!(matches!(snapshot.as_deref(), Some(Expression::UserVariable(name)) if name == b"outer_scn"));
+    assert!(matches!(snapshot.as_deref(), Some(BoundExpr::UserVariable(name)) if name == b"outer_scn"));
     let BoundRelation::Table(table) = &query.relations[0] else {
         panic!("expected an inner table");
     };
-    let Some(Expression::Arithmetic(expression)) = table.snapshot.as_deref() else {
+    let Some(BoundExpr::Arithmetic(expression)) = table.snapshot.as_deref() else {
         panic!("expected the inner arithmetic expression");
     };
-    assert!(matches!(&expression.left, Expression::UserVariable(name) if name == b"inner_scn"));
-    assert!(matches!(expression.right, Expression::SignedInteger { value: 1, .. }));
+    assert!(matches!(&expression.left, BoundExpr::UserVariable(name) if name == b"inner_scn"));
+    assert!(matches!(expression.right, BoundExpr::SignedInteger { value: 1, .. }));
 }
 
 #[test]
@@ -229,10 +229,10 @@ fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
     assert!(matches!(ty(0).scalar, ScalarType::Array {
         element: ArrayElement::Integer(Signed(Bits64)), depth: 2
     }));
-    assert!(matches!(bound.projection[1].expression, Expression::ArrayCall {
+    assert!(matches!(bound.projection[1].expression, BoundExpr::ArrayCall {
         function: ArrayFunction::Length, ..
     }));
-    assert!(matches!(bound.projection[2].expression, Expression::ArrayCall {
+    assert!(matches!(bound.projection[2].expression, BoundExpr::ArrayCall {
         function: ArrayFunction::Cardinality, ..
     }));
     assert!(matches!(ty(1).scalar, ScalarType::Integer(Unsigned(Bits32))));
@@ -264,14 +264,14 @@ fn array_access_binds_the_child_type_and_preserves_membership_order() {
         bound.projection[1].expression.scalar_type().unwrap().scalar,
         ScalarType::Integer(Signed(Bits64))
     ));
-    let Expression::ArrayCall { function: ArrayFunction::Membership, operands, .. } =
+    let BoundExpr::ArrayCall { function: ArrayFunction::Membership, operands, .. } =
         &bound.projection[2].expression
     else {
         panic!("expected array membership");
     };
     assert!(matches!(operands.as_ref(), [
-        Expression::SignedInteger { value: 3, .. },
-        Expression::ArrayCall { function: ArrayFunction::Construct, .. },
+        BoundExpr::SignedInteger { value: 3, .. },
+        BoundExpr::ArrayCall { function: ArrayFunction::Construct, .. },
     ]));
 }
 
@@ -281,19 +281,19 @@ fn nested_array_lambdas_bind_inner_body_and_outer_input_separately() {
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().unwrap();
-    let Expression::ArrayLambda { function: crate::LambdaFunction::Map, operands, .. } =
+    let BoundExpr::ArrayLambda { function: crate::LambdaFunction::Map, operands, .. } =
         &bound.projection[0].expression
     else {
         panic!("expected a bound outer array lambda");
     };
-    let Expression::ArrayLambda { operands: inner, .. } = &operands[0] else {
+    let BoundExpr::ArrayLambda { operands: inner, .. } = &operands[0] else {
         panic!("expected a bound inner array lambda");
     };
-    let [Expression::Arithmetic(body), Expression::LambdaParameter(0)] = inner.as_ref() else {
+    let [BoundExpr::Arithmetic(body), BoundExpr::LambdaParameter(0)] = inner.as_ref() else {
         panic!("expected the enclosing array argument and the inner body");
     };
-    assert!(matches!(body.left, Expression::LambdaParameter(0)));
-    assert!(matches!(body.right, Expression::SignedInteger { value: 1, .. }));
+    assert!(matches!(body.left, BoundExpr::LambdaParameter(0)));
+    assert!(matches!(body.right, BoundExpr::SignedInteger { value: 1, .. }));
 }
 
 #[test]
@@ -308,16 +308,16 @@ fn lambda_parameter_names_are_case_sensitive_and_duplicates_precede_arity() {
     let syntax = parse_query(sql);
     let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().unwrap();
-    let Expression::ArrayLambda { operands, .. } = &query.projection[0].expression else {
+    let BoundExpr::ArrayLambda { operands, .. } = &query.projection[0].expression else {
         panic!("expected a bound two-argument lambda");
     };
-    let Expression::Arithmetic(body) = &operands[0] else { panic!("expected subtraction") };
-    assert!(matches!(body.left, Expression::LambdaParameter(0)));
-    assert!(matches!(body.right, Expression::LambdaParameter(1)));
+    let BoundExpr::Arithmetic(body) = &operands[0] else { panic!("expected subtraction") };
+    assert!(matches!(body.left, BoundExpr::LambdaParameter(0)));
+    assert!(matches!(body.right, BoundExpr::LambdaParameter(1)));
     assert!(matches!(query.projection[1].expression.scalar_type().unwrap().scalar,
         ScalarType::Array { element: crate::types::ArrayElement::Integer(Signed(Bits64)), depth: 1 }));
-    assert!(matches!(&query.projection[2].expression, Expression::ArrayLambda { operands, .. }
-        if matches!(operands[0], Expression::Case(_))));
+    assert!(matches!(&query.projection[2].expression, BoundExpr::ArrayLambda { operands, .. }
+        if matches!(operands[0], BoundExpr::Case(_))));
     assert!(matches!(
         bind(b"SELECT array_map((a,a) -> (a), [1])"),
         Err(BindError::DuplicateLambdaParameter)
@@ -334,16 +334,16 @@ fn array_agg_binds_distinct_and_its_own_ordering() {
     let parsed = parse_query(sql);
     let context = QueryContext { default_database: b"db", ..QueryContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let Expression::Aggregate(aggregate) = &bound.projection[0].expression else {
+    let BoundExpr::Aggregate(aggregate) = &bound.projection[0].expression else {
         panic!("expected a bound aggregate");
     };
     assert!(aggregate.function == AggregateFunction::ArrayAgg);
     assert!(aggregate.distinct);
     assert_eq!(aggregate.arguments.len(), 1);
     let [first, second] = aggregate.order.as_slice() else { panic!("expected two sort keys") };
-    assert!(matches!(first.expression, Expression::SignedInteger { value: 1, .. }));
+    assert!(matches!(first.expression, BoundExpr::SignedInteger { value: 1, .. }));
     assert!(first.descending && first.nulls_first);
-    assert!(matches!(second.expression, Expression::Column(_)));
+    assert!(matches!(second.expression, BoundExpr::Column(_)));
     assert!(!second.descending && second.nulls_first);
     assert!(matches!(aggregate.ty.unwrap().scalar, ScalarType::Array {
         element: crate::types::ArrayElement::Float32, depth: 2,
@@ -357,16 +357,16 @@ fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     let context = QueryContext { default_database: b"db", ..QueryContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let call = &bound.projection[0].expression;
-    let Expression::VectorCall { function: VectorFunction::Distance, operands, .. } = call else {
+    let BoundExpr::VectorCall { function: VectorFunction::Distance, operands, .. } = call else {
         panic!("expected a bound vector distance");
     };
     let [column, array, metric] = operands.as_ref() else { panic!("expected the two arguments and metric") };
     assert!(matches!(column.scalar_type().unwrap().scalar, ScalarType::DenseVector(3)));
-    assert!(matches!(array, Expression::ArrayCall { function: crate::ArrayFunction::Construct, operands, .. }
+    assert!(matches!(array, BoundExpr::ArrayCall { function: crate::ArrayFunction::Construct, operands, .. }
         if operands.len() == 3));
-    assert!(matches!(metric, Expression::SignedInteger { value: 3, .. }));
+    assert!(matches!(metric, BoundExpr::SignedInteger { value: 3, .. }));
     assert!(matches!(call.scalar_type().unwrap().scalar, ScalarType::Float64));
-    assert!(matches!(bound.order[0].expression, Expression::OutputColumn { index: 0, .. }));
+    assert!(matches!(bound.order[0].expression, BoundExpr::OutputColumn { index: 0, .. }));
 }
 
 #[test]
@@ -481,17 +481,17 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(bound.scalar_type().is_none());
     assert!(matches!(
         bound,
-        Expression::Cast {
+        BoundExpr::Cast {
             target: CastTarget::Decimal { ty, zero_precision: true },
             value,
             ..
         } if ty.precision() == 10 && ty.scale() == 0
-            && matches!(value.as_ref(), Expression::UserVariable(name) if name == b"field")
+            && matches!(value.as_ref(), BoundExpr::UserVariable(name) if name == b"field")
     ));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, context, &TestCatalog).unwrap(),
-        Some(Expression::Cast {
+        Some(BoundExpr::Cast {
             target: CastTarget::String { length: 1, .. },
             output: CastOutput::Deferred { collation: 46 },
             ..
@@ -505,19 +505,19 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field+2)*3",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(Expression::Arithmetic(product)) =
+    let Some(BoundExpr::Arithmetic(product)) =
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected file variable arithmetic");
     };
     assert!(matches!(product.operator, ArithmeticOperator::Multiply));
     assert!(product.ty.is_none());
-    let Expression::Arithmetic(sum) = product.left else {
+    let BoundExpr::Arithmetic(sum) = product.left else {
         panic!("expected nested sum");
     };
-    assert!(matches!(sum.left, Expression::UserVariable(name) if name == b"field"));
-    assert!(matches!(sum.right, Expression::SignedInteger { value: 2, .. }));
-    assert!(matches!(product.right, Expression::SignedInteger { value: 3, .. }));
+    assert!(matches!(sum.left, BoundExpr::UserVariable(name) if name == b"field"));
+    assert!(matches!(sum.right, BoundExpr::SignedInteger { value: 2, .. }));
+    assert!(matches!(product.right, BoundExpr::SignedInteger { value: 3, .. }));
 }
 
 #[test]
@@ -616,14 +616,14 @@ fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
     let mut values = statement.root().load_data_assignments().unwrap().map(|(_, node)| {
         bind_load_set_value(node, QueryContext::default(), &TestCatalog).unwrap().unwrap()
     });
-    assert!(matches!(values.next(), Some(Expression::UserVariable(name)) if name == b"field"));
-    let Some(Expression::Negate(outer)) = values.next() else { panic!("expected double negation") };
-    assert!(matches!(*outer, Expression::Negate(inner)
-        if matches!(inner.as_ref(), Expression::UserVariable(name) if name == b"field")));
-    assert!(matches!(values.next(), Some(Expression::SignedInteger { value: i64::MIN, length: 20, .. })));
-    assert!(matches!(values.next(), Some(Expression::Negate(inner))
-        if matches!(*inner, Expression::UnsignedInteger { value, .. } if value == 1 << 63)));
-    assert!(matches!(values.next(), Some(Expression::Literal(literal))
+    assert!(matches!(values.next(), Some(BoundExpr::UserVariable(name)) if name == b"field"));
+    let Some(BoundExpr::Negate(outer)) = values.next() else { panic!("expected double negation") };
+    assert!(matches!(*outer, BoundExpr::Negate(inner)
+        if matches!(inner.as_ref(), BoundExpr::UserVariable(name) if name == b"field")));
+    assert!(matches!(values.next(), Some(BoundExpr::SignedInteger { value: i64::MIN, length: 20, .. })));
+    assert!(matches!(values.next(), Some(BoundExpr::Negate(inner))
+        if matches!(*inner, BoundExpr::UnsignedInteger { value, .. } if value == 1 << 63)));
+    assert!(matches!(values.next(), Some(BoundExpr::Literal(literal))
         if literal.form == LiteralForm::Double && literal.bytes.as_ref() == b"1.5e2"));
 }
 
@@ -633,17 +633,17 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(Expression::Bitwise { operator: BitwiseOperator::ShiftRight, operands, ty: None }) =
+    let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, ty: None }) =
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a deferred shift");
     };
-    let [Expression::Bitwise { operator: BitwiseOperator::Not, operands: negated, ty: None },
-         Expression::SignedInteger { value: 1, .. }] = operands.as_ref()
+    let [BoundExpr::Bitwise { operator: BitwiseOperator::Not, operands: negated, ty: None },
+         BoundExpr::SignedInteger { value: 1, .. }] = operands.as_ref()
     else {
         panic!("expected complement and shift count");
     };
-    assert!(matches!(negated.as_ref(), [Expression::UserVariable(name)] if name == b"field"));
+    assert!(matches!(negated.as_ref(), [BoundExpr::UserVariable(name)] if name == b"field"));
 }
 
 #[test]
@@ -652,25 +652,25 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CASE WHEN @field IS NULL THEN 3 WHEN @field <=> '10' THEN @field+1 END",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(Expression::Case(case)) =
+    let Some(BoundExpr::Case(case)) =
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a searched CASE");
     };
     assert!(case.operand.is_none() && case.ty.is_none());
-    assert!(matches!(case.otherwise, Expression::Null));
+    assert!(matches!(case.otherwise, BoundExpr::Null));
     let [
-        [Expression::Predicate(null_test), Expression::SignedInteger { value: 3, .. }],
-        [Expression::Predicate(compare), Expression::Arithmetic(_)],
+        [BoundExpr::Predicate(null_test), BoundExpr::SignedInteger { value: 3, .. }],
+        [BoundExpr::Predicate(compare), BoundExpr::Arithmetic(_)],
     ] = case.arms.as_slice()
     else {
         panic!("expected the two source arms in order");
     };
-    assert!(matches!(null_test.as_ref(), Predicate::NullTest {
-        operand: Expression::UserVariable(name), negated: false,
+    assert!(matches!(null_test.as_ref(), BoundPredicate::NullTest {
+        operand: BoundExpr::UserVariable(name), negated: false,
     } if name == b"field"));
-    assert!(matches!(compare.as_ref(), Predicate::Compare {
-        operator: Comparison::NullSafeEqual, left: Expression::UserVariable(name), ..
+    assert!(matches!(compare.as_ref(), BoundPredicate::Compare {
+        operator: Comparison::NullSafeEqual, left: BoundExpr::UserVariable(name), ..
     } if name == b"field"));
 }
 
@@ -680,21 +680,21 @@ fn load_set_logical_operands_preserve_order_and_negation() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field AND TRUE) AND NOT @session",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(Expression::Predicate(predicate)) =
+    let Some(BoundExpr::Predicate(predicate)) =
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a logical expression");
     };
-    let Predicate::Logical { operator: LogicalOperator::And, operands } = predicate.as_ref() else {
+    let BoundPredicate::Logical { operator: LogicalOperator::And, operands } = predicate.as_ref() else {
         panic!("expected conjunction");
     };
-    let [Expression::UserVariable(name), Expression::Boolean(true), Expression::Predicate(negated)] =
+    let [BoundExpr::UserVariable(name), BoundExpr::Boolean(true), BoundExpr::Predicate(negated)] =
         operands.as_slice()
     else {
         panic!("expected three operands in source order");
     };
     assert_eq!(name, b"field");
-    assert!(matches!(negated.as_ref(), Predicate::Not(Expression::UserVariable(name)) if name == b"session"));
+    assert!(matches!(negated.as_ref(), BoundPredicate::Not(BoundExpr::UserVariable(name)) if name == b"session"));
 }
 
 #[test]
@@ -704,27 +704,27 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
     );
     let mut assignments = statement.root().load_data_assignments().unwrap();
     let (_, value) = assignments.next().unwrap();
-    let Some(Expression::Predicate(predicate)) =
+    let Some(BoundExpr::Predicate(predicate)) =
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a membership expression");
     };
-    let Predicate::Membership {
-        subject: Expression::UserVariable(name), values, negated: false, ..
+    let BoundPredicate::Membership {
+        subject: BoundExpr::UserVariable(name), values, negated: false, ..
     } = predicate.as_ref() else {
         panic!("expected a file variable and a list");
     };
     assert_eq!(name, b"field");
     assert!(matches!(values.as_slice(), [
-        Expression::SignedInteger { value: 10, .. }, Expression::Null,
+        BoundExpr::SignedInteger { value: 10, .. }, BoundExpr::Null,
     ]));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
-        Some(Expression::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Compare {
+        Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Compare {
             operator: Comparison::NotEqual,
-            left: Expression::UserVariable(name),
-            right: Expression::SignedInteger { value: 2, .. },
+            left: BoundExpr::UserVariable(name),
+            right: BoundExpr::SignedInteger { value: 2, .. },
             ..
         } if name == b"field")
     ));
@@ -738,10 +738,10 @@ fn load_set_between_keeps_the_three_operand_order() {
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     assert!(matches!(
         bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
-        Some(Expression::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Between {
-            subject: Expression::UserVariable(field),
-            lower: Expression::SignedInteger { value: 10, .. },
-            upper: Expression::UserVariable(limit),
+        Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Between {
+            subject: BoundExpr::UserVariable(field),
+            lower: BoundExpr::SignedInteger { value: 10, .. },
+            upper: BoundExpr::UserVariable(limit),
             negated: true,
             ..
         } if field == b"field" && limit == b"limit")
@@ -852,13 +852,13 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let sql = b"SELECT '?' AS spelling LIMIT ?";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    assert!(matches!(bound.projection[0].expression, Expression::Literal(_)));
-    assert!(matches!(bound.limit.unwrap().count.expression, Expression::Parameter(_)));
+    assert!(matches!(bound.projection[0].expression, BoundExpr::Literal(_)));
+    assert!(matches!(bound.limit.unwrap().count.expression, BoundExpr::Parameter(_)));
 
     let sql = b"SELECT ?";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
-    assert!(matches!(bound.projection[0].expression, Expression::Parameter(_)));
+    assert!(matches!(bound.projection[0].expression, BoundExpr::Parameter(_)));
 }
 
 #[test]
@@ -958,7 +958,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     assert_eq!(column_types.iter().map(|column| column.ty.precision).collect::<Vec<_>>(), [20, 20]);
     assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
-        Expression::SignedInteger { value, .. } => *value,
+        BoundExpr::SignedInteger { value, .. } => *value,
         _ => panic!("expected integer"),
     }).collect::<Vec<_>>(), [1, 2, 3, 4]);
     let names: Vec<&[u8]> = bound.projection.iter().map(|item| item.display_name.as_ref()).collect();
@@ -1039,11 +1039,11 @@ fn generator_binds_numeric_literals_and_parameters_at_prepare() {
         argument.clone()
     };
     let decimal = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(2.50)) g");
-    assert!(matches!(decimal, Expression::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
+    assert!(matches!(decimal, BoundExpr::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
     let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
-    assert!(matches!(integer, Expression::SignedInteger { value: -1, .. }));
+    assert!(matches!(integer, BoundExpr::SignedInteger { value: -1, .. }));
     let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
-    assert!(matches!(parameter, Expression::Parameter(BoundParameter::Prepare { index: 0, .. })));
+    assert!(matches!(parameter, BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })));
 }
 
 #[test]
@@ -1059,11 +1059,11 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     assert_eq!(source.columns.len(), 3);
     assert!(matches!(query.projection[0].expression.scalar_type().unwrap().scalar,
         ScalarType::Integer(Signed(Bits64))));
-    let Expression::Arithmetic(expression) = &query.projection[1].expression else {
+    let BoundExpr::Arithmetic(expression) = &query.projection[1].expression else {
         panic!("expected a bound expression over a JSON_TABLE column");
     };
     assert!(matches!(expression.left,
-        Expression::Column(ValueRef::Column(column)) if column.id == 1));
+        BoundExpr::Column(ValueRef::Column(column)) if column.id == 1));
 }
 
 #[test]
@@ -1129,7 +1129,7 @@ fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
     };
     assert_eq!(*name, b"u");
     assert_eq!(columns.len(), 2);
-    assert!(matches!(&columns[0].1, Expression::Column(ValueRef::Column(value)) if value.relation.0 == 0));
+    assert!(matches!(&columns[0].1, BoundExpr::Column(ValueRef::Column(value)) if value.relation.0 == 0));
     assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
         if ty.scalar == ScalarType::Float32 && ty.nullable));
     assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
@@ -1250,7 +1250,7 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let sql = b"SELECT DATE '2026-02-29'";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("defer invalid value");
-    assert!(matches!(&query.projection[0].expression, Expression::TemporalLiteral(value)
+    assert!(matches!(&query.projection[0].expression, BoundExpr::TemporalLiteral(value)
         if matches!(&value.value, TemporalLiteralValue::Invalid(text) if text.as_ref() == b"2026-02-29")));
 
     let sql = b"SELECT TIMESTAMP '2024-02-29'";
@@ -1406,16 +1406,16 @@ fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
     let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
-    assert!(matches!(&bound.projection[0].expression, Expression::Predicate(test)
-        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
-    let [Predicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
+    assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
+        if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
+    let [BoundPredicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
         panic!("expected the zero-date WHERE predicate");
     };
-    assert!(matches!(&operands[0], Expression::Predicate(test)
-        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
-    assert!(matches!(&operands[1], Expression::Predicate(test)
-        if matches!(test.as_ref(), Predicate::Compare { operator: Comparison::Equal,
-            right: Expression::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::MysqlDateTime,
+    assert!(matches!(&operands[0], BoundExpr::Predicate(test)
+        if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
+    assert!(matches!(&operands[1], BoundExpr::Predicate(test)
+        if matches!(test.as_ref(), BoundPredicate::Compare { operator: Comparison::Equal,
+            right: BoundExpr::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::MysqlDateTime,
                 value: TemporalLiteralValue::ZeroDate, .. }), .. })));
 }
 
@@ -1427,10 +1427,10 @@ fn auto_increment_null_tests_use_the_session_option_only_in_where() {
         for enabled in [false, true] {
             let context = QueryContext { sql_auto_is_null: enabled, ..QueryContext::default() };
             let bound = bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap().unwrap();
-            assert!(matches!(&bound.projection[0].expression, Expression::Predicate(test)
-                if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+            assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
+                if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
             assert!(matches!(bound.filter.as_slice(),
-                [Predicate::AutoIncrementNullTest { match_last_insert_id, .. }]
+                [BoundPredicate::AutoIncrementNullTest { match_last_insert_id, .. }]
                 if *match_last_insert_id == enabled));
         }
     }
@@ -1503,18 +1503,18 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let Expression::Window(window) = &query.projection[0].expression else {
+    let BoundExpr::Window(window) = &query.projection[0].expression else {
         panic!("expected bound window");
     };
     assert!(window.function == WindowFunction::Rank);
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+        [BoundExpr::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
         [BoundOrder {
-            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            expression: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
             descending: true,
             nulls_first: false,
         }]
@@ -1572,7 +1572,7 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let Expression::Window(window) = &query.projection[0].expression else {
+    let BoundExpr::Window(window) = &query.projection[0].expression else {
         panic!("expected bound window");
     };
     assert!(matches!(
@@ -1581,12 +1581,12 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     ));
     assert!(matches!(
         window.specification.partition.as_slice(),
-        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+        [BoundExpr::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
     ));
     assert!(matches!(
         window.specification.order.as_slice(),
         [BoundOrder {
-            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            expression: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
             ..
         }]
     ));
@@ -1626,7 +1626,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     assert_eq!(column.display_name.as_ref(), b"iD");
     assert!(matches!(
         column.expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ty: ColumnType {
@@ -1687,7 +1687,7 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     };
     assert!(matches!(
         right.expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(1),
             id: 19,
             ..
@@ -1695,7 +1695,7 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     ));
     assert!(matches!(
         left.expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0),
             id: 19,
             ..
@@ -1855,8 +1855,8 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     .unwrap();
     assert!(matches!(
         bound.filter.as_slice(),
-        [Predicate::NullTest {
-            operand: Expression::Column(ValueRef::Column(ColumnRef {
+        [BoundPredicate::NullTest {
+            operand: BoundExpr::Column(ValueRef::Column(ColumnRef {
                 relation: RelationId(1),
                 id: 20,
                 ..
@@ -1894,17 +1894,17 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     let [a, b] = bound.projection.as_slice() else {
         panic!("expected two projected columns")
     };
-    assert!(matches!(&a.expression, Expression::Column(column) if !column.ty().nullable));
-    assert!(matches!(&b.expression, Expression::Column(column) if column.ty().nullable));
+    assert!(matches!(&a.expression, BoundExpr::Column(column) if !column.ty().nullable));
+    assert!(matches!(&b.expression, BoundExpr::Column(column) if column.ty().nullable));
     let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
         panic!("expected a join")
     };
     assert_eq!(root.0, bound.sources.roots[0].0);
     assert!(matches!(
         conditions.as_slice(),
-        [Predicate::Compare {
-            left: Expression::Column(ValueRef::Column(left)),
-            right: Expression::Column(ValueRef::Column(right)),
+        [BoundPredicate::Compare {
+            left: BoundExpr::Column(ValueRef::Column(left)),
+            right: BoundExpr::Column(ValueRef::Column(right)),
             ..
         }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
     ));
@@ -1982,10 +1982,10 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
             error: BindError::GeneratedValuesTarget { table, column },
         },
     ] if matches!(&first[..], [
-        AssignmentValue::Scalar(Expression::SignedInteger { value: 7, .. }),
+        AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 7, .. }),
         AssignmentValue::Default,
     ]) && matches!(&prefix[..], [
-        AssignmentValue::Scalar(Expression::SignedInteger { value: 8, .. })
+        AssignmentValue::Scalar(BoundExpr::SignedInteger { value: 8, .. })
     ]) && table == b"tab" && column == b"secret"));
 }
 
@@ -2024,11 +2024,11 @@ fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
     let update = insert.duplicate_update.expect("bound duplicate update");
     assert!(update.error.is_none());
     let [assignment] = update.assignments.as_slice() else { panic!("expected single assignment") };
-    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &assignment.value else {
+    let AssignmentValue::Scalar(BoundExpr::Arithmetic(arithmetic)) = &assignment.value else {
         panic!("expected arithmetic")
     };
-    assert!(matches!(arithmetic.left, Expression::InsertedValue(column) if column.id == assignment.target.id));
-    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column)) if column.id == assignment.target.id));
+    assert!(matches!(arithmetic.left, BoundExpr::InsertedValue(column) if column.id == assignment.target.id));
+    assert!(matches!(arithmetic.right, BoundExpr::Column(ValueRef::Column(column)) if column.id == assignment.target.id));
 }
 
 #[test]
@@ -2047,7 +2047,7 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
     assert!(update.error.is_none());
     assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
         target,
-        value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(source))),
+        value: AssignmentValue::Scalar(BoundExpr::Column(ValueRef::Column(source))),
     }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.id == 0));
 }
 
@@ -2072,15 +2072,15 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
     let [first, second] = update.assignments.assignments.as_slice() else {
         panic!("expected two assignments");
     };
-    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &first.value else {
+    let AssignmentValue::Scalar(BoundExpr::Arithmetic(arithmetic)) = &first.value else {
         panic!("expected arithmetic");
     };
-    assert!(matches!(arithmetic.left, Expression::InsertSelectColumn {
+    assert!(matches!(arithmetic.left, BoundExpr::InsertSelectColumn {
         index: 0, ty: Some(_), inserted_value: false,
     }));
-    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column))
+    assert!(matches!(arithmetic.right, BoundExpr::Column(ValueRef::Column(column))
         if column.id == first.target.id));
-    assert!(matches!(second.value, AssignmentValue::Scalar(Expression::InsertSelectColumn {
+    assert!(matches!(second.value, AssignmentValue::Scalar(BoundExpr::InsertSelectColumn {
         index: 0, ty: None, inserted_value: true,
     })));
 }
@@ -2215,11 +2215,11 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     .unwrap();
     assert!(matches!(
         bound.projection[0].expression,
-        Expression::Parameter(BoundParameter::Prepare { index: 0, .. })
+        BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        Expression::Parameter(BoundParameter::Prepare { index: 1, .. })
+        BoundExpr::Parameter(BoundParameter::Prepare { index: 1, .. })
     ));
     assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
     assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
@@ -2240,12 +2240,12 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
     assert_eq!(bound.projection.len(), 1);
     assert!(matches!(
         &bound.projection[0].expression,
-        Expression::Column(ValueRef::Coalesced { index: 0, .. })
+        BoundExpr::Column(ValueRef::Coalesced { index: 0, .. })
     ));
     assert!(matches!(
         bound.filter.as_slice(),
-        [Predicate::NullTest {
-            operand: Expression::Column(ValueRef::Coalesced { index: 0, .. }),
+        [BoundPredicate::NullTest {
+            operand: BoundExpr::Column(ValueRef::Coalesced { index: 0, .. }),
             negated: true
         }]
     ));
@@ -2281,19 +2281,19 @@ fn binds_native_literals_and_parameters_in_predicates() {
     assert!(matches!(
         bound.filter.as_slice(),
         [
-            Predicate::Compare {
-                right: Expression::Parameter(BoundParameter::Prepare {
+            BoundPredicate::Compare {
+                right: BoundExpr::Parameter(BoundParameter::Prepare {
                     index: 0,
                     expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
                 }),
                 ..
             },
-            Predicate::Compare {
-                right: Expression::SignedInteger { value: 15, .. },
+            BoundPredicate::Compare {
+                right: BoundExpr::SignedInteger { value: 15, .. },
                 ..
             },
-            Predicate::NullTest {
-                operand: Expression::Null,
+            BoundPredicate::NullTest {
+                operand: BoundExpr::Null,
                 negated: false
             },
         ]
@@ -2314,14 +2314,14 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
             panic!("expected one bound predicate");
         };
         let parameters = match predicate {
-            Predicate::Between { lower, upper, .. } => [lower, upper],
-            Predicate::Membership { values, .. } => [&values[0], &values[1]],
+            BoundPredicate::Between { lower, upper, .. } => [lower, upper],
+            BoundPredicate::Membership { values, .. } => [&values[0], &values[1]],
             _ => panic!("expected a range or membership predicate before planning"),
         };
         for (slot, parameter) in parameters.into_iter().enumerate() {
             assert!(matches!(
                 parameter,
-                Expression::Parameter(BoundParameter::Prepare {
+                BoundExpr::Parameter(BoundParameter::Prepare {
                     index,
                     expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
                 }) if *index == slot
@@ -2337,10 +2337,10 @@ fn binds_text_collation_on_the_range_before_planning() {
     let bound = bind_native_read(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let Expression::Predicate(predicate) = &bound.projection[0].expression else {
+    let BoundExpr::Predicate(predicate) = &bound.projection[0].expression else {
         panic!("expected a predicate projection");
     };
-    let Predicate::Between { comparison_types, .. } = predicate.as_ref() else {
+    let BoundPredicate::Between { comparison_types, .. } = predicate.as_ref() else {
         panic!("expected a bound range");
     };
     let expected = bound_statement::ComparisonType::Text(sql_types::TextCollation::Utf8mb4GeneralCi);
@@ -2373,13 +2373,13 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
         [
             BoundAssignment {
                 target: ColumnRef { id: 19, .. },
-                value: AssignmentValue::Scalar(Expression::Parameter(BoundParameter::Prepare {
+                value: AssignmentValue::Scalar(BoundExpr::Parameter(BoundParameter::Prepare {
                     index: 0, ..
                 })),
             },
             BoundAssignment {
                 target: ColumnRef { id: 20, .. },
-                value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(ColumnRef {
+                value: AssignmentValue::Scalar(BoundExpr::Column(ValueRef::Column(ColumnRef {
                     id: 19,
                     ..
                 }))),
@@ -2412,19 +2412,19 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     let output = &query.projection[0];
     assert_eq!(output.display_name.as_ref(), b"(a.id + 2) * 3");
     let outer = match &output.expression {
-        Expression::Arithmetic(operation) => operation,
+        BoundExpr::Arithmetic(operation) => operation,
         _ => panic!("expected multiplication"),
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
-    assert!(matches!(outer.left, Expression::Arithmetic(_)));
+    assert!(matches!(outer.left, BoundExpr::Arithmetic(_)));
     let ty = outer.ty.expect("query arithmetic has an inferred type");
     assert!(matches!(ty.scalar, ScalarType::Integer(Signed(Bits64))));
     assert!(ty.nullable);
     assert_eq!(ty.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
-        [Predicate::Compare {
-            left: Expression::Arithmetic(_),
+        [BoundPredicate::Compare {
+            left: BoundExpr::Arithmetic(_),
             ..
         }]
     ));
@@ -2491,21 +2491,21 @@ fn binds_nested_row_membership_with_null_elements() {
     )
     .unwrap()
     .unwrap();
-    let [Predicate::Not(Expression::Predicate(logical))] = query.filter.as_slice() else {
+    let [BoundPredicate::Not(BoundExpr::Predicate(logical))] = query.filter.as_slice() else {
         panic!("expected negation");
     };
-    let Predicate::Logical {
+    let BoundPredicate::Logical {
         operator: LogicalOperator::Or,
         operands,
     } = logical.as_ref()
     else {
         panic!("expected OR inside NOT");
     };
-    let Expression::Predicate(membership) = &operands[0] else {
+    let BoundExpr::Predicate(membership) = &operands[0] else {
         panic!("expected membership");
     };
-    let Predicate::Membership {
-        subject: Expression::Row(row),
+    let BoundPredicate::Membership {
+        subject: BoundExpr::Row(row),
         values,
         negated: true,
         ..
@@ -2514,7 +2514,7 @@ fn binds_nested_row_membership_with_null_elements() {
         panic!("expected row NOT IN");
     };
     assert_eq!(row.len(), 2);
-    assert!(matches!(&values[1], Expression::Row(items) if matches!(items[1], Expression::Null)));
+    assert!(matches!(&values[1], BoundExpr::Row(items) if matches!(items[1], BoundExpr::Null)));
 }
 
 #[test]
@@ -2550,19 +2550,19 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     assert!(matches!(
         query.order[0],
         BoundOrder {
-            expression: Expression::OutputColumn { index: 0, .. },
+            expression: BoundExpr::OutputColumn { index: 0, .. },
             descending: true,
             nulls_first: false
         }
     ));
-    let Expression::Arithmetic(operation) = &query.order[1].expression else {
+    let BoundExpr::Arithmetic(operation) = &query.order[1].expression else {
         panic!("expected arithmetic sort key");
     };
-    assert!(matches!(operation.left, Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
+    assert!(matches!(operation.left, BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
     let limit = query.limit.unwrap();
-    assert!(matches!(limit.count.expression, Expression::Parameter(BoundParameter::Prepare { index: 1, .. })));
+    assert!(matches!(limit.count.expression, BoundExpr::Parameter(BoundParameter::Prepare { index: 1, .. })));
     let offset = limit.offset.unwrap();
-    assert!(matches!(offset.expression, Expression::Parameter(BoundParameter::Prepare { index: 0, .. })));
+    assert!(matches!(offset.expression, BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. })));
     assert!(limit.count.cast_signed && offset.cast_signed);
 }
 
@@ -2589,17 +2589,17 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     let grouping = query.grouping.unwrap();
     assert!(matches!(
         grouping.keys[0].expression,
-        Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))
+        BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. }))
     ));
     assert!(matches!(
         &query.having[0],
-        Predicate::Compare { left: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })), .. }
+        BoundPredicate::Compare { left: BoundExpr::Column(ValueRef::Column(ColumnRef { id: 19, .. })), .. }
     ));
     assert!(matches!(
         &query.having[1],
-        Predicate::Compare {
-            left: Expression::OutputColumn { index: 1, .. },
-            right: Expression::Parameter(BoundParameter::Prepare { index: 0, .. }),
+        BoundPredicate::Compare {
+            left: BoundExpr::OutputColumn { index: 1, .. },
+            right: BoundExpr::Parameter(BoundParameter::Prepare { index: 0, .. }),
             ..
         }
     ));
@@ -2609,7 +2609,7 @@ fn binds_group_conflicts_and_having_in_clause_order() {
     assert_eq!(query.warnings[0].column, b"Id");
     assert!(matches!(
         query.projection[1].expression,
-        Expression::Aggregate(ref aggregate)
+        BoundExpr::Aggregate(ref aggregate)
             if aggregate.function == AggregateFunction::Count && aggregate.arguments.is_empty()
     ));
 }
@@ -2679,8 +2679,8 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
         .unwrap();
     assert!(matches!(
         &query.having[0],
-        Predicate::Compare {
-            left: Expression::OutputColumn { index: 1, ty: Some(ty) },
+        BoundPredicate::Compare {
+            left: BoundExpr::OutputColumn { index: 1, ty: Some(ty) },
             operator: Comparison::Greater,
             ..
         } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
@@ -2703,19 +2703,19 @@ fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
     assert_eq!(table.id, 910);
     assert!(matches!(
         query.projection[1].expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0), id: 20, ..
         }))
     ));
     assert!(matches!(
         bound.projection[0].expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(0), id: 1, ..
         }))
     ));
     assert!(matches!(
         bound.projection[1].expression,
-        Expression::Column(ValueRef::Column(ColumnRef {
+        BoundExpr::Column(ValueRef::Column(ColumnRef {
             relation: RelationId(1), id: 19, ..
         }))
     ));
@@ -2729,7 +2729,7 @@ fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() 
     assert_eq!(query.projection.len(), 2);
     assert_eq!(query.projection[0].display_name.as_ref(), b"Id");
     assert!(matches!(query.projection[1].expression,
-        Expression::Column(ValueRef::Column(ColumnRef { id: 21, relation: RelationId(0), .. }))));
+        BoundExpr::Column(ValueRef::Column(ColumnRef { id: 21, relation: RelationId(0), .. }))));
     let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
     assert_eq!(keys.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(), [b"Id".as_slice(), b"secret"]);
 
@@ -2783,7 +2783,7 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
     ));
     assert!(matches!(
         &inner.filter[0],
-        Predicate::Compare { right: Expression::OuterColumn { levels: 1, .. }, .. }
+        BoundPredicate::Compare { right: BoundExpr::OuterColumn { levels: 1, .. }, .. }
     ));
 
     let sql = b"WITH q AS (SELECT Id FROM db.tab) SELECT d.Id FROM
@@ -2877,7 +2877,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
     assert!(matches!(
         &bound.order[0].expression,
-        Expression::OutputColumn { index: 0, ty: Some(ty) }
+        BoundExpr::OutputColumn { index: 0, ty: Some(ty) }
             if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
     assert!(bound.order[0].descending);
@@ -2909,12 +2909,12 @@ fn correlates_an_inner_set_order_to_the_outer_set_output() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let Expression::Subquery { index, .. } = bound.order[0].expression else {
+    let BoundExpr::Subquery { index, .. } = bound.order[0].expression else {
         panic!("expected a scalar subquery");
     };
     assert!(matches!(
         bound.subqueries[index].order[0].expression,
-        Expression::OuterOutput { levels: 1, index: 0, .. }
+        BoundExpr::OuterOutput { levels: 1, index: 0, .. }
     ));
 }
 
@@ -2927,11 +2927,11 @@ fn binds_constant_union_rows_and_preserves_prepare_shape() {
     let set = query.set.unwrap();
     let SetInput::Values { rows, .. } = set.input else { panic!("expected VALUES rows") };
     assert!(matches!(&rows[..], [
-        Expression::SignedInteger { value: 2, .. }, Expression::Null,
-        Expression::SignedInteger { value: 1, .. }, Expression::SignedInteger { value: 3, .. },
+        BoundExpr::SignedInteger { value: 2, .. }, BoundExpr::Null,
+        BoundExpr::SignedInteger { value: 1, .. }, BoundExpr::SignedInteger { value: 3, .. },
     ]));
     assert_eq!(query.projection[0].display_name.as_ref(), b"k");
-    assert!(matches!(query.order[0].expression, Expression::OutputColumn { index: 0, .. }));
+    assert!(matches!(query.order[0].expression, BoundExpr::OutputColumn { index: 0, .. }));
 
     let query = bind_query(
         parsed.root(), sql, QueryContext { allow_union_values: false, ..QueryContext::default() },
@@ -2970,11 +2970,11 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     let SetInput::Values { rows, .. } = query.set.unwrap().input else {
         panic!("expected VALUES rows");
     };
-    assert!(matches!(&rows[0], Expression::Literal(value)
+    assert!(matches!(&rows[0], BoundExpr::Literal(value)
         if value.bytes.as_ref() == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
-    assert!(matches!(&rows[1], Expression::Literal(value)
+    assert!(matches!(&rows[1], BoundExpr::Literal(value)
         if value.bytes.as_ref() == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
-    assert!(matches!(&rows[2], Expression::Literal(value) if value.ty.precision == 4));
+    assert!(matches!(&rows[2], BoundExpr::Literal(value) if value.ty.precision == 4));
 }
 
 #[test]
@@ -2999,7 +2999,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     ));
     assert!(matches!(
         &bound.projection[0].expression,
-        Expression::Column(ValueRef::Column(ColumnRef { ty, .. }))
+        BoundExpr::Column(ValueRef::Column(ColumnRef { ty, .. }))
             if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
     ));
 }
@@ -3035,16 +3035,16 @@ fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     let [deep] = inner.subqueries.as_slice() else {
         panic!("expected the nested scalar child");
     };
-    let Expression::Arithmetic(ref op) = deep.projection[0].expression else {
+    let BoundExpr::Arithmetic(ref op) = deep.projection[0].expression else {
         panic!("expected the expression referencing two outer blocks");
     };
     assert!(matches!(
         op.left,
-        Expression::OuterColumn { levels: 2, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+        BoundExpr::OuterColumn { levels: 2, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
     ));
     assert!(matches!(
         op.right,
-        Expression::OuterColumn { levels: 1, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+        BoundExpr::OuterColumn { levels: 1, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
     ));
 }
 
@@ -3069,16 +3069,16 @@ fn keeps_row_width_for_compared_subquery_results() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let Expression::Predicate(ref predicate) = bound.projection[0].expression else {
+    let BoundExpr::Predicate(ref predicate) = bound.projection[0].expression else {
         panic!("expected a quantified comparison");
     };
-    let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
+    let BoundPredicate::Compare { left, right, .. } = predicate.as_ref() else {
         panic!("expected two row operands");
     };
-    assert!(matches!(left, Expression::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(left, BoundExpr::Subquery { width: 2, set: false, .. }));
     assert!(matches!(
         right,
-        Expression::Quantified { query, any: true }
-            if matches!(query.as_ref(), Expression::Subquery { width: 2, set: true, .. })
+        BoundExpr::Quantified { query, any: true }
+            if matches!(query.as_ref(), BoundExpr::Subquery { width: 2, set: true, .. })
     ));
 }

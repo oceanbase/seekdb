@@ -18,7 +18,7 @@ use crate::namespace::Namespace;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
-    BindError, ColumnScope, Expression,
+    BindError, ColumnScope, BoundExpr,
     QueryContext, ValueRef,
 };
 
@@ -26,7 +26,7 @@ pub use bound_statement::Comparison;
 
 pub use bound_statement::LogicalOperator;
 
-pub use bound_statement::Predicate;
+pub use bound_statement::BoundPredicate;
 
 pub(crate) fn comparison(operator: BinaryOperator) -> Option<Comparison> {
     Some(match operator {
@@ -83,22 +83,22 @@ pub(crate) fn implicit_like_escape(no_backslash_escapes: bool, binary_pattern: b
 
 pub(crate) trait BindPredicate: Sized {
     fn like(
-        operands: [Expression; 2],
-        escape: Option<Expression>,
+        operands: [BoundExpr; 2],
+        escape: Option<BoundExpr>,
         negated: bool,
         binary_pattern: bool,
         context: QueryContext<'_>,
     ) -> Option<Self>;
     fn null_test(
-        operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
+        operand: BoundExpr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool,
     ) -> Self;
 }
 
-impl BindPredicate for Predicate {
+impl BindPredicate for BoundPredicate {
     fn like(
-        [subject, mut pattern]: [Expression; 2],
-        escape: Option<Expression>,
+        [subject, mut pattern]: [BoundExpr; 2],
+        escape: Option<BoundExpr>,
         negated: bool,
         binary_pattern: bool,
         context: QueryContext<'_>,
@@ -113,7 +113,7 @@ impl BindPredicate for Predicate {
             let ImplicitLikeEscape { text, replace_with } = implicit_like_escape(context.no_backslash_escapes, binary_pattern);
             let escape = literal(text)?;
             if let Some(replacement) = replace_with {
-                pattern = Expression::StringEdit {
+                pattern = BoundExpr::StringEdit {
                     function: parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
                     operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
@@ -127,18 +127,18 @@ impl BindPredicate for Predicate {
         }
         let predicate = Self::Like([subject, pattern, escape]);
         Some(if negated {
-            Self::Not(Expression::Predicate(Box::new(predicate)))
+            Self::Not(BoundExpr::Predicate(Box::new(predicate)))
         } else {
             predicate
         })
     }
 
     fn null_test(
-        operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
+        operand: BoundExpr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool,
     ) -> Self {
         let column = match &operand {
-            Expression::Column(ValueRef::Column(reference)) if location == ColumnScope::Where && !negated => {
+            BoundExpr::Column(ValueRef::Column(reference)) if location == ColumnScope::Where && !negated => {
                 let table = &scope.tables[reference.relation.0];
                 match table.relation {
                     crate::BoundRelation::Table(_) => table.columns.iter().find(|column| column.id == reference.id),
@@ -160,11 +160,11 @@ impl BindPredicate for Predicate {
         let null = Self::NullTest { operand: operand.clone(), negated: false };
         let equal = Self::Compare {
             operator: Comparison::Equal, comparison_type: bound_statement::ComparisonType::Value,
-            left: operand, right: Expression::TemporalLiteral(zero),
+            left: operand, right: BoundExpr::TemporalLiteral(zero),
         };
         Self::Logical {
             operator: LogicalOperator::Or,
-            operands: vec![Expression::Predicate(Box::new(null)), Expression::Predicate(Box::new(equal))],
+            operands: vec![BoundExpr::Predicate(Box::new(null)), BoundExpr::Predicate(Box::new(equal))],
         }
     }
 
@@ -283,7 +283,7 @@ impl<'sql> PredicateInput<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<Predicate>, BindError<E>> {
+    ) -> Result<Option<BoundPredicate>, BindError<E>> {
         macro_rules! bind {
             ($expr:expr) => {
                 match $expr.bind(scope, context, location, parameters)? {
@@ -294,23 +294,23 @@ impl<'sql> PredicateInput<'sql> {
         }
         let predicate = match self {
             Self::NullTest(value, negated) => {
-                Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
+                BoundPredicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
             }
-            Self::Truth(value) => Predicate::Truth(bind!(value)),
+            Self::Truth(value) => BoundPredicate::Truth(bind!(value)),
             Self::Not(value) => {
                 let value = bind!(value);
-                if let Expression::Predicate(test) = &value {
-                    if let Predicate::Exists { query, negated } = test.as_ref() {
-                        return Ok(Some(Predicate::Exists { query: query.clone(), negated: !negated }));
+                if let BoundExpr::Predicate(test) = &value {
+                    if let BoundPredicate::Exists { query, negated } = test.as_ref() {
+                        return Ok(Some(BoundPredicate::Exists { query: query.clone(), negated: !negated }));
                     }
                 }
-                Predicate::Not(value)
+                BoundPredicate::Not(value)
             }
             Self::Exists(syntax) => {
                 let Some(query) = crate::namespace::bind_subquery(
                     syntax, scope, context, location, parameters, crate::QueryUse::Exists, None,
                 )? else { return Ok(None); };
-                Predicate::Exists { query, negated: false }
+                BoundPredicate::Exists { query, negated: false }
             }
             Self::QueryComparison(operator, subject, syntax, any) => {
                 let Some(left) = subject.bind_comparison_operand(scope, context, location, parameters)? else {
@@ -319,11 +319,11 @@ impl<'sql> PredicateInput<'sql> {
                 let Some(query) = crate::namespace::bind_subquery(
                     syntax, scope, context, location, parameters, crate::QueryUse::Set, Some(left.value_width()),
                 )? else { return Ok(None); };
-                Predicate::Compare {
+                BoundPredicate::Compare {
                     operator: *operator,
                     comparison_type: bound_statement::ComparisonType::Value,
                     left,
-                    right: Expression::Quantified { query: Box::new(query), any: *any },
+                    right: BoundExpr::Quantified { query: Box::new(query), any: *any },
                 }
             }
             Self::Compare(operator, [left, right]) => {
@@ -346,7 +346,7 @@ impl<'sql> PredicateInput<'sql> {
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else {
                     return Ok(None);
                 };
-                Predicate::Compare {
+                BoundPredicate::Compare {
                     operator: *operator,
                     comparison_type,
                     left,
@@ -358,7 +358,7 @@ impl<'sql> PredicateInput<'sql> {
                 for value in values {
                     operands.push(bind!(value));
                 }
-                Predicate::Logical {
+                BoundPredicate::Logical {
                     operator: *operator,
                     operands,
                 }
@@ -376,9 +376,9 @@ impl<'sql> PredicateInput<'sql> {
                 bind_membership_subject(&mut subject, &values);
                 let comparison_type = membership_comparison_type(&subject, &values);
                 if context.defer_predicate_rewrite {
-                    Predicate::Membership { subject, values, comparison_type, negated: *negated }
+                    BoundPredicate::Membership { subject, values, comparison_type, negated: *negated }
                 } else {
-                    Predicate::membership(subject, values, comparison_type, *negated)
+                    BoundPredicate::membership(subject, values, comparison_type, *negated)
                 }
             }
             Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
@@ -387,7 +387,7 @@ impl<'sql> PredicateInput<'sql> {
                     Some(escape) => Some(bind!(escape)),
                     None => None,
                 };
-                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
+                return Ok(BoundPredicate::like(operands, escape, *negated, *binary_pattern, context));
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
@@ -395,9 +395,9 @@ impl<'sql> PredicateInput<'sql> {
                     return Ok(None);
                 };
                 if context.defer_predicate_rewrite {
-                    Predicate::Between { subject, lower, upper, comparison_types, negated: *negated }
+                    BoundPredicate::Between { subject, lower, upper, comparison_types, negated: *negated }
                 } else {
-                    Predicate::between(subject, lower, upper, comparison_types, *negated)
+                    BoundPredicate::between(subject, lower, upper, comparison_types, *negated)
                 }
             }
         };
@@ -438,7 +438,7 @@ impl<'sql> Conditions<'sql> {
         context: QueryContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<Vec<Predicate>>, BindError<E>> {
+    ) -> Result<Option<Vec<BoundPredicate>>, BindError<E>> {
         if location == ColumnScope::Where {
             let size: usize = self.0.iter().map(PredicateInput::membership_size).sum();
             if size != 0 && size >= context.inlist_rewrite_threshold {
@@ -455,13 +455,13 @@ impl<'sql> Conditions<'sql> {
                 continue;
             }
             match predicate {
-                Predicate::Logical {
+                BoundPredicate::Logical {
                     operator: LogicalOperator::And,
                     operands,
                 } => {
                     result.extend(operands.into_iter().map(|operand| match operand {
-                        Expression::Predicate(predicate) => *predicate,
-                        operand => Predicate::Truth(operand),
+                        BoundExpr::Predicate(predicate) => *predicate,
+                        operand => BoundPredicate::Truth(operand),
                     }));
                 }
                 predicate => result.push(predicate),

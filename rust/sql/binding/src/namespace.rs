@@ -25,7 +25,7 @@ use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
     bind_query_block, matches_qualifiers, qualified_name, BindError, BindingCatalog,
-    BoundQuery, ColumnScope, Expression, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
+    BoundQuery, ColumnScope, BoundExpr, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
     ScopedTable, ValueRef,
 };
 
@@ -141,8 +141,8 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
         }
     }
 
-    pub(crate) fn target<'a>(&'a self, expression: &'a Expression) -> &'a Expression {
-        if let Expression::OutputColumn { index, .. } = expression {
+    pub(crate) fn target<'a>(&'a self, expression: &'a BoundExpr) -> &'a BoundExpr {
+        if let BoundExpr::OutputColumn { index, .. } = expression {
             &self.output.expect("bound output namespace")[*index].expression
         } else {
             expression
@@ -174,7 +174,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     catalog: &impl BindingCatalog<Error = E>,
     usage: QueryUse,
     expected: Option<usize>,
-) -> Result<Option<Expression>, BindError<E>> {
+) -> Result<Option<BoundExpr>, BindError<E>> {
     let Some(frame) = scope.query else {
         return Ok(None);
     };
@@ -221,7 +221,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);
-    Ok(Some(Expression::Subquery {
+    Ok(Some(BoundExpr::Subquery {
         index,
         width,
         ty,
@@ -259,7 +259,7 @@ pub(crate) fn bind_outer_column<E>(
     location: ColumnScope,
     missing: BindError<E>,
     catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<Option<Expression>, BindError<E>> {
+) -> Result<Option<BoundExpr>, BindError<E>> {
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
     while let Some(current) = parent {
@@ -272,19 +272,19 @@ pub(crate) fn bind_outer_column<E>(
             bind_column(path, current.namespace, context, location)
         };
         match binding {
-            Ok(value) => return Ok(Some(Expression::OuterColumn { levels, value })),
+            Ok(value) => return Ok(Some(BoundExpr::OuterColumn { levels, value })),
             Err(BindError::UnknownColumn(..)) => (),
             Err(error) => return Err(error),
         }
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(Expression::OutputColumn { index, ty }) => {
+                OutputReference::Found(BoundExpr::OutputColumn { index, ty }) => {
                     let expression = &current.namespace.output.unwrap()[index].expression;
                     if expression.has_aggregate(current.namespace)
                         || expression.has_window(current.namespace) {
                         return Ok(None);
                     }
-                    return Ok(Some(Expression::OuterOutput { levels, index, ty }));
+                    return Ok(Some(BoundExpr::OuterOutput { levels, index, ty }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),
@@ -382,7 +382,7 @@ fn bind_column_matching<E>(
                         if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                                    matches!(column.expression, Expression::Column(ValueRef::Column(output))
+                                    matches!(column.expression, BoundExpr::Column(ValueRef::Column(output))
                                         if output.relation == reference.relation && output.id == reference.id)
                                 }));
                             if !projected {

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use catalog_metadata::FulltextIndex;
-use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, Predicate,Expression, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
+use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, BoundQuery, OutputColumn, RelationId, Source, ValueRef};
 use sql_types::{column::ScalarType, IntegerType};
 
 use super::{AccessStrategy, OptimizedQuery, ReadStrategy, Unsupported};
@@ -26,7 +26,7 @@ pub(crate) fn optimize_fulltext<'sql, I>(
         return Err(Unsupported);
     };
     let relation = *relation;
-    let [OutputColumn { expression: Expression::Column(ValueRef::Column(output)), .. }] =
+    let [OutputColumn { expression: BoundExpr::Column(ValueRef::Column(output)), .. }] =
         query.projection.as_slice() else {
         return Err(Unsupported);
     };
@@ -52,15 +52,15 @@ pub(crate) fn optimize_fulltext<'sql, I>(
     })
 }
 
-pub(crate) fn match_predicate(filter: &[Predicate]) -> Option<(bound_statement::ColumnRef, &[u8])> {
-    let [Predicate::Truth(Expression::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
+pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(bound_statement::ColumnRef, &[u8])> {
+    let [BoundPredicate::Truth(BoundExpr::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
         filter else {
         return None;
     };
     let [ValueRef::Column(column)] = columns.as_ref() else {
         return None;
     };
-    let Expression::Literal(literal) = search.as_ref() else {
+    let BoundExpr::Literal(literal) = search.as_ref() else {
         return None;
     };
     if literal.form != LiteralForm::Text {
