@@ -74,6 +74,9 @@ impl<'a> Lowering<'a> {
     pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
             BoundExpr::Null => PhysicalExprKind::Constant(Value::Null),
+            BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
+                utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
+            },
             BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) =>
                 PhysicalExprKind::Parameter { slot: *index, expected: *expected },
             BoundExpr::Parameter(BoundParameter::Value { index, .. }) =>

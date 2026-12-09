@@ -352,6 +352,35 @@ fn parallel_select_retains_its_statement_timeout() {
 }
 
 #[test]
+fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
+    use scalar::{EvalContext, Temporal, TimestampTimeZone};
+
+    struct Zone;
+    impl TimestampTimeZone for Zone {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> { Ok(19_800) }
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(19_800) }
+    }
+
+    let sql = b"SELECT NOW(6), CURRENT_TIMESTAMP(6), UTC_TIMESTAMP(6), NOW()";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT"); };
+    let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let timestamp = 1_700_000_000_987_654;
+    let value = |timestamp| Value::Temporal(Temporal::DateTime(Some(timestamp)));
+    let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp) };
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+        let local = timestamp + 19_800_000_000;
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
+            value(local), value(local), value(timestamp), value(local / 1_000_000 * 1_000_000),
+        ]]);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn membership_uses_three_valued_logic_for_lists() {
     let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

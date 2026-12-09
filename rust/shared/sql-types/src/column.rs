@@ -15,8 +15,8 @@
 //! SQL type declarations and their qualifiers, shared by schemas and expressions.
 
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlCollation, SqlType,
-    TextCollation, TextType,
+    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
+    SqlCollation, SqlType, TemporalType, TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
@@ -44,6 +44,9 @@ impl ColumnType {
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
             ).ok()?),
+            ScalarType::DateTime | ScalarType::MysqlDateTime => SqlType::Temporal(TemporalType::DateTime(
+                FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
+            )),
             ScalarType::Character | ScalarType::Varchar => {
                 let length = u32::try_from(self.length).ok()?;
                 if self.collation == BINARY_COLLATION {

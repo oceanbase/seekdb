@@ -434,6 +434,22 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
 }
 
 impl Node {
+    pub fn statement_timestamp(&self) -> Option<(bool, u64)> {
+        let call = self.unparenthesized();
+        let utc = match call.kind {
+            Kind::CurrentTimestamp => false,
+            Kind::UtcTimestamp => true,
+            _ => return None,
+        };
+        let precision = match call_arguments(call) {
+            [] => 0,
+            [argument] if argument.kind() == Kind::Int =>
+                integer_literal_value(argument),
+            _ => return None,
+        };
+        Some((utc, precision))
+    }
+
     pub fn unqualified_function(&self) -> Option<(&str, &[Node])> {
         let call = self.unparenthesized();
         if call.kind != Kind::Function || aggregate_quantifier(call) != AggregateQuantifier::Default {

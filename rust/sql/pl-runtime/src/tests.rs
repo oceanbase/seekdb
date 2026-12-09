@@ -2875,6 +2875,15 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
     let east = Zone { offset: 19_800, reject_local: false };
     let gap = Zone { offset: -14_400, reject_local: true };
     let timestamp = TemporalType::Timestamp(precision);
+    let datetime = TemporalType::DateTime(precision);
+    assert_eq!(
+        run(b"RETURN NOW(6)", datetime, DateRepresentation::Epoch, &east, 0),
+        Ok(Return::Value(Value::Temporal(Temporal::DateTime(Some(1_704_690_000_000_000))))),
+    );
+    assert_eq!(
+        run(b"RETURN UTC_TIMESTAMP(6)", datetime, DateRepresentation::Epoch, &east, 0),
+        Ok(Return::Value(Value::Temporal(Temporal::DateTime(Some(1_704_670_200_000_000))))),
+    );
     assert_eq!(
         run(b"RETURN CAST(span AS DATE)", TemporalType::Date, DateRepresentation::Calendar, &east, -1_000_001),
         Ok(Return::Value(Value::Temporal(Temporal::CalendarDate(CalendarDate { year: 2024, month: 1, day: 7 })))),

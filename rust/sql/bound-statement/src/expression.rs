@@ -23,7 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
-    CollationCoercibility, SqlType, TextCollation,
+    CollationCoercibility, FractionalSecondsPrecision, SqlType, TextCollation,
 };
 
 use crate::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -33,6 +33,7 @@ pub enum BoundExpr {
     Null,
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
+    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -839,6 +840,15 @@ impl BoundExpr {
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::TemporalLiteral(literal) => return Some(literal.ty()),
+            Self::StatementTimestamp { utc, precision } => return Some(ColumnType {
+                scalar: ScalarType::DateTime,
+                nullable: !utc,
+                precision: -1,
+                scale: i16::from(precision.digits()),
+                length: -1,
+                length_in_characters: false,
+                collation: BINARY_COLLATION,
+            }),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. }

@@ -52,7 +52,7 @@ use parser::{
 use scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
-    FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
+    FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, FractionalSecondsPrecision, IntegerOperation,
     IntegerType, IntegerWidth, PhysicalExpr, PhysicalExprKind as Expr, OverflowPolicy,
     SqlCollation, SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
 };
@@ -691,6 +691,7 @@ enum Input<'a> {
     Negate(Box<Input<'a>>),
     IntegerCast(IntegerType, Box<Input<'a>>),
     TemporalCast(TemporalType, Box<Input<'a>>),
+    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     Predicate(Box<Predicate<'a>>),
     Choice(Box<Choice<'a>>),
     TextBuiltin(Box<TextBuiltin<'a>>),
@@ -1544,6 +1545,9 @@ impl<'a> Input<'a> {
             return None;
         }
         let node = strip_parentheses(node);
+        if let Some((utc, precision)) = node.statement_timestamp() {
+            return Some(Self::StatementTimestamp { utc, precision: FractionalSecondsPrecision::new(precision)? });
+        }
         if let Some((operand, name)) = node.explicit_collation() {
             return Some(Self::Collate(
                 Box::new(Self::decode_at(operand, depth + 1)?),
@@ -2009,6 +2013,7 @@ impl<'a> Binder<'a> {
             }
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
             Input::TemporalCast(ty, _) => Ok(Some(SqlType::Temporal(*ty))),
+            Input::StatementTimestamp { precision, .. } => Ok(Some(SqlType::Temporal(TemporalType::DateTime(*precision)))),
             _ => Ok(None),
         }
     }
@@ -2913,6 +2918,10 @@ impl<'a> Binder<'a> {
                     dates: self.options.date_representation,
                     overflow: self.options.overflow,
                 }
+            }
+            Input::StatementTimestamp { utc, precision } => {
+                Self::check_input_type(target, SqlType::Temporal(TemporalType::DateTime(*precision)))?;
+                Expr::StatementTimestamp { utc: *utc, precision: *precision, dates: self.options.date_representation }
             }
             Input::Integer(value) => Expr::Constant(match target {
                 Some(

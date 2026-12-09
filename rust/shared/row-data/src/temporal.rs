@@ -357,7 +357,7 @@ fn adjust_epoch(
 }
 
 impl CalendarDateTime {
-    fn from_epoch(epoch: Option<i64>) -> Option<Self> {
+    pub fn from_epoch(epoch: Option<i64>) -> Option<Self> {
         let Some(epoch) = epoch else {
             return Some(Self::default());
         };

@@ -473,6 +473,7 @@ pub(crate) mod ffi {
         Signed24,
         Utf8mb4CharGeneralCi,
         DecimalResult,
+        DateTimeResult,
     }
 
     #[derive(Clone)]

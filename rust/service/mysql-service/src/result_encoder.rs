@@ -12,12 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! MySQL text formatting for rows produced by SELECT.
+//! MySQL result values and metadata for rows produced by SELECT.
 
-use row_data::Value;
-use sql_session::native_client::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow, SelectColumn};
-use sql_types::{IntegerType, SqlType};
+use std::{mem::size_of, sync::Arc};
+
+use row_data::{CalendarDateTime, Temporal, Value};
+use sql_session::native_client::{NativeColumnType, NativePointColumn, NativeTextColumn, SelectColumn};
+use sql_types::{IntegerType, SqlType, TemporalType};
 use sql_session::native_transaction::ExecutionError;
+
+pub(crate) enum EncodedCell {
+    Null,
+    Bytes(Arc<[u8]>),
+    Integer(u64),
+    DateTime(CalendarDateTime),
+}
 
 pub(crate) struct ResultEncoder {
     pub(crate) budget: usize,
@@ -25,29 +34,50 @@ pub(crate) struct ResultEncoder {
 }
 
 impl ResultEncoder {
-    pub(crate) fn encode(&self, columns: usize, values: Vec<Value>) -> Result<NativeTextRow, ExecutionError> {
-        let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * columns;
+    pub(crate) fn encode(&self, fields: &[NativeTextColumn], values: Vec<Value>) -> Result<Vec<EncodedCell>, ExecutionError> {
+        if values.len() != fields.len() {
+            return Err(ExecutionError::InvalidHandle);
+        }
+        let overhead = size_of::<Vec<EncodedCell>>() + size_of::<EncodedCell>() * fields.len();
         let mut remaining = self.budget.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
-        let mut cells = Vec::with_capacity(columns);
-        for value in values {
+        let mut cells = Vec::with_capacity(fields.len());
+        for (value, field) in values.into_iter().zip(fields) {
             let cell = match value {
-                Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
-                Value::Signed(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
-                Value::Unsigned(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
-                Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
-                Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
-                Value::Decimal(value) => NativeTextCell { is_null: false, bytes: value.to_sql_text().into_bytes() },
-                Value::Text(value, _) | Value::Binary(value) => {
-                    remaining = remaining.checked_sub(value.len()).ok_or(ExecutionError::ResultTooLarge)?;
-                    cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
-                    continue;
+                Value::Null => EncodedCell::Null,
+                Value::Signed(value) if self.binary => EncodedCell::Integer(value as u64),
+                Value::Unsigned(value) if self.binary => EncodedCell::Integer(value),
+                Value::Signed(value) => EncodedCell::Bytes(value.to_string().into_bytes().into()),
+                Value::Unsigned(value) => EncodedCell::Bytes(value.to_string().into_bytes().into()),
+                Value::Decimal(value) => EncodedCell::Bytes(value.to_sql_text().into_bytes().into()),
+                Value::Text(value, _) | Value::Binary(value) => EncodedCell::Bytes(value),
+                Value::Temporal(Temporal::DateTime(epoch)) => {
+                    let calendar = CalendarDateTime::from_epoch(epoch).ok_or(ExecutionError::InvalidHandle)?;
+                    self.datetime(calendar, field.decimals)
                 }
+                Value::Temporal(Temporal::CalendarDateTime(calendar)) => self.datetime(calendar, field.decimals),
                 _ => return Err(ExecutionError::InvalidHandle),
             };
-            remaining = remaining.checked_sub(cell.bytes.len()).ok_or(ExecutionError::ResultTooLarge)?;
+            if let EncodedCell::Bytes(bytes) = &cell {
+                remaining = remaining.checked_sub(bytes.len()).ok_or(ExecutionError::ResultTooLarge)?;
+            }
             cells.push(cell);
         }
-        Ok(NativeTextRow { cells })
+        Ok(cells)
+    }
+
+    fn datetime(&self, value: CalendarDateTime, decimals: u8) -> EncodedCell {
+        if self.binary {
+            return EncodedCell::DateTime(value);
+        }
+        let CalendarDateTime { date, hour, minute, second, microsecond } = value;
+        let mut text = format!("{:04}-{:02}-{:02} {hour:02}:{minute:02}:{second:02}", date.year, date.month, date.day);
+        if decimals != 0 {
+            use std::fmt::Write;
+
+            let fraction = microsecond / 10_u32.pow(u32::from(6 - decimals));
+            write!(text, ".{fraction:0width$}", width = usize::from(decimals)).unwrap();
+        }
+        EncodedCell::Bytes(text.into_bytes().into())
     }
 }
 
@@ -100,6 +130,11 @@ pub(crate) fn wire_type(ty: SqlType) -> Option<WireType> {
         SqlType::Varbinary(ty) => {
             result.kind = NativeColumnType::Varbinary;
             result.size = ty.max_bytes;
+        }
+        SqlType::Temporal(TemporalType::DateTime(precision)) => {
+            result.kind = NativeColumnType::DateTimeResult;
+            result.decimals = precision.digits();
+            result.size = 19 + u32::from(result.decimals) + u32::from(result.decimals > 0);
         }
         _ => return None,
     }

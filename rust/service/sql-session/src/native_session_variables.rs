@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use row_data::{Error as RowError, TimestampTimeZone};
 use sql_engine::{CompileSettings, SqlMode, SessionValue, VariableAssignment, VariableProjection, VariableValue};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
@@ -31,6 +32,44 @@ pub(crate) struct SessionVariables {
     query_timeout_us: i64,
     transaction_timeout_us: i64,
     compile: CompileSettings,
+    pub(crate) time_zone: FixedTimeZone,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FixedTimeZone(i32);
+
+impl FixedTimeZone {
+    fn parse(name: &[u8]) -> Option<Self> {
+        let (sign, clock) = match name.split_first()? {
+            (b'+', clock) => (1, clock),
+            (b'-', clock) => (-1, clock),
+            _ => return None,
+        };
+        let clock = std::str::from_utf8(clock).ok()?;
+        let (hour, minute) = clock.split_once(':')?;
+        if !hour.bytes().chain(minute.bytes()).all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let hour = hour.parse::<i32>().ok()?;
+        let minute = minute.parse::<i32>().ok()?;
+        if hour > 13 || minute >= 60 {
+            return None;
+        }
+        let offset = sign * (hour * 60 + minute);
+        (-779..=780).contains(&offset).then_some(Self(offset * 60))
+    }
+
+    fn sql_name(self) -> Vec<u8> {
+        let sign = if self.0 < 0 { '-' } else { '+' };
+        let minutes = self.0.unsigned_abs() / 60;
+        format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60).into_bytes()
+    }
+}
+
+impl TimestampTimeZone for FixedTimeZone {
+    fn offset_at_utc(&self, _: i64) -> Result<i32, RowError> { Ok(self.0) }
+
+    fn offset_at_local(&self, _: i64) -> Result<i32, RowError> { Ok(self.0) }
 }
 
 /// The immutable defaults shared by the MySQL greeting and new sessions.
@@ -108,6 +147,7 @@ impl Default for SessionVariables {
             query_timeout_us: 10_000_000,
             transaction_timeout_us: 86_400_000_000,
             compile: CompileSettings::default(),
+            time_zone: FixedTimeZone(8 * 3600),
         }
     }
 }
@@ -216,6 +256,15 @@ impl SessionVariables {
     }
 
     pub(crate) fn change(self, assignment: VariableAssignment<'_>, defaults: SessionDefaults) -> Result<Self, VariableError> {
+        if assignment.name.eq_ignore_ascii_case(b"time_zone") {
+            let mut next = self;
+            next.time_zone = match assignment.value {
+                VariableValue::Default => defaults.variables().time_zone,
+                VariableValue::Text(name) => FixedTimeZone::parse(name).ok_or(VariableError::Engine(-5192))?,
+                _ => return Err(VariableError::Invalid),
+            };
+            return Ok(next);
+        }
         if assignment.name.eq_ignore_ascii_case(b"sql_mode") {
             let mode = match assignment.value {
                 VariableValue::Default => Ok(defaults.variables().compile.sql_mode),
@@ -261,6 +310,8 @@ impl SessionVariables {
                     text_result(self.compile.sql_mode.sql_names().into_bytes()),
                 SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"collation_connection") =>
                     text_result(self.compile.connection_collation.sql_name().as_bytes().to_vec()),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"time_zone") =>
+                    text_result(self.time_zone.sql_name()),
                 SessionValue::Variable(name) => integer_result(Variable::named(name)?.read(self)),
                 SessionValue::Version => text_result(MYSQL_COMPATIBILITY_VERSION.to_vec()),
                 SessionValue::VersionComment => text_result(version_comment()?),

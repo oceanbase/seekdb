@@ -21,7 +21,7 @@ use crate::vector::BindVector;
 use std::borrow::Cow;
 
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_types::{DecimalType, IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
+use sql_types::{DecimalType, FractionalSecondsPrecision, IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
 use parser::expression::{
     JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
@@ -139,6 +139,7 @@ pub(crate) enum OperandInput<'sql> {
     InsertedColumn(&'sql [Node]),
     Constant(BoundExpr),
     TemporalLiteral(TemporalKind, &'sql [u8]),
+    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     Parameter(usize),
     ViewVariable,
     JsonValueDefaultNull,
@@ -213,6 +214,9 @@ impl<'sql> OperandInput<'sql> {
             )
         {
             return Some(Self::ViewVariable);
+        }
+        if let Some((utc, precision)) = node.statement_timestamp() {
+            return Some(Self::StatementTimestamp { utc, precision: FractionalSecondsPrecision::new(precision)? });
         }
         if let Some(literal) = node.literal() {
             if literal.kind == LiteralKind::Placeholder {
@@ -746,6 +750,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 BoundExpr::MatchScore
             }
+            Self::StatementTimestamp { utc, precision } => BoundExpr::StatementTimestamp { utc: *utc, precision: *precision },
             Self::TemporalLiteral(kind, text) => {
                 let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
                     TemporalConversionError::Unavailable,

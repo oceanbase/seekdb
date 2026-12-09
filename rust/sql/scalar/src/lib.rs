@@ -839,6 +839,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
     Parameter { slot: usize, expected: Option<SqlType> },
     Constant(Value),
+    StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
@@ -984,6 +985,7 @@ impl<T> PhysicalExprKind<T> {
             Self::Input(value) => PhysicalExprKind::Input(value),
             Self::Parameter { slot, expected } => PhysicalExprKind::Parameter { slot, expected },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
+            Self::StatementTimestamp { utc, precision, dates } => PhysicalExprKind::StatementTimestamp { utc, precision, dates },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
                 selector: map(selector)?,
@@ -1120,6 +1122,7 @@ impl<T> PhysicalExprKind<T> {
         match self {
             Self::Input(_)
             | Self::Parameter { .. }
+            | Self::StatementTimestamp { .. }
             | Self::Constant(_) => {}
             Self::Binary(_, left, right) => {
                 visit(left);
@@ -1310,6 +1313,17 @@ impl PhysicalExpr {
             PhysicalExprKind::Input(slot) => input(*slot),
             PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).cloned().ok_or(Error::MissingInput),
             PhysicalExprKind::Constant(value) => Ok(value.clone()),
+            PhysicalExprKind::StatementTimestamp { utc, precision, dates } => {
+                let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
+                let mut temporal = context.temporal();
+                if *utc {
+                    temporal.time_zone = None;
+                }
+                Temporal::Timestamp(Some(timestamp)).assign(
+                    TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
+                    *dates, temporal, OverflowPolicy::Error,
+                )?.map(Value::Temporal).ok_or(Error::InvalidTemporal)
+            }
             PhysicalExprKind::Binary(op, left, right) => {
                 let left = child(left)?;
                 if left.is_null() && op.skips_null_right() {

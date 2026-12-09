@@ -28,7 +28,7 @@ use crate::native_bridge::ffi::{
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{CatalogError, Session, SessionIdentity};
 use crate::statement_adapter::{ddl, explain, select, write, StatementError};
-use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
+use crate::native_session_variables::{FixedTimeZone, SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError, ReadStatement};
 
 mod prepared;
@@ -60,6 +60,7 @@ struct PendingWrite {
     parameters: Vec<row_data::Value>,
     deadline: StatementDeadline,
     statement_time: StatementTime,
+    time_zone: FixedTimeZone,
 }
 
 pub struct NativeConnection {
@@ -277,13 +278,15 @@ impl NativeConnection {
                     session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
                     deadline, closed: self.closed.as_deref(),
                 };
-                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, statement_time.evaluation(None), sink).into()
+                let evaluation = statement_time.evaluation(Some(&self.variables.time_zone));
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, evaluation, sink).into()
             }
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
                 plan,
                 parameters,
                 deadline,
                 statement_time,
+                time_zone: self.variables.time_zone,
             }),
         }
     }
@@ -310,7 +313,8 @@ impl NativeConnection {
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
                 let control = statement.read_control(host.deadline, host.closed);
-                write::execute(&pending.plan, statement, &pending.parameters, pending.statement_time.evaluation(None), control)
+                let evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
+                write::execute(&pending.plan, statement, &pending.parameters, evaluation, control)
             },
         );
         match result {

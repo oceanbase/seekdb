@@ -38,6 +38,7 @@ use crate::command::{
     COM_STMT_PREPARE, COM_STMT_RESET,
 };
 use crate::platform_stack::NativeStackBounds;
+use crate::result_encoder::{EncodedCell, ResultEncoder};
 use crate::response_api::{
     nio_response_append_eof, nio_response_append_error, nio_response_append_field,
     nio_response_append_ok, nio_response_append_prepare_ok, nio_response_append_result_header,
@@ -61,6 +62,7 @@ const MYSQL_TYPE_LONG: u32 = 3;
 const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
+const MYSQL_TYPE_DATETIME: u32 = 12;
 const MYSQL_TYPE_NEWDECIMAL: u32 = 246;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
 const MYSQL_TYPE_STRING: u32 = 254;
@@ -435,28 +437,34 @@ impl QueryResultSink for QueryStream<'_, '_> {
         autocommit: bool,
         deadline: Instant,
     ) -> Result<bool, ExecutionError> {
-        use sql_session::native_client::NativeTextCell;
-
         if batches.layout().len() != self.fields.len() {
             return Err(ExecutionError::InvalidHandle);
         }
-        let row_upper_bound = self.fields.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
-            bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
-                .saturating_add((field.field.size as usize).max(22))
+        let row_upper_bound = self.fields.iter().fold(std::mem::size_of::<Vec<EncodedCell>>(), |bytes, field| {
+            bytes.saturating_add(std::mem::size_of::<EncodedCell>())
+                .saturating_add((field.field.size as usize).max(26))
         });
         let max_rows = NonZeroUsize::new((MAX_BUFFERED_REPLY / row_upper_bound).clamp(1, 64)).unwrap();
         let binary = self.protocol.repr == RowProtocol::Binary.repr;
-        let types: Vec<_> = self.fields.iter().map(|field| field.kind).collect();
-        let encoder = crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary };
+        let encoder = ResultEncoder { budget: MAX_BUFFERED_REPLY, binary };
         let interrupted = ExecutionError::Engine(QUERY_INTERRUPTED);
+        let mut scratch = Vec::with_capacity(self.fields.len());
         while let Some(batch) = batches.next_batch(max_rows)? {
-            let rows = batch.into_iter().map(|row| encoder.encode(types.len(), row))
+            let rows = batch.into_iter().map(|row| encoder.encode(&self.fields, row))
                 .collect::<Result<Vec<_>, _>>()?;
             if !self.started && !self.begin(in_transaction, autocommit, deadline) {
                 return Err(interrupted);
             }
-            self.error = write_rows(self.writer, types.len(), &rows, binary.then_some(types.as_slice()))
-                .and_then(|()| self.writer.flush_batch()).err();
+            self.error = (|| {
+                for row in &rows {
+                    for (value, field) in row.iter().zip(&self.fields) {
+                        scratch.push(result_cell(value, field.kind)?);
+                    }
+                    self.writer.row(self.protocol, &scratch)?;
+                    scratch.clear();
+                }
+                self.writer.flush_batch()
+            })().err();
             if self.error.is_some() {
                 return Err(interrupted);
             }
@@ -473,39 +481,14 @@ fn write_text_header(writer: &mut PacketWriter<'_>, columns: &[NativeTextColumn]
     writer.eof()
 }
 
-fn write_rows(
-    writer: &mut PacketWriter<'_>, columns: usize, rows: &[NativeTextRow], binary: Option<&[NativeColumnType]>,
-)
-    -> Result<(), CommandError>
-{
+fn write_rows(writer: &mut PacketWriter<'_>, columns: usize, rows: &[NativeTextRow]) -> Result<(), CommandError> {
     let mut scratch = Vec::with_capacity(columns);
     for row in rows {
         if row.cells.len() != columns {
             return Err(sql_error(Code::Internal));
         }
-        for (slot, value) in row.cells.iter().enumerate() {
-            let mut output = cell(value.is_null, &value.bytes);
-            if !value.is_null {
-                if let Some(kind) = binary.map(|types| types[slot]) {
-                    let integer = match kind {
-                        NativeColumnType::Signed8 => Some(CellKind::I8),
-                        NativeColumnType::Signed16 => Some(CellKind::I16),
-                        NativeColumnType::Signed24 | NativeColumnType::Signed32 => Some(CellKind::I32),
-                        NativeColumnType::Signed64 => Some(CellKind::I64),
-                        _ => None,
-                    };
-                    if let Some(kind) = integer {
-                        output.kind = kind.repr;
-                        output.bytes = bytes(b"");
-                        output.value = u64::from_le_bytes(value.bytes.as_slice().try_into()
-                            .map_err(|_| sql_error(Code::Internal))?);
-                    }
-                }
-            }
-            scratch.push(output);
-        }
-        let protocol = if binary.is_some() { RowProtocol::Binary } else { RowProtocol::Text };
-        writer.row(protocol, &scratch)?;
+        scratch.extend(row.cells.iter().map(|value| cell(value.is_null, &value.bytes)));
+        writer.row(RowProtocol::Text, &scratch)?;
         scratch.clear();
     }
     Ok(())
@@ -513,7 +496,7 @@ fn write_rows(
 
 fn reply_to_query(writer: &mut PacketWriter<'_>, rows: NativeTextResult) -> Result<(), CommandError> {
     write_text_header(writer, &rows.columns)?;
-    write_rows(writer, rows.columns.len(), &rows.rows, None)?;
+    write_rows(writer, rows.columns.len(), &rows.rows)?;
     writer.eof()
 }
 
@@ -600,6 +583,7 @@ fn mysql_type(kind: NativeColumnType) -> u32 {
         NativeColumnType::Signed64 => MYSQL_TYPE_LONGLONG,
         NativeColumnType::Other => MYSQL_TYPE_NULL,
         NativeColumnType::DecimalResult => MYSQL_TYPE_NEWDECIMAL,
+        NativeColumnType::DateTimeResult => MYSQL_TYPE_DATETIME,
         NativeColumnType::Utf8mb4CharGeneralCi => MYSQL_TYPE_STRING,
         _ => MYSQL_TYPE_VAR_STRING,
     }
@@ -614,13 +598,42 @@ fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
     } else if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
-    if column.kind != NativeColumnType::Varbinary {
+    if !matches!(column.kind, NativeColumnType::Varbinary | NativeColumnType::DateTimeResult) {
         field.flags &= !BINARY_FLAG;
     }
     if column.is_unsigned {
         field.flags |= UNSIGNED_FLAG;
     }
     field
+}
+
+fn result_cell(value: &EncodedCell, kind: NativeColumnType) -> Result<NioMysqlCellView, CommandError> {
+    let mut output = cell(false, b"");
+    match value {
+        EncodedCell::Null => output.kind = CellKind::Null.repr,
+        EncodedCell::Bytes(value) => output.bytes = bytes(value),
+        EncodedCell::Integer(value) => {
+            output.kind = match kind {
+                NativeColumnType::Signed8 => CellKind::I8,
+                NativeColumnType::Signed16 => CellKind::I16,
+                NativeColumnType::Signed24 | NativeColumnType::Signed32 => CellKind::I32,
+                NativeColumnType::Signed64 => CellKind::I64,
+                _ => return Err(sql_error(Code::Internal)),
+            }.repr;
+            output.value = *value;
+        }
+        EncodedCell::DateTime(value) => {
+            output.kind = CellKind::Datetime.repr;
+            output.year = value.date.year;
+            output.month = value.date.month;
+            output.day = value.date.day;
+            output.hour = value.hour;
+            output.minute = value.minute;
+            output.second = value.second;
+            output.microseconds = value.microsecond;
+        }
+    }
+    Ok(output)
 }
 
 fn cell(is_null: bool, value: &[u8]) -> NioMysqlCellView {
