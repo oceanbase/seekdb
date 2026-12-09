@@ -100,6 +100,9 @@ update ai_column_retry_strict.docs
 set category = category where result is null;
 --replace_regex /table_id=[0-9]+, column_id=[0-9]+/table_id=<table_id>, column_id=<column_id>/
 --error 11120
+update ai_column_retry_strict.docs set category = result where id = 1;
+--replace_regex /table_id=[0-9]+, column_id=[0-9]+/table_id=<table_id>, column_id=<column_id>/
+--error 11120
 delete from ai_column_retry_strict.docs where result is null;
 set session ai_column_strict_read = off;
 select count(*) = 3 as rejected_writes_leave_rows_unchanged

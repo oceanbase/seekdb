@@ -209,14 +209,14 @@ int ObResultSet::check_ai_column_tasks_complete(ObPhysicalPlan *physical_plan)
         } else if (OB_FAIL(ObResolverUtils::append_qualified_identifier(
                        state_sql, database_schema->get_database_name_str(),
                        table_schema->get_table_name_str()))) {
-        } else if (OB_FAIL(state_sql.append(" WHERE "))) {
+        } else if (OB_FAIL(state_sql.append(" WHERE NOT ("))) {
         } else if (OB_FAIL(ObResolverUtils::append_escaped_identifier(
                        state_sql, state_column_schema->get_column_name_str()))) {
         } else if (OB_FAIL(state_sql.append_fmt(
-                       " <> %d OR ", AI_COLUMN_VALUE_STATE_READY))) {
+                       " <=> %d) OR NOT (", AI_COLUMN_VALUE_STATE_READY))) {
         } else if (OB_FAIL(ObResolverUtils::append_escaped_identifier(
                        state_sql, spec_column_schema->get_column_name_str()))) {
-        } else if (OB_FAIL(state_sql.append_fmt(" <> %ld", ai_column_schema->get_spec_version()))) {
+        } else if (OB_FAIL(state_sql.append_fmt(" <=> %ld)", ai_column_schema->get_spec_version()))) {
         }
       }
       if (OB_SUCC(ret) && OB_FAIL(state_sql.append(" LIMIT 1"))) {

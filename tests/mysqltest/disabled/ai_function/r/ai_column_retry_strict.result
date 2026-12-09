@@ -71,6 +71,8 @@ ERROR HY000: AI column has unfinished tasks for table_id=<table_id>, column_id=<
 update ai_column_retry_strict.docs
 set category = category where result is null;
 ERROR HY000: AI column has unfinished tasks for table_id=<table_id>, column_id=<column_id>
+update ai_column_retry_strict.docs set category = result where id = 1;
+ERROR HY000: AI column has unfinished tasks for table_id=<table_id>, column_id=<column_id>
 delete from ai_column_retry_strict.docs where result is null;
 ERROR HY000: AI column has unfinished tasks for table_id=<table_id>, column_id=<column_id>
 set session ai_column_strict_read = off;

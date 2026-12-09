@@ -13567,6 +13567,9 @@ int ObDDLService::prepare_hidden_table_schema(const ObTableSchema &orig_table_sc
       // offline ddl change table_id, so we need to reset truncate_version
       hidden_table_schema.set_truncate_version(OB_INVALID_VERSION);
       hidden_table_schema.set_table_id(new_table_id);
+      for (int64_t i = 0; i < hidden_table_schema.get_ai_column_schema_count(); ++i) {
+        hidden_table_schema.get_ai_column_schema_by_idx(i)->set_table_id(new_table_id);
+      }
       hidden_table_schema.set_table_name(new_table_name);
       hidden_table_schema.set_association_table_id(orig_table_schema.get_table_id());
       // set the hidden attributes of the table

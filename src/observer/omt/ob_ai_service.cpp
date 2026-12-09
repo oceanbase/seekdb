@@ -272,18 +272,18 @@ int select_current_ai_tasks(observer::ObInnerSQLConnection &conn,
   return ret;
 }
 
-int update_ai_results(observer::ObInnerSQLConnection &conn,
+int update_ai_result(observer::ObInnerSQLConnection &conn,
                       const schema::ObDatabaseSchema &database_schema,
                       const schema::ObTableSchema &base_schema,
                       const ObString &rowkey_predicate,
-                      const ObIArray<const ObAIWorkerTaskResult *> &tasks)
+                      const ObAIWorkerTaskResult &task,
+                      bool &conversion_failed)
 {
   int ret = OB_SUCCESS;
   int64_t base_affected_rows = 0;
   ObSqlString update_sql;
-  if (tasks.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(update_sql.append("UPDATE "))) {
+  conversion_failed = false;
+  if (OB_FAIL(update_sql.append("UPDATE "))) {
     LOG_WARN("failed to start AI writeback SQL", K(ret));
   } else if (OB_FAIL(append_ai_qualified_table(
                  update_sql, database_schema.get_database_name_str(),
@@ -292,17 +292,14 @@ int update_ai_results(observer::ObInnerSQLConnection &conn,
   } else if (OB_FAIL(update_sql.append(" SET "))) {
     LOG_WARN("failed to append AI writeback SET", K(ret));
   }
-  for (int64_t i = 0; OB_SUCC(ret) && i < tasks.count(); ++i) {
-    const ObAIWorkerTaskResult &task = *tasks.at(i);
+  if (OB_SUCC(ret)) {
     const schema::ObColumnSchemaV2 *result_column = OB_ISNULL(task.schema_)
         ? NULL : base_schema.get_column_schema(task.schema_->get_column_id());
     const schema::ObColumnSchemaV2 *state_column = OB_ISNULL(task.schema_)
         ? NULL : base_schema.get_column_schema(task.schema_->get_state_column_id());
     if (OB_ISNULL(result_column) || OB_ISNULL(state_column)) {
       ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("AI writeback column metadata is missing", K(ret), K(i));
-    } else if (i > 0 && OB_FAIL(update_sql.append(", "))) {
-      LOG_WARN("failed to append AI writeback delimiter", K(ret));
+      LOG_WARN("AI writeback column metadata is missing", K(ret));
     } else if (OB_FAIL(append_ai_identifier(
                    update_sql, result_column->get_column_name_str()))) {
       LOG_WARN("failed to append AI result column", K(ret));
@@ -334,7 +331,12 @@ int update_ai_results(observer::ObInnerSQLConnection &conn,
     LOG_WARN("failed to append AI writeback rowkey", K(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(conn.execute_write(update_sql.string(), base_affected_rows))) {
-    LOG_WARN("failed to publish AI results", K(ret), K(update_sql));
+    conversion_failed = ret == OB_ERR_DATA_TOO_LONG || ret == OB_DATA_OUT_OF_RANGE
+        || ret == OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD || ret == OB_ERR_TRUNCATED_WRONG_VALUE
+        || ret == OB_ERR_DATA_TRUNCATED || ret == OB_ERR_INCORRECT_STRING_VALUE
+        || ret == OB_ERR_INVALID_JSON_TEXT || ret == OB_ERR_INVALID_VECTOR_DIM
+        || ret == OB_INVALID_NUMERIC || ret == OB_INVALID_DATE_VALUE || ret == OB_INVALID_DATE_FORMAT;
+    LOG_WARN("failed to publish AI result", K(ret), K(task.column_id_));
   } else if (OB_SUCC(ret) && base_affected_rows != 1) {
     ret = OB_EAGAIN;
   }
@@ -397,8 +399,18 @@ int publish_ai_results(observer::ObInnerSQLConnection &conn,
       && OB_FAIL(select_current_ai_tasks(conn, database_schema, base_schema, rowkey_predicate,
                                          request_hex, current))) {
     LOG_WARN("failed to verify AI request on the base row", K(ret), K(base_schema.get_table_id()));
-  } else if (OB_SUCC(ret) && !current.empty()
-             && OB_FAIL(update_ai_results(conn, database_schema, base_schema, rowkey_predicate, current))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < current.count(); ++i) {
+    ObAIWorkerTaskResult task = *current.at(i);
+    bool conversion_failed = false;
+    if (OB_FAIL(update_ai_result(conn, database_schema, base_schema, rowkey_predicate,
+                                 task, conversion_failed))
+        && conversion_failed && task.eval_ret_ == OB_SUCCESS) {
+      // The row and definition remain locked. Publish FAILED in the same transaction.
+      task.eval_ret_ = ret;
+      ret = update_ai_result(conn, database_schema, base_schema, rowkey_predicate,
+                             task, conversion_failed);
+    }
   }
   return ret;
 }

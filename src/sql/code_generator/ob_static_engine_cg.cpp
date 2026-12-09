@@ -48,6 +48,7 @@
 #include "sql/optimizer/graph_feedback_loop_log_op.h"
 #include "sql/engine/ob_operator_factory.h"
 #include "sql/resolver/dml/ob_dml_stmt.h"
+#include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/engine/basic/ob_limit_op.h"
 #include "sql/engine/basic/ob_values_op.h"
@@ -5897,9 +5898,24 @@ int collect_ai_column_refs(const ObDMLStmt &stmt, ObPhysicalPlan &phy_plan)
       }
     }
   } else if (stmt.is_update_stmt() || stmt.is_delete_stmt()) {
-    // DML writes add implicit AI result assignments.  Only predicates and
-    // ORDER BY expressions are reads and therefore participate in strict mode.
-    if (OB_FAIL(ObRawExprUtils::extract_column_exprs(
+    if (stmt.is_update_stmt()) {
+      const auto &tables = static_cast<const ObUpdateStmt &>(stmt).get_update_table_info();
+      for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
+        if (OB_ISNULL(tables.at(i))) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          const auto &assignments = tables.at(i)->assignments_;
+          for (int64_t j = 0; OB_SUCC(ret) && j < assignments.count(); ++j) {
+            const ObAssignment &assignment = assignments.at(j);
+            if (!assignment.is_implicit_ && OB_FAIL(ObRawExprUtils::extract_column_exprs(
+                    assignment.expr_, referenced_columns))) {
+              LOG_WARN("failed to extract UPDATE assignment columns", K(ret));
+            }
+          }
+        }
+      }
+    }
+    if (OB_SUCC(ret) && OB_FAIL(ObRawExprUtils::extract_column_exprs(
             stmt.get_condition_exprs(), referenced_columns))) {
       LOG_WARN("failed to extract DML predicate columns", K(ret));
     }
