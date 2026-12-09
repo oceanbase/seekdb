@@ -16,6 +16,7 @@ use crate::rows::{table_name, Access, Table, Writer};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use executor::ScanReader;
+use mysql_wire::prepared::Parameter;
 use row_data::Value;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -37,6 +38,10 @@ pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
 #[derive(Debug, Clone)]
 pub(crate) enum QueryError {
     Syntax,
+    UnknownStatement,
+    MalformedExecute,
+    TooManyStatements,
+    PacketTooLarge,
     Unsupported,
     Storage(Arc<engine_runtime::Error>),
     Tablet(Arc<tablet_storage::Error>),
@@ -108,6 +113,10 @@ impl QueryError {
 
     pub(crate) fn send(self, stream: &mut TcpStream, sequence: u8) -> io::Result<()> {
         let (code, state, message) = match self {
+            Self::UnknownStatement => (1243, b"HY000", "Unknown prepared statement handler"),
+            Self::MalformedExecute => (1210, b"HY000", "Incorrect arguments to prepared statement"),
+            Self::TooManyStatements => (1461, b"42000", "Too many prepared statements"),
+            Self::PacketTooLarge => (1153, b"08S01", "Prepared statement data exceeds the packet limit"),
             Self::Syntax => (1064, b"42000", "Invalid SQL"),
             Self::Unsupported => (1235, b"42000", "SQL statement is not supported"),
             Self::Storage(error) if matches!(*error, engine_runtime::Error::IndexExists) => {
@@ -179,6 +188,74 @@ impl QueryError {
     }
 }
 
+pub(crate) struct PreparedMetadata {
+    pub parameters: Vec<Option<sql_types::SqlType>>,
+    pub columns: Vec<sql_engine::SelectColumn>,
+}
+
+fn parse(source: &[u8]) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
+    sql_engine::parse_statement(
+        source,
+        sql_engine::StackBounds { low: 0, high: usize::MAX },
+        Default::default(),
+    ).map_err(|_| QueryError::Syntax)
+}
+
+fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, parameters: bool)
+    -> Result<sql_engine::CompiledQuery<Table, transaction::TabletId>, QueryError>
+{
+    sql_engine::prepare_select(access.database, query, parameters, || Ok(Access {
+        instance: access.instance,
+        snapshot: access.snapshot.clone(),
+        database: access.database,
+    })).map_err(QueryError::plan)
+}
+
+fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
+    -> Result<sql_engine::CompiledWrite<Table>, QueryError>
+{
+    sql_engine::prepare_write(source, parameters, |table, _| {
+        access.write_table(table).map_err(sql_engine::StatementError::Catalog)
+    }).map_err(QueryError::plan)
+}
+
+fn bind_parameters(
+    parameters: Option<&[Parameter<'_>]>,
+    types: impl FnOnce(usize) -> Vec<Option<sql_types::SqlType>>,
+) -> Result<Vec<Value>, QueryError> {
+    let Some(parameters) = parameters else { return Ok(Vec::new()) };
+    parameters.iter().copied().zip(types(parameters.len()))
+        .map(|(value, ty)| parameter_value(value, ty)).collect()
+}
+
+fn parameter_value(value: Parameter<'_>, expected: Option<sql_types::SqlType>) -> Result<Value, QueryError> {
+    use sql_types::{CollationCoercibility, SqlType, TextCollation, TextType};
+
+    Ok(match value {
+        Parameter::Null => Value::Null,
+        Parameter::Signed(value) => Value::Signed(value),
+        Parameter::Unsigned(value) => Value::Unsigned(value),
+        Parameter::Float(value) => Value::Float32(value),
+        Parameter::Double(value) => Value::Float64(value),
+        Parameter::Decimal(value) => Value::Decimal(
+            scalar::Decimal::from_sql_text(value).map_err(|_| QueryError::MalformedExecute)?.into(),
+        ),
+        Parameter::Bytes(bytes, binary) => {
+            let text = match expected {
+                Some(SqlType::Varchar(ty) | SqlType::Char(ty)) => Some(ty.text),
+                Some(SqlType::Text(ty)) => Some(ty.text),
+                Some(SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_)) => None,
+                _ if !binary => Some(TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible)),
+                _ => None,
+            };
+            match text {
+                Some(text) => Value::Text(bytes.into(), text),
+                None => Value::Binary(bytes.into()),
+            }
+        }
+    })
+}
+
 pub(crate) struct Session<'a> {
     instance: &'a Instance,
     database: String,
@@ -230,20 +307,61 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    pub(crate) fn database(&self) -> &str {
+        &self.database
+    }
+
+    pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+        let parsed = parse(source)?;
+        let count = usize::from(parsed.parameter_count().map_err(|error| match error {
+            sql_engine::PrepareError::Unsupported => QueryError::Unsupported,
+            sql_engine::PrepareError::TooManyParameters => QueryError::TooManyStatements,
+        })?);
+        let statement = parsed.classify::<QueryError>().map_err(QueryError::plan)?;
+        let (parameters, columns) = match statement {
+            Statement::Transaction(_) => (Vec::new(), Vec::new()),
+            Statement::Select { query, explain: None } => {
+                let access = self.read_access(self.database.as_bytes())?;
+                let plan = compile_read(&access, query, true)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
+            }
+            Statement::Write(write) => {
+                let access = self.read_access(self.database.as_bytes())?;
+                (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
+            }
+            _ => return Err(QueryError::Unsupported),
+        };
+        Ok(PreparedMetadata { parameters, columns })
+    }
+
+    fn read_access<'s>(&self, database: &'s [u8]) -> Result<Access<'s>, QueryError>
+    where
+        'a: 's,
+    {
+        let snapshot = self.instance.engine().snapshot(self.active.as_ref())
+            .map_err(QueryError::Transaction)?;
+        Ok(Access { instance: self.instance, snapshot, database })
+    }
+
     pub(crate) fn query(
         &mut self,
         query: &[u8],
+        prepared: Option<(&str, &[Parameter<'_>])>,
         mut emit: impl FnMut(
             u16,
             &[sql_engine::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        let parsed = sql_engine::parse_statement(
-            query,
-            sql_engine::StackBounds { low: 0, high: usize::MAX },
-            Default::default(),
-        ).map_err(|_| QueryError::Syntax)?;
+        let parsed = parse(query)?;
+        let current_database;
+        let (database, parameters) = match prepared {
+            Some((database, parameters)) => (database, Some(parameters)),
+            None => {
+                current_database = self.database.clone();
+                (current_database.as_str(), None)
+            }
+        };
         match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
             Statement::Transaction(command) => self.transaction(command).map(|()| Reply::Ok(0)),
             Statement::Session(SessionCommand::UseDatabase(database)) => {
@@ -286,23 +404,25 @@ impl<'a> Session<'a> {
             Statement::Select {
                 query,
                 explain: None,
-            } => self.read(query, &mut emit),
-            Statement::Write(write) => self.write(write),
+            } => self.read(database.as_bytes(), query, parameters, &mut emit),
+            Statement::Write(write) => self.write(database.as_bytes(), write, parameters),
             _ => Err(QueryError::Unsupported),
         }
     }
 
     fn read(
         &mut self,
+        database: &[u8],
         query: sql_engine::QuerySource<'_>,
+        parameters: Option<&[Parameter<'_>]>,
         emit: &mut impl FnMut(
             u16,
             &[sql_engine::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        if query.single_table().is_some_and(settings_view::matches) {
-            let rows = settings_view::select(self.database.as_bytes(), query, &self.config.snapshot())?;
+        if parameters.is_none() && query.single_table().is_some_and(settings_view::matches) {
+            let rows = settings_view::select(database, query, &self.config.snapshot())?;
             return self.emit_settings(rows, emit);
         }
         let temporary = self.active.is_none()
@@ -317,28 +437,13 @@ impl<'a> Session<'a> {
             self.status()
         };
         let result = (|| {
-            let snapshot = self
-                .instance
-                .engine()
-                .snapshot(self.active.as_ref())
-                .map_err(QueryError::Transaction)?;
-            let access = Access {
-                instance: self.instance,
-                snapshot,
-                database: self.database.as_bytes(),
-            };
-            let plan = sql_engine::prepare_select(access.database, query, false, || {
-                Ok(Access {
-                    instance: access.instance,
-                    snapshot: access.snapshot.clone(),
-                    database: access.database,
-                })
-            })
-            .map_err(QueryError::plan)?;
+            let access = self.read_access(database)?;
+            let plan = compile_read(&access, query, parameters.is_some())?;
             // A single row can contain a large LOB. Let socket backpressure
             // suspend the scan before the executor materializes the next row.
             let columns = plan.columns();
-            plan.execute(&[], &access, Default::default(), Default::default(), |mut batches| {
+            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
+            plan.execute(&parameters, &access, Default::default(), Default::default(), |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                     emit(status, columns, batch)?;
                 }
@@ -361,29 +466,26 @@ impl<'a> Session<'a> {
         Ok(Reply::Rows)
     }
 
-    fn write(&mut self, write: sql_engine::WriteSource<'_>) -> Result<Reply, QueryError> {
-        self.with_statement(|access, writer| {
-            let plan = sql_engine::prepare_write(write, false, |source, _| {
-                access
-                    .write_table(source)
-                    .map_err(sql_engine::StatementError::Catalog)
-            })
-            .map_err(QueryError::plan)?;
+    fn write(&mut self, database: &[u8], write: sql_engine::WriteSource<'_>,
+        parameters: Option<&[Parameter<'_>]>) -> Result<Reply, QueryError> {
+        self.with_statement(database, |access, writer| {
+            let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
                 return Err(QueryError::Transaction(transaction::Error::ReadOnly));
             }
             let storage = access.prepare(&plan.table)?;
-            let (_, changed) = plan.execute(writer, &storage, &[], Default::default(), Default::default())?;
+            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
+            let (_, changed) = plan.execute(writer, &storage, &parameters, Default::default(), Default::default())?;
             Ok(Reply::Ok(changed))
         })
     }
 
     fn with_statement<T>(
         &mut self,
+        database: &[u8],
         mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
         let instance = self.instance;
-        let database = self.database.as_bytes();
         let engine = instance.engine();
         let host = Host {
             instance,

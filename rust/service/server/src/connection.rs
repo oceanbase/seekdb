@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use crate::session::{QueryError, Reply, SERVER_STATUS_AUTOCOMMIT, Session};
 use engine_runtime::Instance;
-use mysql_wire::{capability as caps, handshake, login, native_password, packet};
+use mysql_wire::{capability as caps, handshake, login, native_password, packet, prepared};
 use row_data::Value;
 
 const CAPABILITIES: u32 = caps::CLIENT_PROTOCOL_41
@@ -28,6 +28,8 @@ const CAPABILITIES: u32 = caps::CLIENT_PROTOCOL_41
     | caps::CLIENT_PLUGIN_AUTH
     | caps::CLIENT_CONNECT_ATTRS
     | caps::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA;
+mod statements;
+
 const MAX_REQUEST: usize = 32 * 1024 * 1024;
 const MAX_LOGIN: usize = 1024 * 1024;
 
@@ -74,6 +76,7 @@ pub(crate) fn serve(
     }
     send_ok(stream, sequence, session.status())?;
 
+    let mut statements = statements::Statements::default();
     loop {
         let sequence = match read_message(stream, 0, MAX_REQUEST, &mut request) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
@@ -89,25 +92,32 @@ pub(crate) fn serve(
                 Err(error) => error.send(stream, sequence)?,
             },
             Some((&14, [])) => send_ok(stream, sequence, session.status())?,
-            Some((&3, query)) => {
-                let mut result = ResultWriter::new(stream, sequence);
-                match session.query(query, |status, columns, rows| {
-                    result.rows(status, columns, rows)
-                }) {
-                    Ok(Reply::Ok(affected)) => {
-                        send_affected(result.stream, result.sequence, session.status(), affected)?
-                    }
-                    Ok(Reply::Rows) => {
-                        send_eof(result.stream, result.sequence, session.status())?;
-                    }
-                    Err(error) => error.send(result.stream, result.sequence)?,
-                }
-            }
+            Some((&3, query)) => execute_query(stream, sequence, &mut session, query, None)?,
+            Some((&prepared::PREPARE, sql)) => statements.prepare(stream, sequence, &session, sql)?,
+            Some((&prepared::EXECUTE, body)) => statements.execute(stream, sequence, &mut session, body)?,
+            Some((&prepared::RESET, body)) => match statements.reset(body) {
+                Ok(()) => send_ok(stream, sequence, session.status())?,
+                Err(error) => error.send(stream, sequence)?,
+            },
+            Some((&prepared::CLOSE, body)) => statements.close(body),
+            Some((&prepared::SEND_LONG_DATA, body)) => statements.long_data(body),
             _ => send_error(stream, sequence, 1047, b"08S01", b"Unknown command")?,
         }
         if request.capacity() > MAX_LOGIN {
             request = Vec::new();
         }
+    }
+}
+
+fn execute_query(
+    stream: &mut TcpStream, sequence: u8, session: &mut Session<'_>, sql: &[u8],
+    parameters: Option<(&str, &[prepared::Parameter<'_>])>,
+) -> io::Result<()> {
+    let mut result = ResultWriter::new(stream, sequence, parameters.is_some());
+    match session.query(sql, parameters, |status, columns, rows| result.rows(status, columns, rows)) {
+        Ok(Reply::Ok(affected)) => send_affected(result.stream, result.sequence, session.status(), affected),
+        Ok(Reply::Rows) => send_eof(result.stream, result.sequence, session.status()).map(|_| ()),
+        Err(error) => error.send(result.stream, result.sequence),
     }
 }
 
@@ -225,15 +235,17 @@ struct ResultWriter<'a> {
     stream: &'a mut TcpStream,
     sequence: u8,
     started: bool,
+    binary: bool,
     row: Vec<u8>,
 }
 
 impl<'a> ResultWriter<'a> {
-    fn new(stream: &'a mut TcpStream, sequence: u8) -> Self {
+    fn new(stream: &'a mut TcpStream, sequence: u8, binary: bool) -> Self {
         Self {
             stream,
             sequence,
             started: false,
+            binary,
             row: Vec::new(),
         }
     }
@@ -246,22 +258,26 @@ impl<'a> ResultWriter<'a> {
     ) -> Result<(), QueryError> {
         for row in rows {
             self.row.clear();
-            for value in row {
-                match value {
-                    Value::Null => self.row.push(0xfb),
-                    Value::Signed(value) => {
-                        field_bytes(&mut self.row, value.to_string().as_bytes())
+            if self.binary {
+                binary_row(&mut self.row, columns, row)?;
+            } else {
+                for value in row {
+                    match value {
+                        Value::Null => self.row.push(0xfb),
+                        Value::Signed(value) => {
+                            field_bytes(&mut self.row, value.to_string().as_bytes())
+                        }
+                        Value::Unsigned(value) => {
+                            field_bytes(&mut self.row, value.to_string().as_bytes())
+                        }
+                        Value::Decimal(value) => {
+                            field_bytes(&mut self.row, value.to_sql_text().as_bytes())
+                        }
+                        Value::Text(value, _) | Value::Binary(value) => {
+                            field_bytes(&mut self.row, &value)
+                        }
+                        _ => return Err(QueryError::Unsupported),
                     }
-                    Value::Unsigned(value) => {
-                        field_bytes(&mut self.row, value.to_string().as_bytes())
-                    }
-                    Value::Decimal(value) => {
-                        field_bytes(&mut self.row, value.to_sql_text().as_bytes())
-                    }
-                    Value::Text(value, _) | Value::Binary(value) => {
-                        field_bytes(&mut self.row, &value)
-                    }
-                    _ => return Err(QueryError::Unsupported),
                 }
             }
             self.begin(status, columns)?;
@@ -291,45 +307,78 @@ fn send_columns(
     sequence = send_message(stream, sequence, &payload)?;
     for column in columns {
         payload.clear();
-        for value in [
-            b"def".as_slice(),
-            &column.database,
-            &column.table,
-            &column.original_table,
-            &column.name,
-            &column.original_name,
-        ] {
-            field_bytes(&mut payload, value);
-        }
-        let mut decimals = 0;
-        let (charset, size, ty, flags) = match column.descriptor.ty {
-            sql_types::SqlType::Integer(kind) => {
-                let unsigned = matches!(kind, sql_types::IntegerType::Unsigned(_));
-                (63_u16, 20_u32, 8_u8, u16::from(unsigned) << 5)
-            }
-            sql_types::SqlType::Decimal(ty) => {
-                decimals = ty.scale();
-                let digits = (ty.precision() - decimals).max(1) + decimals;
-                (63, u32::from(digits) + 1 + u32::from(decimals > 0), 246, 0)
-            }
-            sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
-                (45, ty.max_chars.saturating_mul(4), 253, 0)
-            }
-            sql_types::SqlType::Text(ty) => (45, ty.kind.max_bytes(), 252, 0),
-            sql_types::SqlType::Blob(kind) => (63, kind.max_bytes(), 252, 128),
-            sql_types::SqlType::Varbinary(ty) => (63, ty.max_bytes, 253, 128),
-            _ => (45, 1024, 253, 0),
-        };
-        let flags = flags | u16::from(!column.descriptor.nullable);
-        payload.push(0x0c);
-        payload.extend_from_slice(&charset.to_le_bytes());
-        payload.extend_from_slice(&size.to_le_bytes());
-        payload.push(ty);
-        payload.extend_from_slice(&flags.to_le_bytes());
-        payload.extend_from_slice(&[decimals, 0, 0]);
+        encode_column(&mut payload, column);
         sequence = send_message(stream, sequence, &payload)?;
     }
     send_eof(stream, sequence, status)
+}
+
+fn encode_column(payload: &mut Vec<u8>, column: &sql_engine::SelectColumn) {
+    for value in [
+        b"def".as_slice(),
+        &column.database,
+        &column.table,
+        &column.original_table,
+        &column.name,
+        &column.original_name,
+    ] {
+        field_bytes(payload, value);
+    }
+    let mut decimals = 0;
+    let (charset, size, ty, flags) = match column.descriptor.ty {
+        sql_types::SqlType::Null => (63, 0, prepared::NULL, 0),
+        sql_types::SqlType::Integer(kind) => {
+            let unsigned = matches!(kind, sql_types::IntegerType::Unsigned(_));
+            (63_u16, 20_u32, 8_u8, u16::from(unsigned) << 5)
+        }
+        sql_types::SqlType::Decimal(ty) => {
+            decimals = ty.scale();
+            let digits = (ty.precision() - decimals).max(1) + decimals;
+            (63, u32::from(digits) + 1 + u32::from(decimals > 0), 246, 0)
+        }
+        sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
+            (45, ty.max_chars.saturating_mul(4), 253, 0)
+        }
+        sql_types::SqlType::Text(ty) => (45, ty.kind.max_bytes(), 252, 0),
+        sql_types::SqlType::Blob(kind) => (63, kind.max_bytes(), 252, 128),
+        sql_types::SqlType::Varbinary(ty) => (63, ty.max_bytes, 253, 128),
+        _ => (45, 1024, 253, 0),
+    };
+    let flags = flags | u16::from(!column.descriptor.nullable);
+    payload.push(0x0c);
+    payload.extend_from_slice(&charset.to_le_bytes());
+    payload.extend_from_slice(&size.to_le_bytes());
+    payload.push(ty);
+    payload.extend_from_slice(&flags.to_le_bytes());
+    payload.extend_from_slice(&[decimals, 0, 0]);
+}
+
+fn binary_row(
+    out: &mut Vec<u8>, columns: &[sql_engine::SelectColumn], row: Vec<Value>,
+) -> Result<(), QueryError> {
+    if row.len() != columns.len() {
+        return Err(QueryError::InvalidRow);
+    }
+    let bitmap = (columns.len() + 2).div_ceil(8);
+    out.resize(1 + bitmap, 0);
+    for (slot, (column, value)) in columns.iter().zip(row).enumerate() {
+        match (column.descriptor.ty, value) {
+            (_, Value::Null) => {
+                let bit = slot + 2;
+                out[1 + bit / 8] |= 1 << (bit % 8);
+            }
+            (sql_types::SqlType::Integer(_), Value::Signed(value)) => out.extend_from_slice(&value.to_le_bytes()),
+            (sql_types::SqlType::Integer(_), Value::Unsigned(value)) => out.extend_from_slice(&value.to_le_bytes()),
+            (sql_types::SqlType::Decimal(_), Value::Decimal(value)) => {
+                field_bytes(out, value.to_sql_text().as_bytes());
+            }
+            (sql_types::SqlType::Varchar(_) | sql_types::SqlType::Char(_) | sql_types::SqlType::Text(_)
+                | sql_types::SqlType::Varbinary(_) | sql_types::SqlType::Blob(_),
+                Value::Text(value, _) | Value::Binary(value)) => field_bytes(out, &value),
+            _ => return Err(QueryError::Unsupported),
+        }
+    }
+    Ok(())
 }
 
 fn send_eof(stream: &mut TcpStream, sequence: u8, status: u16) -> io::Result<u8> {

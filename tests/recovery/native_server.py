@@ -9,12 +9,14 @@ import re
 import secrets
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
 
 import pymysql
-from pymysql.constants import COMMAND
+from pymysql.constants import COMMAND, FIELD_TYPE
+from pymysql.protocol import FieldDescriptorPacket, OKPacketWrapper
 
 
 def wait_for_log(process, log, pattern):
@@ -291,6 +293,117 @@ def run_databases(binary, work):
             cursor.execute("INSERT INTO events VALUES (1)")
 
 
+def prepare_statement(connection, sql, parameters, columns):
+    connection._execute_command(COMMAND.COM_STMT_PREPARE, sql)
+    status, statement, actual_columns, actual_parameters, _, warnings = struct.unpack(
+        "<BIHHBH", connection._read_packet()._data
+    )
+    assert (status, actual_columns, actual_parameters, warnings) == (0, columns, parameters, 0)
+    fields = []
+    for count in (parameters, columns):
+        fields.append([connection._read_packet(FieldDescriptorPacket) for _ in range(count)])
+        if count:
+            assert connection._read_packet().is_eof_packet()
+    return statement, fields[1]
+
+
+def execute_statement(connection, statement, payload=b""):
+    connection._execute_command(COMMAND.COM_STMT_EXECUTE, struct.pack("<IBI", statement, 0, 1) + payload)
+    header = connection._read_packet()
+    if header.is_ok_packet():
+        reply = OKPacketWrapper(header)
+        return reply.affected_rows, reply.server_status
+    count = header.read_length_encoded_integer()
+    fields = [connection._read_packet(FieldDescriptorPacket) for _ in range(count)]
+    assert connection._read_packet().is_eof_packet()
+    rows = []
+    while True:
+        packet = connection._read_packet()
+        if packet.is_eof_packet():
+            return fields, rows
+        assert packet.read_uint8() == 0
+        nulls = int.from_bytes(packet.read((count + 9) // 8), "little")
+        values = []
+        for slot, field in enumerate(fields):
+            if nulls & (1 << (slot + 2)):
+                value = None
+            elif field.type_code == FIELD_TYPE.LONGLONG:
+                value = int.from_bytes(packet.read(8), "little", signed=not field.flags & 32)
+            else:
+                value = packet.read_length_coded_string()
+            values.append(value)
+        rows.append(tuple(values))
+
+
+def run_prepared_statements(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
+            with connection.cursor() as sql, observer.cursor() as read:
+                sql.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
+                sql.execute("INSERT INTO prepared_rows VALUES (1, NULL)")
+                query, fields = prepare_statement(
+                    connection, b"SELECT p.id, p.payload FROM prepared_rows AS p WHERE p.id=?", 1, 2
+                )
+                assert [(f.name, f.table_name, f.type_code) for f in fields] == [
+                    ("id", "p", FIELD_TYPE.LONGLONG), ("payload", "p", FIELD_TYPE.BLOB)
+                ]
+                value = struct.pack("<i", 1)
+                new_types = bytes((0, 1, FIELD_TYPE.LONG, 0))
+                actual_fields, rows = execute_statement(connection, query, new_types + value)
+                assert [(f.name, f.type_code) for f in actual_fields] == [(f.name, f.type_code) for f in fields]
+                assert rows == [(1, None)]
+                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
+                assert execute_statement(connection, query, b"\x01\x00")[1] == []
+                for payload in (b"", b"\x00\x00" + value + b"extra"):
+                    try:
+                        execute_statement(connection, query, payload)
+                    except pymysql.MySQLError as error:
+                        assert error.args[0] == 1210, error
+                    else:
+                        raise AssertionError("malformed execute packet was accepted")
+                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
+
+                sql.execute("CREATE DATABASE another_db")
+                sql.execute("USE another_db")
+                sql.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
+                sql.execute("INSERT INTO prepared_rows VALUES (1, X'6F74686572')")
+                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
+                sql.execute("USE test")
+
+                begin, _ = prepare_statement(connection, b"START TRANSACTION", 0, 0)
+                commit, _ = prepare_statement(connection, b"COMMIT", 0, 0)
+                rollback, _ = prepare_statement(connection, b"ROLLBACK", 0, 0)
+                insert, _ = prepare_statement(connection, b"INSERT INTO prepared_rows VALUES (?, ?)", 2, 0)
+                insert_types = bytes((0, 1, FIELD_TYPE.LONG, 0, FIELD_TYPE.BLOB, 0))
+                assert execute_statement(connection, begin)[1] & 1
+                assert execute_statement(connection, insert, insert_types + struct.pack("<i", 2) + b"\x01x")[0] == 1
+                read.execute("SELECT payload FROM prepared_rows WHERE id=2")
+                assert read.fetchall() == ()
+                assert not execute_statement(connection, rollback)[1] & 1
+                assert execute_statement(connection, begin)[1] & 1
+                for chunk in (b"a\x00", b"b"):
+                    connection._execute_command(COMMAND.COM_STMT_SEND_LONG_DATA, struct.pack("<IH", insert, 1) + chunk)
+                assert execute_statement(connection, insert, b"\x00\x00" + struct.pack("<i", 2))[0] == 1
+                assert not execute_statement(connection, commit)[1] & 1
+                read.execute("SELECT payload FROM prepared_rows WHERE id=2")
+                assert read.fetchall() == ((b"a\x00b",),)
+
+                connection._execute_command(COMMAND.COM_STMT_SEND_LONG_DATA, struct.pack("<IH", insert, 1) + b"discard")
+                connection._execute_command(COMMAND.COM_STMT_RESET, struct.pack("<I", insert))
+                assert connection._read_packet().is_ok_packet()
+                assert execute_statement(connection, insert, b"\x00\x00" + struct.pack("<i", 3) + b"\x04keep")[0] == 1
+                read.execute("SELECT payload FROM prepared_rows WHERE id=3")
+                assert read.fetchall() == ((b"keep",),)
+                connection._execute_command(COMMAND.COM_STMT_CLOSE, struct.pack("<I", query))
+                try:
+                    execute_statement(connection, query)
+                except pymysql.MySQLError as error:
+                    assert error.args[0] == 1243, error
+                else:
+                    raise AssertionError("closed statement remained executable")
+
+
 def run_transaction_modes(binary, work):
     password = secrets.token_hex(16)
     directory = work / "transaction-modes"
@@ -547,12 +660,13 @@ def main():
         run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
+        run_prepared_statements(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native MySQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, transaction modes, index lifecycle, savepoints, concurrent writes, "
+          "namespaces, transaction modes, prepared statements, index lifecycle, savepoints, concurrent writes, "
           f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 
 

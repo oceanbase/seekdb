@@ -19,5 +19,6 @@ pub mod codec;
 pub mod handshake;
 pub mod login;
 pub mod packet;
+pub mod prepared;
 #[cfg(feature = "native-password")]
 pub mod native_password;
