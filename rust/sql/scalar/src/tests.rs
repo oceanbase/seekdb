@@ -29,7 +29,7 @@ fn membership_stops_on_cancellation_and_disconnect() {
     }).unwrap();
     let cancelled = AtomicBool::new(false);
     let disconnected = AtomicBool::new(false);
-    let control = ExecutionControl::new(Instant::now() + Duration::from_secs(1), false, Some(&cancelled))
+    let control = ExecControl::new(Instant::now() + Duration::from_secs(1), false, Some(&cancelled))
         .with_disconnect(Some(&disconnected));
     for (signal, reason) in [(&cancelled, ExecutionInterruption::Cancelled), (&disconnected, ExecutionInterruption::Disconnected)] {
         let reads = Cell::new(0);

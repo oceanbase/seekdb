@@ -28,25 +28,25 @@ pub use scalar::ExecutionInterruption as ReadInterruption;
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
 pub struct ExecContext<'a> {
-    execution: scalar::ExecutionControl<'a>,
+    execution: scalar::ExecControl<'a>,
     memory_budget_bytes: Option<usize>,
     spill_limit: Option<u64>,
 }
 
 impl<'a> ExecContext<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: scalar::ExecutionControl::new(deadline, false, cancelled), ..Self::default() }
+        Self { execution: scalar::ExecControl::new(deadline, false, cancelled), ..Self::default() }
     }
 
     pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: scalar::ExecutionControl::new(deadline, true, cancelled), ..Self::default() }
+        Self { execution: scalar::ExecControl::new(deadline, true, cancelled), ..Self::default() }
     }
 
     pub fn with_disconnect(self, disconnected: Option<&'a AtomicBool>) -> Self {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
-    pub(crate) fn execution(self) -> scalar::ExecutionControl<'a> {
+    pub(crate) fn execution(self) -> scalar::ExecControl<'a> {
         self.execution
     }
 

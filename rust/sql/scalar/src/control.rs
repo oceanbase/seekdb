@@ -25,13 +25,13 @@ pub enum ExecutionInterruption {
 
 /// The earliest deadline and the signals that can stop this execution.
 #[derive(Clone, Copy, Default)]
-pub struct ExecutionControl<'a> {
+pub struct ExecControl<'a> {
     deadline: Option<(Instant, ExecutionInterruption)>,
     cancelled: Option<&'a AtomicBool>,
     disconnected: Option<&'a AtomicBool>,
 }
 
-impl<'a> ExecutionControl<'a> {
+impl<'a> ExecControl<'a> {
     pub fn new(deadline: Instant, transaction_deadline: bool, cancelled: Option<&'a AtomicBool>) -> Self {
         let reason = if transaction_deadline { ExecutionInterruption::TransactionTimedOut } else { ExecutionInterruption::TimedOut };
         Self { deadline: Some((deadline, reason)), cancelled, disconnected: None }

@@ -28,7 +28,7 @@ use sql_types::collation;
 
 mod enumset;
 mod control;
-pub use control::{ExecutionControl, ExecutionInterruption};
+pub use control::{ExecControl, ExecutionInterruption};
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
@@ -51,7 +51,7 @@ pub struct EvalContext<'a> {
     pub division_by_zero_is_error: bool,
     pub assignment_mode: AssignmentMode,
     pub assignment_site: Option<AssignmentSite>,
-    pub control: ExecutionControl<'a>,
+    pub control: ExecControl<'a>,
 }
 
 pub enum Warning<'a> {
