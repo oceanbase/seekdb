@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::rows::{Access, Table, Writer, DATABASE};
-use config::instance::Config;
-use config::variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
+use config::instance::{Config, Input};
+use config::variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
@@ -163,7 +163,7 @@ impl<'a> Session<'a> {
             instance,
             config,
             active: None,
-            settings: SessionSettings::inherit(&snapshot.effective),
+            settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
         }
     }
@@ -195,7 +195,7 @@ impl<'a> Session<'a> {
                     Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
                         let changes = variables.into_iter().map(|variable| {
                             let key = Key::named(variable.name).ok_or(QueryError::UnknownVariable)?;
-                            Ok((key, setting_text(variable.value)?))
+                            Ok((key, setting_input(variable.value)?))
                         }).collect::<Result<Vec<_>, QueryError>>()?;
                         self.update_global(&changes).map(|()| Reply::Ok(0))
                     }
@@ -452,14 +452,15 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn update_global(&self, changes: &[(Key, Option<String>)]) -> Result<(), QueryError> {
+    fn update_global(&self, changes: &[(Key, Option<Input>)]) -> Result<(), QueryError> {
         self.config.update(changes).map_err(|error| QueryError::Configuration(Arc::new(error)))
     }
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> Result<(), QueryError> {
         let key = Key::named(variable.name).filter(|key| key.session()).ok_or(QueryError::UnknownVariable)?;
-        let value = match setting_text(variable.value)? {
-            Some(text) => key.parse(&text).map_err(|error| QueryError::Configuration(Arc::new(error)))?,
+        key.require_writable(true).map_err(|error| QueryError::Configuration(Arc::new(error)))?;
+        let value = match setting_input(variable.value)? {
+            Some(input) => input.parse(key).map_err(|error| QueryError::Configuration(Arc::new(error)))?,
             None => self.config.snapshot().effective.get(key).clone(),
         };
         self.set_session_value(key, value)
@@ -574,10 +575,10 @@ impl<'a> Session<'a> {
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
-                    changes.push((Key::TRANSACTION_ISOLATION, Some(config_isolation(isolation).name().to_owned())));
+                    changes.push((Key::TRANSACTION_ISOLATION, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
                 }
                 if let Some(read_only) = read_only {
-                    changes.push((Key::TRANSACTION_READ_ONLY, Some(read_only.to_string())));
+                    changes.push((Key::TRANSACTION_READ_ONLY, Some(Input::Text(read_only.to_string()))));
                 }
                 self.update_global(&changes)?;
             }
@@ -744,18 +745,30 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     }
 }
 
-fn setting_text(value: VariableValue<'_>) -> Result<Option<String>, QueryError> {
-    match value {
-        VariableValue::Default => Ok(None),
-        VariableValue::Integer(value) => Ok(Some(value.to_string())),
+fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> {
+    let text = match value {
+        VariableValue::Default => return Ok(None),
+        VariableValue::Null => return Ok(Some(Input::Null)),
+        VariableValue::Integer(value) => value.to_string(),
+        VariableValue::NegativeInteger(value) => format!("-{value}"),
         VariableValue::Text(value) => std::str::from_utf8(value)
-            .map(|text| Some(text.to_owned())).map_err(|_| QueryError::Unsupported),
-        VariableValue::Invalid => Err(QueryError::Unsupported),
-    }
+            .map_err(|_| QueryError::Unsupported)?.to_owned(),
+        VariableValue::Decimal { text, negative } => {
+            let text = std::str::from_utf8(text).map_err(|_| QueryError::Unsupported)?;
+            if negative { format!("-{text}") } else { text.to_owned() }
+        }
+        VariableValue::Invalid => return Err(QueryError::Unsupported),
+    };
+    Ok(Some(Input::Text(text)))
 }
 
 fn sql_value(value: &Setting) -> Value {
     match value {
+        Setting::Null => Value::Null,
+        Setting::Signed(value) => Value::Signed(*value),
+        Setting::Decimal(value) => Value::Decimal(Arc::new(
+            Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
+        )),
         Setting::Bool(value) => Value::Signed(i64::from(*value)),
         Setting::Integer(value) => i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed),
         Setting::Text(value) => settings_view::text(value.as_bytes()),

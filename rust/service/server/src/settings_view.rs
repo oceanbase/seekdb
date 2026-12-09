@@ -77,6 +77,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
     let ty = match value {
         Value::Signed(_) => integer_type(),
         Value::Unsigned(_) => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
+        Value::Decimal(value) => SqlType::Decimal(value.exact_type()),
         _ => text_type(false)
             .sql_type(CollationCoercibility::Implicit)
             .unwrap(),
@@ -84,7 +85,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
     SelectColumn {
         descriptor: ColumnDesc {
             ty,
-            nullable: false,
+            nullable: matches!(value, Value::Null),
         },
         database: Vec::new(),
         table: Vec::new(),
@@ -111,7 +112,7 @@ pub(crate) fn select(query: QuerySource<'_>, snapshot: &Snapshot) -> Result<Repl
                 vec![
                     text(key.name()),
                     text(snapshot.effective.get(key).to_string()),
-                    snapshot.file_value(key).map_or(Value::Null, text),
+                    snapshot.file_value(key).map_or(Value::Null, |value| text(value.to_string())),
                     text(snapshot.source(key)),
                     Value::Signed(i64::from(snapshot.pending_restart(key))),
                 ]

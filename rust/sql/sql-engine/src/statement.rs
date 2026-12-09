@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, UnaryOperand, VariableScope};
 
 use crate::{ddl, DdlStatement, QueryError};
 
@@ -189,6 +189,9 @@ pub struct VariableAssignment<'sql> {
 pub enum VariableValue<'sql> {
     Default,
     Integer(u64),
+    NegativeInteger(u64),
+    Decimal { text: &'sql [u8], negative: bool },
+    Null,
     Text(&'sql [u8]),
     Invalid,
 }
@@ -296,20 +299,47 @@ fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
     if target.kind() == NodeKind::UserVariable {
         return None;
     }
-    let value = if value.kind() == NodeKind::Default {
-        VariableValue::Default
-    } else {
-        match value.literal() {
-            Some(literal) => match literal.kind {
-                LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
-                    VariableValue::Integer(literal.integer),
-                LiteralKind::String => VariableValue::Text(literal.text),
-                _ => VariableValue::Invalid,
-            },
-            None => VariableValue::Invalid,
+    Some(VariableAssignment { name: target.as_text(), value: variable_value(value) })
+}
+
+fn variable_value(node: &Node) -> VariableValue<'_> {
+    if node.kind() == NodeKind::Default {
+        return VariableValue::Default;
+    }
+    let (node, negative) = match node.numeric_signs() {
+        Some(signs) => {
+            let negative = signs.negations % 2 != 0;
+            match signs.operand {
+                UnaryOperand::Resolve(node) => (node, negative),
+                UnaryOperand::MinimumInteger(_) => {
+                    return numeric_value(LiteralKind::Integer, 1 << 63, b"", !negative);
+                }
+                UnaryOperand::Literal { kind, integer, text } => {
+                    return numeric_value(kind, integer, text, negative);
+                }
+            }
         }
+        None => (node, false),
     };
-    Some(VariableAssignment { name: target.as_text(), value })
+    match node.literal() {
+        Some(literal) => match literal.kind {
+            LiteralKind::String if !negative => VariableValue::Text(literal.text),
+            LiteralKind::Null if !negative => VariableValue::Null,
+            kind => numeric_value(kind, literal.integer, literal.text, negative),
+        },
+        None => VariableValue::Invalid,
+    }
+}
+
+fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -> VariableValue<'_> {
+    match kind {
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean if negative =>
+            VariableValue::NegativeInteger(integer),
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
+            VariableValue::Integer(integer),
+        LiteralKind::Decimal => VariableValue::Decimal { text, negative },
+        _ => VariableValue::Invalid,
+    }
 }
 
 fn is_mysql_port(expression: &Node) -> bool {

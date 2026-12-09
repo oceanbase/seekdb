@@ -22,27 +22,43 @@ use crate::variables::{Key, Settings, Value};
 
 pub const PATH: &str = "etc/seekdb.conf";
 
-fn resolve(values: &Values) -> io::Result<Settings> {
-    let mut settings = Settings::default();
-    for (&key, value) in values {
-        key.require_global()?;
-        settings.set(key, key.parse(value)?);
-    }
-    Ok(settings)
+pub type Values = BTreeMap<Key, String>;
+type FileValues = BTreeMap<Key, Value>;
+
+pub enum Input {
+    Text(String),
+    Null,
 }
 
-pub type Values = BTreeMap<Key, String>;
+impl Input {
+    pub fn parse(&self, key: Key) -> io::Result<Value> {
+        match self {
+            Self::Text(text) => key.parse(text),
+            Self::Null => key.null(),
+        }
+    }
+}
+
+fn parse_inputs(values: &Values) -> io::Result<FileValues> {
+    values
+        .iter()
+        .map(|(&key, value)| {
+            key.require_writable(false)?;
+            Ok((key, key.parse(value)?))
+        })
+        .collect()
+}
 
 pub struct Snapshot {
-    pub effective: Settings,
-    file: Values,
+    pub effective: Arc<Settings>,
+    file: FileValues,
     overrides: Values,
     startup_file: BTreeSet<Key>,
 }
 
 impl Snapshot {
-    pub fn file_value(&self, key: Key) -> Option<&str> {
-        self.file.get(&key).map(String::as_str)
+    pub fn file_value(&self, key: Key) -> Option<&Value> {
+        self.file.get(&key)
     }
 
     pub fn source(&self, key: Key) -> &'static str {
@@ -61,12 +77,7 @@ impl Snapshot {
 
     pub fn pending_restart(&self, key: Key) -> bool {
         (key.restart() || self.overrides.contains_key(&key))
-            && self.effective.get(key).to_string()
-                != self
-                    .file
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_else(|| Settings::default().get(key).to_string())
+            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
     }
 }
 
@@ -78,11 +89,7 @@ pub struct Config {
 
 impl Config {
     pub fn install(path: &Path, values: Values) -> io::Result<()> {
-        let settings = resolve(&values)?;
-        let file = values
-            .into_keys()
-            .map(|key| (key, settings.get(key).to_string()))
-            .collect();
+        let file = parse_inputs(&values)?;
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
@@ -101,9 +108,9 @@ impl Config {
 
     pub fn open(path: &Path, mut overrides: Values) -> io::Result<Self> {
         let file = parse(&fs::read_to_string(path)?)?;
-        let mut effective = resolve(&file)?;
+        let mut effective = Settings::from_values(file.clone());
         for (&key, value) in &mut overrides {
-            key.require_global()?;
+            key.require_writable(false)?;
             let parsed = key.parse(value)?;
             *value = parsed.to_string();
             effective.set(key, parsed);
@@ -113,7 +120,7 @@ impl Config {
             path: path.to_owned(),
             writer: Mutex::new(()),
             snapshot: RwLock::new(Arc::new(Snapshot {
-                effective,
+                effective: Arc::new(effective),
                 file,
                 overrides,
                 startup_file,
@@ -125,20 +132,20 @@ impl Config {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
-    pub fn update(&self, changes: &[(Key, Option<String>)]) -> io::Result<()> {
+    pub fn update(&self, changes: &[(Key, Option<Input>)]) -> io::Result<()> {
         let _writer = self.writer.lock().expect("configuration writer lock");
         let current = self.snapshot();
         // Retain changes an administrator made to unrelated entries on disk.
         let mut file = parse(&fs::read_to_string(&self.path)?)?;
         for (key, value) in changes {
-            key.require_global()?;
+            key.require_writable(false)?;
             if let Some(value) = value {
-                file.insert(*key, key.parse(value)?.to_string());
+                file.insert(*key, value.parse(*key)?);
             } else {
                 file.remove(key);
             }
         }
-        let mut effective = resolve(&file)?;
+        let mut effective = Settings::from_values(file.clone());
         // Startup-only and command-line values stay pinned for this process.
         for key in Key::all().filter(|key| key.global()) {
             if key.restart() || current.overrides.contains_key(&key) {
@@ -147,7 +154,7 @@ impl Config {
         }
         let durability = persist(&self.path, &file, false)?;
         *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(Snapshot {
-            effective,
+            effective: Arc::new(effective),
             file,
             overrides: current.overrides.clone(),
             startup_file: current.startup_file.clone(),
@@ -160,7 +167,7 @@ impl Config {
     }
 }
 
-fn parse(text: &str) -> io::Result<Values> {
+fn parse(text: &str) -> io::Result<FileValues> {
     let mut values = BTreeMap::new();
     for (line, source) in text.lines().enumerate() {
         let source = source.trim();
@@ -178,13 +185,19 @@ fn parse(text: &str) -> io::Result<Values> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_global()
+        key.require_writable(false)
             .map_err(|error| invalid(&error.to_string()))?;
-        let value = read_value(value.trim()).map_err(invalid)?;
-        let value = key
-            .parse(&value)
+        let value = value.trim();
+        let decoded = read_value(value).map_err(invalid)?;
+        let input = if !value.starts_with('"') && decoded.eq_ignore_ascii_case("NULL") {
+            Input::Null
+        } else {
+            Input::Text(decoded)
+        };
+        let value = input
+            .parse(key)
             .map_err(|error| invalid(&error.to_string()))?;
-        if values.insert(key, value.to_string()).is_some() {
+        if values.insert(key, value).is_some() {
             return Err(invalid("duplicate configuration key"));
         }
     }
@@ -214,6 +227,8 @@ fn read_value(source: &str) -> Result<String, &'static str> {
             }
             '\\' => match chars.next() {
                 Some(ch @ ('"' | '\\')) => value.push(ch),
+                Some('n') => value.push('\n'),
+                Some('r') => value.push('\r'),
                 _ => return Err("invalid quoted escape"),
             },
             ch => value.push(ch),
@@ -222,7 +237,7 @@ fn read_value(source: &str) -> Result<String, &'static str> {
     Err("unterminated quoted value")
 }
 
-fn persist(path: &Path, values: &Values, install: bool) -> io::Result<io::Result<()>> {
+fn persist(path: &Path, values: &FileValues, install: bool) -> io::Result<io::Result<()>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -248,8 +263,12 @@ fn persist(path: &Path, values: &Values, install: bool) -> io::Result<io::Result
     };
     let published = (|| {
         for (key, value) in values {
-            if matches!(key.parse(value)?, Value::Text(_)) {
-                let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+            if let Value::Text(value) = value {
+                let escaped = value
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r");
                 writeln!(file, "{} = \"{escaped}\"", key.name())?;
             } else {
                 writeln!(file, "{} = {value}", key.name())?;
@@ -308,8 +327,8 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            (Key::AUTOCOMMIT, Some("off".to_owned())),
-            (Key::PORT, Some("70000".to_owned())),
+            (Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
+            (Key::PORT, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
         assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
@@ -324,11 +343,11 @@ mod tests {
         let config = Config::open(&path, Values::from([(Key::PORT, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[(Key::PORT, Some("2883".to_owned()))])
+            .update(&[(Key::PORT, Some(Input::Text("2883".to_owned())))])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
-        assert_eq!(current.file_value(Key::PORT), Some("2883"));
+        assert_eq!(current.file_value(Key::PORT), Some(&Value::Integer(2883)));
         assert_eq!(current.source(Key::PORT), "COMMAND_LINE");
         assert!(current.pending_restart(Key::PORT));
 
@@ -337,6 +356,34 @@ mod tests {
         assert!(!restarted.pending_restart(Key::PORT));
     }
     #[test]
+    fn persisted_null_is_distinct_from_quoted_text_and_default() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let key = Key::named(b"secure_file_priv").unwrap();
+        Config::install(&path, Values::new()).unwrap();
+        let config = Config::open(&path, Values::new()).unwrap();
+        config
+            .update(&[(key, Some(Input::Text("NULL".to_owned())))])
+            .unwrap();
+        let reopened = Config::open(&path, Values::new()).unwrap();
+        assert_eq!(
+            reopened.snapshot().effective.get(key),
+            &Value::Text("NULL".into())
+        );
+
+        config.update(&[(key, Some(Input::Null))]).unwrap();
+        let reopened = Config::open(&path, Values::new()).unwrap();
+        assert_eq!(reopened.snapshot().effective.get(key), &Value::Null);
+
+        config.update(&[(key, None)]).unwrap();
+        let reopened = Config::open(&path, Values::new()).unwrap();
+        assert_eq!(
+            reopened.snapshot().effective.get(key),
+            &Value::Text("/".into())
+        );
+    }
+
+    #[test]
     fn saved_text_round_trips_spaces_quotes_and_comment_characters() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
@@ -344,7 +391,9 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
         let key = Key::named(b"sql_mode").unwrap();
         let value = r#" a #"b"\c "#;
-        config.update(&[(key, Some(value.to_owned()))]).unwrap();
+        config
+            .update(&[(key, Some(Input::Text(value.to_owned())))])
+            .unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(reopened.snapshot().effective.get(key).to_string(), value);
     }

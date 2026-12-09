@@ -228,10 +228,16 @@ fn send_rows(
         ] {
             field_bytes(&mut payload, value);
         }
+        let mut decimals = 0;
         let (charset, size, ty, flags) = match column.descriptor.ty {
             sql_types::SqlType::Integer(kind) => {
                 let unsigned = matches!(kind, sql_types::IntegerType::Unsigned(_));
                 (63_u16, 20_u32, 8_u8, u16::from(unsigned) << 5)
+            }
+            sql_types::SqlType::Decimal(ty) => {
+                decimals = ty.scale();
+                let digits = (ty.precision() - decimals).max(1) + decimals;
+                (63, u32::from(digits) + 1 + u32::from(decimals > 0), 246, 0)
             }
             sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
                 (45, ty.max_chars.saturating_mul(4), 253, 0)
@@ -247,7 +253,7 @@ fn send_rows(
         payload.extend_from_slice(&size.to_le_bytes());
         payload.push(ty);
         payload.extend_from_slice(&flags.to_le_bytes());
-        payload.extend_from_slice(&[0, 0, 0]);
+        payload.extend_from_slice(&[decimals, 0, 0]);
         send(&payload)?;
     }
     let [lo, hi] = status.to_le_bytes();
@@ -260,6 +266,7 @@ fn send_rows(
                 Value::Null => payload.push(0xfb),
                 Value::Signed(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
                 Value::Unsigned(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
+                Value::Decimal(value) => field_bytes(&mut payload, value.to_sql_text().as_bytes()),
                 Value::Text(value, _) | Value::Binary(value) => field_bytes(&mut payload, &value),
                 _ => return Err(io::Error::other("unsupported result cell")),
             }

@@ -65,7 +65,7 @@ fulltext-query:
 fulltext-analysis:
 
 # Runtime (rust/runtime)
-config: kv
+config: kv sql-decimal
 id-allocator:
 local: dev/file-io kv
 path-utils:

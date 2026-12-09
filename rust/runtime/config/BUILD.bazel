@@ -27,13 +27,14 @@ rust_library(
     rustc_env = {"CONFIG_RS": "$(execpath generated_config.rs)"},
     edition = "2021",
     version = "0.1.0",
-    deps = ["//rust/storage/kv", "@rust_crates//:libc"],
+    deps = ["//rust/shared/sql-decimal:sql_decimal", "//rust/storage/kv", "@rust_crates//:libc"],
     tags = ["no-remote"],
 )
 
 rust_library(
     name = "config",
     crate_root = "src/lib.rs",
-    srcs = ["src/lib.rs", "src/instance.rs", "src/variables.rs"],
+    srcs = ["src/lib.rs", "src/instance.rs", "src/variables.rs", "src/variable_catalog.rs"],
+    deps = ["//rust/shared/sql-decimal:sql_decimal"],
     edition = "2021",
 )

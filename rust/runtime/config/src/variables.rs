@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+
+pub use sql_decimal::Decimal;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Key(&'static str);
@@ -30,11 +33,29 @@ impl Key {
     pub const MAINTENANCE_INTERVAL_MS: Self = Self("maintenance_interval_ms");
 
     pub fn all() -> impl Iterator<Item = Self> {
-        DEFINITIONS.iter().map(|definition| definition.key)
+        DEFINITIONS
+            .iter()
+            .chain(CATALOG)
+            .map(|definition| definition.key)
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {
-        Self::all().find(|key| key.name().as_bytes().eq_ignore_ascii_case(name))
+        if let Some(native) = DEFINITIONS
+            .iter()
+            .find(|entry| entry.key.0.as_bytes().eq_ignore_ascii_case(name))
+        {
+            return Some(native.key);
+        }
+        CATALOG
+            .binary_search_by(|entry| {
+                entry
+                    .key
+                    .0
+                    .bytes()
+                    .cmp(name.iter().map(u8::to_ascii_lowercase))
+            })
+            .ok()
+            .map(|index| CATALOG[index].key)
     }
 
     pub fn name(self) -> &'static str {
@@ -68,7 +89,40 @@ impl Key {
         DEFINITIONS
             .iter()
             .find(|definition| definition.key == self)
-            .expect("registered variable")
+            .unwrap_or_else(|| {
+                &CATALOG[CATALOG
+                    .binary_search_by_key(&self, |entry| entry.key)
+                    .expect("registered variable")]
+            })
+    }
+
+    pub fn require_writable(self, session: bool) -> io::Result<()> {
+        if !session {
+            self.require_global()?;
+        }
+        let access = self.definition().access;
+        if access == Access::ReadOnly || (session && access == Access::SessionReadOnly) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is read-only in this scope", self.name()),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn default_value(self) -> &'static Value {
+        &self.definition().default
+    }
+
+    pub fn null(self) -> io::Result<Value> {
+        if self.definition().allows_null {
+            Ok(Value::Null)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} does not accept NULL", self.name()),
+            ))
+        }
     }
 
     pub fn parse(self, text: &str) -> io::Result<Value> {
@@ -98,8 +152,11 @@ impl Isolation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
+    Null,
     Bool(bool),
+    Signed(i64),
     Integer(u64),
+    Decimal(Cow<'static, str>),
     Address(IpAddr),
     Isolation(Isolation),
     Text(Cow<'static, str>),
@@ -108,6 +165,9 @@ pub enum Value {
 impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Null => formatter.write_str("NULL"),
+            Self::Signed(value) => value.fmt(formatter),
+            Self::Decimal(value) => formatter.write_str(value),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
             Self::Address(value) => value.fmt(formatter),
@@ -120,10 +180,24 @@ impl fmt::Display for Value {
 #[derive(Clone, Copy)]
 enum Kind {
     Bool,
-    Integer { min: u64, max: u64 },
+    Signed {
+        min: i64,
+        max: i64,
+    },
+    Integer {
+        min: u64,
+        max: u64,
+    },
+    Decimal {
+        min: Option<&'static str>,
+        max: Option<&'static str>,
+    },
+    Enum(&'static [&'static str]),
     Address,
     Isolation,
-    Text { max_bytes: usize },
+    Text {
+        max_bytes: usize,
+    },
 }
 
 impl Kind {
@@ -134,6 +208,37 @@ impl Kind {
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
+            Self::Signed { min, max } => Value::Signed(
+                text.parse()
+                    .ok()
+                    .filter(|value| (min..=max).contains(value))?,
+            ),
+            Self::Decimal { min, max } => {
+                let value = Decimal::from_sql_text(text.as_bytes()).ok()?;
+                if min.is_some_and(|min| {
+                    value
+                        .compare(&Decimal::from_sql_text(min.as_bytes()).expect("decimal minimum"))
+                        .is_lt()
+                }) || max.is_some_and(|max| {
+                    value
+                        .compare(&Decimal::from_sql_text(max.as_bytes()).expect("decimal maximum"))
+                        .is_gt()
+                }) {
+                    return None;
+                }
+                Value::Decimal(Cow::Owned(value.to_sql_text()))
+            }
+            Self::Enum(choices) => {
+                let choice = choices
+                    .iter()
+                    .find(|choice| choice.eq_ignore_ascii_case(text))
+                    .or_else(|| {
+                        text.parse::<usize>()
+                            .ok()
+                            .and_then(|index| choices.get(index))
+                    })?;
+                Value::Text(Cow::Borrowed(choice))
+            }
             Self::Integer { min, max } => Value::Integer(
                 text.parse()
                     .ok()
@@ -164,11 +269,20 @@ enum Scope {
     GlobalAndSession,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Access {
+    ReadWrite,
+    ReadOnly,
+    SessionReadOnly,
+}
+
 struct Definition {
     key: Key,
     kind: Kind,
     default: Value,
     scope: Scope,
+    access: Access,
+    allows_null: bool,
     restart: bool,
 }
 
@@ -179,6 +293,8 @@ impl Definition {
             kind,
             default,
             scope: Scope::Global,
+            access: Access::ReadWrite,
+            allows_null: false,
             restart,
         }
     }
@@ -189,6 +305,8 @@ impl Definition {
             kind,
             default,
             scope: Scope::GlobalAndSession,
+            access: Access::ReadWrite,
+            allows_null: false,
             restart: false,
         }
     }
@@ -198,6 +316,26 @@ impl Definition {
             kind,
             default,
             scope: Scope::Session,
+            access: Access::ReadWrite,
+            allows_null: false,
+            restart: false,
+        }
+    }
+    const fn catalog(
+        key: Key,
+        kind: Kind,
+        default: Value,
+        scope: Scope,
+        access: Access,
+        allows_null: bool,
+    ) -> Self {
+        Self {
+            key,
+            kind,
+            default,
+            scope,
+            access,
+            allows_null,
             restart: false,
         }
     }
@@ -261,14 +399,36 @@ const DEFINITIONS: &[Definition] = &[
         },
         Value::Integer(0),
     ),
+    Definition::catalog(
+        Key("version"),
+        Kind::Text { max_bytes: 64 },
+        Value::Text(Cow::Borrowed("8.0.0-seekdb")),
+        Scope::Global,
+        Access::ReadOnly,
+        false,
+    ),
+    Definition::catalog(
+        Key("version_comment"),
+        Kind::Text { max_bytes: 64 },
+        Value::Text(Cow::Borrowed("SeekDB")),
+        Scope::Global,
+        Access::ReadOnly,
+        false,
+    ),
 ];
 
-#[derive(Default)]
+include!("variable_catalog.rs");
+
+#[derive(Clone, Default)]
 pub struct Settings(BTreeMap<Key, Value>);
 
 impl Settings {
+    pub(crate) fn from_values(values: BTreeMap<Key, Value>) -> Self {
+        Self(values)
+    }
+
     pub fn get(&self, key: Key) -> &Value {
-        self.find(key).unwrap_or(&key.definition().default)
+        self.find(key).unwrap_or_else(|| key.default_value())
     }
 
     fn find(&self, key: Key) -> Option<&Value> {
@@ -312,34 +472,44 @@ impl Settings {
     }
 }
 
-pub struct SessionSettings(Settings);
+pub struct SessionSettings {
+    inherited: Arc<Settings>,
+    overrides: Settings,
+}
 
 impl SessionSettings {
-    pub fn inherit(global: &Settings) -> Self {
-        Self(Settings(
-            Key::all()
-                .filter(|key| key.session())
-                .map(|key| (key, global.get(key).clone()))
-                .collect(),
-        ))
+    pub fn inherit(global: Arc<Settings>) -> Self {
+        Self {
+            inherited: global,
+            overrides: Settings::default(),
+        }
     }
 
     pub fn get(&self, key: Key) -> Option<&Value> {
-        self.0.find(key)
+        key.session().then(|| {
+            self.overrides
+                .find(key)
+                .unwrap_or_else(|| self.inherited.get(key))
+        })
     }
 
     pub fn boolean(&self, key: Key) -> bool {
-        debug_assert!(key.session());
-        self.0.boolean(key)
+        let Some(Value::Bool(value)) = self.get(key) else {
+            unreachable!("{} is not a session boolean", key.name())
+        };
+        *value
     }
 
     pub fn isolation(&self) -> Isolation {
-        self.0.isolation()
+        let Some(Value::Isolation(value)) = self.get(Key::TRANSACTION_ISOLATION) else {
+            unreachable!()
+        };
+        *value
     }
 
     pub fn set(&mut self, key: Key, value: Value) {
         assert!(key.session(), "{} has no session value", key.name());
-        self.0.set(key, value);
+        self.overrides.set(key, value);
     }
 }
 
@@ -350,10 +520,10 @@ mod tests {
     #[test]
     fn a_registered_variable_inherits_and_is_owned_by_each_session() {
         let key = Key::named(b"time_zone").unwrap();
-        let mut global = Settings::default();
-        let mut first = SessionSettings::inherit(&global);
-        global.set(key, key.parse("+00:00").unwrap());
-        let second = SessionSettings::inherit(&global);
+        let mut global = Arc::new(Settings::default());
+        let mut first = SessionSettings::inherit(Arc::clone(&global));
+        Arc::make_mut(&mut global).set(key, key.parse("+00:00").unwrap());
+        let second = SessionSettings::inherit(global);
 
         assert_eq!(first.get(key).unwrap().to_string(), "+08:00");
         assert_eq!(second.get(key).unwrap().to_string(), "+00:00");
