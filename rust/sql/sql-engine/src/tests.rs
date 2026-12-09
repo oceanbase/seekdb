@@ -540,7 +540,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, false, || Ok(LocalCatalog))
     };
-    let plan = compile(b"SELECT CONCAT('ab', 'c'), CONCAT('ab', 'c'), NOW(6), NOW(6)")
+    let plan = compile(b"SELECT CONCAT('ab', 'c'), CASE WHEN 1=0 THEN CONCAT('bad','bad') ELSE CONCAT('ab', 'c') END, NOW(6), NOW(6)")
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let zone = Zone::default();
     let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
@@ -555,6 +555,14 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
         Ok(())
     }).unwrap();
     assert_eq!(zone.0.get(), 2);
+    let unreachable = compile(b"SELECT CASE WHEN 1=1 THEN 7 ELSE 9223372036854775807+1 END, \
+        1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
+    unreachable.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![
+            vec![Value::Signed(7), Value::Signed(0), Value::Signed(1)],
+        ]));
+        Ok(())
+    }).unwrap();
     assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(StatementError::Unsupported)));
 }
 
@@ -769,7 +777,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
 
 #[test]
 fn composed_projections_evaluate_the_child_output() {
-    use physical_plan::{PhysicalNode, ProjectedExpr, Projection};
+    use physical_plan::{PhysicalNode, Projection};
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
@@ -778,7 +786,7 @@ fn composed_projections_evaluate_the_child_output() {
     }]);
     let project = |input, expression| PhysicalNode::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions(vec![ProjectedExpr::Evaluate(expression)]),
+        expressions: Projection::Expressions { expressions: vec![expression], memo_slots: 0 },
         output: layout.clone(),
     };
     let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(Value::Signed(19)));
@@ -798,7 +806,7 @@ fn composed_projections_evaluate_the_child_output() {
 
 #[test]
 fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
-    use physical_plan::{PhysicalNode, ProjectedExpr, Projection};
+    use physical_plan::{PhysicalNode, Projection};
     use scalar::{
         DateRepresentation, EvalContext, FractionalSecondsMode, FractionalSecondsPrecision,
         OverflowPolicy, PhysicalExpr, PhysicalExprKind, Temporal, TemporalType, TimestampTimeZone,
@@ -823,7 +831,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }).unwrap();
     let plan = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::OneRow),
-        expressions: Projection::Expressions(vec![ProjectedExpr::Evaluate(cast)]),
+        expressions: Projection::Expressions { expressions: vec![cast], memo_slots: 0 },
         output: layout.clone(),
     };
 

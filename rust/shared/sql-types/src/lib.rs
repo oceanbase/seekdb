@@ -140,7 +140,7 @@ impl FloatingType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum IntegerWidth {
     Bits8 = 8,
     Bits16 = 16,
@@ -166,7 +166,7 @@ impl IntegerWidth {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum IntegerType {
     Signed(IntegerWidth),
     Unsigned(IntegerWidth),
@@ -284,19 +284,19 @@ impl TemporalType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TextType {
     pub collation: SqlCollation,
     pub coercibility: CollationCoercibility,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SqlCollation {
     Native(TextCollation),
     Other(u16),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 #[repr(u8)]
 pub enum CollationCoercibility {
     Explicit = 0,
@@ -359,7 +359,7 @@ impl CharacterSet {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum TextCollation {
     Utf8mb4Bin,
     Utf8mb4GeneralCi,

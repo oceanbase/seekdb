@@ -356,7 +356,7 @@ fn floating_to_integer(
     cast_integer(target, &value, overflow)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum IntegerOperation {
     Add,
     Sub,
@@ -414,7 +414,7 @@ impl IntegerOperation {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DivisionByZero {
     Null,
     Error,
@@ -430,7 +430,7 @@ impl DivisionByZero {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BinaryOp {
     AddSigned,
     SubSigned,
@@ -447,7 +447,7 @@ pub enum BinaryOp {
     CompareFixedDouble(Comparison, u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Comparison {
     Eq,
     Ne,
@@ -471,7 +471,7 @@ impl Comparison {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DecimalOp {
     Add,
     Sub,
@@ -480,7 +480,7 @@ pub enum DecimalOp {
     DivTruncate(DivisionByZero),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FloatingOperation {
     Add,
     Sub,
@@ -536,7 +536,7 @@ impl FloatingOperation {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BitwiseOp {
     And,
     Or,
@@ -1319,9 +1319,12 @@ const MAX_EVALUATION_NODES: usize = 65_536;
 #[derive(Debug)]
 pub struct PhysicalExpr {
     kind: PhysicalExprKind,
+    projection_slot: Option<usize>,
     depth: usize,
     size: usize,
 }
+
+type ProjectionMemo = std::cell::RefCell<Vec<Option<Value>>>;
 
 enum EvalValue<'a> {
     Borrowed(ValueRef<'a>),
@@ -1349,6 +1352,10 @@ impl EvalValue<'_> {
 
 impl PhysicalExpr {
     pub fn try_new(kind: PhysicalExprKind) -> Result<Arc<Self>, Error> {
+        Self::with_projection_slot(kind, None)
+    }
+
+    pub fn with_projection_slot(kind: PhysicalExprKind, projection_slot: Option<usize>) -> Result<Arc<Self>, Error> {
         let mut depth = 1;
         let mut size = 1usize;
         kind.visit_children(|child| {
@@ -1358,15 +1365,15 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, depth, size }))
+        Ok(Arc::new(Self { kind, projection_slot, depth, size }))
     }
 
     pub fn input(slot: InputSlot) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Input(slot), projection_slot: None, depth: 1, size: 1 })
     }
 
     pub fn constant(value: Value) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), depth: 1, size: 1 })
+        Arc::new(Self { kind: PhysicalExprKind::Constant(value), projection_slot: None, depth: 1, size: 1 })
     }
 
     pub fn input_slot(&self) -> Option<InputSlot> {
@@ -1376,19 +1383,23 @@ impl PhysicalExpr {
         }
     }
 
-    /// Only operations with no effects and no inputs beyond their child values
-    /// may share results across consumers of the same row.
-    pub fn is_row_deterministic(&self) -> bool {
-        match &self.kind {
-            PhysicalExprKind::Input(_) | PhysicalExprKind::Constant(_) | PhysicalExprKind::Parameter { .. } => true,
-            PhysicalExprKind::Binary(_, left, right) => left.is_row_deterministic() && right.is_row_deterministic(),
-            PhysicalExprKind::Absolute { input, .. }
-            | PhysicalExprKind::ToUtf8Text { input, .. }
-            | PhysicalExprKind::ToBinary(input)
-            | PhysicalExprKind::ByteLength(input) | PhysicalExprKind::CharacterLength(input) => input.is_row_deterministic(),
-            PhysicalExprKind::Concat { inputs, .. } => inputs.iter().all(|input| input.is_row_deterministic()),
-            _ => false,
-        }
+    pub fn kind(&self) -> &PhysicalExprKind {
+        &self.kind
+    }
+
+    pub fn evaluate_projection<'a>(
+        expressions: &'a [Arc<Self>],
+        slots: usize,
+        input: impl Fn(InputSlot) -> Result<ValueRef<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+    ) -> Result<Vec<Value>, Error> {
+        let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
+        let input = |slot| input(slot).map(EvalValue::Borrowed);
+        expressions.iter().enumerate().map(|(index, expression)| {
+            context.check_iteration(index)?;
+            expression.eval(&input, parameters, context, memo.as_ref())
+        }).collect()
     }
 
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
@@ -1404,7 +1415,7 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate_with_values(&self, inputs: &[Value], parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
-        self.eval(&|slot| inputs.get(slot.0).map(EvalValue::Shared).ok_or(Error::MissingInput), parameters, context)
+        self.eval(&|slot| inputs.get(slot.0).map(EvalValue::Shared).ok_or(Error::MissingInput), parameters, context, None)
     }
 
     pub fn evaluate_row(&self, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
@@ -1426,7 +1437,7 @@ impl PhysicalExpr {
         parameters: &[Value],
         context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&|slot| input(slot).map(EvalValue::Owned), parameters, context)
+        self.eval(&|slot| input(slot).map(EvalValue::Owned), parameters, context, None)
     }
 
     pub fn evaluate_with_borrowed_input<'a>(
@@ -1435,31 +1446,59 @@ impl PhysicalExpr {
         parameters: &'a [Value],
         context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&|slot| input(slot).map(EvalValue::Borrowed), parameters, context)
+        self.eval(&|slot| input(slot).map(EvalValue::Borrowed), parameters, context, None)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
-        self.eval(&|_| Err(Error::MissingInput), parameters, context)
+        self.eval(&|_| Err(Error::MissingInput), parameters, context, None)
     }
 
     fn operand<'a>(
-        &'a self, input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>, parameters: &'a [Value], context: EvalContext<'_>,
+        &'a self,
+        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+        memo: Option<&ProjectionMemo>,
     ) -> Result<EvalValue<'a>, Error> {
         match &self.kind {
             PhysicalExprKind::Input(slot) => input(*slot),
             PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).map(EvalValue::Shared).ok_or(Error::MissingInput),
             PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value)),
-            _ => self.eval(input, parameters, context).map(EvalValue::Owned),
+            _ => self.eval(input, parameters, context, memo).map(EvalValue::Owned),
         }
     }
 
-    fn eval<'a>(&'a self, input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>, parameters: &'a [Value], context: EvalContext<'_>) -> Result<Value, Error> {
-        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context);
-        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context);
+    fn eval<'a>(
+        &'a self,
+        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+        memo: Option<&ProjectionMemo>,
+    ) -> Result<Value, Error> {
+        let Some((slot, memo)) = self.projection_slot.zip(memo) else {
+            return self.eval_kind(input, parameters, context, memo);
+        };
+        if let Some(value) = memo.borrow().get(slot).ok_or(Error::InvalidRow)?.as_ref() {
+            return Ok(value.clone());
+        }
+        let value = self.eval_kind(input, parameters, context, Some(memo))?;
+        memo.borrow_mut()[slot] = Some(value.clone());
+        Ok(value)
+    }
+
+    fn eval_kind<'a>(
+        &'a self,
+        input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+        memo: Option<&ProjectionMemo>,
+    ) -> Result<Value, Error> {
+        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, memo);
+        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, memo);
         let kind = &self.kind;
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
-                Ok(self.operand(input, parameters, context)?.into_owned()),
+                Ok(self.operand(input, parameters, context, memo)?.into_owned()),
             PhysicalExprKind::FromUnixTime { seconds, precision } => {
                 const MICROS_PER_SECOND: i64 = 1_000_000;
                 let seconds = operand(seconds)?;

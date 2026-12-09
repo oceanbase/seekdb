@@ -165,7 +165,7 @@ fn describe_node<'a, T, I>(
             Ok(())
         }
         PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
-        PhysicalNode::Projection { expressions: Projection::Expressions(expressions), .. } =>
+        PhysicalNode::Projection { expressions: Projection::Expressions { expressions, .. }, .. } =>
             write!(description, "Projection {expressions:?}"),
         PhysicalNode::Projection { expressions: Projection::Prefix, output, .. } =>
             write!(description, "Projection (first {} columns)", output.len()),

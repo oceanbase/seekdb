@@ -15,6 +15,8 @@
 //! Rewrite bound predicates and select access paths using logical column identities.
 
 mod rewrite;
+mod projection;
+pub(super) use projection::share_projection;
 
 mod ann;
 mod fulltext;
@@ -85,16 +87,6 @@ pub(super) fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupport
         return Err(Unsupported);
     }
     Ok(())
-}
-
-pub(super) fn shared_projection_slot(
-    expression: &bound_statement::BoundExpr, program: &scalar::PhysicalExpr,
-    previous: &[&bound_statement::BoundExpr],
-) -> Option<usize> {
-    if program.input_slot().is_some() || !program.is_row_deterministic() {
-        return None;
-    }
-    previous.iter().position(|prior| *prior == expression)
 }
 
 pub(super) fn optimize_native_table<'sql, C: TableIndexes>(

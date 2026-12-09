@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::{atomic::Ordering, Arc};
 
 use physical_plan::{
-    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, ProjectedExpr, Projection,
+    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, Projection,
     ScanAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
@@ -91,16 +91,12 @@ impl RowPipeline<'_> {
                         }
                     }
                 }
-                RowStep::Projection(Projection::Expressions(expressions), _) => {
-                    let mut values: Vec<Value> = Vec::with_capacity(expressions.len());
-                    for (index, expression) in expressions.iter().enumerate() {
-                        self.eval.check_iteration(index)?;
-                        let value = match expression {
-                            ProjectedExpr::Evaluate(program) => row.evaluate(program, self.parameters, self.eval)?,
-                            ProjectedExpr::Reuse(slot) => values.get(*slot).cloned().ok_or(scalar::Error::InvalidRow)?,
-                        };
-                        values.push(value);
-                    }
+                RowStep::Projection(Projection::Expressions { expressions, memo_slots }, _) => {
+                    let input = |slot: scalar::InputSlot| match &row {
+                        RowValues::Borrowed { get, .. } => get(slot.0),
+                        RowValues::Owned(values) => values.get(slot.0).map(Value::as_ref).ok_or(scalar::Error::MissingInput),
+                    };
+                    let values = PhysicalExpr::evaluate_projection(expressions, *memo_slots, input, self.parameters, self.eval)?;
                     row = RowValues::Owned(values);
                 }
                 RowStep::Projection(Projection::Prefix, width) => {

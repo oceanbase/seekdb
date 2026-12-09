@@ -1,0 +1,135 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Arc;
+
+use physical_plan::Projection;
+use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
+use row_data::Value;
+use sql_types::{DecimalType, IntegerType, SqlType, TextType};
+
+/// Each child was already interned using its own operation and inputs.
+#[derive(Eq, Hash, PartialEq)]
+enum Key {
+    Input(usize),
+    Parameter(usize),
+    Null,
+    Signed(i64),
+    Unsigned(u64),
+    BinaryLiteral(Arc<[u8]>),
+    TextLiteral(Arc<[u8]>, TextType),
+    Binary(BinaryOp, usize, usize),
+    AbsoluteInteger(usize, IntegerType),
+    AbsoluteDecimal(usize, DecimalType),
+    ToUtf8Text(usize, TextType),
+    ToBinary(usize),
+    ByteLength(usize),
+    CharacterLength(usize),
+    Concat(Vec<usize>, Option<TextType>, usize),
+}
+
+impl Key {
+    fn for_node(kind: &PhysicalExprKind) -> Option<Self> {
+        use PhysicalExprKind::*;
+
+        Some(match kind {
+            Input(slot) => Self::Input(slot.0),
+            Parameter { slot, .. } => Self::Parameter(*slot),
+            Constant(Value::Null) => Self::Null,
+            Constant(Value::Signed(value)) => Self::Signed(*value),
+            Constant(Value::Unsigned(value)) => Self::Unsigned(*value),
+            Constant(Value::Binary(value)) => Self::BinaryLiteral(value.clone()),
+            Constant(Value::Text(value, text)) => Self::TextLiteral(value.clone(), *text),
+            Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
+            Absolute { input, result: SqlType::Integer(ty) } => Self::AbsoluteInteger(identity(input), *ty),
+            Absolute { input, result: SqlType::Decimal(ty) } => Self::AbsoluteDecimal(identity(input), *ty),
+            ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),
+            ToBinary(input) => Self::ToBinary(identity(input)),
+            ByteLength(input) => Self::ByteLength(identity(input)),
+            CharacterLength(input) => Self::CharacterLength(identity(input)),
+            Concat { inputs, text_type, max_bytes } =>
+                Self::Concat(inputs.iter().map(identity).collect(), *text_type, *max_bytes),
+            _ => return None,
+        })
+    }
+}
+
+fn identity(expression: &Arc<PhysicalExpr>) -> usize {
+    Arc::as_ptr(expression) as usize
+}
+
+#[derive(Default)]
+struct Sharing {
+    interned: HashMap<Key, Arc<PhysicalExpr>>,
+    slots: HashMap<usize, usize>,
+}
+
+impl Sharing {
+    fn intern(&mut self, expression: Arc<PhysicalExpr>) -> Result<(Arc<PhysicalExpr>, bool), Error> {
+        let mut eligible = true;
+        let kind = expression.kind().clone().try_map_children(|child| {
+            let (child, shared) = self.intern(child)?;
+            eligible &= shared;
+            Ok::<_, Error>(child)
+        })?;
+        let Some(key) = eligible.then(|| Key::for_node(&kind)).flatten() else {
+            return Ok((PhysicalExpr::try_new(kind)?, false));
+        };
+        let computed = !matches!(kind, PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_));
+        let expression = match self.interned.entry(key) {
+            Entry::Occupied(entry) => {
+                let existing = entry.get();
+                if computed {
+                    let next_slot = self.slots.len();
+                    self.slots.entry(identity(existing)).or_insert(next_slot);
+                }
+                existing.clone()
+            }
+            Entry::Vacant(entry) => entry.insert(PhysicalExpr::try_new(kind)?).clone(),
+        };
+        Ok((expression, true))
+    }
+
+    fn materialize(
+        &self, expression: &Arc<PhysicalExpr>, emitted: &mut HashMap<usize, Arc<PhysicalExpr>>,
+    ) -> Result<Arc<PhysicalExpr>, Error> {
+        let key = identity(expression);
+        if let Some(existing) = emitted.get(&key) {
+            return Ok(existing.clone());
+        }
+        let kind = expression.kind().clone().try_map_children(|child| self.materialize(&child, emitted))?;
+        let expression = PhysicalExpr::with_projection_slot(kind, self.slots.get(&key).copied())?;
+        emitted.insert(key, expression.clone());
+        Ok(expression)
+    }
+}
+
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>) -> Result<Projection, Error> {
+    if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
+        return Ok(Projection::Prefix);
+    }
+    let mut sharing = Sharing::default();
+    let expressions = expressions.into_iter().map(|expr| sharing.intern(expr).map(|(expr, _)| expr))
+        .collect::<Result<Vec<_>, _>>()?;
+    let memo_slots = sharing.slots.len();
+    if memo_slots == 0 {
+        return Ok(Projection::Expressions { expressions, memo_slots });
+    }
+    let mut emitted = HashMap::new();
+    let expressions = expressions.iter().map(|expr| sharing.materialize(expr, &mut emitted))
+        .collect::<Result<_, _>>()?;
+    Ok(Projection::Expressions { expressions, memo_slots })
+}

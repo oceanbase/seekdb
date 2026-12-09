@@ -66,7 +66,7 @@ pub enum DecimalDisplay {
     FixedScale(u8),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct DecimalType {
     precision: u8,
     scale: u8,

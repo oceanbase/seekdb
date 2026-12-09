@@ -20,12 +20,12 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use physical_plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, ProjectedExpr, Projection, SortKey,
+    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate, WindowFunction};
-use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy, shared_projection_slot};
+use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy, share_projection};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
 
@@ -208,7 +208,7 @@ fn project_query<'sql, T, I>(
             };
             let slot = scalar::InputSlot(slots.len());
             group_keys.push(SortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
-            slots.push(ProjectedExpr::Evaluate(lowering.expression(expression)?));
+            slots.push(lowering.expression(expression)?);
             slot_expressions.push(expression);
             columns.push(output_column(expression)?);
         }
@@ -227,7 +227,7 @@ fn project_query<'sql, T, I>(
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
                 columns.push(ColumnDesc { ty: SqlType::Null, nullable: true });
-                slots.push(ProjectedExpr::Evaluate(scalar::PhysicalExpr::constant(row_data::Value::Null)));
+                slots.push(scalar::PhysicalExpr::constant(row_data::Value::Null));
                 slot_expressions.push(&item.expression);
                 continue;
             }
@@ -268,10 +268,7 @@ fn project_query<'sql, T, I>(
         } else {
             lowering.expression(expression)?
         };
-        slots.push(match shared_projection_slot(expression, &slot, &slot_expressions) {
-            Some(previous) => ProjectedExpr::Reuse(previous),
-            None => ProjectedExpr::Evaluate(slot),
-        });
+        slots.push(slot);
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
@@ -295,10 +292,7 @@ fn project_query<'sql, T, I>(
                 let slot = slots.len();
                 let expression = &order.expression;
                 let program = lowering.expression(expression)?;
-                slots.push(match shared_projection_slot(expression, &program, &slot_expressions) {
-                    Some(previous) => ProjectedExpr::Reuse(previous),
-                    None => ProjectedExpr::Evaluate(program),
-                });
+                slots.push(program);
                 slot_expressions.push(expression);
                 columns.push(output_column(&order.expression)?);
                 has_hidden_columns = true;
@@ -325,7 +319,7 @@ fn project_query<'sql, T, I>(
                 slot
             } else {
                 let slot = slots.len();
-                slots.push(ProjectedExpr::Evaluate(lowering.expression(expression)?));
+                slots.push(lowering.expression(expression)?);
                 columns.push(output_column(expression)?);
                 slot
             };
@@ -346,13 +340,7 @@ fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = if slots.iter().enumerate().all(|(index, expr)| {
-        matches!(expr, ProjectedExpr::Evaluate(expr) if expr.input_slot() == Some(scalar::InputSlot(index)))
-    }) {
-        Projection::Prefix
-    } else {
-        Projection::Expressions(slots)
-    };
+    let projection = share_projection(slots)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
