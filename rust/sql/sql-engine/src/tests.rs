@@ -247,7 +247,7 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
         assert!(matches!(prepare_select(b"test", query, false, || Ok(LocalCatalog)),
             Err(StatementError::Catalog(StorageError::AccessDenied))));
     }
-    let sql = b"WITH protected AS (SELECT 7 AS id) SELECT id FROM protected";
+    let sql = b"WITH unused AS (SELECT 9 AS id), protected AS (SELECT 7 AS id) SELECT id FROM protected";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, Default::default()).unwrap_or_else(|_| panic!("invalid test SQL"));
     let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("classification failed")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("CTE binding failed"));

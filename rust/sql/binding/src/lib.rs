@@ -384,6 +384,11 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
     let Some(mut bound) = bind_query(node, source, context, catalog)? else { return Ok(None) };
+    if node.with_clause().is_recursive()
+        && matches!(bound.relations.as_slice(), [BoundRelation::CommonTable { .. }])
+    {
+        return Ok(None);
+    }
     for column in &mut bound.projection {
         type_rules::bind_projection_parameter(&mut column.expression);
     }

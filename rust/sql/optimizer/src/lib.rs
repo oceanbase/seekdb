@@ -72,7 +72,7 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
     } else {
         source(&mut query)?
     };
-    if !query.common_tables.is_empty() {
+    if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
     }
     if !query.filter.is_empty() {
