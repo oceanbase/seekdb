@@ -479,6 +479,26 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn row_number_uses_window_order_and_retains_partition_state() {
+    let sql = b"SELECT id, ROW_NUMBER() OVER (PARTITION BY id % 2 ORDER BY id DESC) AS n \
+        FROM sample WHERE id BETWEEN 1 AND 4 ORDER BY id";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    assert!(!plan.columns()[1].descriptor.nullable);
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(id), Value::Unsigned(number)]]);
+        }
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn scalar_subquery_enforces_cardinality_when_pulled() {
     let run = |sql: &[u8], nullable: bool| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

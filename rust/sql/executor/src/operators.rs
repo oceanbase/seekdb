@@ -18,7 +18,7 @@ use std::vec::IntoIter;
 
 use physical_plan::{AggregateExpr, SortKey};
 use row_data::{NullOrder, Value, ValueRef};
-use scalar::{Decimal, Error};
+use scalar::{Decimal, Error, InputSlot};
 
 use crate::BatchSource;
 
@@ -190,6 +190,44 @@ pub(super) struct Aggregate<'a, S: BatchSource> {
     check: Check<'a, S::Error>,
     pending: IntoIter<Row>,
     current: Option<Group>,
+}
+
+pub(super) struct RowNumber<'a, S> {
+    input: S,
+    partition: &'a [SortKey],
+    output: InputSlot,
+    previous: Option<Row>,
+    number: u64,
+}
+
+impl<'a, S> RowNumber<'a, S> {
+    pub(super) fn new(input: S, partition: &'a [SortKey], output: InputSlot) -> Self {
+        Self { input, partition, output, previous: None, number: 0 }
+    }
+}
+
+impl<S: BatchSource<Row = Row>> BatchSource for RowNumber<'_, S> where S::Error: From<Error> {
+    type Row = Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
+        let Some(mut rows) = self.input.next_batch(max_rows)? else { return Ok(None) };
+        for row in &mut rows {
+            if !self.partition.is_empty() {
+                let same_partition = match &self.previous {
+                    Some(previous) => compare(previous, row, self.partition)? == Ordering::Equal,
+                    None => false,
+                };
+                if !same_partition {
+                    self.previous = Some(row.clone());
+                    self.number = 0;
+                }
+            }
+            self.number = self.number.checked_add(1).ok_or(Error::IntegerDomainOutOfRange)?;
+            *row.get_mut(self.output.0).ok_or(Error::InvalidRow)? = Value::Unsigned(self.number);
+        }
+        Ok(Some(rows))
+    }
 }
 
 impl<'a, S: BatchSource> Aggregate<'a, S> {

@@ -25,7 +25,7 @@ use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{Cursor, IndexReader, PartitionReader, ReadControl, ReadInterruption, ScanBounds, StatementReader};
-use crate::operators::{Aggregate, Distinct, Sort};
+use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
 use scalar::{EvalContext, PhysicalExpr};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
@@ -312,6 +312,11 @@ fn instantiate<R: StatementReader>(
             PhysicalNode::Aggregate { input, keys, expressions } => {
                 return instantiate(input, parameters, reader, control, eval, &mut |child| {
                     pipeline.batches(&mut Aggregate::new(child, keys, expressions, &check), run)
+                });
+            }
+            PhysicalNode::RowNumber { input, partition, output } => {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
+                    pipeline.batches(&mut RowNumber::new(child, partition, *output), run)
                 });
             }
             PhysicalNode::Limit { input, count: 0 } => {

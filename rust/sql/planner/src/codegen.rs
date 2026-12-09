@@ -24,7 +24,7 @@ use physical_plan::{
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate};
+use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate, WindowFunction};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy, shared_projection_slot};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
@@ -198,6 +198,7 @@ fn project_query<'sql, T, I>(
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
     let mut aggregates = Vec::new();
+    let mut window = None;
     let mut group_keys = Vec::new();
     if let Some(grouping) = &query.grouping {
         for key in &grouping.keys {
@@ -216,6 +217,20 @@ fn project_query<'sql, T, I>(
         let descriptor = output_column(&item.expression)?;
         output.push(descriptor);
         let expression = match &item.expression {
+            BoundExpr::Window(expression) => {
+                if window.is_some() || expression.function != WindowFunction::RowNumber
+                    || !expression.arguments.is_empty() || expression.frame_written
+                    || expression.distinct || expression.ignore_nulls
+                {
+                    return Err(LoweringError::Unsupported);
+                }
+                window = Some((scalar::InputSlot(slots.len()), &expression.specification));
+                // The window operator fills this output slot after sorting.
+                columns.push(ColumnDesc { ty: SqlType::Null, nullable: true });
+                slots.push(ProjectedExpr::Evaluate(scalar::PhysicalExpr::constant(row_data::Value::Null)));
+                slot_expressions.push(&item.expression);
+                continue;
+            }
             BoundExpr::Aggregate(aggregate) => {
                 if aggregate.distinct || !aggregate.order.is_empty() {
                     return Err(LoweringError::Unsupported);
@@ -259,7 +274,7 @@ fn project_query<'sql, T, I>(
         });
         slot_expressions.push(expression);
     }
-    if !aggregates.is_empty() && aggregates.len() != output.len() {
+    if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
         return Err(LoweringError::Unsupported);
     }
     let mut has_hidden_columns = false;
@@ -300,6 +315,33 @@ fn project_query<'sql, T, I>(
         }
         ordering = Some(keys);
     }
+    let window_plan = if let Some((output, spec)) = window {
+        if query.approximate.is_some() || !group_keys.is_empty() {
+            return Err(LoweringError::Unsupported);
+        }
+        let columns_before = slots.len();
+        let mut compile_key = |expression: &BoundExpr, descending, nulls_first| {
+            let slot = if let Some(slot) = slot_expressions.iter().position(|candidate| *candidate == expression) {
+                slot
+            } else {
+                let slot = slots.len();
+                slots.push(ProjectedExpr::Evaluate(lowering.expression(expression)?));
+                columns.push(output_column(expression)?);
+                slot
+            };
+            Ok::<_, LoweringError>(SortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
+        };
+        let partition = spec.partition.iter().map(|expression| compile_key(expression, false, true))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut keys = partition.clone();
+        for order in &spec.order {
+            keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
+        }
+        has_hidden_columns |= slots.len() != columns_before;
+        Some((output, partition, keys))
+    } else {
+        None
+    };
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
@@ -321,6 +363,12 @@ fn project_query<'sql, T, I>(
             root = PhysicalNode::Sort { input: Box::new(root), keys: group_keys.clone() };
         }
         root = PhysicalNode::Aggregate { input: Box::new(root), keys: group_keys, expressions: aggregates };
+    }
+    if let Some((output, partition, keys)) = window_plan {
+        if !keys.is_empty() {
+            root = PhysicalNode::Sort { input: Box::new(root), keys };
+        }
+        root = PhysicalNode::RowNumber { input: Box::new(root), partition, output };
     }
     if let Some(keys) = ordering {
         let distinct_keys = query.options.distinct.then(|| keys.clone());

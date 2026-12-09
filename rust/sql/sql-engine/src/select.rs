@@ -169,6 +169,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
+        PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
         PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;

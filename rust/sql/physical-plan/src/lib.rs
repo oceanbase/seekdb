@@ -113,6 +113,7 @@ pub enum PhysicalNode<T, I> {
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
+    RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
     Limit { input: Box<Self>, count: u64 },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
@@ -122,7 +123,8 @@ impl<T, I> PhysicalNode<T, I> {
         match self {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
-            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input } => Some(input),
+            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
+            | Self::RowNumber { input, .. } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }
     }
