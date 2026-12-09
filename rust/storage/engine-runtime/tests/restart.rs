@@ -397,21 +397,28 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
         let build = scope.spawn(|| {
             let mut base_paused = false;
             let mut catchup_paused = false;
-            instance.create_index("events", old.revision, b"idx", 16, move |key, value| {
-                if key == b"b" && value == b"removed" && !base_paused {
-                    base_paused = true;
-                    started.send("base").unwrap();
-                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                if key == b"a" && value == b"changed" && !catchup_paused {
-                    catchup_paused = true;
-                    started.send("catchup").unwrap();
-                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                let mut index = value.to_vec();
-                index.extend_from_slice(key);
-                Ok(Some(index))
-            })
+            instance.create_index(
+                "events",
+                old.revision,
+                b"idx",
+                16,
+                false,
+                move |key, value| {
+                    if key == b"b" && value == b"removed" && !base_paused {
+                        base_paused = true;
+                        started.send("base").unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    if key == b"a" && value == b"changed" && !catchup_paused {
+                        catchup_paused = true;
+                        started.send("catchup").unwrap();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    let mut index = value.to_vec();
+                    index.extend_from_slice(key);
+                    Ok(Some(index))
+                },
+            )
         });
         assert_eq!(
             in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -480,7 +487,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         let current = engine.snapshot(None).unwrap();
         let table = instance.find_table(&current, "events").unwrap().unwrap();
         instance
-            .create_index("events", table.revision, b"by_value", 2, |key, _| {
+            .create_index("events", table.revision, b"by_value", 2, false, |key, _| {
                 Ok(Some(key.to_vec()))
             })
             .unwrap();
@@ -548,4 +555,77 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         instance.tablets().pin(retired),
         Err(tablet_storage::Error::UnregisteredTablet(id)) if id == retired
     ));
+}
+
+#[test]
+fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let directory = tempfile::tempdir().unwrap();
+    {
+        let instance = Instance::open(directory.path()).unwrap();
+        let engine = instance.engine();
+        let base = instance.create_table("events", b"schema").unwrap();
+        insert(&instance, base, b"a", b"original", true);
+        insert(&instance, base, b"z", b"moved", true);
+        let snapshot = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        let (entered, wait_for_build) = mpsc::channel();
+        let (finished, wait_for_write) = mpsc::channel();
+
+        thread::scope(|scope| {
+            let build = scope.spawn(|| {
+                let mut paused = false;
+                instance.create_index(
+                    "events",
+                    table.revision,
+                    b"unique_value",
+                    2,
+                    true,
+                    move |_, value| {
+                        if !paused {
+                            paused = true;
+                            entered.send(()).unwrap();
+                            wait_for_write.recv_timeout(Duration::from_secs(5)).unwrap();
+                        }
+                        Ok(Some(value.to_vec()))
+                    },
+                )
+            });
+            wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&tx).unwrap();
+            engine
+                .write_statement_batch(
+                    &tx,
+                    &statement,
+                    table.write_target(),
+                    &[
+                        Mutation::update(b"a", b"moved", b"original"),
+                        Mutation::update(b"z", b"other", b"moved"),
+                    ],
+                )
+                .unwrap();
+            engine.end_statement(&tx, &statement, false).unwrap();
+            engine.commit(&tx).unwrap();
+            finished.send(()).unwrap();
+            build.join().unwrap().unwrap();
+        });
+    }
+
+    let instance = Instance::open(directory.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    let [index] = table.indexes.as_slice() else {
+        panic!("expected the committed unique index");
+    };
+    assert!(index.unique);
+    let read = instance
+        .tablets()
+        .pin_read(index.tablet, &snapshot)
+        .unwrap();
+    let rows = read.get_many(&[b"original", b"moved", b"other"]).unwrap();
+    assert!(rows[0].is_none());
+    assert_eq!(&*rows[1].as_ref().unwrap().value, b"a");
+    assert_eq!(&*rows[2].as_ref().unwrap().value, b"z");
 }

@@ -217,6 +217,9 @@ fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Op
 fn bind_create_index(
     session: &Session, index: sql_engine::CreateIndex<'_>, sql: &[u8],
 ) -> Result<Option<CreatePlan>, QueryError> {
+    if index.unique {
+        return Err(QueryError::Unsupported);
+    }
     let key_name = &index.column;
     let mut catalog = session.catalog()?;
     let base = catalog.resolve(index.database, index.table, Access::Index)?;

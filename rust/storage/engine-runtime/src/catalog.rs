@@ -20,14 +20,14 @@ use std::{
 
 use tablet_storage::TabletStore;
 use transaction::{
-    CommitProgress, EffectKind, Isolation, Mutation, ScanRange, Snapshot, StorageEffect, TabletId,
-    Transaction,
+    BaseRow, CommitProgress, EffectKind, InsertBase, Isolation, Mutation, ScanRange, Snapshot,
+    Statement, StorageEffect, TabletId, Transaction,
 };
 
 use crate::{Error, Instance};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
-const TABLE_FORMAT: &[u8; 4] = b"STB2";
+const TABLE_FORMAT: &[u8; 4] = b"STB3";
 
 pub struct Table {
     pub tablet: TabletId,
@@ -41,6 +41,7 @@ pub struct Index {
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
+    pub unique: bool,
 }
 
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
@@ -52,6 +53,7 @@ enum Change<'a> {
         expected: NonZeroU64,
         name: &'a [u8],
         column: u64,
+        unique: bool,
         key: &'a mut IndexKey<'a>,
     },
     DropIndex(&'a [u8]),
@@ -71,6 +73,7 @@ impl Table {
         for index in &self.indexes {
             value.extend_from_slice(&index.tablet.0.to_le_bytes());
             value.extend_from_slice(&index.column.to_le_bytes());
+            value.push(u8::from(index.unique));
             value.extend_from_slice(&(index.name.len() as u32).to_le_bytes());
             value.extend_from_slice(&index.name);
         }
@@ -91,6 +94,11 @@ impl Table {
         for _ in 0..u32::from_le_bytes(*count) {
             let (tablet, tail) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
             let (column, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let (unique, tail) = match tail.split_first() {
+                Some((0, tail)) => (false, tail),
+                Some((1, tail)) => (true, tail),
+                _ => return Err(Error::InvalidCatalog),
+            };
             let (len, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
             let (name, tail) = tail
                 .split_at_checked(u32::from_le_bytes(*len) as usize)
@@ -99,6 +107,7 @@ impl Table {
                 tablet: decode_tablet(tablet)?,
                 column: u64::from_le_bytes(*column),
                 name: name.to_vec(),
+                unique,
             });
             rest = tail;
         }
@@ -169,6 +178,7 @@ impl Instance {
         expected: NonZeroU64,
         name: &[u8],
         column: u64,
+        unique: bool,
         mut key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
     ) -> Result<(), Error> {
         if name.is_empty() || name.len() > u32::MAX as usize {
@@ -180,6 +190,7 @@ impl Instance {
                 expected,
                 name,
                 column,
+                unique,
                 key: &mut key,
             },
         )
@@ -212,12 +223,44 @@ impl Instance {
         Ok(tablet)
     }
 
+    fn insert_backfill_key(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        index: &Index,
+        key: &[u8],
+        primary: &[u8],
+    ) -> Result<(), Error> {
+        if index.unique {
+            self.engine.insert_statement_batch(
+                tx,
+                statement,
+                index.tablet,
+                &[Mutation::insert(key, primary)],
+                InsertBase {
+                    upper_version: 0,
+                    physical_after: 0,
+                    physical_through: 0,
+                    rows: &[BaseRow::Absent],
+                },
+            )
+        } else {
+            self.engine.write_statement_batch(
+                tx,
+                statement,
+                index.tablet,
+                &[Mutation::put(key, primary)],
+            )
+        }
+        .map_err(Error::Transaction)
+    }
+
     fn backfill_index(
         &self,
         tx: &Transaction,
         table: TabletId,
         revision: NonZeroU64,
-        index: TabletId,
+        index: &Index,
         project: &mut IndexKey<'_>,
     ) -> Result<(), Error> {
         let initial = self.engine.snapshot(None).map_err(Error::Transaction)?;
@@ -241,14 +284,7 @@ impl Instance {
             for row in rows {
                 let (primary, row) = row.map_err(Error::Tablet)?;
                 if let Some(key) = project(&primary, &row.value)? {
-                    self.engine
-                        .write_statement_batch(
-                            tx,
-                            &statement,
-                            index,
-                            &[Mutation::put(&key, &primary)],
-                        )
-                        .map_err(Error::Transaction)?;
+                    self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
                 }
             }
             Ok(())
@@ -284,7 +320,7 @@ impl Instance {
         &self,
         tx: &Transaction,
         table: TabletId,
-        index: TabletId,
+        index: &Index,
         earlier: &Snapshot,
         later: &Snapshot,
         project: &mut IndexKey<'_>,
@@ -306,6 +342,7 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let result: Result<(), Error> = (|| {
             let mut previous = None;
+            let mut unique_insertions = Vec::new();
             for change in changes {
                 let primary = change.map_err(Error::Transaction)?.key;
                 if previous.as_ref() == Some(&primary) {
@@ -328,23 +365,24 @@ impl Instance {
                             .write_statement_batch(
                                 tx,
                                 &statement,
-                                index,
+                                index.tablet,
                                 &[Mutation::delete_row(key, Some(key), &primary)],
                             )
                             .map_err(Error::Transaction)?;
                     }
-                    if let Some(key) = &new {
-                        self.engine
-                            .write_statement_batch(
-                                tx,
-                                &statement,
-                                index,
-                                &[Mutation::put(key, &primary)],
-                            )
-                            .map_err(Error::Transaction)?;
+                    if let Some(key) = new {
+                        if index.unique {
+                            unique_insertions.push((key, primary.clone()));
+                        } else {
+                            self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
+                        }
                     }
                 }
                 previous = Some(primary);
+            }
+            // A value may move to a different primary key within this WAL window.
+            for (key, primary) in unique_insertions {
+                self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
             }
             Ok(())
         })();
@@ -449,6 +487,7 @@ impl Instance {
                         expected,
                         name,
                         column,
+                        unique,
                         key,
                     },
                     Some(table),
@@ -464,14 +503,15 @@ impl Instance {
                         return Err(Error::IndexExists);
                     }
                     let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
-                    let index = self.stage_create_tablet(&tx)?;
-                    self.backfill_index(&tx, table.tablet, revision, index, key)?;
-                    let mut indexes = table.indexes.clone();
-                    indexes.push(Index {
-                        tablet: index,
+                    let index = Index {
+                        tablet: self.stage_create_tablet(&tx)?,
                         column,
                         name: name.to_vec(),
-                    });
+                        unique,
+                    };
+                    self.backfill_index(&tx, table.tablet, revision, &index, key)?;
+                    let mut indexes = table.indexes.clone();
+                    indexes.push(index);
                     (
                         Some(Table {
                             tablet: table.tablet,

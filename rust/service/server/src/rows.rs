@@ -140,19 +140,21 @@ impl Table {
     pub(crate) fn backfill_key(
         &self,
         column: u64,
+        unique: bool,
         primary: &[u8],
         row: &[u8],
     ) -> Result<Option<Vec<u8>>, engine_runtime::Error> {
         let row = self
             .decode(row)
             .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
-        self.index_key(column, primary, row.values())
+        self.index_key(column, unique, primary, row.values())
             .map_err(|_| engine_runtime::Error::InvalidCatalog)
     }
 
     fn index_key(
         &self,
         column: u64,
+        unique: bool,
         primary: &[u8],
         row: &[Value],
     ) -> Result<Option<Vec<u8>>, QueryError> {
@@ -166,7 +168,9 @@ impl Table {
             Some(Value::Signed(value)) => {
                 let mut encoded = Vec::with_capacity(16);
                 encoded.extend_from_slice(&key(*value));
-                encoded.extend_from_slice(primary);
+                if !unique {
+                    encoded.extend_from_slice(primary);
+                }
                 Ok(Some(encoded))
             }
             _ => Err(QueryError::InvalidRow),
@@ -555,14 +559,12 @@ impl StatementReader for Access<'_> {
             .iter()
             .find(|(id, _)| id == index)
             .ok_or(QueryError::InvalidRow)?;
-        let mut lower = [0_u8; 16];
         let mut upper = [u8::MAX; 16];
         let prefix = key(*value);
-        lower[..8].copy_from_slice(&prefix);
         upper[..8].copy_from_slice(&prefix);
         let rows = index
             .scan(ScanRange {
-                lower: Included(&lower),
+                lower: Included(&prefix),
                 upper: Included(&upper),
                 reverse: false,
                 limit: usize::MAX,
@@ -672,11 +674,11 @@ impl Writer<'_> {
         let engine = self.instance.engine();
         for index in &table.indexes {
             let old = before
-                .map(|row| table.index_key(index.column, primary, row))
+                .map(|row| table.index_key(index.column, index.unique, primary, row))
                 .transpose()?
                 .flatten();
             let new = after
-                .map(|row| table.index_key(index.column, primary, row))
+                .map(|row| table.index_key(index.column, index.unique, primary, row))
                 .transpose()?
                 .flatten();
             if old == new {
@@ -693,14 +695,27 @@ impl Writer<'_> {
                     .map_err(QueryError::Transaction)?;
             }
             if let Some(key) = &new {
-                engine
-                    .write_statement_batch(
-                        self.tx,
-                        self.statement,
-                        index.tablet,
-                        &[Mutation::put(key, primary)],
-                    )
-                    .map_err(QueryError::Transaction)?;
+                if index.unique {
+                    self.instance
+                        .tablets()
+                        .insert_batch(
+                            engine,
+                            self.tx,
+                            self.statement,
+                            index.tablet.into(),
+                            &[Mutation::insert(key, primary)],
+                        )
+                        .map_err(QueryError::tablet)?;
+                } else {
+                    engine
+                        .write_statement_batch(
+                            self.tx,
+                            self.statement,
+                            index.tablet,
+                            &[Mutation::put(key, primary)],
+                        )
+                        .map_err(QueryError::Transaction)?;
+                }
             }
         }
         Ok(())

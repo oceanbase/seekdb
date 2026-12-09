@@ -162,6 +162,55 @@ def run_index_lifecycle(binary, work):
             assert cursor.fetchall() == ()
 
 
+def run_unique_index(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "unique-index"
+    log = work / "unique-index.log"
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
+            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 10), (3, NULL), (4, NULL)")
+            ddl = "CREATE UNIQUE INDEX by_value ON events(value)"
+            expect_error(cursor, ddl, 1062)
+            cursor.execute("UPDATE events SET value=20 WHERE id=2")
+            cursor.execute(ddl)
+            expect_error(cursor, "UPDATE events SET value=10 WHERE id=2", 1062)
+            expect_error(cursor, "INSERT INTO events VALUES (5, 50), (6, 10)", 1062)
+            cursor.execute("SELECT id FROM events WHERE value=20")
+            assert cursor.fetchall() == ((2,),)
+            cursor.execute("SELECT id FROM events WHERE value=50")
+            assert cursor.fetchall() == ()
+
+        def claim(number):
+            with closing(connect(port, password)) as client, client.cursor() as cursor:
+                try:
+                    cursor.execute("INSERT INTO events VALUES (%s, 30)", (number,))
+                except pymysql.MySQLError as error:
+                    assert error.args[0] == 1062, error
+                    return None
+                return number
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = [number for number in pool.map(claim, (7, 8)) if number is not None]
+        assert len(winners) == 1
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT id FROM events WHERE value=30")
+            assert cursor.fetchall() == ((winners[0],),)
+            expect_error(cursor, "INSERT INTO events VALUES (9, 30)", 1062)
+            cursor.execute("START TRANSACTION")
+            cursor.execute("SAVEPOINT before_transfer")
+            cursor.execute("DELETE FROM events WHERE value=30")
+            cursor.execute("INSERT INTO events VALUES (9, 30)")
+            cursor.execute("ROLLBACK TO SAVEPOINT before_transfer")
+            cursor.execute("COMMIT")
+            cursor.execute("SELECT id FROM events WHERE value=30")
+            assert cursor.fetchall() == ((winners[0],),)
+            cursor.execute("DROP INDEX by_value ON events")
+            cursor.execute("INSERT INTO events VALUES (9, 30)")
+
+
 def run(binary, work, single_node):
     primary, standby = work / "primary", work / "standby"
     password = secrets.token_hex(16)
@@ -176,9 +225,9 @@ def run(binary, work, single_node):
             cursor.execute("SAVEPOINT before_insert")
             cursor.execute("INSERT INTO events VALUES (9, 90)")
             cursor.execute("ROLLBACK TO SAVEPOINT before_insert")
-            cursor.execute("INSERT INTO events VALUES (2, 20)")
+            cursor.execute("INSERT INTO events VALUES (2, 200)")
             cursor.execute("COMMIT")
-            cursor.execute("CREATE INDEX by_amount ON events(amount)")
+            cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
             cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
             literal = "X'" + payload.hex() + "'"
             for number in range(1, 21):
@@ -213,9 +262,10 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 170), (2, 20))
-            cursor.execute("SELECT id FROM events WHERE amount=20")
+            assert cursor.fetchall() == ((1, 170), (2, 200))
+            cursor.execute("SELECT id FROM events WHERE amount=200")
             assert cursor.fetchall() == ((2,),)
+            expect_error(cursor, "INSERT INTO events VALUES (7, 200)", 1062)
             cursor.execute("SELECT data FROM payloads WHERE id=20")
             assert cursor.fetchall() == ((payload,),)
             cursor.execute("INSERT INTO events VALUES (3, 30)")
@@ -230,7 +280,7 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 170), (2, 20), (3, 30))
+            assert cursor.fetchall() == ((1, 170), (2, 200), (3, 30))
 
 
 def main():
@@ -242,6 +292,7 @@ def main():
         binary = options.binary.resolve(strict=True)
         run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
+        run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native MySQL transaction modes, index lifecycle, savepoints, concurrent writes, "

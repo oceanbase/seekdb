@@ -28,6 +28,7 @@ pub struct CreateIndex<'a> {
     pub table: &'a [u8],
     pub name: &'a [u8],
     pub column: Vec<u8>,
+    pub unique: bool,
     pub if_not_exists: bool,
 }
 
@@ -36,7 +37,8 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let mut keys = index.columns();
     let key = keys.next()?;
     let key_name = key.plain_name?;
-    if index.kind != IndexKind::Normal || index.method != IndexMethod::Default || index.partition.is_some()
+    if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
+        || index.method != IndexMethod::Default || index.partition.is_some()
         || !index.hints.is_empty() || !index.options().is_empty() || index.name.database.is_some()
         || keys.len() != 0 || key.prefix.is_some() || key.explicit_direction
     {
@@ -47,6 +49,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         table: index.table.table.as_text(),
         name: index.name.table.as_text(),
         column: key_name.to_vec(),
+        unique: index.kind == IndexKind::Unique,
         if_not_exists: index.if_not_exists,
     })
 }

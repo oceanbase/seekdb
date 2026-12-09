@@ -392,7 +392,8 @@ impl<'a> Session<'a> {
                     table.revision(),
                     index.name,
                     column,
-                    |primary, row| table.backfill_key(column, primary, row),
+                    index.unique,
+                    |primary, row| table.backfill_key(column, index.unique, primary, row),
                 ) {
                     Ok(()) => Ok(()),
                     Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
