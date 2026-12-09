@@ -22,13 +22,9 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 
 ## Service dependencies
 
-`mysql-service` depends on `nio` for listening, stream transport, and readiness. MySQL packet decoding, authentication, worker coordination, and packet encoding belong to `mysql-service`.
+The standalone `server` crate accepts MySQL connections and owns the session for each connection. It uses `mysql-wire` to encode and decode packets and authenticate clients.
 
-`mysql-service` depends on `sql-session` for authenticated connections. Each SQL worker keeps its sessions. The reactor delivers requests and sends responses. The worker applies backpressure to the live statement as it encodes and streams a result.
-
-`sql-session` calls the `sql-engine` entry and supplies catalog, transaction, and storage adapters. The reader and writer implementations use the executor and physical plan contracts. Result encoding uses the incremental `row-data::RowEncoder` interface. A typed caller can use `SelectPlan::execute` directly.
-
-C++ schema code uses the binding bridge for stored expressions and generated-column dependencies. Native DDL publishes catalog changes through `table-access` and uses the storage adapter for tablet creation. The `legacy_ddl_declarations` Bazel target allows mixed C++ source files to compile while those files still contain retired DDL code. It generates a header and provides no link library. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
+The server session supplies catalog, transaction, and storage access to `sql-engine`. The Rust engine runtime owns the catalog and storage for the instance. See the [SQL pipeline history](rust-sql-pipeline.md) for the earlier C++ integration.
 
 ## Where to make a change
 
@@ -36,8 +32,8 @@ C++ schema code uses the binding bridge for stored expressions and generated-col
 - Resolve business rules in the binding code or the command that owns them. Put declaration validation shared with PL in `sql-types`.
 - Select a read or write strategy in the optimizer under `planner`. Compile that strategy into a plan in the code generator.
 - Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
-- Change MySQL framing or formatting in `mysql-service`. Change readiness and byte transport in `nio`.
-- Keep session variables, transaction handles, and prepared statement registration in `sql-session`.
+- Change the standalone MySQL connection in `server` and shared protocol encoding in `mysql-wire`.
+- Keep the connection settings and transaction handle in the server session.
 
 Introduce a crate dependency when the caller needs the dependency's public interface. Use `pub(crate)` for implementation shared inside a crate. Import plan types from their defining crate. Place a test that exercises several stages at the entry that composes them.
 

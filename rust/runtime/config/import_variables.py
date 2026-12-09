@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from generate import numeric_default, parameters, quoted
+import yaml
 
 CRATE = Path(__file__).resolve().parent
 SOURCE = CRATE.parents[2] / "src/share/system_variable/ob_system_variable_init.json"
@@ -19,6 +19,55 @@ NATIVE = {
     "transaction_read_only", "maintenance_interval_ms", "sql_mode", "time_zone",
     "ob_query_timeout", "last_insert_id", "version", "version_comment",
 }
+
+
+FIELDS = ("name", "type", "default", "range", "section", "edit_level", "description", "checker")
+
+
+def quoted(value):
+    escapes = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"}
+    return '"' + "".join(escapes.get(ch, ch if ch.isprintable()
+                                  else "\\u{%x}" % ord(ch)) for ch in value) + '"'
+
+
+def parameters(path):
+    result = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    names = set()
+    required = set(FIELDS) - {"range", "checker"}
+    for p in result:
+        if not required <= p.keys() or p.keys() - set(FIELDS):
+            raise ValueError("invalid parameter fields: " + repr(p))
+        name = p["name"]
+        if not re.fullmatch(r"[a-z_][a-z_0-9]*", name) or name in names:
+            raise ValueError("invalid or duplicate parameter: " + name)
+        names.add(name)
+        p.setdefault("range", "")
+        p.setdefault("checker", "")
+        if p["default"] == "@DEFAULT_LOG_LEVEL@":
+            p["default"] = "EDIAG"
+    return result
+
+
+def numeric_default(p):
+    kind, value = p["type"].replace("_WITH_CHECKER", ""), p["default"].lower()
+    if kind == "INT":
+        result = int(value)
+    else:
+        units = ([(unit, 1 << shift) for unit, shift in
+                  (("pb", 50), ("tb", 40), ("gb", 30), ("mb", 20), ("kb", 10),
+                   ("p", 50), ("t", 40), ("g", 30), ("m", 20), ("k", 10), ("b", 0))]
+                 if kind == "CAP" else
+                 [("us", 1), ("ms", 1000), ("s", 1000000), ("m", 60000000),
+                  ("h", 3600000000), ("d", 86400000000), ("", 1000000)])
+        for suffix, multiplier in units:
+            if value.endswith(suffix):
+                result = int(value[:-len(suffix)] if suffix else value) * multiplier
+                break
+        else:
+            raise ValueError("unsupported default: " + value)
+    if not -(1 << 63) <= result < (1 << 63):
+        raise ValueError("default overflows i64: " + value)
+    return result
 
 
 def rust_string(value):
@@ -120,7 +169,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="check that the Rust catalog is current")
     args = parser.parse_args()
     entries = json.loads(SOURCE.read_text(encoding="utf-8"))
-    instance = {entry["name"]: entry for entry in parameters(PARAMETERS, "OB_LOG_LEVEL_ERROR")}
+    instance = {entry["name"]: entry for entry in parameters(PARAMETERS)}
     shared = instance.keys() & {name.lower() for name in entries}
     if shared != {"range_optimizer_max_mem_size"}:
         raise ValueError(f"unexpected overlap between parameters and system variables: {shared}")

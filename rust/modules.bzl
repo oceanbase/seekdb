@@ -1,17 +1,5 @@
 """CXX interfaces exposed to C++ callers; Rust targets live in each crate."""
 
-load("//rust/service/mysql-service:features.bzl", "FEATURES")
-
-_CXX_TARGET_OS = {
-    "@platforms//os:linux": ['target_os="linux"'],
-    "@platforms//os:android": ['target_os="android"'],
-    "@platforms//os:emscripten": ['target_os="emscripten"'],
-    "@platforms//os:ios": ['target_os="ios"'],
-    "@platforms//os:macos": ['target_os="macos"'],
-    "@platforms//os:windows": ['target_os="windows"'],
-    "//conditions:default": ['target_os="unknown"'],
-}
-
 MODULES = {
     "transactions": {"package": "//rust/transaction/transactions", "bridge": "src/bridge.rs", "headers": ["include/transaction.h"]},
     "table-access": {
@@ -34,12 +22,6 @@ MODULES = {
         "exclude_platforms": ["emscripten"],
     },
     "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
-    "sql-nio": {
-        "package": "//rust/service/mysql-service",
-        "bridge": "src/bridge.rs",
-        "features": FEATURES,
-        "platform_cfgs": _CXX_TARGET_OS,
-    },
     "regex-engine": {"package": "//rust/libraries/regex-engine", "bridge": "src/bridge.rs"},
     "crypto": {
         "package": "//rust/libraries/crypto",

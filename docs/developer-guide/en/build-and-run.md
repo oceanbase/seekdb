@@ -34,7 +34,7 @@ The Cargo workspace manifest, lockfile, and toolchain pin live at the repository
 
 Use rust/service/server/BUILD.bazel and Cargo.toml as the entry points for the standalone server. Declare new server dependencies in both build files. The CXX header definitions in rust/modules.bzl belong to the retired C++ callers.
 
-Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and the patched standard library prepared by `init --wasm`. Cargo target dependencies select the platform's community dependencies; the shared mysql-service feature map selects native networking or Wasm memory transport for both Rust and CXX. Ordinary builds track manifest and lockfile changes without another init.
+Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and the patched standard library prepared by `init --wasm`. Cargo target dependencies select the community dependencies for each platform. Ordinary builds track manifest and lockfile changes without another init.
 
 ## Set build concurrency
 

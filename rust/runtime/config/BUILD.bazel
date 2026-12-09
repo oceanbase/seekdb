@@ -1,35 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("//bazel:cxx.bzl", "config_generate")
-
 package(default_visibility = ["//rust:__subpackages__"])
-
-
-config_generate(
-    name = "sources",
-    script = "generate.py",
-    parameters = "parameters.yaml",
-    internal_state = "internal_state.yaml",
-    default_log_level = select({
-        "//bazel:rpm_logging_enabled": "OB_LOG_LEVEL_DBA_WARN",
-        "//conditions:default": "OB_LOG_LEVEL_ERROR",
-    }),
-    rust = "generated_config.rs",
-    visibility = ["//visibility:public"],
-)
-
-rust_library(
-    name = "config_legacy",
-    crate_name = "config",
-    crate_features = ["legacy"],
-    crate_root = "src/lib.rs",
-    srcs = glob(["src/**/*.rs"]),
-    compile_data = ["generated_config.rs"],
-    rustc_env = {"CONFIG_RS": "$(execpath generated_config.rs)"},
-    edition = "2021",
-    version = "0.1.0",
-    deps = ["//rust/shared/sql-decimal:sql_decimal", "//rust/storage/kv", "@rust_crates//:libc"],
-    tags = ["no-remote"],
-)
 
 rust_library(
     name = "config",

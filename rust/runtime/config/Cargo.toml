@@ -9,10 +9,5 @@ description = "Durable instance parameter configuration for seekdb"
 name = "config"
 crate-type = ["rlib"]
 
-[features]
-legacy = ["dep:kv", "dep:libc"]
-
 [dependencies]
 sql-decimal = { workspace = true }
-kv = { workspace = true, optional = true }
-libc = { version = "0.2", optional = true }

@@ -14,13 +14,12 @@ Existing `CARGO_HOME` and `RUSTUP_HOME` settings are preserved. Without override
 
 ### Native module tests
 
-Run the XML, compression, SQL network compression, HTTP, and crypto module tests with Bazel:
+Run the XML, compression, HTTP, and crypto module tests with Bazel:
 
 ```bash
 python3 build.py test -j32 \
   //rust/libraries/xml-parser:xml_parser_test \
   //rust/libraries/compression:compression_test \
-  //rust/service/mysql-service:compression_test \
   //rust/runtime/http-client:http_client_test \
   //rust/libraries/crypto:crypto_test \
   --@rules_rust//rust/settings:extra_rustc_flags=-Cpanic=unwind \

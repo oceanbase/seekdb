@@ -19,7 +19,7 @@ package(default_visibility = ["//visibility:private"])
 
 rust_modules(
     modules = MODULES,
-    retired_modules = ["wal", "transaction", "tablet_storage", "storage_io", "file_io", "tmp_file", "fulltext", "fulltext_query", "fulltext_analysis", "fulltext_ranking", "local", "config", "path_utils", "compression", "vector_kernels", "number_parser", "json", "xml_parser", "sql_scalar", "pl_runtime", "id_allocator", "micro_block", "math", "spatial_covering", "uuid_generator", "startup_config"],
+    retired_modules = ["wal", "transaction", "tablet_storage", "storage_io", "file_io", "tmp_file", "fulltext", "fulltext_query", "fulltext_analysis", "fulltext_ranking", "local", "config", "path_utils", "compression", "vector_kernels", "number_parser", "json", "xml_parser", "sql_scalar", "pl_runtime", "id_allocator", "micro_block", "math", "spatial_covering", "uuid_generator", "startup_config", "sql_nio"],
 )
 
 filegroup(
