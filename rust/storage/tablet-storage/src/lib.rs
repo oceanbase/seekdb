@@ -774,40 +774,44 @@ impl TabletStore {
     /// Make the checkpoint recoverable through every selectable tablet root.
     /// The caller serializes this with checkpoint selection and tablet deletion.
     pub fn prepare_checkpoint(&self, checkpoint: &transaction::Checkpoint) -> Result<(), Error> {
-        if checkpoint.required_publications().is_empty() || self.recovery_roots_cover(checkpoint)? {
-            return Ok(self.tables.reclaim_superseded()?);
-        }
+        let selected = self.store.snapshot()?;
+        Self::check_checkpoint_coverage(&selected, checkpoint)?;
+        let generation = selected.generation();
+        drop(selected);
 
-        // A metadata commit advances the fallback to a root that already has
-        // the required data. An empty KV transaction does not rotate the roots.
+        // The checkpoint can replace WAL records for catalog registrations
+        // and pending backfills even when it has no evicted row dependencies.
+        // Rotate the fallback past every tablet effect visible at capture.
         const CHECKPOINT_FENCE_KEY: &[u8] = &[11];
         let mut write = self.store.begin()?;
         write.put(CHECKPOINT_FENCE_KEY, &checkpoint.replay_lsn().to_be_bytes())?;
         write.commit()?;
-        if !self.recovery_roots_cover(checkpoint)? {
-            return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
-        }
-        Ok(self.tables.reclaim_superseded()?)
+
+        let (current, fallback) = self.store.recovery_snapshots()?;
+        let fallback = fallback
+            .filter(|snapshot| snapshot.generation() >= generation)
+            .ok_or(Error::Corrupt)?;
+        Self::check_checkpoint_coverage(&current, checkpoint)?;
+        Self::check_checkpoint_coverage(&fallback, checkpoint)?;
+        self.tables.reclaim_superseded()?;
+        Ok(())
     }
 
-    fn recovery_roots_cover(&self, checkpoint: &transaction::Checkpoint) -> Result<bool, Error> {
-        let (current, fallback) = self.store.recovery_snapshots()?;
-        let covers = |snapshot: &kv::Snapshot| -> Result<bool, Error> {
-            for &required in checkpoint.required_publications() {
-                let Some(root) = snapshot.get(&prefix(0, required.tablet))? else {
-                    return Ok(false);
-                };
-                let installed = TabletRoot::decode(required.tablet, &root)?.coverage;
-                if !installed.is_some_and(|installed| installed.covers(required)) {
-                    return Ok(false);
-                }
+    fn check_checkpoint_coverage(
+        snapshot: &kv::Snapshot,
+        checkpoint: &transaction::Checkpoint,
+    ) -> Result<(), Error> {
+        for &required in checkpoint.required_publications() {
+            let installed = snapshot
+                .get(&prefix(0, required.tablet))?
+                .map(|root| TabletRoot::decode(required.tablet, &root))
+                .transpose()?
+                .and_then(|root| root.coverage);
+            if !installed.is_some_and(|installed| installed.covers(required)) {
+                return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }
-            Ok(true)
-        };
-        if !covers(&current)? {
-            return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
         }
-        fallback.as_ref().map_or(Ok(true), covers)
+        Ok(())
     }
 
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {

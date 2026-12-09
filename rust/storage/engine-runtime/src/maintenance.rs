@@ -200,11 +200,50 @@ mod tests {
             tablet
         };
 
+        tear_latest_tablet_root(directory.path());
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"value");
+    }
+
+    #[test]
+    fn checkpoint_reopens_an_empty_table_after_the_latest_tablet_root_is_torn() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            assert!(instance.engine().checkpoint().unwrap().required_publications().is_empty());
+            instance.checkpoint().unwrap();
+            tablet
+        };
+
+        tear_latest_tablet_root(directory.path());
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        assert!(reopened.find_table(&snapshot, "events").unwrap().is_some());
+        let engine = reopened.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(&tx, &statement, tablet, &[Mutation::put(b"key", b"new")])
+            .unwrap();
+        engine.end_statement(&tx, &statement, false).unwrap();
+        engine.commit(&tx).unwrap();
+        drop(statement);
+        let snapshot = engine.snapshot(None).unwrap();
+        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"new");
+    }
+
+    fn tear_latest_tablet_root(directory: &std::path::Path) {
         // Tear the newer of the two on-disk KV superblocks.
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(directory.path().join("tablet/data"))
+            .open(directory.join("tablet/data"))
             .unwrap();
         let mut generation = |offset| {
             file.seek(SeekFrom::Start(offset)).unwrap();
@@ -218,12 +257,6 @@ mod tests {
         file.write_all(&[0; 8]).unwrap();
         file.sync_all().unwrap();
         drop(file);
-
-        let reopened = Instance::open_existing(directory.path()).unwrap();
-        let snapshot = reopened.engine().snapshot(None).unwrap();
-        let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
-        let rows = reader.get_many(&[b"key"]).unwrap();
-        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"value");
     }
 
     #[test]
