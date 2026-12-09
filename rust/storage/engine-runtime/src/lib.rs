@@ -13,8 +13,10 @@
 // limitations under the License.
 
 mod catalog;
+mod maintenance;
 
 pub use catalog::Table;
+pub use maintenance::{Maintenance, MaintenanceReport};
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

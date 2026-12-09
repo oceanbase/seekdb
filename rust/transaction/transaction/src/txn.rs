@@ -2611,6 +2611,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Enumerate durable tablet retirements in ID order.
+    pub fn next_retired_tablet(&self, after: Option<TabletId>) -> Result<Option<TabletId>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let state = self.state.read().unwrap();
+        state.running()?;
+        let after = after.map_or(Unbounded, Excluded);
+        Ok(state.retired_tablets.range((after, Unbounded)).next().map(|(&tablet, _)| tablet))
+    }
+
     /// Decide whether physical GC can remove a tablet's row coverage after
     /// storage has checked that the tablet is deleted.
     pub fn can_release_tablet(&self, tablet: TabletId) -> Result<bool> {

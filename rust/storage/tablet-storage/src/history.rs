@@ -82,7 +82,6 @@ impl TabletStore {
         let mut write = self.store.begin()?;
         if write.get(&tombstone)?.is_none() {
             if !write.delete(&root_key)? {
-                write.commit()?;
                 return Ok(true);
             }
             write.put(&tombstone, &[])?;

@@ -1,0 +1,128 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
+
+use crate::{Error, Instance};
+
+const ROW_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+
+/// Progress through the applied WAL is local to one maintenance worker.
+#[derive(Default)]
+pub struct Maintenance {
+    observed_lsn: Option<u64>,
+    retired_after: Option<transaction::TabletId>,
+}
+
+#[derive(Debug)]
+pub struct MaintenanceReport {
+    pub recycled_through: u64,
+}
+
+impl Maintenance {
+    pub fn tick(
+        &mut self,
+        instance: &Instance,
+        history_floor: u64,
+    ) -> Result<Option<MaintenanceReport>, Error> {
+        match self.maintain(instance, history_floor) {
+            Err(
+                Error::Wal(wal::Error::ApplyPending)
+                | Error::Transaction(transaction::Error::EffectsPending)
+                | Error::Transaction(transaction::Error::Wal(wal::Error::ApplyPending))
+                | Error::Tablet(tablet_storage::Error::CutoffPending)
+                | Error::Tablet(tablet_storage::Error::DeadlineExpired)
+                | Error::Tablet(tablet_storage::Error::Transaction(transaction::Error::Wal(
+                    wal::Error::ApplyPending,
+                ))),
+            ) => Ok(None),
+            result => result,
+        }
+    }
+
+    fn maintain(
+        &mut self,
+        instance: &Instance,
+        history_floor: u64,
+    ) -> Result<Option<MaintenanceReport>, Error> {
+        let engine = instance.engine();
+        let tablets = instance.tablets();
+
+        let eviction = engine.tablets_for_eviction();
+        for tablet in &eviction {
+            tablets
+                .resume_reclamation(engine, *tablet, Instant::now() + Duration::from_secs(1))
+                .map_err(Error::Tablet)?;
+        }
+        let applied = instance.stream.applied_tail().map_err(Error::Wal)?;
+        if self.observed_lsn == Some(applied.curr_lsn) {
+            tablets
+                .compact_next_tablet(engine, ROW_BUDGET)
+                .map_err(Error::Tablet)?;
+            let report = if eviction.is_empty() {
+                None
+            } else {
+                Some(MaintenanceReport {
+                    recycled_through: instance.checkpoint()?,
+                })
+            };
+            self.reclaim_retired(instance)?;
+            return Ok(report);
+        }
+
+        if history_floor != 0 {
+            engine
+                .advance_history_floor(history_floor)
+                .map_err(Error::Transaction)?;
+        }
+        for tablet in engine.tablets_for_freeze(0).map_err(Error::Transaction)? {
+            tablets
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(1))
+                .result
+                .map_err(Error::Tablet)?;
+        }
+
+        // Keep the position from the start of the pass. Writes admitted while
+        // individual roots were published may still need a follow-up flush.
+        let recycled_through = instance.checkpoint()?;
+        self.observed_lsn = Some(applied.curr_lsn);
+        self.reclaim_retired(instance)?;
+        Ok(Some(MaintenanceReport { recycled_through }))
+    }
+
+    fn reclaim_retired(&mut self, instance: &Instance) -> Result<(), Error> {
+        let engine = instance.engine();
+        let tablet = engine
+            .next_retired_tablet(self.retired_after)
+            .map_err(Error::Transaction)?;
+        self.retired_after = tablet;
+        let Some(tablet) = tablet else { return Ok(()) };
+
+        let _checkpoint = instance
+            .checkpoint
+            .lock()
+            .map_err(|_| std::io::Error::other("checkpoint lock poisoned"))?;
+        if engine
+            .can_release_tablet(tablet)
+            .map_err(Error::Transaction)?
+        {
+            instance
+                .tablets()
+                .remove_retired_tablet(tablet, ROW_BUDGET)
+                .map_err(Error::Tablet)?;
+        }
+        Ok(())
+    }
+}

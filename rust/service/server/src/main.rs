@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod connection;
+mod maintenance;
 mod rows;
 mod session;
 
@@ -51,6 +52,7 @@ fn main() -> io::Result<()> {
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
     let listener = TcpListener::bind(address)?;
+    let _maintenance = maintenance::Worker::start(Arc::clone(&instance))?;
     eprintln!("listening on {}", listener.local_addr()?);
     let connections = Arc::new(AtomicUsize::new(0));
     for (id, incoming) in (1_u32..).zip(listener.incoming()) {

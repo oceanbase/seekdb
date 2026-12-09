@@ -114,3 +114,44 @@ fn write_before_exit() {
     // Simulate loss of the process without running Instance::drop.
     std::process::exit(42);
 }
+
+#[test]
+fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let tablet = instance.create_table("events", b"event schema").unwrap();
+    insert(&instance, tablet, b"k", b"v", true);
+
+    let mut maintenance = engine_runtime::Maintenance::default();
+    let pinned = instance.engine().snapshot(None).unwrap();
+    let tick = |stage: &str, maintenance: &mut engine_runtime::Maintenance| {
+        let current = instance.engine().snapshot(None).unwrap().version();
+        maintenance
+            .tick(&instance, current)
+            .unwrap_or_else(|error| panic!("{stage}: {error:?}"));
+    };
+    tick("before drop", &mut maintenance);
+    instance.drop_table("events").unwrap();
+    for _ in 0..4 {
+        tick("pinned reader", &mut maintenance);
+    }
+    let read = instance.tablets().pin_read(tablet, &pinned).unwrap();
+    assert_eq!(
+        &*read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value,
+        b"v"
+    );
+    drop(read);
+    drop(pinned);
+
+    for _ in 0..4 {
+        tick("reader released", &mut maintenance);
+    }
+    assert!(matches!(
+        instance.tablets().pin(tablet),
+        Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+    ));
+    drop(instance);
+    let reopened = Instance::open(dir.path()).unwrap();
+    let current = reopened.engine().snapshot(None).unwrap();
+    assert!(reopened.find_table(&current, "events").unwrap().is_none());
+}
