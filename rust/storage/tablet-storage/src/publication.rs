@@ -257,7 +257,7 @@ impl TabletStore {
 
     /// Reserve an unavailable index before its DDL task holds a snapshot.
     pub fn register_pending_backfill(&self, tablet: TabletId) -> Result<(), Error> {
-        self.register_root(tablet, Some(Backfill::Reserved))
+        self.register_roots(&[tablet], Some(Backfill::Reserved))
     }
 
     /// Apply one durable backfill effect. Pending versions stay hidden behind
@@ -334,13 +334,7 @@ impl TabletStore {
         mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::CommittedRows>,
     ) -> Result<(), Error> {
         let group = backfill_log::decode_finish(payload, commit_version, commit_lsn)?;
-        let mut selected = [false; 64];
-        for (attempt, _) in &group {
-            selected[attempt.tablet.0 as usize % self.publishers.len()] = true;
-        }
-        let _guards = self.publishers.iter().zip(selected).filter(|(_, selected)| *selected)
-            .map(|(publisher, _)| publisher.lock().map_err(|_| kv::Error::Poisoned))
-            .collect::<Result<Vec<_>, _>>()?;
+        let _guards = self.lock_publishers(group.iter().map(|(attempt, _)| attempt.tablet))?;
         let mut updates = Vec::with_capacity(group.len());
         for (attempt, coverage) in group {
             if let Some(staged) = self.stage_backfill_root(attempt, coverage, &mut source_rows)? {
@@ -521,10 +515,31 @@ impl TabletStore {
     }
 
     pub(crate) fn publisher(&self, tablet: TabletId) -> Result<&std::sync::Mutex<()>, Error> {
+        Ok(&self.publishers[self.publisher_index(tablet)?])
+    }
+
+    pub(crate) fn lock_publishers(
+        &self,
+        tablets: impl IntoIterator<Item = TabletId>,
+    ) -> Result<Vec<MutexGuard<'_, ()>>, Error> {
+        let mut selected = self.publishers.each_ref().map(|_| false);
+        for tablet in tablets {
+            selected[self.publisher_index(tablet)?] = true;
+        }
+        // Lock each shard once, always in shard order.
+        self.publishers
+            .iter()
+            .zip(selected)
+            .filter(|(_, selected)| *selected)
+            .map(|(publisher, _)| publisher.lock().map_err(|_| kv::Error::Poisoned.into()))
+            .collect()
+    }
+
+    fn publisher_index(&self, tablet: TabletId) -> Result<usize, Error> {
         if tablet.0 == 0 {
             return Err(Error::InvalidTablet);
         }
-        Ok(&self.publishers[tablet.0 as usize % self.publishers.len()])
+        Ok(tablet.0 as usize % self.publishers.len())
     }
 
     fn publish_locked(

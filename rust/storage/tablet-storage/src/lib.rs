@@ -672,30 +672,37 @@ impl TabletStore {
     /// Select this store as the physical owner before admitting operations.
     /// Replaying the same creation preserves any published coverage.
     pub fn register(&self, tablet: TabletId) -> Result<(), Error> {
-        self.register_root(tablet, None)
+        self.register_batch(&[tablet])
     }
 
-    fn register_root(
+    /// Publish a group of empty tablet roots together and preserve roots already installed.
+    pub fn register_batch(&self, tablets: &[TabletId]) -> Result<(), Error> {
+        self.register_roots(tablets, None)
+    }
+
+    fn register_roots(
         &self,
-        tablet: TabletId,
+        tablets: &[TabletId],
         backfill: Option<Backfill>,
     ) -> Result<(), Error> {
-        let _guard = self.lock_publisher(tablet)?;
-        let key = prefix(0, tablet);
+        let _guards = self.lock_publishers(tablets.iter().copied())?;
         let mut write = self.store.begin()?;
-        if write.get(&prefix(5, tablet))?.is_some() {
-            return Err(Error::StaleRoot);
-        }
-        match write.get(&key)? {
-            Some(root) => {
-                let root = TabletRoot::decode(tablet, &root)?;
-                if backfill.is_some() && root.backfill.is_none() {
-                    return Err(Error::StaleRoot);
-                }
+        for &tablet in tablets {
+            let key = prefix(0, tablet);
+            if write.get(&prefix(5, tablet))?.is_some() {
+                return Err(Error::StaleRoot);
             }
-            None => {
-                let root = TabletRoot { coverage: None, backfill };
-                write.put(&key, &root.encode())?;
+            match write.get(&key)? {
+                Some(root) => {
+                    let root = TabletRoot::decode(tablet, &root)?;
+                    if backfill.is_some() && root.backfill.is_none() {
+                        return Err(Error::StaleRoot);
+                    }
+                }
+                None => {
+                    let root = TabletRoot { coverage: None, backfill };
+                    write.put(&key, &root.encode())?;
+                }
             }
         }
         write.commit()?;

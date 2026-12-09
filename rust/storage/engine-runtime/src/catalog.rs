@@ -863,11 +863,11 @@ pub(crate) fn install<T: AsRef<[u8]>>(
                 if ids.is_empty() || !trailing.is_empty() {
                     return Err(Error::InvalidCatalog);
                 }
-                for id in ids {
-                    tablets
-                        .register(decode_tablet(id)?)
-                        .map_err(Error::Tablet)?;
-                }
+                let ids = ids
+                    .iter()
+                    .map(|id| decode_tablet(id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                tablets.register_batch(&ids).map_err(Error::Tablet)?;
             }
             // The transaction engine publishes retirement at the commit version.
             EffectKind::DropTablets => {
@@ -887,6 +887,54 @@ pub(crate) fn install<T: AsRef<[u8]>>(
 mod tests {
     use super::*;
     use transaction::Transaction;
+
+    #[test]
+    fn root_installation_rejects_the_whole_group_when_a_tablet_is_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Instance::open(dir.path()).unwrap();
+        let retired = instance.create_table("retired", b"schema").unwrap();
+        let first = TabletId(retired.0 + 64);
+        let engine = instance.engine();
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        engine
+            .write_statement_batch(
+                &writer,
+                &statement,
+                retired,
+                &[Mutation::put(b"a", b"one"), Mutation::put(b"b", b"two")],
+            )
+            .unwrap();
+        engine.end_statement(&writer, &statement, false).unwrap();
+        engine.commit(&writer).unwrap();
+        instance.tablets.flush(engine, retired).unwrap().unwrap();
+        instance.drop_table("retired").unwrap();
+        instance.checkpoint().unwrap();
+        assert!(!instance
+            .tablets
+            .remove_retired_tablet(retired, std::num::NonZeroUsize::MIN)
+            .unwrap());
+
+        let payload = [first, retired]
+            .into_iter()
+            .flat_map(|id| id.0.to_le_bytes())
+            .collect::<Vec<_>>();
+        let effects = [StorageEffect {
+            kind: EffectKind::CreateNativeTablets,
+            payload,
+        }];
+        assert!(matches!(
+            install(&instance.tablets, &effects),
+            Err(Error::Tablet(tablet_storage::Error::StaleRoot))
+        ));
+
+        drop(instance);
+        let instance = Instance::open_existing(dir.path()).unwrap();
+        assert!(matches!(
+            instance.tablets.pin(first),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == first
+        ));
+    }
 
     #[test]
     fn restart_installs_root_before_publishing_catalog_row() {
