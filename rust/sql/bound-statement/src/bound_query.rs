@@ -180,6 +180,8 @@ pub struct Sampling {
 
 pub struct TableIndexHints<'sql> {
     pub exclude: bool,
+    pub force: bool,
+    pub multiple: bool,
     pub names: Vec<&'sql [u8]>,
 }
 

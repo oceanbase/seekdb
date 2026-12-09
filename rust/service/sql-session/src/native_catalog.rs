@@ -223,7 +223,7 @@ pub struct Catalog<'session, S = EngineSnapshot> {
     stamp: SnapshotStamp,
 }
 
-pub struct Table {
+pub struct TableMetadata {
     database_id: u64,
     database_version: i64,
     database_name: Vec<u8>,
@@ -231,11 +231,23 @@ pub struct Table {
     table_id: u64,
     table_version: i64,
     stamp: SnapshotStamp,
+}
+
+pub struct Table {
+    metadata: TableMetadata,
     identity: SessionIdentity,
     access: Access,
 }
 
-impl Table {
+impl std::ops::Deref for Table {
+    type Target = TableMetadata;
+
+    fn deref(&self) -> &TableMetadata {
+        &self.metadata
+    }
+}
+
+impl TableMetadata {
     pub(crate) fn catalog_version(&self) -> i64 {
         self.stamp.version
     }
@@ -396,8 +408,10 @@ impl Catalog<'_, EngineSnapshot> {
         }).collect())
     }
 
-    pub(crate) fn ann_indexes(&mut self, table: &Table) -> Result<Vec<catalog_metadata::AnnIndex>, CatalogError> {
-        self.validate(table, Access::Select)?;
+    pub(crate) fn ann_indexes(&mut self, table: &TableMetadata) -> Result<Vec<catalog_metadata::AnnIndex>, CatalogError> {
+        if table.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
         let mut indexes = Vec::new();
         let code = crate::native_bridge::ffi::native_ann_indexes(
             table.id(), table.version(), table.catalog_version(), &mut indexes,
@@ -549,6 +563,13 @@ impl<S: SnapshotSource> Catalog<'_, S> {
     pub fn resolve(
         &mut self, database: Option<&[u8]>, table: &[u8], access: Access,
     ) -> Result<Table, CatalogError> {
+        let table = self.lookup_table(database, table)?;
+        self.authorize(table, access)
+    }
+
+    pub(crate) fn lookup_table(
+        &mut self, database: Option<&[u8]>, table: &[u8],
+    ) -> Result<TableMetadata, CatalogError> {
         if !valid_identifier(table) {
             return Err(CatalogError::InvalidIdentifier);
         }
@@ -563,11 +584,7 @@ impl<S: SnapshotSource> Catalog<'_, S> {
         if !table.ordinary {
             return Err(CatalogError::UnsupportedTable);
         }
-        let permission = self.permissions(&db.name, Some(&table.name))?;
-        if (permission & access.mask()) != access.mask() {
-            return Err(CatalogError::AccessDenied);
-        }
-        Ok(Table {
+        Ok(TableMetadata {
             database_id: db.id,
             database_version: db.version,
             database_name: db.name,
@@ -575,9 +592,19 @@ impl<S: SnapshotSource> Catalog<'_, S> {
             table_id: table.id,
             table_version: table.version,
             stamp: self.stamp,
-            identity: self.session.identity.clone(),
-            access,
         })
+    }
+
+    pub(crate) fn authorize(&mut self, metadata: TableMetadata, access: Access) -> Result<Table, CatalogError> {
+        if metadata.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
+        self.ensure_current()?;
+        let permission = self.permissions(&metadata.database_name, Some(&metadata.table_name))?;
+        if (permission & access.mask()) != access.mask() {
+            return Err(CatalogError::AccessDenied);
+        }
+        Ok(Table { metadata, identity: self.session.identity.clone(), access })
     }
 
     fn database(&mut self, name: Option<&[u8]>) -> Result<DatabaseDefinition, CatalogError> {

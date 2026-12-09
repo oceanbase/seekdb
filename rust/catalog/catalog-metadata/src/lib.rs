@@ -35,6 +35,7 @@ pub enum RelationLookup {
     Unsupported,
 }
 
+#[derive(Clone)]
 pub struct Table {
     pub id: u64,
     pub version: i64,

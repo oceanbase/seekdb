@@ -16,7 +16,7 @@
 
 use sql_engine::{QuerySource, ReadCatalog, ReadTable, CompiledQuery, TableReference};
 
-use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
+use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table, TableMetadata};
 use crate::native_transaction::{IndexStorage, Statement};
 use super::{columns::catalog_column, StatementError};
 
@@ -25,23 +25,20 @@ pub(crate) type Plan = CompiledQuery<Table, IndexStorage>;
 pub(crate) fn prepare(
     session: &Session, query: QuerySource<'_>, parameters: bool,
 ) -> Result<CompiledQuery<Table, IndexStorage>, StatementError> {
-    sql_engine::prepare_select(session.database_name(), query, parameters, || session.catalog().map(AuthorizedCatalog))
+    sql_engine::prepare_select(session.database_name(), query, parameters, || session.catalog().map(SelectCatalog))
 }
 
-struct AuthorizedCatalog<'a>(Catalog<'a>);
+struct SelectCatalog<'a>(Catalog<'a>);
 
-impl ReadCatalog for AuthorizedCatalog<'_> {
+impl ReadCatalog for SelectCatalog<'_> {
+    type Metadata = TableMetadata;
     type Table = Table;
     type Index = IndexStorage;
     type Error = CatalogError;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Table>, StatementError> {
-        let table = self.0.resolve(
-            source.database,
-            source.name,
-            Access::Select,
-        )?;
-        let mut physical = self.0.columns(&table)?;
+    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<TableMetadata>, StatementError> {
+        let table = self.0.lookup_table(source.database, source.name)?;
+        let mut physical = self.0.columns_at(table.id(), table.version())?;
         let ann_indexes = if physical.iter().any(|column| {
             column.visible && column.data_type == crate::native_bridge::ffi::NativeColumnType::Other
         }) {
@@ -90,6 +87,10 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
             ordinary_columns,
             fulltext_columns,
         })
+    }
+
+    fn authorize_select(&mut self, metadata: TableMetadata) -> Result<Table, CatalogError> {
+        self.0.authorize(metadata, Access::Select)
     }
 
     fn require_base_storage(&mut self, table: &Table) -> Result<(), CatalogError> {

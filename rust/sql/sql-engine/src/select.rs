@@ -18,7 +18,6 @@ pub use executor::QueryBatches;
 use bound_statement::{BoundColumnRef, BoundExpr, BoundQuery, BoundRelation, CatalogColumnId, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
-use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
 use physical_plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
@@ -27,13 +26,15 @@ use std::fmt::Write;
 
 use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
 
-/// Access to tables and indexes authorized for this statement.
+/// Schema lookup and explicit authorization against one statement catalog.
 pub trait ReadCatalog {
+    type Metadata;
     type Table;
     type Index;
     type Error;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Table>, StatementError<Self::Error>>;
+    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Metadata>, StatementError<Self::Error>>;
+    fn authorize_select(&mut self, metadata: Self::Metadata) -> Result<Self::Table, Self::Error>;
     fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn find_index<V>(
@@ -54,6 +55,16 @@ pub struct ReadTable<T> {
     pub ann_indexes: Vec<AnnIndex>,
     pub ordinary_columns: bool,
     pub fulltext_columns: bool,
+}
+
+impl<M> ReadTable<M> {
+    fn authorize<C: ReadCatalog<Metadata = M>>(self, catalog: &mut C) -> Result<ReadTable<C::Table>, C::Error> {
+        let Self { handle, database, name, columns, slots, primary_key, ann_indexes, ordinary_columns, fulltext_columns } = self;
+        Ok(ReadTable {
+            handle: catalog.authorize_select(handle)?, database, name, columns, slots, primary_key,
+            ann_indexes, ordinary_columns, fulltext_columns,
+        })
+    }
 }
 
 struct Input<T> {
@@ -223,49 +234,38 @@ pub fn prepare_select<C: ReadCatalog>(
     let (parallel, timeout_hint_us) = native_read_options(query).ok_or(StatementError::Unsupported)?;
     let context = settings.binding(database, parallel);
     let mut catalog = catalog().map_err(StatementError::Catalog)?;
+    let mut tables = Vec::new();
+    let bound = {
+        let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
+            let table = catalog.lookup_table(TableReference {
+                database: (!name.database.is_empty()).then_some(name.database), name: name.name,
+            })?;
+            let schema = table.columns.clone();
+            tables.push(table);
+            Ok(catalog_metadata::RelationLookup::Table(schema))
+        }, parameters);
+        binding::bind_native_read(node, sql, context, &snapshot)
+    };
+    // Check privilege even when binding rejected a column on a table it resolved.
+    let mut tables = tables.into_iter().map(|table| table.authorize(&mut catalog))
+        .collect::<Result<Vec<_>, _>>().map_err(StatementError::Catalog)?;
+    let bound = bound.map_err(|err| StatementError::binding_error(err, |error| error))?
+        .ok_or(StatementError::Unsupported)?;
+    if parallel && tables.len() != 1 { return Err(StatementError::Unsupported); }
     let mut inputs = Vec::new();
-    let mut index_hints = &[][..];
-    match query.sources() {
-        [] if !parallel => {}
-        [source] => {
-            if let Some(join) = source.as_joined_table() {
-                if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
-                    return Err(StatementError::Unsupported);
-                }
-                for node in [join.left, join.right] {
-                    let source = node.as_named_query_table().filter(|s| s.index_hints.is_empty())
-                        .ok_or(StatementError::Unsupported)?;
-                    let input = resolve(&mut catalog, &source)?;
-                    if input.table.primary_key.is_none() || !input.table.ordinary_columns {
-                        return Err(StatementError::Unsupported);
-                    }
-                    inputs.push(input);
-                }
-            } else if let Some(source) = source.as_named_query_table() {
-                let with = node.with_clause();
-                let common_table = source.database.is_none() && with.definitions()
-                    .any(|cte| binding::table_name_matches(cte.name.as_text(), source.name.as_text(), context));
-                if common_table {
-                    if parallel || with.is_recursive() {
-                        return Err(StatementError::Unsupported);
-                    }
-                } else {
-                    index_hints = source.index_hints;
-                    inputs.push(resolve(&mut catalog, &source)?);
-                }
-            } else if parallel || source.as_derived_table().is_none() {
+    for relation in &bound.relations {
+        if let BoundRelation::Table(relation) = relation {
+            if relation.snapshot.is_some() || relation.sampling.is_some() || relation.partitions.is_some() {
                 return Err(StatementError::Unsupported);
             }
+            let index = tables.iter().position(|t| t.columns.id == relation.id)
+                .ok_or(StatementError::Unsupported)?;
+            let table = tables.remove(index);
+            let alias = relation.alias.unwrap_or(&relation.name).to_vec();
+            inputs.push(Input { table, alias });
         }
-        _ => return Err(StatementError::Unsupported),
     }
-
-    let snapshot = Snapshot::<_, C::Error>::new(inputs.iter().map(|input| {
-        let table = &input.table;
-        (table.database.as_slice(), table.name.as_slice(), &table.columns)
-    }), parameters);
-    let bound = binding::bind_native_read(node, sql, context, &snapshot)?
-        .ok_or(StatementError::Unsupported)?;
+    if !tables.is_empty() { return Err(StatementError::Unsupported); }
     let mut plan = match bound.sources.single_root() {
         Some(Source::Table(_)) if inputs.is_empty() => {
             let (alias, name) = match bound.relations.as_slice() {
@@ -280,10 +280,14 @@ pub fn prepare_select<C: ReadCatalog>(
         }
         Some(Source::Table(_)) => {
             let [input] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
-            plan_table(&mut catalog, input, index_hints, bound, parallel)
+            plan_table(&mut catalog, input, bound, parallel)
         }
         Some(Source::Join { .. }) => {
             let pair: [Input<C::Table>; 2] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
+            if parallel || bound.relations.iter().any(|r| matches!(r, BoundRelation::Table(t) if t.index_hints.is_some()))
+                || pair.iter().any(|i| i.table.primary_key.is_none() || !i.table.ordinary_columns) {
+                return Err(StatementError::Unsupported);
+            }
             for input in &pair {
                 catalog.require_base_storage(&input.table.handle).map_err(StatementError::Catalog)?;
             }
@@ -294,17 +298,6 @@ pub fn prepare_select<C: ReadCatalog>(
     }?;
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
-}
-
-fn resolve<C: ReadCatalog>(
-    catalog: &mut C, source: &NamedTable<'_>,
-) -> Result<Input<C::Table>, StatementError<C::Error>> {
-    if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
-        return Err(StatementError::Unsupported);
-    }
-    let table = catalog.resolve(source.into())?;
-    let alias = source.alias.unwrap_or(source.name).as_text().to_vec();
-    Ok(Input { table, alias })
 }
 
 struct AuthorizedIndexes<'a, C: ReadCatalog, F> {
@@ -346,23 +339,20 @@ impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_
 }
 
 fn plan_table<C: ReadCatalog>(
-    catalog: &mut C, input: Input<C::Table>, index_hints: &[Node], bound: BoundQuery<'_>, parallel: bool,
+    catalog: &mut C, input: Input<C::Table>, mut bound: BoundQuery<'_>, parallel: bool,
 ) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let Input { table, alias } = input;
-    let hint = match index_hints {
-        [] => None,
-        [hint] => Some((index_hint_kind(hint), index_hint_names(hint))),
-        _ => return Err(StatementError::Unsupported),
-    };
-    let allowed = |name: &[u8]| {
-        hint.is_none_or(|(kind, names)| {
-            let listed = names.iter().any(|candidate| name_matches(false, candidate.as_text(), name));
-            if kind == IndexHintKind::Ignore { !listed } else { listed }
-        })
-    };
+    let [BoundRelation::Table(source)] = bound.relations.as_mut_slice() else { return Err(StatementError::Unsupported) };
+    let hints = source.index_hints.take();
+    let hint = hints.as_ref();
+    if hint.is_some_and(|hint| hint.multiple) { return Err(StatementError::Unsupported); }
+    let allowed = |name: &[u8]| hint.is_none_or(|hint| {
+        let listed = hint.names.iter().any(|candidate| name_matches(false, candidate, name));
+        listed != hint.exclude
+    });
     let policy = match hint {
         None => IndexPolicy::Automatic,
-        Some((IndexHintKind::Force, _)) => IndexPolicy::ForceIndex,
+        Some(hint) if hint.force => IndexPolicy::ForceIndex,
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };

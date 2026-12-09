@@ -50,9 +50,15 @@ pub fn prepare_write<T, E>(
         query: settings.binding(&table.database, false),
         safe_updates: false,
     };
-    let snapshot = Snapshot::<_, E>::new(std::iter::once((
-        table.database.as_slice(), table.name.as_slice(), &table.catalog,
-    )), parameters);
+    let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
+        let matches = catalog_metadata::name_matches(false, &table.database, name.database)
+            && catalog_metadata::name_matches(false, &table.name, name.name);
+        Ok::<_, E>(if matches {
+            catalog_metadata::RelationLookup::Table(table.catalog.clone())
+        } else {
+            catalog_metadata::RelationLookup::Missing
+        })
+    }, parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
     let planner::LoweredWrite { operation, parameter_types } = planner::plan_write(bound, &table.columns)?;
     Ok(CompiledWrite {

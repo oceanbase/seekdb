@@ -53,11 +53,12 @@ impl From<executor::MemoryLimit> for StorageError {
 
 struct LocalCatalog;
 impl ReadCatalog for LocalCatalog {
+    type Metadata = ();
     type Table = ();
     type Index = ();
     type Error = StorageError;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, StatementError<StorageError>> {
+    fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, StatementError<StorageError>> {
         assert_eq!(source.name, b"sample");
         Ok(ReadTable {
             handle: (),
@@ -88,6 +89,8 @@ impl ReadCatalog for LocalCatalog {
             fulltext_columns: false,
         })
     }
+
+    fn authorize_select(&mut self, _: ()) -> Result<(), StorageError> { Ok(()) }
 
     fn require_base_storage(&mut self, _: &()) -> Result<(), StorageError> { Ok(()) }
 

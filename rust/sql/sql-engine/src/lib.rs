@@ -64,11 +64,17 @@ impl<E> From<planner::Unsupported> for StatementError<E> {
 
 impl<E> From<binding::BindError<E>> for StatementError<E> {
     fn from(error: binding::BindError<E>) -> Self {
+        Self::binding_error(error, Self::Catalog)
+    }
+}
+
+impl<E> StatementError<E> {
+    fn binding_error<C>(error: binding::BindError<C>, catalog: impl FnOnce(C) -> Self) -> Self {
         match error {
             binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
             binding::BindError::CollationConflict(left, right) => Self::CollationConflict(left, right),
             binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
-            binding::BindError::Catalog(error) => Self::Catalog(error),
+            binding::BindError::Catalog(error) => catalog(error),
             _ => Self::Unsupported,
         }
     }

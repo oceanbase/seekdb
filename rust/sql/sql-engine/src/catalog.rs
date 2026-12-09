@@ -12,23 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::marker::PhantomData;
+use std::cell::RefCell;
 
 use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, ProjectionTemplate};
-use catalog_metadata::{name_matches, RelationLookup, Table, TableName};
+use catalog_metadata::{RelationLookup, TableName};
 use parser::Node;
 
-pub(crate) struct Snapshot<T, E>(T, bool, PhantomData<fn() -> E>);
+pub(crate) struct Snapshot<F> {
+    lookup: RefCell<F>,
+    parameters: bool,
+}
 
-impl<T, E> Snapshot<T, E> {
-    pub(crate) fn new(tables: T, parameters: bool) -> Self {
-        Self(tables, parameters, PhantomData)
+impl<F> Snapshot<F> {
+    pub(crate) fn new(lookup: F, parameters: bool) -> Self {
+        Self { lookup: RefCell::new(lookup), parameters }
     }
 }
 
-impl<'a, T, E> CatalogSnapshot for Snapshot<T, E>
+impl<F, E> CatalogSnapshot for Snapshot<F>
 where
-    T: Iterator<Item = (&'a [u8], &'a [u8], &'a Table)> + Clone,
+    F: FnMut(&TableName<'_>) -> Result<RelationLookup, E>,
 {
     type Error = E;
 
@@ -52,24 +55,14 @@ where
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
-        names.iter().map(|name| {
-            let found = self.0.clone().find(|(database, table, _)| {
-                name_matches(false, database, name.database)
-                    && name_matches(false, table, name.name)
-            });
-            Ok(found.map_or(RelationLookup::Missing, |(_, _, table)| {
-                RelationLookup::Table(Table {
-                    id: table.id, version: table.version, has_triggers: table.has_triggers,
-                    columns: table.columns.clone(),
-                })
-            }))
-        }).collect()
+        let mut lookup = self.lookup.borrow_mut();
+        names.iter().map(&mut *lookup).collect()
     }
 }
 
-impl<T, E> ParameterFacts for Snapshot<T, E> {
+impl<F> ParameterFacts for Snapshot<F> {
     fn parameter(&self, _: usize) -> ParameterLookup {
-        if self.1 { ParameterLookup::Prepare } else { ParameterLookup::Missing }
+        if self.parameters { ParameterLookup::Prepare } else { ParameterLookup::Missing }
     }
     fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
 }
