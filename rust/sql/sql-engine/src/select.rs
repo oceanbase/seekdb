@@ -15,7 +15,7 @@
 use catalog_metadata::{name_matches, Table};
 use executor::{ReadControl, StatementReader};
 pub use executor::QueryBatches;
-use bound_statement::{BoundQuery, BoundRelation, RelationId, Source};
+use bound_statement::{BoundColumnRef, BoundExpr, BoundQuery, BoundRelation, CatalogColumnId, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
@@ -63,6 +63,9 @@ struct Input<T> {
 
 pub struct SelectColumn {
     pub descriptor: ColumnDesc,
+    pub display_length: Option<u32>,
+    pub computed: bool,
+    pub primary_key: bool,
     pub database: Vec<u8>,
     pub table: Vec<u8>,
     pub original_table: Vec<u8>,
@@ -271,7 +274,7 @@ pub fn prepare_select<C: ReadCatalog>(
                 [BoundRelation::Derived { alias, .. }] => (alias.as_ref(), alias.as_ref()),
                 _ => return Err(StatementError::Unsupported),
             };
-            let origin = (Vec::new(), alias.to_vec(), name.to_vec());
+            let origin = ColumnOrigin { database: Vec::new(), alias: alias.to_vec(), table: name.to_vec(), primary_key: None };
             make_plan(planner::plan_inline::<_, _, StatementError<C::Error>>(bound)?, |relation| {
                 (relation == Some(RelationId(0))).then_some(&origin)
             })
@@ -370,7 +373,7 @@ fn plan_table<C: ReadCatalog>(
             fulltext_columns: table.fulltext_columns, allowed,
         },
     )?;
-    let origin = (table.database, alias, table.name);
+    let origin = ColumnOrigin { database: table.database, alias, table: table.name, primary_key: table.primary_key };
     make_plan(generated, |_| Some(&origin))
 }
 
@@ -378,8 +381,14 @@ fn plan_join<C: ReadCatalog>(
     catalog: &mut C, [outer, inner]: [Input<C::Table>; 2], bound: BoundQuery<'_>,
 ) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let origins = [
-        (outer.table.database, outer.alias, outer.table.name),
-        (inner.table.database, inner.alias, inner.table.name),
+        ColumnOrigin {
+            database: outer.table.database, alias: outer.alias, table: outer.table.name,
+            primary_key: outer.table.primary_key,
+        },
+        ColumnOrigin {
+            database: inner.table.database, alias: inner.alias, table: inner.table.name,
+            primary_key: inner.table.primary_key,
+        },
     ];
     let generated = planner::plan_join(
         bound,
@@ -394,7 +403,13 @@ fn plan_join<C: ReadCatalog>(
     make_plan(generated, |relation| relation.and_then(|RelationId(id)| origins.get(id)))
 }
 
-type ColumnOrigin = (Vec<u8>, Vec<u8>, Vec<u8>);
+#[derive(Clone, Default)]
+struct ColumnOrigin {
+    database: Vec<u8>,
+    alias: Vec<u8>,
+    table: Vec<u8>,
+    primary_key: Option<u64>,
+}
 
 fn make_plan<'a, T, I, E>(
     planner::LoweredQuery { plan, layout, parameter_types, output_columns }: planner::LoweredQuery<'_, T, I>,
@@ -402,10 +417,28 @@ fn make_plan<'a, T, I, E>(
 ) -> Result<CompiledQuery<T, I>, StatementError<E>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = layout.column(slot).ok_or(StatementError::<E>::Unsupported)?;
-        let (database, table, original_table) = origin(item.source_relation()).cloned().unwrap_or_default();
+        let ColumnOrigin { database, alias, table, primary_key } =
+            origin(item.source_relation()).cloned().unwrap_or_default();
+        let catalog_id = match item.expression {
+            BoundExpr::Column(BoundColumnRef::Column(column)) => column.catalog_id(),
+            _ => None,
+        };
+        let display_length = match &item.expression {
+            BoundExpr::Predicate(_) | BoundExpr::UnixTimestamp { decimal: None, .. } => {
+                item.expression.scalar_type().and_then(|ty| u32::try_from(ty.precision).ok())
+            }
+            _ => None,
+        };
         Ok(SelectColumn {
-            descriptor: *descriptor, database, table, original_table,
-            name: item.display_name.into_owned(), original_name: item.original_name.map_or_else(Vec::new, |name| name.into_owned()),
+            descriptor: *descriptor,
+            display_length,
+            computed: !matches!(item.expression, BoundExpr::Column(_) | BoundExpr::OutputColumn { .. }),
+            primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
+            database,
+            table: alias,
+            original_table: table,
+            name: item.display_name.into_owned(),
+            original_name: item.original_name.map_or_else(Vec::new, |name| name.into_owned()),
         })
     }).collect::<Result<_, StatementError<E>>>()?;
     Ok(CompiledQuery { plan, layout, parameter_types, columns, timeout_hint_us: None })

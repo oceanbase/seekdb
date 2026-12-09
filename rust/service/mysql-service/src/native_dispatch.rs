@@ -54,6 +54,8 @@ const SERVER_STATUS_IN_TRANS: u16 = 1;
 pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
 const EOF_PACKET_MARKER: u8 = 0xfe;
 const NOT_NULL_FLAG: u16 = 1;
+const PRI_KEY_FLAG: u16 = 2;
+const PART_KEY_FLAG: u16 = 16_384;
 const UNSIGNED_FLAG: u16 = 32;
 const BINARY_FLAG: u16 = 128;
 const TIMESTAMP_FLAG: u16 = 1024;
@@ -617,11 +619,16 @@ fn text_field(column: &NativeTextColumn, charset: Option<CharacterSet>) -> NioMy
     } else if column.kind.is_utf8mb4() {
         field.charset = CHARSET_UTF8MB4_GENERAL_CI;
     }
-    if !matches!(column.kind, NativeColumnType::Varbinary | NativeColumnType::DateTimeResult | NativeColumnType::Timestamp) {
+    if !column.is_binary
+        && !matches!(column.kind, NativeColumnType::Varbinary | NativeColumnType::DateTimeResult | NativeColumnType::Timestamp)
+    {
         field.flags &= !BINARY_FLAG;
     }
     if column.is_unsigned {
         field.flags |= UNSIGNED_FLAG;
+    }
+    if column.is_primary_key {
+        field.flags |= PRI_KEY_FLAG | PART_KEY_FLAG;
     }
     if column.kind == NativeColumnType::Timestamp {
         field.flags |= TIMESTAMP_FLAG;

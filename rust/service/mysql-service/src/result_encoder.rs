@@ -167,11 +167,14 @@ pub(crate) fn wire_column(column: &SelectColumn) -> Option<NativeTextColumn> {
     Some(NativeTextColumn {
         kind: wire.kind,
         is_unsigned: wire.is_unsigned,
+        is_binary: column.computed && matches!(column.descriptor.ty, SqlType::Null | SqlType::Integer(_) | SqlType::Decimal(_)),
+        is_primary_key: column.primary_key,
         collation: wire.collation,
         decimals: wire.decimals,
         field: NativePointColumn {
             database: column.database.clone(), table: column.table.clone(), original_table: column.original_table.clone(),
-            name: column.name.clone(), original_name: column.original_name.clone(), size: wire.size, nullable: column.descriptor.nullable,
+            name: column.name.clone(), original_name: column.original_name.clone(),
+            size: column.display_length.unwrap_or(wire.size), nullable: column.descriptor.nullable,
         },
     })
 }

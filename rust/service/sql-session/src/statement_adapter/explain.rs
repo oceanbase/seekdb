@@ -40,7 +40,7 @@ pub(crate) fn explain(plan: &Plan, format: ExplainFormat, out: &mut NativeTextRe
 
 fn column(name: &[u8], size: u32, nullable: bool) -> NativeTextColumn {
     NativeTextColumn {
-        kind: NativeColumnType::Utf8mb4GeneralCi, is_unsigned: false, collation: 0, decimals: 0,
+        kind: NativeColumnType::Utf8mb4GeneralCi, is_unsigned: false, is_binary: false, is_primary_key: false, collation: 0, decimals: 0,
         field: NativePointColumn {
             database: Vec::new(), table: Vec::new(), original_table: Vec::new(),
             name: name.to_vec(), original_name: Vec::new(), size, nullable,

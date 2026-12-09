@@ -354,7 +354,7 @@ impl SessionVariables {
                     nullable: is_null,
                 },
                 kind,
-                is_unsigned: false, collation: 0, decimals: 0,
+                is_unsigned: false, is_binary: false, is_primary_key: false, collation: 0, decimals: 0,
             });
             row.cells.push(NativeTextCell {
                 bytes,

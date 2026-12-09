@@ -336,6 +336,8 @@ pub(crate) mod ffi {
         field: NativePointColumn,
         kind: NativeColumnType,
         is_unsigned: bool,
+        is_binary: bool,
+        is_primary_key: bool,
         collation: u16,
         decimals: u8,
     }
