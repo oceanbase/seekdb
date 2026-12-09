@@ -534,7 +534,7 @@ impl StatementWriter for Writer<'_> {
                 self.tx,
                 self.statement,
                 storage.table.tablet,
-                &[Mutation::delete_row(&key, None, &old)],
+                &[Mutation::delete_row(&key, Some(&key), &old)],
             )
             .map_err(QueryError::Transaction)
     }

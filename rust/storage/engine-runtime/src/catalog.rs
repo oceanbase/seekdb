@@ -69,7 +69,7 @@ impl Instance {
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
-            let (tablet, kind) = match (definition, table) {
+            let (tablet, kind) = match (definition, &table) {
                 (Some(_), Some(_)) => return Err(Error::TableExists),
                 (None, None) => return Err(Error::TableNotFound),
                 (Some(_), None) => (
@@ -101,12 +101,16 @@ impl Instance {
                     )
                     .map_err(Error::Tablet)
             } else {
+                let previous = table.as_ref().ok_or(Error::InvalidCatalog)?;
+                let mut value = id.to_vec();
+                value.extend_from_slice(&previous.definition);
+                let key = name.as_bytes();
                 self.engine
                     .write_statement_batch(
                         &tx,
                         &statement,
                         TABLET,
-                        &[Mutation::delete(name.as_bytes())],
+                        &[Mutation::delete_row(key, Some(key), &value)],
                     )
                     .map_err(Error::Transaction)
             };
