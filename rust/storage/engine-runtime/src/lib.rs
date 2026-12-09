@@ -46,6 +46,7 @@ pub enum Error {
     InvalidCatalog,
     TableExists,
     IndexExists,
+    IndexNotFound,
     TableNotFound,
     CommitUnknown(Box<Error>),
 }

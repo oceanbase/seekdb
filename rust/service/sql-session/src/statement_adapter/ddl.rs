@@ -73,6 +73,7 @@ pub(crate) fn bind<'sql>(
             Ok(Some(Plan::Drop { names, sql, if_exists }))
         }
         DdlStatement::CreateIndex(index) => bind_create_index(session, index, sql).map(|plan| plan.map(Plan::Relation)),
+        DdlStatement::DropIndex { .. } => Err(QueryError::Unsupported),
         DdlStatement::CreateDatabase { name, if_not_exists } => {
             let (name, exists) = session.catalog()?.create_database_target(name)?;
             if exists {

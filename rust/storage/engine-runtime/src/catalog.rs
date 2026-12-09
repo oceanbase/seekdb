@@ -54,6 +54,7 @@ enum Change<'a> {
         column: u64,
         key: &'a mut IndexKey<'a>,
     },
+    DropIndex(&'a [u8]),
     Revise {
         expected: NonZeroU64,
         definition: &'a [u8],
@@ -183,6 +184,12 @@ impl Instance {
             },
         )
         .map(|_| ())
+    }
+
+    /// Remove the index from the published schema and retire its tablet at the same version.
+    pub fn drop_index(&self, table: &str, name: &[u8]) -> Result<(), Error> {
+        self.change_table(table, Change::DropIndex(name))
+            .map(|_| ())
     }
 
     fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
@@ -361,9 +368,13 @@ impl Instance {
             let key = name.as_bytes();
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create(_), Some(_)) => return Err(Error::TableExists),
-                (Change::Drop | Change::Revise { .. } | Change::AddIndex { .. }, None) => {
-                    return Err(Error::TableNotFound)
-                }
+                (
+                    Change::Drop
+                    | Change::Revise { .. }
+                    | Change::AddIndex { .. }
+                    | Change::DropIndex(_),
+                    None,
+                ) => return Err(Error::TableNotFound),
                 (Change::Create(definition), None) => {
                     let tablet = self.stage_create_tablet(&tx)?;
                     (
@@ -384,6 +395,30 @@ impl Instance {
                         .stage_tablet_removal(&tx, &tablets)
                         .map_err(Error::Transaction)?;
                     (None, table.tablet)
+                }
+                (Change::DropIndex(name), Some(table)) => {
+                    let mut indexes = table.indexes.clone();
+                    let position = indexes
+                        .iter()
+                        .position(|index| index.name.eq_ignore_ascii_case(name))
+                        .ok_or(Error::IndexNotFound)?;
+                    let removed = indexes.remove(position);
+                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    self.engine
+                        .stage_write_schema(&tx, &[table.tablet], revision)
+                        .map_err(Error::Transaction)?;
+                    self.engine
+                        .stage_tablet_removal(&tx, &[removed.tablet])
+                        .map_err(Error::Transaction)?;
+                    (
+                        Some(Table {
+                            tablet: table.tablet,
+                            revision,
+                            definition: table.definition.clone(),
+                            indexes,
+                        }),
+                        table.tablet,
+                    )
                 }
                 (
                     Change::Revise {

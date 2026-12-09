@@ -67,7 +67,34 @@ def replica(binary, action, primary, standby):
                           capture_output=True, text=True, timeout=60)
 
 
-def run(binary, work):
+def run_index_lifecycle(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "index-lifecycle"
+    log = work / "index-lifecycle.log"
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
+            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20)")
+            cursor.execute("CREATE INDEX by_value ON events(value)")
+            cursor.execute("DROP INDEX BY_VALUE ON events")
+            try:
+                cursor.execute("DROP INDEX by_value ON events")
+            except pymysql.MySQLError as error:
+                assert error.args[0] == 1091, error
+            else:
+                raise AssertionError("a removed index was dropped a second time")
+            cursor.execute("UPDATE events SET value=30 WHERE id=2")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE INDEX by_value ON events(value)")
+            cursor.execute("SELECT id FROM events WHERE value=30")
+            assert cursor.fetchall() == ((2,),)
+            cursor.execute("SELECT id FROM events WHERE value=20")
+            assert cursor.fetchall() == ()
+
+
+def run(binary, work, single_node):
     primary, standby = work / "primary", work / "standby"
     password = secrets.token_hex(16)
     log = work / "server.log"
@@ -90,10 +117,11 @@ def run(binary, work):
                 cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
         wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
 
-    for action in ("seed", "catch-up"):
-        result = replica(binary, action, primary, standby)
-        assert result.returncode == 0, result.stderr
-    reject_start(binary, standby, password, "StandbyRole")
+    if not single_node:
+        for action in ("seed", "catch-up"):
+            result = replica(binary, action, primary, standby)
+            assert result.returncode == 0, result.stderr
+        reject_start(binary, standby, password, "StandbyRole")
 
     with server(binary, primary, password, log) as (_, port):
         def increment(_):
@@ -104,13 +132,17 @@ def run(binary, work):
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(increment, range(8)))
-        assert replica(binary, "switchover", primary, standby).returncode != 0
+        if not single_node:
+            assert replica(binary, "switchover", primary, standby).returncode != 0
 
-    result = replica(binary, "switchover", primary, standby)
-    assert result.returncode == 0, result.stderr
-    reject_start(binary, primary, password, "DemotedRole")
+    active = primary
+    if not single_node:
+        result = replica(binary, "switchover", primary, standby)
+        assert result.returncode == 0, result.stderr
+        reject_start(binary, primary, password, "DemotedRole")
+        active = standby
 
-    with server(binary, standby, password, log) as (_, port):
+    with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == ((1, 170), (2, 20))
@@ -121,13 +153,13 @@ def run(binary, work):
             cursor.execute("INSERT INTO events VALUES (3, 30)")
 
     with ExitStack() as sessions:
-        with server(binary, standby, password, log, stop=signal.SIGTERM) as (_, port):
+        with server(binary, active, password, log, stop=signal.SIGTERM) as (_, port):
             client = sessions.enter_context(closing(connect(port, password)))
             with client.cursor() as cursor:
                 cursor.execute("START TRANSACTION")
                 cursor.execute("INSERT INTO events VALUES (4, 40)")
 
-    with server(binary, standby, password, log) as (_, port):
+    with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == ((1, 170), (2, 20), (3, 30))
@@ -136,10 +168,14 @@ def run(binary, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--single-node", action="store_true", help="exercise recovery on a single server")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
-        run(options.binary.resolve(strict=True), Path(directory))
-    print("Native MySQL savepoints, concurrent writes, WAL recycling, switchover, and shutdown passed")
+        binary = options.binary.resolve(strict=True)
+        run_index_lifecycle(binary, Path(directory))
+        run(binary, Path(directory), options.single_node)
+    recovery = "single-node recovery" if options.single_node else "switchover"
+    print(f"Native MySQL index lifecycle, savepoints, concurrent writes, WAL recycling, {recovery}, and shutdown passed")
 
 
 if __name__ == "__main__":

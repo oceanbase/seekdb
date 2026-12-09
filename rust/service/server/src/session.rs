@@ -84,6 +84,9 @@ impl QueryError {
             Self::Storage(error) if matches!(*error, engine_runtime::Error::IndexExists) => {
                 (1061, b"42000", "Duplicate key name")
             }
+            Self::Storage(error) if matches!(*error, engine_runtime::Error::IndexNotFound) => {
+                (1091, b"42000", "Index does not exist")
+            }
             Self::Storage(error) if matches!(*error, engine_runtime::Error::TableExists) => {
                 (1050, b"42S01", "Table already exists")
             }
@@ -379,6 +382,15 @@ impl<'a> Session<'a> {
                     }
                     Err(error) => Err(QueryError::storage(error)),
                 }
+            }
+            DdlStatement::DropIndex { table, name }
+                if table.database.is_none_or(|db| db == DATABASE) =>
+            {
+                let table = std::str::from_utf8(table.name).map_err(|_| QueryError::Syntax)?;
+                self.transaction(TransactionCommand::Commit)?;
+                self.instance
+                    .drop_index(table, name)
+                    .map_err(QueryError::storage)
             }
             DdlStatement::DropTables {
                 relations,

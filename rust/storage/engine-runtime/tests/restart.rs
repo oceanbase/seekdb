@@ -467,3 +467,85 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
     assert_eq!(&*rows[3].as_ref().unwrap().value, b"c");
     assert_eq!(&*rows[4].as_ref().unwrap().value, b"d");
 }
+
+#[test]
+fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut maintenance = engine_runtime::Maintenance::default();
+    let (base, retired, old_revision) = {
+        let instance = Instance::open(directory.path()).unwrap();
+        let engine = instance.engine();
+        let base = instance.create_table("events", b"schema").unwrap();
+        insert(&instance, base, b"first", b"value", true);
+        let current = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&current, "events").unwrap().unwrap();
+        instance
+            .create_index("events", table.revision, b"by_value", 2, |key, _| {
+                Ok(Some(key.to_vec()))
+            })
+            .unwrap();
+        drop(current);
+        let pinned = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&pinned, "events").unwrap().unwrap();
+        let index = table.indexes[0].tablet;
+        maintenance.tick(&instance, pinned.version()).unwrap();
+
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        engine
+            .write_statement_batch(
+                &writer,
+                &statement,
+                table.write_target(),
+                &[Mutation::put(b"second", b"uncommitted")],
+            )
+            .unwrap();
+        engine.end_statement(&writer, &statement, false).unwrap();
+        assert!(matches!(
+            instance.drop_index("events", b"by_value"),
+            Err(engine_runtime::Error::Transaction(
+                transaction::Error::Conflict
+            ))
+        ));
+        engine.abort(&writer).unwrap();
+
+        instance.drop_index("events", b"BY_VALUE").unwrap();
+        let old_index = instance.tablets().pin_read(index, &pinned).unwrap();
+        assert!(old_index.get_many(&[b"first"]).unwrap()[0].is_some());
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        assert_eq!(
+            engine.write_statement_batch(
+                &writer,
+                &statement,
+                table.write_target(),
+                &[Mutation::put(b"stale", b"stale")],
+            ),
+            Err(transaction::Error::StaleSchema)
+        );
+        engine.end_statement(&writer, &statement, true).unwrap();
+        engine.abort(&writer).unwrap();
+        (base, index, table.revision)
+    };
+
+    let instance = Instance::open(directory.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    assert_eq!(table.tablet, base);
+    assert!(table.indexes.is_empty());
+    assert!(table.revision > old_revision);
+    assert!(instance
+        .tablets()
+        .pin_read(base, &snapshot)
+        .unwrap()
+        .get_many(&[b"first"])
+        .unwrap()[0]
+        .is_some());
+    for _ in 0..4 {
+        maintenance.tick(&instance, snapshot.version()).unwrap();
+    }
+    assert!(matches!(
+        instance.tablets().pin(retired),
+        Err(tablet_storage::Error::UnregisteredTablet(id)) if id == retired
+    ));
+}
