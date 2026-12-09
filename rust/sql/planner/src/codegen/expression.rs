@@ -239,6 +239,13 @@ impl<'a> Lowering<'a> {
                 fixed_scales: [None, None],
                 negated: *negated,
             },
+            BoundPredicate::Membership { subject, values, comparison_type, negated } => PhysicalExprKind::In {
+                input: self.expression(subject)?,
+                members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                collation: comparison_type.collation(),
+                fixed_scales: Vec::new(),
+                negated: *negated,
+            },
             BoundPredicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
                 if *negated {

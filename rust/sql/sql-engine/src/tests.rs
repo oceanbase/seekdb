@@ -300,6 +300,24 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn membership_uses_three_valued_logic_for_lists() {
+    let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL),         3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX })
+        .unwrap_or_else(|_| panic!("expected membership expressions"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected an executable membership plan"));
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
+            Value::Signed(1), Value::Null, Value::Signed(0), Value::Signed(1),
+            Value::Null, Value::Signed(1),
+        ]]));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn composed_projections_evaluate_the_child_output() {
     use physical_plan::{PhysicalNode, Projection};
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
