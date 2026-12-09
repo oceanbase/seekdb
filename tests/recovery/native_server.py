@@ -67,6 +67,79 @@ def replica(binary, action, primary, standby):
                           capture_output=True, text=True, timeout=60)
 
 
+def expect_error(cursor, sql, code):
+    try:
+        cursor.execute(sql)
+    except pymysql.MySQLError as error:
+        assert error.args[0] == code, error
+    else:
+        raise AssertionError(f"expected MySQL error {code} executing {sql}")
+
+
+def run_transaction_modes(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "transaction-modes"
+    log = work / "transaction-modes.log"
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with ExitStack() as sessions:
+            reader = sessions.enter_context(closing(connect(port, password)))
+            writer = sessions.enter_context(closing(connect(port, password)))
+            read = sessions.enter_context(reader.cursor())
+            write = sessions.enter_context(writer.cursor())
+            write.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
+            write.execute("INSERT INTO events VALUES (1, 10)")
+            select = "SELECT amount FROM events WHERE id=1"
+
+            read.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+            read.execute("START TRANSACTION")
+            read.execute(select)
+            assert read.fetchall() == ((10,),)
+            write.execute("UPDATE events SET amount=20 WHERE id=1")
+            read.execute(select)
+            assert read.fetchall() == ((10,),)
+            expect_error(read, "SET TRANSACTION READ WRITE", 1568)
+            expect_error(read, "UPDATE events SET amount=0 WHERE id=99", 1792)
+            expect_error(read, "INSERT INTO events VALUES (2, 20)", 1792)
+            read.execute("ROLLBACK")
+
+            read.execute("SET SESSION TRANSACTION READ ONLY, ISOLATION LEVEL READ COMMITTED")
+            read.execute("START TRANSACTION")
+            read.execute(select)
+            assert read.fetchall() == ((20,),)
+            write.execute("START TRANSACTION")
+            write.execute("UPDATE events SET amount=30 WHERE id=1")
+            read.execute(select)
+            assert read.fetchall() == ((20,),)
+            write.execute("COMMIT")
+            read.execute(select)
+            assert read.fetchall() == ((30,),)
+            read.execute("SET SESSION TRANSACTION READ WRITE")
+            expect_error(read, "DELETE FROM events WHERE id=99", 1792)
+            read.execute("COMMIT")
+            read.execute("INSERT INTO events VALUES (2, 20)")
+
+            read.execute("SET SESSION TRANSACTION READ ONLY")
+            read.execute("SET TRANSACTION READ WRITE")
+            read.execute("INSERT INTO events VALUES (3, 30)")
+            expect_error(read, "INSERT INTO events VALUES (4, 40)", 1792)
+            expect_error(read, "DROP TABLE events", 1792)
+            read.execute("SELECT id, amount FROM events ORDER BY id")
+            assert read.fetchall() == ((1, 30), (2, 20), (3, 30))
+
+            read.execute("SET SESSION TRANSACTION READ WRITE")
+            read.execute("SET TRANSACTION READ ONLY")
+            expect_error(read, "DELETE FROM events WHERE id=3", 1792)
+            read.execute("DELETE FROM events WHERE id=3")
+            assert read.rowcount == 1
+
+            read.execute("SET autocommit=0")
+            read.execute("SET SESSION TRANSACTION READ ONLY")
+            expect_error(read, "DELETE FROM events WHERE id=2", 1792)
+            read.execute("SET SESSION TRANSACTION READ WRITE")
+            expect_error(read, "CREATE TABLE blocked(id BIGINT PRIMARY KEY)", 1792)
+            read.execute("CREATE TABLE allowed(id BIGINT PRIMARY KEY)")
+
+
 def run_index_lifecycle(binary, work):
     password = secrets.token_hex(16)
     directory = work / "index-lifecycle"
@@ -77,12 +150,7 @@ def run_index_lifecycle(binary, work):
             cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20)")
             cursor.execute("CREATE INDEX by_value ON events(value)")
             cursor.execute("DROP INDEX BY_VALUE ON events")
-            try:
-                cursor.execute("DROP INDEX by_value ON events")
-            except pymysql.MySQLError as error:
-                assert error.args[0] == 1091, error
-            else:
-                raise AssertionError("a removed index was dropped a second time")
+            expect_error(cursor, "DROP INDEX by_value ON events", 1091)
             cursor.execute("UPDATE events SET value=30 WHERE id=2")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
@@ -172,10 +240,12 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
-    print(f"Native MySQL index lifecycle, savepoints, concurrent writes, WAL recycling, {recovery}, and shutdown passed")
+    print("Native MySQL transaction modes, index lifecycle, savepoints, concurrent writes, "
+          f"WAL recycling, {recovery}, and shutdown passed")
 
 
 if __name__ == "__main__":

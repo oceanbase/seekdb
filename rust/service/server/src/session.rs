@@ -104,6 +104,11 @@ impl QueryError {
             Self::Transaction(transaction::Error::InvalidSavepoint) => {
                 (1305, b"42000", "SAVEPOINT does not exist")
             }
+            Self::Transaction(transaction::Error::ReadOnly) => (
+                1792,
+                b"25006",
+                "Cannot execute statement in a READ ONLY transaction",
+            ),
             Self::Transaction(transaction::Error::DuplicateKey { .. }) => {
                 (1062, b"23000", "Duplicate key")
             }
@@ -133,7 +138,14 @@ pub(crate) struct Session<'a> {
     active: Option<Transaction>,
     autocommit: bool,
     isolation: Isolation,
-    next_isolation: Option<Isolation>,
+    read_only: bool,
+    next: TransactionOverrides,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TransactionOverrides {
+    isolation: Option<Isolation>,
+    read_only: Option<bool>,
 }
 
 impl<'a> Session<'a> {
@@ -143,7 +155,8 @@ impl<'a> Session<'a> {
             active: None,
             autocommit: true,
             isolation: Isolation::RepeatableRead,
-            next_isolation: None,
+            read_only: false,
+            next: TransactionOverrides::default(),
         }
     }
 
@@ -210,7 +223,9 @@ impl<'a> Session<'a> {
     }
 
     fn read(&mut self, query: sql_engine::QuerySource<'_>) -> Result<Reply, QueryError> {
-        let temporary = self.active.is_none() && self.autocommit && self.next_isolation.is_some();
+        let temporary = self.active.is_none()
+            && self.autocommit
+            && (self.next.isolation.is_some() || self.next.read_only.is_some());
         if self.active.is_none() && (!self.autocommit || temporary) {
             self.begin()?;
         }
@@ -276,6 +291,9 @@ impl<'a> Session<'a> {
                     .map_err(sql_engine::QueryError::Catalog)
             })
             .map_err(QueryError::plan)?;
+            if writer.tx.is_read_only() {
+                return Err(QueryError::Transaction(transaction::Error::ReadOnly));
+            }
             let storage = access.prepare(&plan.table)?;
             let (_, changed) = plan.execute(writer, &storage, &[])?;
             Ok(Reply::Ok(changed))
@@ -291,7 +309,8 @@ impl<'a> Session<'a> {
         let host = Host {
             instance,
             isolation: self.isolation,
-            next: std::cell::Cell::new(self.next_isolation),
+            read_only: self.read_only,
+            next: std::cell::Cell::new(self.next),
         };
         let mut run = |(tx, statement): &mut (&Transaction, transaction::Statement)| {
             let snapshot = engine
@@ -316,7 +335,7 @@ impl<'a> Session<'a> {
                 match sql_engine::run_retryable_statement(&host, &mut self.active, true, &mut run) {
                     Ok(StatementAttempt::Complete(value)) => break Ok(value),
                     Ok(StatementAttempt::Retry) => {
-                        host.next.set(self.next_isolation);
+                        host.next.set(self.next);
                         std::thread::sleep(delay);
                         delay = (delay * 2).min(Duration::from_millis(2));
                     }
@@ -326,7 +345,7 @@ impl<'a> Session<'a> {
         } else {
             sql_engine::run_statement(&host, &mut self.active, self.autocommit, run)
         };
-        self.next_isolation = host.next.get();
+        self.next = host.next.get();
         result
     }
 
@@ -344,7 +363,7 @@ impl<'a> Session<'a> {
                 Table::layout_for(columns.columns)?;
                 let name =
                     std::str::from_utf8(table.target.name).map_err(|_| QueryError::Syntax)?;
-                self.transaction(TransactionCommand::Commit)?;
+                self.begin_ddl()?;
                 match self.instance.create_table(name, source) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
@@ -353,7 +372,7 @@ impl<'a> Session<'a> {
             }
             DdlStatement::CreateIndex(index) if index.database.is_none_or(|db| db == DATABASE) => {
                 let name = std::str::from_utf8(index.table).map_err(|_| QueryError::Syntax)?;
-                self.transaction(TransactionCommand::Commit)?;
+                self.begin_ddl()?;
                 let snapshot = self
                     .instance
                     .engine()
@@ -387,7 +406,7 @@ impl<'a> Session<'a> {
                 if table.database.is_none_or(|db| db == DATABASE) =>
             {
                 let table = std::str::from_utf8(table.name).map_err(|_| QueryError::Syntax)?;
-                self.transaction(TransactionCommand::Commit)?;
+                self.begin_ddl()?;
                 self.instance
                     .drop_index(table, name)
                     .map_err(QueryError::storage)
@@ -403,7 +422,7 @@ impl<'a> Session<'a> {
                     return Err(QueryError::Unsupported);
                 }
                 let name = std::str::from_utf8(table.name).map_err(|_| QueryError::Syntax)?;
-                self.transaction(TransactionCommand::Commit)?;
+                self.begin_ddl()?;
                 match self.instance.drop_table(name) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
@@ -414,27 +433,47 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn set_transaction(&mut self, settings: TransactionSetting) -> Result<(), QueryError> {
-        if settings.access != TransactionAccess::Default {
-            return Err(QueryError::Unsupported);
+    fn begin_ddl(&mut self) -> Result<(), QueryError> {
+        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
+        self.transaction(TransactionCommand::Commit)?;
+        // Catalog DDL commits separately and uses the session access mode.
+        self.next.read_only = None;
+        if active_read_only || self.read_only {
+            return Err(QueryError::Transaction(transaction::Error::ReadOnly));
         }
+        Ok(())
+    }
+
+    fn set_transaction(&mut self, settings: TransactionSetting) -> Result<(), QueryError> {
+        let read_only = match settings.access {
+            TransactionAccess::Default => None,
+            TransactionAccess::ReadOnly => Some(true),
+            TransactionAccess::ReadWrite => Some(false),
+        };
         let isolation = match settings.isolation {
-            TransactionIsolation::ReadCommitted => Isolation::ReadCommitted,
-            TransactionIsolation::RepeatableRead => Isolation::RepeatableRead,
+            TransactionIsolation::Default => None,
+            TransactionIsolation::ReadCommitted => Some(Isolation::ReadCommitted),
+            TransactionIsolation::RepeatableRead => Some(Isolation::RepeatableRead),
             _ => return Err(QueryError::Unsupported),
         };
         match settings.scope {
             VariableScope::Session => {
-                if let Some(tx) = self.active.as_mut() {
-                    self.instance
-                        .engine()
-                        .update_idle_isolation(tx, isolation)
-                        .map_err(QueryError::Transaction)?;
+                if let Some(isolation) = isolation {
+                    if let Some(tx) = self.active.as_mut() {
+                        self.instance
+                            .engine()
+                            .update_idle_isolation(tx, isolation)
+                            .map_err(QueryError::Transaction)?;
+                    }
+                    self.isolation = isolation;
                 }
-                self.isolation = isolation;
+                if let Some(read_only) = read_only {
+                    self.read_only = read_only;
+                }
             }
             VariableScope::Default if self.active.is_none() => {
-                self.next_isolation = Some(isolation)
+                self.next.isolation = isolation.or(self.next.isolation);
+                self.next.read_only = read_only.or(self.next.read_only);
             }
             VariableScope::Default => return Err(QueryError::ActiveTransaction),
             VariableScope::Global => return Err(QueryError::Unsupported),
@@ -443,14 +482,15 @@ impl<'a> Session<'a> {
     }
 
     fn begin(&mut self) -> Result<(), QueryError> {
-        let isolation = self.next_isolation.unwrap_or(self.isolation);
+        let isolation = self.next.isolation.unwrap_or(self.isolation);
+        let read_only = self.next.read_only.unwrap_or(self.read_only);
         self.active = Some(
             self.instance
                 .engine()
-                .begin(isolation, false)
+                .begin(isolation, read_only)
                 .map_err(QueryError::Transaction)?,
         );
-        self.next_isolation = None;
+        self.next = TransactionOverrides::default();
         Ok(())
     }
 
@@ -511,7 +551,8 @@ impl Drop for Session<'_> {
 struct Host<'a> {
     instance: &'a Instance,
     isolation: Isolation,
-    next: std::cell::Cell<Option<Isolation>>,
+    read_only: bool,
+    next: std::cell::Cell<TransactionOverrides>,
 }
 
 impl sql_engine::StatementHost for Host<'_> {
@@ -520,13 +561,16 @@ impl sql_engine::StatementHost for Host<'_> {
     type Error = QueryError;
 
     fn begin(&self) -> Result<Transaction, QueryError> {
-        let isolation = self.next.get().unwrap_or(self.isolation);
+        let next = self.next.get();
         let tx = self
             .instance
             .engine()
-            .begin(isolation, false)
+            .begin(
+                next.isolation.unwrap_or(self.isolation),
+                next.read_only.unwrap_or(self.read_only),
+            )
             .map_err(QueryError::Transaction)?;
-        self.next.set(None);
+        self.next.set(TransactionOverrides::default());
         Ok(tx)
     }
 

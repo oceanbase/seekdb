@@ -272,6 +272,10 @@ impl Transaction {
     pub fn id(&self) -> TxId {
         self.id
     }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
 }
 
 const SNAPSHOT_SHARDS: usize = 16;
