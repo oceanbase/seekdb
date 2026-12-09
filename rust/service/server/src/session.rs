@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::rows::{Access, Table, Writer, DATABASE};
-use config::instance::{Config, Key, Settings};
+use config::instance::Config;
+use config::variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
@@ -145,9 +146,7 @@ pub(crate) struct Session<'a> {
     instance: &'a Instance,
     config: &'a Config,
     active: Option<Transaction>,
-    autocommit: bool,
-    isolation: Isolation,
-    read_only: bool,
+    settings: SessionSettings,
     next: TransactionOverrides,
 }
 
@@ -160,20 +159,17 @@ struct TransactionOverrides {
 impl<'a> Session<'a> {
     pub(crate) fn new(instance: &'a Instance, config: &'a Config) -> Self {
         let snapshot = config.snapshot();
-        let defaults = &snapshot.effective;
         Self {
             instance,
             config,
             active: None,
-            autocommit: defaults.autocommit,
-            isolation: transaction_isolation(defaults.isolation),
-            read_only: defaults.read_only,
+            settings: SessionSettings::inherit(&snapshot.effective),
             next: TransactionOverrides::default(),
         }
     }
 
     pub(crate) fn status(&self) -> u16 {
-        u16::from(self.autocommit) * SERVER_STATUS_AUTOCOMMIT
+        u16::from(self.autocommit()) * SERVER_STATUS_AUTOCOMMIT
             | u16::from(self.active.is_some()) * SERVER_STATUS_IN_TRANS
     }
 
@@ -206,8 +202,8 @@ impl<'a> Session<'a> {
                     Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
                         self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)
                     }
-                    Statement::Session(SessionCommand::ShowGlobalVariables { like }) => {
-                        self.show_global(like)
+                    Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
+                        self.show_variables(scope, like)
                     }
                     Statement::Session(SessionCommand::SetTransaction(settings)) => {
                         self.set_transaction(settings).map(|()| Reply::Ok(0))
@@ -234,9 +230,9 @@ impl<'a> Session<'a> {
             return settings_view::select(query, &self.config.snapshot());
         }
         let temporary = self.active.is_none()
-            && self.autocommit
+            && self.autocommit()
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
-        if self.active.is_none() && (!self.autocommit || temporary) {
+        if self.active.is_none() && (!self.autocommit() || temporary) {
             self.begin()?;
         }
         let result = (|| {
@@ -318,8 +314,8 @@ impl<'a> Session<'a> {
         let engine = instance.engine();
         let host = Host {
             instance,
-            isolation: self.isolation,
-            read_only: self.read_only,
+            isolation: self.isolation(),
+            read_only: self.read_only(),
             next: std::cell::Cell::new(self.next),
         };
         let mut run = |(tx, statement): &mut (&Transaction, transaction::Statement)| {
@@ -335,7 +331,8 @@ impl<'a> Session<'a> {
                 },
             )
         };
-        let result = if self.autocommit && self.active.is_none() {
+        let autocommit = self.autocommit();
+        let result = if autocommit && self.active.is_none() {
             let retry_until = Instant::now() + Duration::from_secs(1);
             let mut delay = Duration::from_micros(50);
             loop {
@@ -353,7 +350,7 @@ impl<'a> Session<'a> {
                 }
             }
         } else {
-            sql_engine::run_statement(&host, &mut self.active, self.autocommit, run)
+            sql_engine::run_statement(&host, &mut self.active, autocommit, run)
         };
         self.next = host.next.get();
         result
@@ -449,7 +446,7 @@ impl<'a> Session<'a> {
         self.transaction(TransactionCommand::Commit)?;
         // Catalog DDL commits separately and uses the session access mode.
         self.next.read_only = None;
-        if active_read_only || self.read_only {
+        if active_read_only || self.read_only() {
             return Err(QueryError::Transaction(transaction::Error::ReadOnly));
         }
         Ok(())
@@ -460,30 +457,38 @@ impl<'a> Session<'a> {
     }
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> Result<(), QueryError> {
-        let snapshot = self.config.snapshot();
-        let key = Key::named(variable.name).ok_or(QueryError::UnknownVariable)?;
-        let value = setting_text(variable.value)?.unwrap_or_else(|| snapshot.effective.value(key));
-        let settings = Settings::single(key, &value)
-            .map_err(|error| QueryError::Configuration(Arc::new(error)))?;
-        match key {
-            Key::Autocommit => {
-                if settings.autocommit && !self.autocommit {
-                    self.transaction(TransactionCommand::Commit)?;
-                }
-                self.autocommit = settings.autocommit;
-            }
-            Key::TransactionIsolation => {
-                let isolation = transaction_isolation(settings.isolation);
-                if let Some(tx) = self.active.as_mut() {
-                    self.instance.engine().update_idle_isolation(tx, isolation)
-                        .map_err(QueryError::Transaction)?;
-                }
-                self.isolation = isolation;
-            }
-            Key::TransactionReadOnly => self.read_only = settings.read_only,
-            _ => return Err(QueryError::Unsupported),
+        let key = Key::named(variable.name).filter(|key| key.session()).ok_or(QueryError::UnknownVariable)?;
+        let value = match setting_text(variable.value)? {
+            Some(text) => key.parse(&text).map_err(|error| QueryError::Configuration(Arc::new(error)))?,
+            None => self.config.snapshot().effective.get(key).clone(),
+        };
+        self.set_session_value(key, value)
+    }
+
+    fn set_session_value(&mut self, key: Key, value: Setting) -> Result<(), QueryError> {
+        if key == Key::AUTOCOMMIT && value == Setting::Bool(true) && !self.autocommit() {
+            self.transaction(TransactionCommand::Commit)?;
         }
+        if let (Key::TRANSACTION_ISOLATION, Setting::Isolation(isolation)) = (key, &value) {
+            if let Some(tx) = self.active.as_mut() {
+                self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))
+                    .map_err(QueryError::Transaction)?;
+            }
+        }
+        self.settings.set(key, value);
         Ok(())
+    }
+
+    fn autocommit(&self) -> bool {
+        self.settings.boolean(Key::AUTOCOMMIT)
+    }
+
+    fn isolation(&self) -> Isolation {
+        transaction_isolation(self.settings.isolation())
+    }
+
+    fn read_only(&self) -> bool {
+        self.settings.boolean(Key::TRANSACTION_READ_ONLY)
     }
 
     fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
@@ -494,18 +499,19 @@ impl<'a> Session<'a> {
         let mut row = Vec::with_capacity(projections.len());
         for projection in projections {
             let value = match projection.value.ok_or(QueryError::Unsupported)? {
-                SessionValue::MysqlPort => Value::Signed(i64::from(snapshot.effective.address.port())),
+                SessionValue::MysqlPort => Value::Signed(i64::from(snapshot.effective.port())),
                 SessionValue::Version => settings_view::text("8.0.0-seekdb"),
                 SessionValue::VersionComment => settings_view::text("SeekDB"),
                 SessionValue::GlobalVariable(name) => {
-                    global_value(&snapshot.effective, Key::named(name).ok_or(QueryError::UnknownVariable)?)
+                    sql_value(snapshot.effective.get(Key::named(name).filter(|key| key.global()).ok_or(QueryError::UnknownVariable)?))
                 }
-                SessionValue::Variable(name, scope) => match Key::named(name).ok_or(QueryError::UnknownVariable)? {
-                    Key::Autocommit => Value::Signed(i64::from(self.autocommit)),
-                    Key::TransactionIsolation => settings_view::text(isolation_name(self.isolation)),
-                    Key::TransactionReadOnly => Value::Signed(i64::from(self.read_only)),
-                    _ if scope == VariableScope::Session => return Err(QueryError::UnknownVariable),
-                    key => global_value(&snapshot.effective, key),
+                SessionValue::Variable(name, scope) => {
+                    let key = Key::named(name).ok_or(QueryError::UnknownVariable)?;
+                    match self.settings.get(key) {
+                        Some(value) => sql_value(value),
+                        None if scope == VariableScope::Session => return Err(QueryError::UnknownVariable),
+                        None => sql_value(snapshot.effective.get(key)),
+                    }
                 },
             };
             columns.push(settings_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
@@ -514,16 +520,23 @@ impl<'a> Session<'a> {
         Ok(Reply::Rows(columns, if has_row { vec![row] } else { Vec::new() }))
     }
 
-    fn show_global(&self, like: Option<(&[u8], &[u8])>) -> Result<Reply, QueryError> {
+    fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
+        -> Result<Reply, QueryError>
+    {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
-        for key in Key::ALL {
+        for key in Key::all().filter(|key| scope != VariableScope::Global || key.global()) {
             if let Some((pattern, escape)) = like {
                 if !matches_pattern(key.name().as_bytes(), pattern, escape)? {
                     continue;
                 }
             }
-            rows.push(vec![settings_view::text(key.name()), settings_view::text(snapshot.effective.value(key))]);
+            let value = if scope == VariableScope::Global {
+                snapshot.effective.get(key)
+            } else {
+                self.settings.get(key).unwrap_or_else(|| snapshot.effective.get(key))
+            };
+            rows.push(vec![settings_view::text(key.name()), settings_view::text(value.to_string())]);
         }
         let text = settings_view::text("");
         Ok(Reply::Rows(vec![
@@ -547,16 +560,10 @@ impl<'a> Session<'a> {
         match settings.scope {
             VariableScope::Session => {
                 if let Some(isolation) = isolation {
-                    if let Some(tx) = self.active.as_mut() {
-                        self.instance
-                            .engine()
-                            .update_idle_isolation(tx, isolation)
-                            .map_err(QueryError::Transaction)?;
-                    }
-                    self.isolation = isolation;
+                    self.set_session_value(Key::TRANSACTION_ISOLATION, Setting::Isolation(config_isolation(isolation)))?;
                 }
                 if let Some(read_only) = read_only {
-                    self.read_only = read_only;
+                    self.settings.set(Key::TRANSACTION_READ_ONLY, Setting::Bool(read_only));
                 }
             }
             VariableScope::Default if self.active.is_none() => {
@@ -567,10 +574,10 @@ impl<'a> Session<'a> {
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
-                    changes.push((Key::TransactionIsolation, Some(isolation_name(isolation).to_owned())));
+                    changes.push((Key::TRANSACTION_ISOLATION, Some(config_isolation(isolation).name().to_owned())));
                 }
                 if let Some(read_only) = read_only {
-                    changes.push((Key::TransactionReadOnly, Some(read_only.to_string())));
+                    changes.push((Key::TRANSACTION_READ_ONLY, Some(read_only.to_string())));
                 }
                 self.update_global(&changes)?;
             }
@@ -579,8 +586,8 @@ impl<'a> Session<'a> {
     }
 
     fn begin(&mut self) -> Result<(), QueryError> {
-        let isolation = self.next.isolation.unwrap_or(self.isolation);
-        let read_only = self.next.read_only.unwrap_or(self.read_only);
+        let isolation = self.next.isolation.unwrap_or(self.isolation());
+        let read_only = self.next.read_only.unwrap_or(self.read_only());
         self.active = Some(
             self.instance
                 .engine()
@@ -595,7 +602,7 @@ impl<'a> Session<'a> {
         let engine = self.instance.engine();
         let result = match command {
             SavepointCommand::Create(name) => {
-                if self.active.is_none() && !self.autocommit {
+                if self.active.is_none() && !self.autocommit() {
                     self.begin()?;
                 }
                 match self.active.as_ref() {
@@ -723,17 +730,17 @@ impl sql_engine::StatementHost for Host<'_> {
     }
 }
 
-fn transaction_isolation(isolation: config::instance::Isolation) -> Isolation {
+fn transaction_isolation(isolation: ConfigIsolation) -> Isolation {
     match isolation {
-        config::instance::Isolation::ReadCommitted => Isolation::ReadCommitted,
-        config::instance::Isolation::RepeatableRead => Isolation::RepeatableRead,
+        ConfigIsolation::ReadCommitted => Isolation::ReadCommitted,
+        ConfigIsolation::RepeatableRead => Isolation::RepeatableRead,
     }
 }
 
-fn isolation_name(isolation: Isolation) -> &'static str {
+fn config_isolation(isolation: Isolation) -> ConfigIsolation {
     match isolation {
-        Isolation::ReadCommitted => "READ-COMMITTED",
-        Isolation::RepeatableRead => "REPEATABLE-READ",
+        Isolation::ReadCommitted => ConfigIsolation::ReadCommitted,
+        Isolation::RepeatableRead => ConfigIsolation::RepeatableRead,
     }
 }
 
@@ -747,13 +754,12 @@ fn setting_text(value: VariableValue<'_>) -> Result<Option<String>, QueryError> 
     }
 }
 
-fn global_value(settings: &Settings, key: Key) -> Value {
-    match key {
-        Key::Port => Value::Signed(i64::from(settings.address.port())),
-        Key::Autocommit => Value::Signed(i64::from(settings.autocommit)),
-        Key::TransactionReadOnly => Value::Signed(i64::from(settings.read_only)),
-        Key::MaintenanceIntervalMs => Value::Signed(settings.maintenance_interval.as_millis() as i64),
-        _ => settings_view::text(settings.value(key)),
+fn sql_value(value: &Setting) -> Value {
+    match value {
+        Setting::Bool(value) => Value::Signed(i64::from(*value)),
+        Setting::Integer(value) => i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed),
+        Setting::Text(value) => settings_view::text(value.as_bytes()),
+        other => settings_view::text(other.to_string()),
     }
 }
 

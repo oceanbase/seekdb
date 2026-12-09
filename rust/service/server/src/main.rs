@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use config::instance::{Config, Key, Values};
+use config::{instance::{Config, Values}, variables::Key};
 use engine_runtime::{Instance, Standby};
 use mysql_wire::native_password::password_verifier;
 
@@ -63,7 +63,7 @@ fn main() -> io::Result<()> {
         return Config::install(configuration, values).map_err(config_error);
     }
     let config = Arc::new(Config::open(configuration, values).map_err(config_error)?);
-    let address = config.snapshot().effective.address;
+    let address = config.snapshot().effective.socket_address();
     let password = env::var("SEEKDB_ROOT_PASSWORD")
         .ok()
         .filter(|value| !value.is_empty())

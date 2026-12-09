@@ -34,6 +34,6 @@ rust_library(
 rust_library(
     name = "config",
     crate_root = "src/lib.rs",
-    srcs = ["src/lib.rs", "src/instance.rs"],
+    srcs = ["src/lib.rs", "src/instance.rs", "src/variables.rs"],
     edition = "2021",
 )

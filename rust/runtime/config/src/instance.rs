@@ -15,158 +15,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+
+use crate::variables::{Key, Settings, Value};
 
 pub const PATH: &str = "etc/seekdb.conf";
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Key {
-    Port,
-    ListenAddress,
-    Autocommit,
-    TransactionIsolation,
-    TransactionReadOnly,
-    MaintenanceIntervalMs,
-}
-
-impl Key {
-    pub const ALL: [Self; 6] = [
-        Self::Port,
-        Self::ListenAddress,
-        Self::Autocommit,
-        Self::TransactionIsolation,
-        Self::TransactionReadOnly,
-        Self::MaintenanceIntervalMs,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Port => "port",
-            Self::ListenAddress => "listen_address",
-            Self::Autocommit => "autocommit",
-            Self::TransactionIsolation => "transaction_isolation",
-            Self::TransactionReadOnly => "transaction_read_only",
-            Self::MaintenanceIntervalMs => "maintenance_interval_ms",
-        }
+fn resolve(values: &Values) -> io::Result<Settings> {
+    let mut settings = Settings::default();
+    for (&key, value) in values {
+        key.require_global()?;
+        settings.set(key, key.parse(value)?);
     }
-
-    pub fn named(name: &[u8]) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|key| key.name().as_bytes().eq_ignore_ascii_case(name))
-    }
-
-    fn restart(self) -> bool {
-        matches!(self, Self::Port | Self::ListenAddress)
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum Isolation {
-    ReadCommitted,
-    RepeatableRead,
-}
-
-#[derive(Clone)]
-pub struct Settings {
-    pub address: SocketAddr,
-    pub autocommit: bool,
-    pub isolation: Isolation,
-    pub read_only: bool,
-    pub maintenance_interval: Duration,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            address: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 2881),
-            autocommit: true,
-            isolation: Isolation::RepeatableRead,
-            read_only: false,
-            maintenance_interval: Duration::from_secs(1),
-        }
-    }
-}
-
-fn boolean(value: &str) -> Option<bool> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "on" | "1" => Some(true),
-        "false" | "off" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-impl Settings {
-    pub fn single(key: Key, value: &str) -> io::Result<Self> {
-        let mut settings = Self::default();
-        settings.apply(key, value)?;
-        Ok(settings)
-    }
-
-    fn apply(&mut self, key: Key, value: &str) -> io::Result<()> {
-        let invalid = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid value for {}", key.name()),
-            )
-        };
-        match key {
-            Key::Port => self.address.set_port(
-                value
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|port| *port != 0)
-                    .ok_or_else(invalid)?,
-            ),
-            Key::ListenAddress => self
-                .address
-                .set_ip(value.parse::<IpAddr>().map_err(|_| invalid())?),
-            Key::Autocommit => self.autocommit = boolean(value).ok_or_else(invalid)?,
-            Key::TransactionIsolation => {
-                self.isolation = match value.to_ascii_uppercase().replace(' ', "-").as_str() {
-                    "READ-COMMITTED" => Isolation::ReadCommitted,
-                    "REPEATABLE-READ" => Isolation::RepeatableRead,
-                    _ => return Err(invalid()),
-                }
-            }
-            Key::TransactionReadOnly => self.read_only = boolean(value).ok_or_else(invalid)?,
-            Key::MaintenanceIntervalMs => {
-                let millis = value
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|ms| (1..=86_400_000).contains(ms))
-                    .ok_or_else(invalid)?;
-                self.maintenance_interval = Duration::from_millis(millis);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn value(&self, key: Key) -> String {
-        match key {
-            Key::Port => self.address.port().to_string(),
-            Key::ListenAddress => self.address.ip().to_string(),
-            Key::Autocommit => self.autocommit.to_string(),
-            Key::TransactionIsolation => match self.isolation {
-                Isolation::ReadCommitted => "READ-COMMITTED",
-                Isolation::RepeatableRead => "REPEATABLE-READ",
-            }
-            .to_owned(),
-            Key::TransactionReadOnly => self.read_only.to_string(),
-            Key::MaintenanceIntervalMs => self.maintenance_interval.as_millis().to_string(),
-        }
-    }
-
-    fn resolve(values: &BTreeMap<Key, String>) -> io::Result<Self> {
-        let mut settings = Self::default();
-        for (&key, value) in values {
-            settings.apply(key, value)?;
-        }
-        Ok(settings)
-    }
+    Ok(settings)
 }
 
 pub type Values = BTreeMap<Key, String>;
@@ -199,12 +61,12 @@ impl Snapshot {
 
     pub fn pending_restart(&self, key: Key) -> bool {
         (key.restart() || self.overrides.contains_key(&key))
-            && self.effective.value(key)
+            && self.effective.get(key).to_string()
                 != self
                     .file
                     .get(&key)
                     .cloned()
-                    .unwrap_or_else(|| Settings::default().value(key))
+                    .unwrap_or_else(|| Settings::default().get(key).to_string())
     }
 }
 
@@ -216,10 +78,10 @@ pub struct Config {
 
 impl Config {
     pub fn install(path: &Path, values: Values) -> io::Result<()> {
-        let settings = Settings::resolve(&values)?;
+        let settings = resolve(&values)?;
         let file = values
             .into_keys()
-            .map(|key| (key, settings.value(key)))
+            .map(|key| (key, settings.get(key).to_string()))
             .collect();
         let parent = path
             .parent()
@@ -239,10 +101,12 @@ impl Config {
 
     pub fn open(path: &Path, mut overrides: Values) -> io::Result<Self> {
         let file = parse(&fs::read_to_string(path)?)?;
-        let mut effective = Settings::resolve(&file)?;
+        let mut effective = resolve(&file)?;
         for (&key, value) in &mut overrides {
-            effective.apply(key, value)?;
-            *value = effective.value(key);
+            key.require_global()?;
+            let parsed = key.parse(value)?;
+            *value = parsed.to_string();
+            effective.set(key, parsed);
         }
         let startup_file = file.keys().copied().filter(|key| key.restart()).collect();
         Ok(Self {
@@ -267,17 +131,18 @@ impl Config {
         // Retain changes an administrator made to unrelated entries on disk.
         let mut file = parse(&fs::read_to_string(&self.path)?)?;
         for (key, value) in changes {
+            key.require_global()?;
             if let Some(value) = value {
-                file.insert(*key, Settings::single(*key, value)?.value(*key));
+                file.insert(*key, key.parse(value)?.to_string());
             } else {
                 file.remove(key);
             }
         }
-        let mut effective = Settings::resolve(&file)?;
+        let mut effective = resolve(&file)?;
         // Startup-only and command-line values stay pinned for this process.
-        for key in Key::ALL {
+        for key in Key::all().filter(|key| key.global()) {
             if key.restart() || current.overrides.contains_key(&key) {
-                effective.apply(key, &current.effective.value(key))?;
+                effective.set(key, current.effective.get(key).clone());
             }
         }
         let durability = persist(&self.path, &file, false)?;
@@ -297,13 +162,9 @@ impl Config {
 
 fn parse(text: &str) -> io::Result<Values> {
     let mut values = BTreeMap::new();
-    let mut settings = Settings::default();
     for (line, source) in text.lines().enumerate() {
-        let source = source
-            .split_once('#')
-            .map_or(source, |(value, _)| value)
-            .trim();
-        if source.is_empty() {
+        let source = source.trim();
+        if source.is_empty() || source.starts_with('#') {
             continue;
         }
         let invalid = |message: &str| {
@@ -317,19 +178,48 @@ fn parse(text: &str) -> io::Result<Values> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        let value = value.trim();
-        let value = value
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(value);
-        settings
-            .apply(key, value)
+        key.require_global()
             .map_err(|error| invalid(&error.to_string()))?;
-        if values.insert(key, settings.value(key)).is_some() {
+        let value = read_value(value.trim()).map_err(invalid)?;
+        let value = key
+            .parse(&value)
+            .map_err(|error| invalid(&error.to_string()))?;
+        if values.insert(key, value.to_string()).is_some() {
             return Err(invalid("duplicate configuration key"));
         }
     }
     Ok(values)
+}
+
+fn read_value(source: &str) -> Result<String, &'static str> {
+    let Some(quoted) = source.strip_prefix('"') else {
+        return Ok(source
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned());
+    };
+    let mut chars = quoted.chars();
+    let mut value = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                let rest = chars.as_str().trim_start();
+                return if rest.is_empty() || rest.starts_with('#') {
+                    Ok(value)
+                } else {
+                    Err("unexpected text after quoted value")
+                };
+            }
+            '\\' => match chars.next() {
+                Some(ch @ ('"' | '\\')) => value.push(ch),
+                _ => return Err("invalid quoted escape"),
+            },
+            ch => value.push(ch),
+        }
+    }
+    Err("unterminated quoted value")
 }
 
 fn persist(path: &Path, values: &Values, install: bool) -> io::Result<io::Result<()>> {
@@ -358,7 +248,12 @@ fn persist(path: &Path, values: &Values, install: bool) -> io::Result<io::Result
     };
     let published = (|| {
         for (key, value) in values {
-            writeln!(file, "{} = {value}", key.name())?;
+            if matches!(key.parse(value)?, Value::Text(_)) {
+                let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+                writeln!(file, "{} = \"{escaped}\"", key.name())?;
+            } else {
+                writeln!(file, "{} = {value}", key.name())?;
+            }
         }
         file.sync_all()?;
         if install {
@@ -413,11 +308,11 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            (Key::Autocommit, Some("off".to_owned())),
-            (Key::Port, Some("70000".to_owned())),
+            (Key::AUTOCOMMIT, Some("off".to_owned())),
+            (Key::PORT, Some("70000".to_owned())),
         ];
         assert!(config.update(&changes).is_err());
-        assert!(config.snapshot().effective.autocommit);
+        assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
     }
 
@@ -425,20 +320,32 @@ mod tests {
     fn startup_override_never_replaces_the_saved_value() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::from([(Key::Port, "2881".to_owned())])).unwrap();
-        let config = Config::open(&path, Values::from([(Key::Port, "2882".to_owned())])).unwrap();
+        Config::install(&path, Values::from([(Key::PORT, "2881".to_owned())])).unwrap();
+        let config = Config::open(&path, Values::from([(Key::PORT, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[(Key::Port, Some("2883".to_owned()))])
+            .update(&[(Key::PORT, Some("2883".to_owned()))])
             .unwrap();
         let current = config.snapshot();
-        assert_eq!(current.effective.address.port(), 2882);
-        assert_eq!(current.file_value(Key::Port), Some("2883"));
-        assert_eq!(current.source(Key::Port), "COMMAND_LINE");
-        assert!(current.pending_restart(Key::Port));
+        assert_eq!(current.effective.port(), 2882);
+        assert_eq!(current.file_value(Key::PORT), Some("2883"));
+        assert_eq!(current.source(Key::PORT), "COMMAND_LINE");
+        assert!(current.pending_restart(Key::PORT));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
-        assert_eq!(restarted.effective.address.port(), 2883);
-        assert!(!restarted.pending_restart(Key::Port));
+        assert_eq!(restarted.effective.port(), 2883);
+        assert!(!restarted.pending_restart(Key::PORT));
+    }
+    #[test]
+    fn saved_text_round_trips_spaces_quotes_and_comment_characters() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        Config::install(&path, Values::new()).unwrap();
+        let config = Config::open(&path, Values::new()).unwrap();
+        let key = Key::named(b"sql_mode").unwrap();
+        let value = r#" a #"b"\c "#;
+        config.update(&[(key, Some(value.to_owned()))]).unwrap();
+        let reopened = Config::open(&path, Values::new()).unwrap();
+        assert_eq!(reopened.snapshot().effective.get(key).to_string(), value);
     }
 }

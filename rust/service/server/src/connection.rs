@@ -40,7 +40,7 @@ pub(crate) fn serve(
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let greeting_status = u16::from(config.snapshot().effective.autocommit) * SERVER_STATUS_AUTOCOMMIT;
+    let greeting_status = u16::from(config.snapshot().effective.boolean(config::variables::Key::AUTOCOMMIT)) * SERVER_STATUS_AUTOCOMMIT;
     let scramble =
         native_password::fresh_challenge().ok_or_else(|| io::Error::other("generate challenge"))?;
     stream.write_all(&handshake::build_greeting(

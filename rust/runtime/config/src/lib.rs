@@ -13,6 +13,7 @@
 // limitations under the License.
 
 pub mod instance;
+pub mod variables;
 
 #[cfg(feature = "legacy")]
 include!("legacy.rs");

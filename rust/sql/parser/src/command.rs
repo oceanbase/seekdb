@@ -438,14 +438,19 @@ impl Node {
 }
 
 impl Node {
-    pub fn global_variables_filter(&self) -> Option<Option<(&[u8], &[u8])>> {
-        if self.kind != Kind::ShowVariables || self.children[0].value != 1 {
+    pub fn variables_filter(&self) -> Option<(VariableScope, Option<(&[u8], &[u8])>)> {
+        if self.kind != Kind::ShowVariables {
             return None;
         }
+        let scope = if self.children[0].value == 1 {
+            VariableScope::Global
+        } else {
+            VariableScope::Session
+        };
         let filter = &self.children[1];
         match filter.kind {
-            Kind::Missing => Some(None),
-            Kind::LikeClause => Some(Some((filter.children[0].as_text(), filter.children[1].as_text()))),
+            Kind::Missing => Some((scope, None)),
+            Kind::LikeClause => Some((scope, Some((filter.children[0].as_text(), filter.children[1].as_text())))),
             _ => None,
         }
     }

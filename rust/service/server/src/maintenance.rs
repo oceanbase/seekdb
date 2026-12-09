@@ -17,6 +17,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
+use std::time::Duration;
+
+use config::variables::Key;
 use engine_runtime::{Error, Instance, Maintenance};
 
 pub(crate) struct Worker {
@@ -32,7 +35,7 @@ impl Worker {
             .spawn(move || {
                 let mut maintenance = Maintenance::default();
                 let mut last_recycled = 0;
-                while receiver.recv_timeout(config.snapshot().effective.maintenance_interval)
+                while receiver.recv_timeout(Duration::from_millis(config.snapshot().effective.integer(Key::MAINTENANCE_INTERVAL_MS)))
                     == Err(RecvTimeoutError::Timeout)
                 {
                     match tick(&instance, &mut maintenance) {

@@ -176,7 +176,7 @@ pub enum SessionCommand<'sql> {
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
-    ShowGlobalVariables { like: Option<(&'sql [u8], &'sql [u8])> },
+    ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
     ShowWarnings(parser::ShowWarnings),
 }
@@ -225,8 +225,8 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     if let Some((charset, collation)) = parser::set_names(root) {
         return Some(SessionCommand::SetNames { charset, collation });
     }
-    if let Some(like) = root.global_variables_filter() {
-        return Some(SessionCommand::ShowGlobalVariables { like });
+    if let Some((scope, like)) = root.variables_filter() {
+        return Some(SessionCommand::ShowVariables { scope, like });
     }
     if root.kind() == NodeKind::VariableSet {
         let assignments = parser::setting_assignments(root);

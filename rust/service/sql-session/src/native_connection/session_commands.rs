@@ -85,7 +85,7 @@ impl NativeConnection {
                 self.variables = next;
                 reply(Code::Ok)
             }
-            SessionCommand::SetGlobalVariables(_) | SessionCommand::ShowGlobalVariables { .. } | SessionCommand::SetVariable(None) | SessionCommand::Savepoint(_) | SessionCommand::SetTransaction(_) => reply(Code::Unsupported),
+            SessionCommand::SetGlobalVariables(_) | SessionCommand::ShowVariables { .. } | SessionCommand::SetVariable(None) | SessionCommand::Savepoint(_) | SessionCommand::SetTransaction(_) => reply(Code::Unsupported),
             SessionCommand::ShowWarnings(show) => {
                 *out = self.show_warnings(show);
                 reply(Code::Ok)

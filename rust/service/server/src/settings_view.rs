@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
-use config::instance::{Key, Snapshot};
+use config::{instance::Snapshot, variables::Key};
 use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
 use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
@@ -74,12 +74,12 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
 }
 
 pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
-    let ty = if matches!(value, Value::Signed(_)) {
-        integer_type()
-    } else {
-        text_type(false)
+    let ty = match value {
+        Value::Signed(_) => integer_type(),
+        Value::Unsigned(_) => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
+        _ => text_type(false)
             .sql_type(CollationCoercibility::Implicit)
-            .unwrap()
+            .unwrap(),
     };
     SelectColumn {
         descriptor: ColumnDesc {
@@ -105,12 +105,12 @@ pub(crate) fn select(query: QuerySource<'_>, snapshot: &Snapshot) -> Result<Repl
     let plan = sql_engine::prepare_select(DATABASE, query, false, || Ok(View { rows: Vec::new() }))
         .map_err(QueryError::plan)?;
     let mut view = View {
-        rows: Key::ALL
-            .into_iter()
+        rows: Key::all()
+            .filter(|key| key.global())
             .map(|key| {
                 vec![
                     text(key.name()),
-                    text(snapshot.effective.value(key)),
+                    text(snapshot.effective.get(key).to_string()),
                     snapshot.file_value(key).map_or(Value::Null, text),
                     text(snapshot.source(key)),
                     Value::Signed(i64::from(snapshot.pending_restart(key))),
