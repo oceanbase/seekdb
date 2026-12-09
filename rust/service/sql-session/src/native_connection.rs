@@ -78,6 +78,7 @@ pub struct NativeConnection {
     pending_write: Option<PendingWrite>,
     next_statement: u32,
     closed: Option<Arc<AtomicBool>>,
+    cancelled: Option<Arc<AtomicBool>>,
     warnings: Diagnostics,
     statement_insert_id: u64,
     // Drop transaction resources before making the number available again.
@@ -160,6 +161,7 @@ impl NativeConnection {
             pending_write: None,
             next_statement: 1,
             closed: None,
+            cancelled: None,
             warnings: Diagnostics::default(),
             statement_insert_id: 0,
             _connection_id: connection,
@@ -173,6 +175,18 @@ impl NativeConnection {
     /// Share the transport's close signal before accepting SQL commands.
     pub fn attach_close_signal(&mut self, closed: Arc<AtomicBool>) {
         self.closed = Some(closed);
+    }
+
+    pub fn account_id(&self) -> u64 {
+        self.session.account_id()
+    }
+
+    pub fn set_query_cancel_signal(&mut self, cancelled: Option<Arc<AtomicBool>>) {
+        self.cancelled = cancelled;
+    }
+
+    pub fn clear_diagnostics(&mut self) {
+        self.warnings.clear();
     }
 
     pub fn native_autocommit(&self) -> bool {
@@ -359,6 +373,7 @@ impl NativeConnection {
                 let host = SessionStatementHost {
                     session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
                     deadline, closed: self.closed.as_deref(),
+                    cancelled: self.cancelled.as_deref(),
                 };
                 let warnings = RefCell::new(&mut self.warnings);
                 let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
@@ -394,7 +409,7 @@ impl NativeConnection {
     }
 
     fn run_write(&mut self, mut pending: PendingWrite) -> StatementReply {
-        if disconnected(self.closed.as_deref()) {
+        if signaled(self.closed.as_deref()) || signaled(self.cancelled.as_deref()) {
             return execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)).into();
         }
         let (expires, error) = pending.lock_wait_deadline
@@ -405,6 +420,7 @@ impl NativeConnection {
         let host = SessionStatementHost {
             session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
             deadline: pending.deadline.capped_at(expires), closed: self.closed.as_deref(),
+            cancelled: self.cancelled.as_deref(),
         };
         let warnings = RefCell::new(Diagnostics::default());
         let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
@@ -414,7 +430,7 @@ impl NativeConnection {
         evaluation.truncate_temporal_fraction = pending.truncate_temporal_fraction;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
-                let control = statement.read_control(host.deadline, host.closed);
+                let control = statement.read_control(host.deadline, host.closed, host.cancelled);
                 write::execute(&pending.plan, statement, &pending.parameters, evaluation, control)
             },
         );
@@ -533,7 +549,7 @@ fn run_select(
     let mut deadline = host.deadline.instant;
     let mut started = false;
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        let control = statement.read_control(host.deadline, host.closed);
+        let control = statement.read_control(host.deadline, host.closed, host.cancelled);
         deadline = control.deadline().unwrap_or(deadline);
         let reader = ReadStatement::new(statement);
         plan.execute(parameters, &reader, control, eval, |batches| {
@@ -549,6 +565,6 @@ fn run_select(
     }
 }
 
-pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {
-    closed.is_some_and(|closed| closed.load(Ordering::Acquire))
+pub(crate) fn signaled(signal: Option<&AtomicBool>) -> bool {
+    signal.is_some_and(|signal| signal.load(Ordering::Acquire))
 }

@@ -84,7 +84,7 @@ pub use inspect::{
     GeneratedColumnMetadata, GeneratedColumnReferences, GeneratedColumnRole,
 };
 pub use batch::{compress_insert, compress_values, restore_parameter_sql};
-pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint};
+pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint, kill_query_target};
 pub use literal_context::{LiteralContext, LiteralContextError, literal_contexts};
 pub use numeric::{UnaryOperand, UnaryResolution};
 pub use scan::scan_sql;

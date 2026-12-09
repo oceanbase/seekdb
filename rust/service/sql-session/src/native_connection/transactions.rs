@@ -54,6 +54,7 @@ pub(super) struct SessionStatementHost<'a> {
     pub transaction_timeout: Duration,
     pub deadline: StatementDeadline,
     pub closed: Option<&'a AtomicBool>,
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
@@ -68,7 +69,7 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
     fn begin_statement<'txn>(&self, transaction: &'txn mut Self::Transaction)
         -> Result<Self::Statement<'txn>, Self::Error>
     {
-        if super::disconnected(self.closed) {
+        if super::signaled(self.closed) || super::signaled(self.cancelled) {
             return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
         }
         if std::time::Instant::now() >= self.deadline.instant {
@@ -80,10 +81,18 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
     fn finish_statement(&self, statement: Self::Statement<'_>, succeeded: bool)
         -> Result<(), Self::Error>
     {
+        if succeeded && (super::signaled(self.closed) || super::signaled(self.cancelled)) {
+            statement.finish_statement(false)?;
+            return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
+        }
         statement.finish_statement(succeeded)
     }
 
     fn commit(&self, transaction: Self::Transaction) -> Result<(), Self::Error> {
+        if super::signaled(self.cancelled) {
+            transaction.rollback()?;
+            return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
+        }
         commit_open_connection(transaction, self.closed)
     }
 
@@ -99,7 +108,7 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
 pub(super) fn commit_open_connection(
     transaction: ActiveTransaction, closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
-    if super::disconnected(closed) {
+    if super::signaled(closed) {
         transaction.rollback()?;
         return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
     }

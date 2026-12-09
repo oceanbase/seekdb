@@ -30,7 +30,7 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{
     Access, Catalog, CatalogError, LOCAL_TENANT_ID, Session, Table, adapt_column, name_matches, storage_column,
 };
-use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, disconnected};
+use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, signaled};
 use super::StatementError;
 use crate::native_transaction::backfill_native_index;
 
@@ -274,7 +274,7 @@ fn publication_deadlines(timeout_us: i64) -> table_access::Result<(Instant, i64)
 }
 
 fn check_connected(closed: Option<&AtomicBool>) -> table_access::Result<()> {
-    if disconnected(closed) {
+    if signaled(closed) {
         Err(table_access::Error::Engine(QUERY_INTERRUPTED))
     } else {
         Ok(())

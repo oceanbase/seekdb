@@ -15,21 +15,22 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
 use sql_session::native_client::{
-    fresh_challenge, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
+    fresh_challenge, kill_query_target, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
     NativeConnectionCode, NativeConnectionResult, SessionDefaults, MYSQL_COMPATIBILITY_VERSION,
 };
 
 use crate::bridge::ffi::ResponseStatus;
 use crate::native_dispatch::{
-    dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
+    dispatch_native_command, reject_busy, reply_with_code, status_flags, status_reply,
     NativeCommandAction, PreparedTypes, SERVER_STATUS_AUTOCOMMIT,
 };
 use crate::platform_stack::{stack_bounds, NativeStackBounds};
+use crate::command::COM_QUERY;
 use crate::{
     begin_worker_request, commit_response, mark_connection_error, prepare_response,
     nio_response_flush, request_close, Conn, DecodedPacket, NioConnectionHandle,
@@ -52,8 +53,15 @@ pub(crate) struct NativeWorkers {
 
 pub(crate) struct SessionSlot {
     id: u32,
+    account: u64,
+    transport: Weak<Conn>,
     closed: Arc<AtomicBool>,
+    active_query: Mutex<Option<Arc<AtomicBool>>>,
+    status: AtomicU16,
+    clear_diagnostics: AtomicBool,
 }
+
+type LiveSessions = Arc<Mutex<HashMap<u32, Weak<SessionSlot>>>>;
 
 pub(crate) struct PendingLogin {
     connection_id: Box<ConnectionId>,
@@ -118,6 +126,7 @@ pub(crate) struct WorkerQueue {
     ready: Condvar,
     capacity: usize,
     defaults: SessionDefaults,
+    live_sessions: LiveSessions,
 }
 
 impl NativeWorkers {
@@ -133,12 +142,14 @@ impl NativeWorkers {
         let mut group = Self {
             workers: Vec::with_capacity(count),
         };
+        let live_sessions = LiveSessions::default();
         for index in 0..count {
             let queue = Arc::new(WorkerQueue {
                 state: Mutex::new(QueueState::default()),
                 ready: Condvar::new(),
                 capacity,
                 defaults,
+                live_sessions: Arc::clone(&live_sessions),
             });
             let worker = Arc::clone(&queue);
             let (started, check) = std::sync::mpsc::sync_channel(1);
@@ -321,28 +332,47 @@ fn process(
             let action = if slot.closed.load(Ordering::Acquire) {
                 NativeCommandAction::Close
             } else if let Some(session) = sessions.get_mut(&slot.id) {
+                if body.is_some() {
+                    let signal = Arc::new(AtomicBool::new(false));
+                    *slot.active_query.lock().unwrap() = Some(Arc::clone(&signal));
+                    job.conn.mu.lock().unwrap().response.query_cancelled = Some(Arc::clone(&signal));
+                    session.connection.set_query_cancel_signal(Some(signal));
+                    if slot.clear_diagnostics.swap(false, Ordering::AcqRel) {
+                        session.connection.clear_diagnostics();
+                    }
+                }
                 dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, body, stack, job.received)
             } else {
                 NativeCommandAction::TransportError
             };
             match action {
                 NativeCommandAction::RetryWrite => {
-                    let job = Job { kind: JobKind::ResumeWrite(slot), ..job };
+                    let job = Job { kind: JobKind::ResumeWrite(Arc::clone(&slot)), ..job };
                     if handle.conn.native_queue.requeue_write(job) {
                         return;
                     }
+                    clear_active_query(sessions.get_mut(&slot.id));
                     (NativeCommandAction::Close, NIO_AUTH_NO_CHANGE)
                 }
-                action => (action, NIO_AUTH_NO_CHANGE),
+                action => {
+                    clear_active_query(sessions.get_mut(&slot.id));
+                    (action, NIO_AUTH_NO_CHANGE)
+                }
             }
         }
         JobKind::Login(parsed) => {
             let (accepted, auth) = match authenticate(&job.conn, parsed, &job.body) {
                 Ok(mut connection) => {
                     let id = connection.connection_id();
+                    let status = status_flags(&connection);
                     let session = Arc::new(SessionSlot {
                         id,
+                        account: connection.account_id(),
+                        transport: Arc::downgrade(&job.conn),
                         closed: Arc::new(AtomicBool::new(false)),
+                        active_query: Mutex::new(None),
+                        status: AtomicU16::new(status),
+                        clear_diagnostics: AtomicBool::new(false),
                     });
                     if job.conn.native_session.set(Arc::clone(&session)).is_err() {
                         complete(
@@ -354,7 +384,7 @@ fn process(
                         return;
                     }
                     connection.attach_close_signal(Arc::clone(&session.closed));
-                    let status = status_flags(&connection);
+                    job.conn.native_queue.live_sessions.lock().unwrap().insert(id, Arc::downgrade(&session));
                     sessions.insert(id, WorkerSession { slot: session, connection, prepared_types: PreparedTypes::new() });
                     job.conn
                         .max_packet_size
@@ -368,10 +398,18 @@ fn process(
                 }
                 Err(error) => (Err(error), NIO_AUTH_REJECTED),
             };
-            (login_reply(&handle, generation, accepted), auth)
+            (status_reply(&handle, generation, accepted), auth)
         }
     };
     complete(&handle, generation, action, auth);
+}
+
+fn clear_active_query(session: Option<&mut WorkerSession>) {
+    if let Some(session) = session {
+        session.slot.active_query.lock().unwrap().take();
+        session.connection.set_query_cancel_signal(None);
+        session.slot.status.store(status_flags(&session.connection), Ordering::Release);
+    }
 }
 
 fn authenticate(
@@ -444,6 +482,11 @@ pub(crate) fn cancel(conn: &Conn) {
         return;
     };
     if !session.closed.swap(true, Ordering::AcqRel) {
+        let mut live = conn.native_queue.live_sessions.lock().unwrap();
+        if live.get(&session.id).is_some_and(|current| current.as_ptr() == Arc::as_ptr(session)) {
+            live.remove(&session.id);
+        }
+        drop(live);
         let mut queue = conn.native_queue.state.lock().unwrap();
         queue.cleanup = true;
         conn.native_queue.ready.notify_one();
@@ -494,6 +537,16 @@ fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind
     } else {
         NIO_AUTH_NO_CHANGE
     };
+    if let JobKind::Command(session) = &kind {
+        if let [COM_QUERY, sql @ ..] = packet.body.as_slice() {
+            if let Some(target) = kill_query_target(sql) {
+                let handle = NioConnectionHandle { conn: Arc::clone(conn) };
+                let result = cancel_query(session, target, &conn.native_queue.live_sessions);
+                complete(&handle, generation, status_reply(&handle, generation, result), auth);
+                return true;
+            }
+        }
+    }
     let job = Job {
         conn: Arc::clone(conn),
         kind,
@@ -508,6 +561,34 @@ fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind
         complete(&handle, generation, reject_busy(&handle, generation), auth);
     }
     true
+}
+
+fn cancel_query(requester: &SessionSlot, id: u32, directory: &LiveSessions) -> Result<u16, NativeConnectionResult> {
+    requester.clear_diagnostics.store(true, Ordering::Release);
+    let target = directory.lock().unwrap().get(&id).and_then(Weak::upgrade)
+        .filter(|session| !session.closed.load(Ordering::Acquire));
+    let Some(target) = target else {
+        return Err(NativeConnectionResult {
+            engine_error: -4174,
+            error_message: format!("Unknown thread id: {id}").into_bytes(),
+            ..reply_with_code(NativeConnectionCode::Engine)
+        });
+    };
+    if target.account != requester.account {
+        return Err(NativeConnectionResult {
+            engine_error: -5251,
+            error_message: format!("You are not owner of thread {id}").into_bytes(),
+            ..reply_with_code(NativeConnectionCode::Engine)
+        });
+    }
+    if let Some(signal) = target.active_query.lock().unwrap().as_ref() {
+        signal.store(true, Ordering::Release);
+        if let Some(conn) = target.transport.upgrade() {
+            let _response = conn.mu.lock().unwrap();
+            conn.write_done.notify_all();
+        }
+    }
+    Ok(requester.status.load(Ordering::Acquire))
 }
 
 fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommandAction, auth: i32) {

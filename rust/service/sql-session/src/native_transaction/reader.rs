@@ -191,16 +191,17 @@ impl ReadCursor<'_> {
 impl Statement<'_, '_> {
     pub(crate) fn read_control<'a>(
         &mut self, deadline: sql_engine::StatementDeadline, closed: Option<&'a AtomicBool>,
+        cancelled: Option<&'a AtomicBool>,
     ) -> ReadControl<'a> {
         let started = std::time::Instant::now();
         let expires = point_adapter::statement(&mut self.inner).deadline_micros();
         if expires >= deadline.timestamp {
-            return ReadControl::new(deadline.instant, None).with_disconnect(closed);
+            return ReadControl::new(deadline.instant, cancelled).with_disconnect(closed);
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |now| now.as_micros() as i64);
         let remaining = std::time::Duration::from_micros(expires.saturating_sub(now).max(0) as u64);
-        ReadControl::transaction_deadline(deadline.instant.min(started + remaining), None).with_disconnect(closed)
+        ReadControl::transaction_deadline(deadline.instant.min(started + remaining), cancelled).with_disconnect(closed)
     }
 }
 

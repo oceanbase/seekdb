@@ -58,6 +58,10 @@ impl Session {
         self.identity.connection_id
     }
 
+    pub(crate) fn account_id(&self) -> u64 {
+        self.identity.user_id
+    }
+
     pub fn use_database(&mut self, name: &[u8]) -> Result<(), CatalogError> {
         let database = {
             let mut catalog = self.catalog()?;

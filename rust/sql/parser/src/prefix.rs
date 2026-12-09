@@ -459,6 +459,24 @@ pub fn classify_statement(input: &[u8], mode: SqlMode) -> StatementInfo {
     result
 }
 
+/// A literal KILL QUERY can be handled while SQL workers are occupied.
+pub fn kill_query_target(input: &[u8]) -> Option<u32> {
+    let mut tokens = Tokens::new(input, SqlMode::default());
+    if !tokens.next().ok()??.is(b"kill") || !tokens.next().ok()??.is(b"query") {
+        return None;
+    }
+    let id = tokens.next().ok()??.text;
+    if !id.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if let Some(end) = tokens.next().ok()? {
+        if !end.is(b";") || tokens.next().ok()?.is_some() {
+            return None;
+        }
+    }
+    std::str::from_utf8(id).ok()?.parse().ok()
+}
+
 pub fn is_single_statement(input: &[u8]) -> bool {
     let mut end = input.len();
     while end > 0 && space(input[end - 1]) {

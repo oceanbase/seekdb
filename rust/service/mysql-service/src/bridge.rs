@@ -72,6 +72,7 @@ pub mod ffi {
         ConnectionClosed = -2,
         AllocationFailed = -3,
         LimitExceeded = -4,
+        QueryCancelled = -5,
     }
 
     #[repr(i32)]

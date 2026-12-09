@@ -30,6 +30,7 @@ mod runtime_settings;
 pub mod native_client {
     pub use sql_engine::{QueryBatches, SelectColumn};
     pub use sql_engine::{StackBounds, StatementTime};
+    pub use sql_engine::kill_query_target;
     pub use crate::connection_id::ConnectionId;
     #[cfg(not(target_os = "emscripten"))]
     pub use crate::native_auth::fresh_challenge;

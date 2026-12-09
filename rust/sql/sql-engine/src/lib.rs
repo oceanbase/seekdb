@@ -33,6 +33,7 @@ pub use statement::{parse_statement, ParsedStatement,
     VariableProjection, VariableValue, WriteSource};
 pub use parser::ShowWarnings;
 pub use parser::query::ExplainFormat;
+pub use parser::kill_query_target;
 pub use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 
 pub enum StatementError<E> {

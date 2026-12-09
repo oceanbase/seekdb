@@ -18,6 +18,7 @@ use crate::*;
 /// Failure of the response producer, distinct from an encoder's frame status.
 enum ResponseError {
     ConnectionClosed,
+    QueryCancelled,
     InvalidState,
     AllocationFailed,
 }
@@ -26,6 +27,7 @@ impl ResponseError {
     fn status(self) -> ResponseStatus {
         match self {
             Self::ConnectionClosed => ResponseStatus::ConnectionClosed,
+            Self::QueryCancelled => ResponseStatus::QueryCancelled,
             Self::InvalidState => ResponseStatus::Error,
             Self::AllocationFailed => ResponseStatus::AllocationFailed,
         }
@@ -483,7 +485,14 @@ fn publish_response_batch(
 }
 
 fn drain_blocking_response(conn: &Arc<Conn>, generation: u64) -> Result<(), ResponseError> {
-    let deadline = conn.mu.lock().unwrap().response.write_deadline;
+    let (deadline, cancelled) = {
+        let guard = conn.mu.lock().unwrap();
+        (guard.response.write_deadline, guard.response.query_cancelled.clone())
+    };
+    let is_cancelled = || cancelled.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire));
+    if is_cancelled() {
+        return Err(ResponseError::QueryCancelled);
+    }
     if deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()) {
         mark_connection_error(conn);
         return Err(ResponseError::ConnectionClosed);
@@ -520,6 +529,7 @@ fn drain_blocking_response(conn: &Arc<Conn>, generation: u64) -> Result<(), Resp
         && !g.transport_is_idle()
         && !conn.err.load(Ordering::Acquire)
         && !conn.close_notified.load(Ordering::Acquire)
+        && !is_cancelled()
     {
         let wait = deadline.map_or(Duration::from_secs(1), |deadline| {
             deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_secs(1))
@@ -542,6 +552,8 @@ fn drain_blocking_response(conn: &Arc<Conn>, generation: u64) -> Result<(), Resp
     }
     if conn.err.load(Ordering::Acquire) || conn.close_notified.load(Ordering::Acquire) {
         Err(ResponseError::ConnectionClosed)
+    } else if is_cancelled() {
+        Err(ResponseError::QueryCancelled)
     } else if !valid_request_generation(conn, generation) {
         Err(ResponseError::InvalidState)
     } else {

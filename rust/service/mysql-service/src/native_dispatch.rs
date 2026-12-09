@@ -124,7 +124,7 @@ pub(crate) fn status_flags(connection: &NativeConnection) -> u16 {
         | u16::from(connection.native_autocommit()) * SERVER_STATUS_AUTOCOMMIT
 }
 
-pub(crate) fn login_reply(
+pub(crate) fn status_reply(
     handle: &NioConnectionHandle,
     generation: u64,
     accepted: Result<u16, Reply>,
@@ -702,6 +702,7 @@ impl PacketWriter<'_> {
             guard.response.clear_batch();
             guard.response.next_mysql_seq = initial_sequence;
         }
+        guard.response.query_cancelled = None;
         drop(guard);
         self.error(result)
     }
@@ -710,6 +711,7 @@ impl PacketWriter<'_> {
         let handle = ptr::from_ref(self.handle).cast_mut();
         match unsafe { nio_response_flush(handle, self.generation, 0) } {
             ResponseStatus::Ok => Ok(()),
+            ResponseStatus::QueryCancelled => Err(CommandError::Sql(query_cancelled_reply())),
             _ => Err(CommandError::Transport),
         }
     }
@@ -820,7 +822,12 @@ impl PacketWriter<'_> {
         ) {
             ResponseStatus::Ok => Ok(()),
             ResponseStatus::LimitExceeded => Err(CommandError::ResultTooLarge),
+            ResponseStatus::QueryCancelled => Err(CommandError::Sql(query_cancelled_reply())),
             _ => Err(CommandError::Transport),
         }
     }
+}
+
+fn query_cancelled_reply() -> Reply {
+    Reply { engine_error: QUERY_INTERRUPTED, ..reply_with_code(Code::Engine) }
 }
