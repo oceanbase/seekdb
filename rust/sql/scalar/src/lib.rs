@@ -17,8 +17,6 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-#[cfg(feature = "cxx")]
-mod bridge;
 use sql_types::collation;
 
 mod enumset;

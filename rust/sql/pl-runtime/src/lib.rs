@@ -906,8 +906,6 @@ impl Runtime {
     }
 }
 
-#[cfg(not(test))]
-mod bridge;
 
 #[cfg(test)]
 mod tests;

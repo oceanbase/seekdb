@@ -21,7 +21,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/sql/bound-statement:bound_statement",
-        "//rust/libraries/json:json_with_cxx",
+        "//rust/libraries/json:json",
         "//rust/sql/parser:parser",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",

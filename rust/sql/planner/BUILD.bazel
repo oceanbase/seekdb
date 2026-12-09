@@ -13,7 +13,7 @@ rust_library(
         "//rust/catalog/catalog-metadata:catalog_metadata",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
-        "//rust/sql/scalar:scalar_with_cxx",
+        "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
         "//rust/sql/physical-plan:physical_plan_with_cxx",
     ],

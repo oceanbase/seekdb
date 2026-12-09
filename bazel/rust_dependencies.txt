@@ -48,6 +48,7 @@ catalog-metadata: sql-types
 engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
+micro-block:
 storage-io: file-io
 tmp-file: file-io
 tablet-storage: dev/wal kv transaction
@@ -65,6 +66,7 @@ fulltext-analysis:
 
 # Runtime (rust/runtime)
 config: kv
+id-allocator:
 local: dev/file-io kv
 path-utils:
 
@@ -73,6 +75,7 @@ mysql-wire:
 server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction
 
 # Libraries (rust/libraries)
+xml-parser:
 number-parser:
 vector-kernels:
 compression:

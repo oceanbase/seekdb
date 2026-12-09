@@ -27,21 +27,11 @@ MODULES = {
         ],
     },
     "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
-    "micro-block": {
-        "package": "//rust/storage/micro-block",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/rowkey_callbacks.h"],
-    },
     "standby-rpc": {
         "package": "//rust/replication/standby-rpc",
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],
         "exclude_platforms": ["emscripten"],
-    },
-    "id-allocator": {
-        "package": "//rust/runtime/id-allocator",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/reservation_log.h"],
     },
     "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
     "sql-nio": {
@@ -51,7 +41,6 @@ MODULES = {
         "platform_cfgs": _CXX_TARGET_OS,
     },
     "regex-engine": {"package": "//rust/libraries/regex-engine", "bridge": "src/bridge.rs"},
-    "xml-parser": {"package": "//rust/libraries/xml-parser", "bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "crypto": {
         "package": "//rust/libraries/crypto",
         "bridge": "src/bridge.rs",
@@ -69,14 +58,7 @@ MODULES = {
         }),
         "exclude_platforms": ["emscripten"],
     },
-    "json": {"package": "//rust/libraries/json", "bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/libraries/json:schema_pattern"]},
     "sql-text": {"package": "//rust/sql/sql-engine", "bridge": "src/text/bridge.rs"},
-    "sql-scalar": {"package": "//rust/sql/scalar", "bridge": "src/bridge.rs"},
-    "pl-runtime": {
-        "package": "//rust/sql/pl-runtime",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/pl_runtime_time_zone.h"],
-    },
     "sql-binding": {
         "package": "//rust/sql/binding",
         "bridge": "src/bridge.rs",

@@ -393,6 +393,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "id-allocator"
+version = "0.1.0"
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -431,7 +435,6 @@ dependencies = [
 name = "json"
 version = "0.1.0"
 dependencies = [
- "cxx",
  "memchr",
  "ryu",
  "serde",
@@ -563,6 +566,13 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "micro-block"
+version = "0.1.0"
+dependencies = [
+ "smallvec",
+]
 
 [[package]]
 name = "miette"
@@ -719,7 +729,6 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "pl-runtime"
 version = "0.1.0"
 dependencies = [
- "cxx",
  "parser",
  "row-data",
  "scalar",
@@ -868,6 +877,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -974,7 +992,6 @@ dependencies = [
 name = "scalar"
 version = "0.1.0"
 dependencies = [
- "cxx",
  "row-data",
  "sql-decimal",
  "sql-types",
@@ -1068,6 +1085,12 @@ checksum = "f4fb3bc3cdce07a7d7d4caa4c54f8aa967f6be41690482b54b24100a2253fa70"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "smallvec"
+version = "1.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 
 [[package]]
 name = "sql-decimal"
@@ -1398,6 +1421,13 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "xml-parser"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+]
 
 [[package]]
 name = "zlib-rs"

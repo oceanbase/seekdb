@@ -45,11 +45,6 @@ crate.annotation(
     build_script_env = {"DEBUG": "true", "PROFILE": "release"},
 )
 crate.annotation(
-    crate = "cxx",
-    repositories = ["rust_crates"],
-    additive_build_file = "//bazel:cxx_runtime.BUILD.bazel",
-)
-crate.annotation(
     crate = "ring",
     repositories = ["rust_crates"],
     build_script_env = {"NUM_JOBS": "4"},

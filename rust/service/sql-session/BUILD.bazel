@@ -23,7 +23,7 @@ rust_library(
         "//rust/sql/physical-plan:physical_plan_with_cxx",
         "//rust/sql/executor:executor_with_cxx",
         "//rust/runtime/logger:logger",
-        "//rust/sql/scalar:scalar_with_cxx",
+        "//rust/sql/scalar:scalar",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/catalog/table-access:table_access",
