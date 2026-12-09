@@ -1,5 +1,4 @@
 load("//bazel:native_rust.bzl", "rust_executable_link")
-load("//bazel:ios_framework.bzl", "ios_framework")
 load(
     "//bazel:defs.bzl",
     "grouped_unity_cc_library",
@@ -246,13 +245,6 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-# Partitioned Unity libraries intentionally expose a source-less semantic
-# aggregate.  The ordered final link must name their source-owning private
-# groups so it can place the generated Unity objects at the head of the link.
-_OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS = [
-    ":_observer_retrieval_composition_ob_retrieval_composition_0_objects",
-]
-
 version_source(
     name = "_generate_ob_version",
     template = "//src/share:ob_version.cpp.in",
@@ -273,58 +265,8 @@ cc_library(
     visibility = ["//visibility:private"],
 )
 
-# The release link names the same roaring archive twice in distinct ordered
-# positions. Bazel label_list rejects one identical label repeated, so these
-# two positional aliases intentionally preserve that link-line behavior.
-filegroup(
-    name = "_roaring_vsag_link",
-    srcs = ["//bazel/third_party:lib/libroaring.a"],
-    tags = ["manual"],
-)
-
-filegroup(
-    name = "_roaring_core_link",
-    srcs = ["//bazel/third_party:lib/libroaring.a"],
-    tags = ["manual"],
-)
-
-_CORE_LINK_DEPS = [
-    "//rust:bridges",
-    "//src/oblib:ob_malloc_objects",
-    ":observer_version",
-    "//src/sql:sql_runtime_simd",
-    "//src/pl:pl_static",
-    "//src/rootserver:rootserver_static",
-    "//src/logservice:logservice",
-    ":observer_runtime",
-    "//src/sql:native_engine_access",
-    "//src/sql:sql_objects",
-    "//src/storage:storage_static",
-    "//src/share:share_static",
-    "//src/oblib:oblib_objects",
-]
-
-cc_library(
-    name = "observer_embedded_runtime",
-    deps = _CORE_LINK_DEPS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS + [
-        "//src/query:item_type_names",
-    ],
-    tags = ["manual"],
-    visibility = ["//src/wasm:__pkg__"],
-)
-
-ios_framework()
-
 rust_executable_link(
     name = "seekdb",
     binary = "//rust/service/server:seekdb",
     visibility = ["//visibility:public"],
-)
-
-cc_library(
-    name = "in_process_api",
-    includes = [".."],
-    srcs = ["in_process/seekdb.cpp"],
-    hdrs = ["in_process/seekdb.h"],
-    deps = ["//rust:in_process_headers"],
 )

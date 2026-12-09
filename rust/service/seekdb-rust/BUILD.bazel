@@ -1,7 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("//bazel:compile_config.bzl", "VERSION", "startup_logging_env")
-load("//bazel:version.bzl", "version_source")
 
 _DEPS = all_crate_deps(normal = True) + [
     "//rust/catalog/table-access:table_access",
@@ -63,33 +61,6 @@ rust_static_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     # The final C++ link owns its runtime and allocator overrides.
-    features = ["-static_cpp_runtime", "-static_link_cpp_runtimes"],
-    tags = ["no-remote"],
-    visibility = ["//rust:__pkg__"],
-)
-
-version_source(
-    name = "_server_build_identity",
-    template = "build_identity.txt.in",
-    out = "server_build_identity.txt",
-)
-
-rust_static_library(
-    name = "standalone_archive",
-    crate_name = "seekdb_standalone",
-    crate_root = "src/standalone.rs",
-    srcs = glob(["src/**/*.rs"]),
-    edition = crate_edition(),
-    version = "0.1.0",
-    compile_data = [":server_build_identity.txt", "//bazel:rust_dependency_check"],
-    crate_features = ["default", "native-network", "native-http"],
-    rustc_env = startup_logging_env({
-        "PRODUCT_VERSION": VERSION,
-        "SERVER_BUILD_IDENTITY": "$(execpath :server_build_identity.txt)",
-    }),
-    deps = _DEPS,
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(),
     features = ["-static_cpp_runtime", "-static_link_cpp_runtimes"],
     tags = ["no-remote"],
     visibility = ["//rust:__pkg__"],
