@@ -174,7 +174,8 @@ def strip_file(path, kind, layout):
     if not has_debug(path, kind):
         return
     if kind == "elf":
-        subprocess.run([tool("strip", layout), "--strip-unneeded", "--remove-section=.gnu_debugdata", str(path)], check=True)
+        subprocess.run([tool("strip", layout), "--strip-unneeded", "--remove-section=.gnu_debugdata",
+                        "--remove-section=.debug_gdb_scripts", str(path)], check=True)
     elif kind == "macho":
         subprocess.run(["xcrun", "strip", "-S", "-x", str(path)], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)

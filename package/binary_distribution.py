@@ -119,6 +119,26 @@ def glibc_requirement(binaries):
     return max(versions, key=version_tuple) if versions else "0.0"
 
 
+def native_server_platform(prefix, layout):
+    executable = prefix / "bin/seekdb"
+    arch = architecture(executable, layout)
+    if layout == "linux":
+        imports = set(dynamic_strings(dynamic(executable), "NEEDED"))
+        extra = imports - linux_system_libraries(arch) - {"libgcc_s.so.1"}
+        if extra:
+            raise ValueError("unexpected native server libraries: " + ", ".join(sorted(extra)))
+        required = glibc_requirement([executable])
+        return {"os": layout, "arch": arch, "glibc": required, "required_glibc": required}
+    if layout == "macos":
+        imports = subprocess.check_output(["otool", "-L", str(executable)], text=True).splitlines()[1:]
+        for entry in imports:
+            library = entry.strip().split(" (", 1)[0]
+            if not library.startswith(("/usr/lib/", "/System/Library/")) or Path(library).name.startswith("libc++"):
+                raise ValueError("unexpected native server library: " + library)
+        return {"os": layout, "arch": arch, "minimum_os": macos_binaries(prefix, arch)}
+    raise ValueError("unsupported native server OS: " + layout)
+
+
 def version_tuple(value):
     parts = tuple(int(part) for part in value.split("."))
     return parts + (0,) * (3 - len(parts))
@@ -324,7 +344,7 @@ def linux_libraries(prefix, original, directories, extra_libraries, fallback_dir
 
 def macos_binaries(prefix, arch, minimum_os="15.0", executable=None):
     versions = []
-    for binary in [executable or prefix / "bin/seekdb"] + sorted((prefix / "lib/seekdb").iterdir()):
+    for binary in [executable or prefix / "bin/seekdb"] + sorted((prefix / "lib").glob("seekdb/*")):
         if architecture(binary, "macos") != arch:
             raise ValueError("macOS runtime architecture mismatch: %s" % binary)
         commands = subprocess.check_output(["otool", "-l", str(binary)], text=True)
@@ -469,7 +489,8 @@ def prepare(prefix, original, layout, directories, extra_libraries, glibc, fallb
     return metadata
 
 
-def write(prefix, output, version, release, source_commit, metadata, kind="seekdb-binary", built_at=None, **extra):
+def write(prefix, output, version, release, source_commit, metadata, kind="seekdb-binary", built_at=None,
+          announce=True, **extra):
     built_at = built_at or datetime.now(timezone.utc).replace(microsecond=0)
     files = {path.relative_to(prefix).as_posix(): {"sha256": digest(path), "size": path.stat().st_size}
              for path in sorted(prefix.rglob("*")) if path.is_file()}
@@ -505,7 +526,8 @@ def write(prefix, output, version, release, source_commit, metadata, kind="seekd
             for path in sorted(prefix.iterdir()):
                 archive.add(path, arcname=path.name, filter=owner)
     target.with_name(target.name + ".sha256").write_text("%s  %s\n" % (digest(target), target.name))
-    print(target)
+    if announce:
+        print(target)
     return target
 
 
@@ -618,6 +640,19 @@ def load(source, destination, version=None):
     actual = {path.relative_to(root).as_posix() for path, mode in payload if stat.S_ISREG(mode.st_mode)}
     if actual != set(files) | {"manifest.json", "SHA256SUMS"}:
         raise ValueError("binary package contains unlisted or missing files")
+    if "engine" in manifest:
+        if manifest["engine"] != "rust":
+            raise ValueError("unknown binary package engine")
+        required_files = {"bin/seekdb", "LICENSE", "NOTICE", "Cargo.lock", "THIRD_PARTY_COMPONENTS.md"}
+        if not required_files <= set(files):
+            raise ValueError("missing native binary package files: " + ", ".join(sorted(required_files - set(files))))
+        if any(not name.startswith("licenses/") for name in set(files) - required_files):
+            raise ValueError("native server archives may only include the Rust executable and notices")
+        if not os.access(root / "bin/seekdb", os.X_OK):
+            raise ValueError("native server is not executable")
+        if metadata != native_server_platform(root, metadata["os"]):
+            raise ValueError("native server platform does not match its executable")
+        return root, manifest
     executable = root / "bin" / ("seekdb.exe" if manifest["platform"]["os"] == "windows" else "seekdb")
     if architecture(executable, manifest["platform"]["os"]) != manifest["platform"]["arch"]:
         raise ValueError("binary package architecture does not match its executable")

@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -238,6 +239,9 @@ def tgz(payload, output, version, release, component, layout, architecture=None)
 
 
 def main():
+    if sys.argv[1:2] == ["binary"]:
+        from native_binary import main as package_binary
+        return package_binary(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("binary", "stage", "rpm", "deb", "tgz"))
     parser.add_argument("--version", required=True)
@@ -248,7 +252,7 @@ def main():
                         help="Bazel bin directory from a --config=package build on Linux")
     parser.add_argument("--dependencies", type=Path, default=ROOT / "deps/3rd")
     parser.add_argument("--layout", choices=("linux", "macos", "windows", "android"),
-                        help="target layout; inferred from --binary-package, otherwise Linux (native OS for binary)")
+                        help="target layout; inferred from --binary-package, otherwise Linux")
     parser.add_argument("--component", choices=("server", "libs"), default="server")
     parser.add_argument("--distribution", choices=DISTRIBUTIONS,
                         help="required target for RPM (EL7/EL8) or DEB (Debian 12/13 or Ubuntu 22.04/24.04/26.04)")
@@ -261,7 +265,6 @@ def main():
                         help="additional Linux library loaded dynamically (repeatable)")
     parser.add_argument("--obshell-bin", type=Path,
                         help="existing obshell linked statically or only to supported glibc runtime libraries")
-    parser.add_argument("--source-commit", help="full seekdb source commit recorded in a binary distribution")
     parser.add_argument("--glibc-version", help="Linux binary distribution ABI baseline, e.g. 2.28")
     parser.add_argument("--build-config", default="package", help="production build configuration recorded in the binary manifest")
     parser.add_argument("--output", type=Path, required=True)
@@ -280,20 +283,10 @@ def main():
             parser.error("--package-timestamp must be a UTC timestamp in YYYYMMDDTHHMMSSZ format")
     if options.glibc_version and not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", options.glibc_version):
         parser.error("--glibc-version must be a numeric glibc version")
-    if options.format == "binary":
-        if options.binary_package or options.component != "server":
-            parser.error("binary creates a distribution from build outputs or --seekdb-bin")
-        if not options.source_commit or not re.fullmatch(r"[0-9a-f]{40}", options.source_commit):
-            parser.error("binary requires --source-commit with the full seekdb source commit")
-        options.layout = options.layout or {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(platform.system())
-        if options.layout == "linux" and not options.glibc_version:
-            parser.error("Linux binary distributions require --glibc-version")
-    if options.binary_package and (options.runtime_lib_dir or options.extra_library or options.source_commit or options.glibc_version):
+    if options.binary_package and (options.runtime_lib_dir or options.extra_library or options.glibc_version):
         parser.error("--binary-package supplies its own libraries and build metadata")
-    if options.format != "binary" and options.source_commit:
-        parser.error("--source-commit is recorded when creating a binary distribution")
-    if options.format != "binary" and not options.seekdb_bin and (options.runtime_lib_dir or options.extra_library or options.glibc_version):
-        parser.error("library collection options require binary or --seekdb-bin")
+    if not options.seekdb_bin and (options.runtime_lib_dir or options.extra_library or options.glibc_version):
+        parser.error("library collection options require --seekdb-bin")
     if options.extra_library and options.layout not in (None, "linux"):
         parser.error("--extra-library supports Linux only")
     if not all(re.fullmatch(r"[0-9A-Za-z.+~_]+", value) for value in (options.version, options.release)):
@@ -306,6 +299,7 @@ def main():
         parser.error("TGZ supports Linux and macOS payloads")
     dependencies = options.dependencies.absolute()
     output = options.output.resolve()
+    source_commit = current_source_commit()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="seekdb-package-") as temporary:
         work = Path(temporary)
@@ -314,6 +308,8 @@ def main():
         if options.binary_package:
             import binary_distribution
             binary_package, manifest = binary_distribution.load(options.binary_package.resolve(), work / "binary", options.version)
+            if manifest.get("engine") == "rust":
+                parser.error("use the native binary archive directly for the Rust server")
             metadata = manifest["platform"]
             if options.layout and options.layout != metadata["os"]:
                 parser.error("binary package OS does not match --layout")
@@ -331,16 +327,15 @@ def main():
             parser.error("--extra-library supports Linux only")
         if options.layout != "linux" and (options.runtime_lib_dir or options.glibc_version):
             parser.error("--runtime-lib-dir and --glibc-version support Linux only")
-        if options.format == "binary" or options.seekdb_bin:
+        if options.seekdb_bin:
             import binary_distribution
             binary_package = work / "binary"
             stage(binary_package, options.artifacts.resolve(), dependencies, options.layout,
                   options.version, options.release, seekdb_bin=options.seekdb_bin, portable=True,
-                  source_commit=options.source_commit)
+                  source_commit=source_commit)
             import compliance
-            compliance.stage(binary_package / "licenses", options.version, options.source_commit)
-            original = options.seekdb_bin or options.artifacts / "src/observer" / (
-                "seekdb/seekdb.exe" if options.layout == "windows" else "seekdb")
+            compliance.stage(binary_package / "licenses", options.version, source_commit)
+            original = options.seekdb_bin
             directories = [path.resolve() for path in options.runtime_lib_dir]
             fallbacks = [dependencies / path for path in (
                 "usr/local/oceanbase/devtools/lib64", "usr/local/oceanbase/deps/devel/lib",
@@ -349,39 +344,9 @@ def main():
             locked = prebuilt / ("android" if options.layout == "android" else "native")
             fallbacks.insert(0, locked / "lib")
             if options.layout == "linux":
-                if not options.seekdb_bin:
-                    # Prefer the shared libraries from the SDK used to link seekdb.
-                    directories.append(locked / "lib")
                 fallbacks.insert(0, locked / "gcc" / "lib64")
             metadata = binary_distribution.prepare(binary_package, original.resolve(), options.layout, directories,
                                       options.extra_library, options.glibc_version, fallbacks)
-            if options.format == "binary":
-                for name in ("LICENSE", "NOTICE"):
-                    copy(ROOT / name, binary_package / "licenses" / name)
-                metadata["build_config"] = options.build_config
-                debug = work / "debug-info"
-                primary = Path("bin/seekdb.exe" if options.layout == "windows" else "bin/seekdb")
-                # Bazel produces the executable and PDB in the same link action.
-                records = debug_symbols.separate(
-                    binary_package, debug, options.layout, original.resolve(), primary,
-                    verify_pdb=options.seekdb_bin is not None,
-                )
-                built_at = datetime.now(timezone.utc).replace(microsecond=0)
-                related = {}
-                sources = {}
-                if metadata["os"] == "linux" and metadata["arch"] == "x86_64":
-                    archive = relink.create(output, options.source_commit, binary_package / primary,
-                                            options.version, options.release, metadata, options.build_config)
-                    sources = relink.record(archive, binary_package / primary)
-                    for directory in ("licenses", "share/seekdb/licenses"):
-                        relink.attach(binary_package / directory, sources)
-                if records:
-                    archive = binary_distribution.write(debug, output, options.version, options.release, options.source_commit,
-                                           metadata, kind="seekdb-debug-info", built_at=built_at, binaries=records)
-                    related = {"archive": archive.name, "sha256": binary_distribution.digest(archive)}
-                binary_distribution.write(binary_package, output, options.version, options.release, options.source_commit, metadata,
-                             built_at=built_at, debug_info=related, relink_sources=sources)
-                return
         release = options.release
         if options.distribution:
             baseline = DISTRIBUTIONS[options.distribution]["glibc"]
@@ -390,7 +355,6 @@ def main():
                                  (metadata["glibc"], options.distribution, baseline))
             release = package_release(release, options.distribution)
         payload = output if options.format == "stage" else work / "server"
-        source_commit = options.source_commit or current_source_commit()
         stage(payload, options.artifacts.resolve(), dependencies, options.layout,
               options.version, release, options.component,
               binary_package=binary_package, obshell_bin=options.obshell_bin, source_commit=source_commit)
