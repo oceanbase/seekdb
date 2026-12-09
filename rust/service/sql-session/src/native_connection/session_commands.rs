@@ -41,7 +41,7 @@ impl NativeConnection {
             },
             ShowWarnings::Rows { offset, count } => NativeTextResult {
                 columns: vec![
-                    column(b"Level", NativeColumnType::Utf8mb4GeneralCi, 28),
+                    column(b"Level", NativeColumnType::Utf8mb4GeneralCi, 128),
                     column(b"Code", NativeColumnType::Signed64, 20),
                     column(b"Message", NativeColumnType::Utf8mb4GeneralCi, 2048),
                 ],
