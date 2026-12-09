@@ -31,5 +31,18 @@ flock --close "$CARGO_HOME/.rustup-install.lock" \
 # Cargo skips its cache locks on NFS. Fetch under a CI lock, then build without it.
 flock --close "$CARGO_HOME/.seekdb-vendor.lock" \
   python3 ./build.py fetch "${args[@]}" //:seekdb 2>&1 | tee "$task_dir/compile_fetch.output"
+graph="$task_dir/seekdb_cpp_actions.json"
+python3 ./build.py aquery --nofetch "${args[@]}" --output=jsonproto \
+  'mnemonic("Cpp.*|Cxx.*", deps(//:seekdb))' > "$graph"
+python3 - "$graph" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as graph:
+    actions = json.load(graph).get("actions", [])
+if actions:
+    mnemonics = ", ".join(sorted({action["mnemonic"] for action in actions}))
+    sys.exit(f"//:seekdb has {len(actions)} C++ or CXX actions ({mnemonics})")
+PY
 python3 ./build.py build --nofetch "${args[@]}" //:seekdb 2>&1 | tee "$task_dir/compile.output"
 echo "[compile.sh] total elapsed=$((SECONDS - started))s"

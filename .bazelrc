@@ -13,6 +13,8 @@ build --force_pic
 build --compilation_mode=opt
 build --@rules_rust//rust/settings:lto=thin
 build --@rules_rust//rust/settings:codegen_units=1
+# The standalone binaries link through rustc, which supplies the allocator.
+build --@rules_rust//rust/settings:default_allocator_library=@rules_rust//rust/private/cc:empty
 build --@rules_rust//rust/settings:extra_exec_rustc_flag=-Copt-level=0
 build --@rules_rust//rust/settings:extra_exec_rustc_flag=-Cdebuginfo=0
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
