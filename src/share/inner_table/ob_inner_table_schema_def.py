@@ -6686,6 +6686,19 @@ def_table_schema(
                     """.replace("\n", " ")
 )
 
+def mysql_integer_numeric_precision_cases(data_type):
+  # ObObjType IDs for signed and unsigned integers.
+  return f"""
+    WHEN {data_type} IN (1, 6) THEN 3
+    WHEN {data_type} IN (2, 7) THEN 5
+    WHEN {data_type} = 3 THEN 7
+    WHEN {data_type} = 8 THEN 8
+    WHEN {data_type} IN (4, 9) THEN 10
+    WHEN {data_type} = 5 THEN 19
+    WHEN {data_type} = 10 THEN 20
+  """
+
+
 def_table_schema(
   owner = 'linlin.xll',
   database_id     = 'OB_INFORMATION_SCHEMA_ID',
@@ -6695,7 +6708,7 @@ def_table_schema(
   rowkey_columns  = [],
   normal_columns  = [],
   gm_columns      = [],
-  view_definition = """select
+  view_definition = f"""select
                                           CAST(mp.specific_name AS CHAR(64)) AS SPECIFIC_NAME,
                                           CAST('def' AS CHAR(512)) as ROUTINE_CATALOG,
                                           CAST(mp.db AS CHAR(64)) collate utf8mb4_name_case as ROUTINE_SCHEMA,
@@ -6733,14 +6746,13 @@ def_table_schema(
                                           ELSE CAST(NULL AS SIGNED)
                                         END
                                           AS CHARACTER_OCTET_LENGTH,
-                                          CASE
-                                          WHEN rp.param_type IN (1, 2, 3, 4, 5, 15, 16, 50) THEN CAST(rp.param_precision AS UNSIGNED)
-                                          ELSE CAST(NULL AS UNSIGNED)
-                                        END
-                                          AS NUMERIC_PRECISION,
+                                          CAST(CASE {mysql_integer_numeric_precision_cases("rp.param_type")}
+                                            WHEN rp.param_type IN (15, 16, 50) THEN rp.param_precision
+                                            ELSE NULL
+                                          END AS UNSIGNED) AS NUMERIC_PRECISION,
                                           CASE
                                           WHEN rp.param_type IN (15, 16, 50) THEN CAST(rp.param_scale AS SIGNED)
-                                          WHEN rp.param_type IN (1, 2, 3, 4, 5, 11, 12, 13, 14) THEN CAST(0 AS SIGNED)
+                                          WHEN rp.param_type BETWEEN 1 AND 14 THEN CAST(0 AS SIGNED)
                                           ELSE CAST(NULL AS SIGNED)
                                         END
                                           AS NUMERIC_SCALE,
@@ -7256,7 +7268,7 @@ def_table_schema(
   table_type = 'SYSTEM_VIEW',
   gm_columns = [],
   rowkey_columns = [],
-  view_definition = """
+  view_definition = f"""
 SELECT /*+LEADING((D T) VC) USE_NL(VC) NO_USE_NL_MATERIALIZATION(VC)*/
        VC.TABLE_CATALOG,
        D.DATABASE_NAME collate utf8mb4_name_case AS TABLE_SCHEMA,
@@ -7330,7 +7342,11 @@ UNION ALL
        inner_info_cols_data_type_printer(C.DATA_TYPE, C.COLLATION_TYPE, C.EXTENDED_TYPE_INFO, C.SRS_ID) AS DATA_TYPE,
        CAST (CASE WHEN (C.DATA_TYPE = 22 OR C.DATA_TYPE = 23 OR (C.DATA_TYPE >= 27 AND C.DATA_TYPE <= 30) OR C.DATA_TYPE = 36 OR C.DATA_TYPE = 37) THEN C.DATA_LENGTH ELSE NULL END AS UNSIGNED)  AS CHARACTER_MAXIMUM_LENGTH,
        inner_info_cols_char_len_printer(C.DATA_TYPE, C.COLLATION_TYPE, C.DATA_LENGTH) AS CHARACTER_OCTET_LENGTH,
-       CAST (CASE WHEN (C.DATA_SCALE < 0 AND (C.DATA_TYPE = 11 OR C.DATA_TYPE = 13)) THEN 12 WHEN (C.DATA_SCALE < 0 AND (C.DATA_TYPE = 12 OR C.DATA_TYPE = 14)) THEN 22 WHEN (((C.DATA_TYPE >= 1 AND C.DATA_TYPE <= 16) OR C.DATA_TYPE = 31 OR C.DATA_TYPE = 39) AND C.DATA_PRECISION >= 0) THEN C.DATA_PRECISION ELSE NULL END AS UNSIGNED) AS NUMERIC_PRECISION,
+       CAST (CASE {mysql_integer_numeric_precision_cases("C.DATA_TYPE")}
+         WHEN C.DATA_SCALE < 0 AND C.DATA_TYPE IN (11, 13) THEN 12
+         WHEN C.DATA_SCALE < 0 AND C.DATA_TYPE IN (12, 14) THEN 22
+         WHEN C.DATA_TYPE IN (11, 12, 13, 14, 15, 16, 31, 39) AND C.DATA_PRECISION >= 0 THEN C.DATA_PRECISION
+         ELSE NULL END AS UNSIGNED) AS NUMERIC_PRECISION,
        CAST (CASE WHEN (((C.DATA_TYPE >= 1 AND C.DATA_TYPE <= 16) OR C.DATA_TYPE = 31 OR C.DATA_TYPE = 39) AND C.DATA_SCALE >= 0) THEN C.DATA_SCALE ELSE NULL END AS UNSIGNED) AS NUMERIC_SCALE,
        CAST (CASE WHEN (C.DATA_TYPE = 17 OR C.DATA_TYPE = 18 OR C.DATA_TYPE = 20 OR C.DATA_TYPE = 42) THEN C.DATA_SCALE ELSE NULL END AS UNSIGNED) AS DATETIME_PRECISION,
        inner_info_cols_char_name_printer(C.DATA_TYPE, C.COLLATION_TYPE) AS CHARACTER_SET_NAME,
@@ -10403,7 +10419,7 @@ def_table_schema(
   table_type = 'SYSTEM_VIEW',
   gm_columns = [],
   rowkey_columns = [],
-  view_definition = """select CAST('def' AS CHAR(512)) AS SPECIFIC_CATALOG,
+  view_definition = f"""select CAST('def' AS CHAR(512)) AS SPECIFIC_CATALOG,
                                             CAST(d.database_name AS CHAR(128)) collate utf8mb4_name_case AS SPECIFIC_SCHEMA,
                                             CAST(r.routine_name AS CHAR(64)) AS SPECIFIC_NAME,
                                             CAST(rp.param_position AS signed) AS ORDINAL_POSITION,
@@ -10457,11 +10473,12 @@ def_table_schema(
                                               )
                                               ELSE CAST(NULL AS SIGNED)
                                             END AS CHARACTER_OCTET_LENGTH,
-                                            CASE WHEN rp.param_type IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 31, 50) THEN CAST(rp.param_precision AS UNSIGNED)
-                                              WHEN rp.param_type IN (11, 13) THEN CAST(if(rp.param_scale = -1, 12, rp.param_precision) AS UNSIGNED)
-                                              WHEN rp.param_type IN (12, 14) THEN CAST(if(rp.param_scale = -1, 22, rp.param_precision) AS UNSIGNED)
-                                              ELSE CAST(NULL AS UNSIGNED)
-                                            END AS NUMERIC_PRECISION,
+                                            CAST(CASE {mysql_integer_numeric_precision_cases("rp.param_type")}
+                                              WHEN rp.param_type IN (15, 16, 31, 50) THEN rp.param_precision
+                                              WHEN rp.param_type IN (11, 13) THEN if(rp.param_scale = -1, 12, rp.param_precision)
+                                              WHEN rp.param_type IN (12, 14) THEN if(rp.param_scale = -1, 22, rp.param_precision)
+                                              ELSE NULL
+                                            END AS UNSIGNED) AS NUMERIC_PRECISION,
                                             CASE WHEN rp.param_type IN (15, 16, 50) THEN CAST(rp.param_scale AS SIGNED)
                                               WHEN rp.param_type IN (11, 12, 13, 14) THEN CAST(if(rp.param_scale = -1, 0, rp.param_scale) AS SIGNED)
                                               WHEN rp.param_type IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 31) THEN CAST(0 AS SIGNED)
