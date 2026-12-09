@@ -30,7 +30,7 @@ id-allocator = { workspace = true }
 in-process = { workspace = true }
 fulltext = { workspace = true, features = ["cxx"] }
 fulltext-analysis = { workspace = true, features = ["cxx"] }
-micro-block = { workspace = true }
+micro-block = { workspace = true, features = ["cxx"] }
 fulltext-query = { workspace = true, features = ["cxx"] }
 parser = { workspace = true }
 scalar = { workspace = true, features = ["cxx"] }

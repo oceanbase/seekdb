@@ -15,6 +15,7 @@
 //! SSTable micro-block layout, encoding, row location, and projection.
 //! File I/O, cache pins, MVCC visibility, and SQL expressions stay outside.
 
+#[cfg(feature = "cxx")]
 mod bridge;
 mod checksum;
 mod flat;

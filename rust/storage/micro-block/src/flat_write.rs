@@ -36,6 +36,8 @@ thread_local! {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlatDatum<'a> {
     Bytes(&'a [u8]),
+    /// Opaque binary data whose exact byte sequence must survive decoding.
+    RawBytes(&'a [u8]),
     Outrow(&'a [u8]),
     Null,
     Nop,
@@ -400,7 +402,9 @@ fn encode_row_into(
     };
     let cell_bytes = cells.iter().try_fold(0usize, |size, cell| {
         let length = match cell {
-            FlatDatum::Bytes(bytes) | FlatDatum::Outrow(bytes) => bytes.len(),
+            FlatDatum::Bytes(bytes) | FlatDatum::RawBytes(bytes) | FlatDatum::Outrow(bytes) => {
+                bytes.len()
+            }
             FlatDatum::Null | FlatDatum::Nop => 0,
         };
         size.checked_add(length).ok_or(Error::SizeOverflow)
@@ -513,6 +517,10 @@ fn encode_cluster(
             FlatDatum::Bytes(bytes) => {
                 special_values[serialized_count] = VAL_NORMAL;
                 append_cell(row, bytes, &mut special_values[serialized_count]);
+            }
+            FlatDatum::RawBytes(bytes) => {
+                special_values[serialized_count] = VAL_NORMAL;
+                row.extend_from_slice(bytes);
             }
             FlatDatum::Outrow(bytes) => {
                 special_values[serialized_count] = VAL_OUTROW;
@@ -643,6 +651,29 @@ mod tests {
         let parsed = FlatBlock::new(&wide_block).unwrap();
         assert_eq!(crate::Cell::Bytes(b"value"), parsed.cell(0, 39).unwrap());
         assert_eq!(crate::Cell::Nop, parsed.cell(0, 55).unwrap());
+    }
+
+    #[test]
+    fn searches_native_binary_keys_without_packing_them_as_integers() {
+        let opaque_key = [7, 0, 0, 0, 0, 0, 0, 0];
+        let encoded = write_single(
+            &[
+                FlatDatum::RawBytes(&opaque_key),
+                FlatDatum::RawBytes(b"\xff\0value"),
+                FlatDatum::Bytes(&opaque_key),
+            ],
+            1,
+        );
+        let block = FlatBlock::new(&encoded).unwrap();
+        assert_eq!(block.cell(0, 0).unwrap(), crate::Cell::Bytes(&opaque_key));
+        assert_eq!(block.cell(0, 1).unwrap(), crate::Cell::Bytes(b"\xff\0value"));
+        assert_eq!(block.cell(0, 2).unwrap(), crate::Cell::UInt(7));
+        let bound = block
+            .find_rowkey_bound_by::<Error>(1, true, crate::RowRange::new(0, 1).unwrap(), |key| {
+                Ok(opaque_key.as_slice().cmp(key.get(0)?.bytes()?))
+            })
+            .unwrap();
+        assert_eq!(bound, crate::RowkeyBound { row: 0, equal: true });
     }
 
     #[test]
