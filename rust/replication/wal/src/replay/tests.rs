@@ -37,7 +37,7 @@ impl Wal {
         ));
         fs::create_dir(&directory).unwrap();
         let stream = Stream::create(
-            directory.to_str().unwrap(),
+            &directory,
             BaseInfo {
                 curr_lsn: 0,
                 prev_lsn: 0,
@@ -46,7 +46,7 @@ impl Wal {
                 prev_accumulated_checksum: 0,
             },
             0,
-        );
+        ).unwrap();
         stream.status().unwrap();
         Self { stream, directory }
     }

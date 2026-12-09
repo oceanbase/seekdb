@@ -62,7 +62,7 @@ fn new_wal() -> (WalDirectory, Stream) {
     )));
     fs::create_dir(&dir.0).unwrap();
     let wal = Stream::create(
-        dir.0.to_str().unwrap(),
+        &dir.0,
         BaseInfo {
             curr_lsn: 0,
             prev_lsn: 0,
@@ -71,7 +71,7 @@ fn new_wal() -> (WalDirectory, Stream) {
             prev_accumulated_checksum: 0,
         },
         0,
-    );
+    ).unwrap();
     (dir, wal)
 }
 
@@ -182,7 +182,7 @@ fn checkpoint_and_change_stream_cross_a_buffered_statement_redo() {
     assert_eq!(old.reader().read_batch(&old, tablet, &[b"row"]).unwrap(), [Some(b"old".to_vec())]);
     drop((own, old, writer, engine, wal));
 
-    let wal = Stream::open(dir.0.to_str().unwrap());
+    let wal = Stream::open(&dir.0).unwrap();
     let engine = replay_wal(wal.clone(), Some(checkpoint.bytes()), &[]).unwrap();
     let read = engine.snapshot(None).unwrap();
     assert_eq!(read.reader().read_batch(&read, tablet, &[b"row"]).unwrap(), [Some(b"new".to_vec())]);
@@ -219,7 +219,7 @@ fn savepoint_undo_and_subsequent_write_follow_the_buffered_redo() {
     engine.commit(&writer).unwrap();
     drop((writer, engine));
 
-    let engine = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
+    let engine = replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap();
     let view = engine.snapshot(None).unwrap();
     assert_eq!(view.reader().read_batch(&view, tablet, &[b"row"]).unwrap(), [Some(b"kept".to_vec())]);
 }
@@ -257,7 +257,7 @@ fn cross_tablet_redo_stays_private_until_savepoint_rollback_and_replays_in_order
     engine.commit(&tx).unwrap();
     drop((own, tx, engine, wal));
 
-    let restored = replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(checkpoint.bytes()), &[]).unwrap();
+    let restored = replay_wal(Stream::open(&dir.0).unwrap(), Some(checkpoint.bytes()), &[]).unwrap();
     let read = restored.snapshot(None).unwrap();
     assert_eq!(restored.read_batch(&read, tablet, &[b"a", b"b"]).unwrap(), [Some(b"value".to_vec()), Some(b"value".to_vec())]);
     assert_eq!(restored.read_batch(&read, other, &[b"c", b"d"]).unwrap(), [Some(b"value".to_vec()), None]);
@@ -285,7 +285,7 @@ fn cross_tablet_redo_keeps_order_when_the_batch_spills() {
     let version = engine.commit(&tx).unwrap();
     drop((tx, engine, wal));
 
-    let wal = Stream::open(dir.0.to_str().unwrap());
+    let wal = Stream::open(&dir.0).unwrap();
     let engine = replay_wal(wal.clone(), Some(checkpoint.bytes()), &[]).unwrap();
     let view = engine.snapshot(None).unwrap();
     for n in 0..count {
@@ -470,7 +470,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     engine.commit(&replacement).unwrap();
 
     drop(engine);
-    let engine = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
+    let engine = replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap();
     let snapshot = engine.snapshot(None).unwrap();
     let rows = engine.read_batch(&snapshot, tablet, &[b"row", b"committed"]).unwrap();
     assert_eq!(rows[0], Some(b"replacement".to_vec()));
@@ -545,7 +545,7 @@ fn durable_write_reservation_excludes_writes_until_the_owner_releases_it() {
 
     drop(engine);
 
-    let engine = Arc::new(replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap());
+    let engine = Arc::new(replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap());
     let rolled_back = engine.begin(Isolation::ReadCommitted, false).unwrap();
     assert_eq!(fixture_write(&engine, &rolled_back, source, &rows), Err(Error::Conflict));
     engine.stage_release_tablet_writes(&rolled_back, owner).unwrap();
@@ -560,7 +560,7 @@ fn durable_write_reservation_excludes_writes_until_the_owner_releases_it() {
     receipt.publish().unwrap();
     let image = engine.checkpoint().unwrap().bytes().to_vec();
     drop(engine);
-    let engine = Arc::new(replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(&image), &[]).unwrap());
+    let engine = Arc::new(replay_wal(Stream::open(&dir.0).unwrap(), Some(&image), &[]).unwrap());
 
     let reader = engine.snapshot(None).unwrap();
     assert_eq!(engine.read_batch(&reader, source, &[b"row"]), Ok(vec![Some(b"value".to_vec())]));
@@ -582,7 +582,7 @@ fn durable_write_reservation_excludes_writes_until_the_owner_releases_it() {
     assert!(matches!(engine.commit_with_storage(&release), Ok(CommitProgress::Published(_))));
     drop(engine);
 
-    let engine = replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(&image), &[]).unwrap();
+    let engine = replay_wal(Stream::open(&dir.0).unwrap(), Some(&image), &[]).unwrap();
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     assert_eq!(fixture_insert(&engine, &writer, source, &rows), Err(Error::StaleSchema));
     let target = WriteTarget { tablet: source, schema_version: Some(newer_schema) };
@@ -720,14 +720,14 @@ fn evict_published_rows_and_recover_with_the_physical_base() {
     drop(engine);
     let path = dir.0.to_str().unwrap();
     assert!(matches!(
-        replay_wal(Stream::open(path), Some(&image), &[]),
+        replay_wal(Stream::open(path).unwrap(), Some(&image), &[]),
         Err(Error::PhysicalMergeRequired),
     ));
     assert!(matches!(
-        Recovery::open(Stream::open(path), Some(&image)).unwrap().validate_physical_coverage(&[stale]),
+        Recovery::open(Stream::open(path).unwrap(), Some(&image)).unwrap().validate_physical_coverage(&[stale]),
         Err(Error::PhysicalMergeRequired),
     ));
-    let wal = Stream::open(path);
+    let wal = Stream::open(path).unwrap();
     let end = wal.progress().unwrap().end_lsn;
     let mut standby = Recovery::open_for_import(wal, Some(&image)).unwrap();
     assert_eq!(standby.required_physical_tablets(), vec![tablet]);
@@ -738,7 +738,7 @@ fn evict_published_rows_and_recover_with_the_physical_base() {
     assert_eq!(standby.admit_read(checkpoint_scn).unwrap().reader().retained_row_bytes(), 0);
     drop(standby);
 
-    let engine = replay_wal(Stream::open(path), Some(&image), &[coverage]).unwrap();
+    let engine = replay_wal(Stream::open(path).unwrap(), Some(&image), &[coverage]).unwrap();
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(snapshot.version(), later);
     let overlay = snapshot.pin_physical(tablet, Some(coverage)).unwrap();
@@ -911,7 +911,7 @@ fn native_checkpoint_reclaims_only_unreferenced_outcomes() {
     drop(retained);
     drop(engine);
 
-    let wal = Stream::open(dir.0.to_str().unwrap());
+    let wal = Stream::open(&dir.0).unwrap();
     let restored = replay_wal(wal, Some(image.bytes()), &[]).unwrap();
     assert_eq!(restored.outcome(released_id), Ok(None));
     assert_eq!(restored.outcome(retained_id), Ok(Some(Outcome::Aborted)));
@@ -1006,7 +1006,7 @@ fn rust_caller_writes_reads_and_recovers() {
     engine.abort(&reader).unwrap();
     drop(engine);
 
-    let wal = Stream::open(path);
+    let wal = Stream::open(path).unwrap();
     let recovered = replay_wal(wal.clone(), None, &[]).unwrap();
     let mut stream = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
     let budget = NonZeroUsize::new(32).unwrap();
@@ -1221,7 +1221,7 @@ fn rust_caller_checks_committed_base_before_inserting() {
     engine.abort(&reader).unwrap();
     drop(engine);
 
-    let recovered = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
+    let recovered = replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap();
     let snapshot = recovered.snapshot(None).unwrap();
     assert_eq!(
         recovered
@@ -1293,7 +1293,7 @@ fn rust_statement_rolls_back_all_tablets_on_duplicate() {
         );
     }
     drop(engine);
-    let recovered = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
+    let recovered = replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap();
     let after = recovered.snapshot(None).unwrap();
     assert_eq!(
         recovered.read_batch(&after, table, &[b"id"]).unwrap(),
@@ -1368,7 +1368,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
     let checkpoint = engine.checkpoint().unwrap();
     drop(engine);
     let reopened =
-        replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(checkpoint.bytes()), &[])
+        replay_wal(Stream::open(&dir.0).unwrap(), Some(checkpoint.bytes()), &[])
             .unwrap();
     assert_eq!(reopened.outcome(held_id), Ok(None));
     assert_eq!(reopened.outcome(aborted_id), Ok(None));
@@ -1385,7 +1385,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
     drop(next);
     drop(reopened);
 
-    let from_wal = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
+    let from_wal = replay_wal(Stream::open(&dir.0).unwrap(), None, &[]).unwrap();
     from_wal.checkpoint().unwrap();
     assert_eq!(from_wal.outcome(visible_id), Ok(Some(Outcome::Committed { version: visible_version })));
     assert_eq!(
@@ -1488,7 +1488,7 @@ fn restart_aborts_catalog_writes_with_only_staged_tablet_effects() {
     let checkpoint = engine.checkpoint().unwrap();
     drop(engine);
 
-    let wal = Stream::open(dir.0.to_str().unwrap());
+    let wal = Stream::open(&dir.0).unwrap();
     let reopened = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     assert_eq!(reopened.outcome(tx.id()).unwrap(), Some(Outcome::Aborted));
     let snapshot = reopened.snapshot(None).unwrap();
@@ -1552,7 +1552,7 @@ fn tablet_removal_serializes_with_writes_and_survives_replay_and_checkpoint() {
     drop(old);
     drop(engine);
 
-    let wal = Stream::open(dir.0.to_str().unwrap());
+    let wal = Stream::open(&dir.0).unwrap();
     let mut recovery = Recovery::open(wal.clone(), None).unwrap();
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(progress.base_lsn, false);
@@ -1630,7 +1630,7 @@ fn net_changes_keep_transaction_boundaries_and_original_before_images() {
     let version = engine.commit(&tx).unwrap();
     drop((engine, wal));
 
-    let wal = Stream::open(directory.0.to_str().unwrap());
+    let wal = Stream::open(&directory.0).unwrap();
     let mut stream = ChangeStream::open(wal, start).unwrap();
     let budget = NonZeroUsize::new(128).unwrap();
     let ChangePoll::Ready(commit) = stream.poll(u64::MAX, budget).unwrap() else {
@@ -1717,7 +1717,7 @@ fn change_stream_reopens_after_an_acknowledged_commit_with_an_older_writer() {
     let late_version = engine.commit(&late).unwrap();
     drop((checkpoint, lease, stream, engine, wal));
 
-    let wal = Stream::open(directory.0.to_str().unwrap());
+    let wal = Stream::open(&directory.0).unwrap();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
     let mut resumed = ChangeStream::open(wal, stored).unwrap();
     assert_eq!(
@@ -1792,7 +1792,7 @@ fn skipped_commits_release_wal_only_after_durable_scan_progress() {
     assert_eq!(wal.set_base_lsn(wal::BLOCK_SIZE).unwrap().base_lsn, wal::BLOCK_SIZE);
 
     drop((stream, engine, wal));
-    let wal = Stream::open(directory.0.to_str().unwrap());
+    let wal = Stream::open(&directory.0).unwrap();
     let mut stream = ChangeStream::open(wal, durable).unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
 }
@@ -1847,7 +1847,7 @@ fn change_stream_recovers_the_catalog_at_the_delivery_boundary() {
     stream.acknowledge_batch(&before_ddl).unwrap();
     drop((before_ddl, first_lease, stream, engine, wal));
 
-    let wal = Stream::open(directory.0.to_str().unwrap());
+    let wal = Stream::open(&directory.0).unwrap();
     let mut resumed = ChangeStream::open(wal, position).unwrap();
     assert_eq!(resumed.catalog_version().map(NonZeroU64::get), Some(100));
     let ddl = poll_commit(&mut resumed);

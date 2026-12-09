@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
 use transaction::{Checkpoint, Engine, Recovery};
-use wal::{BaseInfo, Env, Next, Stream};
+use wal::{BaseInfo, Env, Read, Stream};
 
 const CHECKPOINT: &str = "transaction.checkpoint";
 
@@ -97,13 +97,7 @@ impl Instance {
             return Err(Error::MissingWal);
         }
         let tablets = TabletStore::open(directory.join("tablet")).map_err(Error::Tablet)?;
-        let wal = Env::new(
-            wal_path
-                .to_str()
-                .ok_or(io::ErrorKind::InvalidInput)
-                .map_err(io::Error::from)?,
-            0,
-        );
+        let wal = Env::new(wal_path.clone(), 0);
         fs::create_dir_all(wal_path)?;
         file_io::sync_directory(&directory).map_err(Error::DirectorySync)?;
         if let Some(parent) = directory.parent() {
@@ -218,11 +212,11 @@ fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Resul
         .map_err(Error::Transaction)?
         .map_or(0, |position| position.curr_lsn);
     let tail = stream.progress().map_err(Error::Wal)?;
-    let mut cursor = stream.cursor(start, false);
+    let mut cursor = stream.entries(start);
     loop {
-        match cursor.next(tail.end_scn).map_err(Error::Wal)? {
-            Next::Entry if cursor.end_lsn() <= tail.end_lsn => {
-                match recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()) {
+        match cursor.read(tail.end_scn).map_err(Error::Wal)? {
+            Read::Record(entry) if entry.end_lsn <= tail.end_lsn => {
+                match recovery.apply_record(entry.lsn, entry.scn, entry.payload) {
                     Ok(()) => {}
                     Err(transaction::Error::EffectsPending) => {
                         let pending = recovery
@@ -230,13 +224,13 @@ fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Resul
                             .ok_or(Error::Transaction(transaction::Error::InvalidLog))?;
                         catalog::install(tablets, &pending.effects)?;
                         recovery
-                            .acknowledge_effect_commit(cursor.lsn())
+                            .acknowledge_effect_commit(entry.lsn)
                             .map_err(Error::Transaction)?;
                     }
                     Err(error) => return Err(Error::Transaction(error)),
                 }
             }
-            Next::End => break,
+            Read::End => break,
             _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),
         }
     }

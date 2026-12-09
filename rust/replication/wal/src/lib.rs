@@ -22,6 +22,7 @@ mod stream;
 pub use env::Env;
 pub use format::{crc64, Error, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
 pub use stream::{
-    AppendResult, ApplyProgress, BaseInfo, Cursor, DurableAppend, DurableApply, EntryPosition, ImportedGroup,
-    Next, ReadRetention, Stream, TrackedAppend, TrackedAppendBatch, MAX_APPEND_BATCH_BYTES, MAX_APPEND_BATCH_REQUESTS,
+    AppendResult, ApplyProgress, BaseInfo, Cursor, DurableAppend, DurableApply, EntryCursor,
+    EntryPosition, GroupCursor, ImportedGroup, LogEntry, LogGroup, Next, Read, ReadRetention,
+    Stream, TrackedAppend, TrackedAppendBatch, MAX_APPEND_BATCH_BYTES, MAX_APPEND_BATCH_REQUESTS,
 };
