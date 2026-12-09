@@ -100,12 +100,6 @@ uint64_t ObTZNameKey::hash() const
 }
 
 
-void ObTZMapWrap::set_tz_map(const common::ObTZInfoMap *timezone_info_map)
-{
-  ObTZInfoMap *non_const_tz_map = const_cast<ObTZInfoMap *>(timezone_info_map);
-  tz_info_map_ = non_const_tz_map;
-}
-
 int ObTimeZoneInfo::assign(const ObTimeZoneInfo &src)
 {
   int ret = OB_SUCCESS;
@@ -880,7 +874,7 @@ void ObTZInfoMap::revert_tz_info_pos(ObTimeZoneInfoPos *&tz_info)
   }
 }
 
-void ObTimeZoneInfoWrap::set_tz_info_map(const ObTZInfoMap *tz_info_map)
+void ObTimeZoneInfoWrap::set_tz_info_map(const TimeZoneSnapshot &tz_info_map)
 {
   tz_info_pos_.set_tz_info_map(tz_info_map);
   tz_info_offset_.set_tz_info_map(tz_info_map);
@@ -897,11 +891,14 @@ void ObTimeZoneInfoWrap::reset()
 }
 
 int ObTimeZoneInfoWrap::init_time_zone(const ObString &str_val, const int64_t curr_version,
-    ObTZInfoMap &tz_info_map)
+    const TimeZoneSnapshot &tz_info_map)
 {
   int ret = OB_SUCCESS;
   int32_t offset = 0;
-  set_tz_info_map(&tz_info_map);
+  if (!tz_info_map) {
+    return OB_ERR_UNEXPECTED;
+  }
+  set_tz_info_map(tz_info_map);
   cur_version_ = curr_version;
   int ret_more = OB_SUCCESS;
 
@@ -923,7 +920,7 @@ int ObTimeZoneInfoWrap::init_time_zone(const ObString &str_val, const int64_t cu
     ObString tz_name(no_sp_len, str_val.ptr());
     tz_name = tz_name.trim();
 
-    if (OB_FAIL(tz_info_map.get_tz_info_by_name(tz_name, tz_info_pos_))) {
+    if (OB_FAIL(tz_info_map->get_tz_info_by_name(tz_name, tz_info_pos_))) {
     }
 
     if (OB_ENTRY_NOT_EXIST == ret) {

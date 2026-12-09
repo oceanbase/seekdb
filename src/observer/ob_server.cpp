@@ -192,7 +192,7 @@ public:
     int ret = OB_SUCCESS;
     if (OB_FAIL(server_.check_if_schema_ready())) {
       LOG_WARN("failed to wait for schema readiness", KR(ret));
-    } else if (OB_FAIL(server_.check_if_timezone_usable())) {
+    } else if (OB_FAIL(server_.timezone_mgr_.start())) {
       LOG_WARN("failed to wait for timezone readiness", KR(ret));
     }
     return ret;
@@ -1478,24 +1478,6 @@ int ObServer::check_if_schema_ready()
   return ret;
 }
 
-int ObServer::check_if_timezone_usable()
-{
-  int ret = OB_SUCCESS;
-  bool timezone_usable = false;
-  while (OB_SUCC(ret) && !stop_ && !timezone_usable) {
-    timezone_usable = timezone_mgr_.is_usable();
-    if (!timezone_usable) {
-      (void) (timezone_mgr_.refresh_timezone_info());
-      ob_usleep(10 * 1000);
-    }
-  }
-  if (FAILEDx(timezone_mgr_.start())) {
-  } else {
-    FLOG_INFO("success to start time zone manager");
-  }
-  FLOG_INFO("check if timezone usable", KR(ret), K(stop_), K(timezone_usable));
-  return ret;
-}
 void ObServer::prepare_stop()
 {
   // reserve some time to switch leader
@@ -1567,6 +1549,11 @@ int ObServer::stop()
     ctas_clean_up_timer_.stop();
     FLOG_INFO("ctas clean up timer stopped");
 
+    FLOG_INFO("begin to stop time zone manager");
+    timezone_mgr_.stop();
+    timezone_mgr_.wait();
+    FLOG_INFO("time zone manager stopped");
+
     FLOG_INFO("begin to stop inner sql proxy");
     sql_proxy_.stop();
     ddl_sql_proxy_.stop();
@@ -1580,9 +1567,6 @@ int ObServer::stop()
       FLOG_INFO("local management service stopped");
     }
 
-    FLOG_INFO("begin to stop time zone manager");
-    timezone_mgr_.stop();
-    FLOG_INFO("time zone manager stopped");
     //FLOG_INFO("begin stop partition scheduler");
     //ObPartitionScheduler::get_instance().stop_merge();
     //FLOG_INFO("partition scheduler stopped", KR(ret));

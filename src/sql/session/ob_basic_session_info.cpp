@@ -144,7 +144,6 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       thread_id_(0),
       is_password_expired_(false),
       process_query_time_(0),
-      last_update_tz_time_(0),
       last_refresh_schema_version_(OB_INVALID_VERSION),
       sys_var_config_hash_val_(0),
       is_real_inner_session_(false)
@@ -203,7 +202,7 @@ bool ObBasicSessionInfo::is_use_inner_allocator() const
 }
 
 int ObBasicSessionInfo::init(uint32_t sessid,
-                             common::ObIAllocator *bucket_allocator, const ObTZInfoMap *tz_info)
+                             common::ObIAllocator *bucket_allocator, const TimeZoneSnapshot &tz_info)
 {
   int ret = OB_SUCCESS;
   ObWrapperAllocator *user_var_allocator_wrapper = NULL;
@@ -228,10 +227,10 @@ int ObBasicSessionInfo::init(uint32_t sessid,
     sessid_ = sessid;
     
     if (OB_ISNULL(tz_info)) {
-      ObTZMapWrap tz_map_wrap;
-      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
+      TimeZoneSnapshot snapshot;
+      if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
       } else {
-        tz_info_wrap_.set_tz_info_map(tz_map_wrap.get_tz_map());
+        tz_info_wrap_.set_tz_info_map(snapshot);
       }
     } else {
       tz_info_wrap_.set_tz_info_map(tz_info);
@@ -443,7 +442,6 @@ void ObBasicSessionInfo::reset(bool skip_sys_var)
   thread_id_ = 0;
   is_password_expired_ = false;
   process_query_time_ = 0;
-  last_update_tz_time_ = 0;
   // Finally reset all allocator
   // Otherwise thread_data_.user_name_ such properties will have dangling pointers, which may cause core dump when iterating through the session_mgr's foreach interface.
   sess_level_name_pool_.reset();
@@ -486,10 +484,10 @@ int ObBasicSessionInfo::init_runtime(const ObString &runtime_name)
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ob_cstrcopy(runtime_, sizeof(runtime_), runtime_name))) {
   } else {
-    ObTZMapWrap tz_map_wrap;
-    if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
+    TimeZoneSnapshot snapshot;
+    if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
     } else {
-      tz_info_wrap_.set_tz_info_map(tz_map_wrap.get_tz_map());
+      tz_info_wrap_.set_tz_info_map(snapshot);
       
       
     }
@@ -3431,10 +3429,10 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
   }
 
   if (OB_SUCC(ret)) {
-    ObTZMapWrap tz_map_wrap;
-    if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
+    TimeZoneSnapshot snapshot;
+    if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
     } else {
-      tz_info_wrap_.set_tz_info_map(tz_map_wrap.get_tz_map());
+      tz_info_wrap_.set_tz_info_map(snapshot);
     }
   }
   if (OB_SUCC(ret)) {
@@ -3485,7 +3483,7 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
 
   sys_var_in_pc_str_.reset(); // sys_var_in_pc_str_ may be contaminated during the deserialization of system variables, and needs to be reset
   config_in_pc_str_.reset();
-  const ObTZInfoMap *tz_info_map = tz_info_wrap_.get_tz_info_offset().get_tz_info_map();
+  TimeZoneSnapshot snapshot = tz_info_wrap_.get_tz_info_offset().get_tz_info_map();
   LST_DO_CODE(OB_UNIS_DECODE,
               sys_vars_cache_.inc_data_,
               tz_info_wrap_,
@@ -3532,7 +3530,7 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
   }
   sql_scope_flags_.set_flags(sql_scope_flags);
   is_deserialized_ = true;
-  tz_info_wrap_.set_tz_info_map(tz_info_map);
+  tz_info_wrap_.set_tz_info_map(snapshot);
   release_to_pool_ = OB_SUCC(ret);
   }();
   ObString sql_id;
@@ -4651,14 +4649,9 @@ int ObBasicSessionInfo::set_time_zone(const ObString &str_val, const bool is_ora
   }
 
   if (OB_ERR_UNKNOWN_TIME_ZONE == ret) {
-    ObTZMapWrap tz_map_wrap;
-    ObTimeZoneInfoManager *tz_info_mgr = NULL;
-    if (OB_FAIL(OTTZ_MGR.get_timezone(tz_map_wrap, tz_info_mgr))) {
-    } else if (OB_ISNULL(tz_info_mgr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {//Here you need to update the version first, so that the found tz_info version >= cur_version
-      const int64_t orig_version = tz_info_wrap_.get_cur_version();
-      tz_info_wrap_.set_cur_version(tz_info_mgr->get_version());
+    TimeZoneSnapshot snapshot = tz_info_wrap_.get_tz_info_offset().get_tz_info_map();
+    if (snapshot == nullptr && OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+    } else {
       ObCollationType coll_type = ObCharset::get_default_collation(ObCharset::get_default_charset());
       int32_t no_sp_len = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(coll_type,
                                                                             str_val.ptr(),
@@ -4669,10 +4662,9 @@ int ObBasicSessionInfo::set_time_zone(const ObString &str_val, const bool is_ora
       }
       //note: need to get start service time first; if find is done before getting start_service_time, start_service_time may be changed within this time window
       int64_t start_service_time = GCTX.start_service_time_;
-      if (OB_FAIL(tz_info_mgr->find_time_zone_info(val_no_sp,
-                                                   tz_info_wrap_.get_tz_info_pos()))) {
-        tz_info_wrap_.set_cur_version(orig_version);
+      if (OB_FAIL(snapshot->get_tz_info_by_name(val_no_sp, tz_info_wrap_.get_tz_info_pos()))) {
       } else {
+        tz_info_wrap_.set_tz_info_map(snapshot);
         tz_info_wrap_.set_tz_info_position();
       }
 
@@ -4699,32 +4691,20 @@ int ObBasicSessionInfo::set_time_zone(const ObString &str_val, const bool is_ora
 int ObBasicSessionInfo::update_timezone_info()
 {
   int ret = OB_SUCCESS;
-  const int64_t UPDATE_PERIOD = 1000 * 1000 * 5; //5s
-  int64_t cur_time = ObClockGenerator::getClock();
-  if (cur_time - last_update_tz_time_ > UPDATE_PERIOD) {
-    ObTZMapWrap tz_map_wrap;
-    ObTimeZoneInfoManager *tz_info_mgr = NULL;
-    if (OB_FAIL(OTTZ_MGR.get_timezone(tz_map_wrap, tz_info_mgr))) {
-    } else if (OB_ISNULL(tz_info_mgr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(tz_info_wrap_.is_position_class()
-                && tz_info_mgr->get_version() > tz_info_wrap_.get_cur_version())) {
-      ObString tz_name;
-      if (OB_UNLIKELY(!tz_info_wrap_.get_tz_info_pos().is_valid())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(tz_info_wrap_.get_tz_info_pos().get_tz_name(tz_name))) {
-      } else {//Here you need to update the version first, so that the found tz_info version >= cur_version
-        int64_t orig_version = tz_info_wrap_.get_cur_version();
-        tz_info_wrap_.set_cur_version(tz_info_mgr->get_version());
-        if (OB_FAIL(tz_info_mgr->find_time_zone_info(tz_name, tz_info_wrap_.get_tz_info_pos()))) {
-          tz_info_wrap_.set_cur_version(orig_version);
-        } else {
-          tz_info_wrap_.get_tz_info_pos().set_error_on_overlap_time(tz_info_wrap_.is_error_on_overlap_time());
-        }
+  TimeZoneSnapshot snapshot;
+  if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+  } else if (snapshot != tz_info_wrap_.get_tz_info_offset().get_tz_info_map()) {
+    if (tz_info_wrap_.is_position_class()) {
+      ObString name;
+      ObTimeZoneInfoPos &position = tz_info_wrap_.get_tz_info_pos();
+      if (OB_FAIL(position.get_tz_name(name))) {
+      } else if (OB_FAIL(snapshot->get_tz_info_by_name(name, position))) {
+      } else {
+        position.set_error_on_overlap_time(tz_info_wrap_.is_error_on_overlap_time());
       }
     }
     if (OB_SUCC(ret)) {
-      last_update_tz_time_ = cur_time;
+      tz_info_wrap_.set_tz_info_map(snapshot);
     }
   }
   return ret;

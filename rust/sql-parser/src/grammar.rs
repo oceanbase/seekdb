@@ -2271,6 +2271,7 @@ peg::parser! {
         ) { value }
         rule alter_system() -> Node = kw("alter") kw("system") value:(
             flush_cache()
+            / kw("reload") kw("time") kw("zone") { Node::new(Kind::ReloadTimeZone, vec![]) }
             / kw("flush") kw("dag") kw("warnings") { Node::new(Kind::FlushDagWarnings,vec![]) }
             / kw("refresh") kw("io") kw("calibration")
                 storage:(kw("storage") ("=" _)? value:string() { value })?

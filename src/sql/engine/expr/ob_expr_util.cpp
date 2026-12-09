@@ -600,21 +600,12 @@ int ObSolidifiedVarsContext::get_local_tz_info(const sql::ObBasicSessionInfo *se
     //init local tz_wrap
     if (OB_FAIL(local_session_var_->get_local_var(SYS_VAR_TIME_ZONE, local_var))) {
     } else if (NULL != local_var) {
-      const ObTZInfoMap *tz_info_map = NULL;
-      if (OB_ISNULL(tz_info_map = session->get_timezone_info()->get_tz_info_map())) {
-        ObTZMapWrap tz_map_wrap;
-        if (OB_SUCC(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-          tz_info_map = tz_map_wrap.get_tz_map();
-        } else {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_ISNULL(local_tz_wrap_ = OB_NEWx(ObTimeZoneInfoWrap, alloc_))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_FAIL(local_tz_wrap_->init_time_zone(local_var->val_.get_string(),
-                                        OB_INVALID_VERSION,
-                                        *(const_cast<ObTZInfoMap *>(tz_info_map))))) {
-        }
+      TimeZoneSnapshot snapshot = session->get_timezone_info()->get_tz_info_map();
+      if (!snapshot && OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+      } else if (OB_ISNULL(local_tz_wrap_ = OB_NEWx(ObTimeZoneInfoWrap, alloc_))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        ret = local_tz_wrap_->init_time_zone(local_var->val_.get_string(), OB_INVALID_VERSION, snapshot);
       }
     }
   }

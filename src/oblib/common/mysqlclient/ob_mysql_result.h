@@ -848,7 +848,7 @@
             cast_ctx.res_accuracy_ = &res_acc;\
           }\
           def_obj.set_varchar(str_value); \
-          if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap())))  \
+          if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map())))  \
           {         \
             SQL_LOG(WARN, "get timezone map failed", K(ret));    \
           }         \
@@ -982,7 +982,7 @@
         else                                                                                     \
         {                                                                                        \
           def_obj.set_varchar(str_value);                                                        \
-          if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap())))             \
+          if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map())))             \
           {                                                                                      \
             SQL_LOG(WARN, "get timezone map failed", K(ret));                             \
           }                                                                                      \

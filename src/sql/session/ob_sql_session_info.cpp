@@ -161,7 +161,7 @@ void ObSQLSessionInfo::configure_obj_cast(
 }
 
 int ObSQLSessionInfo::init(uint32_t sessid,
-    common::ObIAllocator *bucket_allocator, const ObTZInfoMap *tz_info)
+    common::ObIAllocator *bucket_allocator, const TimeZoneSnapshot &tz_info)
 {
   int ret = OB_SUCCESS;
   static const int64_t PS_BUCKET_NUM = 64;

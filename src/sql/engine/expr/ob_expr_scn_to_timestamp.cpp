@@ -66,7 +66,7 @@ int calc_scn_to_timestamp_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_
                                                                       sys_time_zone))) {
   } else if (OB_FAIL(tz_info_wrap.init_time_zone(sys_time_zone,
                                                  OB_INVALID_VERSION,
-                                                 *(const_cast<ObTZInfoMap *>(cur_tz_info->get_tz_info_map()))))) {
+                                                 cur_tz_info->get_tz_info_map()))) {
   } else {
     uint64_t in_value = 0;
     cur_tz_info = tz_info_wrap.get_time_zone_info();

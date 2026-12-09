@@ -369,7 +369,7 @@ int ObRebuildIndexTask::switch_index_name(const ObDDLTaskStatus next_task_status
     ObSArray<uint64_t> unused_ids;
     const ObString origin_database_name = rebuild_index_arg_.database_name_;
     const ObString origin_table_name = index_schema->get_table_name();
-    ObTZMapWrap tz_map_wrap;
+    TimeZoneSnapshot snapshot;
 
     SMART_VAR(obcall::ObAlterTableArg, alter_table_arg) {
       
@@ -381,8 +381,8 @@ int ObRebuildIndexTask::switch_index_name(const ObDDLTaskStatus next_task_status
       alter_table_arg.task_id_ = task_id_;  // rebuild index task id 
       alter_table_arg.tz_info_wrap_.set_tz_info_offset(0);
       
-      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-      } else if (FALSE_IT(alter_table_arg.set_tz_info_map(tz_map_wrap.get_tz_map()))) {
+      if (OB_FAIL(OTTZ_MGR.get_timezone_map(snapshot))) {
+      } else if (FALSE_IT(alter_table_arg.set_tz_info_map(snapshot))) {
       } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
                      *GCTX.schema_service_, target_object_id_, rpc_timeout))) {
       } else if (OB_UNLIKELY(ERRSIM_SWITCH_INDEX_NAME_ERROR)) {

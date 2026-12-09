@@ -17,36 +17,20 @@
 #ifndef OCEANBASE_TIMEZONE_MGR_H_
 #define OCEANBASE_TIMEZONE_MGR_H_
 
-#include "lib/task/ob_timer.h"
-#include "share/ob_lease_struct.h"
-#include "share/rc/ob_context.h"
+#include <atomic>
+#include "lib/thread/ob_simple_thread_pool.h"
 #include "share/ob_time_zone_info_manager.h"
 
-
 namespace oceanbase {
-namespace share
-{
-namespace schema
-{
-class ObMultiVersionSchemaService;
-}
-}
 namespace omt {
 
 class ObTimezoneMgr
 {
 private:
-  class UpdateTimezoneTask : public common::ObTimerTask
+  class ReloadWorker : public common::ObSimpleThreadPool
   {
-  public:
-    explicit UpdateTimezoneTask(ObTimezoneMgr *timezone_mgr) : timezone_mgr_(timezone_mgr) {}
-    virtual ~UpdateTimezoneTask() {}
-    UpdateTimezoneTask(const UpdateTimezoneTask &) = delete;
-    UpdateTimezoneTask &operator=(const UpdateTimezoneTask &) = delete;
-    void runTimerTask(void) override;
-    ObTimezoneMgr *timezone_mgr_;
+    void handle(void *task) override;
   };
-  friend UpdateTimezoneTask;
 public:
   virtual ~ObTimezoneMgr();
   ObTimezoneMgr(const ObTimezoneMgr &timezone) = delete;
@@ -56,31 +40,18 @@ public:
   int init(common::ObMySQLProxy &sql_proxy);
   int start();
 
-  // observer and liboblog get time-zone map with the following function.
-  int get_timezone_map(common::ObTZMapWrap &timezone_wrap);
-  int get_timezone(common::ObTZMapWrap &timezone_wrap,
-                   common::ObTimeZoneInfoManager *&tz_info_mgr);
-  bool is_inited() { return is_inited_; }
-  bool is_usable() { return usable_; }
-  void set_usable() { usable_ = true; }
+  int get_timezone_map(common::TimeZoneSnapshot &snapshot);
+  int schedule_reload();
 
   void stop();
   void wait();
   void destroy();
 
-  int refresh_timezone_info();
-  int schedule_retry();
 private:
-  int init_timezone(common::ObMySQLProxy &sql_proxy);
-private:
-  ObTimezoneMgr();
-  bool is_inited_;
-  UpdateTimezoneTask update_task_;
-  common::ObTimer timer_;
-  common::ObTimeZoneInfoManager *tz_info_mgr_ = nullptr;
-  bool usable_;
-public:
-  const uint64_t SLEEP_USECONDS = 5000000;
+  ObTimezoneMgr() = default;
+  ReloadWorker worker_;
+  std::atomic<bool> busy_{false};
+  common::ObTimeZoneInfoManager *tz_info_mgr_{nullptr};
 };
 
 } // omt

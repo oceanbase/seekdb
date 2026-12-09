@@ -398,7 +398,7 @@ int ObInfoSchemaPartitionsTable::gen_high_bound_val_str(
       MEMSET(high_bound_val, 0, OB_MAX_B_HIGH_BOUND_VAL_LENGTH);
       ObTimeZoneInfo tz_info;
       tz_info.set_offset(0);
-      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
       } else if (OB_FAIL(ObPartitionUtils::convert_rowkey_to_sql_literal(
           part->get_high_bound_val(), high_bound_val,
           OB_MAX_B_HIGH_BOUND_VAL_LENGTH, pos, false, &tz_info))) {
@@ -427,7 +427,7 @@ int ObInfoSchemaPartitionsTable::gen_list_bound_val_str(
       MEMSET(list_val, 0, OB_MAX_B_PARTITION_EXPR_LENGTH);
       ObTimeZoneInfo tz_info;
       tz_info.set_offset(0);
-      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+      if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
       } else if (OB_FAIL(ObPartitionUtils::convert_rows_to_sql_literal(
           part->get_list_row_values(), list_val,
           OB_MAX_B_PARTITION_EXPR_LENGTH, pos, false, &tz_info))) {

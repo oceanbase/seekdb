@@ -368,7 +368,7 @@ public:
   virtual ~ObBasicSessionInfo();
 
   virtual int init(uint32_t sessid,
-                   common::ObIAllocator *bucket_allocator, const ObTZInfoMap *tz_info);
+                   common::ObIAllocator *bucket_allocator, const TimeZoneSnapshot &tz_info);
   //for test
   virtual int test_init(uint32_t sessid,
                    common::ObIAllocator *bucket_allocator);
@@ -1824,7 +1824,6 @@ private:
   bool is_password_expired_;
   // timestamp of processing current query. refresh when retry.
   int64_t process_query_time_;
-  int64_t last_update_tz_time_; //timestamp of last attempt to update timezone info
   int64_t last_refresh_schema_version_;
 
   common::ObSEArray<uint64_t, 4> enable_role_ids_;

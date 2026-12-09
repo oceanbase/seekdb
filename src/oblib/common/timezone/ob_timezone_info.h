@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_LIB_TIMEZONE_INFO_
 #define OCEANBASE_LIB_TIMEZONE_INFO_
 
+#include <memory>
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_print_utils.h"
 #include "lib/container/ob_array.h"
@@ -221,27 +222,14 @@ static const int32_t INVALID_TZ_OFF = INT32_MAX;
 
 class ObTZInfoMap;
 
-// wrap ObTZInfoMap with ref count
-class ObTZMapWrap
-{
-public:
-  ObTZMapWrap() : tz_info_map_(nullptr)
-  { }
-  ~ObTZMapWrap()
-  { }
-  const ObTZInfoMap *get_tz_map() const { return tz_info_map_; }
-  void set_tz_map(const common::ObTZInfoMap *tz_info_map);
-  TO_STRING_KV(KP_(tz_info_map));
-private:
-  ObTZInfoMap *tz_info_map_;
-};
+using TimeZoneSnapshot = std::shared_ptr<ObTZInfoMap>;
 
 class ObTimeZoneInfo
 {
   OB_UNIS_VERSION(1);
 public:
   ObTimeZoneInfo()
-      : error_on_overlap_time_(false), tz_map_wrap_(), tz_id_(common::OB_INVALID_TZ_ID), offset_(0)
+      : error_on_overlap_time_(false), tz_map_(), tz_id_(common::OB_INVALID_TZ_ID), offset_(0)
   {}
   virtual ~ObTimeZoneInfo() {}
   int assign(const ObTimeZoneInfo &src);
@@ -249,9 +237,9 @@ public:
   void set_offset(int32_t offset) { offset_= offset; }
   int32_t get_offset() const { return offset_; }
   void set_error_on_overlap_time(bool is_error) { error_on_overlap_time_ = is_error; }
-  void set_tz_info_map(const ObTZInfoMap *tz_info_map) { tz_map_wrap_.set_tz_map(tz_info_map); }
-  ObTZMapWrap &get_tz_map_wrap() { return tz_map_wrap_; }
-  const ObTZInfoMap *get_tz_info_map() const { return tz_map_wrap_.get_tz_map(); }
+  void set_tz_info_map(const TimeZoneSnapshot &snapshot) { tz_map_ = snapshot; }
+  TimeZoneSnapshot &get_tz_info_map() { return tz_map_; }
+  const TimeZoneSnapshot &get_tz_info_map() const { return tz_map_; }
   bool is_error_on_overlap_time() const { return error_on_overlap_time_; }
   int32_t get_tz_id() const { return tz_id_; }
   virtual int get_timezone_offset(int64_t value, int32_t &offset_sec) const;
@@ -270,7 +258,7 @@ public:
     tz_id_ = common::OB_INVALID_TZ_ID;
     offset_ = 0;
     error_on_overlap_time_ = false;
-    tz_map_wrap_.set_tz_map(NULL);
+    tz_map_.reset();
   }
   TO_STRING_KV(N_ID, tz_id_, N_OFFSET, offset_, N_ERROR_ON_OVERLAP_TIME, error_on_overlap_time_);
 
@@ -278,7 +266,7 @@ protected:
   bool error_on_overlap_time_;
 
   //do not serialize it
-  ObTZMapWrap tz_map_wrap_;
+  TimeZoneSnapshot tz_map_;
 private:
   int32_t tz_id_;
   int32_t offset_;
@@ -729,8 +717,8 @@ public:
   bool is_position_class() const { return POSITION == class_; }
   bool is_error_on_overlap_time() const { return error_on_overlap_time_; }
   int set_error_on_overlap_time(bool is_error);
-  int init_time_zone(const ObString &str_val, const int64_t curr_version, ObTZInfoMap &tz_info_map);
-  void set_tz_info_map(const ObTZInfoMap *tz_info_map);
+  int init_time_zone(const ObString &str_val, const int64_t curr_version, const TimeZoneSnapshot &tz_info_map);
+  void set_tz_info_map(const TimeZoneSnapshot &tz_info_map);
   int deep_copy(const ObTimeZoneInfoWrap &tz_inf_wrap);
   void set_tz_info_offset(const int32_t offset)
   {

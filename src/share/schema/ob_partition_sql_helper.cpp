@@ -72,7 +72,7 @@ int ObPartDMLGenerator::gen_high_bound_val_str(
   //TODO:@yanhua add session timezone_info is better
   ObTimeZoneInfo tz_info;
   tz_info.set_offset(0);
-  if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+  if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
   } else if (OB_FAIL(ObPartitionUtils::convert_rowkey_to_sql_literal(
              high_bound_val, high_bound_val_,
              OB_MAX_B_HIGH_BOUND_VAL_LENGTH, pos, false, &tz_info))) {
@@ -101,7 +101,7 @@ int ObPartDMLGenerator::gen_list_val_str(
   //TODO:@yanhua add session timezone_info is better
   ObTimeZoneInfo tz_info;
   tz_info.set_offset(0);
-  if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+  if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
   } else if (OB_FAIL(ObPartitionUtils::convert_rows_to_sql_literal(
              list_value, list_val_,
              OB_MAX_B_PARTITION_EXPR_LENGTH, pos, false, &tz_info))) {
@@ -591,7 +591,7 @@ int ObAddPartInfoHelper::add_high_bound_val_column(
     tz_info.set_offset(0);
     if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
     } else if (OB_FAIL(ObPartitionUtils::convert_rowkey_to_sql_literal(
                part_option.get_high_bound_val(), high_bound_val_,
                OB_MAX_B_HIGH_BOUND_VAL_LENGTH, pos, false, &tz_info))) {
@@ -631,7 +631,7 @@ int ObAddPartInfoHelper::add_list_val_column(
     tz_info.set_offset(0);
     if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_map_wrap()))) {
+    } else if (OB_FAIL(OTTZ_MGR.get_timezone_map(tz_info.get_tz_info_map()))) {
     } else if (OB_FAIL(ObPartitionUtils::convert_rows_to_sql_literal(
                part_option.get_list_row_values(), list_val_,
                OB_MAX_B_PARTITION_EXPR_LENGTH, pos, false, &tz_info))) {

@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SERVER_OMT
+#include "share/ob_errno.h"
 #include "ob_timezone_mgr.h"
 
 using namespace oceanbase::common;
@@ -23,22 +24,16 @@ using namespace oceanbase::common;
 namespace oceanbase {
 namespace omt {
 
-void ObTimezoneMgr::UpdateTimezoneTask::runTimerTask()
+void ObTimezoneMgr::ReloadWorker::handle(void *task)
 {
+  auto &mgr = *static_cast<ObTimezoneMgr *>(task);
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(timezone_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("time zone manager is null", K(ret));
-  } else if (OB_FAIL(timezone_mgr_->refresh_timezone_info())) {
+  if (OB_FAIL(mgr.tz_info_mgr_->fetch_time_zone_info())) {
+    LOG_ERROR("failed to reload local time zone rules", KR(ret));
+  } else {
+    LOG_INFO("finished reloading local time zone rules");
   }
-}
-
-ObTimezoneMgr::ObTimezoneMgr()
-    : is_inited_(false),
-      update_task_(this),
-      timer_(),
-      usable_(false)
-{
+  mgr.busy_.store(false);
 }
 
 ObTimezoneMgr::~ObTimezoneMgr()
@@ -54,9 +49,12 @@ ObTimezoneMgr &ObTimezoneMgr::get_instance()
 int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
 {
   int ret = OB_SUCCESS;
-  is_inited_ = true;
-  if (OB_FAIL(init_timezone(sql_proxy))) {
-  } else if (OB_FAIL(timer_.init("TimezoneMgr", ObMemAttr("TimezoneMgr")))) {
+  if (OB_NOT_NULL(tz_info_mgr_)) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone", sql_proxy))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(tz_info_mgr_->init())) {
+    ob_delete(tz_info_mgr_);
   }
   return ret;
 }
@@ -64,89 +62,52 @@ int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
 int ObTimezoneMgr::start()
 {
   int ret = OB_SUCCESS;
-  const int64_t delay = SLEEP_USECONDS;
-  const bool repeat = true;
-  const bool immediate = false;
-  if (OB_FAIL(timer_.start())) {
-  } else if (OB_FAIL(timer_.schedule(update_task_, delay, repeat, immediate))) {
+  if (OB_FAIL(tz_info_mgr_->fetch_time_zone_info())) {
+    LOG_WARN("failed to load time zone rules during startup", KR(ret));
+  } else if (OB_FAIL(worker_.init(1, 1, "TimezoneReload"))) {
+    LOG_WARN("failed to start time zone reload worker", KR(ret));
+  }
+  return ret;
+}
+
+int ObTimezoneMgr::schedule_reload()
+{
+  int ret = OB_SUCCESS;
+  if (busy_.exchange(true)) {
+    ret = OB_OP_NOT_ALLOW;
+    LOG_USER_ERROR(OB_OP_NOT_ALLOW, "concurrent time zone reload");
+  } else if (OB_FAIL(worker_.push(this))) {
+    busy_.store(false);
   }
   return ret;
 }
 
 void ObTimezoneMgr::stop()
 {
-  timer_.stop();
+  worker_.stop();
 }
 
 void ObTimezoneMgr::wait()
 {
-  timer_.wait();
+  worker_.wait();
 }
 
 void ObTimezoneMgr::destroy()
 {
-  timer_.destroy();
+  worker_.destroy();
   ob_delete(tz_info_mgr_);
+  busy_.store(false);
 }
 
-int ObTimezoneMgr::init_timezone(ObMySQLProxy &sql_proxy)
+int ObTimezoneMgr::get_timezone_map(TimeZoneSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
-  if (! is_inited_) {
+  if (OB_ISNULL(tz_info_mgr_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_NOT_NULL(tz_info_mgr_)) {
-    ret = OB_INIT_TWICE;
   } else {
-    tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone", sql_proxy);
-    if (OB_ISNULL(tz_info_mgr_)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(tz_info_mgr_->init())) {
-    }
-    if (OB_FAIL(ret)) {
-      ob_delete(tz_info_mgr_);
-    }
+    tz_info_mgr_->acquire_snapshot(snapshot);
   }
   return ret;
-}
-
-int ObTimezoneMgr::refresh_timezone_info()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(tz_info_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(tz_info_mgr_->fetch_time_zone_info())) {
-  }
-  return ret;
-}
-
-int ObTimezoneMgr::schedule_retry()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(timer_.schedule(update_task_, 1000000, false))) {
-  } else {
-    LOG_INFO("[TIMEZONE] retry timer scheduled");
-  }
-  return ret;
-}
-
-int ObTimezoneMgr::get_timezone(
-    ObTZMapWrap &timezone_wrap,
-    ObTimeZoneInfoManager *&tz_info_mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(tz_info_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    timezone_wrap.set_tz_map(tz_info_mgr_->get_tz_info_map());
-    tz_info_mgr = tz_info_mgr_;
-  }
-  return ret;
-}
-
-int ObTimezoneMgr::get_timezone_map(ObTZMapWrap &timezone_wrap)
-{
-  ObTimeZoneInfoManager *tz_info_mgr = NULL;
-  return get_timezone(timezone_wrap, tz_info_mgr);
 }
 
 } //omt

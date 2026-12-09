@@ -137,6 +137,7 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     case Kind::ForkDatabase: return stmt::T_FORK_DATABASE;
     case Kind::MergeTable: return stmt::T_MERGE_TABLE;
     case Kind::DiffTable: return stmt::T_DIFF_TABLE;
+    case Kind::ReloadTimeZone: return stmt::T_RELOAD_TIME_ZONE;
     case Kind::FlushDagWarnings: return stmt::T_FLUSH_DAG_WARNINGS;
     case Kind::RefreshIoCalibration: return stmt::T_REFRESH_IO_CALIBRATION;
     case Kind::SwitchoverToPrimary: return stmt::T_SWITCHOVER_TO_PRIMARY;

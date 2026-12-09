@@ -3534,7 +3534,7 @@ int check_and_get_tz_info(ObTime &ob_time,
       if (HAS_TYPE_NANOSECOND(ob_time.mode_)) {
         ret = OB_INVALID_ARGUMENT;
       }
-    } else if (OB_ISNULL(tz_info_map = const_cast<ObTZInfoMap *>(cvrt_ctx.tz_info_->get_tz_info_map()))) {
+    } else if (OB_ISNULL(tz_info_map = cvrt_ctx.tz_info_->get_tz_info_map().get())) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(tz_info_map->get_tz_info_by_name(ob_time.get_tz_name_str(), literal_tz_info))) {
     } else {

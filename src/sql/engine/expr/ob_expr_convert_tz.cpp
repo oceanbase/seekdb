@@ -192,7 +192,7 @@ int ObExprConvertTZ::get_offset_by_couple_tz(int64_t timestamp_data, int32_t &of
   ObTZInfoMap *tz_info_map = NULL;
   if (OB_ISNULL(tz_info = TZ_INFO(session))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(tz_info_map = const_cast<ObTZInfoMap *>(tz_info->get_tz_info_map()))) {
+  } else if (OB_ISNULL(tz_info_map = tz_info->get_tz_info_map().get())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tz_info_map->get_offset_by_couple_tz_name(timestamp_data, tz_str_s, tz_str_d, offset))) {
     if (OB_ERR_UNKNOWN_TIME_ZONE != ret && OB_FAIL(ret)) {
@@ -217,7 +217,7 @@ int ObExprConvertTZ::parse_string(int64_t &timestamp_data, const ObString &tz_st
     if (OB_FAIL(calc(timestamp_data, *target_tz_pos, input_utc_time))) {
     }
     if (NULL != target_tz_pos) {
-      const_cast<ObTZInfoMap *>(tz_info->get_tz_info_map())->revert_tz_info_pos(target_tz_pos);
+      tz_info->get_tz_info_map()->revert_tz_info_pos(target_tz_pos);
       target_tz_pos = NULL;
     }
   } else if (OB_ERR_UNKNOWN_TIME_ZONE == ret) {
@@ -243,7 +243,7 @@ int ObExprConvertTZ::find_time_zone_pos(const ObString &tz_name,
 {
   int ret = OB_SUCCESS;
   ObTZInfoMap *tz_info_map = NULL;
-  if (OB_ISNULL(tz_info_map = const_cast<ObTZInfoMap *>(tz_info.get_tz_info_map()))) {
+  if (OB_ISNULL(tz_info_map = tz_info.get_tz_info_map().get())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tz_info_map->get_tz_info_by_name(tz_name, tz_info_pos))) {
   } else {
@@ -259,7 +259,7 @@ int ObExprConvertTZ::find_time_zone_pos(const ObString &tz_name,
 {
   int ret = OB_SUCCESS;
   ObTZInfoMap *tz_info_map = NULL;
-  if (OB_ISNULL(tz_info_map = const_cast<ObTZInfoMap *>(tz_info.get_tz_info_map()))) {
+  if (OB_ISNULL(tz_info_map = tz_info.get_tz_info_map().get())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tz_info_map->get_tz_info_by_name(tz_name, tz_info_pos))) {
   } else {

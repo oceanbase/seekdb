@@ -1297,12 +1297,10 @@ int ObTimeZoneSysVar::find_pos_time_zone(ObExecContext &ctx, const ObString &str
                                                                           str_val.ptr(),
                                                                           str_val.length()));
     ObString val_no_sp(no_sp_len, str_val.ptr());
-  	ObTZMapWrap tz_map_wrap;
-    ObTimeZoneInfoManager *tz_info_mgr = NULL;
-    if (OB_FAIL(OTTZ_MGR.get_timezone(tz_map_wrap, tz_info_mgr))) {
-    } else if (OB_ISNULL(tz_info_mgr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(tz_info_mgr->find_time_zone_info(val_no_sp, tz_info))) {
+    ObTZInfoMap *map = session->get_tz_info_wrap().get_tz_info_offset().get_tz_info_map().get();
+    if (OB_ISNULL(map)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(map->get_tz_info_by_name(val_no_sp, tz_info))) {
     }
   }
   return ret;

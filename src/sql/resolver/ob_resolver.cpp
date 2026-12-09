@@ -319,6 +319,10 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         params_.resolver_scope_stmt_type_ = T_FLUSH_KVCACHE;
         ret = stmt_resolver_func<ObFlushKVCacheResolver>(params_, statement, stmt);
         break;
+      case peg::NodeKind::ReloadTimeZone:
+        params_.resolver_scope_stmt_type_ = T_RELOAD_TIME_ZONE;
+        ret = stmt_resolver_func<ReloadTimeZoneResolver>(params_, statement, stmt);
+        break;
       case peg::NodeKind::FlushDagWarnings:
         params_.resolver_scope_stmt_type_ = T_FLUSH_DAG_WARNINGS;
         ret = stmt_resolver_func<FlushDagWarningsResolver>(params_, statement, stmt);

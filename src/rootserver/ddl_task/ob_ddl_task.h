@@ -588,6 +588,9 @@ public:
   static int deep_copy_table_arg(common::ObIAllocator &allocator, 
                                  const obcall::ObDDLArg &source_arg, 
                                  obcall::ObDDLArg &dest_arg);
+  static int deep_copy_table_arg(common::ObIAllocator &allocator,
+                                 const obcall::ObAlterTableArg &source_arg,
+                                 obcall::ObAlterTableArg &dest_arg);
   void set_longops_stat(rootserver::ObDDLLongopsStat *longops_stat) { longops_stat_ = longops_stat; }
   rootserver::ObDDLLongopsStat *get_longops_stat() const { return longops_stat_; }
   uint64_t get_data_format_version() const { return data_format_version_; }

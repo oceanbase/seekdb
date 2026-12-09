@@ -392,6 +392,10 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
         DEFINE_EXECUTE_CMD(ObFlushIlogCacheStmt, ObFlushIlogCacheExecutor);
         break;
       }
+      case stmt::T_RELOAD_TIME_ZONE: {
+        DEFINE_EXECUTE_CMD(ObReloadTimeZoneStmt, ObReloadTimeZoneExecutor);
+        break;
+      }
       case stmt::T_FLUSH_DAG_WARNINGS: {
         DEFINE_EXECUTE_CMD(ObFlushDagWarningsStmt, ObFlushDagWarningsExecutor);
         break;

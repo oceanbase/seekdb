@@ -929,6 +929,7 @@ int ObSQLUtils::get_sql_traits(const ParsedSql &syntax, ObSqlTraits &traits)
       case stmt::T_DROP_TRIGGER:
         traits.is_cause_implicit_commit_ = true;
         break;
+      case stmt::T_RELOAD_TIME_ZONE:
       case stmt::T_SWITCHOVER_TO_PRIMARY:
       case stmt::T_SWITCHOVER_TO_STANDBY:
       case stmt::T_ACTIVATE_STANDBY:
@@ -2097,14 +2098,14 @@ int ObSQLUtils::merge_solidified_vars_into_type_ctx(ObExprTypeCtx &type_ctx,
     bool dummy = false;
     const ObTimeZoneInfo *local_timezone = NULL;
     ObSessionSysVar *local_var = NULL;
-    const ObTZInfoMap * tz_info_map = type_ctx.get_tz_info_map();
+    const TimeZoneSnapshot &tz_info_map = type_ctx.get_tz_info_map();
     if (OB_ISNULL(tz_info_map)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session_vars_snapshot.get_local_var(SYS_VAR_TIME_ZONE, local_var))) {
     } else if (NULL != local_var) {
       if (OB_FAIL(type_ctx.get_local_tz_wrap().init_time_zone(local_var->val_.get_string(),
                                                               OB_INVALID_VERSION,
-                                                              *(const_cast<ObTZInfoMap *>(tz_info_map))))) {
+                                                              tz_info_map))) {
       }
     }
     if (OB_SUCC(ret)) {
@@ -2205,10 +2206,7 @@ void ObSQLUtils::init_type_ctx(const ObSQLSessionInfo *session, ObExprTypeCtx &t
     type_ctx.set_sql_mode(session->get_sql_mode());
     ObDataTypeCastParams dtc_params = ObBasicSessionInfo::create_dtc_params(session);
     type_ctx.set_dtc_params(dtc_params);
-    ObTZMapWrap tz_map_wrap;
-    if (OB_SUCCESS == (OTTZ_MGR.get_timezone_map(tz_map_wrap))) {
-      type_ctx.set_tz_info_map(tz_map_wrap.get_tz_map());;
-    }
+    type_ctx.set_tz_info_map(session->get_tz_info_wrap().get_tz_info_offset().get_tz_info_map());
     bool enable_mysql_compatible_dates = false;
     if (OB_SUCCESS == check_enable_mysql_compatible_dates(session, false, /*is_ddl*/
                                                           enable_mysql_compatible_dates)) {
