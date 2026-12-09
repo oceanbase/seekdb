@@ -107,12 +107,13 @@ impl Row for RowRef<'_> {
 
     fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error> {
         let column = self.physical.columns.get(slot).ok_or(Error::MissingInput)?;
-        super::decode_value(
-            self.raw.cell(slot),
-            column.data_type,
-            column.nullable_for_read,
-        )
-        .map_err(|_| Error::InvalidRow)
+        let cell = self.raw.cell(slot);
+        let decoded = if column.data_type == NativeColumnType::MysqlDateTime {
+            super::decode_mysql_datetime(cell, column.nullable_for_read)
+        } else {
+            super::decode_value(cell, column.data_type, column.nullable_for_read)
+        };
+        decoded.map_err(|_| Error::InvalidRow)
     }
 }
 
@@ -142,6 +143,9 @@ pub(crate) fn logical_type(
 ) -> Option<SqlType> {
     Some(match kind {
         NativeColumnType::Timestamp => SqlType::Temporal(TemporalType::Timestamp(
+            FractionalSecondsPrecision::new(u64::try_from(scale).ok()?)?,
+        )),
+        NativeColumnType::MysqlDateTime => SqlType::Temporal(TemporalType::DateTime(
             FractionalSecondsPrecision::new(u64::try_from(scale).ok()?)?,
         )),
         NativeColumnType::Varbinary => SqlType::Varbinary(BinaryStringType {

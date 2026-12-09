@@ -273,6 +273,7 @@ pub(crate) mod ffi {
         Null,
         Signed,
         Bytes,
+        MysqlDateTime,
     }
 
     struct NativeWriteCell<'a> {
@@ -478,6 +479,7 @@ pub(crate) mod ffi {
         DecimalResult,
         DateTimeResult,
         Timestamp,
+        MysqlDateTime,
     }
 
     #[derive(Clone)]
@@ -518,6 +520,7 @@ pub(crate) mod ffi {
         fn remove_native_tablets(statement: Pin<&mut EngineStatement>, tablets: &[u64]) -> i32;
         fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;
         fn refresh_physical_catalog(expected_version: i64, deadline: i64) -> i32;
+        fn mysql_datetime_epoch(storage: i64, epoch: &mut i64) -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,

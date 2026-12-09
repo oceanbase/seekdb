@@ -121,20 +121,25 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let integer = syntax.integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
-        let temporal_precision = match parser::temporal_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+        let temporal = match parser::temporal_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
             Some(TemporalDeclaration::Timestamp(digits)) =>
-                Some(FractionalSecondsPrecision::new(digits).ok_or(ColumnError::Unsupported)?),
+                Some((ColumnKind::Timestamp, digits)),
+            Some(TemporalDeclaration::DateTime(digits)) =>
+                Some((ColumnKind::MysqlDateTime, digits)),
             _ => None,
-        };
-        let (kind, size) = match (integer, temporal_precision) {
+        }.map(|(kind, digits)| {
+            let precision = FractionalSecondsPrecision::new(digits).ok_or(ColumnError::Unsupported)?;
+            Ok((kind, precision))
+        }).transpose()?;
+        let (kind, size) = match (integer, temporal) {
             (Some(integer), _) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
                 let size = sql_types::column::integer_display_precision(integer.ty) as u32;
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
             }
-            (None, Some(precision)) => (
-                ColumnKind::Timestamp,
+            (None, Some((kind, precision))) => (
+                kind,
                 19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
             ),
             (None, None) => {
@@ -190,7 +195,7 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
             name.to_vec(), kind, size, i64::from(key), nullable,
         );
         definition.storage.autoincrement = autoincrement;
-        if let Some(precision) = temporal_precision {
+        if let Some((_, precision)) = temporal {
             definition.storage.scale = i16::from(precision.digits());
             definition.storage.precision = 19 + i16::from(precision.digits());
         }

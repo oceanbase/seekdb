@@ -375,7 +375,7 @@ impl CalendarDateTime {
         })
     }
 
-    fn to_epoch(self) -> Result<Option<i64>, Error> {
+    pub fn to_epoch(self) -> Result<Option<i64>, Error> {
         if self == Self::default() {
             return Ok(None);
         }

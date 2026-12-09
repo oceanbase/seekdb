@@ -554,11 +554,25 @@ pub(crate) fn backfill_native_index(
 }
 
 fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
-    if let Value::Temporal(row_data::Temporal::Timestamp(epoch)) = value {
-        return Ok(to_write_cell(Cell::Signed(epoch.unwrap_or(STORAGE_ZERO_TIMESTAMP))));
-    }
-    let cell = Cell::try_from(value.as_ref()).map_err(|_| ExecutionError::InvalidHandle)?;
-    Ok(to_write_cell(cell))
+    use row_data::Temporal;
+    let datetime = match value {
+        Value::Temporal(Temporal::Timestamp(epoch)) => {
+            return Ok(to_write_cell(Cell::Signed(epoch.unwrap_or(STORAGE_ZERO_DATETIME))));
+        }
+        Value::Temporal(Temporal::DateTime(epoch)) => *epoch,
+        Value::Temporal(Temporal::CalendarDateTime(calendar)) => {
+            calendar.to_epoch().map_err(scalar_error)?
+        }
+        _ => {
+            let cell = Cell::try_from(value.as_ref()).map_err(|_| ExecutionError::InvalidHandle)?;
+            return Ok(to_write_cell(cell));
+        }
+    };
+    Ok(NativeWriteCell {
+        kind: NativeWriteCellKind::MysqlDateTime,
+        integer: datetime.unwrap_or(STORAGE_ZERO_DATETIME),
+        bytes: &[],
+    })
 }
 
 fn to_write_cell(cell: Cell<'_>) -> NativeWriteCell<'_> {
@@ -584,17 +598,17 @@ fn read_field(
     }
 }
 
-// ObTimeConverter::ZERO_DATETIME is the on-disk value of a zero TIMESTAMP.
-const STORAGE_ZERO_TIMESTAMP: i64 = -9_223_372_022_400_000_000;
+// ObTimeConverter::ZERO_DATETIME is the sentinel in the epoch-based representation.
+const STORAGE_ZERO_DATETIME: i64 = -9_223_372_022_400_000_000;
 
 fn decode_value(
     cell: NativePointCell<'_>, data_type: NativeColumnType, nullable: bool,
 ) -> Result<ValueRef<'_>, ExecutionError> {
     if data_type == NativeColumnType::Timestamp {
+        use row_data::Temporal;
         return match physical_cell(cell, true)? {
-            Cell::Signed(epoch) => Ok(ValueRef::Temporal(row_data::Temporal::Timestamp(
-                (epoch != STORAGE_ZERO_TIMESTAMP).then_some(epoch),
-            ))),
+            Cell::Signed(epoch) =>
+                Ok(ValueRef::Temporal(Temporal::Timestamp((epoch != STORAGE_ZERO_DATETIME).then_some(epoch)))),
             Cell::Null if nullable => Ok(ValueRef::Null),
             _ => Err(INVALID_PHYSICAL_ROW),
         };
@@ -613,6 +627,20 @@ fn decode_value(
         }
         Cell::Bytes(bytes) => ValueRef::Binary(bytes),
     })
+}
+
+fn decode_mysql_datetime(cell: NativePointCell<'_>, nullable: bool) -> Result<ValueRef<'_>, ExecutionError> {
+    match physical_cell(cell, true)? {
+        Cell::Signed(packed) => {
+            let mut epoch = 0;
+            if crate::native_bridge::ffi::mysql_datetime_epoch(packed, &mut epoch) != 0 {
+                return Err(INVALID_PHYSICAL_ROW);
+            }
+            Ok(ValueRef::Temporal(row_data::Temporal::DateTime((epoch != STORAGE_ZERO_DATETIME).then_some(epoch))))
+        }
+        Cell::Null if nullable => Ok(ValueRef::Null),
+        _ => Err(INVALID_PHYSICAL_ROW),
+    }
 }
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {

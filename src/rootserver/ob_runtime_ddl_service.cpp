@@ -533,7 +533,8 @@ static int build_native_tablet_schema(const sql::binding::NativeCreateTable &req
         reinterpret_cast<const char *>(definition.name.data()))))) {
     } else {
       column.set_meta_type(type);
-      if (definition.kind == sql::binding::NativeColumnType::Timestamp) {
+      if (definition.kind == sql::binding::NativeColumnType::Timestamp
+          || definition.kind == sql::binding::NativeColumnType::MysqlDateTime) {
         column.set_data_length(0);
         column.set_data_precision(definition.precision);
         column.set_data_scale(definition.scale);

@@ -976,7 +976,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         dates: DateRepresentation,
         overflow: OverflowPolicy,
     },
-    AssignSqlTimestamp { input: T, precision: FractionalSecondsPrecision },
+    AssignSqlTemporal { input: T, target: TemporalType },
     TryInteger(T),
     ReinterpretInteger {
         input: T,
@@ -1132,8 +1132,8 @@ impl<T> PhysicalExprKind<T> {
                 dates,
                 overflow,
             },
-            Self::AssignSqlTimestamp { input, precision } => PhysicalExprKind::AssignSqlTimestamp {
-                input: map(input)?, precision,
+            Self::AssignSqlTemporal { input, target } => PhysicalExprKind::AssignSqlTemporal {
+                input: map(input)?, target,
             },
             Self::TryInteger(value) => PhysicalExprKind::TryInteger(map(value)?),
             Self::ReinterpretInteger { input, signed } => PhysicalExprKind::ReinterpretInteger {
@@ -1225,7 +1225,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
             | Self::AssignTemporal { input, .. }
-            | Self::AssignSqlTimestamp { input, .. }
+            | Self::AssignSqlTemporal { input, .. }
             | Self::ReinterpretInteger { input, .. }
             | Self::AssignDecimal { input, .. }
             | Self::CastEnumSet { input, .. }
@@ -1847,7 +1847,7 @@ impl PhysicalExpr {
                 Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context.temporal(), *overflow)?.map_or(Value::Null, Value::Temporal)),
                 _ => Err(Error::TypeMismatch),
             },
-            PhysicalExprKind::AssignSqlTimestamp { input, precision } => {
+            PhysicalExprKind::AssignSqlTemporal { input, target } => {
                 let input = operand(input)?;
                 let mode = if context.truncate_temporal_fraction {
                     FractionalSecondsMode::Truncate
@@ -1864,7 +1864,7 @@ impl PhysicalExpr {
                     _ => return Err(Error::TypeMismatch),
                 };
                 temporal.assign(
-                    TemporalType::Timestamp(*precision), mode, DateRepresentation::Epoch,
+                    *target, mode, DateRepresentation::Epoch,
                     context.temporal(), OverflowPolicy::Error,
                 )?.map(Value::Temporal).ok_or(Error::InvalidTemporal)
             }

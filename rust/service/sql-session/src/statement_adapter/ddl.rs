@@ -442,6 +442,7 @@ fn storage_request(
             ColumnKind::Utf8mb4 => NativeColumnType::Utf8mb4GeneralCi,
             ColumnKind::Utf8mb4Char => NativeColumnType::Utf8mb4CharGeneralCi,
             ColumnKind::Timestamp => NativeColumnType::Timestamp,
+            ColumnKind::MysqlDateTime => NativeColumnType::MysqlDateTime,
             ColumnKind::Other => return Err(table_access::Error::InvalidArgument),
         };
         Ok(NativeCreateColumn {

@@ -20,6 +20,7 @@ pub enum ColumnKind {
     Utf8mb4,
     Utf8mb4Char,
     Timestamp,
+    MysqlDateTime,
     Other,
 }
 
@@ -32,6 +33,7 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
         (22, 45) => ColumnKind::Utf8mb4,
         (23, 45) => ColumnKind::Utf8mb4Char,
         (18, 63) => ColumnKind::Timestamp,
+        (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,
     }
 }

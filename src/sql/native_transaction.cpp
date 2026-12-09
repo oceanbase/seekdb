@@ -18,6 +18,7 @@
 #include <charconv>
 #include <cstring>
 #include <new>
+#include "common/timezone/ob_time_convert.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -75,6 +76,7 @@ int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
     case NativeColumnType::Signed32: type.set_int32(); break;
     case NativeColumnType::Signed64: type.set_int(); break;
     case NativeColumnType::Timestamp: type.set_timestamp(); break;
+    case NativeColumnType::MysqlDateTime: type.set_mysql_datetime(); break;
     case NativeColumnType::Varbinary:
       type.set_varchar();
       type.set_collation_type(CS_TYPE_BINARY);
@@ -93,6 +95,11 @@ int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
     default: return OB_INVALID_ARGUMENT;
   }
   return OB_SUCCESS;
+}
+
+int32_t mysql_datetime_epoch(int64_t storage, int64_t &epoch) noexcept
+{
+  return ObTimeConverter::mdatetime_to_datetime(ObMySQLDateTime(storage), epoch, ObDateSqlMode());
 }
 
 static int encode_native_integer(NativeColumnType kind, int64_t value, ObObj &out)
@@ -663,6 +670,14 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
       switch (cell.kind) {
         case NativeWriteCellKind::Null: datum.set_null(); break;
         case NativeWriteCellKind::Signed: datum.set_int(cell.integer); break;
+        case NativeWriteCellKind::MysqlDateTime: {
+          ObMySQLDateTime datetime;
+          code = ObTimeConverter::datetime_to_mdatetime(cell.integer, datetime);
+          if (code == OB_SUCCESS) {
+            datum.set_int(datetime.datetime_);
+          }
+          break;
+        }
         case NativeWriteCellKind::Bytes: {
           const auto *data = cell.bytes.empty() ? &EMPTY_PAYLOAD : cell.bytes.data();
           datum.set_string(reinterpret_cast<const char *>(data), cell.bytes.size());

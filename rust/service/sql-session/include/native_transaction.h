@@ -29,6 +29,7 @@ class EngineStatement;
 
 namespace oceanbase::sql::binding
 {
+int32_t mysql_datetime_epoch(int64_t storage, int64_t &epoch) noexcept;
 struct NativeFulltextIndex;
 struct NativeFulltextRequest;
 struct NativeIntegerRow;

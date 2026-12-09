@@ -56,6 +56,7 @@ const EOF_PACKET_MARKER: u8 = 0xfe;
 const NOT_NULL_FLAG: u16 = 1;
 const UNSIGNED_FLAG: u16 = 32;
 const BINARY_FLAG: u16 = 128;
+const TIMESTAMP_FLAG: u16 = 1024;
 const CHARSET_BINARY: u16 = 63;
 pub const CHARSET_UTF8MB4_GENERAL_CI: u16 = 45;
 const MYSQL_TYPE_TINY: u32 = 1;
@@ -359,6 +360,18 @@ fn execute_prepared(
                     connection.decode_text_parameter(bytes).map_err(CommandError::Sql)?
                 }
             }
+            kind if kind == ExecuteKind::Datetime.repr || kind == ExecuteKind::Timestamp.repr => {
+                let calendar = row_data::CalendarDateTime {
+                    date: row_data::CalendarDate { year: value.year, month: value.month, day: value.day },
+                    hour: value.hour, minute: value.minute, second: value.second,
+                    microsecond: value.microseconds,
+                };
+                let epoch = calendar.to_epoch().map_err(|_| CommandError::Sql(Reply {
+                    engine_error: -4219,
+                    ..reply_with_code(Code::Engine)
+                }))?;
+                Value::Temporal(row_data::Temporal::DateTime(epoch))
+            }
             _ => return Err(sql_error(Code::Unsupported)),
         })
     }).collect::<Result<Vec<_>, _>>()?;
@@ -609,6 +622,9 @@ fn text_field(column: &NativeTextColumn, charset: Option<CharacterSet>) -> NioMy
     }
     if column.is_unsigned {
         field.flags |= UNSIGNED_FLAG;
+    }
+    if column.kind == NativeColumnType::Timestamp {
+        field.flags |= TIMESTAMP_FLAG;
     }
     if charset == Some(CharacterSet::Binary) && column.kind.is_utf8mb4() {
         field.charset = CHARSET_BINARY;
